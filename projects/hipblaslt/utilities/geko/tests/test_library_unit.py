@@ -16,13 +16,14 @@ from geko.library.library import SUPPORTED_INITIALIZATIONS
 
 def _mk_lib(problem_overrides=None, sizes=None, solutions=None, name="lib.yaml") -> Library:
     problem = {
-        "TransposeA": 0,
-        "TransposeB": 1,
+        "TransposeA": False,
+        "TransposeB": True,
         "DataType": 4,
         "DestDataType": 4,
         "ComputeDataType": 0,
+        "GroupedGemm": False,
         "UseScaleAB": "Scalar",
-        "HighPrecisionAccumulate": 1,
+        "HighPrecisionAccumulate": True,
     }
     if problem_overrides:
         problem.update(problem_overrides)
@@ -232,8 +233,8 @@ def test_trim_merges_identical_solutions() -> None:
 def test_trim_keeps_unique_solutions() -> None:
     """When all solutions are unique, nothing is removed."""
     sols = [
-        {"SolutionIndex": 0, "DepthU": 64},
-        {"SolutionIndex": 1, "DepthU": 128},
+        {"SolutionIndex": 0, "WorkGroupMapping": 4},
+        {"SolutionIndex": 1, "WorkGroupMapping": 8},
     ]
     sizes = [
         [[16, 16, 1, 64], [0, 100.0]],
@@ -316,9 +317,9 @@ def test_trim_drops_unused_solutions_and_merges_duplicates() -> None:
 def test_trim_deduplicates_solutions_after_size_dedup() -> None:
     """Duplicate sizes pointing at duplicate solutions collapse to one size and one solution."""
     sols = [
-        {"SolutionIndex": 0, "DepthU": 64},
-        {"SolutionIndex": 1, "DepthU": 64},
-        {"SolutionIndex": 2, "DepthU": 128},
+        {"SolutionIndex": 0, "WorkGroupMapping": 4},
+        {"SolutionIndex": 1, "WorkGroupMapping": 4},
+        {"SolutionIndex": 2, "WorkGroupMapping": 8},
     ]
     sizes = [
         [[16, 16, 1, 64], [0, 50.0]],
@@ -334,14 +335,14 @@ def test_trim_deduplicates_solutions_after_size_dedup() -> None:
 def test_trim_without_sizes_only_deduplicates_solutions() -> None:
     """With sizes None nothing is dropped as unused; duplicate solutions are merged."""
     sols = [
-        {"SolutionIndex": 0, "DepthU": 64},
-        {"SolutionIndex": 1, "DepthU": 64},
-        {"SolutionIndex": 2, "DepthU": 128},
+        {"SolutionIndex": 0, "WorkGroupMapping": 4},
+        {"SolutionIndex": 1, "WorkGroupMapping": 4},
+        {"SolutionIndex": 2, "WorkGroupMapping": 8},
     ]
     lib = _mk_lib(solutions=sols)
     lib.data[7] = None
     lib.trim()
-    assert [s["DepthU"] for s in lib.solutions] == [64, 128]
+    assert [s["WorkGroupMapping"] for s in lib.solutions] == [4, 8]
     assert [s["SolutionIndex"] for s in lib.solutions] == [0, 1]
     assert lib.sizes is None
 

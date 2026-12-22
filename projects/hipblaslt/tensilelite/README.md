@@ -104,31 +104,29 @@ with `git commit --no-verify`. On a snapshot mismatch the hook prints a
 
 ### Build client with invoke and Run a Test (Default Path)
 
-This workflow uses `invoke` to build the C++ client into the default `build_tmp` directory.
-TensileLite will search for `tensilelite-client` in `tensilelite/build_tmp` if `--prebuilt-client`
-is not specified.
+This workflow uses `invoke` to build the C++ client into the default `build_tmp`
+directory and bind it to the active editable installation.
 
 ```
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
-# install invoke if you haven't already
-pip3 install invoke
+# install build prerequisites and TensileLite in the active environment
+python -m pip install -r requirements.txt
+python -m pip install -e .
 
 # install rocisa as an editable package (once after cloning, or after pyproject.toml changes)
 invoke rocisa
 
 # build the C++ client to the default location
 invoke build-client
+invoke configure-client --build-dir build_tmp
 
-# override the default toolchain with a specific ROCm install
-invoke build-client \
-  --gpu-targets gfx950 \
-  --rocm-path /opt/rocm-7.3.0 \
-  --export-compile-commands
-
-# run an individual test directly — no wrapper script needed
-tensilelite/bin/Tensile tensilelite/Tests/common/exception/<test>.yaml tensile-out
+# run a YAML for your GPU; this example is for gfx942
+python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
+
+To use another ROCm installation, set `ROCM_PATH` before building and binding
+the client, and keep it set when running TensileLite.
 
 ### Rebuilding after C++ changes
 
@@ -163,16 +161,18 @@ ImportError: rocisa C++ sources are newer than the built _rocisa.so — bindings
   Rebuild:  cmake --build <build_dir> --target _rocisa
 ```
 
-**3. Build with CMake (Custom Location) and Run Test with Path Flag**
+**3. Build with CMake (Custom Location) and Bind the Client**
 
-This workflow is for when you need to build the client in a location other than the default
-`build_tmp` directory. The `--prebuilt-client` flag is then used to specify this custom path when
-running a test. Be sure to pass the root directory of the hipblaslt project when configuring.
+This workflow is for when you need to build the client outside the default
+`build_tmp` directory. Bind that executable to the active installation before
+running a test. Be sure to pass the hipBLASLt project root when configuring.
 
 ```
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
-# install rocisa (once after cloning)
+# install TensileLite and rocisa (once after cloning)
+python -m pip install -r requirements.txt
+python -m pip install -e .
 invoke rocisa
 
 # configure in a custom directory (e.g., my-custom-build)
@@ -181,9 +181,11 @@ cmake --preset tensilelite -S .. -B my-custom-build
 # build
 cmake --build my-custom-build --parallel
 
-# run a test directly
-tensilelite/bin/Tensile tensilelite/Tests/pre_checkin/<test>.yaml tensile-out \
-                           --prebuilt-client=my-custom-build/tensilelite-client/tensilelite-client
+# bind the custom client and run a test
+python -m tensilelite_configure_client \
+  --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
+# use a YAML for your GPU; this example is for gfx942
+python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
 
 **4. Build with tox (Custom Build Args)**
@@ -234,6 +236,49 @@ and use it as the compiler launcher. No additional configuration is needed.
 * `TENSILELITE_CLIENT_FORCE_RPATH`: Tags the client's library search path as DT_RPATH, so `LD_LIBRARY_PATH` cannot replace the libraries it was built against, HIP and HSA included. Needs `patchelf`; without it, configure warns and the client keeps DT_RUNPATH (default: `ON`)
 * `GPU_TARGETS:` Semicolon separated list of gfx targets to build
 
+## Migrate from the legacy TensileLite commands
+
+The source launchers under `tensilelite/bin/` and the installed `Tensile*`
+console scripts have been retired. Install TensileLite in your active Python
+environment (use `python -m pip install -e .` from this directory for a
+checkout), then replace the old command, keeping its arguments:
+
+- `Tensile` → `tensilelite run`
+- `TensileBenchmarkCluster` → `tensilelite benchmark-cluster`
+- `TensileCreateLibrary` → `tensilelite create-library`
+- `TensileGenerateSummations` → `tensilelite generate-summations`
+- `TensileLibLogicToYaml` → `tensilelite logic-to-yaml`
+- `TensileLogic` → `tensilelite logic`
+- `TensileMergeLibrary` → `tensilelite merge-library`
+- `TensileRetuneLibrary` → `tensilelite retune-library`
+- `TensileUpdateLibrary` → `tensilelite update-library`
+- `TensileVerifyStinkyElfText` → `tensilelite verify-stinky-elf-text`
+
+`TensileGetPath` has no replacement. For bundled resources in Python, use
+`importlib.resources` instead of depending on the package's filesystem layout.
+These changes do not affect the separate ROCm/Tensile package.
+
+For a new Slurm deployment, supply your cluster's Dockerfile with
+`--benchmark-parameters 'SLURM.DOCKER.DockerBuildFile="/path/to/Dockerfile"'`.
+The installed package does not ship a Dockerfile.
+
+For generator commands, `python -m tensilelite <command>` is equivalent to the
+installed launcher. If you used `--prebuilt-client`, bind the executable with
+`tensilelite-configure-client --client <path>` before running.
+
+For a single invocation, set `TENSILELITE_CLIENT` to an absolute executable
+path. It takes precedence over the saved binding and the ROCm default without
+changing either. TensileLite still validates the client's source and build ROCm.
+
+## Verify Stinky instruction bytes in an ELF object
+
+The installed `tensilelite verify-stinky-elf-text kernel.s kernel.o` command
+replaces `TensileVerifyStinkyElfText`. It compares the
+`STINKY_TOTAL_INST_BYTES` marker in the assembly with the ELF `.text` size.
+It needs `llvm-readelf` or `readelf` on `PATH`, but does not require ROCm. Use
+the installed command on a host without ROCm: `python -m tensilelite` loads
+the generator package and validates ROCm before it dispatches any command.
+
 ## How to Rebuild Object Codes Directly from Assembly
 
 During the tuning process, it is of interest to modify an assembly file/s and rebuild the corresponding object file/s and then relink the corresponding co file. Currently, we generate additional source files and a script to provide this workflow.
@@ -244,10 +289,11 @@ Assumptions:
 
 - Each problem directory contains a library directory with one co file corresponding to one architecture
 
-Install rocisa with `invoke rocisa`, then run the source entry point directly:
+Install TensileLite and rocisa as above, then run the package entry point:
 
 ```
-tensilelite/bin/Tensile <abs-path>/tensilelite/Tests/common/gemm/fp16_use_e.yaml tensile-out
+python -m tensilelite run \
+  <abs-path>/tensilelite/Tests/common/gemm/fp16_use_e.yaml tensile-out
 ```
 
 To build asm only:

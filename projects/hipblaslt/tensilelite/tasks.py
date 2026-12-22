@@ -263,10 +263,11 @@ def build_client(
 ):
     """Build the tensilelite-client C++ executable.
 
-    This task only configures and builds the client. It does not install or
-    refresh Python packages: provision rocisa with ``invoke rocisa``.
+    Install TensileLite in the active environment before building. This task
+    does not install Python packages or build rocisa.
 
-    To run Tensile after building, use: tensilelite/bin/Tensile <args>
+    Bind the result with ``invoke configure-client`` (using the same build
+    directory), then run ``tensilelite run <config.yaml> <output_dir>``.
     """
     build_env = _resolve_rocm_build_environment(rocm_path)
     _report_rocm_build_environment(build_env)
@@ -349,6 +350,7 @@ def _build_client(
             build_dir,
             f"-DCMAKE_BUILD_TYPE={build_type}",
             f"-DGPU_TARGETS={gpu_targets}",
+            f"-DPython3_EXECUTABLE={sys.executable}",
             f"-DTENSILELITE_CLIENT_ENABLE_ROCPROFSDK={_cmake_bool(enable_rocprof)}",
         ]
 

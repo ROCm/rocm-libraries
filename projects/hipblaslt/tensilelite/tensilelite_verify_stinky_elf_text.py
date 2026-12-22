@@ -183,7 +183,3 @@ def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
         if not err.endswith("\n"):
             sys.stderr.write("\n")
     return code
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

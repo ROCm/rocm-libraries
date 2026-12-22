@@ -123,6 +123,8 @@ def read_binding(installation: Installation | None = None) -> Path | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise ClientBindingError(f"Configured client binding is not valid UTF-8: {path}: {exc}") from exc
     except OSError as exc:
         raise ClientBindingError(f"Cannot read configured client binding {path}: {exc}") from exc
 
@@ -156,7 +158,10 @@ def selected_client(
     default_client: Callable[[], ClientCandidate],
     installation: Installation,
 ) -> ClientCandidate:
-    """Select the explicit client binding or delegate to default lookup."""
+    """Select a process override, an explicit binding, or the default client."""
+    override = os.environ.get("TENSILELITE_CLIENT")
+    if override is not None:
+        return ClientCandidate(Path(override), "TENSILELITE_CLIENT")
     configured = read_binding(installation)
     if configured is not None:
         return ClientCandidate(configured, "explicit TensileLite client binding")

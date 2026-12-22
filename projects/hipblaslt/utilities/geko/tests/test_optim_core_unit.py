@@ -12,6 +12,11 @@ from geko.optim import optim as ocore
 from geko.schemas import GemmConfig, GemmType
 
 
+@pytest.fixture(autouse=True)
+def stub_tuning_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocore, "require_tuning_checkout", lambda _: None)
+
+
 def _mk_gemm_config() -> GemmConfig:
     gt = GemmType.from_hipblaslt("N", "N", "f16_r", "f16_r", "f16_r", "f32_r")
     return GemmConfig(gt, [[16, 16, 1, 16]])
@@ -61,6 +66,19 @@ def test_run_validates_inputs_and_empty_configs(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: called.__setitem__("build", True))
     ocore.run(hip, tmp_path)
     assert called["build"] is False
+
+
+def test_direct_run_checks_tuning_checkout_before_build(monkeypatch, tmp_path):
+    monkeypatch.setattr(ocore, "list_optimization_configs", lambda *_: [tmp_path / "job.yaml"])
+
+    def reject(hip):
+        assert hip == tmp_path
+        raise ImportError("wrong rocisa")
+
+    monkeypatch.setattr(ocore, "require_tuning_checkout", reject)
+    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_kw: pytest.fail("unexpected build"))
+    with pytest.raises(ImportError, match="wrong rocisa"):
+        ocore.run(tmp_path, tmp_path)
 
 
 def test_gpu_targets_from_configs_reads_architecture_name(tmp_path: Path) -> None:
@@ -123,14 +141,16 @@ def test_run_passes_gpu_targets_from_configs(monkeypatch: pytest.MonkeyPatch, tm
 
 def test_run_worker_flow_updates_config_and_timing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
-    (hip / "tensilelite/tensilelite/bin").mkdir(parents=True)
+    (hip / "tensilelite").mkdir(parents=True)
     tuning = tmp_path / "tuning"
     tuning.mkdir()
     cfg = tuning / "job_1.yaml"
     cfg.write_text("Device: 0\n", encoding="utf-8")
 
     monkeypatch.setattr(ocore, "list_optimization_configs", lambda _p, *_a: [str(cfg)])
-    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: None)
+    client = tmp_path / "build with spaces" / "tensilelite-client"
+    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: client)
+    monkeypatch.setenv("TENSILELITE_CLIENT", str(tmp_path / "other-client"))
     monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
     state = {"n": 0}
 
@@ -149,7 +169,11 @@ def test_run_worker_flow_updates_config_and_timing(monkeypatch: pytest.MonkeyPat
         def __init__(self):
             self.returncode = 0
 
-    monkeypatch.setattr(ocore.subprocess, "Popen", lambda *a, **k: _Proc())
+    def popen(*_a, env, **_k):
+        assert env["TENSILELITE_CLIENT"] == str(client)
+        return _Proc()
+
+    monkeypatch.setattr(ocore.subprocess, "Popen", popen)
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):
@@ -408,7 +432,7 @@ def test_run_worker_running_state_and_nonzero_subprocess(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     hip = tmp_path / "hip"
-    (hip / "tensilelite/tensilelite/bin").mkdir(parents=True)
+    (hip / "tensilelite").mkdir(parents=True)
     tuning = tmp_path / "tuning"
     tuning.mkdir()
     cfg = tuning / "job_3.yaml"

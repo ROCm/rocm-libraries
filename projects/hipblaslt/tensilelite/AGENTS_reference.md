@@ -8,14 +8,15 @@ Supplementary reference for `AGENTS.md` — load this when you need test command
 # Full test suite (builds client + runs all common tests)
 tox -e py3 -- tensilelite/Tests -m common
 
-# Python unit tests only (skips the long client build; requires a prior build)
+# Python unit tests (tox builds and binds the client)
 tox -e unit -- tensilelite/Tests/unit
 
 # Run a specific test category
 tox -e py3 -- tensilelite/Tests -m gemm
 
-# Run a single test directly (after a prior `invoke build-client`)
-tensilelite/bin/Tensile tensilelite/Tests/common/exception/<test>.yaml tensile-out
+# Run a single test directly after building and binding the client
+invoke configure-client --build-dir build_tmp
+python -m tensilelite run tensilelite/Tests/common/exception/<test>.yaml tensile-out
 ```
 
 ## Custom CMake Build
@@ -24,9 +25,10 @@ tensilelite/bin/Tensile tensilelite/Tests/common/exception/<test>.yaml tensile-o
 cmake --preset tensilelite -S .. -B my-custom-build
 cmake --build my-custom-build --parallel
 
-# Run test with custom client path
-tensilelite/bin/Tensile tensilelite/Tests/common/<test>.yaml tensile-out \
-    --prebuilt-client=my-custom-build/tensilelite-client/tensilelite-client
+# Run a test with a custom client path
+python -m tensilelite_configure_client \
+    --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
+python -m tensilelite run tensilelite/Tests/common/<test>.yaml tensile-out
 
 # Build with custom args (e.g., Debug + specific GPU)
 TENSILELITE_CLIENT_ARGS="--build-type Debug --gpu-targets gfx90a --clean" tox -e py3 -- tensilelite/Tests -m common
@@ -64,12 +66,16 @@ make co TENSILE_OUT=tensile-out ARCH="gfx1100" WAVE=32  # gfx11 explicit
 
 `scripts/memwatch.py` runs a command and samples RSS/PSS/USS of every process in
 its tree from `/proc` (parent, joblib workers, assembler, linker, bundler),
-reporting peaks per process class and per build phase. Use it around the exact
-`TensileCreateLibrary` command cmake prints as "Device lib build command":
+reporting peaks per process class and per build phase. Run the build with
+`cmake --build <build-dir> --verbose` and look for the actual `create-library`
+invocation. The configure-time "Device lib build command" is a diagnostic: it
+can contain unevaluated CMake expressions and omit shell quoting. Wrap the
+generator invocation with memwatch, keeping its environment settings, staged
+Python, quoted arguments, and working directory:
 
 ```bash
-python scripts/memwatch.py --out mem.json --csv timeline.csv --log tcl.log -- \
-    python -m tensilelite.create_library --architecture=gfx942 ... <logic> <out> HIP
+/path/to/python /path/to/scripts/memwatch.py --out mem.json --csv timeline.csv --log tcl.log -- \
+    cmake -E env ... "/path/to/staged python" -m tensilelite create-library ...
 ```
 
 Summed PSS is the number to compare: summed RSS double-counts pages shared

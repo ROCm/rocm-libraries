@@ -8,7 +8,7 @@ import geko.device as device
 from geko import logger
 from geko.paths import resolve_hipblaslt_path
 from geko.pipeline import run_optimize
-from geko.utils import ensure_tensile_importable, parse_devices
+from geko.utils import parse_devices
 
 
 def main() -> None:
@@ -154,9 +154,6 @@ def main() -> None:
     hipblaslt_path = resolve_hipblaslt_path(
         explicit=args.hipblaslt, anchor=__file__, require_built=True
     )
-    # Bind this run to the hipBLASLt clone named on the command line, not to
-    # whatever PYTHONPATH the shell happens to export.
-    ensure_tensile_importable(hipblaslt_path)
 
     run_optimize(
         hipblaslt_path,

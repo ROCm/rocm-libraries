@@ -242,7 +242,7 @@ def test_run_configure_rejects_mx_on_unsupported_arch(monkeypatch: pytest.Monkey
         "summarize",
         lambda *_args, **kwargs: (pd.DataFrame(), pd.DataFrame([{"M": 16}])),
     )
-    gt = GemmType.from_tensile("T", "N", "F8", "S", "S")
+    gt = GemmType.from_tensilelite("T", "N", "F8", "S", "S")
     gc = GemmConfig(gt, [[256, 256, 1, 256]], mx=True)
     monkeypatch.setattr(pipeline, "gemm_configs_from_gemm_dataframe", lambda _df: [gc])
 
@@ -697,6 +697,7 @@ def test_run_optimize_requires_optimizations_dir(tmp_path: Path) -> None:
 
 
 def test_run_optimize_raises_for_no_completed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -719,22 +720,11 @@ def test_run_optimize_raises_for_no_completed(monkeypatch: pytest.MonkeyPatch, t
         pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
 
 
-def test_run_optimize_rejects_a_missing_codec_before_tuning(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("checkout_ok", [False, True])
+def test_run_optimize_checks_installation_before_tuning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, checkout_ok: bool
 ) -> None:
-    """A missing tensilelite package fails before cleanup and before optim.run.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-        tmp_path: Pytest temporary-directory fixture.
-
-    Returns:
-        None.
-
-    Raises:
-        AssertionError: If the import error is not raised, optim.run is
-            called, or a stale artifact is removed.
-    """
+    """A checkout mismatch or missing codec fails before cleanup and tuning."""
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -755,8 +745,14 @@ def test_run_optimize_rejects_a_missing_codec_before_tuning(
     run = MagicMock()
     monkeypatch.setattr(pipeline.optim, "run", run)
     remove_codec(monkeypatch)
+    if checkout_ok:
+        monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
+    else:
+        monkeypatch.setattr(
+            pipeline, "require_tuning_checkout", MagicMock(side_effect=ImportError("wrong checkout"))
+        )
 
-    with pytest.raises(ImportError, match="needs the tensilelite package"):
+    with pytest.raises(ImportError, match="needs the tensilelite package" if checkout_ok else "wrong checkout"):
         pipeline.run_optimize(str(hip), workdir=str(workdir), devices=[0])
 
     run.assert_not_called()
@@ -764,6 +760,7 @@ def test_run_optimize_rejects_a_missing_codec_before_tuning(
 
 
 def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -798,6 +795,7 @@ def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -831,6 +829,7 @@ def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.Monkey
 
 
 def test_run_optimize_skips_cleanup_when_not_needed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
