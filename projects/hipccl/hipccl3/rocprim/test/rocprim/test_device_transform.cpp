@@ -715,6 +715,79 @@ TYPED_TEST(RocprimDeviceTransformTests, Generate)
     }
 }
 
+// Function object with a variadic operator() and an explicit return type, like the one returned
+// by cuda::proclaim_return_type. Type traits report it as invocable with any arguments, but it
+// only compiles when called with the arguments Function expects.
+template<class T, class Function>
+struct variadic_op
+{
+    Function op;
+
+    template<class... Args>
+    __device__ __host__
+    inline T operator()(Args&&... args) const
+    {
+        return op(std::forward<Args>(args)...);
+    }
+};
+
+TEST(RocprimDeviceTransformTests, VariadicOperator)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T = int;
+
+    const auto transform_op = variadic_op<T, transform<T>>{};
+    const auto predicate    = variadic_op<bool, predicate_t<T>>{};
+    const auto generate_op  = variadic_op<T, generate<T>>{generate<T>{T(42)}};
+
+    for(size_t size : {size_t(1), size_t(1000), size_t(1 << 20) + 7})
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+        std::vector<T> input = test_utils::get_random_data_wrapped<T>(size, 1, 100, size);
+
+        std::vector<T> expected(size);
+        std::transform(input.begin(), input.end(), expected.begin(), transform<T>());
+
+        std::vector<T> expected_predicate(size);
+        std::transform(input.begin(),
+                       input.end(),
+                       expected_predicate.begin(),
+                       [&](const T value) { return predicate(value) ? transform_op(value) : value; });
+
+        common::device_ptr<T> d_input(input);
+        common::device_ptr<T> d_output(size);
+        common::device_ptr<T> d_output_iterator(size);
+        common::device_ptr<T> d_output_predicate(input);
+        common::device_ptr<T> d_output_generate(size);
+
+        HIP_CHECK(rocprim::transform(d_input.get(), d_output.get(), size, transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     test_utils::wrap_in_identity_iterator<true>(
+                                         d_output_iterator.get()),
+                                     size,
+                                     transform_op));
+        HIP_CHECK(rocprim::transform(d_input.get(),
+                                     d_output_predicate.get(),
+                                     size,
+                                     predicate,
+                                     transform_op));
+        HIP_CHECK(rocprim::generate(d_output_generate.get(), size, generate_op));
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(d_output_iterator.load(), expected));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_predicate.load(), expected_predicate));
+        ASSERT_NO_FATAL_FAILURE(
+            test_utils::assert_eq(d_output_generate.load(), std::vector<T>(size, T(42))));
+    }
+}
+
 template<class T>
 struct flag_expected_op_t
 {
