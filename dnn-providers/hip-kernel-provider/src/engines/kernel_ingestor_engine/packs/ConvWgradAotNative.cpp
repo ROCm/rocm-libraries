@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotTail.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -494,40 +495,6 @@ conv_nchw::Staging
                                  wgrad::tensorBytes(p, g, 2));
 }
 
-/// The NCHW tail source of @p plan's last step when that step is the two-stage reduce and
-/// @p staging fuses its fold with dW's transpose (conv_nchw::wgradFoldTailSource); a
-/// ws-store plan's tail folds only the plan->wsStoreSlabs slabs Stage 1 wrote.
-std::optional<conv_nchw::TailSource> reduceTailSource(const wgrad::Plan& plan,
-                                                      const conv_nchw::Staging& staging,
-                                                      int64_t reduceWsReplicas,
-                                                      const std::string& dtype)
-{
-    if(plan.steps.empty() || plan.steps.back().kernel != wgrad::PlanKernel::HELPER_REDUCE
-       || plan.steps.back().abi != wgrad::Abi::WGRAD_REDUCE || plan.steps.back().values.size() != 5
-       || reduceWsReplicas <= 0)
-    {
-        return std::nullopt;
-    }
-    const auto& values = plan.steps.back().values;
-    auto source = conv_nchw::wgradFoldTailSource(
-        staging, reduceWsReplicas, values[0], values[1], values[4], dtype == "bf16");
-    if(source && plan.wsStoreSlabs > 0)
-    {
-        source->slabs = plan.wsStoreSlabs;
-    }
-    return source;
-}
-
-/// Whether @p plan is a ws-store plan whose reduce fuses into dW's NCHW tail.
-bool wsStoreFoldTail(const wgrad::Plan& plan,
-                     const conv_nchw::Staging& staging,
-                     int64_t reduceWsReplicas,
-                     const std::string& dtype)
-{
-    return plan.wsStoreSlabs > 0
-           && reduceTailSource(plan, staging, reduceWsReplicas, dtype).has_value();
-}
-
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
 struct StagedPlan
 {
@@ -613,10 +580,15 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A ws-store plan whose reduce fuses into dW's NCHW tail: the tail folds exactly the
+    // A ws-store plan whose reduce runs as dW's NCHW tail: the tail folds exactly the
     // plan->wsStoreSlabs slabs Stage 1 wrote whole, so the workspace needs no zero fill.
     // Decided here, with the staging, so the matcher's plan and prepare()'s agree.
-    if(wsStoreFoldTail(*plan, staging, reduceWsReplicas, prepared.instance->dtype))
+    if(wgrad::wsStoreFoldTail(*plan,
+                              staging,
+                              reduceWsReplicas,
+                              prepared.instance->dtype,
+                              ENGINE_NAME,
+                              archiveOf(kernel)))
     {
         plan->zeroWs = false;
     }
@@ -888,11 +860,18 @@ public:
         {
             tailPlan.steps = {steps.back().step};
         }
-        if(const auto source = reduceTailSource(
+        if(const auto source = wgrad::reduceTailSource(
                tailPlan, staged->staging, reduceWsReplicas, prepared.instance->dtype))
         {
             tail = conv_nchw::prepareTail(
                 _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
+        }
+        // A ws-store plan that launches fewer slabs than the workspace holds and has no tail
+        // (wgrad::wsStoreFoldTail refused it, or the tail kernel left the registry since
+        // matching): the plain reduce folds every slab, so the unwritten ones must read zero.
+        if(!tail && plan->wsStoreSlabs > 0 && plan->wsStoreSlabs < reduceWsReplicas)
+        {
+            plan->zeroWs = true;
         }
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.

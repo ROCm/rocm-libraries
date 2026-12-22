@@ -10,12 +10,16 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvWgradTestCatalog.hpp"
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotTail.hpp"
+#endif
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvAotShippedCatalog.hpp"
@@ -344,6 +348,73 @@ TEST(TestGfx950ConvWgradLabelPlans, Bf16WsStoreServesStridedProblemsOnly)
     ASSERT_TRUE(wgrad::instancePlan(unit, *twoStage));
     EXPECT_FALSE(wgrad::instancePlan(unit, wsStore));
 }
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+/// The KCYX dW copy the engine stages for @p plan of @p p (dY and X NHWC), as stagingOf.
+hip_kernel_provider::kernel_ingestor_engine::conv_nchw::Staging kcyxStaging(const wgrad::Problem& p,
+                                                                            const wgrad::Plan& plan)
+{
+    namespace conv_nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+    using hip_kernel_provider::kernel_ingestor_engine::conv_aot::Layout;
+    const auto g = wgrad::deriveGeometry(p);
+    EXPECT_TRUE(g);
+    return conv_nchw::stageWgrad(plan.workspaceBytes(),
+                                 {Layout::NHWC, Layout::NHWC, Layout::NCHW},
+                                 {p.n, p.c, p.k, g->cpg, g->ho * g->wo, p.hi * p.wi, p.y * p.x},
+                                 wgrad::tensorBytes(p, *g, 2));
+}
+
+/// A ws-store plan launched at fewer slabs than its workspace holds drops its zero fill
+/// only when its reduce really runs as dW's NCHW tail (the tail folds just the launched
+/// slabs). When the archive ships no ConvNchwTail, or the tail refuses dW (a K = C = 512
+/// 3x3 dW is past TAIL_MAX_ELEMENTS), the plain reduce folds every slab and the zero fill
+/// stays.
+TEST(TestGfx950ConvWgradLabelPlans, WsStoreDropsItsZeroFillOnlyWhenTheTailRuns)
+{
+    namespace conv_nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+    using hipdnn_plugin_sdk::ingestor::KernelDefinition;
+    using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
+    const wgrad::Problem small{32, 64, 64, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1, 1};
+    const wgrad::Problem large{32, 56, 56, 512, 512, 3, 3, 2, 2, 1, 1, 1, 1, 1};
+    const auto twoStage = deepTwoStage("fp16", large);
+    ASSERT_TRUE(twoStage) << "no two-stage instance splits the large reduction past 4";
+    auto wsStore = *twoStage;
+    wsStore.implicit->wsStore = true;
+    wsStore.implicit->wsReplicas = 64;
+
+    // A ConvNchwTail kernel filed for a test engine in its own archive.
+    constexpr std::string_view ENGINE = "test:Gfx950ConvWgradWsStoreTail";
+    KernelDefinition tailKernel;
+    tailKernel.source.kind = KernelSourceKind::KPACK;
+    tailKernel.source.library = "test_gfx950_conv_wgrad_ws_store_tail.kpack";
+    tailKernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    tailKernel.metadata["pipeline"] = std::string("tail");
+    tailKernel.metadata["vector_size_a"] = int64_t{8};
+    tailKernel.metadata["wave_size"] = int64_t{64};
+    tailKernel.kernelId[0] = 0x72;
+    ASSERT_TRUE(conv_nchw::fileTranspose(ENGINE, 64, tailKernel));
+    const auto archive = conv_nchw::archiveOf(tailKernel);
+
+    for(const auto& [p, tailRuns] : {std::pair{small, true}, std::pair{large, false}})
+    {
+        const auto plan = wgrad::instancePlan(p, wsStore);
+        ASSERT_TRUE(plan);
+        const auto replicas = wgrad::helperExtras(p, wsStore).second;
+        ASSERT_GT(plan->wsStoreSlabs, 0);
+        ASSERT_LT(plan->wsStoreSlabs, replicas) << "the plan must leave slabs unwritten";
+        EXPECT_TRUE(plan->zeroWs);
+        const auto staging = kcyxStaging(p, *plan);
+        // The reduce fuses with dW's transpose either way; only the tail decides.
+        ASSERT_TRUE(wgrad::reduceTailSource(*plan, staging, replicas, "fp16"));
+        // No ConvNchwTail in the archive: the plain reduce runs.
+        EXPECT_FALSE(wgrad::wsStoreFoldTail(
+            *plan, staging, replicas, "fp16", "test:NoTail", "no_tail.kpack"));
+        EXPECT_EQ(wgrad::wsStoreFoldTail(*plan, staging, replicas, "fp16", ENGINE, archive),
+                  tailRuns)
+            << "K = C = " << p.k;
+    }
+}
+#endif
 
 TEST(TestGfx950ConvWgradLabelPlans, WsStoreAndCappedInstancesAreNotSliced)
 {
