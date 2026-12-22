@@ -112,7 +112,8 @@ _VARIANTS = tuple(_VARIANT_DEFAULTS)
 
 
 def _daily_seed() -> int:
-    return int(hashlib.md5(date.today().isoformat().encode()).hexdigest(), 16) % (2**31)
+    digest = hashlib.md5(date.today().isoformat().encode(), usedforsecurity=False)
+    return int(digest.hexdigest(), 16) % (2**31)
 
 
 def _sample(strata: dict, budget: int, seed: int) -> list:
