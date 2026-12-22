@@ -936,9 +936,6 @@ def build_kernel(cfg, with_prefetch=False):
         if cfg.saddr:
             w.sgprs[f"GL2PrefetchBase{t.tc}"] = w.sgprPool.checkOutAligned(
                 2, 2, f"GL2PrefetchBase{t.tc}", preventOverflow=False)
-        if cfg.pad_guard:
-            w.sgprs[f"GL2PrefetchSlots{t.tc}"] = w.sgprPool.checkOut(
-                1, f"GL2PrefetchSlots{t.tc}", preventOverflow=False)
         if cfg.batched:    # batch stride Stride{tc}K (index 2 -> 'K')
             w.sgprs[f"Stride{t.tc}K"] = w.sgprPool.checkOut(1, f"Stride{t.tc}K", preventOverflow=False)
 
@@ -981,14 +978,17 @@ def build_kernel(cfg, with_prefetch=False):
         for i in range(tp["gl2nl"]):
             name = f"GL2PrefetchAddr{t.tc}_{i}"
             vgpr_sets[name] = w.vgprPool.checkOutAligned(n_addr, n_addr, name, preventOverflow=False)
+        if GL2PrefetchLoad.runtimeSlotGuard(kernel, tp):
+            w.sgprs[f"GL2PrefetchSlots{t.tc}"] = w.sgprPool.checkOut(
+                1, f"GL2PrefetchSlots{t.tc}", preventOverflow=False)
         tps.append((t, tp))
+    guarded = [(t, tp) for t, tp in tps if f"GL2PrefetchSlots{t.tc}" in w.sgprs]
 
     # output elements written by one workgroup (used to shift per-wg regions);
     # each of the n_stages re-exports every tensor's loads.
     n_stages = cfg.n_inc + 1
     n_out_per_wg = n_stages * sum(cfg.num_threads * tp["gl2nl"] for _, tp in tps)
-    if cfg.pad_guard:
-        n_out_per_wg += len(tps)   # one GL2PrefetchSlots{tc} word per tensor
+    n_out_per_wg += len(guarded)   # one GL2PrefetchSlots{tc} word per guarded tensor
 
     # ---- body: setIncrement (all), then calculateStartAddr (each), then the
     # guarded skipPGR. calculateStartAddr folds in the base Address{tc} and the
@@ -1182,8 +1182,8 @@ def build_kernel(cfg, with_prefetch=False):
             export_tensor(t, tp, region)
             layout.append((t, num_loads, stage, region))
             region += cfg.num_threads * num_loads
-    if cfg.pad_guard:
-        for t, tp in tps:
+    if guarded:
+        for t, tp in guarded:
             epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (val, w.sgprs[f"GL2PrefetchSlots{t.tc}"])))
             epi.add(TextBlock("  v_mov_b32 v%d, %d\n" % (off, region)))
             if cfg.n_regions > 1:

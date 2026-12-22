@@ -502,6 +502,10 @@ class GL2PrefetchLoad(GL2Prefetch):
         """
         shapes = tp["gl2Shapes"]
         values = {"last": {cd: g["nc"] - 1 for cd, g in shapes.items()}}
+        if tp["gl2nl"] > 1:
+            tileExtent = lambda cd: cd[tp["idx"]]
+            assert all(g["nc"] % tileExtent(cd) == 0 for cd, g in shapes.items())
+            values["tileStep"] = {cd: ceil(g["nc"] // tileExtent(cd) / g["nl"]) for cd, g in shapes.items()}
         if any(g["shiftBits"] for g in shapes.values()):
             values["shiftBits"] = {cd: g["shiftBits"] for cd, g in shapes.items()}
         if GL2PrefetchLoad.runtimeSlotGuard(kernel, tp):
@@ -519,9 +523,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         """The first cooperative chunk of every instruction, for the launched cluster shape.
 
         The static path's arithmetic with the shape read from TTMP6, except that instructions
-        step by the cluster's thread count instead of ceil(nc / nl), which varies with both
-        extents. They still cover the block (nl * threads >= nc), and the static path emits a
-        single instruction whenever the step matters for neither. At GSU 1 the workgroup's
+        step by tileWGs * ceil(nc / tileWGs / nl) instead of ceil(nc / nl). nl depends only on
+        the share extent, so the second factor is a one-axis value; the step is at most
+        tileWGs - 1 chunks longer and still fits in the cluster's threads. At GSU 1 the workgroup's
         position in TTMP6 is WorkGroup{0,1} % ClusterDim (ClusterAIDRemap keeps it). Leaves
         the cluster-local tile index in tmpSgprRes + 3, as the static path does.
         """
@@ -561,11 +565,10 @@ class GL2PrefetchLoad(GL2Prefetch):
                 mod.add(VLShiftRightB32(vgpr(vgprAddrName0), sgpr(t2), vgpr(vgprAddrName0), \
                     comment="shift inactive index"))
             if nl > 1:
-                mod.add(SAddU32(dst=sgpr(t0), src0=sgpr(u[tIdx]), src1=1, comment="tileWGs"))
-                mod.add(SAddU32(dst=sgpr(t1), src0=sgpr(u[1 - tIdx]), src1=1, comment="shareWGs"))
-                mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=sgpr(t1), comment="cluster WGs"))
-                mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=kernel["NumThreads"], \
-                    comment="inst step = cluster threads"))
+                mod.add(emit("tileStep", t0))
+                mod.add(SAddU32(dst=sgpr(t1), src0=sgpr(u[tIdx]), src1=1, comment="tileWGs"))
+                mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=sgpr(t1), \
+                    comment="inst step = tileWGs * ceil(chunks per tile / insts)"))
                 for i in range(1, nl):
                     mod.add(VAddU32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i-1}"), \
                         sgpr(t0), comment="inst index"))

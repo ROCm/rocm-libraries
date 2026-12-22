@@ -1830,8 +1830,10 @@ class KernelWriterAssembly(KernelWriter):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
       # Prefetch instructions the launched cluster shape needs (GL2PrefetchLoad.issueLoad).
-      if kernel["PrefetchGL2PadGuard"]:
-        for tc in gl2Tensors:
+      gl2States = {"A": self.states.a, "B": self.states.b, "MXSA": self.states.mxsa,
+                   "MXSB": self.states.mxsb, "Metadata": self.states.m}
+      for tc in gl2Tensors:
+        if gl2States[tc].gl2SlotGuard:
           module.add(self.defineSgpr(f"GL2PrefetchSlots{tc}", 1))
 
     if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
@@ -28636,6 +28638,7 @@ class KernelWriterAssembly(KernelWriter):
       tpList.append((self.states.m, tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]))
     for stateObj, tP in tpList:
       stateObj.startVgprGL2PrefetchAddr = vgprIdx
+      stateObj.gl2SlotGuard = GL2PrefetchLoad.runtimeSlotGuard(kernel, tP)
       vgprIdx += tP["gl2nl"] * numAddrVgpr
     return vgprIdx
   

@@ -210,6 +210,7 @@ class ABMatrixInfo(MatrixInfo):
   gRDtlSwizzlePerpBlockSize: int    = -1
   gRDtlSwizzleParaBlockSize: int    = -1
   startVgprGL2PrefetchAddr: int = -1
+  gl2SlotGuard: bool = False  # GL2PrefetchLoad.runtimeSlotGuard: needs GL2PrefetchSlots{tc}
 
 # States
 @dataclass(frozen=True)
