@@ -609,9 +609,9 @@ namespace
             last_use        = other.last_use;
         }
 
-        hipblaslt_plan(const hipblaslt_plan&)            = delete;
+        hipblaslt_plan(const hipblaslt_plan&) = delete;
         hipblaslt_plan& operator=(const hipblaslt_plan&) = delete;
-        hipblaslt_plan& operator=(hipblaslt_plan&&)      = delete;
+        hipblaslt_plan& operator=(hipblaslt_plan&&) = delete;
 
         // Destroys the objects and leaves the plan without any. An error goes to status.
         void reset(rocblas_status& status)
