@@ -73,12 +73,12 @@ def test_a_logic_emit_derives_its_solutions_under_its_overrides(monkeypatch):
 
     seen = []
     monkeypatch.setattr(codegen_harness, "_solutions_from_logic_unguarded",
-                        lambda path: seen.append(globalParameters.get("StinkyTofuGirFrameMode")))
+                        lambda path: seen.append(globalParameters.get("StinkyTofuMemTokenDumpDir")))
     monkeypatch.setattr(run, "generateKernelObjectsFromSolutions", lambda solutions: [])
     assert codegen_harness.emit_kernels_from_logic(
-        "logic.yaml", global_overrides={"StinkyTofuGirFrameMode": "observe"}) == []
-    assert seen == ["observe"]
-    assert not globalParameters.get("StinkyTofuGirFrameMode")
+        "logic.yaml", global_overrides={"StinkyTofuMemTokenDumpDir": "dumps"}) == []
+    assert seen == ["dumps"]
+    assert not globalParameters.get("StinkyTofuMemTokenDumpDir")
 
 
 def _kernel(name, **fields):
