@@ -62,7 +62,7 @@ A test skips only for one of these reasons. It prints the reason and exits 77 (`
 
 | # | Skip | Example |
 |---|---|---|
-| S1 | The GPU's family does not apply to a family-specific test | a WMMA test on a CDNA GPU; an unknown target is a failure |
+| S1 | The GPU's family does not apply to a family-specific test | a WMMA test on a CDNA GPU; an HKP staged-catalog test in an install that carries none of the catalog's family shards; an unknown target is a failure |
 | S2 | A platform stub: the test cannot run on this platform | Linux-only tests on Windows (`jitkc_linux_only_test`) |
 | S3 | A named sub-check cannot run here, and the rest of the test passes | `/proc/locks` on Windows; the build-id git case outside a git checkout |
 

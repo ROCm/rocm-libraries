@@ -213,6 +213,11 @@ engine's `NAME` upper-cased.
 | `HKP_JITKC_ENGINES_DIR` | The product engine tree root, `src/engines/jitkc` (absolute). |
 | `HKP_JITKC_ENGINE_DIR_<NAME>` | The directory of the engine's `hkp_engine.cmake` (absolute). |
 | `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog is staged for, comma-separated; empty when none. |
+| `HKP_JITKC_TEST_DATA_RELDIR` | The test data directory, relative to the test binary: `test_kernels/<kernel>` (jitKC's `rownorm` and `vadd` test kernels, from the package's `JITKC_TEST_KERNELS_DIR`) and `engines/<engine>/kernels` (each engine's `kernels/`). It is staged into the test descriptor tree, which installs beside the binary, so the tests read the same files in the build tree and in an install. Missing data fails the test. |
+
+Tests of the staged catalog read the product root beside the binary. They cover each arch in
+`HKP_JITKC_AOT_ARCHS_<NAME>` whose shard that root carries: an install split by GPU family carries only its own
+family's shards.
 
 The binary also gets `JitkcTestEnvironment.cpp`, a GoogleTest environment. Before the first test it sets
 `JITKC_WORKER_PATH` to the `jitkc-worker` staged beside the plugin, unless the caller set it.

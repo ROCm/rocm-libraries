@@ -29,6 +29,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <jitkc/jitkc.h>
 
+#include "TestDescriptorRoot.hpp"
 #include "engines/jitkc/adapter/JitkcKernelCode.hpp"
 
 /**
@@ -37,9 +38,9 @@
  *        `jitkc_descriptor` runs its shipped object for an unfused plan on its target and is
  *        JIT-compiled from its descriptor otherwise; a `jitkc` UKD is always JIT-compiled.
  *
- * These host cases use rownorm, a test kernel of jitkc that no engine ships, from the test-kernel
- * directory the jitkc package exports (JITKC_TEST_KERNELS_DIR, as HKP_JITKC_TEST_KERNELS_DIR), and
- * never load code. The device cases run on jitkc:rmsnorm's objects in the product root
+ * These host cases use rownorm, a test kernel of jitkc that no engine ships, from the copy of the
+ * jitkc package's test kernels the provider stages beside this binary (HKP_JITKC_TEST_DATA_RELDIR,
+ * cmake/HkpJitkc.cmake), and never load code. The device cases run on jitkc:rmsnorm's objects in the product root
  * (TestJitkcRmsNorm.cpp).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -122,26 +123,25 @@ hipdnnPluginStatus_t statusOf(const std::function<void()>& call)
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-#ifdef HKP_JITKC_TEST_KERNELS_DIR
+#ifdef HKP_JITKC_TEST_DATA_RELDIR
 
-/// The rownorm descriptor's directory in the jitkc source tree, or empty when this binary
-/// runs without the source tree beside it.
+/// The directory of the rownorm descriptor staged beside this binary, in the build tree and in an
+/// install alike.
 std::filesystem::path rownormSourceDirectory()
 {
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_TEST_KERNELS_DIR) / "rownorm";
-    return std::filesystem::is_regular_file(directory / "rownorm.jitkcd.json")
-               ? directory
-               : std::filesystem::path{};
+    return hip_kernel_provider::testing::descriptorSetRoot(HKP_JITKC_TEST_DATA_RELDIR)
+           / "test_kernels" / "rownorm";
 }
 
-#define SKIP_WITHOUT_ROWNORM_SOURCE(directory)                                 \
-    do                                                                         \
-    {                                                                          \
-        if((directory).empty())                                                \
-        {                                                                      \
-            GTEST_SKIP() << "the jitkc source tree is not beside this binary"; \
-        }                                                                      \
+/// The staged copy is part of the test binary's data: without it the binary is installed wrong.
+#define REQUIRE_ROWNORM_SOURCE(directory)                                                    \
+    do                                                                                       \
+    {                                                                                        \
+        if(!std::filesystem::is_regular_file((directory) / "rownorm.jitkcd.json"))           \
+        {                                                                                    \
+            GTEST_FAIL() << "the rownorm test kernel staged beside this binary is missing: " \
+                         << (directory);                                                     \
+        }                                                                                    \
     } while(false)
 
 /// A `jitkc` UKD: one knob vector of the rownorm descriptor. The KMD fields `jitkc_*` hold
@@ -199,7 +199,7 @@ nlohmann::json defaultKnobs()
 TEST(TestJitkcPrebuilt, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     const auto problem = rownormProblem();
 
@@ -220,7 +220,7 @@ TEST(TestJitkcPrebuilt, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 TEST(TestJitkcPrebuilt, KpackEntryWithoutJitkcDescriptorIsRefused)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     auto kernel = aotDefinition(directory, 0x03, "gfx942", defaultKnobs());
     kernel.metadata["jitkc_descriptor"] = std::string();
@@ -231,7 +231,7 @@ TEST(TestJitkcPrebuilt, KpackEntryWithoutJitkcDescriptorIsRefused)
 TEST(TestJitkcPrebuilt, DescriptorOutsideTheTreeIsRefused)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     auto kernel = aotDefinition(directory, 0x04, "gfx942", defaultKnobs());
     kernel.treeRoot = directory;
@@ -249,7 +249,7 @@ TEST(TestJitkcPrebuilt, DescriptorOutsideTheTreeIsRefused)
 TEST(TestJitkcPrebuilt, MalformedArtifactIsRefused)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     for(const std::string& text :
         {std::string("not json"),
@@ -286,7 +286,7 @@ void copyRmsnormBundle(const std::filesystem::path& source, const std::filesyste
 TEST(TestJitkcPrebuilt, DescriptorReachedThroughALinkIsRefused)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree = scratch.path() / "tree";
     ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "real"));
@@ -318,7 +318,7 @@ TEST(TestJitkcPrebuilt, DescriptorReachedThroughALinkIsRefused)
 TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree = scratch.path() / "tree";
     ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "..bundle"));
@@ -336,7 +336,7 @@ TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
 TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree
         = scratch.path() / std::filesystem::path(u8"caf\u00e9-\u65e5\u672c");
@@ -353,7 +353,7 @@ TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
 TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto aot = aotDefinition(directory, 0x07, "gfx942", defaultKnobs());
     const auto jit = jitDefinition(directory, 0x08);
     for(const char* fusion : {static_cast<const char*>(nullptr), RELU_FUSION})
@@ -373,7 +373,7 @@ TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 TEST(TestJitkcPrebuilt, KeysSeparateFusionAndTarget)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto aot = aotDefinition(directory, 0x09, "gfx942", defaultKnobs());
     const std::string unfused = computeJitkcCompileKey(aot, "gfx942", nullptr);
     EXPECT_NE(unfused, computeJitkcCompileKey(aot, "gfx942", RELU_FUSION));
@@ -384,7 +384,7 @@ TEST(TestJitkcPrebuilt, KeysSeparateFusionAndTarget)
 TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     // The UKD's metadata holds a subset of the vector the object was compiled from; the key
     // and the JIT compile use the artifact's full vector.
     auto knobs = defaultKnobs();
@@ -400,7 +400,7 @@ TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
 TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     const auto aot = aotDefinition(directory, 0x0B, "gfx942", defaultKnobs());
     const auto problem = rownormProblem();
@@ -422,7 +422,7 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
     {
         const std::string missingPath = (directory / "nonexistent-jitkc-worker").string();
@@ -456,7 +456,7 @@ TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
 TEST(TestJitkcPrebuilt, MissingWorkerWithRequireJitMatchesAndFailsAtPlanBuild)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const std::string missingPath = (directory / "nonexistent-jitkc-worker-required").string();
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
         "JITKC_WORKER_PATH", missingPath);
@@ -480,7 +480,7 @@ TEST(TestJitkcPrebuilt, MissingWorkerWithRequireJitMatchesAndFailsAtPlanBuild)
 TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcunrunnable");
     const std::filesystem::path dummyWorker
         = scratch.path() / hipdnn_data_sdk::utilities::getExecutableName("dummy-jitkc-worker");
@@ -518,7 +518,7 @@ TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
 TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningKey)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
     const Context context("gfx942");
     const auto problem = rownormProblem();
@@ -557,7 +557,7 @@ TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningK
 TEST(TestJitkcPrebuilt, DeeplyNestedArtifactIsRefusedBeforeItIsParsed)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     constexpr size_t DEPTH = 200000;
     auto kernel = aotDefinition(directory, 0x30, "gfx942", defaultKnobs());
@@ -630,7 +630,7 @@ std::shared_ptr<jitkcArtifact_t> compileRownorm(const std::filesystem::path& dir
 TEST(TestJitkcPrebuilt, AZeroSizeSignatureEntryIsNoArgumentLayout)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const auto artifact = compileRownorm(directory);
     ASSERT_NE(artifact, nullptr);
     // rownorm's arguments: x, gamma, y (pointers), rows, cols (i32), eps (f32).
@@ -675,7 +675,7 @@ std::string exceptionText(const std::function<void()>& call)
 TEST(TestJitkcPrebuilt, AGenericObjectRunsPrebuiltOnAMemberWithoutCompiling)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
         "JITKC_WORKER_PATH", (directory / "nonexistent-jitkc-worker-generic").string());
     const auto problem = rownormProblem();
@@ -705,7 +705,7 @@ TEST(TestJitkcPrebuilt, AGenericObjectRunsPrebuiltOnAMemberWithoutCompiling)
 TEST(TestJitkcPrebuilt, AGenericJitEntryCompilesForTheGenericTarget)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx1101");
     auto jit = jitDefinition(directory, 0x31);
     jit.arch = {"gfx11-generic"};
@@ -728,7 +728,7 @@ TEST(TestJitkcPrebuilt, AGenericJitEntryCompilesForTheGenericTarget)
 TEST(TestJitkcPrebuilt, AFusedGenericObjectCompilesForTheGenericTarget)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx1101");
     const auto generic = aotDefinition(directory, 0x32, "gfx11-generic", defaultKnobs());
     const std::string why
@@ -742,7 +742,7 @@ TEST(TestJitkcPrebuilt, AFusedGenericObjectCompilesForTheGenericTarget)
 TEST(TestJitkcPrebuilt, AJitEntryNamingTheProcessorCompilesForTheProcessor)
 {
     const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx1101");
     auto both = jitDefinition(directory, 0x33);
     both.arch = {"gfx11-generic", "gfx1101"};
@@ -752,7 +752,7 @@ TEST(TestJitkcPrebuilt, AJitEntryNamingTheProcessorCompilesForTheProcessor)
     EXPECT_EQ(jitkcInstanceTarget(context.get(), any), "gfx1101");
 }
 
-#endif // HKP_JITKC_TEST_KERNELS_DIR
+#endif // HKP_JITKC_TEST_DATA_RELDIR
 
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

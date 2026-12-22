@@ -448,6 +448,44 @@ macro(hkp_jitkc_configure)
     message(STATUS "hkp: jitkc engines: ${_hkp_jitkc_engine_count}; ${_hkp_jitkc_pack_count} pack(s)")
 endmacro()
 
+# _hkp_jitkc_stage_test_data()
+#   The files the jitkc test cases read, copied into jitkc/ of the provider's test descriptor tree, which the
+#   provider installs beside the test binary: jitkc's test kernels rownorm and vadd as test_kernels/<kernel>, from
+#   the package (JITKC_TEST_KERNELS_DIR), and each engine's kernels/ directory as engines/<engine>/kernels. The
+#   tests find them from their own binary (HKP_JITKC_TEST_DATA_RELDIR), so they read the same files in the build
+#   tree and in an install, where no source tree is beside the binary. Adds the target hkp_jitkc_test_data.
+function(_hkp_jitkc_stage_test_data)
+    set(_data "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/jitkc")
+    set(_copies "")
+    set(_inputs "")
+    foreach(_kernel IN ITEMS rownorm vadd)
+        file(GLOB _files CONFIGURE_DEPENDS "${JITKC_TEST_KERNELS_DIR}/${_kernel}/*")
+        if(NOT _files)
+            message(FATAL_ERROR "hkp: jitkc's test kernel ${_kernel} is missing from ${JITKC_TEST_KERNELS_DIR}")
+        endif()
+        list(APPEND _inputs ${_files})
+        list(APPEND _copies COMMAND "${CMAKE_COMMAND}" -E copy_directory "${JITKC_TEST_KERNELS_DIR}/${_kernel}"
+             "${_data}/test_kernels/${_kernel}")
+    endforeach()
+    foreach(_name IN LISTS HKP_JITKC_ENGINES)
+        set(_kernels "${HKP_JITKC_ENGINE_DIR_${_name}}/kernels")
+        file(GLOB_RECURSE _files CONFIGURE_DEPENDS "${_kernels}/*")
+        list(APPEND _inputs ${_files})
+        list(APPEND _copies COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_kernels}" "${_data}/engines/${_name}/kernels")
+    endforeach()
+    # The stamp lives outside the tree that installs.
+    set(_stamp "${PROJECT_BINARY_DIR}/jitkc_test_data.stamp")
+    add_custom_command(
+        OUTPUT "${_stamp}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_data}"
+        ${_copies}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
+        DEPENDS ${_inputs}
+        COMMENT "hkp: staging the jitkc test data into ${_data}"
+        VERBATIM)
+    add_custom_target(hkp_jitkc_test_data DEPENDS "${_stamp}" COMMENT "hkp: jitkc test data staged")
+endfunction()
+
 # _hkp_jitkc_add_tests()
 #   The jitkc tests of hip_kernel_provider_tests: every Test*.cpp and JitkcTestEnvironment.cpp under
 #   src/tests/engines/jitkc, the engines' definitions (_hkp_jitkc_engine_test_definitions), and their CTest
@@ -467,11 +505,13 @@ function(_hkp_jitkc_add_tests)
     target_sources(hip_kernel_provider_tests PRIVATE ${_sources})
     _hkp_jitkc_engine_test_definitions(hip_kernel_provider_tests)
     # The offset from the test binary to the plugin engine directory, where jitkc-worker is staged
-    # (JitkcTestEnvironment.cpp), and jitkc's own test kernels, from the package (TestJitkcPrebuilt.cpp).
+    # (JitkcTestEnvironment.cpp), and the offset to the test data the jitkc cases read (_hkp_jitkc_stage_test_data).
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}"
-        HKP_JITKC_TEST_KERNELS_DIR="${JITKC_TEST_KERNELS_DIR}")
-    add_dependencies(hip_kernel_provider_tests hip_kernel_provider_jitkc_worker ${HKP_JITKC_STAGE_TARGETS})
+        HKP_JITKC_TEST_DATA_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/jitkc")
+    _hkp_jitkc_stage_test_data()
+    add_dependencies(hip_kernel_provider_tests hip_kernel_provider_jitkc_worker hkp_jitkc_test_data
+                     ${HKP_JITKC_STAGE_TARGETS})
 
     # The environment the provider's own suites of this binary run with (src/tests publishes it to src/).
     get_directory_property(_environment DIRECTORY "${HIPKERNELPROVIDER_SOURCE_DIR}/src"

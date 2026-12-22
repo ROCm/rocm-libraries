@@ -27,6 +27,7 @@
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <jitkc/jitkc.h>
 
+#include "TestDescriptorRoot.hpp"
 #include "core/Handle.hpp"
 #include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
 #include "engines/jitkc/adapter/JitkcKernelCode.hpp"
@@ -143,12 +144,14 @@ constexpr const char* DESCRIPTOR = R"json({
   "launch": {"workgroup": ["block"], "grid": ["ceil_div(n, block)"]}
 })json";
 
-/// The test descriptor and its kernel file in @p directory, or false without the test kernels.
+/// The test descriptor and its kernel file in @p directory, or false without the copy of jitkc's
+/// vadd test kernel staged beside this binary (HKP_JITKC_TEST_DATA_RELDIR, cmake/HkpJitkc.cmake).
 bool writeRankedDescriptor(const std::filesystem::path& directory)
 {
-#ifdef HKP_JITKC_TEST_KERNELS_DIR
+#ifdef HKP_JITKC_TEST_DATA_RELDIR
     const std::filesystem::path kernel
-        = std::filesystem::path(HKP_JITKC_TEST_KERNELS_DIR) / "vadd" / "vadd.jitkc";
+        = hip_kernel_provider::testing::descriptorSetRoot(HKP_JITKC_TEST_DATA_RELDIR)
+          / "test_kernels" / "vadd" / "vadd.jitkc";
     if(!std::filesystem::is_regular_file(kernel))
     {
         return false;
@@ -235,13 +238,15 @@ std::vector<std::string> rankedFor(const Context& context,
     return names;
 }
 
-#define SKIP_WITHOUT_TEST_KERNELS(written)                                                \
-    do                                                                                    \
-    {                                                                                     \
-        if(!(written))                                                                    \
-        {                                                                                 \
-            GTEST_SKIP() << "the jitkc test kernels (JITKC_TEST_KERNELS_DIR) are absent"; \
-        }                                                                                 \
+/// The staged test kernels are part of the test binary's data: without them the binary is
+/// installed wrong.
+#define REQUIRE_TEST_KERNELS(written)                                                          \
+    do                                                                                         \
+    {                                                                                          \
+        if(!(written))                                                                         \
+        {                                                                                      \
+            GTEST_FAIL() << "the jitkc vadd test kernel staged beside this binary is missing"; \
+        }                                                                                      \
     } while(false)
 
 // The rule itself: a generic entry (accepts every n), a divisibility-specific one (n % 8) and a
@@ -251,7 +256,7 @@ TEST(TestJitkcInstanceRanking, ASpecificEntryRanksBeforeAGenericOneThatAlsoServe
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcranking");
     const auto directory = scratch.path() / "tree" / "ranked";
-    SKIP_WITHOUT_TEST_KERNELS(writeRankedDescriptor(directory));
+    REQUIRE_TEST_KERNELS(writeRankedDescriptor(directory));
     const RegisteredTestEngine registered;
     const Context context("gfx942");
     const std::vector<KernelDefinition> entries{jitEntry(directory, 0x01, 1, 0, "generic"),
@@ -273,7 +278,7 @@ TEST(TestJitkcInstanceRanking, AProblemOnlyTheGenericEntryServesGetsTheGenericEn
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcranking");
     const auto directory = scratch.path() / "tree" / "ranked";
-    SKIP_WITHOUT_TEST_KERNELS(writeRankedDescriptor(directory));
+    REQUIRE_TEST_KERNELS(writeRankedDescriptor(directory));
     const RegisteredTestEngine registered;
     const Context context("gfx942");
     const std::vector<KernelDefinition> entries{jitEntry(directory, 0x01, 1, 0, "generic"),
@@ -290,7 +295,7 @@ TEST(TestJitkcInstanceRanking, AShippedObjectRanksBeforeAnEquallySpecificJitEntr
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcranking");
     const auto directory = scratch.path() / "tree" / "ranked";
-    SKIP_WITHOUT_TEST_KERNELS(writeRankedDescriptor(directory));
+    REQUIRE_TEST_KERNELS(writeRankedDescriptor(directory));
     const RegisteredTestEngine registered;
     const Context context("gfx942");
     // The JIT entry has the smaller id, which would win the ranker's last tie-break.
@@ -345,7 +350,7 @@ TEST(TestJitkcInstanceRanking, AProcessorSpecificEntryRanksBeforeAGenericTargetO
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcranking");
     const auto directory = scratch.path() / "tree" / "ranked";
-    SKIP_WITHOUT_TEST_KERNELS(writeRankedDescriptor(directory));
+    REQUIRE_TEST_KERNELS(writeRankedDescriptor(directory));
     const RegisteredTestEngine registered;
     const Context context("gfx1101");
     auto genericJit = jitEntry(directory, 0x01, 2, 0, "generic_jit");

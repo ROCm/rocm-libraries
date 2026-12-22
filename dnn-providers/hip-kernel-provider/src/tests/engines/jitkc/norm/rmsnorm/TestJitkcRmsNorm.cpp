@@ -283,29 +283,28 @@ TEST(TestJitkcRmsNorm, ComesAfterTheHandWrittenAndFlydslEnginesInEveryArrangemen
 }
 
 // ---------------------------------------------------------------------------
-// The descriptor in the engine's source tree, read by the adapter. No code loads.
+// The engine's descriptor, staged beside this binary, read by the adapter. No code loads.
 // ---------------------------------------------------------------------------
 
-#ifdef HKP_JITKC_ENGINE_DIR_RMSNORM
+#ifdef HKP_JITKC_TEST_DATA_RELDIR
 
-/// The rmsnorm descriptor's directory in the provider's source tree, or empty when this binary
-/// runs without the source tree beside it.
+/// The directory of the copy of the engine's rmsnorm descriptor staged beside this binary
+/// (cmake/HkpJitkc.cmake), in the build tree and in an install alike.
 std::filesystem::path rmsnormSourceDirectory()
 {
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_ENGINE_DIR_RMSNORM) / "kernels" / "rmsnorm";
-    return std::filesystem::is_regular_file(directory / "rmsnorm.jitkcd.json")
-               ? directory
-               : std::filesystem::path{};
+    return hip_kernel_provider::testing::descriptorSetRoot(HKP_JITKC_TEST_DATA_RELDIR) / "engines"
+           / "rmsnorm" / "kernels" / "rmsnorm";
 }
 
-#define SKIP_WITHOUT_RMSNORM_SOURCE(directory)                                      \
-    do                                                                              \
-    {                                                                               \
-        if((directory).empty())                                                     \
-        {                                                                           \
-            GTEST_SKIP() << "the provider's source tree is not beside this binary"; \
-        }                                                                           \
+/// The staged copy is part of the test binary's data: without it the binary is installed wrong.
+#define REQUIRE_RMSNORM_SOURCE(directory)                                                   \
+    do                                                                                      \
+    {                                                                                       \
+        if(!std::filesystem::is_regular_file((directory) / "rmsnorm.jitkcd.json"))          \
+        {                                                                                   \
+            GTEST_FAIL() << "the rmsnorm descriptor staged beside this binary is missing: " \
+                         << (directory);                                                    \
+        }                                                                                   \
     } while(false)
 
 nlohmann::json defaultKnobs()
@@ -361,7 +360,7 @@ KernelDefinition aotDefinition(const std::filesystem::path& directory,
 TEST(TestJitkcRmsNorm, DescriptorNamesTheEngineAndThePacksSymbols)
 {
     const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    REQUIRE_RMSNORM_SOURCE(directory);
     const auto descriptor
         = nlohmann::json::parse(std::ifstream(directory / "rmsnorm.jitkcd.json")).at("hipdnn");
     EXPECT_EQ(descriptor.at("engine").get<std::string>(), ENGINE);
@@ -371,7 +370,7 @@ TEST(TestJitkcRmsNorm, DescriptorNamesTheEngineAndThePacksSymbols)
 TEST(TestJitkcRmsNorm, JitEntryMatchesTheDefaultKnobs)
 {
     const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    REQUIRE_RMSNORM_SOURCE(directory);
     const Context context("gfx942");
     EXPECT_EQ(checkJitkcMatch(context.get(), jitDefinition(directory, 0x01), *rmsnormProblem()),
               "");
@@ -380,7 +379,7 @@ TEST(TestJitkcRmsNorm, JitEntryMatchesTheDefaultKnobs)
 TEST(TestJitkcRmsNorm, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 {
     const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    REQUIRE_RMSNORM_SOURCE(directory);
     const Context context("gfx942");
     const auto problem = rmsnormProblem();
 
@@ -401,7 +400,7 @@ TEST(TestJitkcRmsNorm, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 TEST(TestJitkcRmsNorm, ColumnsTheVectorWidthDoesNotDivideAreRefused)
 {
     const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    REQUIRE_RMSNORM_SOURCE(directory);
     const Context context("gfx942");
     const auto problem = makeJitkcArgs();
     jitkcArgsSetInt(problem.get(), "rows", 8);
@@ -409,7 +408,7 @@ TEST(TestJitkcRmsNorm, ColumnsTheVectorWidthDoesNotDivideAreRefused)
     EXPECT_NE(checkJitkcMatch(context.get(), jitDefinition(directory, 0x04), *problem), "");
 }
 
-#endif // HKP_JITKC_ENGINE_DIR_RMSNORM
+#endif // HKP_JITKC_TEST_DATA_RELDIR
 
 // ---------------------------------------------------------------------------
 // The catalog the build staged into the product root: one prebuilt object per dtype at the
@@ -441,6 +440,54 @@ std::optional<ValidatedSet<Handle>> loadStagedSet(const std::string& arch)
     return std::nullopt;
 }
 
+/// The arches the catalog compiled for whose shard the product root beside this binary carries.
+/// The build tree carries every one; an install split by GPU family (TheRock's per-family
+/// artifacts) carries its own family's shards only, so the absent ones are another family's
+/// content, not a defect. A present shard without the set fails in the test that loads it. Fails
+/// the calling test when the product root itself is missing.
+std::vector<std::string> installedCatalogArchs()
+{
+    const auto root = hip_kernel_provider::testing::descriptorSetRoot(
+        HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR);
+    std::vector<std::string> out;
+    if(!std::filesystem::is_directory(root))
+    {
+        ADD_FAILURE() << "the product root beside this binary is missing: " << root;
+        return out;
+    }
+    for(const auto& arch : catalogArchs())
+    {
+        if(std::filesystem::is_directory(root / arch))
+        {
+            out.push_back(arch);
+        }
+    }
+    return out;
+}
+
+/// Skips (testing-strategy.md S1) when the catalog compiles for no arch, or when this install
+/// carries none of the catalog's shards; otherwise sets @p archs to the installed ones.
+#define REQUIRE_INSTALLED_CATALOG_ARCHS(archs)                                           \
+    do                                                                                   \
+    {                                                                                    \
+        if(catalogArchs().empty())                                                       \
+        {                                                                                \
+            GTEST_SKIP() << "this build compiles jitkc:rmsnorm for no arch";             \
+        }                                                                                \
+        (archs) = installedCatalogArchs();                                               \
+        if(::testing::Test::HasFailure())                                                \
+        {                                                                                \
+            return;                                                                      \
+        }                                                                                \
+        if((archs).empty())                                                              \
+        {                                                                                \
+            GTEST_SKIP() << "this install carries no shard of the arches jitkc:rmsnorm " \
+                            "compiles for ("                                             \
+                         << ::testing::PrintToString(catalogArchs())                     \
+                         << "): another GPU family's content";                           \
+        }                                                                                \
+    } while(false)
+
 DeviceProperties deviceFor(const std::string& arch)
 {
     DeviceProperties properties;
@@ -456,19 +503,12 @@ TEST(TestJitkcRmsNorm, ItsPackedDescriptorsNameThePacksSymbols)
 #ifndef HKP_JITKC_AOT_ARCHS_RMSNORM
     GTEST_FAIL() << "HKP_JITKC_AOT_ARCHS_RMSNORM is not defined: jitkc:rmsnorm is not registered";
 #else
-    const std::string archs = HKP_JITKC_AOT_ARCHS_RMSNORM;
-    if(archs.empty())
-    {
-        GTEST_SKIP() << "this build compiles jitkc:rmsnorm for no arch";
-    }
+    std::vector<std::string> archs;
+    REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
     const auto root = hip_kernel_provider::testing::descriptorSetRoot(
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR);
-    size_t start = 0;
-    while(start <= archs.size())
+    for(const auto& arch : archs)
     {
-        const size_t comma = std::min(archs.find(',', start), archs.size());
-        const std::string arch = archs.substr(start, comma - start);
-        start = comma + 1;
         SCOPED_TRACE(arch);
         const auto directory = root / arch / "jitkc" / "rmsnorm";
         ASSERT_TRUE(std::filesystem::is_directory(directory)) << directory << " is missing";
@@ -500,11 +540,8 @@ TEST(TestJitkcRmsNorm, ItsPackedDescriptorsNameThePacksSymbols)
 // of each kind matches on the host, the JIT one without compiling.
 TEST(TestJitkcRmsNorm, ItsStagedCatalogShipsTheDefaultsPrebuiltAndTheRestAsJitEntries)
 {
-    const auto archs = catalogArchs();
-    if(archs.empty())
-    {
-        GTEST_SKIP() << "this build compiles jitkc:rmsnorm for no arch";
-    }
+    std::vector<std::string> archs;
+    REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
     for(const auto& arch : archs)
     {
         SCOPED_TRACE(arch);
@@ -609,11 +646,8 @@ int64_t knob(const KernelDefinition& kernel, const char* name)
 //   - f16, 4098 columns (no vec of 4 or 8 divides them): JIT entries alone, vec 2 first.
 TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksTheMostSpecificEntryFirst)
 {
-    const auto archs = catalogArchs();
-    if(archs.empty())
-    {
-        GTEST_SKIP() << "this build compiles jitkc:rmsnorm for no arch";
-    }
+    std::vector<std::string> archs;
+    REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
     const std::string& arch = archs.front();
     const auto validated = loadStagedSet(arch);
     ASSERT_TRUE(validated.has_value()) << "no staged jitkc:rmsnorm set for " << arch;
