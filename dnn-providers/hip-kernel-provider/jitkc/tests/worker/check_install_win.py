@@ -14,8 +14,9 @@ Checks:
 3. Corrupting <prefix>/lib/llvm/bin/LLVM-C.dll causes both jitkc.exe and jitkc-worker.exe to fail
    naming that relocated path (proving executable-relative ../lib/llvm/bin precedes build-time
    defaults).
-4. Setting JITKC_ROCM_PATH to an SDK with a corrupt LLVM-C.dll overrides both relative and
-   build-time directories.
+4. JITKC_ROCM_PATH naming an SDK with a corrupt LLVM-C.dll does not replace the relocated tree's
+   ../lib/llvm/bin (the relocated jitkc.exe still compiles), and in a tree without one it outranks the
+   build-time directories (jitkc.exe and jitkc-worker.exe fail naming it).
 5. In a simulated split-wheel layout (<split_libs>/bin/hipdnn_plugins/engines/{jitkc.dll,
    jitkc-worker.exe} and sibling <split_core>/{bin/{amdhip64*.dll,<comgr>},lib/llvm/bin/LLVM-C.dll}),
    preloading <split_core>/bin/amdhip64*.dll forwards <split_core> as JITKC_HOST_ROCM_PATH ahead of
@@ -178,25 +179,54 @@ def main():
             )
     print("relative ../lib/llvm/bin takes precedence over build-time defaults")
 
-    # 4. JITKC_ROCM_PATH precedes both relative and build-time directories.
+    # 4. JITKC_ROCM_PATH ranks after the executable-relative directories (a variable cannot replace what an
+    #    install ships) and before the build-time directories (process.h, resolveWorkerDllDirectories).
     env_sdk = os.path.join(scratch, "env_sdk")
     os.makedirs(os.path.join(env_sdk, "lib", "llvm", "bin"), exist_ok=True)
     with open(os.path.join(env_sdk, "lib", "llvm", "bin", llvm_name), "wb") as f:
         f.write(b"x")
     env_override = dict(env)
     env_override["JITKC_ROCM_PATH"] = env_sdk
-    r = run([reloc_jitkc], env=env_override, cwd=cwd_decoy)
-    combined = r.stdout + r.stderr
+    # 4a. The relocated tree ships ../lib/llvm/bin: its LLVM-C.dll wins over the corrupt one at JITKC_ROCM_PATH.
+    out4 = os.path.join(scratch, "env_vadd")
+    r = run(
+        [reloc_jitkc, "compile", vadd, "--target", "gfx1151", "-o", out4],
+        env=env_override,
+        cwd=cwd_decoy,
+    )
     if (
-        r.returncode == 0
-        or "env_sdk" not in combined.lower()
-        or llvm_name.lower() not in combined.lower()
+        r.returncode != 0
+        or '"ok": true' not in r.stdout
+        or not os.path.getsize(out4 + ".co")
     ):
-        print(combined)
+        print(r.stdout + r.stderr)
         sys.exit(
-            "FAIL: JITKC_ROCM_PATH did not take precedence over relative/default dirs"
+            "FAIL: JITKC_ROCM_PATH replaced the relocated tree's ../lib/llvm/bin LLVM-C.dll"
         )
-    print("JITKC_ROCM_PATH takes precedence over relative and build-time dirs")
+    print("relative ../lib/llvm/bin takes precedence over JITKC_ROCM_PATH")
+    # 4b. A tree without ../lib/llvm/bin: the corrupt LLVM-C.dll at JITKC_ROCM_PATH is found before the
+    #     build-time directories' valid one, so both executables fail naming it.
+    env_only = os.path.join(scratch, "env_only_tree")
+    env_only_bin = os.path.join(env_only, "bin")
+    os.makedirs(env_only_bin, exist_ok=True)
+    for src in (jitkc, worker, comgr_dll) + ((jitkc_dll,) if jitkc_dll else ()):
+        shutil.copyfile(src, os.path.join(env_only_bin, os.path.basename(src)))
+    for label, exe in (
+        ("jitkc.exe", os.path.join(env_only_bin, "jitkc.exe")),
+        ("jitkc-worker.exe", os.path.join(env_only_bin, "jitkc-worker.exe")),
+    ):
+        r = run([exe], env=env_override, cwd=cwd_decoy)
+        combined = r.stdout + r.stderr
+        if (
+            r.returncode == 0
+            or "env_sdk" not in combined.lower()
+            or llvm_name.lower() not in combined.lower()
+        ):
+            print(combined)
+            sys.exit(
+                f"FAIL: {label} did not load JITKC_ROCM_PATH's {llvm_name} before build-time defaults"
+            )
+    print("JITKC_ROCM_PATH takes precedence over build-time dirs")
 
     # 5. Split-wheel layout: jitkc.dll and jitkc-worker.exe live under <libs>/bin/hipdnn_plugins/engines
     #    while amdhip64*.dll, comgr and LLVM-C.dll live under sibling <core>/. With no ROCM_PATH/HIP_PATH/

@@ -275,10 +275,11 @@ endif()
 #   directory (a host's plugin directory). The build tree keeps absolute SDK directories (jitkc_set_build_rpath).
 # - Windows: the code generator's DLLs, comgr and LLVM-C.dll, are delay-loaded and loaded at start by absolute
 #   path (proc::loadWorkerLibraries), with PATH and the current directory out of the search: the executable's
-#   own directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH, then
-#   executable-relative SDK directories for relocated installs (recorded by jitkc_set_install_rpath), then the
-#   build-time SDK DLL directories (comgr and LLVM-C.dll may sit in separate stage trees, e.g. TheRock with
-#   -DROCM_PATH=).
+#   own directory, then executable-relative SDK directories for relocated installs (recorded by
+#   jitkc_set_install_rpath), then the SDK root of the host's loaded HIP runtime, then <sdk>\bin and
+#   <sdk>\lib\llvm\bin of an absolute JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH, then the build-time SDK DLL
+#   directories (comgr and LLVM-C.dll may sit in separate stage trees, e.g. TheRock with -DROCM_PATH=); see
+#   resolveWorkerDllDirectories in src/worker/process.h.
 function(jitkc_set_install_rpath target install_dir)
   if(APPLE)
     return()
