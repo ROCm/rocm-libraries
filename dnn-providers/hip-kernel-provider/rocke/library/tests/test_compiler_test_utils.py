@@ -15,7 +15,9 @@ helper of the attention backward tests, applies the same policy to a real
 ``compile_kernel`` call, that ``compiled_resources``, the GDN/KDA one,
 applies it where no ``llvm-objdump`` can read the code object, and that
 ``require_hip_compiler``, the gate of the HIP compile-route cases, applies it where no
-``amdclang++`` is on PATH.
+``amdclang++`` is on PATH or where it finds no HIP headers, that its header probe names no
+GPU target, and that a probe failure which is not a missing HIP installation raises instead
+of skipping.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import shlex
 import unittest
 
 import pytest
@@ -350,6 +353,85 @@ def test_require_hip_compiler_applies_the_policy_without_hip_headers(
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
     with pytest.raises(outcome, match=reason):
         require_hip_compiler()
+
+
+def _fake_amdclang(tmp_path, *, stderr="", status=0):
+    """An ``amdclang++`` on PATH that appends its arguments to ``args.log``, prints
+    ``stderr`` on stderr and exits with ``status``; the arguments of its runs are
+    read back by the caller. Windows finds a command by its PATHEXT extension."""
+    args = tmp_path / "args.log"
+    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
+    # Shell builtins only: the test's PATH holds nothing but this script.
+    amdclang.write_text(
+        f'@echo %* >> "{args}"\n'
+        + "".join(f"@echo {line} 1>&2\n" for line in stderr.splitlines())
+        + f"@exit /b {status}\n"
+        if os.name == "nt"
+        else f'#!/bin/sh\necho "$@" >> "{args}"\n'
+        f"printf '%s' {shlex.quote(stderr)} >&2\nexit {status}\n"
+    )
+    amdclang.chmod(0o755)
+    return args
+
+
+def test_the_hip_header_probe_names_no_gpu_target(monkeypatch, tmp_path):
+    # The probe preprocesses for the host only: pinning one arch would make every
+    # other arch's HIP case depend on whether the compiler accepts that arch.
+    args = _fake_amdclang(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
+    require_hip_compiler()
+    probe = args.read_text().split()
+    assert "--offload-host-only" in probe
+    assert not [a for a in probe if a.startswith("--offload-arch")]
+    assert "--offload-device-only" not in probe
+
+
+def test_a_missing_hip_installation_reports_every_error_line(monkeypatch, tmp_path):
+    # Both diagnostics, without clang's trailing count, are in the skip reason.
+    _fake_amdclang(
+        tmp_path,
+        stderr=(
+            "fatal error: 'hip/hip_runtime.h' file not found\n"
+            "error: cannot find HIP runtime. Provide its path via --rocm-path\n"
+            "2 errors generated.\n"
+        ),
+        status=1,
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "0")
+    with pytest.raises(unittest.SkipTest) as skipped:
+        require_hip_compiler()
+    assert (
+        "fatal error: 'hip/hip_runtime.h' file not found; "
+        "error: cannot find HIP runtime. Provide its path via --rocm-path"
+    ) in str(skipped.value)
+    assert "errors generated" not in str(skipped.value)
+
+
+@pytest.mark.parametrize("required", ["0", "1"])
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "clang: error: unable to execute command: Segmentation fault (core dumped)\n"
+        "clang: error: clang frontend command failed due to signal (use -v to see invocation)\n"
+        "1 error generated.\n",
+        "error: unsupported option '--offload-host-only'\n1 error generated.\n",
+        "",
+    ],
+    ids=["crash", "unsupported-option", "silent"],
+)
+def test_a_probe_failure_that_is_not_a_missing_installation_raises(
+    monkeypatch, tmp_path, required, stderr
+):
+    # Not a fact about the host's HIP installation: a skip would hide a broken
+    # compiler, and ROCKE_REQUIRE_COMPILER_TOOLS does not change that.
+    _fake_amdclang(tmp_path, stderr=stderr, status=139)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
+    with pytest.raises(RuntimeError, match="status 139") as failed:
+        require_hip_compiler()
+    assert (stderr.strip() or "(no output)") in str(failed.value)
 
 
 def test_a_batch_reports_each_kernels_failure_on_that_kernel(monkeypatch):
