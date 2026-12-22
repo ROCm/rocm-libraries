@@ -20880,7 +20880,8 @@ class KernelWriterAssembly(KernelWriter):
       # its contiguous block before this defineSgprIdx), so only the PHYSICAL placement
       # of the resulting instructions can change -- register indices are already fixed.
       srdInitMod = Module("SubtileStoreInitHoistable")
-      srdInitMod.add(RegSet("s", "sgprSrdD", self.defineSgprIdx("SrdD", 4, 4)))
+      srdD = self.defineSgprIdx("SrdD", 4, 4)
+      srdInitMod.add(RegSet("s", "sgprSrdD", srdD))
       srdInitMod.add(self.buildSubtileStoreInitModule(kernel, skipUndefine=True, channels=["D"],
                                                       labelSuffix=fusedSuffix, noMultipleBuffer=True))
       # Step 4 store-init hoist: relocate the branch/memory-free leading run of the
@@ -20896,7 +20897,11 @@ class KernelWriterAssembly(KernelWriter):
       # The staged store already runs inside the loop, so hoisting its address math
       # into that same loop could land the SrdD setup in a gap after the stage that
       # reads it; staging gives this SALU its compute overlap anyway.
-      _hoistStoreInit = not _largeTile and not self.states.subtileStoreStages
+      # SrdD can reuse an input SRD after the loop. A remaining pointer advance in
+      # the fused NLL would also advance SrdD if its initialization moved ahead of it.
+      sharesInputSrd = any(srdD == self.sgprs.get(name)
+                           for name in ("SrdA", "SrdB", "SrdMXSA", "SrdMXSB"))
+      _hoistStoreInit = not _largeTile and not self.states.subtileStoreStages and not sharesInputSrd
       _hoistUnits = None
       if _hoistStoreInit:
         _hoistUnits, _remainder = self._splitHoistableStoreInit(list(srdInitMod.flatitems()))

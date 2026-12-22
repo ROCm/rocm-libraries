@@ -48,8 +48,10 @@ CPU-only. No GPU, no compile, no hardware access.
 import functools
 import os
 import re
+from pathlib import Path
 
 import pytest
+import yaml
 
 from config_harness import emit_kernels_from_config, golden_digest
 
@@ -560,6 +562,39 @@ def test_mxf4_bf16_subtile_epilogue_emits_assembly():
             "without them the fused store has no kernargs to load"
         )
         assert "v_mfma" in src, f"{basename}: no MFMA in the emitted body"
+
+
+def test_fused_store_initializes_aliased_d_srd_after_b_advance(tmp_path):
+    config = yaml.safe_load(Path(_CONFIG).read_text())
+    config["BenchmarkProblems"] = [config["BenchmarkProblems"][_EPILOGUE]]
+    problem, sizes = config["BenchmarkProblems"][0]
+    problem["SwizzleTensorB"] = True
+    overrides = {
+        "MatrixInstruction": [16, 16, 128, 1, 1, 10, 2, 1, 4],
+        "DepthU": 512,
+        "PrefetchGlobalRead": 1,
+        "WorkGroupMapping": 0,
+    }
+    for parameter in sizes["ForkParameters"]:
+        for name in parameter.keys() & overrides.keys():
+            parameter[name] = [overrides[name]]
+
+    path = tmp_path / "mxf4_swizzled_b.yaml"
+    path.write_text(yaml.safe_dump(config))
+    (_, assembly, error), = emit_kernels_from_config(
+        path, limit=1, arch=_ARCH, expected_fork_count=1,
+    )
+    assert error == 0
+    start = assembly.index("/* NLL_C0_FUSED start */")
+    end = assembly.index("// PostLoopStoreInNll: FUSED done", start)
+    fused = assembly[start:end]
+    srd_b = re.search(r"^\.set sgprSrdB, (\d+)", assembly, re.M)
+    srd_d = re.search(r"^\.set sgprSrdD, (\d+)", fused, re.M)
+    assert srd_b and srd_d and srd_b[1] == srd_d[1]
+    advance = fused.rindex("s_add_u32 s[sgprSrdB],")
+    initialize = fused.index("s_mov_b64 s[sgprSrdD+0:sgprSrdD+0+1], s[sgprAddressD")
+    store = re.search(r"^buffer_store_\w+ .*s\[sgprSrdD", fused, re.M)
+    assert store and advance < initialize < store.start()
 
 
 def test_fused_store_defers_the_runtime_epilogue_pointers():
