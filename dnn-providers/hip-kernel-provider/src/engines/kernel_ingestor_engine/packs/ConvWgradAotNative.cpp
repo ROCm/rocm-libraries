@@ -453,7 +453,7 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 
 /// The native-NCHW wgrad instance @p kernel describes: prebuilt code (kpack), wave size
 /// 64, an instance_id naming a native wgrad family this pack launches in the kernel's
-/// dtype, and (direct_nchw_wgrad) its split in split_k.
+/// dtype for this architecture, and (direct_nchw_wgrad) its split in split_k.
 std::optional<native::WgradInstance> nativeWgradInstance(const KernelDefinition& kernel)
 {
     const KernelMetadata metadata{kernel};
@@ -470,7 +470,7 @@ std::optional<native::WgradInstance> nativeWgradInstance(const KernelDefinition&
         return std::nullopt;
     }
     auto instance = native::parseWgradInstance(*label, metadata.intField("split_k").value_or(0));
-    if(!instance || instance->label.dtype != *dtype)
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != ARCH)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvWgradAot: skipping native NCHW kernel " << *label);
         return std::nullopt;
@@ -639,9 +639,35 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
 
+/// The launches @p plan runs from the kernel's `sources` (make_conv_nchw_native_kdp's
+/// RECIPE_LAUNCHES): none for a single-launch plan.
+std::set<std::string> planLaunchNames(const native::WgradPlan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(!step.launchName.empty())
+        {
+            names.insert(step.launchName);
+        }
+    }
+    return names;
+}
+
+/// The launches @p kernel packages in `sources` (none for a single-launch kernel).
+std::set<std::string> packagedLaunchNames(const KernelDefinition& kernel)
+{
+    std::set<std::string> names;
+    for(const auto& launch : kernel.sources)
+    {
+        names.insert(launch.first);
+    }
+    return names;
+}
+
 /// The plan of native-NCHW @p kernel on @p matched: dY, X and dW all packed NCHW (dW
-/// KCYX) in the instance's dtype, and rocKE's plan for the whole problem
-/// (native::wgradPlan); nullopt for every other kernel.
+/// KCYX) in the instance's dtype, rocKE's plan for the whole problem (native::wgradPlan)
+/// and its launches the ones the kernel packages; nullopt for every other kernel.
 std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
                                                   const KernelDefinition& kernel)
 {
@@ -659,21 +685,28 @@ std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return native::wgradPlan(*prepared.native,
-                             native::Problem{p.n,
-                                             p.c,
-                                             p.k,
-                                             p.hi,
-                                             p.wi,
-                                             p.y,
-                                             p.x,
-                                             p.strideH,
-                                             p.strideW,
-                                             p.padH,
-                                             p.padW,
-                                             p.dilationH,
-                                             p.dilationW,
-                                             p.groups});
+    auto plan = native::wgradPlan(*prepared.native,
+                                  native::Problem{p.n,
+                                                  p.c,
+                                                  p.k,
+                                                  p.hi,
+                                                  p.wi,
+                                                  p.y,
+                                                  p.x,
+                                                  p.strideH,
+                                                  p.strideW,
+                                                  p.padH,
+                                                  p.padW,
+                                                  p.dilationH,
+                                                  p.dilationW,
+                                                  p.groups});
+    // The plan's launches must be the ones the kernel packages: declined here, at match,
+    // so no handler reaches prepare with a kernel it cannot launch.
+    if(!plan || planLaunchNames(*plan) != packagedLaunchNames(kernel))
+    {
+        return std::nullopt;
+    }
+    return plan;
 }
 
 bool isNativeKernel(const KernelDefinition& kernel)
@@ -1311,7 +1344,10 @@ public:
     {
         const auto matched = matchProblem(context);
         const auto plan = matched ? nativeKernelPlan(*matched, kernel) : std::nullopt;
-        return plan ? static_cast<size_t>(plan->workspaceBytes) : 0;
+        // Refused together with prepare: this handler launches only plans of its launches.
+        return plan && planLaunchNames(*plan) == _launchNames
+                   ? static_cast<size_t>(plan->workspaceBytes)
+                   : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -1320,18 +1356,7 @@ public:
     {
         const auto matched = matchProblem(context);
         auto plan = matched ? nativeKernelPlan(*matched, kernel) : std::nullopt;
-        std::set<std::string> names;
-        if(plan)
-        {
-            for(const auto& step : plan->steps)
-            {
-                if(!step.launchName.empty())
-                {
-                    names.insert(step.launchName);
-                }
-            }
-        }
-        if(!plan || names != _launchNames)
+        if(!plan || planLaunchNames(*plan) != _launchNames)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
