@@ -1735,6 +1735,49 @@ TEST(TestSdpaBwdNode, PreValidateSucceedsDeterministicTrueAndFalse)
 }
 
 //==============================================================================
+// Stats shape (Q [2, 8, 16, 64], K and V [2, 2, 32, 64])
+//==============================================================================
+
+TEST(TestSdpaBwdNode, PreValidateAcceptsStatsShapedFromQ)
+{
+    for(const std::vector<int64_t>& dims : {std::vector<int64_t>{2, 8, 16, 1}, {2, 8, 16}})
+    {
+        EXPECT_EQ(validateBwd([&dims](SdpaBackwardAttributes& a) { a.get_stats()->set_dim(dims); }),
+                  error_code_t::OK)
+            << "rank " << dims.size();
+    }
+}
+
+TEST(TestSdpaBwdNode, PreValidateRejectsStatsNotShapedFromQ)
+{
+    const std::vector<std::vector<int64_t>> badDims = {
+        {2, 2, 16, 1}, // K/V head count
+        {2, 8, 32, 1}, // S_kv
+        {1, 8, 16, 1}, // batch
+        {2, 8, 16, 2}, // trailing dim not 1
+        {2, 8, 16, 1, 1}, // rank 5
+        {2, 8}, // rank 2
+        {2, 8, 32}, // rank 3 with S_kv
+    };
+    for(const auto& dims : badDims)
+    {
+        EXPECT_EQ(validateBwd([&dims](SdpaBackwardAttributes& a) { a.get_stats()->set_dim(dims); }),
+                  error_code_t::INVALID_VALUE)
+            << "rank " << dims.size() << ", dim[1] " << dims[1];
+    }
+}
+
+TEST(TestSdpaBwdNode, PreValidateLeavesRaggedStatsShapeUnchecked)
+{
+    EXPECT_EQ(validateBwd([](SdpaBackwardAttributes& a) {
+                  a.get_q()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
+                  a.get_stats()->set_dim({8, 32});
+                  a.get_stats()->set_ragged_offset(makeTyped({3, 1, 1, 1}, DataType::INT32));
+              }),
+              error_code_t::OK);
+}
+
+//==============================================================================
 // Packer / unpacker round trip through a recording backend (no device)
 //==============================================================================
 

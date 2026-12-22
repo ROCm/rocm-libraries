@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -72,6 +73,15 @@ ResampleFwdAttributes makeX8x8Attributes()
     attr.set_resample_mode(ResampleMode::MAXPOOL);
     attr.set_padding_mode(PaddingMode::ZERO_PAD);
     return attr;
+}
+
+// A 1x1 window with stride 1 and no padding, under which y has the dims of a 4D x.
+void setIdentityResampleParams(ResampleFwdAttributes& attr)
+{
+    attr.set_pre_padding(std::vector<int64_t>{0, 0});
+    attr.set_post_padding(std::vector<int64_t>{0, 0});
+    attr.set_window(std::vector<int64_t>{1, 1});
+    attr.set_stride(std::vector<int64_t>{1, 1});
 }
 
 Error preValidate(ResampleFwdAttributes attr)
@@ -155,6 +165,7 @@ TEST(TestResampleFwdNode, PreValidateNode)
     attr.set_generate_index(true);
     attr.set_resample_mode(ResampleMode::MAXPOOL);
     attr.set_padding_mode(PaddingMode::NEG_INF_PAD);
+    setIdentityResampleParams(attr);
 
     const GraphAttributes graphAttributes;
     const ResampleFwdNode node(std::move(attr), graphAttributes);
@@ -202,6 +213,7 @@ TEST(TestResampleFwdNode, MissingIndexTensor)
     yTensor->set_dim({2, 64, 32, 32}).set_stride({65536, 1024, 32, 1});
     attr.set_y(yTensor);
     attr.set_padding_mode(PaddingMode::ZERO_PAD);
+    setIdentityResampleParams(attr);
 
     const GraphAttributes graphAttributes;
 
@@ -713,6 +725,44 @@ TEST(TestResampleFwdNode, InferRejectsYRankAboveXInsteadOfThrowing)
     EXPECT_NO_THROW(error = node.infer_properties_node());
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     EXPECT_TRUE(yTensor->get_stride().empty());
+}
+
+TEST(TestResampleFwdNode, PreValidateRejectsYDimsThatDisagreeWithX)
+{
+    // makeX8x8Attributes() produces y = {1, 3, 4, 4}
+    EXPECT_EQ(preValidate(makeX8x8Attributes()).code, ErrorCode::OK);
+
+    const std::vector<std::vector<int64_t>> badDims = {
+        {2, 3, 4, 4}, // N differs from x
+        {1, 4, 4, 4}, // C differs from x
+        {1, 3, 5, 4}, // spatial extent differs from the window, stride and padding
+        {1, 3, 4, 3},
+    };
+    for(const auto& dims : badDims)
+    {
+        auto attr = makeX8x8Attributes();
+        attr.get_y()->set_dim(dims);
+        const auto error = preValidate(std::move(attr));
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE)
+            << dims[0] << "x" << dims[1] << "x" << dims[2] << "x" << dims[3];
+    }
+}
+
+TEST(TestResampleFwdNode, PreValidateRequiresParamsWhenYIsSet)
+{
+    const std::vector<std::function<void(ResampleFwdAttributes&)>> clearers = {
+        [](ResampleFwdAttributes& a) { a.set_window(std::vector<int64_t>{}); },
+        [](ResampleFwdAttributes& a) { a.set_stride(std::vector<int64_t>{}); },
+        [](ResampleFwdAttributes& a) { a.set_pre_padding(std::vector<int64_t>{}); },
+        [](ResampleFwdAttributes& a) { a.set_post_padding(std::vector<int64_t>{}); },
+    };
+    for(size_t i = 0; i < clearers.size(); ++i)
+    {
+        auto attr = makeX8x8Attributes();
+        clearers[i](attr);
+        EXPECT_EQ(preValidate(std::move(attr)).code, ErrorCode::ATTRIBUTE_NOT_SET)
+            << "parameter " << i;
+    }
 }
 
 TEST(TestResampleFwdNode, GetNodeTypeReturnsResampleFwd)
