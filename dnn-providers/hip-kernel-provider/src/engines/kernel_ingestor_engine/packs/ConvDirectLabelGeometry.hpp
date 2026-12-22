@@ -676,9 +676,12 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         {
             return std::nullopt;
         }
+        // dY, dX and the filter: the W chunk DMA walks the whole KRSC filter, so its
+        // offsets too stay below the sentinel (rocKE's _OOB check).
         const auto x = 2 * p->n * p->h * p->w * p->totalC();
         const auto y = 2 * p->n * p->ho() * p->wo() * p->totalK();
-        if(std::max(x, y) > OOB_BASE - 2 * p->totalK())
+        const auto w = 2 * p->totalK() * p->kh * p->kw * p->cpg;
+        if(std::max({x, y, w}) > OOB_BASE - 2 * p->totalK())
         {
             return std::nullopt;
         }

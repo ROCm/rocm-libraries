@@ -192,6 +192,20 @@ TEST(TestConvLabelGeometry, AGraphProblemIsReadFieldByField)
     }
 }
 
+TEST(TestConvLabelGeometry, ASmallCDgradPlanKeepsTheFilterBelowTheMaskedAccessBound)
+{
+    // dgrad_smallc_mfma's W chunk DMA walks the whole KRSC filter, so its bytes
+    // (2 * K * 3 * 3 * 16) stay below OOB_BASE less one K row, as dY's and dX's do.
+    const auto smallc = label::parseInstance("dgrad-direct_dgrad_smallc_mfma-fp16-2d-f3x3-p1x1-"
+                                             "s1x1-d1x1-c16k0-wave64-gfx950-llvm24");
+    ASSERT_TRUE(smallc.has_value());
+    const auto withK
+        = [](int64_t k) { return native::Problem{1, 16, k, 4, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}; };
+    // 288 K <= OOB_BASE - 2 K at K = 7347200; at K = 7347264 the filter passes it.
+    EXPECT_TRUE(label::dgradPlan(*smallc, withK(7347200)).has_value());
+    EXPECT_FALSE(label::dgradPlan(*smallc, withK(7347264)).has_value());
+}
+
 TEST(TestConvLabelGeometry, BothDgradPlansShareTheTransposedProblemAndItsRefusals)
 {
     // f3x3 p1 s1 d1 over 2 x 16 x 10x12, 24 output channels: dY is 10x12, the flipped
