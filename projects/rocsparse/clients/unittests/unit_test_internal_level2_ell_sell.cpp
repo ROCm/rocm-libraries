@@ -1056,7 +1056,8 @@ TEST_F(SellMv, transpose_nonzero_beta_wide)
 // This is the quick return of sellmv_template. Its guard needs both y and beta to be valid.
 // Through the generic API a null beta and a null y are rejected before the quick return
 // (rocsparse_v2_spmv checks beta, and the dense vector descriptor checks its values), so
-// only the valid call can be driven from here.
+// the `||` pointer guard inside sellmv_template is defensive and only the valid call can
+// be driven from here.
 TEST_F(SellMv, empty_product_scales_y_by_beta)
 {
     const int64_t m = 40, n = 72, slice = 32;

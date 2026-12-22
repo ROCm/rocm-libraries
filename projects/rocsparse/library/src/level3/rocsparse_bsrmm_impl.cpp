@@ -329,6 +329,11 @@ namespace rocsparse
                 {
                     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_pointer);
                 }
+                const int64_t min_ldc = (order_C == rocsparse_order_column) ? C_rows : n;
+                if(ldc < min_ldc)
+                {
+                    RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_size);
+                }
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_2d_array(
                     handle, C_rows, n, ldc, batch_count_C, batch_stride_C, beta, dense_C, order_C));
             }

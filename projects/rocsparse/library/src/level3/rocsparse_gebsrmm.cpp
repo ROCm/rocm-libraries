@@ -297,6 +297,10 @@ namespace rocsparse
                 {
                     return rocsparse_status_invalid_pointer;
                 }
+                if(ldc < m)
+                {
+                    return rocsparse_status_invalid_size;
+                }
 
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_2d_array(
                     handle, m, n, ldc, 1, 0, beta, C, rocsparse_order_column));

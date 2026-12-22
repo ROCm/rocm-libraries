@@ -1192,7 +1192,8 @@ namespace
     // the non-empty C has to be scaled by beta (this is the compute-time quick return of
     // coomm). Through the generic API a null beta and a null C are rejected before the quick
     // return (rocsparse_spmm checks beta, the dense matrix descriptor checks its values), so
-    // only the valid call can be driven from here.
+    // the `||` pointer guard inside coomm_quickreturn is defensive and only the valid call
+    // can be driven from here.
     // =====================================================================
     template <typename T>
     void run_coomm_empty_product(rocsparse_handle handle)
@@ -1968,50 +1969,78 @@ namespace
                                  ldc),
                       rocsparse_status_invalid_pointer);
 
+        // kb == 0, C_size > 0, invalid ldc -> invalid_size before scaling C.
+        for(rocsparse_int bad_ldc : {rocsparse_int(-1), ldc - 1})
+        {
+            UT_EXPECT_ROC(ut_gebsrmm(handle,
+                                     rocsparse_direction_row,
+                                     rocsparse_operation_none,
+                                     rocsparse_operation_none,
+                                     mb,
+                                     n,
+                                     0,
+                                     0,
+                                     &alpha,
+                                     descr,
+                                     nullptr,
+                                     rp,
+                                     nullptr,
+                                     rbd,
+                                     cbd,
+                                     B,
+                                     ldb,
+                                     &beta,
+                                     C,
+                                     bad_ldc),
+                          rocsparse_status_invalid_size);
+        }
+
         // mb == 0 -> C_size == 0 -> quick return success without scaling.
-        expect_ok_or_ni(ut_gebsrmm(handle,
-                                   rocsparse_direction_row,
-                                   rocsparse_operation_none,
-                                   rocsparse_operation_none,
-                                   0, // mb
-                                   n,
-                                   0,
-                                   0,
-                                   &alpha,
-                                   descr,
-                                   nullptr,
-                                   nullptr,
-                                   nullptr,
-                                   rbd,
-                                   cbd,
-                                   B,
-                                   ldb,
-                                   &beta,
-                                   C,
-                                   ldc));
+        UT_EXPECT_ROC(ut_gebsrmm(handle,
+                                 rocsparse_direction_row,
+                                 rocsparse_operation_none,
+                                 rocsparse_operation_none,
+                                 0, // mb
+                                 n,
+                                 0,
+                                 0,
+                                 &alpha,
+                                 descr,
+                                 nullptr,
+                                 nullptr,
+                                 nullptr,
+                                 rbd,
+                                 cbd,
+                                 B,
+                                 ldb,
+                                 &beta,
+                                 C,
+                                 ldc),
+                      rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
         // conjugate_transpose trans_A hits the check-arg guard (not_implemented).
-        expect_ok_or_ni(ut_gebsrmm(handle,
-                                   rocsparse_direction_row,
-                                   rocsparse_operation_conjugate_transpose,
-                                   rocsparse_operation_none,
-                                   mb,
-                                   n,
-                                   0,
-                                   0,
-                                   &alpha,
-                                   descr,
-                                   nullptr,
-                                   rp,
-                                   nullptr,
-                                   rbd,
-                                   cbd,
-                                   B,
-                                   ldb,
-                                   &beta,
-                                   C,
-                                   ldc));
+        UT_EXPECT_ROC(ut_gebsrmm(handle,
+                                 rocsparse_direction_row,
+                                 rocsparse_operation_conjugate_transpose,
+                                 rocsparse_operation_none,
+                                 mb,
+                                 n,
+                                 0,
+                                 0,
+                                 &alpha,
+                                 descr,
+                                 nullptr,
+                                 rp,
+                                 nullptr,
+                                 rbd,
+                                 cbd,
+                                 B,
+                                 ldb,
+                                 &beta,
+                                 C,
+                                 ldc),
+                      rocsparse_status_not_implemented);
 
         EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
     }
@@ -2040,7 +2069,8 @@ namespace
 
         const T alpha = scalar<T>(1), beta = scalar<T>(3);
 
-        auto call = [&](const T* b, T* c) {
+        auto call = [&](const T* b, T* c, rocsparse_int c_ld = 0) {
+            const rocsparse_int use_ldc = (c_ld == 0) ? ldc : c_ld;
             return ut_bsrmm(handle,
                             rocsparse_direction_row,
                             rocsparse_operation_none,
@@ -2059,15 +2089,17 @@ namespace
                             ldb,
                             b,
                             c,
-                            ldc);
+                            use_ldc);
         };
 
         UT_EXPECT_ROC(call(nullptr, nullptr), rocsparse_status_invalid_pointer);
         UT_EXPECT_ROC(call(nullptr, C), rocsparse_status_invalid_pointer); // null beta, valid C
         UT_EXPECT_ROC(call(&beta, nullptr), rocsparse_status_invalid_pointer); // valid beta, null C
+        UT_EXPECT_ROC(call(&beta, C, -1), rocsparse_status_invalid_size); // negative ldc
+        UT_EXPECT_ROC(call(&beta, C, m - 1), rocsparse_status_invalid_size); // 0 <= ldc < m
 
         // Valid control: C = 2 scaled by beta = 3.
-        expect_ok_or_ni(call(&beta, C));
+        UT_EXPECT_ROC(call(&beta, C), rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         std::vector<T> hC(size_t(ldc) * n);
         ASSERT_EQ(hipMemcpy(hC.data(), C, sizeof(T) * hC.size(), hipMemcpyDeviceToHost),
