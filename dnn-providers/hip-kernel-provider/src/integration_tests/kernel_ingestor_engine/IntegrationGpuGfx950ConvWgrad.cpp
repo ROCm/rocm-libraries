@@ -92,6 +92,12 @@ constexpr const char* WAVE_Q4_KNOB = "wave_q4";
 /// The engine's 16-bit atomic opt-out: 1 only on single-stage split-K instances (the packed
 /// 16-bit atomic into dW); a pin of 0 keeps every other instance, helpers included.
 constexpr const char* ATOMIC_16BIT_KNOB = "atomic_16bit_split_k";
+constexpr const char* WS_REPLICAS_KNOB = "ws_replicas";
+/// A label-carried (c2b) instance's catalog ordinal: pinning it (with the direct family)
+/// pins that one instance.
+constexpr const char* ORDINAL_KNOB = "threads";
+/// two_stage 2: the ws-store twins, whose K-slice s plain-stores into workspace slab s.
+constexpr int64_t TWO_STAGE_WS_STORE = 2;
 constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
 constexpr int64_t DIRECT_FAMILY = 1;
 
@@ -1227,6 +1233,101 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTheWideDwTiledCastA
                       {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                        KnobSetting(DW16_KNOB, int64_t{0}),
                        KnobSetting(ONE_SPLIT_KNOB, int64_t{0})});
+}
+
+// The ws-store twins (two_stage 2): K-slice s plain-stores into workspace slab s, so the
+// launch degree is capped at the instance's ws_replicas slabs. At exactly that many slices
+// every slab is written whole and the plan skips the zero fill; below it, the slabs no slice
+// writes must read zero, so the plan zeroes the workspace. Both run over a poisoned
+// workspace, on an NHWC dW (the reduce helper) and on a KCYX dW (the reduce fused into dW's
+// NCHW tail, which folds exactly the slabs written). The bf16 twins serve strided problems
+// only, so both problems are strided. Pinned at the replica count every twin of the dtype
+// ships with (fp16: 8, bf16: 4); the resolved degrees (rocKE's gfx950_conv_wgrad_aot_plan,
+// mirrored by implicitPlan) are R on the first problem and 2 on the second.
+TEST_P(IntegrationGpuGfx950ConvWgrad, WsStoreTwoStageMatchesCpuReferenceOverAPoisonedWorkspace)
+{
+    const int64_t replicas = dtype() == DataType::BFLOAT16 ? 4 : 8;
+    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                         KnobSetting(TWO_STAGE_KNOB, TWO_STAGE_WS_STORE),
+                                         KnobSetting(WS_REPLICAS_KNOB, replicas)};
+    WgradProblem everySlab;
+    everySlab.n = 4;
+    everySlab.c = 64;
+    everySlab.k = 64;
+    everySlab.hi = 28;
+    everySlab.wi = 28;
+    everySlab.strideH = 2;
+    everySlab.strideW = 2;
+    WgradProblem twoSlabs = everySlab;
+    twoSlabs.n = 2;
+    twoSlabs.hi = 14;
+    twoSlabs.wi = 14;
+    struct Case
+    {
+        const char* name;
+        WgradProblem problem;
+        NchwOperands nchw;
+    };
+    const std::array<Case, 5> cases{{
+        {"every slab, NHWC", everySlab, {}},
+        {"every slab, KCYX dW", everySlab, {false, false, true}},
+        {"every slab, all NCHW", everySlab, {true, true, true}},
+        {"two slabs, NHWC", twoSlabs, {}},
+        {"two slabs, KCYX dW", twoSlabs, {false, false, true}},
+    }};
+    unsigned int seed = 80;
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(testCase.problem, knobs, seed++, testCase.nchw));
+    }
+}
+
+// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal: a
+// slab instance (each split stores its own fp32 slab of a poisoned workspace, which the
+// slab-fold helper sums into dW), on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and
+// an ndy one (fp16 only), which reads an NKHW dY in place, its 8-row planes whole (ndyw 8).
+TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReference)
+{
+    const bool bf16 = dtype() == DataType::BFLOAT16;
+    const auto pinned = [](int64_t ordinal) {
+        return std::vector<KnobSetting>{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                                        KnobSetting(ORDINAL_KNOB, ordinal)};
+    };
+    const WgradProblem dense{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    unsigned int seed = 90;
+    {
+        SCOPED_TRACE("slab");
+        const int64_t slab = bf16 ? 263 : 23;
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
+    }
+    if(bf16)
+    {
+        SCOPED_TRACE("seg_tail");
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(278), seed++));
+    }
+    else
+    {
+        SCOPED_TRACE("ndy");
+        const WgradProblem planes{8, 64, 64, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(110), seed++, {true, false, false}));
+    }
+}
+
+// A non-overlapping patch embedding (filter == stride, unpadded) of a 3-channel image: no
+// implicit-GEMM instance's B vector divides C = 3, so a two-stage (atomic) instance plans it
+// through the patch view (conv_wgrad_aot::patchView): N * Ho images of Y rows, X * C = 24
+// channels per pixel, a Y x 1 filter, over the same bytes. Pinned to that family, then
+// under the engine's own choice.
+TEST_P(IntegrationGpuGfx950ConvWgrad, APatchEmbeddingRunsThroughThePatchView)
+{
+    const WgradProblem patch{2, 3, 64, 32, 32, 8, 8, 8, 8, 0, 0, 1, 1, 1};
+    ASSERT_NO_FATAL_FAILURE(verifyPinned(patch,
+                                         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                          KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+                                         /*seed=*/95));
+    ASSERT_NO_FATAL_FAILURE(verifyPinned(patch, {}, /*seed=*/96));
 }
 
 // Each case runs once per packaged dtype, under the Standard prefix, which keeps the device
