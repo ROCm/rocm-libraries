@@ -1732,6 +1732,8 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
 // on the solution's matrix-instruction shape.
 TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
 {
+    // deviceIsGfx950() queries device 0, so the CPU-only lane needs the device check first.
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "gfx950-specific test requires gfx950";
 
