@@ -20,9 +20,10 @@ Migrate a project
    Remove the ``rocprim``, ``hipcub``, and ``rocthrust`` development packages, then install ``amdrocm-ccl-dev`` (Debian-based) or ``amdrocm-ccl-devel`` (RPM-based).
    See :ref:`install-upgrading`.
 
-2. Make sure libhipcxx 3.4 or later is installed.
+2. If you build hipCCL from source, install libhipcxx 3.4 or later.
    ``find_package(hipcub)`` and ``find_package(rocthrust)`` need it, and so do the hipCUB and rocThrust headers.
-   If you build hipCCL from source, see :ref:`hipccl-libhipcxx`.
+   The ``amdrocm-ccl-dev`` and ``amdrocm-ccl-devel`` packages already include libhipcxx.
+   See :ref:`hipccl-libhipcxx`.
 
 3. Update include paths.
    If you link the CMake targets, such as ``hip::hipcub`` or ``roc::rocthrust``, the include paths are set for you.
