@@ -104,24 +104,42 @@ template <typename I>
 const static vector<geqrf_tuple<I>> very_large_problem_range = {
     {{220, 220}, 16384},
 };
+// large batch: small matrices only
 const vector<vector<int>> large_batch_size_range = {
     {15, 15},
-    {129, 129},
 };
 
 const vector<int> large_batch_n_size_range = {
     15,
-    129,
 };
 
 const vector<vector<int64_t>> large_batch_size_range_64 = {
     {15, 15},
-    {129, 129},
 };
 
 const vector<int64_t> large_batch_n_size_range_64 = {
     15,
+};
+
+// medium batch: matrices that are not small
+const vector<vector<int>> medium_batch_size_range = {
+    {129, 129},
+    {259, 259},
+};
+
+const vector<int> medium_batch_n_size_range = {
     129,
+    259,
+};
+
+const vector<vector<int64_t>> medium_batch_size_range_64 = {
+    {129, 129},
+    {259, 259},
+};
+
+const vector<int64_t> medium_batch_n_size_range_64 = {
+    129,
+    259,
 };
 
 template <typename I>
@@ -198,6 +216,26 @@ class GEQR2_LARGE_BATCH_64 : public GEQR2_GEQRF<false, int64_t, BCOUNT>
 };
 
 class GEQRF_LARGE_BATCH_64 : public GEQR2_GEQRF<true, int64_t, BCOUNT>
+{
+};
+
+// medium batch
+
+int constexpr BATCH_COUNT_MEDIUM = 8 * 1024 + 1;
+
+class GEQR2_MEDIUM_BATCH : public GEQR2_GEQRF<false, rocblas_int, BATCH_COUNT_MEDIUM>
+{
+};
+
+class GEQRF_MEDIUM_BATCH : public GEQR2_GEQRF<true, rocblas_int, BATCH_COUNT_MEDIUM>
+{
+};
+
+class GEQR2_MEDIUM_BATCH_64 : public GEQR2_GEQRF<false, int64_t, BATCH_COUNT_MEDIUM>
+{
+};
+
+class GEQRF_MEDIUM_BATCH_64 : public GEQR2_GEQRF<true, int64_t, BATCH_COUNT_MEDIUM>
 {
 };
 
@@ -774,3 +812,227 @@ INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          GEQRF_LARGE_BATCH_64,
                          Combine(ValuesIn(large_batch_size_range_64),
                                  ValuesIn(large_batch_n_size_range_64)));
+
+// medium batch tests
+
+TEST_P(GEQR2_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, ptr_batched__float)
+{
+    run_tests<true, false, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, ptr_batched__double)
+{
+    run_tests<true, false, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, ptr_batched__float_complex)
+{
+    run_tests<true, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH, ptr_batched__double_complex)
+{
+    run_tests<true, false, rocblas_double_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQR2_MEDIUM_BATCH_64, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, ptr_batched__float)
+{
+    run_tests<true, false, float>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, ptr_batched__double)
+{
+    run_tests<true, false, double>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, ptr_batched__float_complex)
+{
+    run_tests<true, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_MEDIUM_BATCH_64, ptr_batched__double_complex)
+{
+    run_tests<true, false, rocblas_double_complex>();
+}
+
+// medium batch for weekly lapack
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GEQR2_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_size_range),
+                                 ValuesIn(medium_batch_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GEQRF_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_size_range),
+                                 ValuesIn(medium_batch_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GEQR2_MEDIUM_BATCH_64,
+                         Combine(ValuesIn(medium_batch_size_range_64),
+                                 ValuesIn(medium_batch_n_size_range_64)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GEQRF_MEDIUM_BATCH_64,
+                         Combine(ValuesIn(medium_batch_size_range_64),
+                                 ValuesIn(medium_batch_n_size_range_64)));
