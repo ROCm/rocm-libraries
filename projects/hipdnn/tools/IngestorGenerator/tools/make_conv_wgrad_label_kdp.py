@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
 """Write the label-carried direct KDPs of the gfx950 wgrad AOT engine.
 
 Input: label files (first token per line, '#' comments) of rocKE tiled / gather /
@@ -13,8 +16,9 @@ run ``dvc add artifacts`` in the bundle after it) with
   slab) and the slab folds (slab, slices 2 and 8), each with a pack-unique symbol.
 
 --mirror adds the bf16 (fp16) twin of every label. A label whose base is already shipped
-by the bundle with nothing label-carried is dropped (reported). The KDP header (contract,
-engine, dispatch) is the bundle's own direct KDP's, so the existing KDPs stay
+by the bundle with nothing label-carried is dropped (reported), and any drop (an
+unparsable, already shipped or refused label) makes the tool exit non-zero after writing. The KDP header
+(contract, engine, dispatch) is the bundle's own direct KDP's, so the existing KDPs stay
 byte-identical. Every entry states ``atomic_16bit_split_k: 0`` (no direct kernel reduces
 through the packed 16-bit atomic).
 
@@ -44,9 +48,8 @@ SOURCE = (
 )
 
 
-#: The engine's 16-bit atomic split-K opt-out knob (make_conv_wgrad_aot_config's
-#: ATOMIC_16BIT_FIELD): 0 on every direct kernel.
-ATOMIC_16BIT_FIELD = "atomic_16bit_split_k"
+# The engine's 16-bit atomic split-K opt-out knob: 0 on every direct kernel.
+from make_conv_wgrad_aot_config import ATOMIC_16BIT_FIELD  # noqa: E402
 
 
 def read_label_file(paths):
@@ -103,12 +106,18 @@ def main():
     his = {}
     for dt in ("fp16", "bf16"):
         his[dt] = json.loads((kdps / f"{bundle.name}_{dt}_direct.kdp.json").read_text())
+    # The "already shipped" set is the 4 catalog packs only (direct and implicit per
+    # dtype), never whichever supplementary packs happen to sit in artifacts/.
     shipped = set()
-    for f in kdps.glob("*.kdp.json"):
-        if "_c2b_" in f.name:
-            continue
-        for k in json.loads(f.read_text()).get("kernelDescriptors", []):
-            shipped.add((k["metadata"].get("dtype"), k["metadata"].get("instance_id")))
+    for dt in ("fp16", "bf16"):
+        for variant in ("direct", "implicit"):
+            f = kdps / f"{bundle.name}_{dt}_{variant}.kdp.json"
+            if not f.is_file():
+                sys.exit(f"missing catalog pack {f}")
+            for k in json.loads(f.read_text()).get("kernelDescriptors", []):
+                shipped.add(
+                    (k["metadata"].get("dtype"), k["metadata"].get("instance_id"))
+                )
 
     labels, pins, helper_ordinals = read_label_file(a.labels)
     if a.mirror:
@@ -239,7 +248,11 @@ def main():
         Path(a.report).write_text(json.dumps(rep, indent=1))
     print(json.dumps(written))
     for lbl, why in dropped:
-        print("  dropped", lbl, "--", why)
+        print("  dropped", lbl, "--", why, file=sys.stderr)
+    if dropped:
+        sys.exit(
+            f"{len(dropped)} label(s) dropped; fix or remove them from the label file"
+        )
 
 
 if __name__ == "__main__":

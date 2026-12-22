@@ -1,7 +1,9 @@
 // {"n,c,k,h,w", "kernel id"} pairs refused by conv_wgrad_numerics_refusal
 // (ConvWgradNumericsRefusal.hpp), each followed by a comma. Written from validation sweeps:
 // the pairs measured to miss the bf16 tolerance, or to pass it with under 10 % margin, on
-// the validation input.
+// the validation input (margin 0.90: a cell is listed when its error exceeds 90 % of the
+// tolerance). The sweep data is not committed, so there is no generator for this file;
+// the section comments below state each group's rule.
 {"1,128,128,1024,1024", "04c1ab24-d6db-50f1-93b0-29f63e679b8d"},
 {"1,128,128,1024,1024", "0acd3327-7bfb-5045-ad61-0b2ff7368e96"},
 {"1,128,128,1024,1024", "0dacea84-11cf-5c0b-a838-c83994631b60"},
@@ -3345,7 +3347,7 @@
 {"8,192,96,320,320", "f721c449-3802-5d86-bc2e-9c86a0791180"},
 {"8,192,96,320,320", "f985bf32-024e-5430-93be-ef8a3644719e"},
 {"8,192,96,320,320", "faa0e226-7ce3-5778-87b8-7c5dd23211b4"},
-// dn11 WQT (margin 0.90): q2t cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// q2t kernels (margin 0.90): q2t cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"1,128,128,1024,1024", "815ae5e0-7633-5c3d-bd38-1636484ae638"},
 {"1,128,128,1024,1024", "9a54461d-f812-5675-80c9-0f092ff09b27"},
 {"1,128,128,1024,1024", "b8ebd711-ed14-57ed-ae20-14df1e9d4206"},
@@ -3405,7 +3407,7 @@
 {"8,960,320,160,160", "9a54461d-f812-5675-80c9-0f092ff09b27"},
 {"8,960,320,192,192", "9a54461d-f812-5675-80c9-0f092ff09b27"},
 {"8,960,320,192,192", "b8ebd711-ed14-57ed-ae20-14df1e9d4206"},
-// dn11 seg_tail (margin 0.90): even-row-cover cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// seg_tail (margin 0.90): even-row-cover cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"1,128,128,1024,1024", "e3b0642f-37b4-581c-93fd-3886ddbff45b"},
 {"1,256,128,1024,1024", "e3b0642f-37b4-581c-93fd-3886ddbff45b"},
 {"1,256,256,1024,1024", "5bf11db5-9db0-5114-ae77-89d3d31bf91a"},
@@ -3452,7 +3454,7 @@
 {"8,640,640,160,160", "b769e7c4-8cf8-59bc-a4b1-b1b793ae2026"},
 {"8,640,640,192,192", "5bf11db5-9db0-5114-ae77-89d3d31bf91a"},
 {"8,640,640,192,192", "b563cd49-ea96-558f-a9d6-47f2e27c9358"},
-// dn12 WRS (margin 0.90): longer-segment, q2t and one_split cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// rows-per-segment kernels (margin 0.90): longer-segment, q2t and one_split cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"1,128,128,1024,1024", "1d5618de-cc3d-5cde-a6f1-5484acc7facf"},
 {"1,128,128,1024,1024", "565df7ca-ce99-5c4f-8665-b80c961190f8"},
 {"1,128,128,1024,1024", "6390a738-4335-5e71-84a1-818f294033d2"},
@@ -3562,11 +3564,11 @@
 {"8,960,320,192,192", "1d5618de-cc3d-5cde-a6f1-5484acc7facf"},
 {"8,960,320,192,192", "4d8f2ea1-4ef6-5d15-a5bd-dad19a4b35cb"},
 {"8,960,320,192,192", "565df7ca-ce99-5c4f-8665-b80c961190f8"},
-// dn12 sf_rot (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// sf_rot (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"8,512,256,384,384", "6d324ffa-6c6e-504b-98a3-84a8671e8361"},
 {"8,512,512,384,384", "5f595440-241e-564a-bab2-04fdb29c2921"},
 {"8,512,512,384,384", "6d324ffa-6c6e-504b-98a3-84a8671e8361"},
-// dn13 WVS q4 seg_tail rps45 / one_split k64 bf16 3x3 wgrad cells (margin 0.90): shapes where the cell misses the bf16 tolerance / ACC k=8 or passes with under 10 % margin
+// q4 seg_tail rps45 / one_split k64 bf16 3x3 wgrad cells (margin 0.90): shapes where the cell misses the bf16 tolerance / ACC k=8 or passes with under 10 % margin
 {"1,128,128,1024,1024", "9b2f8853-3635-527c-8bec-96d2d7b651fd"},
 {"1,256,128,1024,1024", "9b2f8853-3635-527c-8bec-96d2d7b651fd"},
 {"1,256,256,1024,1024", "9b2f8853-3635-527c-8bec-96d2d7b651fd"},
@@ -3627,7 +3629,7 @@
 {"8,960,320,192,192", "b3e1deda-fe7a-5229-9c54-70c9ea662fec"},
 {"8,960,640,80,80", "b3e1deda-fe7a-5229-9c54-70c9ea662fec"},
 {"8,960,640,96,96", "9b2f8853-3635-527c-8bec-96d2d7b651fd"},
-// dn13 BWS sf_rot (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// sf_rot kernels, set 1 (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"2,256,256,768,768", "d79bdfff-14a0-5c5c-b96d-0842c36d5418"},
 {"8,256,256,384,384", "a229886e-740d-5ffe-b002-aea2fd8b7e6c"},
 {"8,512,256,384,384", "c987ed8b-6d04-56ab-901a-1556f21079c8"},
@@ -3635,12 +3637,12 @@
 {"8,512,512,384,384", "9157bc31-4a9d-5037-a853-0cbc233f56d7"},
 {"8,512,512,384,384", "c987ed8b-6d04-56ab-901a-1556f21079c8"},
 {"8,512,512,384,384", "d79bdfff-14a0-5c5c-b96d-0842c36d5418"},
-// dn13 BWS2 sf_rot pp_tight (margin 0.90): measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// sf_rot pp_tight kernels, set 2 (margin 0.90): measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"2,128,128,768,768", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
 {"8,256,256,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
 {"8,512,256,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
 {"8,512,512,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
-// dn14 SFP sf_per (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+// sf_per kernels (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
 {"1,256,256,1024,1024", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
 {"2,128,128,768,768", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
 {"2,256,256,768,768", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
