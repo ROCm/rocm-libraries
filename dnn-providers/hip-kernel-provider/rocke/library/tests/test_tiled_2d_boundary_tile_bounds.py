@@ -187,3 +187,104 @@ def test_bounds_cover_most_tiles_on_long_causal():
             visited += 1
             interior += _interior_by_formula(g, tile, 0, j)
     assert interior / visited > 0.95
+
+
+class _I32HostBuilder(_HostBuilder):
+    """The same ops with the device's 32-bit two's-complement wraparound."""
+
+    @staticmethod
+    def _wrap(x):
+        return int(np.int32(((int(x) + 2**31) % 2**32) - 2**31))
+
+    @classmethod
+    def const_i32(cls, x):
+        return cls._wrap(x)
+
+    @classmethod
+    def add(cls, a, b):
+        return cls._wrap(a + b)
+
+    @classmethod
+    def sub(cls, a, b):
+        return cls._wrap(a - b)
+
+
+_I32 = _I32HostBuilder()
+_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+
+
+def _interior_by_brute_force_any_window(g, tile, window, right):
+    """Every tile below the prefix: every valid row sees every key, for ANY window.
+
+    The runtime window is an i32 kernarg, so a negative or huge value is a legal
+    input of the element mask ``diag - key < window``; the mask itself is exact in
+    64 bits.
+    """
+    n_tiles = -(-g["msp"] // tile)
+    rows = np.arange(g["qb_start"], g["qpos_hi"] + 1)[:, None]
+    diag = g["context_len"] + rows
+    keys = (np.arange(n_tiles)[:, None] * tile + np.arange(tile)).reshape(1, -1)
+    ok = np.broadcast_to(keys < g["msp"], (len(rows), keys.size))
+    if right >= 0:
+        ok = ok & (keys <= diag + right)
+    ok = ok & (diag - keys < window)
+    return ok.reshape(len(rows), n_tiles, tile).all(axis=(0, 2))
+
+
+@pytest.mark.parametrize("right", (-1, 0, 5), ids=lambda r: f"right{r}")
+def test_window_kernarg_never_wraps_the_lower_bound(right):
+    """``last_row_diag - window`` must not wrap for any i32 window.
+
+    A window of INT32_MIN made ``diag - window + 1`` wrap negative, ``lo`` collapse
+    to 0, and every tile below ``hi`` skip a mask that drops all of them. The range
+    must stay exact for negative windows too: with an upper-unbounded or
+    right-banded body a window of ``-w`` still shows the keys beyond ``diag + w``,
+    so clamping the window to 0 instead of to the prefix bound is wrong there.
+    """
+    wrapped_boundary = negative_interior = 0
+    for q_len, seq_len, tile, block_q, top_left in itertools.product(
+        (1, 5, 17, 100), (None, 3, 100, 357), (16, 64), (8, 16), (False, True)
+    ):
+        seq_len = q_len if seq_len is None else seq_len
+        windows = (
+            _INT32_MIN,
+            _INT32_MIN + 5,
+            -(2**20),
+            -1,
+            0,
+            1,
+            tile - 1,
+            tile,
+            _INT32_MAX,
+        )
+        for q_block in _sampled_q_blocks(q_len, block_q):
+            g = _block_geometry(
+                q_len, seq_len, q_block, block_q, tile, 0, right, top_left
+            )
+            for window in windows:
+                lo, hi = boundary_tile_bounds(
+                    _I32,
+                    tile_size=tile,
+                    max_seq_prefix_len=g["msp"],
+                    first_row_last_key=g["first_row_last_key"],
+                    last_row_diag=g["context_len"] + g["qpos_hi"],
+                    window=window,
+                )
+                n_tiles = -(-g["msp"] // tile)
+                got = np.array(
+                    [boundary_tile_is_interior(_I32, j, lo, hi) for j in range(n_tiles)]
+                )
+                want = _interior_by_brute_force_any_window(g, tile, window, right)
+                assert (got == want).all(), (
+                    f"q={q_len} kv={seq_len} T={tile} BQ={block_q} TL={top_left} "
+                    f"R={right} qb={q_block} W={window}: formula {got.astype(int)} "
+                    f"vs element mask {want.astype(int)}"
+                )
+                if window < 0:
+                    negative_interior += int(want.sum())
+                if window == _INT32_MIN and n_tiles:
+                    wrapped_boundary += int((~want).sum())
+    # Both halves are exercised: the wrapped case has tiles to get wrong, and the
+    # unbounded-above bodies keep interior tiles under a negative window.
+    assert wrapped_boundary > 0
+    assert (negative_interior > 0) == (right != 0)

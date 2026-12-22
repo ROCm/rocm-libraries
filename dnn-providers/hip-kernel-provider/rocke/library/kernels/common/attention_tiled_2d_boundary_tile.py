@@ -58,6 +58,13 @@ def boundary_tile_bounds(
 
     A negative operand of the divisions needs no clamp: the divisions truncate
     toward zero, which only moves a bound that is already at or below tile 0.
+
+    The window is clamped to the prefix bound before ``last_row_diag - window``:
+    a window below ``last_row_diag + 1 - max_seq_prefix_len`` already hides every
+    key below the prefix, and the clamp keeps ``last_row_diag - window + 1`` at or
+    below ``max_seq_prefix_len``, so a very negative kernarg cannot wrap the i32
+    subtraction into ``lo == 0`` (every tile interior). The clamp changes no
+    ``lo`` for a window that does not wrap.
     """
     t = b.const_i32(tile_size)
     hi = b.div(max_seq_prefix_len, t)
@@ -69,6 +76,8 @@ def boundary_tile_bounds(
         return None, b.readfirstlane(hi)
     # Key k is visible to the last row iff k >= diag - window + 1; the tile starts
     # at or after that key: j * T >= first  <=>  j >= ceil(first / T).
+    window_floor = b.sub(b.add(last_row_diag, b.const_i32(1)), max_seq_prefix_len)
+    window = b.select(b.cmp_lt(window, window_floor), window_floor, window)
     first_visible = b.add(b.sub(last_row_diag, window), b.const_i32(1))
     lo = b.div(b.add(first_visible, b.const_i32(tile_size - 1)), t)
     return b.readfirstlane(lo), b.readfirstlane(hi)

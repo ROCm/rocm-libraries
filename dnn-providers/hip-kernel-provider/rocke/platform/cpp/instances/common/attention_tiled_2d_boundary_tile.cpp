@@ -35,8 +35,15 @@ void rocke_attention_tiled_2d_boundary_tile_bounds(rocke_ir_builder_t* b,
     }
     /* Key k is visible to the last row iff k >= diag - window + 1; the tile
      * starts at or after that key: j * T >= first  <=>  j >= ceil(first / T). */
-    /* Python builds the subtraction before the literal 1; C evaluates call arguments
-     * in an unspecified order, so bind it first. */
+    /* Clamp the window to the prefix bound (see the Python twin): a window below
+     * last_row_diag + 1 - max_seq_prefix_len hides every key below the prefix, and
+     * the clamp keeps the i32 subtraction below from wrapping.
+     * Python builds each inner op before the literal that follows it; C evaluates
+     * call arguments in an unspecified order, so bind them in Python's order. */
+    rocke_value_t* diag_plus_one = rocke_b_add(b, last_row_diag, rocke_b_const_i32(b, 1));
+    rocke_value_t* window_floor = rocke_b_sub(b, diag_plus_one, max_seq_prefix_len);
+    rocke_value_t* window_below = rocke_b_cmp_lt(b, window, window_floor);
+    window = rocke_b_select(b, window_below, window_floor, window);
     rocke_value_t* diag_minus_window = rocke_b_sub(b, last_row_diag, window);
     rocke_value_t* first_visible = rocke_b_add(b, diag_minus_window, rocke_b_const_i32(b, 1));
     rocke_value_t* lo_v
