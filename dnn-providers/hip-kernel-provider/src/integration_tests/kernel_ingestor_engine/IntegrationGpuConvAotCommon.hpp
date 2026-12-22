@@ -4,10 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <optional>
 #include <set>
@@ -17,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_frontend/Graph.hpp>
@@ -28,8 +31,9 @@
 
 /// @file IntegrationGpuConvAotCommon.hpp
 /// What the forward and dgrad conv AOT GPU suites share: the kernel id a plan build logged,
-/// the dtype token of a descriptor, the knob-refusal check, and the shipped catalog of a
-/// conv AOT bundle read from the product tree main() loads (HIPDNN_DESCRIPTOR_RUNTIME_DIR).
+/// the dtype token of a descriptor, the knob-refusal check, the shipped catalog of a
+/// conv AOT bundle read from the product tree main() loads (HIPDNN_DESCRIPTOR_RUNTIME_DIR),
+/// and the per-instance loop over its native NCHW instances.
 namespace hip_kernel_provider::kernel_ingestor_engine::integration::conv_aot_common
 {
 
@@ -303,6 +307,122 @@ inline ShippedCatalog readShippedCatalog(const std::string& prefix)
         catalog.kernels.push_back(std::move(kernel));
     }
     return catalog;
+}
+
+/// The native NCHW instances (single-launch and split-C) of @p dtype in @p catalog.
+inline std::vector<const CatalogKernel*> nativeNchwKernels(const ShippedCatalog& catalog,
+                                                           DataType dtype)
+{
+    std::vector<const CatalogKernel*> natives;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtypeToken(dtype)
+           && kernel.name.find("_nchw_native_") != std::string::npos)
+        {
+            natives.push_back(&kernel);
+        }
+    }
+    return natives;
+}
+
+/// Whether a native instance pinned on a graph may refuse it: no engine serves the graph,
+/// the plugin does not offer the engine for it, or none of the engine's candidates carries
+/// the pinned knob values. Any other build error is a failure.
+inline bool nativePinRefusalExpected(const std::string& error, const LogRecorderBase& recorder)
+{
+    return knobsUnsatisfiable(error, recorder)
+           || error.find("No engine configurations available") != std::string::npos
+           || error.find("did not offer") != std::string::npos;
+}
+
+/// One graph a native NCHW instance is tried on: its channel class and the width the caller
+/// sizes from (the forward input's, the dgrad output's), with its operands' storage.
+struct NativeNchwGraph
+{
+    int64_t c = 0;
+    int64_t k = 0;
+    int64_t groups = 1;
+    int64_t width = 0;
+    NchwOperands storage{};
+};
+
+/// The forward and dgrad per-instance native NCHW checks: each of @p natives is pinned by
+/// its knobs on graphs of @p channels (C, K, groups) that its baked channels per group
+/// admit, at widths 32 and 30, with W stored KCYX and then KYXC, until one serves it.
+/// @p build(kernel, graph) builds that graph pinned to the kernel: std::nullopt when the
+/// geometry has no such graph, else the build error, empty on success. On success the
+/// engine must have selected exactly that instance, and @p run(seed) executes the graph
+/// last built and checks it against the reference. Every instance must serve at least
+/// once. @p recorder is the plan builds' log capture; @p tag labels the summary line.
+template <typename Build, typename Run>
+inline void everyNativeNchwInstanceServes(const std::vector<const CatalogKernel*>& natives,
+                                          const std::vector<std::array<int64_t, 3>>& channels,
+                                          LogRecorderBase& recorder,
+                                          const std::string& tag,
+                                          Build&& build,
+                                          Run&& run)
+{
+    const std::array<int64_t, 2> widths{32, 30};
+    const std::array<NchwOperands, 2> storages{
+        {NchwOperands{true, true, true}, NchwOperands{true, false, true}}};
+    std::vector<std::string> never;
+    size_t served = 0;
+    unsigned int seed = 131;
+    for(const auto* kernel : natives)
+    {
+        SCOPED_TRACE(kernel->name);
+        bool ran = false;
+        for(size_t i = 0; i < channels.size() * widths.size() * storages.size() && !ran; ++i)
+        {
+            const auto& [c, k, groups] = channels[i / (widths.size() * storages.size())];
+            // A kernel that bakes its channels per group serves no other: pinned there, its
+            // knobs would select a sibling of other baked channels.
+            if((kernel->cpg != 0 && kernel->cpg != c / groups)
+               || (kernel->kpg != 0 && kernel->kpg != k / groups))
+            {
+                continue;
+            }
+            const NativeNchwGraph graph{c,
+                                        k,
+                                        groups,
+                                        widths[(i / storages.size()) % widths.size()],
+                                        storages[i % storages.size()]};
+            recorder.clearLogs();
+            const std::optional<std::string> error = build(*kernel, graph);
+            if(::testing::Test::HasFatalFailure())
+            {
+                return;
+            }
+            if(!error)
+            {
+                continue;
+            }
+            if(!error->empty())
+            {
+                if(!nativePinRefusalExpected(*error, recorder))
+                {
+                    ADD_FAILURE() << *error << "\n" << recorder.getRecordedLogsAsString();
+                }
+                continue;
+            }
+            ASSERT_EQ(selectedKernel(recorder), kernel->id) << recorder.getRecordedLogsAsString();
+            ASSERT_NO_FATAL_FAILURE(run(seed++));
+            ran = true;
+            ++served;
+        }
+        if(!ran)
+        {
+            never.push_back(kernel->name);
+        }
+    }
+    std::string unserved;
+    for(const auto& name : never)
+    {
+        unserved += "\n  " + name;
+    }
+    EXPECT_TRUE(never.empty()) << never.size() << " native instance(s) never served:" << unserved;
+    std::cout << tag << served << " of " << natives.size()
+              << " native NCHW instances checked against the CPU reference\n";
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration::conv_aot_common

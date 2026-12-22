@@ -1275,15 +1275,7 @@ protected:
     {
         const auto& catalog = shippedCatalog();
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
-        std::vector<const CatalogKernel*> natives;
-        for(const auto& kernel : catalog.kernels)
-        {
-            if(kernel.dtype == dtypeToken(variant.dtype)
-               && kernel.name.find("_nchw_native_") != std::string::npos)
-            {
-                natives.push_back(&kernel);
-            }
-        }
+        const auto natives = conv_aot_common::nativeNchwKernels(catalog, variant.dtype);
         if(natives.empty())
         {
             GTEST_SKIP() << "no native NCHW instance of " << variant.name;
@@ -1292,99 +1284,68 @@ protected:
         // The instance's own geometry on graphs of each channel class the native kernels
         // specialise for (dY channels per group a multiple of the K chunk, of 8 only, of
         // neither; dense, grouped, depthwise) and of an output width a multiple of 8 or not.
-        const std::array<std::array<int64_t, 3>, 15> channels{{{64, 64, 1},
-                                                               {64, 40, 1},
-                                                               {48, 36, 1},
-                                                               {32, 24, 1},
-                                                               {256, 64, 1},
-                                                               {64, 256, 1},
-                                                               {64, 64, 2},
-                                                               {64, 64, 4},
-                                                               {128, 128, 2},
-                                                               {48, 48, 2},
-                                                               {96, 96, 2},
-                                                               {256, 256, 2},
-                                                               {512, 512, 2},
-                                                               {64, 64, 64},
-                                                               {32, 32, 32}}};
-        const std::array<int64_t, 2> widths{32, 30};
-        const std::array<NchwOperands, 2> storages{
-            {NchwOperands{true, true, true}, NchwOperands{true, false, true}}};
+        const std::vector<std::array<int64_t, 3>> channels{{64, 64, 1},
+                                                           {64, 40, 1},
+                                                           {48, 36, 1},
+                                                           {32, 24, 1},
+                                                           {256, 64, 1},
+                                                           {64, 256, 1},
+                                                           {64, 64, 2},
+                                                           {64, 64, 4},
+                                                           {128, 128, 2},
+                                                           {48, 48, 2},
+                                                           {96, 96, 2},
+                                                           {256, 256, 2},
+                                                           {512, 512, 2},
+                                                           {64, 64, 64},
+                                                           {32, 32, 32}};
         // The input extent whose output extent is @p out.
         const auto extent
             = [](int64_t out, int64_t filter, int64_t stride, int64_t pad, int64_t dilation) {
                   return (out - 1) * stride + dilation * (filter - 1) + 1 - 2 * pad;
               };
         const ScopedPluginLogCapture capture(this);
-        auto& recorder = capture.recorder();
-        std::vector<std::string> never;
-        size_t served = 0;
-        unsigned int seed = 131;
-        for(const auto* kernel : natives)
-        {
-            SCOPED_TRACE(kernel->name);
-            bool ran = false;
-            for(size_t i = 0; i < channels.size() * widths.size() * storages.size() && !ran; ++i)
+        std::shared_ptr<Graph> built;
+        DgradProblem problem{};
+        NchwOperands storage{};
+        const auto build
+            = [&](const CatalogKernel& kernel,
+                  const conv_aot_common::NativeNchwGraph& graph) -> std::optional<std::string> {
+            problem = DgradProblem{
+                2,
+                graph.c,
+                graph.k,
+                extent(12, kernel.filterH, kernel.strideH, kernel.padH, kernel.dilationH),
+                extent(graph.width, kernel.filterW, kernel.strideW, kernel.padW, kernel.dilationW),
+                kernel.filterH,
+                kernel.filterW,
+                kernel.strideH,
+                kernel.strideW,
+                kernel.padH,
+                kernel.padW,
+                kernel.dilationH,
+                kernel.dilationW,
+                graph.groups};
+            if(problem.hi < 1 || problem.wi < 1 || problem.ho() < 1 || problem.wo() < 1)
             {
-                const auto& [c, k, groups] = channels[i / (widths.size() * storages.size())];
-                const auto wo = widths[(i / storages.size()) % widths.size()];
-                const auto& storage = storages[i % storages.size()];
-                const DgradProblem problem{
-                    2,
-                    c,
-                    k,
-                    extent(12, kernel->filterH, kernel->strideH, kernel->padH, kernel->dilationH),
-                    extent(wo, kernel->filterW, kernel->strideW, kernel->padW, kernel->dilationW),
-                    kernel->filterH,
-                    kernel->filterW,
-                    kernel->strideH,
-                    kernel->strideW,
-                    kernel->padH,
-                    kernel->padW,
-                    kernel->dilationH,
-                    kernel->dilationW,
-                    groups};
-                if(problem.hi < 1 || problem.wi < 1 || problem.ho() < 1 || problem.wo() < 1)
-                {
-                    continue;
-                }
-                recorder.clearLogs();
-                const auto graph = buildGraph(variant.dtype, problem, 16, storage);
-                auto knobs = kernel->knobs;
-                knobs.push_back(benchmarkingKnob(false));
-                const auto error = tryBuild(*graph, knobs);
-                // A graph no engine serves, or whose candidates carry other knob values,
-                // refuses the pin.
-                if(!error.empty())
-                {
-                    if(!knobsUnsatisfiable(error, recorder)
-                       && error.find("No engine configurations available") == std::string::npos)
-                    {
-                        ADD_FAILURE() << error << "\n" << recorder.getRecordedLogsAsString();
-                    }
-                    continue;
-                }
-                ASSERT_EQ(selectedKernel(recorder), kernel->id)
-                    << recorder.getRecordedLogsAsString();
-                auto reference = makeReference(variant, problem, seed++, storage);
-                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
-                ran = true;
-                ++served;
+                return std::nullopt;
             }
-            if(!ran)
-            {
-                never.push_back(kernel->name);
-            }
-        }
-        std::string unserved;
-        for(const auto& name : never)
-        {
-            unserved += "\n  " + name;
-        }
-        EXPECT_TRUE(never.empty())
-            << never.size() << " native instance(s) never served:" << unserved;
-        std::cout << "[ dgrad    ] " << variant.name << ": " << served << " of " << natives.size()
-                  << " native NCHW instances checked against the CPU reference\n";
+            storage = graph.storage;
+            built = buildGraph(variant.dtype, problem, 16, storage);
+            auto knobs = kernel.knobs;
+            knobs.push_back(benchmarkingKnob(false));
+            return tryBuild(*built, knobs);
+        };
+        const auto run = [&](unsigned int seed) {
+            auto reference = makeReference(variant, problem, seed, storage);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*built, variant.dtype, reference));
+        };
+        conv_aot_common::everyNativeNchwInstanceServes(natives,
+                                                       channels,
+                                                       capture.recorder(),
+                                                       "[ dgrad    ] " + variant.name + ": ",
+                                                       build,
+                                                       run);
     }
 
     /// The native-NCHW kernels (layout NCHW, kernel_family 2, direct_variant "none"), which

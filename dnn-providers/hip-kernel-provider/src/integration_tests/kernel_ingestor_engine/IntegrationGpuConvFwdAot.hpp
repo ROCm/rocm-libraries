@@ -277,44 +277,22 @@ inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::strin
 }
 
 /// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
-/// <descriptorPrefix>_nchw_native*_<dtype>.kdp.json shards, read from the product tree
-/// main() loads (HIPDNN_DESCRIPTOR_RUNTIME_DIR). Empty when there are none. Read once per
-/// prefix and dtype.
+/// instances of @p dtype in the bundle named @p descriptorPrefix
+/// (conv_aot_common::readShippedCatalog). Empty when there are none. Read once per prefix
+/// and dtype.
 inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string& descriptorPrefix,
                                                                DataType dtype)
 {
     static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
     const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
     auto& ids = slot->second;
-    if(!inserted)
+    if(inserted)
     {
-        return ids;
-    }
-    const std::filesystem::path root
-        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    const std::string prefix = descriptorPrefix + "_nchw_native";
-    const std::string suffix = "_" + conv_aot_common::dtypeToken(dtype) + ".kdp.json";
-    std::error_code error;
-    if(root.empty() || !std::filesystem::is_directory(root, error))
-    {
-        return ids;
-    }
-    for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
-    {
-        const auto name = file.path().filename().string();
-        // The single-launch shard's name is exactly prefix + suffix
-        // (<descriptorPrefix>_nchw_native_<dtype>.kdp.json): only a shorter name is out.
-        if(name.size() < prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
-           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+        // Held by name: the kernels point into it.
+        const auto catalog = conv_aot_common::readShippedCatalog(descriptorPrefix);
+        for(const auto* kernel : conv_aot_common::nativeNchwKernels(catalog, dtype))
         {
-            continue;
-        }
-        std::ifstream stream(file.path());
-        const auto document = nlohmann::json::parse(stream);
-        for(const auto& kernel : document.at("kernelDescriptors"))
-        {
-            ids.insert(ingestor::toString(
-                hipdnn_flatbuffers_sdk::utilities::parseUuid(kernel.at("id").get<std::string>())));
+            ids.insert(kernel->id);
         }
     }
     return ids;
@@ -591,9 +569,9 @@ protected:
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
-    /// Whether the plan build @p recorder captured selected a native NCHW instance (one of the
-    /// shipped <descriptorPrefix>_nchw_native* shards of @p dtype), which reads NCHW operands
-    /// as they are and needs no workspace (IntegrationGpuGfx942ConvFwd.cpp runs each of them).
+    /// Whether the plan build @p recorder captured selected a native NCHW instance of @p dtype
+    /// (shippedNativeNchwKernelIds), which reads NCHW operands as they are and copies none
+    /// (everyNativeNchwInstanceMatchesCpuReference runs each of them).
     bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype) const
     {
         return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
@@ -607,9 +585,9 @@ protected:
     {
         const auto& ids = shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype);
         return "selected kernel '" + selectedKernel(recorder) + "' is not one of the "
-               + std::to_string(ids.size()) + " native NCHW ids of " + _target.descriptorPrefix
-               + "_nchw_native*_" + conv_aot_common::dtypeToken(dtype)
-               + ".kdp.json under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
+               + std::to_string(ids.size()) + " native NCHW " + conv_aot_common::dtypeToken(dtype)
+               + " ids of the " + _target.descriptorPrefix
+               + " bundle under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
                + hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR") + "'\n";
     }
 
@@ -1198,20 +1176,12 @@ protected:
     /// without native instances skips.
     void everyNativeNchwInstanceMatchesCpuReference(DataType dtype)
     {
-        const auto& catalog = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
+        const auto catalog = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
-        const auto token = conv_aot_common::dtypeToken(dtype);
-        std::vector<const conv_aot_common::CatalogKernel*> natives;
-        for(const auto& kernel : catalog.kernels)
-        {
-            if(kernel.dtype == token && kernel.name.find("_nchw_native_") != std::string::npos)
-            {
-                natives.push_back(&kernel);
-            }
-        }
+        const auto natives = conv_aot_common::nativeNchwKernels(catalog, dtype);
         if(natives.empty())
         {
-            GTEST_SKIP() << "no native NCHW instance of " << token;
+            GTEST_SKIP() << "no native NCHW instance of " << conv_aot_common::dtypeToken(dtype);
         }
 
         // Channel classes (C, K, groups) the native kernels specialise for: dense, grouped and
@@ -1222,90 +1192,51 @@ protected:
             {512, 64, 1},  {64, 256, 1},  {64, 64, 2},   {64, 64, 4},   {48, 48, 2}, {128, 128, 2},
             {256, 256, 2}, {512, 512, 2}, {128, 128, 1}, {256, 256, 1}, {36, 64, 1}, {20, 64, 1},
             {12, 32, 1},   {64, 64, 64},  {32, 32, 32}};
-        const std::array<int64_t, 2> widths{32, 30};
-        const std::array<NchwOperands, 2> storages{
-            {NchwOperands{true, true, true}, NchwOperands{true, false, true}}};
         // The input extent whose output extent is @p out.
         const auto extent
             = [](int64_t out, int64_t filter, int64_t stride, int64_t pad, int64_t dilation) {
                   return (out - 1) * stride + dilation * (filter - 1) + 1 - 2 * pad;
               };
         const ScopedPluginLogCapture capture(this);
-        auto& recorder = capture.recorder();
-        std::vector<std::string> never;
-        size_t served = 0;
-        unsigned int seed = 131;
-        for(const auto* kernel : natives)
-        {
-            SCOPED_TRACE(kernel->name);
-            bool ran = false;
-            for(size_t i = 0; i < channels.size() * widths.size() * storages.size() && !ran; ++i)
+        std::shared_ptr<Graph> built;
+        const auto build
+            = [&](const conv_aot_common::CatalogKernel& kernel,
+                  const conv_aot_common::NativeNchwGraph& graph) -> std::optional<std::string> {
+            const ConvProblem problem{
+                2,
+                graph.c,
+                graph.k,
+                extent(12, kernel.filterH, kernel.strideH, kernel.padH, kernel.dilationH),
+                graph.width,
+                kernel.filterH,
+                kernel.filterW,
+                kernel.strideH,
+                kernel.strideW,
+                kernel.padH,
+                kernel.padW,
+                kernel.dilationH,
+                kernel.dilationW,
+                graph.groups};
+            if(problem.hi < 1
+               || problem.wi + 2 * problem.padW < problem.dilationW * (problem.x - 1) + 1)
             {
-                const auto& [c, k, groups] = channels[i / (widths.size() * storages.size())];
-                if((kernel->cpg != 0 && kernel->cpg != c / groups)
-                   || (kernel->kpg != 0 && kernel->kpg != k / groups))
-                {
-                    continue;
-                }
-                const auto wi = widths[(i / storages.size()) % widths.size()];
-                const auto& storage = storages[i % storages.size()];
-                const ConvProblem problem{
-                    2,
-                    c,
-                    k,
-                    extent(12, kernel->filterH, kernel->strideH, kernel->padH, kernel->dilationH),
-                    wi,
-                    kernel->filterH,
-                    kernel->filterW,
-                    kernel->strideH,
-                    kernel->strideW,
-                    kernel->padH,
-                    kernel->padW,
-                    kernel->dilationH,
-                    kernel->dilationW,
-                    groups};
-                if(problem.hi < 1
-                   || problem.wi + 2 * problem.padW < problem.dilationW * (problem.x - 1) + 1)
-                {
-                    continue;
-                }
-                recorder.clearLogs();
-                const auto graph = buildGraph(dtype, problem, storage);
-                auto knobs = kernel->knobs;
-                knobs.push_back(disableBenchmarkingKnob());
-                const auto error = tryBuild(*graph, knobs);
-                // A graph no engine serves, or whose candidates carry other knob values, refuses
-                // the pin.
-                if(!error.empty())
-                {
-                    if(!conv_aot_common::knobsUnsatisfiable(error, recorder)
-                       && error.find("No engine configurations available") == std::string::npos
-                       && error.find("did not offer") == std::string::npos)
-                    {
-                        ADD_FAILURE() << error << "\n" << recorder.getRecordedLogsAsString();
-                    }
-                    continue;
-                }
-                ASSERT_EQ(conv_aot_common::selectedKernel(recorder), kernel->id)
-                    << recorder.getRecordedLogsAsString();
-                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
-                ran = true;
-                ++served;
+                return std::nullopt;
             }
-            if(!ran)
-            {
-                never.push_back(kernel->name);
-            }
-        }
-        std::string unserved;
-        for(const auto& name : never)
-        {
-            unserved += "\n  " + name;
-        }
-        EXPECT_TRUE(never.empty())
-            << never.size() << " native instance(s) never served:" << unserved;
-        std::cout << "[ conv fwd ] " << token << ": " << served << " of " << natives.size()
-                  << " native NCHW instances checked against the CPU reference\n";
+            built = buildGraph(dtype, problem, graph.storage);
+            auto knobs = kernel.knobs;
+            knobs.push_back(disableBenchmarkingKnob());
+            return tryBuild(*built, knobs);
+        };
+        const auto run = [&](unsigned int seed) {
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*built, dtype, seed));
+        };
+        conv_aot_common::everyNativeNchwInstanceServes(
+            natives,
+            channels,
+            capture.recorder(),
+            "[ conv fwd ] " + conv_aot_common::dtypeToken(dtype) + ": ",
+            build,
+            run);
     }
 
     hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _candidateLimit{
