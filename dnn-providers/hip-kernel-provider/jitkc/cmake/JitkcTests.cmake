@@ -269,6 +269,29 @@ if(JITKC_BUILD_TESTS)
       target_link_options(jitkc_test_sanitizer_cap_asan PRIVATE -fsanitize=address)
       add_test(NAME jitkc_sanitizer_cap_asan COMMAND jitkc_test_sanitizer_cap_asan)
       set_tests_properties(jitkc_sanitizer_cap_asan PROPERTIES LABELS "nogpu" TIMEOUT 60)
+      if(WIN32)
+        # On Windows -fsanitize=address links the dynamic AddressSanitizer runtime
+        # (clang_rt.asan_dynamic-<arch>.dll), which sits in the compiler's runtime directory, on no search path:
+        # copied beside the test, the first directory Windows searches.
+        execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-runtime-dir OUTPUT_VARIABLE _jitkc_rt_dir
+                        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        file(GLOB _jitkc_asan_dll "${_jitkc_rt_dir}/clang_rt.asan_dynamic*.dll")
+        if(NOT _jitkc_asan_dll)
+          execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-resource-dir OUTPUT_VARIABLE _jitkc_res_dir
+                          OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+          file(GLOB _jitkc_asan_dll "${_jitkc_res_dir}/lib/windows/clang_rt.asan_dynamic*.dll")
+        endif()
+        if(_jitkc_asan_dll)
+          add_custom_command(TARGET jitkc_test_sanitizer_cap_asan POST_BUILD
+                             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_jitkc_asan_dll}
+                                     $<TARGET_FILE_DIR:jitkc_test_sanitizer_cap_asan>
+                             COMMENT "Copying the AddressSanitizer runtime beside jitkc_test_sanitizer_cap_asan")
+        else()
+          # Registered anyway: without the runtime it fails to start (0xc0000135), naming nothing, so say why here.
+          message(WARNING "jitkc: no clang_rt.asan_dynamic*.dll under ${CMAKE_CXX_COMPILER}'s runtime directory "
+                          "(${_jitkc_rt_dir}); jitkc_sanitizer_cap_asan cannot start")
+        endif()
+      endif()
     endif()
   endif()
   # The GPU tests' error reduction and ErrorBudget (tests/common/error_budget.h): a NaN or unwritten output fails.
