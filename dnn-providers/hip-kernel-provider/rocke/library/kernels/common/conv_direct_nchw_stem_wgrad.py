@@ -18,7 +18,9 @@ pad)``, ``ty = (y - P + 2 * pad) // 2`` -- a ``T x T`` stride-1 filter
 stride-1 wgrad over 12 channels: 16 instead of 49 taps per channel tile and
 12 of 16 MFMA columns used.
 
-The plan (:func:`stem_plan_steps`) has three launches:
+The plan (the ``stem:`` recipe of
+:mod:`builders.common.convolution_nchw_native`, launched by the gfx950 wgrad
+engine's ``ConvNchwNativeWgradGeometry.hpp``) has three launches:
 
 1. :func:`build_stem_phase_split` -- one pass over ``X`` writing the phase
    image ``Xp [N][4C][H/2][W/2]`` (16-byte loads and stores) and zeroing the
@@ -31,16 +33,15 @@ The plan (:func:`stem_plan_steps`) has three launches:
 3. :func:`build_stem_gather` -- ``dW[k][c][y][x] = dW'[k][4c + 2a + b][ty][tx]``
    (the phase taps outside the ``R x R`` filter are dropped).
 
-The patch wgrad (``KH = KW = stride = F`` in {4, 8, 16}, no padding) takes
-the same split with ``factor = F`` (a space-to-depth into ``C * F * F``
-channels in KCYX order): its wgrad is then the 1x1 stride-1
-``direct_nchw_wgrad`` over the ``H/F x W/F`` image, whose KC dW is the patch
-filter's KCYX dW element for element -- two launches, no gather, dY and the
-split image both read along unit-stride rows (:func:`patch_s2d_problem`).
+The phase split also takes ``factor = F`` in {4, 8, 16} (a space-to-depth
+into ``C * F * F`` channels in KCYX order), the first launch of a patch wgrad
+(``KH = KW = stride = F``, no padding) as a 1x1 stride-1 ``direct_nchw_wgrad``
+over the ``H/F x W/F`` image. That factor is kernel-only: the parity emitter
+checks both engines build it, but no recipe, catalog or engine plan uses it.
 
-Default-off: nothing in the existing grids or labels changes; the cells are
-listed by :func:`stem_wgrad_cells` / :func:`patch_wgrad_cells`, the split
-degrees served by :func:`stem_splits` / :func:`patch_splits`.
+The ``stem:`` recipe is packaged (two-stage only) in the gfx950 wgrad engine's
+``nchw_native_stemts`` catalogs; the phase binaries' cells are listed by
+:func:`stem_wgrad_cells`, the split degrees served by :func:`stem_splits`.
 """
 
 from __future__ import annotations
@@ -127,8 +128,7 @@ def stem_phase_problem(p: DirectConvProblem) -> StemPhaseProblem:
 @dataclass(frozen=True)
 class StemPhaseSplitSpec:
     """``factor`` x ``factor`` space-to-depth of NCHW ``X``: 2 for the
-    stride-2 stems, the stride of a patch filter (4, 8, 16) for the patch
-    wgrad (:func:`patch_s2d_problem`)."""
+    stride-2 stems; 4, 8 or 16 (a patch filter's stride) kernel-only."""
 
     dtype: str = "fp16"
     factor: int = 2
@@ -186,7 +186,7 @@ def build_stem_phase_split(spec: StemPhaseSplitSpec, arch: str = "gfx950") -> Ke
 
     One thread: 16 consecutive elements of one input row (one 32-byte load)
     -> ``F`` runs of ``16 / F`` columns (one store each). Needs ``W % 16 ==
-    0`` and ``H % F == 0`` (:func:`stem_reason`, :func:`patch_reason`).
+    0`` and ``H % F == 0`` (:func:`stem_reason` for ``F = 2``).
     """
     if spec.dtype not in _DTYPES:
         raise ValueError(f"dtype {spec.dtype!r}")
@@ -236,39 +236,6 @@ def build_stem_phase_split(spec: StemPhaseSplitSpec, arch: str = "gfx950") -> Ke
                 run = b.vec_pack([b.vec_extract(v, q + F * j) for j in range(nv)], et)
                 b.global_store_vN(xp, oq, run, nv, align=2 * nv)
     return b.kernel
-
-
-def patch_reason(p: DirectConvProblem) -> Optional[str]:
-    """Why ``p`` is not a patch row the space-to-depth plan serves, or ``None``."""
-    F = p.stride
-    if p.groups != 1 or p.is_dilated:
-        return "groups 1, no dilation"
-    if F not in (4, 8, 16) or p.KH != F or p.KW != F or p.PAD or p.PAD_W:
-        return "KH == KW == stride in {4, 8, 16}, no padding"
-    if p.dtype not in _DTYPES:
-        return f"dtype {p.dtype}"
-    if p.H % F or p.W % 16:
-        return "H % stride and W % 16"
-    return None
-
-
-def patch_s2d_problem(p: DirectConvProblem) -> DirectConvProblem:
-    """The 1x1 stride-1 wgrad over the ``C * F * F`` space-to-depth channels
-    of patch row ``p``: its KC dW is ``p``'s KCYX dW, element for element."""
-    F = p.stride
-    return DirectConvProblem(
-        N=p.N,
-        H=p.H // F,
-        W=p.W // F,
-        groups=1,
-        cpg=p.total_c * F * F,
-        kpg=p.total_k,
-        KH=1,
-        KW=1,
-        PAD=0,
-        stride=1,
-        dtype=p.dtype,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -394,31 +361,14 @@ def stem_wgrad_cells(R: int = 7) -> List[dict]:
     ]
 
 
-def patch_wgrad_cells() -> List[dict]:
-    """Knob dicts of the 1x1 / stride-1 ``direct_nchw_wgrad`` binaries the
-    patch rows' space-to-depth problem takes (``C * F * F`` = 48 or 768
-    channels: wide channel tiles, whole-row spatial tiles; ``w_tail`` for an
-    output width that is not a multiple of 8)."""
-    return [
-        dict(tile_m=64, tile_c=64, tile_h=8, tile_w=16),
-        dict(tile_m=64, tile_c=64, tile_h=8, tile_w=16, w_tail=True),
-        dict(tile_m=128, tile_c=128, tile_h=4, tile_w=32),
-        # The 4x4 stride-4 patches: C * 16 = 48 channels (one 48-wide tile).
-        dict(tile_m=64, waves_m=2, tile_c=48, waves_c=1, tile_h=4, tile_w=32),
-        dict(tile_m=64, waves_m=2, tile_c=48, waves_c=1, tile_h=8, tile_w=32),
-        dict(tile_m=64, waves_m=2, tile_c=48, waves_c=1, tile_h=4, tile_w=64),
-    ]
-
-
-# Split degrees worth timing (the ``split`` kernarg of the phase / 1x1
-# binary): 128 .. 4096 workgroups. The stem's phase binaries add one 16-bit
+# Split degrees worth timing (the ``split`` kernarg of the phase binary):
+# 128 .. 4096 workgroups. The stem's phase binaries add one 16-bit
 # partial per split into dW' (packed atomics): capped at 1024 for fp16
 # (measured rel. error 0.008 at 1024 vs 0.019 at 4096 on the 1024^2 stem,
 # tolerance 0.05) and 128 for bf16 (0.03 - 0.09 at 512 - 1024 on the 480 x
 # 640 3x3 stem).
 _STEM_SPLITS = (32, 64, 128, 256, 512, 1024)
 STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
-_PATCH_SPLITS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 
 def stem_splits(spec) -> List[int]:
@@ -429,10 +379,3 @@ def stem_splits(spec) -> List[int]:
         for d in _STEM_SPLITS
         if d <= min(cap, spec.n_tiles) and 128 <= gx * gy * d <= 4096
     ] or [min(cap, max(d for d in _STEM_SPLITS if d <= spec.n_tiles))]
-
-
-def patch_splits(spec) -> List[int]:
-    gx, gy, _ = spec.grid(1)
-    return [
-        d for d in _PATCH_SPLITS if d <= spec.n_tiles and 128 <= gx * gy * d <= 4096
-    ] or [1]

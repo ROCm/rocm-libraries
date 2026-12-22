@@ -3,8 +3,8 @@
 /*
  * conv_nchw_stem_wgrad.cpp -- C++ engine port of build_stem_phase_split /
  * build_stem_gather in library/kernels/common/conv_direct_nchw_stem_wgrad.py:
- * the helper kernels of the polyphase native-NCHW stem wgrad (and the
- * space-to-depth patch wgrad) plans.
+ * the helper kernels of the polyphase native-NCHW stem wgrad plan (the phase
+ * split's factors 4 / 8 / 16, a patch wgrad's space-to-depth, are kernel-only).
  *
  * Every IR op (including each arith.constant) is emitted in the order the
  * Python builder emits it; see the byte-identity contract at the top of

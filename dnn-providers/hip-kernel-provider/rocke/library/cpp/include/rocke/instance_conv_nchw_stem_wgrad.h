@@ -15,8 +15,9 @@
  *   build_stem_gather(spec, arch)            rocke_build_nchw_stem_gather(_new)
  *
  * phase split: Xp[n][(c*F + a)*F + b][i][j] = X[n][c][F*i + a][F*j + b]
- * (F = factor: 2 for the stride-2 stems, the stride of a patch filter for the
- * patch wgrad); threads below z8 also zero eight elements of Z.
+ * (F = factor: 2 for the stride-2 stems; 4, 8 or 16, a patch filter's stride,
+ * kernel-only: no recipe or plan uses it); threads below z8 also zero eight
+ * elements of Z.
  * gather: dW[k][c][y][x] = dW'[k][4c + 2a + b][ty][tx] (the phase-domain dW'
  * of the R x R / pad P stem back into KCYX).
  * Every extent is a kernarg; the specs carry the dtype and the baked
