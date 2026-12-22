@@ -417,13 +417,13 @@ def patch_wgrad_cells() -> List[dict]:
 # tolerance 0.05) and 128 for bf16 (0.03 - 0.09 at 512 - 1024 on the 480 x
 # 640 3x3 stem).
 _STEM_SPLITS = (32, 64, 128, 256, 512, 1024)
-_STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
+STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 _PATCH_SPLITS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 
 def stem_splits(spec) -> List[int]:
     gx, gy, _ = spec.grid(1)
-    cap = _STEM_MAX_SPLIT[spec.problem.dtype]
+    cap = STEM_MAX_SPLIT[spec.problem.dtype]
     return [
         d
         for d in _STEM_SPLITS

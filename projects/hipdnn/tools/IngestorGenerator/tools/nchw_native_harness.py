@@ -506,8 +506,6 @@ def dgrad_record(identity, label, problem, rocke) -> str:
 
 NODE_TYPE["wgrad"] = "ConvolutionWrwAttributes"
 WGRAD_RECIPES = ("pw", "pwf", "stem")
-WGRAD_FOLDED = ("direct_nchw_dw_wgrad", "direct_nchw_patch_wgrad")
-STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 MAX_GRID_ITEMS = (1 << 32) - 1
 
 
@@ -708,6 +706,8 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         ok, _ = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
         if not ok:
             return "D"
+        from builders.common.convolution_nchw_native import WGRAD_FOLDED
+
         if identity.algorithm in WGRAD_FOLDED:
             return _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke)
         if ts:
@@ -795,7 +795,7 @@ def wgrad_record(identity, label, problem, rocke) -> str:
     t = identity.filter_h
     if sw_.stem_reason(p) is not None or (kh, ph) != (2 * t - 1, t - 1):
         return "D"
-    if split > STEM_MAX_SPLIT[dt]:
+    if split > sw_.STEM_MAX_SPLIT[dt]:
         return "D"
     q = sw_.stem_phase_problem(p)
     ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)

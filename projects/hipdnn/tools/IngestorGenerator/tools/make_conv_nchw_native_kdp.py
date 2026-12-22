@@ -126,9 +126,6 @@ def is_two_stage(identity) -> bool:
 #: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
 SPLIT_ALGORITHM = "direct_nchw_wgrad"
 SPLIT_FIELD = "split_k"
-#: rocKE's split caps (_STEM_MAX_SPLIT in conv_direct_nchw_stem_wgrad.py: the phase
-#: binaries' 16-bit atomics past this many partials leave the verify tolerance).
-STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
@@ -457,7 +454,7 @@ def main(argv=None) -> int:
         depthwise / patch wgrad pass, and "<recipe>ts" for a two-stage dense wgrad
         (every --wgrad-two-stage entry of split > 1 may become one)."""
         base = recipe
-        if not base and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
+        if not base and identity.algorithm in native.WGRAD_FOLDED:
             base = "fold"
         if is_two_stage(identity):
             return {f"{base}ts"}
@@ -488,6 +485,10 @@ def main(argv=None) -> int:
             or default_splits
         )
         if recipe == "stem":
+            # rocKE's stem split cap: the phase binaries' 16-bit atomics past this
+            # many partials leave the verify tolerance.
+            from kernels.common.conv_direct_nchw_stem_wgrad import STEM_MAX_SPLIT
+
             seen = sorted({min(s, STEM_MAX_SPLIT[identity.dtype_a]) for s in seen})
         return seen
 
@@ -520,7 +521,7 @@ def main(argv=None) -> int:
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
         if split_degree is not None:
             metadata[SPLIT_FIELD] = split_degree
-        if not recipe and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
+        if not recipe and identity.algorithm in native.WGRAD_FOLDED:
             recipe = "fold"
         if is_two_stage(identity):
             # The fp32-workspace form: its own pack (the recipe's launches + cast).
