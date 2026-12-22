@@ -419,9 +419,11 @@ def test_knob_on_stress_within_one_ulp(monkeypatch, scenario, query_scale):
 
 # ``exp2_fast`` drops the terms ``p * V`` with ``p < 2^-126``, so knob-on O differs
 # from knob-off by at most ``keys * 2^-126 * max|V|`` (plus the rounding of the
-# output). The bf16 bodies rely on that being negligible: it is below 2^-42 for
-# ``|V| <= 2^64``. At ``|V| = 2^127`` and a key 127 log2 units below the row max
-# the dropped term is O(1) (the guarded form keeps it); the bound still holds.
+# output); with one key carrying V, as here, by at most ``2^-126 * |V|``. The bf16
+# bodies rely on that being negligible: it is below 2^-42 for ``|V| <= 2^64``. At
+# ``|V| = 2^127`` and a key 127 log2 units below the row max the dropped term is
+# O(1): the guarded form keeps it and the knob-on form flushes it to zero, which is
+# the documented precondition (``|V| <= 2^64``), pinned here on the rows it hits.
 _V_BOUND = 2.0**64
 _V_AT_BF16_MAX = 2.0**127
 
@@ -443,14 +445,33 @@ def _large_v_scenarios():
     ]
 
 
+def _heavy_key(scenario, site):
+    """The key ``_large_v_inputs`` gives the larger logit: the last one for
+    ``site="alpha"``, key 1 for ``site="p"``."""
+    return scenario.seq_lens[0][1] - 1 if site == "alpha" else 1
+
+
+def _stressed_rows(scenario, site):
+    """The output rows (query tokens) whose visible keys include the heavy key.
+    Those are the only rows whose weights are rescaled by ``2^-127``, so the only
+    rows the flush can change: with the bottom-right causal mask, query ``i`` sees
+    the keys up to ``i + kv_len - q_len``. For ``site="alpha"`` of a causal square
+    prefill that is the last row, for ``site="p"`` every row but the first; the
+    one-token decode row is stressed at both sites."""
+    q_len, kv_len = scenario.seq_lens[0]
+    last_visible_key = np.arange(q_len) + (kv_len - q_len)
+    return np.flatnonzero(last_visible_key >= _heavy_key(scenario, site))
+
+
 def _large_v_inputs(scenario, v_big, site):
     """A softmax row whose first key has ``V = v_big`` at logit 0 and whose other
-    keys have ``V = 0``, with one key at ``2^127`` times the first key's weight:
-    ``site="alpha"`` puts it in the last KV tile (the running max moves there, so
-    the accumulator is rescaled by ``alpha = 2^-127``), ``site="p"`` in the first
-    tile next to the large-V key (its probability is ``2^-127``)."""
+    keys have ``V = 0``, with one key (``_heavy_key``) at ``2^127`` times the
+    first key's weight: ``site="alpha"`` puts it in the last KV tile (the running
+    max moves there, so the accumulator is rescaled by ``alpha = 2^-127``),
+    ``site="p"`` in the first tile next to the large-V key (its probability is
+    ``2^-127``)."""
     inputs = make_inputs(scenario)
-    q_len, kv_len = scenario.seq_lens[0]
+    kv_len = scenario.seq_lens[0][1]
     d, block = scenario.head_size, scenario.block_size
     # The logit gap of 88 (natural log) is 127 log2 units: the query's first
     # component is 1, so a key's logit is its first component over sqrt(d).
@@ -467,7 +488,7 @@ def _large_v_inputs(scenario, v_big, site):
     for key in range(kv_len):
         put(key, -gap, 0.0)
     put(0, 0.0, v_big)
-    put(kv_len - 1 if site == "alpha" else 1, gap, 0.0)
+    put(_heavy_key(scenario, site), gap, 0.0)
     query = np.zeros_like(inputs.query)
     query[..., 0] = 1.0
     return dataclasses.replace(
@@ -488,14 +509,32 @@ def test_knob_on_large_bf16_v_stays_within_the_dropped_mass_bound(
     off = _launch_arm(monkeypatch, scenario, inputs, False)
     on = _launch_arm(monkeypatch, scenario, inputs, True)
     assert np.isfinite(off).all() and np.isfinite(on).all()
-    kv_len = scenario.seq_lens[0][1]
-    # The guarded arm keeps the large-V key's term; it is the reference here
-    # (the largest output is the key's V times its weight, 1 at the bound).
-    assert float(np.abs(off).max()) > 0.0, "the guarded arm lost the large-V term"
+    # The guarded arm keeps the large-V key's term on every row, stressed or not:
+    # it meets the FP64 reference, not only the knob-on arm.
+    ref = case_reference(scenario, inputs)
+    assert_within_tolerance(
+        off, ref, attention_tolerance(scenario.dtype), context="O knob off"
+    )
+    stressed = _stressed_rows(scenario, site)
+    assert stressed.size, "no row is stressed"
+    unstressed = np.setdiff1d(np.arange(off.shape[0]), stressed)
+    # The kept term is V times a weight of 2^-127 (1.03 at |V| = 2^127, e^-88
+    # being the weight): nonzero on every stressed row of the guarded arm.
+    assert (off[stressed] != 0.0).all(), "the guarded arm lost the large-V term"
+    # The flush: exp2_fast turns that weight (below 2^-126) into zero, so the
+    # knob-on stressed rows are exactly zero; every other row is untouched.
+    assert (on[stressed] == 0.0).all(), (
+        f"{scenario.name}/{site}: knob-on rows {stressed[:4].tolist()}... are not "
+        f"flushed, max {float(np.abs(on[stressed]).max()):.3e}"
+    )
+    np.testing.assert_array_equal(
+        on[unstressed], off[unstressed], err_msg="the knob moved an unstressed row"
+    )
     difference = np.abs(on - off)
-    # Half a bf16 ULP of rounding on each arm's output, on top of the mass bound.
+    # Half a bf16 ULP of rounding on each arm's output, on top of the mass bound of
+    # the one key that carries V.
     slack = 2.0**-7 * np.maximum(np.abs(on), np.abs(off))
-    mass_bound = kv_len * 2.0**-126 * v_big
+    mass_bound = 2.0**-126 * v_big
     assert (difference <= mass_bound + slack).all(), (
         f"{scenario.name}/{site}: knob on differs from off by {float(difference.max()):.3e},"
         f" over the dropped-mass bound {mass_bound:.3e}"
