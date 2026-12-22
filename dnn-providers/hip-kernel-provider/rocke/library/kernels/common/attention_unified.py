@@ -1816,9 +1816,13 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
     # as None when both are off, because the cohort itself does not change the
     # kernel and a runtime batch search must not split ns=1 from ns>1 on it.
     single_batch_sched = None
-    if _enable_single_batch_combo(problem, arch):
+    single_batch_combo = _enable_single_batch_combo(problem, arch)
+    # The interleave flag implies the single-batch combo, so it is False outside it.
+    interleave = False
+    if single_batch_combo:
+        interleave = _enable_softmax_mfma_interleave(problem, arch)
         flags = (
-            _enable_softmax_mfma_interleave(problem, arch),
+            interleave,
             _enable_k_single_buffer(
                 problem,
                 arch,
@@ -1828,6 +1832,12 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             ),
         )
         single_batch_sched = flags if any(flags) else None
+    # Selector outputs the key carries and `_enable_2d_exp2_fast` reads too: one
+    # resolution each on the per-launch path.
+    d256_fast = _d256_gfx950_fast(problem, arch)
+    combo_2d = _enable_combo_2d(problem, arch)
+    register_pv = _enable_register_pv(problem, arch)
+    i64_kv_addr = _enable_i64_kv_addr(problem)
     key = (
         "tiled",
         arch,
@@ -1853,7 +1863,7 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         # the override's flags here. The override is a hand-pinned exception that
         # deliberately lives ABOVE the autotuner-regenerable `_enable_*` helpers
         # below; keying on the predicate (not the flags) keeps that layering.
-        _d256_gfx950_fast(problem, arch),
+        d256_fast,
         # Selects the distinct natural-QK 4-warp GQA builder (build_gfx942_4warp_gqa)
         # in `_get_2d_launcher`; keyed so its HSACO never shares a cache slot with
         # the default gfx942 builder for the same geometry.
@@ -1871,7 +1881,7 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         _enable_early_v_schedule(problem, arch),
         # The builder derives the scalar-state / mask / skip-qreg / fast-paged-KV
         # spec fields from the combo predicate, which reads max_seqlen_q.
-        _enable_combo_2d(problem, arch),
+        combo_2d,
         # Bakes the 64/8 head geometry, which the heads entry above does not
         # carry when the counts are kernargs.
         _enable_fast_paged_kv_desc(problem, arch),
@@ -1888,11 +1898,21 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             if arch != "gfx1250"
             else None
         ),
-        _enable_register_pv(problem, arch),
+        register_pv,
         # The spec's exponential lowering for P and alpha: a different kernel at
         # the same geometry, so a different cache slot.
-        _enable_2d_exp2_fast(problem, arch),
-        _enable_i64_kv_addr(problem),
+        _enable_2d_exp2_fast(
+            problem,
+            arch,
+            tile_size=tile_size,
+            interleave=interleave,
+            single_batch_combo=single_batch_combo,
+            combo_2d=combo_2d,
+            register_pv=register_pv,
+            d256_fast=d256_fast,
+            i64_kv_addr=i64_kv_addr,
+        ),
+        i64_kv_addr,
         _select_2d_compile_backend(problem, arch),
         _enable_gfx942_fp16_flash(problem, arch),
         _enable_gfx942_bf16_flash(problem, arch),
@@ -2932,18 +2952,36 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     return True
 
 
-def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
+def _enable_2d_exp2_fast(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+    *,
+    tile_size: Optional[int] = None,
+    interleave: Optional[bool] = None,
+    single_batch_combo: Optional[bool] = None,
+    combo_2d: Optional[bool] = None,
+    register_pv: Optional[bool] = None,
+    d256_fast: Optional[bool] = None,
+    i64_kv_addr: Optional[bool] = None,
+) -> bool:
     """gfx950 tiled 2D: take P and alpha through the single-instruction ``exp2_fast``.
 
     The guarded ``exp2`` only matters for arguments below -126 (results that
-    would be f32 denormals), and the online softmax never needs those: flushing
-    them to zero cannot move the running sum or an fp16 / bf16 output. Dense
-    already runs this way. The knob is on only for the kernel bodies an A/B on
-    gfx950 silicon (paired and interleaved, a numeric gate in every arm) put
-    ahead as a whole cohort. A body is a resolved spec family, never a sequence
-    length, so each case below names the resolved body it is. 64-bit KV
-    addressing is off everywhere (no measured body used it), and a case that
-    names a group size is measured at that group only:
+    would be f32 denormals); the knob flushes them to zero. That cannot move the
+    running sum ``l`` (at least 1 once a key is seen) or an fp16 output (``|V|``
+    is at most 65504, so a dropped term ``p * V`` is below 2^-110). For bf16 V
+    it drops, per output element, terms below ``2^-126 * |V|``: ``O`` moves by at
+    most ``(keys seen) * 2^-126 * max|V|``, which is below 2^-42 for ``|V|`` up
+    to 2^64 and 2^20 keys, far past any activation. The bound is a precondition
+    of the bf16 bodies, not a property of every bf16 input: with ``|V|`` near
+    2^127 and a key more than 126 log2 units below the row max, the guarded form
+    keeps an O(1) term that the knob drops (the large-V numeric test pins the
+    bound on silicon). Dense already runs this way. The knob is on only for the
+    kernel bodies an A/B on gfx950 silicon (paired and interleaved, a numeric
+    gate in every arm) put ahead as a whole cohort. A body is a resolved spec
+    family, never a sequence length, so each case below names the resolved body
+    it is. 64-bit KV addressing is off everywhere (no measured body used it), and
+    a case that names a group size is measured at that group only:
 
       * head size 128, the single-sequence softmax-MFMA interleave body, no
         sinks, at block size 16 or 64, any group size (measured at group sizes
@@ -2972,13 +3010,17 @@ def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
     """
     if arch != "gfx950":
         return False
+    # The keyword arguments are selector outputs a caller already resolved (the
+    # per-launch cache key does); each is computed here only when it is not given.
+    if i64_kv_addr is None:
+        i64_kv_addr = _enable_i64_kv_addr(problem)
     if (
         problem.softcap > 0
         or _has_score_bias(problem)
         or problem.use_fp8
         or problem.emit_lse
         or not problem.default_mask
-        or _enable_i64_kv_addr(problem)
+        or i64_kv_addr
     ):
         return False
     bf16 = problem.dtype == "bf16"
@@ -2986,33 +3028,46 @@ def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
     group = problem.num_queries_per_kv
     windowed = problem.sliding_window != 0
     if head_size == 128 and problem.block_size in (16, 64) and not problem.use_sinks:
-        if _enable_softmax_mfma_interleave(problem, arch):
+        if interleave is None:
+            interleave = _enable_softmax_mfma_interleave(problem, arch)
+        if interleave:
             if windowed:
                 return bf16 and problem.block_size == 16 and group == 4
             return bf16 or problem.block_size == 64
     if not bf16:
         return False
+    if tile_size is None:
+        tile_size = _select_2d_tile_size(problem, arch)
     if head_size == 64 and group == 8:
-        tile = _select_2d_tile_size(problem, arch)
         if problem.use_sinks:
+            if single_batch_combo is None:
+                single_batch_combo = _enable_single_batch_combo(problem, arch)
             if (
                 problem.block_size == 16
-                and tile == (128 if windowed else 64)
+                and tile_size == (128 if windowed else 64)
                 and problem.num_seqs == 1
-                and _enable_single_batch_combo(problem, arch)
+                and single_batch_combo
             ):
                 return True
-        elif tile in (64, 128) and not windowed and _enable_combo_2d(problem, arch):
-            return True
+        elif tile_size in (64, 128) and not windowed:
+            if combo_2d is None:
+                combo_2d = _enable_combo_2d(problem, arch)
+            if combo_2d:
+                return True
     register_p_decode = _REGISTER_P_DECODE_BODY.get(head_size)
-    return (
-        register_p_decode is not None
-        and problem.max_seqlen_q == 1
-        and (problem.block_size, _select_2d_tile_size(problem, arch), group)
-        == register_p_decode
-        and not _d256_gfx950_fast(problem, arch)
-        and _enable_register_pv(problem, arch)
-    )
+    if (
+        register_p_decode is None
+        or problem.max_seqlen_q != 1
+        or (problem.block_size, tile_size, group) != register_p_decode
+    ):
+        return False
+    if d256_fast is None:
+        d256_fast = _d256_gfx950_fast(problem, arch)
+    if d256_fast:
+        return False
+    if register_pv is None:
+        register_pv = _enable_register_pv(problem, arch)
+    return register_pv
 
 
 # (block size, tile size, group size) of the register-P decode bodies

@@ -362,8 +362,8 @@ def test_knob_on_and_off_resolve_to_different_names_and_cache_keys(monkeypatch):
     on_key = au._tiled_cache_key(problem, "gfx950")
     on_spec = au._tiled_spec_from_problem(problem, "gfx950")
 
-    monkeypatch.setattr(au, "_enable_2d_exp2_fast", lambda *_: False)
-    monkeypatch.setattr(asb, "_enable_2d_exp2_fast", lambda *_: False)
+    monkeypatch.setattr(au, "_enable_2d_exp2_fast", lambda *_, **__: False)
+    monkeypatch.setattr(asb, "_enable_2d_exp2_fast", lambda *_, **__: False)
     off_key = au._tiled_cache_key(problem, "gfx950")
     off_spec = au._tiled_spec_from_problem(problem, "gfx950")
 
