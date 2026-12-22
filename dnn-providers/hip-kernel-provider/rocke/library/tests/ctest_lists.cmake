@@ -389,6 +389,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_gfx942_2d_exp2fast_emit.py"
     "test_gfx942_2d_exp2fast_select.py"
     "test_gfx942_2d_exp2fast_sweep_script.py"
+    "test_gfx942_2d_exp2fast_c_table.py"
     "test_gfx950_2d_exp2fast_emit.py"
     "test_gfx950_2d_exp2fast_select.py"
     "test_exp2fast_ulp.py"
