@@ -9,8 +9,6 @@ subtrees:
       title: Install hipCUB
     - file: install/build
       title: Build from source
-  - caption: Migration
-    entries:
     - file: about/hipCUB-cccl-updates
       title: hipCUB migration to CCCL 3.0.3
   - caption: Reference
