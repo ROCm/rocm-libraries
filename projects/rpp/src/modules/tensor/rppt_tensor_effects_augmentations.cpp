@@ -551,10 +551,8 @@ RppStatus rppt_jitter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
 
 /******************** pixelate ********************/
 
-// Pixelation is a two-step resize: bilinear down to (100 - pixelationPercentage)% of the ROI,
-// then nearest-neighbor back up to the ROI size.
 RppStatus rppt_pixelate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
-                        RpptDescPtr dstDescPtr, RppPtr_t interDstPtr, Rpp32f pixelationPercentage,
+                        RpptDescPtr dstDescPtr, RppPtr_t, Rpp32f pixelationPercentage,
                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
@@ -562,101 +560,18 @@ RppStatus rppt_pixelate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::PixelateSpec>(views, handle.GetBatchSize(), pixelationPercentage));
     return rpp::dispatch_dtypes<rpp::PixelateSpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
-        T* inter = static_cast<T*>(interDstPtr);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams srcLayoutParams =
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                RpptImagePatchPtr internalDstImgSizes = reinterpret_cast<RpptImagePatch*>(
-                    handle.GetInitHandle()->mem.mcpu.scratchBufferHost);
-                RpptROI* internalRoiTensorPtrSrc =
-                    reinterpret_cast<RpptROI*>(internalDstImgSizes + dstDescPtr->n);
-                for (int i = 0; i < dstDescPtr->n; i++) {
-                    internalDstImgSizes[i].width = internalRoiTensorPtrSrc[i].xywhROI.roiWidth =
-                        (roiTensorPtrSrc[i].xywhROI.roiWidth * (100 - pixelationPercentage)) / 100;
-                    internalDstImgSizes[i].height = internalRoiTensorPtrSrc[i].xywhROI.roiHeight =
-                        (roiTensorPtrSrc[i].xywhROI.roiHeight * (100 - pixelationPercentage)) / 100;
-                    internalRoiTensorPtrSrc[i].xywhROI.xy.x =
-                        (roiTensorPtrSrc[i].xywhROI.xy.x * (100 - pixelationPercentage)) / 100;
-                    internalRoiTensorPtrSrc[i].xywhROI.xy.y =
-                        (roiTensorPtrSrc[i].xywhROI.xy.y * (100 - pixelationPercentage)) / 100;
-                }
-                RPP_RETURN_IF_ERROR(resize_bilinear_host_tensor(
-                    src, srcDescPtr, inter, srcDescPtr, internalDstImgSizes, roiTensorPtrSrc,
-                    roiType, srcLayoutParams, handle));
-                for (int i = 0; i < dstDescPtr->n; i++) {
-                    internalDstImgSizes[i].width = roiTensorPtrSrc[i].xywhROI.roiWidth;
-                    internalDstImgSizes[i].height = roiTensorPtrSrc[i].xywhROI.roiHeight;
-                }
-                return resize_nn_host_tensor(inter, srcDescPtr, dst, dstDescPtr,
-                                             internalDstImgSizes, internalRoiTensorPtrSrc, roiType,
-                                             srcLayoutParams, handle);
+                return pixelate_host_tensor(src, srcDescPtr, dst, dstDescPtr, pixelationPercentage,
+                                            roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptDesc interDesc = *srcDescPtr;
-                RpptDescPtr interDescPtr = &interDesc;
-                RpptImagePatchPtr internalDstImgSizes = reinterpret_cast<RpptImagePatch*>(
-                    handle.GetInitHandle()->mem.mgpu.scratchBufferPinned.floatmem);
-                RpptROI* internalRoiTensorPtrSrc =
-                    reinterpret_cast<RpptROI*>(internalDstImgSizes + dstDescPtr->n);
-                for (int i = 0; i < srcDescPtr->n; i++) {
-                    internalRoiTensorPtrSrc[i].xywhROI.roiWidth =
-                        roiTensorPtrSrc[i].xywhROI.roiWidth;
-                    internalRoiTensorPtrSrc[i].xywhROI.roiHeight =
-                        roiTensorPtrSrc[i].xywhROI.roiHeight;
-                    internalDstImgSizes[i].width =
-                        (roiTensorPtrSrc[i].xywhROI.roiWidth * (100 - pixelationPercentage)) / 100;
-                    internalDstImgSizes[i].height =
-                        (roiTensorPtrSrc[i].xywhROI.roiHeight * (100 - pixelationPercentage)) / 100;
-                }
-                interDescPtr->h = (interDescPtr->h * (100 - pixelationPercentage)) / 100;
-                interDescPtr->w =
-                    (((interDescPtr->w * ((100 - pixelationPercentage) / 100)) / 8) * 8) + 8;
-                interDescPtr->strides.nStride = interDescPtr->w * interDescPtr->h * interDescPtr->c;
-                interDescPtr->strides.cStride = (srcDescPtr->layout == RpptLayout::NCHW)
-                                                    ? (interDescPtr->w * interDescPtr->h)
-                                                    : 1;
-                interDescPtr->strides.hStride = (srcDescPtr->layout == RpptLayout::NCHW)
-                                                    ? interDescPtr->w
-                                                    : (interDescPtr->c * interDescPtr->w);
-
-                RPP_RETURN_IF_ERROR(hip_exec_resize_tensor(
-                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(inter), interDescPtr,
-                    internalDstImgSizes, RpptInterpolationType::BILINEAR, roiTensorPtrSrc, roiType,
-                    handle));
-                RPP_HIP_RETURN_IF_ERROR(hipStreamSynchronize(handle.GetStream()));
-                for (int i = 0; i < srcDescPtr->n; i++) {
-                    internalDstImgSizes[i].width = internalRoiTensorPtrSrc[i].xywhROI.roiWidth;
-                    internalDstImgSizes[i].height = internalRoiTensorPtrSrc[i].xywhROI.roiHeight;
-                    internalRoiTensorPtrSrc[i].xywhROI.roiWidth =
-                        (internalRoiTensorPtrSrc[i].xywhROI.roiWidth *
-                         (100 - pixelationPercentage)) /
-                        100;
-                    internalRoiTensorPtrSrc[i].xywhROI.roiHeight =
-                        (internalRoiTensorPtrSrc[i].xywhROI.roiHeight *
-                         (100 - pixelationPercentage)) /
-                        100;
-                    internalRoiTensorPtrSrc[i].xywhROI.xy.x =
-                        (internalRoiTensorPtrSrc[i].xywhROI.xy.x * (100 - pixelationPercentage)) /
-                        100;
-                    internalRoiTensorPtrSrc[i].xywhROI.xy.y =
-                        (internalRoiTensorPtrSrc[i].xywhROI.xy.y * (100 - pixelationPercentage)) /
-                        100;
-                }
-                RPP_RETURN_IF_ERROR(hip_exec_resize_tensor(
-                    rpp::hip_ptr(inter), interDescPtr, rpp::hip_ptr(dst), dstDescPtr,
-                    internalDstImgSizes, RpptInterpolationType::NEAREST_NEIGHBOR,
-                    internalRoiTensorPtrSrc, roiType, handle));
-                RPP_HIP_RETURN_IF_ERROR(hipStreamSynchronize(handle.GetStream()));
-                return RPP_SUCCESS;
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_pixelate_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr,
+                    pixelationPercentage, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -700,10 +615,10 @@ RppStatus rppt_fog(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, Rpp
                     resizedFogAlphaMaskPtr + (srcDescPtr->h * srcDescPtr->w);
                 const size_t batchSize = handle.GetBatchSize();
                 handle.SetBatchSize(2);
-                const RppStatus resizeStatus =
-                    rppt_resize(&fogMask_1920_1080[0], fogMaskSrcDescPtr, resizedFogAlphaMaskPtr,
-                                fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
-                                internalRoiTensorPtrSrc, roiType, rppHandle, RPP_HOST_BACKEND);
+                const RppStatus resizeStatus = rppt_resize(
+                    &fogMask_1920_1080[0], fogMaskSrcDescPtr, resizedFogAlphaMaskPtr,
+                    fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
+                    internalRoiTensorPtrSrc, RpptRoiType::XYWH, rppHandle, RPP_HOST_BACKEND);
                 handle.SetBatchSize(batchSize);
                 RPP_RETURN_IF_ERROR(resizeStatus);
 
@@ -735,10 +650,10 @@ RppStatus rppt_fog(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, Rpp
                                                        handle.GetStream()));
                 const size_t batchSize = handle.GetBatchSize();
                 handle.SetBatchSize(2);
-                const RppStatus resizeStatus =
-                    rppt_resize(d_fogAlphaMaskPtr, fogMaskSrcDescPtr, d_resizedFogAlphaMaskPtr,
-                                fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
-                                internalRoiTensorPtrSrc, roiType, rppHandle, RPP_HIP_BACKEND);
+                const RppStatus resizeStatus = rppt_resize(
+                    d_fogAlphaMaskPtr, fogMaskSrcDescPtr, d_resizedFogAlphaMaskPtr,
+                    fogMaskDstDescPtr, internalDstImgSizes, interpolationType,
+                    internalRoiTensorPtrSrc, RpptRoiType::XYWH, rppHandle, RPP_HIP_BACKEND);
                 handle.SetBatchSize(batchSize);
                 RPP_RETURN_IF_ERROR(resizeStatus);
                 RPP_HIP_RETURN_IF_ERROR(hipStreamSynchronize(handle.GetStream()));

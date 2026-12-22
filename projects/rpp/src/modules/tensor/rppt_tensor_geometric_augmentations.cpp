@@ -199,38 +199,21 @@ RppStatus rppt_resize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ResizeSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::ResizeSpec>(views, handle.GetBatchSize(), interpolationType));
     return rpp::dispatch_dtypes<rpp::ResizeSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams srcLayoutParams =
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if (interpolationType == RpptInterpolationType::NEAREST_NEIGHBOR)
-                    return resize_nn_host_tensor(src, srcDescPtr, dst, dstDescPtr, dstImgSizes,
-                                                 roiTensorPtrSrc, roiType, srcLayoutParams, handle);
-                if (interpolationType == RpptInterpolationType::BILINEAR)
-                    return resize_bilinear_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                       dstImgSizes, roiTensorPtrSrc, roiType,
-                                                       srcLayoutParams, handle);
-
-                RpptDesc tempDesc = *srcDescPtr;
-                tempDesc.h = dstDescPtr->h;
-                tempDesc.strides.nStride = srcDescPtr->w * dstDescPtr->h * srcDescPtr->c;
-                // The channel stride changes with the change in the height for PLN images
-                if (srcDescPtr->layout == RpptLayout::NCHW)
-                    tempDesc.strides.cStride = srcDescPtr->w * dstDescPtr->h;
-                return resize_separable_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr,
-                    handle.GetInitHandle()->mem.mcpu.scratchBufferHost, &tempDesc, dstImgSizes,
-                    roiTensorPtrSrc, roiType, srcLayoutParams, interpolationType, handle);
+                return resize_host_tensor(src, srcDescPtr, dst, dstDescPtr, dstImgSizes, nullptr,
+                                          interpolationType, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_resize_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, dstImgSizes,
-                    interpolationType, roiTensorPtrSrc, roiType, handle));
+                    nullptr, interpolationType, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -255,8 +238,7 @@ RppStatus rppt_resize_mirror_normalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, 
             [&] {
                 return resize_mirror_normalize_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, dstImgSizes, meanTensor, stdDevTensor,
-                    mirrorTensor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                    mirrorTensor, interpolationType, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_resize_mirror_normalize_tensor(
@@ -269,6 +251,7 @@ RppStatus rppt_resize_mirror_normalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, 
 
 /******************** resize_crop_mirror ********************/
 
+// The ROI is the crop, so this is a resize with a mirror.
 RppStatus rppt_resize_crop_mirror(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                   RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSizes,
                                   RpptInterpolationType interpolationType, Rpp32u* mirrorTensor,
@@ -284,12 +267,12 @@ RppStatus rppt_resize_crop_mirror(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return resize_crop_mirror_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, dstImgSizes, mirrorTensor, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return resize_host_tensor(src, srcDescPtr, dst, dstDescPtr, dstImgSizes,
+                                          mirrorTensor, interpolationType, roiTensorPtrSrc, roiType,
+                                          handle);
             },
             [&] {
-                return RPP_HIP_CALL(hip_exec_resize_crop_mirror_tensor(
+                return RPP_HIP_CALL(hip_exec_resize_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, dstImgSizes,
                     mirrorTensor, interpolationType, roiTensorPtrSrc, roiType, handle));
             });

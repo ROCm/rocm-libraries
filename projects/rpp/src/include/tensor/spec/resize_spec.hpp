@@ -25,6 +25,7 @@ SOFTWARE.
 #ifndef RPP_RESIZE_SPEC_HPP
 #define RPP_RESIZE_SPEC_HPP
 
+#include "resize_check.hpp"
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
@@ -33,6 +34,10 @@ struct ResizeSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
+
+    static RppStatus check(const DescView*, RpptInterpolationType interpolationType) {
+        return check_resize_interpolation(interpolationType);
+    }
 };
 
 }  // namespace rpp

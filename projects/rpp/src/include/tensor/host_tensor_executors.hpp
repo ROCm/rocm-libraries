@@ -671,6 +671,13 @@ RppStatus rain_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            RppLayoutParams layoutParams, rpp::Handle& handle);
 
+// -------------------- pixelate --------------------
+
+template <typename T>
+RppStatus pixelate_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                               Rpp32f pixelationPercentage, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, rpp::Handle& handle);
+
 // -------------------- posterize --------------------
 
 // T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
@@ -876,127 +883,22 @@ RppStatus remap_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
 
 // -------------------- resize --------------------
 
-/************* NEAREST NEIGHBOR INTERPOLATION *************/
-
-RppStatus resize_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-/************* BILINEAR INTERPOLATION *************/
-
-RppStatus resize_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus resize_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
+// mirrorTensor may be null.
 template <typename T>
-RppStatus resize_separable_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* tempPtr,
-                                       RpptDescPtr tempDescPtr, RpptImagePatchPtr dstImgSize,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams srcLayoutParams,
-                                       RpptInterpolationType interpolationType,
-                                       rpp::Handle& handle);
-
-// -------------------- resize_crop_mirror --------------------
-
-RppStatus resize_crop_mirror_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
-
-RppStatus resize_crop_mirror_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
-
-RppStatus resize_crop_mirror_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
-
-RppStatus resize_crop_mirror_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
+RppStatus resize_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                             RpptImagePatchPtr dstImgSizes, Rpp32u* mirrorTensor,
+                             RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
+                             RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- resize_mirror_normalize --------------------
 
-RppStatus resize_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                              RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+template <typename S, typename D>
+RppStatus resize_mirror_normalize_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,
+                                              RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSizes,
                                               Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                              Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                                              rpp::Handle& handle);
-
-RppStatus resize_mirror_normalize_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize, Rpp32f* meanTensor,
-                                              Rpp32f* stdDevTensor, Rpp32u* mirrorTensor,
+                                              Rpp32u* mirrorTensor,
+                                              RpptInterpolationType interpolationType,
                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus resize_mirror_normalize_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize, Rpp32f* meanTensor,
-                                              Rpp32f* stdDevTensor, Rpp32u* mirrorTensor,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus resize_mirror_normalize_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                              RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                              Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                              Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                                              rpp::Handle& handle);
-
-RppStatus resize_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                              RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                              Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                              Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                                              rpp::Handle& handle);
-
-RppStatus resize_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                              RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                              Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                              Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType, RppLayoutParams layoutParams,
                                               rpp::Handle& handle);
 
 // -------------------- lens_correction --------------------

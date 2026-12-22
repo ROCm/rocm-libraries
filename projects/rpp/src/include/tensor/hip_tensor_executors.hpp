@@ -500,6 +500,14 @@ RppStatus hip_exec_water_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle);
 
+// -------------------- pixelate --------------------
+
+template <typename T>
+RppStatus hip_exec_pixelate_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                   RpptDescPtr dstDescPtr, Rpp32f pixelationPercentage,
+                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                   rpp::Handle& handle);
+
 // -------------------- posterize --------------------
 
 // T is Rpp8u, half, Rpp32f or Rpp8s.
@@ -673,27 +681,18 @@ RppStatus hip_exec_remap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- resize --------------------
 
+// mirrorTensor may be null.
 template <typename T>
 RppStatus hip_exec_resize_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                 RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                 RpptInterpolationType interpolationType,
+                                 RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSizes,
+                                 Rpp32u* mirrorTensor, RpptInterpolationType interpolationType,
                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                  rpp::Handle& handle);
 
-// -------------------- resize_crop_mirror --------------------
-
-template <typename T>
-RppStatus hip_exec_resize_crop_mirror_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                             RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSizes,
-                                             Rpp32u* mirrorTensor,
-                                             RpptInterpolationType interpolationType,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             rpp::Handle& handle);
-
 // -------------------- resize_mirror_normalize --------------------
 
-template <typename T, typename U>
-RppStatus hip_exec_resize_mirror_normalize_tensor(T* srcPtr, RpptDescPtr srcDescPtr, U* dstPtr,
+template <typename S, typename D>
+RppStatus hip_exec_resize_mirror_normalize_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,
                                                   RpptDescPtr dstDescPtr,
                                                   RpptImagePatchPtr dstImgSizes,
                                                   RpptInterpolationType interpolationType,

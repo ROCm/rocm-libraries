@@ -25,6 +25,7 @@ SOFTWARE.
 #ifndef RPP_RESIZE_MIRROR_NORMALIZE_SPEC_HPP
 #define RPP_RESIZE_MIRROR_NORMALIZE_SPEC_HPP
 
+#include "resize_check.hpp"
 #include "rpp_op_spec.hpp"
 
 namespace rpp {
@@ -37,8 +38,7 @@ struct ResizeMirrorNormalizeSpec {
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
 
     static RppStatus check(const DescView*, RpptInterpolationType interpolationType) {
-        if (interpolationType != RpptInterpolationType::BILINEAR) return RPP_ERROR_NOT_IMPLEMENTED;
-        return RPP_SUCCESS;
+        return check_resize_interpolation(interpolationType);
     }
 };
 
