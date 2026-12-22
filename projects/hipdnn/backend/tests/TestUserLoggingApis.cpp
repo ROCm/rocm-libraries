@@ -132,7 +132,7 @@ TEST_F(IntegrationBackendUserLoggingApis, NullMessageWithSyncAndAsyncCallbacks)
 
 TEST_F(IntegrationBackendUserLoggingApis, NullMessageWithDisabledLevels)
 {
-    auto recorder = IsolatedLogRecorder::withCurrentLevel();
+    const auto recorder = IsolatedLogRecorder::withCurrentLevel();
     registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC);
 
     for(const auto level : {HIPDNN_SEV_OFF, HIPDNN_SEV_ERROR})
