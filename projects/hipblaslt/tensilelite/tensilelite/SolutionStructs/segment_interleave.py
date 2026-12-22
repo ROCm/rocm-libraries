@@ -778,9 +778,45 @@ def b_contiguous_reason(state):
     return None
 
 
+def _rotate_common_reason(state):
+    pt = state["ProblemType"]
+    if tuple(state.get("ISA", ()))[:2] != (12, 5):            return "not gfx1250"
+    if state.get("LDSSegmentInterleave") != 1:                return "needs LDSSegmentInterleave=1"
+    if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
+        return "needs 2 LDS buffers"
+    if state.get("NumWaves", 4) != 4 or state["WavefrontSize"] != 32:
+        return "needs 4 waves, wave32"
+    if not (state.get("enableTDMA") and state.get("enableTDMB")):
+        return "needs wave-separated TDM for both operands"
+    if state.get("PrefetchGlobalReadA", -1) != -1 or state.get("PrefetchGlobalReadB", -1) != -1:
+        return "decoupled PrefetchGlobalReadA/B not supported"
+    if state.get("PrefetchGlobalRead") not in (1, 2):          return "needs PrefetchGlobalRead=1 or 2"
+    if state.get("ExpandPointerSwap"):                        return "needs ExpandPointerSwap=0"
+    if pt.get("Sparse"):                                      return "sparse not supported"
+    # Both spellings gate: `TDMSplit` is shorthand for TDMSplitA/B=1, and derivation leaves the scalar in place once
+    # expanded, so testing only the shorthand is blind to every solution that got that far.
+    if state.get("TDMSplit") or TDMSplit.any_split(state):    return "TDMSplit not supported"
+    # Rows 0/1 give each data tensor a set of its own or share one pair-wise, which the
+    # per-set swap masks carry.  2/3 share a BLOCK-layout set and collapse a scale onto one
+    # wave; 4 stages a later region.  Neither is modelled by this two-component layout.
+    if state.get("TDMFuse", 0) not in (0, 1):
+        return "TDMFuse=%d is not supported" % state.get("TDMFuse", 0)
+    for key in ("UseSubtileImpl", "DirectToVgprA", "DirectToVgprB", "DirectToLdsB",
+                "enableLDSTrA", "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
+                "PrefetchAcrossPersistent"):
+        v = state.get(key)
+        # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
+        if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
+    if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
+    return None
+
+
 def a_rotate_reason(state):
     pt = state["ProblemType"]
     if not _b_rotate_1xn(state):                             return "supported on MIWaveGroup [1,4] only (or [1,2] with LocalSplitU=2)"
+    common = _rotate_common_reason(state)
+    if common is not None:
+        return common
     if not state.get("LDSSegmentBRotate") and not _coarse(state, "B"):
         return "A-only rotation needs VectorWidthB == WaveTileB (use LDSSegmentBRotate=1 for A+B)"
     if pt.get("MXBlockA"):
@@ -833,8 +869,9 @@ def b_rotate_reason(state):
     blocks unless contiguous A selects paired placement.
     """
     pt = state["ProblemType"]
-    if tuple(state.get("ISA", ()))[:2] != (12, 5):            return "not gfx1250"
-    if state.get("LDSSegmentInterleave") != 1:                return "needs LDSSegmentInterleave=1"
+    common = _rotate_common_reason(state)
+    if common is not None:
+        return common
     o = state.get("LDSSegInterleaveOffsets") or {}
     is14 = _b_rotate_1xn(state)
     for key in ("aBaseline", "bBaseline", "portSplitA", "portSplitB", "componentSplit"):
@@ -850,8 +887,6 @@ def b_rotate_reason(state):
     if fB > SEG or S + fB > 2 * SEG:                          return "B component reach exceeds the two 64K local-read registers"
     # pair 1's +1 = root - (S - 64K) must stay non-negative.
     if baseB < S - SEG:                                       return "ldsBaseB below S - 64K"
-    if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
-        return "needs 2 LDS buffers"
     if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4], [1, 2], [2, 1]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
         return "needs MIWaveGroup [2,2], [4,1], [1,4], or [1,2] / [2,1] with LocalSplitU=2, 4 waves, wave32"
     if is14 and (baseB + fB - 1) // SEG >= (baseB + S) // SEG:
@@ -859,12 +894,6 @@ def b_rotate_reason(state):
     fA = _footprint(state, "A")
     if fA > SEG:
         return "A component exceeds 64K"
-    if not (state.get("enableTDMA") and state.get("enableTDMB")):
-        return "needs wave-separated TDM for both operands"
-    if state.get("PrefetchGlobalReadA", -1) != -1 or state.get("PrefetchGlobalReadB", -1) != -1:
-        return "decoupled PrefetchGlobalReadA/B not supported"
-    if state.get("PrefetchGlobalRead") not in (1, 2):          return "needs PrefetchGlobalRead=1 or 2"
-    if state.get("ExpandPointerSwap"):                        return "needs ExpandPointerSwap=0"
     vwb, wtb = state["VectorWidthB"], state["MIWaveTile"][1]
     if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
         return "MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3"
@@ -893,27 +922,11 @@ def b_rotate_reason(state):
             if (pt.get("MXBlockFreeB") or 1) > 1:             return "MX: 2D MXSB scales not supported"
         else:
             return "MX: needs MatrixInstN == WavefrontSize/2 or WavefrontSize"
-    if pt.get("Sparse"):                                      return "sparse not supported"
     # Swizzle-B: the swizzled read maps vIdx group h to component h through LocalReadAddrB+h
     # (LocalRead._localReadSwizzledTDM), so the register swap applies as is. Swizzle-A has no LSI.
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
-    # Both spellings gate: `TDMSplit` is shorthand for TDMSplitA/B=1, and derivation leaves the scalar in place once
-    # expanded, so testing only the shorthand is blind to every solution that got that far.
-    if state.get("TDMSplit") or TDMSplit.any_split(state):    return "TDMSplit not supported"
-    # Rows 0/1 give each data tensor a set of its own or share one pair-wise, which the
-    # per-set swap masks carry.  2/3 share a BLOCK-layout set and collapse a scale onto one
-    # wave; 4 stages a later region.  Neither is modelled by this two-component layout.
-    if state.get("TDMFuse", 0) not in (0, 1):
-        return "TDMFuse=%d is not supported" % state.get("TDMFuse", 0)
-    for key in ("UseSubtileImpl", "DirectToVgprA", "DirectToVgprB", "DirectToLdsB",
-                "enableLDSTrA", "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
-                "PrefetchAcrossPersistent"):
-        v = state.get(key)
-        # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
-        if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
     if list(state["MIWaveGroup"]) == [2, 1] and not _b_rotate_mx1(state): return "MIWaveGroup [2,1] needs LocalSplitU=2"
     if state.get("LocalSplitU", 1) > 1 and not is14 and not _b_rotate_mx1(state):          return "LocalSplitU>1 needs MIWaveGroup [1,2] or [2,1] with LocalSplitU=2"
-    if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
     return None
 
 

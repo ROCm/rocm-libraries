@@ -9287,7 +9287,10 @@ class Solution(collections.abc.Mapping):
     _pairedCapacityExceeded = False
     if state["LDSSegmentInterleave"] in (1, 2) and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
-      _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
+      if state["LDSSegInterleaveOffsets"].get("rotateAB"):
+        _pairedReason = "the LDSSegmentARotate layout is aligned only"
+      else:
+        _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
         _pairedOffsets = segPairedOffsets(state)
         _pairedCapacityExceeded = _pairedOffsets is None
@@ -9296,9 +9299,10 @@ class Solution(collections.abc.Mapping):
         state["LDSSegInterleaveOffsets"] = _pairedOffsets
         state["StoreSwapAddr"] = True
         ldsNumBytesAB = _pairedOffsets["pairedUsedBytes"]
-      elif state["LDSSegmentBRotate"] or _segRequested == 2 or (_segRequested == 1 and not isPersistent(state)):
+      elif state["LDSSegmentBRotate"] or state.get("LDSSegmentARotate") or _segRequested == 2 or (_segRequested == 1 and not isPersistent(state)):
         # WTCB always requires pairing, including on persistent kernels.
-        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else f"LDSSegmentInterleave={_segRequested}"
+        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else \
+          "LDSSegmentARotate" if state.get("LDSSegmentARotate") else f"LDSSegmentInterleave={_segRequested}"
         if _pairedCapacityExceeded:
           state["ValidDepthU"] = False  # A smaller DepthU may fit the paired buffers.
         reject(state, printRejectionReason, "%s requires paired LDS placement: %s" % (_parameter, _pairedReason))

@@ -10583,6 +10583,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel.get("LDSSegmentARotate"):
           numVgprMultiplierA = (maxOffsetA + maxLDSConstOffset - 1) // maxLDSConstOffset
           if segARotateMidGroup(kernel):
+            assert numVgprMultiplierA == 1, "LDSSegmentARotate: odd A vIdx count needs every A read offset within one 64K window"
             numVgprMultiplierA = 3
         else:
           numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1

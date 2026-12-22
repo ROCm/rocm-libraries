@@ -796,7 +796,7 @@ def test_brotate_rejects_buffering_and_schedule_modes():
 
 def test_brotate_rejects_wave_config():
     _brot_rejects(_brot_state(MIWaveGroup=[1, 8]), "[2,2]")
-    _brot_rejects(_brot_state(NumWaves=8), "[2,2]")
+    _brot_rejects(_brot_state(NumWaves=8), "4 waves")
     _brot_rejects(_brot_state(WavefrontSize=64), "wave32")
     _brot_rejects(_brot_state(VectorWidthB=0), "even")
 
@@ -1889,7 +1889,7 @@ def test_arotate_odd_layout_rejects(monkeypatch):
 
 def test_arotate_reason_rejects_layout_and_isa():
     s = _with_mx(_abrot14_state(), MXBlockA=32)
-    s["ISA"] = (9, 5, 0)
+    s["ISA"] = (12, 5, 1)
     _arot_rejects(s, "MX: needs ISA (12, 5, 0)")
     s = _abrot14_odd_state(6, 2, wt1=3, vwb=1)
     s["LDSSegInterleaveOffsets"] = {"rotateAB": True, "aMidGroup": 1}
@@ -1956,3 +1956,21 @@ def test_mxs_rotate_mid_group_follows_data_on_12_lsu2():
     s1 = _with_mx(_brot12_lsu2_state(MIWaveTile=[8, 5], VectorWidthA=8, VectorWidthB=1, LocalSplitU=1),
                   MXBlockA=32, MXBlockB=32)
     assert mxsbRotateMidGroup(s1) == 0
+
+
+@pytest.mark.parametrize("key, value, text", [
+    ("LDSSegmentInterleave", 0, "needs LDSSegmentInterleave=1"),
+    ("NumLdsBlk", 1, "needs 2 LDS buffers"),
+    ("ExpandPointerSwap", 1, "needs ExpandPointerSwap=0"),
+    ("PrefetchGlobalReadA", 1, "decoupled PrefetchGlobalReadA/B"),
+    ("TDMFuse", 2, "TDMFuse=2"),
+    ("UseDotInstruction", True, "UseDotInstruction not supported"),
+    ("NumWaveSplitK", 2, "NumWaveSplitK>1"),
+])
+def test_arotate_only_runs_the_shared_rotate_checks(key, value, text):
+    s = _abrot14_state(LDSSegmentBRotate=0, VectorWidthB=2)
+    s["LDSSegInterleaveOffsets"] = evaluate(s)["offsets"]
+    s["enableTDMA"] = s["enableTDMB"] = True
+    assert a_rotate_reason(s) is None
+    s[key] = value
+    _arot_rejects(s, text)
