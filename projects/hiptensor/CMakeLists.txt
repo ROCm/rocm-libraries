@@ -87,7 +87,8 @@ if(CMAKE_PROJECT_NAME STREQUAL "hiptensor")
     option(HIPTENSOR_BUILD_COMPRESSED_DBG "Enable compressed debug symbols" ON)
     option(HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR "Set hiptensor default strides to column major" ON)
     option(BUILD_OFFLOAD_COMPRESS "Build hiptensor with offload compression" ON)
-    option(HIPTENSOR_CODE_COVERAGE "Build with code coverage flags (clang only)" OFF)
+    option(HIPTENSOR_ENABLE_COVERAGE "Build with LLVM source-based code coverage (clang only)" OFF)
+    option(HIPTENSOR_CODE_COVERAGE "Deprecated alias of HIPTENSOR_ENABLE_COVERAGE" OFF)
     option(HIPTENSOR_INLINE_UNARY_OPS "Inline all unary ops for best runtime performance (slower compilation)" OFF)
     option(HIPTENSOR_ENABLE_ROCKE_BACKEND "Build the rocKE backend, which plans select with HIPTENSOR_BACKEND=rocke" OFF)
     option(HIPTENSOR_ENABLE_ROCKE_JIT "Build the rocKE backend's JIT and kernel cache (needs HIPTENSOR_ENABLE_ROCKE_BACKEND; links COMGR)" ON)
@@ -222,7 +223,14 @@ if(NOT WIN32 AND ${hip_VERSION_FLAT} GREATER 600140090)
 endif()
 
 if(HIPTENSOR_CODE_COVERAGE)
+    set(HIPTENSOR_ENABLE_COVERAGE ON)
+endif()
+
+if(HIPTENSOR_ENABLE_COVERAGE)
+    # Device code is instrumented too: with host-only instrumentation, the profile runtime of
+    # every instrumented test executable aborts at exit looking for device profile data.
     add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+    add_compile_definitions(HIPTENSOR_ENABLE_COVERAGE=1)
     add_link_options(-fprofile-instr-generate)
 endif()
 
@@ -268,7 +276,7 @@ if(HIPTENSOR_BUILD_SAMPLES)
 endif()
 
 # Versioning via rocm-cmake
-set (VERSION_STRING "2.6.0")
+set (VERSION_STRING "2.7.0")
 rocm_setup_version(VERSION ${VERSION_STRING})
 
 # Configure a header file to pass the CMake version settings to the source

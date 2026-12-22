@@ -690,9 +690,9 @@ inline void expectThePinnedConfigurationWasCompiled(const MlopsEngine& engine,
     EXPECT_NE(pinnedOptions, defaultOptions) << "the pinned configuration compiles as the default";
     const auto kernels = loadedKernels(engine);
     ASSERT_FALSE(kernels.empty());
-    // The compiler's module cache keys on (source file, options); every kernel of an engine
-    // compiles the same source file.
-    EXPECT_TRUE(compilation::HiprtcKernelCompiler::moduleCache().contains(
+    // The compiler's binary cache keys on (source file, options), whatever device loaded the
+    // program; every kernel of an engine compiles the same source file.
+    EXPECT_TRUE(compilation::HiprtcKernelCompiler::moduleCache().binaryCache().contains(
         kernels.front().source.sourceFile, pinnedOptions))
         << "no program compiled with the pinned configuration's options";
 }

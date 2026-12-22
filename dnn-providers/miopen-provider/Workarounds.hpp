@@ -29,10 +29,16 @@
 // stays in place until CK fusion kernels exist for the remaining archs.
 //
 // To remove after the 5409 fix: delete this section and its macro, drop the
-// include from MiopenConvFwdBiasActivPlanBuilder.cpp, and remove the
+// include from MiopenConvFwdBiasActivPlanBuilder.cpp and
+// MiopenConvFwdBiasResAddActivPlanBuilder.cpp, and remove the
 // REJECT_IF_WORKAROUND_ISSUE_5409 call sites; delete this file only once no
-// other workaround remains. The test-side 6979 helpers stay until that issue is
-// independently resolved.
+// other workaround remains. Before removing #5409 from
+// MiopenConvFwdBiasResAddActivPlanBuilder.cpp, verify
+// TestGpuMiopenConvFwdBiasResAddActiv*, Variant5, and Variant7
+// (FP32/FP16/BF16, 2D NHWC and 3D NDHWC) on gfx90a and update
+// dnn-providers/miopen-provider/docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. The test-side
+// 6979 helpers stay until that issue is independently resolved.
 // `git grep WORKAROUND_ISSUE_5409` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16024 — MIOpen's forward activation reads a pair of
@@ -55,6 +61,21 @@
 // call site and this block. The two-dimensional-shortcut and rank-1 blocks in
 // MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
 // `git grep WORKAROUND_ISSUE_16024` finds them all.
+// ----------------------------------------------------------------------------
+// ROCm/rocm-libraries#16023 — MIOpen's packed activation network config runs
+// its shape fields together without separators, so different shapes, such as
+// {8,768} and {68,9}, share one key and a later problem runs the first
+// problem's cached invoker, writing past its output. Abs and Identity avoid it
+// by running as one {1, 1, 1, N} view, whose key is unique per element count.
+// The view is exact only after the dense-layout checks in
+// MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
+//
+// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
+// this block; the compiler then flags both uses, which go back to the graph's own
+// descriptors and tensor checks like the other modes. Then delete the unused flat
+// tensor check and checkedFlatElementCount, update the flat-mode unit tests, and drop the
+// dense-layout and INT32_MAX wording of ABS and IDENTITY from the Unary docs notes.
+// `git grep WORKAROUND_ISSUE_16023` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
@@ -90,7 +111,9 @@
 
 #include <cstdint>
 #include <exception>
+#include <initializer_list>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 #define REJECT_IF_WORKAROUND_ISSUE_5409(handle)                                            \
@@ -151,6 +174,30 @@
                 "Batchnorm fused ReLU with a non-zero lower_clip and no upper_clip is not " \
                 "supported (issue 16803).");                                                \
         }                                                                                   \
+    } while(0)
+
+#define WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode)                       \
+    ((mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ABS \
+     || (mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY)
+
+// ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \
+    do                                                                                         \
+    {                                                                                          \
+        HIPDNN_PLUGIN_LOG_INFO(                                                                \
+            "Standalone ELU forward declined: MIOpen produces incorrect results for negative " \
+            "inputs");                                                                         \
+        return false;                                                                          \
+    } while(0)
+
+// ALMIOPEN-3647: MIOpen's standalone Softplus forward is incorrect for negative inputs.
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3647()                                               \
+    do                                                                                     \
+    {                                                                                      \
+        HIPDNN_PLUGIN_LOG_INFO(                                                            \
+            "Standalone Softplus forward declined: MIOpen produces incorrect results for " \
+            "negative inputs");                                                            \
+        return false;                                                                      \
     } while(0)
 
 // ----------------------------------------------------------------------------
@@ -368,3 +415,253 @@ inline bool tileEstimateOverflows(size_t elementSize,
 #define WORKAROUND_ALMIOPEN_3449_DECLINES_OUTPUT(outputExtent) \
     (static_cast<int64_t>(outputExtent)                        \
      > static_cast<int64_t>(::std::numeric_limits<int>::max()) - 127)
+
+// ----------------------------------------------------------------------------
+// ALMIOPEN-3776 — MIOpen's ConvDirectNaiveConvFwd (GetConv2DFWDSolution and
+// GetConv3DFWDSolution in src/solver/conv/conv_direct_naive_conv.cpp) enables
+// spatial tiling along gridDim.y whenever grid_size < 32, setting
+// g_wk[1] = ceil(thread_length / 256) with no upper bound. On gfx125* the
+// hardware grid-Y limit is 65535 (and on gfx120*, 65536 — matching
+// miopen::GetMaxWorkgroupsYZ in src/hipoc/hipoc_kernel.cpp). Exceeding 65535
+// workgroups in Y on gfx1250 returns miopenStatusSuccess while writing nothing
+// to the output buffer (silent zero output), even for tensors far below the
+// 2^31 - 1 element guard (as small as 16,777,216 elements = 64 MiB FP32).
+//
+// REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, x, w, y) must only be invoked from
+// a function returning bool after validateConvFwdIoTensors(x, w, y) succeeds.
+// It computes the exact naive-conv spatial tile count first and only queries
+// the device arch on the rare shapes that exceed 65535 tiles (zero HIP overhead
+// on normal convolutions, and no effect on gfx9* or gfx11* where
+// GetMaxWorkgroupsYZ is unbounded). Like ALMIOPEN-3449, this may also decline
+// a shape on gfx125*/gfx120* that a warm-cached fast solver could serve, the
+// cost of not modelling MIOpen's solver choice while Find 1.0 still executes
+// ConvDirectNaiveConvFwd on a cold cache.
+//
+// To remove after ALMIOPEN-3776 is fixed in MIOpen: delete this section, its
+// helper namespace and macro, the include and call site in
+// engines/plans/MiopenConvPlanBuilder.cpp, the ALMIOPEN-3776 tests in
+// tests/common/TestWorkarounds.cpp, and the gfx120*/gfx125* spatial-tiling
+// note under Size in docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst.
+// `git grep WORKAROUND_ALMIOPEN_3776` finds the code sites.
+// ----------------------------------------------------------------------------
+
+namespace miopen_plugin::workaround_almiopen_3776
+{
+
+constexpr uint64_t NAIVE_CONV_BLOCK_SIZE = 256ULL;
+constexpr uint64_t SPATIAL_TILING_GRID_LIMIT = 32ULL;
+// Matches miopen::GetMaxWorkgroupsYZ (projects/miopen/src/hipoc/hipoc_kernel.cpp).
+constexpr uint64_t MAX_WORKGROUPS_YZ_GFX125X = (1ULL << 16U) - 1ULL; // 65535
+constexpr uint64_t MAX_WORKGROUPS_YZ_GFX120X = 1ULL << 16U; // 65536
+
+inline uint64_t maxWorkgroupsYZForArch(::std::string_view arch)
+{
+    if(::hipdnn_plugin_sdk::archMatches(
+           arch, "gfx125", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
+    {
+        return MAX_WORKGROUPS_YZ_GFX125X;
+    }
+    if(::hipdnn_plugin_sdk::archMatches(
+           arch, "gfx120", ::hipdnn_plugin_sdk::ArchMatchMode::SUBSTRING))
+    {
+        return MAX_WORKGROUPS_YZ_GFX120X;
+    }
+    return ::std::numeric_limits<uint64_t>::max();
+}
+
+// Reproduces the 2D/3D spatial tiling decision of MIOpen's ConvDirectNaiveConvFwd.
+// Expects a valid forward conv output tensor (rank 3..5, positive dims and strides) and
+// group count (>= 1, dividing yDims[1]); returns 1 when spatial tiling is inactive.
+inline uint64_t naiveConvFwdSpatialTiles(const ::std::vector<int64_t>& yDims,
+                                         const ::std::vector<int64_t>& yStrides,
+                                         int64_t groups)
+{
+    if(yDims.size() != yStrides.size() || yDims.size() < 3 || yDims.size() > 5 || groups <= 0)
+    {
+        return 1ULL;
+    }
+    for(const int64_t d : yDims)
+    {
+        if(d <= 0)
+        {
+            return 1ULL;
+        }
+    }
+    if(yDims[1] % groups != 0)
+    {
+        return 1ULL;
+    }
+
+    // Pad 1D (rank 3) to 2D (rank 4) exactly as miopen_utils::createPaddedTensor does.
+    ::std::vector<int64_t> dims = yDims;
+    ::std::vector<int64_t> strides = yStrides;
+    if(dims.size() == 3)
+    {
+        const bool is1dChannelsLast = strides[1] < strides[2];
+        dims.push_back(1);
+        strides.push_back(is1dChannelsLast ? dims[1] : 1);
+    }
+
+    // MIOpen's TensorDescriptor::find_permutation sorts axes by (stride desc, extent desc,
+    // index asc). Axis 1 (channel) lands last (NHWC / NDHWC) iff every spatial axis strictly
+    // precedes it under that key.
+    bool isChannelsLast = true;
+    for(size_t s = 2; s < dims.size(); ++s)
+    {
+        if(strides[s] < strides[1] || (strides[s] == strides[1] && dims[s] <= dims[1]))
+        {
+            isChannelsLast = false;
+            break;
+        }
+    }
+
+    const auto n = static_cast<uint64_t>(dims[0]);
+    const auto k = static_cast<uint64_t>(dims[1]);
+    const auto g = static_cast<uint64_t>(groups);
+
+    const auto productBelowLimit = [](::std::initializer_list<uint64_t> factors) {
+        uint64_t prod = 1ULL;
+        for(const uint64_t f : factors)
+        {
+            if(f >= SPATIAL_TILING_GRID_LIMIT || prod >= SPATIAL_TILING_GRID_LIMIT)
+            {
+                return false;
+            }
+            prod *= f;
+        }
+        return prod < SPATIAL_TILING_GRID_LIMIT;
+    };
+
+    uint64_t threadLength = 1ULL;
+    if(dims.size() == 4)
+    {
+        const auto ho = static_cast<uint64_t>(dims[2]);
+        const auto wo = static_cast<uint64_t>(dims[3]);
+        if(isChannelsLast)
+        {
+            if(!productBelowLimit({n, ho}))
+            {
+                return 1ULL;
+            }
+            if(wo > ::std::numeric_limits<uint64_t>::max() / k)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            threadLength = wo * k;
+        }
+        else
+        {
+            if(!productBelowLimit({n, k}))
+            {
+                return 1ULL;
+            }
+            if(ho > ::std::numeric_limits<uint64_t>::max() / wo)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            threadLength = ho * wo;
+        }
+    }
+    else
+    {
+        const auto doDim = static_cast<uint64_t>(dims[2]);
+        const auto ho = static_cast<uint64_t>(dims[3]);
+        const auto wo = static_cast<uint64_t>(dims[4]);
+        if(isChannelsLast)
+        {
+            if(!productBelowLimit({n, g, doDim}))
+            {
+                return 1ULL;
+            }
+            const uint64_t kPerGroup = k / g;
+            if(ho > ::std::numeric_limits<uint64_t>::max() / wo)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            const uint64_t hw = ho * wo;
+            if(hw > ::std::numeric_limits<uint64_t>::max() / kPerGroup)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            threadLength = hw * kPerGroup;
+        }
+        else
+        {
+            if(!productBelowLimit({n, k}))
+            {
+                return 1ULL;
+            }
+            if(doDim > ::std::numeric_limits<uint64_t>::max() / ho)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            const uint64_t dh = doDim * ho;
+            if(dh > ::std::numeric_limits<uint64_t>::max() / wo)
+            {
+                return ::std::numeric_limits<uint64_t>::max();
+            }
+            threadLength = dh * wo;
+        }
+    }
+
+    return (threadLength - 1ULL) / NAIVE_CONV_BLOCK_SIZE + 1ULL;
+}
+
+inline bool declinesForArch(const ::std::vector<int64_t>& yDims,
+                            const ::std::vector<int64_t>& yStrides,
+                            int64_t groups,
+                            ::std::string_view arch)
+{
+    const uint64_t maxY = maxWorkgroupsYZForArch(arch);
+    return maxY != ::std::numeric_limits<uint64_t>::max()
+           && naiveConvFwdSpatialTiles(yDims, yStrides, groups) > maxY;
+}
+
+} // namespace miopen_plugin::workaround_almiopen_3776
+
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3776(handle, xTensor, wTensor, yTensor)                      \
+    do                                                                                             \
+    {                                                                                              \
+        if((xTensor).dims() != nullptr && (wTensor).dims() != nullptr                              \
+           && (yTensor).dims() != nullptr && (yTensor).strides() != nullptr                        \
+           && (xTensor).dims()->size() >= 2 && (wTensor).dims()->size() >= 2                       \
+           && (*(wTensor).dims())[1] > 0 && (*(xTensor).dims())[1] > 0                             \
+           && (*(xTensor).dims())[1] % (*(wTensor).dims())[1] == 0)                                \
+        {                                                                                          \
+            const ::std::vector<int64_t> almiopen_3776_yDims((yTensor).dims()->begin(),            \
+                                                             (yTensor).dims()->end());             \
+            const ::std::vector<int64_t> almiopen_3776_yStrides((yTensor).strides()->begin(),      \
+                                                                (yTensor).strides()->end());       \
+            const int64_t almiopen_3776_groups = (*(xTensor).dims())[1] / (*(wTensor).dims())[1];  \
+            const uint64_t almiopen_3776_tiles                                                     \
+                = ::miopen_plugin::workaround_almiopen_3776::naiveConvFwdSpatialTiles(             \
+                    almiopen_3776_yDims, almiopen_3776_yStrides, almiopen_3776_groups);            \
+            if(almiopen_3776_tiles                                                                 \
+               > ::miopen_plugin::workaround_almiopen_3776::MAX_WORKGROUPS_YZ_GFX125X)             \
+            {                                                                                      \
+                try                                                                                \
+                {                                                                                  \
+                    const auto almiopen_3776_arch                                                  \
+                        = ::hipdnn_plugin_sdk::getDeviceArch((handle).getStream());                \
+                    if(almiopen_3776_tiles                                                         \
+                       > ::miopen_plugin::workaround_almiopen_3776::maxWorkgroupsYZForArch(        \
+                           almiopen_3776_arch))                                                    \
+                    {                                                                              \
+                        HIPDNN_PLUGIN_LOG_INFO(                                                    \
+                            "Convolution forward declined on "                                     \
+                            << almiopen_3776_arch << ": ConvDirectNaiveConvFwd spatial tiles ("    \
+                            << almiopen_3776_tiles << ") exceed gridDim.y limit (ALMIOPEN-3776)"); \
+                        return false;                                                              \
+                    }                                                                              \
+                }                                                                                  \
+                catch(const ::std::exception& almiopen_3776_e)                                     \
+                {                                                                                  \
+                    HIPDNN_PLUGIN_LOG_INFO(                                                        \
+                        "Arch query failed; treating as not-applicable (ALMIOPEN-3776): "          \
+                        << almiopen_3776_e.what());                                                \
+                    return false;                                                                  \
+                }                                                                                  \
+            }                                                                                      \
+        }                                                                                          \
+    } while(0)

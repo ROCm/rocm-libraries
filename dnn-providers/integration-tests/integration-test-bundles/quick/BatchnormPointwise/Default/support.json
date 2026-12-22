@@ -90,6 +90,17 @@
       },
       {
         "cases": [
+          "2_3_1_1_fp16_nchw_rlo0p1_norhi",
+          "2_3_1_fp32_ncl_rlo0p1_norhi"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
           "runtime_epsilon"
         ],
         "support": {
