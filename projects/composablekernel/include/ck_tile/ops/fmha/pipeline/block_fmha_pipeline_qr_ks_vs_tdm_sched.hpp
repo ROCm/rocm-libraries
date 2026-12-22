@@ -400,6 +400,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched16
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
     static constexpr bool kUsesFixedSegmentedLdsArena  = true;
+    static constexpr bool kIsTdmSched16                = true;
     // V128 has the kernel store O asynchronously from the K0+K1 LDS slots.
     static constexpr bool kUsesAsyncLdsOutputStore = kN1 == 128;
     // D128 also takes the XCD causal remap where it was measured.

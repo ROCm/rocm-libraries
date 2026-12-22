@@ -17,7 +17,7 @@ namespace detail {
 //   of being transposed to (hdim_v, seqlen_k).
 // - kUsesTdmAffineDramPath: K/V views stay unpadded; the TDM box clamp
 //   zero-fills reads past their bounds.
-// A pipeline that declares neither gets Fallback<T>::value.
+// A pipeline that declares neither gets false.
 template <typename T>
 using has_untransposed_v_kernel_path = decltype(T::kUsesUntransposedVKernelPath);
 
@@ -32,20 +32,20 @@ struct kernel_path_off_by_default : std::false_type
 {
 };
 
-template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
+template <typename T>
 inline constexpr bool uses_untransposed_v_kernel_path_v = []() {
     if constexpr(is_detected<has_untransposed_v_kernel_path, T>::value)
         return static_cast<bool>(T::kUsesUntransposedVKernelPath);
     else
-        return Fallback<T>::value;
+        return false;
 }();
 
-template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
+template <typename T>
 inline constexpr bool uses_tdm_affine_dram_path_v = []() {
     if constexpr(is_detected<has_tdm_affine_dram_path, T>::value)
         return static_cast<bool>(T::kUsesTdmAffineDramPath);
     else
-        return Fallback<T>::value;
+        return false;
 }();
 
 // kUsesFixedSegmentedLdsArena: the pipeline takes its K0/K1/V0/V1 LDS buffers as fixed
@@ -135,6 +135,9 @@ using uses_async_lds_output_store_marker = std::bool_constant<T::kUsesAsyncLdsOu
 // Adds the XCD causal remap, where it was measured, to the batch-local causal order.
 template <typename T>
 using uses_xcd_causal_order_marker = std::bool_constant<T::kUsesXcdCausalOrder>;
+// Runs the 16-bit qr_tdm_sched main loop, which the kernel's tuned launch orders target.
+template <typename T>
+using is_tdm_sched16_marker = std::bool_constant<T::kIsTdmSched16>;
 // Pipeline::IsSupportedKargs(kargs) adds host-side argument checks of its own.
 template <typename T, typename Kargs>
 using has_kargs_check = decltype(T::IsSupportedKargs(std::declval<const Kargs&>()));

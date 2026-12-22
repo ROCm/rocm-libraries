@@ -293,9 +293,9 @@ struct FmhaFwdKernel
 
     static constexpr bool kUseAsyncCopy = FmhaPipeline::Policy::AsyncCopy;
     static constexpr bool kUseTrLoad    = detail::is_using_trload_v<FmhaPipeline>;
-    // FP16/BF16 qr_tdm_sched; FP8 Q/K/V runs its own main loop under the same name.
+    // FP16/BF16 qr_tdm_sched main loop; the FP8 one does not declare the marker.
     static constexpr bool kIsTdmSched16 =
-        kPipelineName == "qr_tdm_sched" && !std::is_same_v<QDataType, ck_tile::fp8_t>;
+        detail::pipeline_marker_v<detail::is_tdm_sched16_marker, FmhaPipeline>;
     static constexpr bool kUseAsyncLdsOStore =
         detail::pipeline_marker_v<detail::uses_async_lds_output_store_marker, FmhaPipeline> &&
         kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
