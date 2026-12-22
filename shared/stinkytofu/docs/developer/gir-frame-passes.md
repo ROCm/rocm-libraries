@@ -530,6 +530,11 @@ placement question:
   The replay passes `perFrame = true`, narrowing the class to
   `kind && storage && producer && producerFrame`. It is the only caller that
   does; every placement call site passes `false`, so the fixpoint is untouched.
+  It also requires the placed hazard's `gap` to be no larger than the killed
+  one's. A fence placed for a later trip's reader also runs in the producer's own
+  trip, where its wait is for the older copy; the nearer reader's fence is the
+  one that publishes this trip's copy.
+  `tests/filecheck/gir_fence_near_reader_keeps_its_fence.stir` pins this.
 
 Each killed hazard is filed under its **consumer's** frame — that is the frame
 the query at the fence's block will ask about.
