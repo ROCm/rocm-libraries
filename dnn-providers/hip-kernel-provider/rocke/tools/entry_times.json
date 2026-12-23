@@ -176,7 +176,9 @@
         "rocke_library_gdn_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_gpu_pytest",
-        "rocke_library_sdpa_pytest",
+        "rocke_library_sdpa_pytest"
+      ],
+      "Linux gfx942 run of the CI test job in emulation at 989498ce39e, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU; a local run, to be re-recorded from a CI log; up to two timing runs ran concurrently on the two sockets": [
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ]
@@ -295,8 +297,8 @@
       "rocke_portable_ir_dom_decoders": 0.0,
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
-      "rocke_pytest_instances_dispatch": 20.06,
-      "rocke_pytest_other": 44.44,
+      "rocke_pytest_instances_dispatch": 20.07,
+      "rocke_pytest_other": 44.77,
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
