@@ -122,6 +122,8 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
         if (spanEnd != bb.end())
             ++spanEnd;
 
+        bool isTrailing = (spanEnd == bb.end());
+
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;
         int totalIssue = 0, totalLatency = 0;
@@ -141,7 +143,7 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
         group->setDestRegs(unionDest);
         group->issueCycles = totalIssue;
         group->latencyCycles = totalLatency;
-        group->addModifier<ExecGroupData>(ExecGroupData{children});
+        group->addModifier<ExecGroupData>(ExecGroupData{children, isTrailing});
 
         auto groupIt = IRList::iterator(group);
         for (StinkyInstruction* child : children) bb.removeIR(child);

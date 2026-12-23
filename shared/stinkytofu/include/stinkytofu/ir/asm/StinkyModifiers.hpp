@@ -1199,9 +1199,10 @@ struct ExecGroupData : public TypedModifier<ExecGroupData> {
     static constexpr Modifier::Type Type = Modifier::Type::EXEC_GROUP;
 
     std::vector<StinkyInstruction*> children;
+    bool trailing = false;  // true iff the group covers to bb.end() (no closing full-mask reset)
 
-    explicit ExecGroupData(std::vector<StinkyInstruction*> children)
-        : TypedModifier<ExecGroupData>(), children(std::move(children)) {}
+    explicit ExecGroupData(std::vector<StinkyInstruction*> children, bool trailing = false)
+        : TypedModifier<ExecGroupData>(), children(std::move(children)), trailing(trailing) {}
 };
 
 }  // namespace stinkytofu

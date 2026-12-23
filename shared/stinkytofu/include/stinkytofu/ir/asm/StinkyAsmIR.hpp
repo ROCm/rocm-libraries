@@ -365,9 +365,10 @@ class STINKYTOFU_EXPORT AsmIRBuilder : public IRBuilder {
 
     /// Opaque pseudo-instruction that groups a narrow-exec-write..full-mask-reset
     /// span so the DAG scheduler treats it as one atomic node. The descriptor
-    /// carries no IF_HasSideEffect flag; hasSideEffect() returns true for all
-    /// EXEC_GROUPs unconditionally to prevent full-mask instructions from sinking
-    /// into the exec-masked region.
+    /// carries no IF_HasSideEffect flag. hasSideEffect() returns true for trailing
+    /// groups (no closing full-mask reset, ExecGroupData::trailing == true) to
+    /// prevent full-mask instructions from sinking into the exec-masked region, and
+    /// inherits side-effect status from children for closed groups.
     StinkyInstruction* createExecMaskGroup(IRBase* insertBefore) {
         static const HwInstDesc execGroupMCID{GFX::EXEC_GROUP, GFX::EXEC_GROUP, 0, 0, 0, 0,
                                               "EXEC_GROUP",    makeFlagSet({})};
@@ -936,10 +937,17 @@ inline bool hasSideEffect(const StinkyInstruction& inst) {
          isGlobalStoreAsyncFromLds(inst)) &&
         !hasLdsPseudoRegs(inst) && !hasGirMemoryHazardModel(inst))
         return true;
-    // An exec mask group always acts as a side-effect boundary: the opening
-    // narrow exec write must stay ahead of any preceding full-mask instruction
-    // that the register DAG would otherwise allow to sink into the masked region.
-    if (isExecMaskGroup(inst)) return true;
+    if (isExecMaskGroup(inst)) {
+        if (const auto* groupData = inst.getModifier<ExecGroupData>()) {
+            // A trailing group (no closing full-mask reset) must act as a scheduling
+            // barrier: preceding full-mask instructions have no register dep on the
+            // group and can otherwise sink into the exec-masked region.
+            if (groupData->trailing) return true;
+            for (const StinkyInstruction* child : groupData->children)
+                if (hasSideEffect(*child)) return true;
+        }
+        return false;
+    }
     return false;
 }
 

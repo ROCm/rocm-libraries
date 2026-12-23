@@ -851,6 +851,18 @@ TEST_F(DAGSchedulerPassTest, ExecMaskGroup_InheritsSideEffectFromChildren) {
     sideEffecting->erase();
 }
 
+TEST_F(DAGSchedulerPassTest, ExecMaskGroup_TrailingIsSchedulerBarrier) {
+    // A trailing group (no closing full-mask reset) must act as a scheduling barrier
+    // even when no child has a side effect, to prevent preceding full-mask
+    // instructions from sinking into the exec-masked region.
+    StinkyInstruction* anchor = createVAddInBlock(bb, arch, 0, 1, 2);
+    AsmIRBuilder builder(*bb, arch);
+    StinkyInstruction* group = builder.createExecMaskGroup(anchor);
+    group->addModifier<ExecGroupData>(ExecGroupData{{}, /*trailing=*/true});
+
+    EXPECT_TRUE(hasSideEffect(*group));
+}
+
 // ---------------------------------------------------------------------------
 // HWModel::Lds::wavesPerDsIssuePipe (the ds issue pipe shared between waves)
 // is TEMPORARILY DISABLED -- see HWModel.cpp -- after real hardware measured
