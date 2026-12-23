@@ -1424,6 +1424,78 @@ TEST_F(DAGSchedulerPassTest, PrefetchLeadKeepsClearOfAnotherMovementsTensorLoad)
                          << scheduleOrder(*bb);
 }
 
+// A prefetch behind an EXEC mask (s_cmp; s_cselect exec; prefetch; s_mov exec, -1) is placed like
+// the same prefetch without one: it waits as long for its address VALUs, and neither that wait nor
+// the compare's SCC holds back the stage barrier and the tensor_load behind it.
+TEST_F(DAGSchedulerPassTest, MaskedPrefetchIsPlacedLikeABareOne) {
+    struct Placement {
+        int prefetch, barrier, load;
+    };
+    auto place = [&](bool masked) {
+        SetUp();
+        bb->addSuccessor(bb);
+        for (int i = 0; i < 24; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/1000 + i * 16,
+                                        /*src0Start=*/i == 5 ? 0 : 3000 + i * 16);
+        // The address is ready only after the 24th WMMA, past the barrier.
+        createVAddInBlock(bb, arch, /*destReg=*/300, /*src0Reg=*/1000 + 23 * 16, /*src1Reg=*/302);
+        createVAddInBlock(bb, arch, /*destReg=*/301, /*src0Reg=*/1000 + 23 * 16, /*src1Reg=*/303);
+        // Overwrites what the 6th WMMA reads, so the barrier is due once it has drained.
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/800, /*ldsToken=*/0);
+        if (masked) {
+            createSCmpWritingScc(bb, /*srcSgpr=*/70);
+            AsmIRBuilder builder(*bb, arch);
+            StinkyInstruction* narrow = builder.create(getMCIDByUOp(GFX::s_cselect_b32, arch));
+            narrow->addDestReg(StinkyRegister::getEXECRegister(32));
+            narrow->addSrcReg(StinkyRegister(-1));
+            narrow->addSrcReg(StinkyRegister(0));
+            narrow->addSrcReg(StinkyRegister::getSCCRegister());
+        }
+        StinkyInstruction* prefetch = createGlobalPrefetchB8(bb, /*vaddrReg=*/300, /*saddrReg=*/60);
+        if (masked) createExecReset();
+        auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/0);
+        (void)wait;
+        StinkyInstruction* load =
+            createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/44, /*ldsToken=*/0);
+        createUnrelatedDsLoads(21);
+        for (int i = 0; i < 20; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/5000 + i * 16, /*src0Start=*/6000 + i * 16);
+        createSCmpWritingScc(bb, /*srcSgpr=*/90);
+
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.distributeGlobalRead = true;
+        pfc.dagFeatures.clusterBarrier = true;
+        pfc.dagFeatures.dsSpread = false;
+        pfc.dagFeatures.waitAluScoreboard = true;
+        pfc.dagFeatures.prefetchLeadWmmas = 4;  // single-stage loop
+        pfc.dagFeatures.prefetchLeadMinStageWmmas = 0;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+
+        auto wmmasBefore = [&](const StinkyInstruction* target) {
+            int count = 0;
+            for (const IRBase& ir : *bb) {
+                const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+                if (inst == nullptr) continue;
+                if (inst == target) break;
+                if (isMatrixInstruction(*inst)) ++count;
+            }
+            return count;
+        };
+        EXPECT_LT(positionOf(*bb, load), positionOf(*bb, prefetch)) << scheduleOrder(*bb);
+        return Placement{wmmasBefore(prefetch), wmmasBefore(signal), wmmasBefore(load)};
+    };
+
+    const Placement bare = place(false);
+    const Placement masked = place(true);
+    EXPECT_EQ(masked.prefetch, bare.prefetch);
+    EXPECT_EQ(masked.barrier, bare.barrier);
+    EXPECT_EQ(masked.load, bare.load);
+}
+
 // PrefetchLeadCycles: windows of the block's first WMMA (after its operand-format override),
 // minus the 2-window placement offset, at least the single-stage threshold 8. Off (0) or a
 // block without WMMAs keeps PrefetchLeadWmmas.

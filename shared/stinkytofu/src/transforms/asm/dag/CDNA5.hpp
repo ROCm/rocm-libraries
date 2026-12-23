@@ -915,8 +915,18 @@ class CDNA5ReadyQueue : public ReadyQueue {
     }
     // Issued now, `node` would cost an s_wait_alu: the scoreboard needs more instructions between
     // its address VALUs and it to hide the va_vdst wait. Only WMMAs are counted so far.
+    // A masked prefetch waits as its bare prefetch would: the group's own va_vdst(0), for the EXEC
+    // write, is one no number of WMMAs hides.
     bool needsMoreInstsBeforeIssue(const DAGNode* node) const {
-        return waitAlu_ && waitAlu_->untilFree(*node->inst, WaitAluHideOp::Wmma, formWmma_) > 0;
+        if (!waitAlu_) return false;
+        auto pending = [&](const StinkyInstruction& inst) {
+            return waitAlu_->untilFree(inst, WaitAluHideOp::Wmma, formWmma_) > 0;
+        };
+        if (!isMaskedPrefetchGroup(*node->inst)) return pending(*node->inst);
+        const auto& children = node->inst->getModifier<ExecGroupData>()->children;
+        return std::any_of(children.begin(), children.end(), [&](const StinkyInstruction* child) {
+            return isGlobalPrefetch(*child) && pending(*child);
+        });
     }
     bool prefetchHeldForLead(const DAGNode* node) const {
         auto it = prefetchEarliestWmma_.find(node->inst);
@@ -924,8 +934,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
             return true;
         // Single-stage loop: the group waits until its address VALUs' va_vdst is hidden, as
         // develop's hazard gate did. This hold does not delay the stage barrier.
-        return singleStageLoop() && isGlobalPrefetch(*node->inst) &&
-               needsMoreInstsBeforeIssue(node);
+        return singleStageLoop() && isPrefetchNode(*node->inst) && needsMoreInstsBeforeIssue(node);
     }
     // Some memory op the scoreboard still holds (unplacedMemWaitsOut) is waiting in a queue.
     bool heldMemOpPending() const {
@@ -939,8 +948,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
     bool unplacedMemWaitsOut(const DAGNode* node) const {
         if (!waitAlu_) return false;
         const StinkyInstruction& inst = *node->inst;
-        if (!isGlobalPrefetch(inst) && !isBufferMemLoad(inst) && !isGlobalMemLoad(inst))
-            return false;
+        if (!isPrefetchNode(inst) && !isBufferMemLoad(inst) && !isGlobalMemLoad(inst)) return false;
         if (prefetchEarliestWmma_.count(&inst)) return false;
         return needsMoreInstsBeforeIssue(node);
     }
@@ -1361,7 +1369,7 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     if (pickKind == kValu) nonWmmaFillsSinceActiveWmma_++;
     if (pickKind == kOther || pickKind == kValu) {
         fillsThisWindow_++;  // a prefetch issued from otherQueue (no lead) still takes a slot
-        if (!isGlobalPrefetch(*node->inst)) fillersIssuedThisRegion_++;  // as regionFillerCount
+        if (!isPrefetchNode(*node->inst)) fillersIssuedThisRegion_++;  // as regionFillerCount
     }
     // (A) RAW: stamp this producer's dest data-ready latency (e.g. ds_load).
     // (B) elapse: record the timeline touch for all operands (dst + src).
@@ -3019,7 +3027,7 @@ void CDNA5ReadyQueue::push(DAGNode* node) {
         return;
     }
 
-    if (blockPrefetchLead_ > 0 && isGlobalPrefetch(*node->inst)) {
+    if (blockPrefetchLead_ > 0 && isPrefetchNode(*node->inst)) {
         prefetchQueue.push(node);
         return;
     }
@@ -3294,7 +3302,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         // Fillers are what push() routes to otherQueue/valuQueue, minus global prefetches: with
         // PrefetchLeadWmmas = 0 a prefetch sits in otherQueue but is not counted here.
         if (!isMatrixInstruction(inst) && !isDSRead(inst) && !isBarrier(inst) &&
-            !(dagFeatures.distributeGlobalRead && isTensorLoad(inst)) && !isGlobalPrefetch(inst))
+            !(dagFeatures.distributeGlobalRead && isTensorLoad(inst)) && !isPrefetchNode(inst))
             ++regionFillerCount;
 
         if (isMatrixInstruction(inst) && regionCoIssueSlots_ == 0)
@@ -4133,7 +4141,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                     pendingLoads.clear();
                 }
             }
-            if (isGlobalPrefetch(*inst) && loadWindow >= 0) byLoad[loadWindow].push_back(inst);
+            if (isPrefetchNode(*inst) && loadWindow >= 0) byLoad[loadWindow].push_back(inst);
         }
         // The windows every tensor_load of this region is planned at, newest first. A lead walks
         // its group back from its OWN load, which with one load per movement can carry it onto
@@ -4179,7 +4187,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     std::vector<unsigned> dsIds;
     for (unsigned id = 0; id < deps.dag.nodes.size(); ++id) {
         const StinkyInstruction* inst = deps.dag.nodes[id].inst;
-        if (isGlobalPrefetch(*inst)) {
+        if (isPrefetchNode(*inst)) {
             auto it = prefetchEarliestWmma_.find(inst);
             planned[id] = it != prefetchEarliestWmma_.end() ? it->second : 0;
         } else if (isTensorLoad(*inst)) {

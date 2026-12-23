@@ -962,6 +962,25 @@ inline bool isScalarALU(const StinkyInstruction& inst) {
     return inst.is(InstFlag::IF_SALU);
 }
 
+/// An ExecMaskGroup that masks global prefetches and nothing else: besides them it holds only the
+/// scalar ops that set and restore EXEC.
+inline bool isMaskedPrefetchGroup(const StinkyInstruction& inst) {
+    if (!isExecMaskGroup(inst)) return false;
+    const auto* groupData = inst.getModifier<ExecGroupData>();
+    if (groupData == nullptr) return false;
+    const auto& children = groupData->children;
+    auto isPrefetch = [](const StinkyInstruction* child) { return isGlobalPrefetch(*child); };
+    return std::any_of(children.begin(), children.end(), isPrefetch) &&
+           std::all_of(children.begin(), children.end(), [&](const StinkyInstruction* child) {
+               return isPrefetch(child) || isScalarALU(*child);
+           });
+}
+
+/// A global prefetch as the DAG scheduler sees it: bare, or masked in an ExecMaskGroup.
+inline bool isPrefetchNode(const StinkyInstruction& inst) {
+    return isGlobalPrefetch(inst) || isMaskedPrefetchGroup(inst);
+}
+
 /// Check if instruction is an XDL WMMA/SWMMAC instruction.
 /// Excludes FP32-input WMMA (v_wmma_f32_16x16x4_f32).
 inline bool isXDLWMMA(const StinkyInstruction& inst) {

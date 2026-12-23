@@ -22,6 +22,7 @@
  * ************************************************************************ */
 #include "stinkytofu/transforms/asm/ExecMaskGrouping.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>  // TODO: don't use iostream.
 #include <unordered_set>
@@ -82,6 +83,24 @@ bool isExecNarrowWrite(const StinkyInstruction& inst, const StinkyRegister& exec
     return writesExecReg(inst, execReg) && !isFullMaskReset(inst, execReg);
 }
 
+bool isSccReg(const StinkyRegister& reg) {
+    return reg.isRegister() && reg.reg.type == RegType::SCC;
+}
+
+// The s_cmp right before narrow write `it`, when that write reads the SCC it sets (s_cmp_*;
+// s_cselect exec). Null otherwise.
+StinkyInstruction* maskCompareBefore(BasicBlock& bb, IRList::iterator it) {
+    if (it == bb.begin()) return nullptr;
+    const auto& narrowSrcs = cast<StinkyInstruction>(it.getNodePtr())->getSrcRegs();
+    if (std::none_of(narrowSrcs.begin(), narrowSrcs.end(), isSccReg)) return nullptr;
+    auto* cmp = dyn_cast<StinkyInstruction>(std::prev(it).getNodePtr());
+    if (cmp == nullptr || !isScalarALU(*cmp)) return nullptr;
+    const auto& dests = cmp->getDestRegs();
+    const auto& srcs = cmp->getSrcRegs();
+    const bool setsOnlyScc = !dests.empty() && std::all_of(dests.begin(), dests.end(), isSccReg);
+    return setsOnlyScc && std::none_of(srcs.begin(), srcs.end(), isSccReg) ? cmp : nullptr;
+}
+
 }  // namespace
 
 void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t wavefrontSize) {
@@ -115,6 +134,12 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
         }
         ++spanEnd;
 
+        // Take the compare that computes the mask along: left outside, its SCC would stay live
+        // until the group issues and hold back every cluster barrier meanwhile (see
+        // CDNA5ReadyQueue::sccChainBlocks).
+        const bool withCompare = maskCompareBefore(bb, it) != nullptr;
+        if (withCompare) it = std::prev(it);
+
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;
         int totalIssue = 0, totalLatency = 0;
@@ -122,7 +147,9 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             auto* child = dyn_cast<StinkyInstruction>(cIt.getNodePtr());
             assert(child && "exec-masked span must contain only StinkyInstructions");
             children.push_back(child);
-            unionSrc.insert(unionSrc.end(), child->getSrcRegs().begin(), child->getSrcRegs().end());
+            // With the compare inside, every SCC read of the span is of a value the span wrote.
+            for (const StinkyRegister& src : child->getSrcRegs())
+                if (!withCompare || !isSccReg(src)) unionSrc.push_back(src);
             unionDest.insert(unionDest.end(), child->getDestRegs().begin(),
                              child->getDestRegs().end());
             totalIssue += child->issueCycles;
