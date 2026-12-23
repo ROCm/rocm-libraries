@@ -130,6 +130,11 @@ const char* EnginePluginResourceManager::getPluginTypeName()
     return "engine";
 }
 
+const char* EnginePluginResourceManager::getLiveObjectExamples()
+{
+    return "an execution plan or an engine descriptor whose details were read";
+}
+
 size_t EnginePluginResourceManager::getEngineCount() const
 {
     return getEngineInfos().size();

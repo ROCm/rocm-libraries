@@ -184,6 +184,8 @@ struct ExitHookRetiringDelete
  * - static std::shared_ptr<PluginManagerType>& getPersistentPtr()
  * - static std::atomic<bool>& getShutdownFlag() (constant-initialized; set at process exit)
  * - static const char* getPluginTypeName()
+ * - static const char* getLiveObjectExamples() (objects that keep this type's plugins loaded
+ *   after their handle is destroyed, for error messages)
  *
  * MT-safety: Static methods are thread-safe. Instance methods are NOT thread-safe
  * (each hipdnnHandle should have its own resource manager instance).
@@ -258,8 +260,8 @@ public:
                        std::string("Cannot set ") + Derived::getPluginTypeName()
                            + " plugin paths while " + Derived::getPluginTypeName()
                            + " plugins are loaded by an active handle or by a live object "
-                             "created from one, such as an execution plan or engine "
-                             "heuristic descriptor.");
+                             "created from one, such as "
+                           + Derived::getLiveObjectExamples() + ".");
 
         config.mode = loadingMode;
 

@@ -247,9 +247,10 @@ TEST_F(TestHeuristicPluginResourceManager, SetPluginPathsWhileManagerOutlivesHan
     catch(const HipdnnException& e)
     {
         EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_NOT_SUPPORTED);
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("Cannot set heuristic plugin paths"));
         EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("live object"));
-        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("execution plan"));
         EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("engine heuristic descriptor"));
+        EXPECT_THAT(e.getMessage(), ::testing::Not(::testing::HasSubstr("execution plan")));
     }
     EXPECT_EQ(HeuristicPluginResourceManager::getHeuristicPluginPaths(),
               std::set<std::filesystem::path>{});
