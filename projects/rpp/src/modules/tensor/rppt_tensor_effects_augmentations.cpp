@@ -28,11 +28,11 @@ SOFTWARE.
 #include <type_traits>
 
 #include "api_helpers.hpp"
+#include "dispatch/dispatch.hpp"
 #include "fog_mask.hpp"
 #include "host_tensor_executors.hpp"
 #include "kernel_dims.hpp"
 #include "rpp_cpu_random.hpp"
-#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 #include "spec/channel_dropout_spec.hpp"

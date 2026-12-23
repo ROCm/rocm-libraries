@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/pixelwise/cpu.hpp"
+#include "driver/pointwise/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_pixelwise.hpp"
-#include "rpp_cpu_pointwise.hpp"
 
 namespace {
 

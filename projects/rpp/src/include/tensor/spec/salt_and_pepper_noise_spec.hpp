@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_SALT_AND_PEPPER_NOISE_SPEC_HPP
 #define RPP_SALT_AND_PEPPER_NOISE_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "dispatch/op_spec.hpp"
 
 namespace rpp {
 

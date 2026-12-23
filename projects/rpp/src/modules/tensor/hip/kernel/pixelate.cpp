@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/resample/ops.hpp"
+#include "driver/sampler/hip.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_sampler.hpp"
-#include "rpp_resample_ops.hpp"
 
 namespace rpp {
 

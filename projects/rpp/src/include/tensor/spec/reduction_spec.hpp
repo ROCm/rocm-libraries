@@ -25,8 +25,8 @@ SOFTWARE.
 #ifndef RPP_REDUCTION_SPEC_HPP
 #define RPP_REDUCTION_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
-#include "rpp_reduce_ops.hpp"
+#include "dispatch/op_spec.hpp"
+#include "driver/reduce/ops.hpp"
 
 namespace rpp {
 

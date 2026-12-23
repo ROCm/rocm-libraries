@@ -24,9 +24,9 @@ SOFTWARE.
 
 #include <algorithm>
 
-#include "filter_taps.hpp"
+#include "driver/stencil/cpu.hpp"
+#include "driver/stencil/taps.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_stencil.hpp"
 
 template <typename T>
 RppStatus emboss_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

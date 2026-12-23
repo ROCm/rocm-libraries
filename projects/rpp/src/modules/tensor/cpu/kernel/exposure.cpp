@@ -24,8 +24,8 @@ SOFTWARE.
 
 #include <cmath>
 
+#include "driver/pointwise/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_pointwise.hpp"
 
 namespace {
 

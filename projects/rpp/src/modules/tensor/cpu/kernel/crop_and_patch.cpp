@@ -22,9 +22,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#include "crop_and_patch_ops.hpp"
+#include "driver/copy/maps/crop_and_patch.hpp"
+
+#include "driver/copy/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_copy.hpp"
 
 template <typename T>
 RppStatus crop_and_patch_host_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,

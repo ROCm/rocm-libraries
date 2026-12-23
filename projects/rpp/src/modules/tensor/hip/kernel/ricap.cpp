@@ -22,10 +22,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/copy/maps/ricap.hpp"
+
+#include "driver/copy/hip.hpp"
+#include "driver/core/hip/stage.hpp"
 #include "hip_tensor_executors.hpp"
-#include "ricap_ops.hpp"
-#include "rpp_hip_copy.hpp"
-#include "rpp_hip_stage.hpp"
 
 template <typename T>
 RppStatus hip_exec_ricap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

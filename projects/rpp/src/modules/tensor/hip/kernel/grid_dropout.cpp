@@ -22,10 +22,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-#include "box_fill_ops.hpp"
+#include "driver/copy/hip.hpp"
+#include "driver/copy/maps/box_fill.hpp"
+#include "driver/core/hip/stage.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_copy.hpp"
-#include "rpp_hip_stage.hpp"
 
 // The holes are the boxes themselves; maxHoleW and maxHoleH are not needed.
 template <typename T>

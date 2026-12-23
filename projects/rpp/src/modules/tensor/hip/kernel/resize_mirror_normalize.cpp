@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/resample/resize_hip.hpp"
 #include "hip_tensor_executors.hpp"
-#include "resize_hip.hpp"
 
 template <typename S, typename D>
 RppStatus hip_exec_resize_mirror_normalize_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,

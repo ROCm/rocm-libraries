@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/voxel_pointwise/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_voxel_pointwise.hpp"
 
 namespace {
 

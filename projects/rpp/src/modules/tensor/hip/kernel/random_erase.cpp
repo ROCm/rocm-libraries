@@ -22,10 +22,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/copy/maps/random_erase.hpp"
+
+#include "driver/copy/hip.hpp"
+#include "driver/core/hip/stage.hpp"
 #include "hip_tensor_executors.hpp"
-#include "random_erase_ops.hpp"
-#include "rpp_hip_copy.hpp"
-#include "rpp_hip_stage.hpp"
 
 template <typename T>
 RppStatus hip_exec_random_erase_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/nd_pointwise/cpu.hpp"
+#include "driver/nd_pointwise/ops.hpp"
 #include "host_tensor_executors.hpp"
-#include "nd_ops.hpp"
-#include "rpp_cpu_nd_pointwise.hpp"
 
 template <typename T>
 struct rpp::HostNdVec<rpp::NdAnd<T>> : rpp::HostNdRegs<T> {

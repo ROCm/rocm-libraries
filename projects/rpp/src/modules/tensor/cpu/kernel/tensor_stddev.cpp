@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/reduce/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_reduce.hpp"
 
 template <typename T>
 RppStatus tensor_stddev_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,

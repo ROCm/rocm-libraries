@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/sampler/hip.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_sampler.hpp"
 
 template <typename T>
 RppStatus hip_exec_fisheye_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

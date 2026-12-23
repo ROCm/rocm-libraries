@@ -24,8 +24,8 @@ SOFTWARE.
 
 #include <vector>
 
+#include "driver/sampler/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_sampler.hpp"
 
 namespace {
 

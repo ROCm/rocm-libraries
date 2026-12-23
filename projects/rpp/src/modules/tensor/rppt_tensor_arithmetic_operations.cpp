@@ -24,8 +24,8 @@ SOFTWARE.
 
 #include "rppt_tensor_arithmetic_operations.h"
 
+#include "dispatch/dispatch.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 #include "spec/arithmetic_scalar_spec.hpp"

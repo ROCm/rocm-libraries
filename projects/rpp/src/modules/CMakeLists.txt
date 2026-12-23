@@ -106,6 +106,7 @@ target_include_directories( ${PROJECT_NAME}
     PRIVATE
         ${CMAKE_BINARY_DIR}
         ${CMAKE_BINARY_DIR}/api
+        ${RPP_SOURCE_DIR}/src/include
         ${RPP_SOURCE_DIR}/src/include/common
         ${RPP_SOURCE_DIR}/src/include/common/cpu
         ${RPP_SOURCE_DIR}/src/include/tensor

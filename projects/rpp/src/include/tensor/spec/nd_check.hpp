@@ -30,7 +30,7 @@ SOFTWARE.
 #ifndef RPP_ND_CHECK_HPP
 #define RPP_ND_CHECK_HPP
 
-#include "rpp_op_spec.hpp"
+#include "dispatch/op_spec.hpp"
 
 namespace rpp {
 

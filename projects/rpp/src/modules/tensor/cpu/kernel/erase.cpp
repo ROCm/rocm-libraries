@@ -24,9 +24,9 @@ SOFTWARE.
 
 #include <algorithm>
 
-#include "box_fill_ops.hpp"
+#include "driver/copy/cpu.hpp"
+#include "driver/copy/maps/box_fill.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_copy.hpp"
 
 template <typename T>
 RppStatus erase_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

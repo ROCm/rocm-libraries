@@ -22,11 +22,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/core/hip/pixel_io.hpp"
+#include "driver/core/hip/schedule.hpp"
+#include "driver/core/hip/stage.hpp"
+#include "driver/core/voxel.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_pixel_io.hpp"
-#include "rpp_hip_schedule.hpp"
-#include "rpp_hip_stage.hpp"
-#include "rpp_voxel.hpp"
 
 namespace {
 

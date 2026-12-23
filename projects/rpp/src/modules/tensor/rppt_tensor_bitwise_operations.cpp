@@ -24,8 +24,8 @@ SOFTWARE.
 
 #include "rppt_tensor_bitwise_operations.h"
 
+#include "dispatch/dispatch.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "spec/bitwise_binary_spec.hpp"
 #include "spec/bitwise_not_spec.hpp"

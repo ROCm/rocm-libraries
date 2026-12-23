@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_BILATERAL_FILTER_SPEC_HPP
 #define RPP_BILATERAL_FILTER_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "dispatch/op_spec.hpp"
 
 namespace rpp {
 

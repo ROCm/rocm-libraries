@@ -22,9 +22,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/copy/maps/ricap.hpp"
+
+#include "driver/copy/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "ricap_ops.hpp"
-#include "rpp_cpu_copy.hpp"
 
 template <typename T>
 RppStatus ricap_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/nd_pointwise/hip.hpp"
+#include "driver/nd_pointwise/ops.hpp"
 #include "hip_tensor_executors.hpp"
-#include "nd_ops.hpp"
-#include "rpp_hip_nd_pointwise.hpp"
 
 RppStatus hip_exec_log1p_i16_f32_tensor(Rpp16s* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                                         Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,

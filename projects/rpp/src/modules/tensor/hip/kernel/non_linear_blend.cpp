@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/spatial/hip.hpp"
+#include "driver/spatial/ops.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_gain_ops.hpp"
-#include "rpp_hip_spatial.hpp"
 
 template <typename T>
 RppStatus hip_exec_non_linear_blend_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr,

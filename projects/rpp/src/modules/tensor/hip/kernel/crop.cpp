@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/copy/hip.hpp"
+#include "driver/copy/maps/roi_copy.hpp"
 #include "hip_tensor_executors.hpp"
-#include "roi_copy_ops.hpp"
-#include "rpp_hip_copy.hpp"
 
 template <typename T>
 RppStatus hip_exec_crop_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

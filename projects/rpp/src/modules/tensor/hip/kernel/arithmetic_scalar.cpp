@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/core/hip/stage.hpp"
+#include "driver/voxel_pointwise/hip.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_stage.hpp"
-#include "rpp_hip_voxel_pointwise.hpp"
 
 namespace {
 

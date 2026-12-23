@@ -29,8 +29,8 @@ SOFTWARE.
  * Converts colour channels and adjusts hue and saturation for scalar pixels and SIMD batches.
  */
 
+#include "driver/core/cpu/vector_math.hpp"
 #include "rpp_cpu_common.hpp"
-#include "rpp_cpu_vector_math.hpp"
 
 #if __AVX2__
 

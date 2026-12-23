@@ -25,8 +25,8 @@ SOFTWARE.
 #ifndef RPP_RESIZE_SPEC_HPP
 #define RPP_RESIZE_SPEC_HPP
 
+#include "dispatch/op_spec.hpp"
 #include "resize_check.hpp"
-#include "rpp_op_spec.hpp"
 
 namespace rpp {
 

@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/resample/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_resample.hpp"
 
 template <typename T>
 RppStatus pixelate_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

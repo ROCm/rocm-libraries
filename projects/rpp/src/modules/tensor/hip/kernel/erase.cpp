@@ -25,10 +25,10 @@ SOFTWARE.
 #include <algorithm>
 #include <vector>
 
-#include "box_fill_ops.hpp"
+#include "driver/copy/hip.hpp"
+#include "driver/copy/maps/box_fill.hpp"
+#include "driver/core/hip/stage.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_copy.hpp"
-#include "rpp_hip_stage.hpp"
 
 template <typename T>
 RppStatus hip_exec_erase_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

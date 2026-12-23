@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_RICAP_SPEC_HPP
 #define RPP_RICAP_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "dispatch/op_spec.hpp"
 #include "rppt_validate.hpp"
 
 namespace rpp {

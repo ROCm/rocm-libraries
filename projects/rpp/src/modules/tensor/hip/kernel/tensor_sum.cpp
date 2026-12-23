@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/reduce/hip.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_reduce.hpp"
 
 template <typename T, typename Out>
 RppStatus hip_exec_tensor_sum(T* srcPtr, RpptDescPtr srcDescPtr, Out* tensorSumArr,

@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_NON_LINEAR_BLEND_SPEC_HPP
 #define RPP_NON_LINEAR_BLEND_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "dispatch/op_spec.hpp"
 
 namespace rpp {
 

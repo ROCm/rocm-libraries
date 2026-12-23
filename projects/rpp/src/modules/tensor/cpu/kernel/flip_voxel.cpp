@@ -24,8 +24,8 @@ SOFTWARE.
 
 #include <type_traits>
 
+#include "driver/copy/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_copy.hpp"
 
 // Each row of a box is one run of pixels, copied or mirrored; depth and vertical flips pick the
 // source row.

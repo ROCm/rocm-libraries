@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/stencil/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_stencil.hpp"
 
 namespace rpp {
 

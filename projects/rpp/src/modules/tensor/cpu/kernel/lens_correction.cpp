@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/core/cpu/iteration.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_iteration.hpp"
 
 // Compute Inverse matrix (3x3)
 inline void get_inverse(float* mat, float* invMat) {

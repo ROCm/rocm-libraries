@@ -24,9 +24,9 @@ SOFTWARE.
 
 #include <algorithm>
 
-#include "filter_taps.hpp"
+#include "driver/stencil/hip.hpp"
+#include "driver/stencil/taps.hpp"
 #include "hip_tensor_executors.hpp"
-#include "rpp_hip_stencil.hpp"
 
 namespace {
 

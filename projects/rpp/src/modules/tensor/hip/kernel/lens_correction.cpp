@@ -22,9 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/core/hip/pixel_io.hpp"
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_math.hpp"
-#include "rpp_hip_pixel_io.hpp"
 
 // -------------------- Set 0 - lens_correction device helpers --------------------
 

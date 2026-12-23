@@ -22,8 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "driver/resample/cpu.hpp"
 #include "host_tensor_executors.hpp"
-#include "rpp_cpu_resample.hpp"
 
 template <typename S, typename D>
 RppStatus resize_mirror_normalize_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,
