@@ -169,6 +169,13 @@ class PathRulesTest(unittest.TestCase):
         files = ["projects/hipblaslt/tensilelite/tensilelite/KernelWriter.py"]
         self.assertEqual(self.run_for(files), (True, True))
 
+    def test_hostnumerics_change_runs_both_clients(self):
+        source = "shared/hostnumerics/src/backends/blocked.cpp"
+        self.assertEqual(self.run_for([source]), (True, True))
+        self.assertEqual(
+            self.run_for(["shared/hostnumerics/README.md"]), (False, False)
+        )
+
     def test_mixed_change_runs_both_suites(self):
         files = [
             "projects/hipblaslt/library/src/amd_detail/hipblaslt.cpp",

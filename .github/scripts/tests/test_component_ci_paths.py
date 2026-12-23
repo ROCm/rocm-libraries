@@ -407,6 +407,7 @@ class TensileLiteLaneSelectionTest(unittest.TestCase):
             "projects/hipblaslt/library/experimental/features.cmake",
             "projects/hipblaslt/clients/common/src/hipblaslt_bench_options.cpp",
             "projects/hipblaslt/library/include/hipblaslt/hipblaslt.h",
+            "shared/hostnumerics/src/backends/blocked.cpp",
         ):
             with self.subTest(path=path):
                 result = self.selected(path)
