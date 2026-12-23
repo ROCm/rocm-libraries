@@ -48,6 +48,8 @@ struct GirPlannerWork {
     size_t simulations = 0;  ///< Whole-function evaluations of a set of wait decisions.
     size_t spanQueries = 0;  ///< Calls of `girFrameIssuesAcrossSpan`.
     size_t blockScans = 0;   ///< Blocks read instruction by instruction for the span walks.
+    size_t walks = 0;        ///< Walks of the frame graph from a producer to its anchor.
+    size_t detourWalks = 0;  ///< The walks that also looked past the hazard's own distance.
 };
 STINKYTOFU_EXPORT GirPlannerWork& girPlannerWork();
 

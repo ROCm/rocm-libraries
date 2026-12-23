@@ -1,0 +1,48 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# A PrefetchGlobalRead=2 prologue fills copy 0 and, unless the loop runs once, copy 1 as well. The
+# arms then join and read copy 0. The arm with one fill in flight drains it at its own end, so the
+# join waits only for copy 0 and leaves the newer fill of the other arm in flight. That arm crosses
+# one GIR block more than the hazard's nearest path.
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=3 entry=0
+incoming  dst=2 src=2 gen=0 value=1 relative=1
+}
+
+# CHECK-LABEL: @gir_tensor_short_arm_drains
+# CHECK: ^second:
+# CHECK-NOT: s_wait_tensorcnt
+# CHECK: ^skip:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK: ^join:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-SAME: tlcnt = 1
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_tensor_short_arm_drains() {
+^prologue:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("skip", SCC0)
+  Successors: ^second, ^skip
+^second:
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 1, anchor = 1, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 1 } }
+  "st.s_branch"("join")
+  Successors: ^join
+^skip:
+  Successors: ^join
+^join:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 2, anchor = 2, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  Successors: ^loop
+^loop:
+  v[2:3] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 3, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  "st.tensor_load_to_lds"(s[20:23], s[10:17]) { mod.gir_action = { action = 4, anchor = 3, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 2 } }
+  s9, SCC0 = "st.s_sub_u32"(s9, 1)
+  "st.s_cbranch_scc0"("loop", SCC0)
+  Successors: ^loop, ^end
+^end:
+  "st.s_endpgm"()
+}

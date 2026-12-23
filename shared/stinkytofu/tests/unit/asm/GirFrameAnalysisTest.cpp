@@ -1041,6 +1041,10 @@ TEST(GirFrameAnalysisTest, FrameWaitPassInsertsTensorWaitAtTaggedConsumer) {
     EXPECT_EQ(waitcnt::girPlannerWork().simulations - before.simulations, 2u);
     // Both walk the loop, which is read once: only the decisions differ between them.
     EXPECT_EQ(waitcnt::girPlannerWork().blockScans - before.blockScans, 1u);
+    // Each asks the same four questions. No path answers one later than at the hazard's own
+    // distance, so only the first evaluation looks past it.
+    EXPECT_EQ(waitcnt::girPlannerWork().walks - before.walks, 8u);
+    EXPECT_EQ(waitcnt::girPlannerWork().detourWalks - before.detourWalks, 4u);
 
     StinkyInstruction* beforeRead = nullptr;
     for (IRBase& node : *loop) {
@@ -1785,6 +1789,7 @@ constexpr const char* kRingThreeLoopContract =
     "incoming  dst=2 src=2 gen=0 value=1 relative=1\n";
 
 struct TripleBufferLoop {
+    BasicBlock* skip = nullptr;
     BasicBlock* entry = nullptr;
     BasicBlock* loop = nullptr;
     StinkyInstruction* read = nullptr;
@@ -1867,7 +1872,7 @@ TripleBufferLoop buildTripleBufferLoop(Function& function, int entryTests, bool 
         createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 4, 24)
             ->addModifier<GirActionData>(GirActionData{4, 2, GirActionKind::Ds, {slot(false, 0)}});
     function.setStringMetaData(kGirFrameContractKey, kRingThreeLoopContract);
-    return {entry, loop, read, topFence, midFence};
+    return {skip, entry, loop, read, topFence, midFence};
 }
 
 /// The s_wait_tensorcnt counts in `block`, up to `before`.
@@ -1973,11 +1978,14 @@ TEST(GirFrameAnalysisTest, LoopHeaderWaitCoversTheFenceLaterInTheTrip) {
     EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.midFence), (std::vector<int>{1}));
 }
 
-/// A guard on a register of its own proves nothing about the prologue's test, so the short trip
-/// may enter the loop with the first fill alone in flight, and the header drains it.
-TEST(GirFrameAnalysisTest, LoopHeaderDrainsWhenTheShortTripMayEnterTheLoop) {
+namespace {
+
+/// The tensorcnt waits in the short trip's own arm and at the loop header of a prologue whose short
+/// trip may enter the loop, `pads` GIR blocks after the second fill.
+std::pair<std::vector<int>, std::vector<int>> shortTripWaits(int pads) {
     Function function("short_trip_may_enter_loop");
-    const TripleBufferLoop kernel = buildTripleBufferLoop(function, /*entryTests=*/5);
+    const TripleBufferLoop kernel =
+        buildTripleBufferLoop(function, /*entryTests=*/5, /*twoWaves=*/false, pads);
 
     PassContext context;
     context.setGemmTileConfig(function.getGemmTileConfig());
@@ -1986,7 +1994,60 @@ TEST(GirFrameAnalysisTest, LoopHeaderDrainsWhenTheShortTripMayEnterTheLoop) {
     insertGirFrameWaits(function, context, analyses);
 
     EXPECT_EQ(tensorWaitsIn(kernel.entry), std::vector<int>{});
-    EXPECT_EQ(tensorWaitsIn(kernel.loop, kernel.read), (std::vector<int>{0}));
+    return {tensorWaitsIn(kernel.skip), tensorWaitsIn(kernel.loop, kernel.read)};
+}
+
+}  // namespace
+
+/// A guard on a register of its own proves nothing about the prologue's test, so the short trip
+/// may enter the loop with the first fill alone in flight. It drains that fill in its own arm, and
+/// the header leaves the newest fill of the other paths in flight.
+TEST(GirFrameAnalysisTest, ShortTripDrainsInItsOwnArm) {
+    const std::vector<int> drain{0}, keepOne{1};
+    EXPECT_EQ(shortTripWaits(/*pads=*/0), std::pair(drain, keepOne));
+    EXPECT_EQ(shortTripWaits(/*pads=*/3), std::pair(drain, keepOne));
+}
+
+/// The arm with the second fill reaches the header past the detour bound, so its need is unknown
+/// and the header keeps the wait that is safe for every path.
+TEST(GirFrameAnalysisTest, LoopHeaderDrainsWhenAnArmIsPastTheDetourBound) {
+    EXPECT_EQ(shortTripWaits(/*pads=*/4), std::pair(std::vector<int>{}, std::vector<int>{0}));
+}
+
+/// One walk of the frame graph answers for the paths that arrive at the hazard's own distance and
+/// for those a detour longer, whether every path answers within the detour bound or, past it, only
+/// the nearest ones count.
+TEST(GirFrameAnalysisTest, OneWalkCountsTheNearestAndTheLongerPaths) {
+    for (const int pads : {0, 3, 4}) {
+        Function function("short_trip_may_enter_loop");
+        const TripleBufferLoop kernel =
+            buildTripleBufferLoop(function, /*entryTests=*/5, /*twoWaves=*/false, pads);
+        PassContext context;
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const auto& frames = analyses.getResult<GirFrameAnalysis>(function);
+
+        const GirFrameNode* producer = nullptr;
+        for (const auto& [node, successors] : frames.edges)
+            if (node.block == &*function.begin()) producer = &node;
+        ASSERT_NE(producer, nullptr);
+        const GirFrameNode* anchor = nullptr;
+        int span = -1;
+        for (const auto& [node, successors] : frames.edges) {
+            const int distance =
+                node.block == kernel.loop ? waitcnt::girFrameDistance(frames, *producer, node) : -1;
+            if (distance < 0 || (span >= 0 && distance >= span)) continue;
+            anchor = &node;
+            span = distance;
+        }
+        ASSERT_NE(anchor, nullptr);
+
+        const size_t before = waitcnt::girPlannerWork().walks;
+        EXPECT_EQ(waitcnt::girFrameIssuesAcrossSpan(frames, waitcnt::CK_Tensor, *producer, 0, span,
+                                                    *anchor, 0),
+                  1);
+        EXPECT_EQ(waitcnt::girPlannerWork().walks - before, 1u) << pads << " pads";
+    }
 }
 
 /// Three guard anchors after the second fill put the path that runs four GIR blocks past the

@@ -104,12 +104,16 @@ st.func @gir_tensor_infeasible_entry_two_fills() {
 
 #
 # A guard on a register of its own proves nothing about the prologue's test: the short trip may
-# enter the loop with the first fill alone in flight, so the loop drains it.
+# enter the loop with the first fill alone in flight, so it drains that fill in its own arm and
+# the loop still waits only for the fill it reads.
 #
 # CHECK-LABEL: @gir_tensor_feasible_entry_path
-# CHECK: ^loop3:
+# CHECK: ^skip3:
 # CHECK-NEXT: "st.s_wait_tensorcnt"(0)
 # CHECK-SAME: tlcnt = 0
+# CHECK: ^loop3:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-SAME: tlcnt = 1
 # CHECK-NEXT: ds_load_b64
 
 st.func @gir_tensor_feasible_entry_path() {

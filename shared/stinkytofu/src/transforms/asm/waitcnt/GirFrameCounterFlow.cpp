@@ -258,16 +258,40 @@ struct SpanResult {
     bool unaccounted = false;
 };
 
-/// What one walk at one span saw: the fewest issues on a path that reached the anchor, whether
-/// any path reached it, whether one ended unmodelled, whether branch facts ruled out an edge, and
-/// what the paths that reached it counted by predecessor (`perPred`, `perPredTail` below).
-struct SpanWalk {
+/// The paths of a walk that reached the anchor: whether there is one, the fewest issues one
+/// counted, and what they counted by predecessor (`perPred`, `perPredTail` below).
+struct SpanArrivals {
     int best = -1;
     bool reached = false;
-    bool unaccounted = false;
-    bool pruned = false;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPredTail;
+
+    /// A path arrived with `count` issues, having left its arm `pred` with `armCount`.
+    void add(BasicBlock* pred, int count, int armCount) {
+        if (best < 0 || count < best) best = count;
+        auto [entry, inserted] = perPred.emplace(pred, count);
+        if (!inserted) entry->second = std::min(entry->second, count);
+        // A path that never left an arm proves nothing about an arm's tail, and recording it as 0
+        // would plant a drain no path has to run.
+        if (armCount < 0) return;
+        auto [tail, fresh] = perPredTail.emplace(pred, armCount);
+        if (!fresh) tail->second = std::min(tail->second, armCount);
+    }
+};
+
+/// What one walk saw: the paths that reached the anchor, those among them that did at the span
+/// itself and not a detour later, whether a path ended unmodelled, and whether branch facts ruled
+/// out an edge.
+struct SpanWalk {
+    SpanArrivals all;
+    SpanArrivals atSpan;
+    bool unaccounted = false;
+    bool pruned = false;
+    /// The span ended an undrained path that can still reach the anchor.
+    bool truncated = false;
+    /// Whether a path could reach the anchor later than the span itself. Only the frame graph and
+    /// the branch facts decide it, not the waits, so it holds for every plan over the same graph.
+    bool maybeLater = false;
 };
 
 /// Everything `facts` proves, as one hash: two span-walk states that differ only here stay two,
@@ -322,6 +346,26 @@ struct SpanBlock {
 /// it is for as long as this lives.
 class SpanBlocks {
    public:
+    /// A `walkSpan` question, apart from the counter it is asked of.
+    struct Query {
+        GirFrameNode producer, anchor;
+        size_t producerIndex, anchorIndex;
+        int span;
+        bool operator==(const Query&) const = default;
+    };
+    struct QueryHash {
+        size_t operator()(const Query& query) const {
+            size_t key = GirFrameNodeHash{}(query.producer);
+            for (const size_t part : {GirFrameNodeHash{}(query.anchor), query.producerIndex,
+                                      query.anchorIndex, static_cast<size_t>(query.span)})
+                key = key * 1099511628211ULL ^ part;
+            return key;
+        }
+    };
+
+    /// The queries no path answers later than at the span itself (`SpanWalk::maybeLater`).
+    std::unordered_set<Query, QueryHash> onlyAtSpan;
+
     SpanBlocks() = default;
     explicit SpanBlocks(const DecisionMap& sites) {
         for (const auto& [site, _] : sites) plannedAt.insert(site.anchor);
@@ -419,8 +463,11 @@ class SpanBlocks {
 ///
 /// With `branchFacts`, each path carries the `ScalarBranchFacts` its own instructions prove, from
 /// the producer on, and does not take an SCC edge they contradict.
+///
+/// A path answers at the first occurrence of the anchor from `span` to `span + detour` GIR blocks
+/// away.
 SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, CounterKind counter,
-                    const GirFrameNode& producerNode, size_t producerIndex, int span,
+                    const GirFrameNode& producerNode, size_t producerIndex, int span, int detour,
                     bool branchFacts, const GirFrameNode& anchorNode, size_t anchorIndex) {
     struct Step {
         GirFrameNode node;
@@ -441,11 +488,9 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         bool operator==(const Step&) const = default;
     };
 
-    int best = -1;
-    bool reached = false;  // the traversal got to the anchor, discharged or not
-    bool unaccounted = false;
-    bool pruned = false;
-    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred, perPredTail;
+    ++girPlannerWork().walks;
+    if (detour > 0) ++girPlannerWork().detourWalks;
+    SpanWalk walked;
     std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false, {}}};
     // The frame graph is a graph, so the same state is reachable many ways and an unmemoised walk
     // re-expands it exponentially.  Truncating that with a budget is what made the answer depend
@@ -473,7 +518,7 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         // more than once within a ring period; accepting another occurrence would either bind
         // a RAW to an unrelated publication point or let a WAR overwrite before its drain.
         const bool atAnchor =
-            step.steps == span && anchorIndex >= step.index && step.node == anchorNode;
+            step.steps >= span && anchorIndex >= step.index && step.node == anchorNode;
         for (const SpanEvent& event : block.events) {
             if (event.index < step.index) continue;
             if (atAnchor && event.index >= anchorIndex) break;
@@ -490,17 +535,13 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
             if (branchFacts && event.facts) step.facts.transfer(*event.inst);
         }
         if (atAnchor) {
-            reached = true;  // the model's own path, found
+            // The model's own path, found, discharged or not.
+            walked.all.reached = true;
+            walked.atSpan.reached |= step.steps == span;
+            walked.maybeLater |= step.steps > span;
             if (!step.spent) {
-                if (best < 0 || step.count < best) best = step.count;
-                auto [entry, inserted] = perPred.emplace(step.pred, step.count);
-                if (!inserted) entry->second = std::min(entry->second, step.count);
-                // A path that never left an arm proves nothing about an arm's tail, and
-                // recording it as 0 would plant a drain no path has to run.
-                if (step.armCount >= 0) {
-                    auto [tail, fresh] = perPredTail.emplace(step.pred, step.armCount);
-                    if (!fresh) tail->second = std::min(tail->second, step.armCount);
-                }
+                walked.all.add(step.pred, step.count, step.armCount);
+                if (step.steps == span) walked.atSpan.add(step.pred, step.count, step.armCount);
             }
             continue;  // this path is answered; do not walk past its own anchor
         }
@@ -524,7 +565,7 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         // path whose own facts rule out every edge left ends where the program would, and asks
         // for nothing.
         if (successors == frames.edges.end()) {
-            unaccounted = true;
+            walked.unaccounted = true;
             continue;
         }
         bool held = false, feasible = false, extended = false;
@@ -535,12 +576,23 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
             if (const std::optional<bool> scc =
                     branchFacts ? block.sccTo(*step.node.block, *successor.block) : std::nullopt;
                 scc && !facts.assumeScc(*scc)) {
-                pruned = true;
+                walked.pruned = true;
                 continue;
             }
             feasible = true;
             const int advance = costOf(successor);
-            if (step.steps + advance > span) continue;
+            // Past the span only an undrained path has anything to add: a drained one counts
+            // nothing where it arrives, and the arrivals at the span are all behind it.
+            if (detour > 0 && step.spent && step.steps + advance > span) {
+                walked.maybeLater = true;
+                continue;
+            }
+            if (step.steps + advance > span + detour) {
+                walked.truncated |= detour > 0 && !step.spent && !walked.truncated &&
+                                    (successor == anchorNode ||
+                                     girFrameDistance(frames, successor, anchorNode) >= 0);
+                continue;
+            }
             extended = true;
             // Which ARM this path took, recorded going forward, because that is the direction the
             // walk runs. The block one step back is not it: a branch's arms rejoin before the
@@ -571,9 +623,9 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
         }
         // A path every edge of which its facts rule out asks for nothing; one that had an edge in
         // hand and could not spend it within the span was not modelled.
-        if (!extended && (!held || feasible)) unaccounted = true;
+        if (!extended && (!held || feasible)) walked.unaccounted = true;
     }
-    return {best, reached, unaccounted, pruned, std::move(perPred), std::move(perPredTail)};
+    return walked;
 }
 
 /// How far past the hazard's distance `walkSpan` looks for a path that can run, in GIR blocks.
@@ -599,26 +651,37 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks, 
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
     const int span = std::max(0, gap);
-    const auto walk = [&](int at, bool branchFacts) {
-        return walkSpanAt(frames, blocks, counter, producerNode, producerIndex, at, branchFacts,
-                          anchorNode, anchorIndex);
+    const auto walk = [&](int at, bool branchFacts, int detour = 0) {
+        return walkSpanAt(frames, blocks, counter, producerNode, producerIndex, at, detour,
+                          branchFacts, anchorNode, anchorIndex);
     };
     // The hazard model asserted a path at this distance. If the traversal reached the anchor at
     // all -- even on a path a standing wait had already discharged -- the model is reproduced.
-    const auto answer = [&](SpanWalk walked) {
-        if (perPred) *perPred = std::move(walked.perPred);
-        if (perPredTail) *perPredTail = std::move(walked.perPredTail);
-        return SpanResult{walked.best, walked.unaccounted && !walked.reached};
+    const auto answer = [&](SpanArrivals arrivals, bool unaccounted) {
+        if (perPred) *perPred = std::move(arrivals.perPred);
+        if (perPredTail) *perPredTail = std::move(arrivals.perPredTail);
+        return SpanResult{arrivals.best, unaccounted && !arrivals.reached};
     };
+    // An arm that issues more than its sibling reaches the anchor further away. Its own need is
+    // what lets a promotion leave the sibling's stricter wait in the sibling, and it counts only
+    // once every path has answered: one still under way may need the stricter wait too. One walk
+    // gives both answers, since it passes every path that arrives at the span itself.
+    const SpanBlocks::Query query{producerNode, anchorNode, producerIndex, anchorIndex, span};
+    const bool onlyAtSpan = blocks.onlyAtSpan.contains(query);
+    SpanWalk every = walk(span, true, onlyAtSpan ? 0 : kMaxFeasibleDetour);
+    if (every.atSpan.reached) {
+        if (!onlyAtSpan && !every.maybeLater) blocks.onlyAtSpan.insert(query);
+        return answer(std::move(every.truncated ? every.atSpan : every.all), every.unaccounted);
+    }
     SpanWalk nearest = walk(span, true);
-    if (nearest.reached || !nearest.pruned) return answer(std::move(nearest));
+    if (!nearest.pruned) return answer(std::move(nearest.all), nearest.unaccounted);
     SpanWalk unpruned = walk(span, false);
-    if (!unpruned.reached) return answer(std::move(unpruned));
+    if (!unpruned.all.reached) return answer(std::move(unpruned.all), unpruned.unaccounted);
     for (int detour = 1; detour <= kMaxFeasibleDetour; ++detour) {
         SpanWalk longer = walk(span + detour, true);
-        if (longer.reached) return answer(std::move(longer));
+        if (longer.all.reached) return answer(std::move(longer.all), longer.unaccounted);
     }
-    return answer(std::move(unpruned));
+    return answer(std::move(unpruned.all), unpruned.unaccounted);
 }
 
 RequirementMap simulate(const GirFrameAnalysis::Result& frames, SpanBlocks& blocks,
