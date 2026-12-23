@@ -285,6 +285,31 @@ rekey anything: it is in `DEFAULT_OFF_DENSE_OPTIONS`, so it stays out of the
 spec hash and the defaults fingerprint while it is off, and ids recorded before
 the field existed still replay.
 
+**gfx942 and gfx950 2D `use_exp2_fast`.** The default-off flag is left out of the
+defaults fingerprint and the explicit cache key while False (the arch's entry of
+`DEFAULT_OFF_KERNEL_OPTIONS` in `common.py`), so no stored gfx942 or gfx950 2D
+`tuning_id` or `spec_hash` changes. Do not add another defaulted kernel field to an
+arch's entry without the same reason. The spec-selection layer
+(`_enable_2d_exp2_fast`) turns the flag on for the measured kernel bodies only (a
+grid test holds every knob-on resolution to the list of measured bodies, so a
+change to the tile, combo or register-P selectors it reads cannot move the flag
+onto an unmeasured body), so a launch for those bodies resolves a different kernel
+and a different `_tiled_cache_key` than before. Explicit tuning variants are
+knob-off unless the knob axis sets it, and no production stack does: a tuned pin or
+an explicit spec of a body the selector turns on keeps the guarded exponential and
+its id.
+
+**gfx942 and gfx950 2D `use_boundary_tile_mask`.** The same default-off treatment as
+`use_exp2_fast` above: the flag is in `DEFAULT_OFF_KERNEL_OPTIONS`, so no stored id
+changes while it is False. The spec-selection layer (`_enable_2d_boundary_tile_mask`)
+owns the on/off decision per measured kernel body, and its result is part of
+`_tiled_cache_key`. Only gfx942 has adopted bodies (the table
+`_GFX942_2D_BOUNDARY_TILE_MASK_BODIES`, with a window-width rule for the windowed
+body, held to the spec the factory builds by a grid test); every gfx950 launch resolves
+it off. A launch of an adopted body therefore resolves a different kernel name and
+`_tiled_cache_key` than before. Explicit tuning variants are knob-off unless the knob
+axis sets it, and no production stack does.
+
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.
 

@@ -1820,9 +1820,13 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
     # as None when both are off, because the cohort itself does not change the
     # kernel and a runtime batch search must not split ns=1 from ns>1 on it.
     single_batch_sched = None
-    if _enable_single_batch_combo(problem, arch):
+    single_batch_combo = _enable_single_batch_combo(problem, arch)
+    # The interleave flag implies the single-batch combo, so it is False outside it.
+    interleave = False
+    if single_batch_combo:
+        interleave = _enable_softmax_mfma_interleave(problem, arch)
         flags = (
-            _enable_softmax_mfma_interleave(problem, arch),
+            interleave,
             _enable_k_single_buffer(
                 problem,
                 arch,
@@ -1832,6 +1836,12 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             ),
         )
         single_batch_sched = flags if any(flags) else None
+    # Selector outputs the key carries and `_enable_2d_exp2_fast` reads too: one
+    # resolution each on the per-launch path.
+    d256_fast = _d256_gfx950_fast(problem, arch)
+    combo_2d = _enable_combo_2d(problem, arch)
+    register_pv = _enable_register_pv(problem, arch)
+    i64_kv_addr = _enable_i64_kv_addr(problem)
     key = (
         "tiled",
         arch,
@@ -1857,7 +1867,7 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         # the override's flags here. The override is a hand-pinned exception that
         # deliberately lives ABOVE the autotuner-regenerable `_enable_*` helpers
         # below; keying on the predicate (not the flags) keeps that layering.
-        _d256_gfx950_fast(problem, arch),
+        d256_fast,
         # Selects the distinct natural-QK 4-warp GQA builder (build_gfx942_4warp_gqa)
         # in `_get_2d_launcher`; keyed so its HSACO never shares a cache slot with
         # the default gfx942 builder for the same geometry.
@@ -1875,7 +1885,7 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         _enable_early_v_schedule(problem, arch),
         # The builder derives the scalar-state / mask / skip-qreg / fast-paged-KV
         # spec fields from the combo predicate, which reads max_seqlen_q.
-        _enable_combo_2d(problem, arch),
+        combo_2d,
         # Bakes the 64/8 head geometry, which the heads entry above does not
         # carry when the counts are kernargs.
         _enable_fast_paged_kv_desc(problem, arch),
@@ -1892,8 +1902,23 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             if arch != "gfx1250"
             else None
         ),
-        _enable_register_pv(problem, arch),
-        _enable_i64_kv_addr(problem),
+        register_pv,
+        # The spec's exponential lowering for P and alpha: a different kernel at
+        # the same geometry, so a different cache slot.
+        _enable_2d_exp2_fast(
+            problem,
+            arch,
+            tile_size=tile_size,
+            interleave=interleave,
+            single_batch_combo=single_batch_combo,
+            combo_2d=combo_2d,
+            register_pv=register_pv,
+            d256_fast=d256_fast,
+            i64_kv_addr=i64_kv_addr,
+        ),
+        # The spec's interior-tile mask branch: likewise a different kernel.
+        _enable_2d_boundary_tile_mask(problem, arch),
+        i64_kv_addr,
         _select_2d_compile_backend(problem, arch),
         _enable_gfx942_fp16_flash(problem, arch),
         _enable_gfx942_bf16_flash(problem, arch),
@@ -2931,6 +2956,423 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     if _enable_mfma_32x32(problem, arch):
         return False
     return True
+
+
+def _enable_2d_boundary_tile_mask(problem: UnifiedAttentionProblem, arch: str) -> bool:
+    """Tiled 2D: whether the spec for ``problem`` takes ``use_boundary_tile_mask``.
+
+    The knob tests each KV tile once and masks only the boundary tiles of a
+    causal or windowed prefill. It is on only for the kernel bodies an A/B on
+    silicon puts ahead as a whole cohort. Only gfx942 has such a body
+    (``_enable_gfx942_2d_boundary_tile_mask``); every gfx950 problem resolves off.
+    """
+    if arch == "gfx942":
+        return _enable_gfx942_2d_boundary_tile_mask(problem)
+    return False
+
+
+def _exp2_fast_excluded(
+    problem: UnifiedAttentionProblem, i64_kv_addr: Optional[bool] = None
+) -> bool:
+    """A feature no ``exp2_fast`` cohort of any arch was measured with: softcap,
+    ALiBi, QQ bias or additive bias (``_has_score_bias``), FP8 K/V storage, an LSE
+    output, a non-default mask and 64-bit KV addressing. ``i64_kv_addr`` is the
+    caller's resolution of ``_enable_i64_kv_addr`` when it has one."""
+    if i64_kv_addr is None:
+        i64_kv_addr = _enable_i64_kv_addr(problem)
+    return bool(
+        problem.softcap > 0
+        or _has_score_bias(problem)
+        or problem.use_fp8
+        or problem.emit_lse
+        or not problem.default_mask
+        or i64_kv_addr
+    )
+
+
+def _enable_2d_exp2_fast(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+    *,
+    tile_size: Optional[int] = None,
+    interleave: Optional[bool] = None,
+    single_batch_combo: Optional[bool] = None,
+    combo_2d: Optional[bool] = None,
+    register_pv: Optional[bool] = None,
+    d256_fast: Optional[bool] = None,
+    i64_kv_addr: Optional[bool] = None,
+) -> bool:
+    """Tiled 2D: take P and alpha through the single-instruction ``exp2_fast``.
+
+    gfx942 decides through ``_enable_gfx942_2d_exp2_fast`` (below), which takes no
+    resolved selectors. The rest of this docstring describes the gfx950 rule.
+
+    The guarded ``exp2`` only matters for arguments below -126 (results that
+    would be f32 denormals); the knob flushes them to zero. That cannot move the
+    running sum ``l`` (at least 1 once a key is seen) or an fp16 output (``|V|``
+    is at most 65504, so a dropped term ``p * V`` is below 2^-110). For bf16 V
+    it drops, per output element, terms below ``2^-126 * |V|``: ``O`` moves by at
+    most ``(keys seen) * 2^-126 * max|V|``, which is below 2^-42 for ``|V|`` up
+    to 2^64 and 2^20 keys, far past any activation. Precondition of the bf16
+    bodies: ``|V| <= 2^64``. It is not a property of every bf16 input: past it
+    the knob drops terms with ``p < 2^-126`` that the guarded form keeps, and at
+    ``|V|`` near 2^127 with a key more than 126 log2 units below the row max that
+    is an O(1) term (the knob gives 0 where the guarded form gives about 1; the
+    large-V numeric test pins both on silicon). A caller whose bf16 V can exceed
+    the bound keeps the guarded form through an explicit tuning spec, which is
+    knob-off unless its knob axis sets the flag. Dense already runs this way. The
+    knob is on only for the kernel bodies an A/B on gfx950 silicon (paired and
+    interleaved, a numeric gate in every arm) put ahead as a whole cohort. A body
+    is a resolved spec family, never a sequence length, so each case below names
+    the resolved body it is. 64-bit KV addressing is off everywhere (no measured
+    body used it), and a case that names a group size is measured at that group
+    only:
+
+      * head size 128, the single-sequence softmax-MFMA interleave body, no
+        sinks, at block size 16 or 64, any group size (measured at group sizes
+        1, 4, 5, 7, 8 and 16 and ahead at every one, so the group size does not
+        define the body):
+          - without a window: bf16 at either block size, fp16 at block size 64;
+          - with a sliding window: bf16, block size 16, group size 4;
+      * head size 64, bf16, group size 8:
+          - the no-window, no-sinks transposed combo at tile 64 or 128 (block
+            size 32, single and multi-sequence, both compile backends);
+          - the single-sequence sink combo at block size 16: tile 64 without a
+            window, tile 128 with one;
+      * register-resident P, bf16, one-token queries: head size 64 at block 16 /
+        tile 32 / group 8, head size 128 at block 64 / tile 128 / group 4, head
+        size 256 at block 64 / tile 128 / group 8.
+
+    Off for everything else. Measured and rejected: head size 128 multi-sequence
+    prefill (winners and losers share one kernel, so no spec predicate separates
+    them) and head size 256 prefill (the knob-on output was not bitwise equal to
+    knob-off on ordinary inputs). Not measured, so off: every other body at head
+    sizes 64 / 128 / 256 (other block sizes, tiles or group sizes, the 16x16
+    P-through-LDS bodies, multi-sequence sink bodies, register-P prefill), fp16
+    at block size 16 or with a window, non-default masks, 64-bit KV addressing,
+    and any spec with softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage or
+    an LSE output.
+    """
+    if arch == "gfx942":
+        return _enable_gfx942_2d_exp2_fast(problem)
+    if arch != "gfx950":
+        return False
+    # The keyword arguments are selector outputs a caller already resolved (the
+    # per-launch cache key does); each is computed here only when it is not given.
+    if _exp2_fast_excluded(problem, i64_kv_addr):
+        return False
+    bf16 = problem.dtype == "bf16"
+    head_size = problem.head_size
+    group = problem.num_queries_per_kv
+    windowed = problem.sliding_window != 0
+    if head_size == 128 and problem.block_size in (16, 64) and not problem.use_sinks:
+        if interleave is None:
+            interleave = _enable_softmax_mfma_interleave(problem, arch)
+        if interleave:
+            if windowed:
+                return bf16 and problem.block_size == 16 and group == 4
+            return bf16 or problem.block_size == 64
+    if not bf16:
+        return False
+    if tile_size is None:
+        tile_size = _select_2d_tile_size(problem, arch)
+    if head_size == 64 and group == 8:
+        if problem.use_sinks:
+            if single_batch_combo is None:
+                single_batch_combo = _enable_single_batch_combo(problem, arch)
+            if (
+                problem.block_size == 16
+                and tile_size == (128 if windowed else 64)
+                and problem.num_seqs == 1
+                and single_batch_combo
+            ):
+                return True
+        elif tile_size in (64, 128) and not windowed:
+            if combo_2d is None:
+                combo_2d = _enable_combo_2d(problem, arch)
+            if combo_2d:
+                return True
+    register_p_decode = _REGISTER_P_DECODE_BODY.get(head_size)
+    if (
+        register_p_decode is None
+        or problem.max_seqlen_q != 1
+        or (problem.block_size, tile_size, group) != register_p_decode
+    ):
+        return False
+    if d256_fast is None:
+        d256_fast = _d256_gfx950_fast(problem, arch)
+    if d256_fast:
+        return False
+    if register_pv is None:
+        register_pv = _enable_register_pv(problem, arch)
+    return register_pv
+
+
+# (block size, tile size, group size) of the register-P decode bodies
+# ``_enable_2d_exp2_fast`` covers, by head size.
+_REGISTER_P_DECODE_BODY = {64: (16, 32, 8), 128: (64, 128, 4), 256: (64, 128, 8)}
+
+
+def _gfx942_2d_body(problem: UnifiedAttentionProblem, arch: str) -> tuple:
+    """The gfx942 tiled 2D body the main builder resolves, as a hashable key.
+
+    ``(dtype, head_size, block_size, num_warps, tile_size, block_m_per_warp,
+    register_pv, sinks, windowed, flash)``. Every field is the output of the
+    selector the spec builder reads for the same spec field (see
+    ``_spec_gfx942_bf16_flash``, ``_spec_gfx942_fp16_flash`` and
+    ``_base_2d_generic_fields``), never a raw problem shape. ``flash`` is empty
+    for the narrow bodies and otherwise names how the wide transposed body stages
+    K: ``ring``, ``cfvst`` (conflict-free V store, no ring) or ``k1buf`` (K single
+    buffer), with ``plain`` when none of those applies. ``_gfx942_2d_spec_body``
+    builds the same key from a built spec.
+
+    Waves per EU and the compile backend are not part of the key:
+    ``_enable_gfx942_2d_exp2_fast`` checks them against what every measured body ran
+    with. The debug environment overrides ``HIPDNN_GFX942_K_SLICE_HD``,
+    ``HIPDNN_GFX942_K_LDSSEQ`` and ``HIPDNN_GFX942_FLASH_MLIM`` change the kernel but
+    not the key, so with one set the knob keeps the table's decision for a variant it
+    was not measured at (a speed question only). ``HIPDNN_GFX942_FLASH_WIDE`` does
+    move the key: it sets the number of waves (``num_warps``) of the ring body.
+    """
+    windowed = problem.sliding_window > 0
+    if _enable_gfx942_bf16_flash(problem, arch):
+        if _enable_gfx942_flash_k_sliced_ring(problem, arch):
+            num_warps, tile, flash = _gfx942_flash_wide_setting(), 64, "ring"
+        else:
+            num_warps, single_k = _gfx942_bf16_wide_geometry(problem, arch)
+            tile = _gfx942_bf16_wide_tile_size(problem, arch)
+            if _gfx942_bf16_wide_use_cfvst(problem):
+                flash = "cfvst"
+            else:
+                flash = "k1buf" if single_k else "plain"
+        return (
+            problem.dtype,
+            problem.head_size,
+            problem.block_size,
+            num_warps,
+            tile,
+            32,
+            False,
+            bool(problem.use_sinks),
+            windowed,
+            flash,
+        )
+    if _enable_gfx942_fp16_flash(problem, arch):
+        if _enable_gfx942_flash_k_sliced_ring(problem, arch):
+            flash = "ring"
+        elif _gfx942_flash_use_cfvst(problem):
+            flash = "cfvst"
+        else:
+            flash = "k1buf" if _gfx942_flash_use_single_buffer(problem) else "plain"
+        return (
+            problem.dtype,
+            problem.head_size,
+            problem.block_size,
+            _select_gfx942_flash_num_warps(problem, arch),
+            _select_2d_tile_size(problem, arch),
+            _select_2d_block_m_per_warp(problem, arch),
+            False,
+            bool(problem.use_sinks),
+            windowed,
+            flash,
+        )
+    return (
+        problem.dtype,
+        problem.head_size,
+        problem.block_size,
+        _select_2d_num_warps(problem, arch),
+        _select_2d_tile_size(problem, arch),
+        _select_2d_block_m_per_warp(problem, arch),
+        _enable_register_pv(problem, arch),
+        bool(problem.use_sinks),
+        windowed,
+        "",
+    )
+
+
+def _gfx942_2d_spec_body(spec) -> tuple:
+    """The ``_gfx942_2d_body`` key of a built gfx942 tiled 2D spec, read from its fields.
+
+    The sweep script and the selection tests use it to check that the selectors the
+    predicate reads agree with what the spec builders built.
+    """
+    flash = ""
+    if spec.use_mfma_32x32x8 and spec.use_transposed_qk_32x32:
+        if spec.use_k_sliced_ring:
+            flash = "ring"
+        elif spec.use_conflict_free_v_store:
+            flash = "cfvst"
+        else:
+            flash = "k1buf" if spec.use_k_single_buffer else "plain"
+    return (
+        spec.dtype,
+        spec.head_size,
+        spec.block_size,
+        spec.num_warps,
+        spec.tile_size_eff,
+        spec.block_m_per_warp,
+        spec.use_register_pv,
+        spec.use_sinks,
+        spec.sliding_window > 0,
+        flash,
+    )
+
+
+# Waves per EU every measured body ran at (``_select_2d_waves_per_eu``). A caller
+# that pins another value gets a kernel nobody measured, so the knob stays off.
+_GFX942_2D_EXP2_FAST_WAVES_PER_EU = 2
+
+# The gfx942 tiled 2D bodies whose ``use_exp2_fast`` default is on, mapped to the
+# group sizes (query heads per KV head) they are on at; ``None`` is every group
+# size. A body is keyed as ``_gfx942_2d_body`` resolves it. Each entry is a body an
+# on-silicon A/B on gfx942 put ahead as a whole cohort at the block size named
+# here, with no shape behind; ``benchmarks/gfx942/attention/prefill/exp2_fast_2d_ab.py
+# analyze`` prints the entries from the sweep. Bodies that were measured and did not
+# qualify, and bodies that were not measured, are absent and stay on the guarded
+# exponential.
+_GFX942_2D_EXP2_FAST_BODIES = {
+    # bf16, head size 128: narrow register-P bodies.
+    ("bf16", 128, 16, 2, 64, 16, True, False, False, ""): None,
+    ("bf16", 128, 64, 2, 64, 16, True, False, False, ""): None,
+    # bf16, head size 128: narrow with sinks, wide transposed with K single buffer.
+    ("bf16", 128, 64, 2, 64, 16, False, True, False, ""): (4, 8),
+    ("bf16", 128, 16, 2, 64, 32, False, False, False, "k1buf"): (1, 4),
+    # bf16, head size 64.
+    ("bf16", 64, 64, 1, 64, 32, True, False, False, ""): (8,),
+    ("bf16", 64, 16, 2, 16, 16, True, False, False, ""): (8,),
+    ("bf16", 64, 32, 2, 32, 16, True, False, False, ""): (8,),
+    ("bf16", 64, 16, 2, 32, 16, True, True, False, ""): (8,),
+    ("bf16", 64, 16, 4, 16, 32, False, True, False, ""): (8,),
+    ("bf16", 64, 16, 4, 16, 32, False, True, True, ""): (8,),
+    ("bf16", 64, 16, 4, 16, 32, False, False, True, ""): (4,),
+    ("bf16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("bf16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+    # fp16, head size 128.
+    ("fp16", 128, 16, 2, 64, 16, False, False, False, ""): (4,),
+    ("fp16", 128, 64, 2, 64, 16, False, False, False, ""): None,
+    ("fp16", 128, 64, 2, 64, 16, False, True, False, ""): (4, 8),
+    ("fp16", 128, 64, 4, 64, 32, False, False, False, "cfvst"): (4,),
+    ("fp16", 128, 16, 4, 64, 32, False, False, False, "ring"): (1, 4),
+    ("fp16", 128, 64, 4, 64, 32, False, False, False, "ring"): None,
+    # fp16, head size 256 and 64.
+    ("fp16", 256, 16, 1, 32, 16, False, False, False, ""): (8,),
+    ("fp16", 64, 16, 2, 16, 16, False, False, False, ""): (8,),
+    ("fp16", 64, 32, 2, 32, 16, False, False, False, ""): (8,),
+    ("fp16", 64, 16, 4, 16, 32, False, True, False, ""): (8,),
+    ("fp16", 64, 16, 4, 16, 32, False, False, True, ""): (4,),
+    ("fp16", 64, 64, 4, 64, 32, False, False, False, "cfvst"): (8,),
+    ("fp16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+}
+
+
+def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
+    """gfx942 tiled 2D main builder: ``use_exp2_fast`` for the measured bodies.
+
+    On only for a body in ``_GFX942_2D_EXP2_FAST_BODIES`` (at a group size the
+    body was measured at, or any group size where the table says so). A body is a
+    resolved spec family: the selectors the spec builders read decide it, never a
+    sequence length or batch size. Off for 64-bit KV addressing, FP8 K/V storage,
+    non-default masks, an LSE output and any spec with softcap, ALiBi, QQ bias or
+    additive bias (none of those was measured), for a waves-per-EU pin other than
+    the measured value, for an explicit ``hipcc`` backend (every measured shape ran
+    the LLVM backend), and for every cohort the 4-wave GQA builder takes: that
+    builder shares the main spec's kernel name and emits ``exp2_fast`` on its own,
+    so a knob-on spec there would rename a kernel that does not change (the builder
+    refuses such a spec in both engines).
+
+    The bf16 rows (13 of the 27) carry the same precondition as the gfx950 bodies
+    (see ``_enable_2d_exp2_fast``): bf16 ``|V| <= 2^64``, past which the knob drops
+    terms ``p * V`` with ``p < 2^-126``, an O(1) term at ``|V|`` near 2^127 (the knob
+    gives 0 where the guarded form gives about 1). The selector does not guard it (a
+    guard would drop most measured bodies); a caller whose V can exceed the bound
+    launches an explicit tuning spec, which keeps the guarded form. The fp16 rows are
+    unaffected.
+    """
+    arch = "gfx942"
+    if (
+        _exp2_fast_excluded(problem)
+        or _gfx942_4warp_fast(problem, arch)
+        or _select_2d_waves_per_eu(problem, arch) != _GFX942_2D_EXP2_FAST_WAVES_PER_EU
+        or _select_2d_compile_backend(problem, arch) != "llvm"
+    ):
+        return False
+    groups = _GFX942_2D_EXP2_FAST_BODIES.get(_gfx942_2d_body(problem, arch), ())
+    return groups is None or problem.num_queries_per_kv in groups
+
+
+# The gfx942 tiled 2D bodies whose ``use_boundary_tile_mask`` default is on, mapped to
+# the group sizes (query heads per KV head) they are on at. A body is keyed as
+# ``_gfx942_2d_body`` resolves it. Each is a body an on-silicon A/B on gfx942 (paired
+# and interleaved cycles, a numeric gate in every arm, the kernel's own PMC counters
+# checked first) put ahead as a whole cohort, at the block sizes and group sizes
+# named here. Bodies that were measured and did not qualify, and bodies that were
+# not measured, are absent and keep the always-masked softmax:
+#   * the wide transposed K-ring body without a window: bf16 and fp16 at head size
+#     64 (block sizes 16 and 32, group size 8), fp16 at head size 128 (block size 16,
+#     group sizes 1 and 4), each with its single-sequence and ragged-batch causal
+#     prefill;
+#   * the head size 256 fp16 sliding-window 16x16 body (block size 16, group size 1),
+#     at the window widths named below.
+_GFX942_2D_BOUNDARY_TILE_MASK_BODIES = {
+    ("bf16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("bf16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 128, 16, 4, 64, 32, False, False, False, "ring"): (1, 4),
+    ("fp16", 256, 16, 1, 32, 16, False, False, True, ""): (1,),
+}
+
+# The K-ring bodies above were measured with ``use_exp2_fast`` on in both arms, and the
+# knob reuses ``_GFX942_2D_EXP2_FAST_WAVES_PER_EU`` as its waves-per-EU pin: a change to
+# either exp2_fast default moves this knob onto kernels nobody measured (a test holds
+# every knob-on K-ring spec to ``use_exp2_fast``).
+
+# Sliding-window widths the windowed body of ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES``
+# was measured at: a narrow window (at most 256 keys) and a wide one (at least 512).
+# A width in between was not measured, so it keeps the always-masked softmax.
+_GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX = 256
+_GFX942_2D_BOUNDARY_TILE_MASK_WIDE_WINDOW_MIN = 512
+
+
+def _enable_gfx942_2d_boundary_tile_mask(problem: UnifiedAttentionProblem) -> bool:
+    """gfx942 tiled 2D main builder: ``use_boundary_tile_mask`` for the measured bodies.
+
+    On only for a body in ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES`` at a group size it
+    was measured at, and for a windowed body only at a measured window width. A body
+    is a resolved spec family: the selectors the spec builders read decide it, never
+    a sequence length or batch size. Off for 64-bit KV addressing, FP8 K/V storage,
+    non-default masks, an LSE output and any spec with softcap, ALiBi, QQ bias or
+    additive bias (none of those was measured), for a waves-per-EU pin other than the
+    measured value, for an explicit ``hipcc`` backend (every measured shape ran the
+    LLVM backend), for every cohort the 4-wave GQA builder takes (those builders
+    keep their own mask structure and refuse the knob), and for a pure-decode batch
+    (``max_seqlen_q == 1``): the A/B measured prefill shapes only, and a decode
+    problem resolves the same bodies with one valid row per q-block, so the saved
+    mask work against the per-tile branch was not measured there. The unmeasured
+    features are the ones ``_exp2_fast_excluded`` lists; every measured body ran
+    with ``use_exp2_fast`` on.
+    """
+    arch = "gfx942"
+    if (
+        _exp2_fast_excluded(problem)
+        or problem.all_decode
+        or _gfx942_4warp_fast(problem, arch)
+        or _select_2d_waves_per_eu(problem, arch) != _GFX942_2D_EXP2_FAST_WAVES_PER_EU
+        or _select_2d_compile_backend(problem, arch) != "llvm"
+    ):
+        return False
+    window = problem.sliding_window
+    if (
+        _GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX
+        < window
+        < _GFX942_2D_BOUNDARY_TILE_MASK_WIDE_WINDOW_MIN
+    ):
+        return False
+    groups = _GFX942_2D_BOUNDARY_TILE_MASK_BODIES.get(
+        _gfx942_2d_body(problem, arch), ()
+    )
+    return problem.num_queries_per_kv in groups
 
 
 def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:

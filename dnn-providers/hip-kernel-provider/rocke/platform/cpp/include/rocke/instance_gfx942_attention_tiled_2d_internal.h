@@ -336,6 +336,10 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_value_t* tile_start;
     rocke_value_t* tile_end;
     rocke_value_t* max_seq_prefix_len_v; /* cached (Python 1982-1984)        */
+    /* Interior-tile range [btm_lo, btm_hi) of use_boundary_tile_mask (btm_lo NULL
+     * without a sliding window); both NULL with the knob off. */
+    rocke_value_t* btm_lo;
+    rocke_value_t* btm_hi;
     rocke_value_t* kv_step;
 
     /* ---- online-softmax iter-args (lines 2007-2023) ---- *

@@ -1068,6 +1068,20 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
+        "it compares the Python parity emitter with the bindings table, which the "
+        "installed test tree does not carry; run_all.py runs it",
+        _LIBRARY,
+        "library/tests/test_gfx942_tiled_2d_parity_rows.py",
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
+        "it reads the native selector source (platform/cpp), which the installed test "
+        "tree does not carry; run_all.py runs it",
+        _LIBRARY,
+        "library/tests/test_gfx942_2d_exp2fast_c_table.py",
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
         "source-tree only: it reads cpp/, tools/ or dsl_docs/, or needs a native "
         "build, so the install leaves it out or it skips there; run_all.py runs it",
         _PLATFORM,
@@ -1233,6 +1247,9 @@ PENDING: tuple[PendingTest, ...] = (
         "test image does not have",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_gfx942_2d_exp2fast_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
+        "library/tests/test_tiled_2d_boundary_tile_numeric.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
@@ -1313,6 +1330,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/core/test_constant_space_global_ops.py",
         "platform/tests/core/test_ds_read_tr16_b128_gate.py",
         "platform/tests/core/test_dtypes.py",
+        "platform/tests/core/test_exp2_fast_hip.py",
         "platform/tests/core/test_f8f6f4_16x16x128.py",
         "platform/tests/core/test_float_format.py",
         "platform/tests/core/test_fp8_scale_conversion_gate.py",
@@ -1444,9 +1462,11 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",
         "library/tests/test_gdn_decode_gfx950_numeric.py",
         "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
         "library/tests/test_kda_chunkwise_gfx950_numeric.py",
         "library/tests/test_kda_decode_gfx950_numeric.py",
         "library/tests/test_kda_gdn_gfx950_numeric.py",
+        "library/tests/test_tiled_2d_boundary_tile_numeric.py",
     ),
     *_waiting(
         _OTHER_RUNNERS,
@@ -1762,12 +1782,16 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     *_measured(
         _ATTENTION_BUILDS,
         _LLVM_20,
-        "gfx942 fp16 D128 tiled-2d, the shipped default geometry (wpe2): "
-        f"{_COMPILER_20} caps VGPR at 256 for its 2-wave tuning and spills this "
-        f"many bytes; {_COMPILER_24} compiles it with no scratch",
+        "gfx942 fp16 D128 tiled-2d, the shipped default geometry with the "
+        f"single-instruction exponential (wpe2): {_COMPILER_20} caps VGPR at 256 "
+        f"for its 2-wave tuning and spills this many bytes; {_COMPILER_24} "
+        "compiles it with no scratch. The exp2_fast sweep's spill rule is judged at "
+        "the sweep's compilers only, so this LLVM 20 growth is an accepted "
+        "exception, not a result of that rule "
+        "(gfx942_exp2_fast_tiled_2d_ab_results.md)",
         (
-            "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2",
-            44,
+            "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2_e2f",
+            64,
         ),
     ),
     *_measured(

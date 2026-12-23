@@ -884,6 +884,32 @@ static rocke_status_t rocke_h_op_math_exp2(rocke_h_lowerer_t* lw, const rocke_op
     return lw->status;
 }
 
+/* def _op_math_exp2_fast(self, op):
+ *     tname = op.operands[0].type.name
+ *     if tname not in ("f16", "bf16", "f32"):
+ *         raise NotImplementedError(
+ *             f"{op.name} supports f16, bf16 and f32 on HIP, got {tname}")
+ *     self._math1(op, "__builtin_amdgcn_exp2f") */
+static rocke_status_t rocke_h_op_math_exp2_fast(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    const char* tname = op->operands[0]->type->name;
+    if(!tname
+       || (strcmp(tname, "f16") != 0 && strcmp(tname, "bf16") != 0 && strcmp(tname, "f32") != 0))
+    {
+        return rocke_h_fail(lw,
+                            ROCKE_ERR_NOTIMPL,
+                            "%s supports f16, bf16 and f32 on HIP, got %s",
+                            op->name ? op->name : rocke_opcode_name(op->opcode),
+                            tname ? tname : "(null)");
+    }
+    h_math1(lw, op, "__builtin_amdgcn_exp2f");
+    return lw->status;
+}
+
 /* Python _op_math_ldexp. */
 static rocke_status_t rocke_h_op_math_ldexp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
@@ -996,6 +1022,7 @@ const rocke_h_handler_entry_t* rocke_h_handlers_arith(void)
         {ROCKE_OP_ARITH_FMIN, rocke_h_op_arith_fmin},
         {ROCKE_OP_ARITH_FCMP, rocke_h_op_arith_fcmp},
         {ROCKE_OP_MATH_EXP2, rocke_h_op_math_exp2},
+        {ROCKE_OP_MATH_EXP2_FAST, rocke_h_op_math_exp2_fast},
         {ROCKE_OP_MATH_LDEXP, rocke_h_op_math_ldexp},
         {ROCKE_OP_MATH_LOG2, rocke_h_op_math_log2},
         {ROCKE_OP_MATH_RCP, rocke_h_op_math_rcp},

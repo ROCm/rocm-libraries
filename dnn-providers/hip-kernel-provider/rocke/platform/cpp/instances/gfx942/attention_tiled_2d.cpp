@@ -527,14 +527,26 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
         return false;
     }
 
-    /* use_mfma32_skip_legacy_qreg, then the transposed-softmax VALU opts (rules
-     * both tiled-2D specs share), then the fast descriptor's K/V read refusal:
-     * the Python relative order. */
+    /* use_mfma32_skip_legacy_qreg, then the transposed-softmax VALU opts, then the
+     * boundary tile mask rules (all three shared by both tiled-2D specs), then the
+     * fast descriptor's K/V read refusal: the Python relative order. */
     {
         char reason[ROCKE_ERR_MSG_CAP];
+        const rocke_attention_tiled_2d_refusal_t btm_extra[] = {
+            {"the causal mask phase split",
+             "use_causal_mask_phase_split",
+             s->use_causal_mask_phase_split},
+        };
         if(!rocke_attention_tiled_2d_validate_skip_legacy_qreg(s, reason, sizeof(reason))
            || !rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
-               s, reason, sizeof(reason)))
+               s, reason, sizeof(reason))
+           || !rocke_attention_tiled_2d_validate_boundary_tile_mask(
+               s,
+               s->use_mfma_32x32 || s->use_mfma_32x32x8,
+               btm_extra,
+               sizeof(btm_extra) / sizeof(btm_extra[0]),
+               reason,
+               sizeof(reason)))
         {
             rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", reason);
             return false;

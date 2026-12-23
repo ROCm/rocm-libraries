@@ -469,6 +469,16 @@ _EXPECTED_REJECTIONS = {
         r"unexpected keyword argument 'use_additive_bias'"
         r"|use_additive_bias is not implemented on gfx942"
     ),
+    # use_boundary_tile_mask with a feature or layout its branch does not cover.
+    93: r"use_boundary_tile_mask does not support ALiBi - use_alibi=True, expected False",
+    94: (
+        r"use_boundary_tile_mask does not support the causal mask phase split - "
+        r"use_causal_mask_phase_split=True, expected False"
+    ),
+    95: (
+        r"use_boundary_tile_mask requires the transposed 32x32 or the 16x16 "
+        r"score layout - use_transposed_qk_32x32=False, expected True"
+    ),
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
 # that end mid-row on a per-page resource.
@@ -1163,6 +1173,159 @@ _CONFIGS[50] = dict(
     use_i64_kv_addr=True,
     use_q_major_grid=True,
 )
+
+# --- idx61-74: use_exp2_fast on. Each row is an existing config with the knob
+# on, so every score layout (16x16, register-P, non-transposed and transposed
+# 32x32, the K ring, the causal mask phase split) and every feature the softmax
+# carries into the score (sinks, window, softcap, ALiBi, QQ bias, LSE) reaches
+# both engines' exponential sites. The rows come after the last config above;
+# the bindings' parity table appends its copies in the same order.
+_EXP2_FAST_BASES = (
+    36,  # 16x16, plain
+    7,  # 16x16, register-P
+    15,  # non-transposed 32x32, LSE
+    5,  # transposed 32x32
+    18,  # transposed, conflict-free V store
+    27,  # fp16 K ring
+    28,  # bf16 K ring, mask limit
+    0,  # 16x16, sinks, sliding window
+    1,  # fp16, sinks, softcap
+    23,  # transposed, sinks, ALiBi, QQ bias, sliding window
+    24,  # fp16 transposed, softcap, ALiBi
+    13,  # transposed, LSE
+    31,  # causal mask phase split, conflict-free V store
+    32,  # narrow, mask phase split, softcap, sinks
+)
+for _i, _base in enumerate(_EXP2_FAST_BASES):
+    _CONFIGS[61 + _i] = {**_CONFIGS[_base], "use_exp2_fast": True}
+
+# --- idx75-92: use_boundary_tile_mask on. Each row is an existing config with the
+# knob on (and the causal mask phase split off where the base has it, the two are
+# mutually exclusive), so every score layout the branch covers (16x16, register-P,
+# transposed 32x32 with and without the mask-limit threshold, with and without the
+# hoisted and per-iteration row terms) and every feature the mask carries (sinks,
+# sliding window, softcap, LSE) reaches both engines' boundary branch. A dict entry
+# is a complete spec: the one the spec-selection layer resolves for a production
+# problem of a body the knob defaults on for (the bindings' parity table and the C
+# emitter carry the same specs).
+_BTM_FP16_D128_RING_BS16_G4 = dict(
+    head_size=128,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=4,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_BTM_D256_FP16_SW_NARROW = dict(
+    head_size=256,
+    block_size=16,
+    num_query_heads=16,
+    num_kv_heads=2,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    waves_per_eu=2,
+    tile_size=32,
+    use_boundary_tile_mask=True,
+)
+_BTM_BF16_D64_RING_BS16_G8 = dict(
+    head_size=64,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=4,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    k_slice_hd=16,
+    use_q_direct_global=True,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_BTM_FP16_D64_RING_BS32_G8 = {
+    **_BTM_BF16_D64_RING_BS16_G8,
+    "block_size": 32,
+    "num_query_heads": 64,
+    "num_kv_heads": 8,
+    "dtype": "fp16",
+}
+_BTM_BASES = (
+    36,  # 16x16, plain
+    0,  # 16x16, sinks, sliding window
+    2,  # 16x16, wide sliding window
+    1,  # fp16, sinks, softcap
+    7,  # 16x16, register-P
+    5,  # transposed 32x32, plain
+    13,  # transposed, LSE
+    30,  # transposed, sliding window, softcap
+    29,  # transposed, sinks
+    59,  # transposed, mask-once
+    20,  # fp16 transposed, mask limit, invariant hoist, mask-once
+    22,  # transposed, mask limit, mask-once, sinks
+    28,  # bf16 K ring, mask limit
+    _BTM_FP16_D128_RING_BS16_G4,  # production: fp16 D128 K ring, block size 16, 4 groups
+    32,  # narrow, softcap, sinks, causal mask phase split (off in the row)
+    _BTM_D256_FP16_SW_NARROW,  # fp16 D256 sliding window, 16x16, 8 groups (off by default)
+    67,  # bf16 K ring, mask limit, exp2_fast
+    73,  # mask limit, causal mask phase split (off in the row), exp2_fast
+)
+for _i, _base in enumerate(_BTM_BASES):
+    _CONFIGS[75 + _i] = (
+        dict(_base)
+        if isinstance(_base, dict)
+        else {
+            **_CONFIGS[_base],
+            "use_boundary_tile_mask": True,
+            "use_causal_mask_phase_split": False,
+        }
+    )
+
+# --- idx93-95: the knob on a config its branch does not cover; both engines refuse
+# with the same reason (_EXPECTED_REJECTIONS): ALiBi (idx23), the causal mask phase
+# split (idx31), the non-transposed 32x32 layout (idx15).
+_CONFIGS[93] = {**_CONFIGS[23], "use_boundary_tile_mask": True}
+_CONFIGS[94] = {**_CONFIGS[31], "use_boundary_tile_mask": True}
+_CONFIGS[95] = {**_CONFIGS[15], "use_boundary_tile_mask": True}
+
+# --- idx96-97: the other production bodies the knob defaults on for (D64 K ring, bf16
+# at block size 16 and fp16 at block size 32, 8 groups).
+_CONFIGS[96] = dict(_BTM_BF16_D64_RING_BS16_G8)
+_CONFIGS[97] = dict(_BTM_FP16_D64_RING_BS32_G8)
 
 
 def _kernel(idx: int):

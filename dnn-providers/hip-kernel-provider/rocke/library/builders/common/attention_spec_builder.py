@@ -19,6 +19,8 @@ from dataclasses import replace
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     _has_score_bias,
+    _enable_2d_boundary_tile_mask,
+    _enable_2d_exp2_fast,
     _enable_combo_2d,
     _enable_early_v_schedule,
     _enable_fast_paged_kv_desc,
@@ -122,6 +124,8 @@ def _spec_gfx942_fp16_flash(problem: UnifiedAttentionProblem, arch: str):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, arch),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, arch),
     )
 
 
@@ -187,6 +191,8 @@ def _spec_gfx942_bf16_flash(problem: UnifiedAttentionProblem, arch: str):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, arch),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, arch),
     )
 
 
@@ -265,7 +271,11 @@ def _spec_generic_2d_non_gfx950(problem: UnifiedAttentionProblem, arch: str):
     unchanged.
     """
     UnifiedAttention2DTiledSpec, _, _ = _tiled_2d_impl(arch)
-    return UnifiedAttention2DTiledSpec(**_base_2d_generic_fields(problem, arch))
+    return UnifiedAttention2DTiledSpec(
+        **_base_2d_generic_fields(problem, arch),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, arch),
+    )
 
 
 def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
@@ -305,6 +315,8 @@ def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
         use_additive_bias=problem.use_additive_bias,
         causal_top_left=problem.causal_top_left,
         right_bound=problem.right_bound,
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, arch),
     )
     if _kau._d256_gfx950_fast(problem, arch):
         # D256 gfx950 bf16 prefill fast route -- pins the 32x32 transposed + FA3

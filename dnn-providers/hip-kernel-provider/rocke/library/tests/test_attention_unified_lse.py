@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import builders.common.attention_spec_builder as asb
 from kernels.common import attention_unified as au
 from kernels.common._lse_store import _check_lse_buffer
 from rocke.core.lower_llvm import lower_kernel_to_llvm
@@ -254,8 +255,18 @@ def test_reduce_signature_appends_lse_last():
     assert on == off + ["lse_ptr"]
 
 
+def _pin_exp2_fast_off(monkeypatch):
+    """The selection layer keeps ``use_exp2_fast`` off for an LSE spec and may turn
+    it on for the same LSE-off problem; these tests ask what the LSE request itself
+    changes, so they hold the knob out (test_gfx950_2d_exp2fast_select pins that an
+    LSE spec resolves it off)."""
+    monkeypatch.setattr(au, "_enable_2d_exp2_fast", lambda *_, **__: False)
+    monkeypatch.setattr(asb, "_enable_2d_exp2_fast", lambda *_, **__: False)
+
+
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_tiled_spec_carries_lse_only_when_requested(arch):
+def test_tiled_spec_carries_lse_only_when_requested(arch, monkeypatch):
+    _pin_exp2_fast_off(monkeypatch)
     off = au._tiled_spec_from_problem(_prefill_problem(arch), arch)
     on = au._tiled_spec_from_problem(_prefill_problem(arch, emit_lse=True), arch)
     assert off.emit_lse is False and on.emit_lse is True
@@ -264,7 +275,8 @@ def test_tiled_spec_carries_lse_only_when_requested(arch):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_tiled_cache_key_keeps_lse_off_and_suffixes_lse_on(arch):
+def test_tiled_cache_key_keeps_lse_off_and_suffixes_lse_on(arch, monkeypatch):
+    _pin_exp2_fast_off(monkeypatch)
     off = au._tiled_cache_key(_prefill_problem(arch), arch)
     on = au._tiled_cache_key(_prefill_problem(arch, emit_lse=True), arch)
     assert off[-1] != "lse"

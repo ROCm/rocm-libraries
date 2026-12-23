@@ -59,6 +59,13 @@ _CONFIGS = {
     # mask-once, which would otherwise reject first and leave the fastKV
     # reject untested.
     10: dict(_BASE, use_transposed_mask_once=False, use_additive_bias=True),
+    # idx11: use_exp2_fast; the wrapper has no single-instruction exponential
+    # site, so both engines refuse it (see _EXPECTED_REJECTIONS).
+    11: dict(_BASE, use_exp2_fast=True),
+    # idx12: use_boundary_tile_mask; the wrapper would run the interior-tile branch
+    # inside a register-P loop it was not written for, so both engines refuse it
+    # (see _EXPECTED_REJECTIONS).
+    12: dict(_BASE, use_boundary_tile_mask=True),
 }
 
 # Configs both engines must reject, with the reason each one pins: run_diff
@@ -66,6 +73,8 @@ _CONFIGS = {
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
     10: r"fastKV register-P experiment does not support additive bias",
+    11: r"fastKV register-P experiment does not support use_exp2_fast",
+    12: r"fastKV register-P experiment does not support use_boundary_tile_mask",
 }
 
 

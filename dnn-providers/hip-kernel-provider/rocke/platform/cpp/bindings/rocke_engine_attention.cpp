@@ -949,6 +949,9 @@ void t2d_read(const py::dict& d, Store& st, rocke_attention_tiled_2d_spec_t& s)
     s.emit_lse = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "emit_lse", s.emit_lse);
     s.use_additive_bias
         = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_additive_bias", s.use_additive_bias);
+    s.use_exp2_fast = dict_spec_flag(d, TILED_2D_SPEC_OWNER, "use_exp2_fast", s.use_exp2_fast);
+    s.use_boundary_tile_mask = dict_spec_flag(
+        d, TILED_2D_SPEC_OWNER, "use_boundary_tile_mask", s.use_boundary_tile_mask);
     s.lse_head_major = t2d_lse_head_major(d, s.lse_head_major);
     s.use_conflict_free_v_store = dict_spec_flag(
         d, TILED_2D_SPEC_OWNER, "use_conflict_free_v_store", s.use_conflict_free_v_store);
@@ -1708,6 +1711,8 @@ static py::dict spec_to_dict(const rocke_attention_tiled_2d_spec_t& s)
     d["causal_top_left"] = s.causal_top_left;
     d["right_bound"] = s.right_bound;
     d["use_qblock_reverse"] = s.use_qblock_reverse;
+    d["use_exp2_fast"] = s.use_exp2_fast;
+    d["use_boundary_tile_mask"] = s.use_boundary_tile_mask;
     d["emit_lse"] = s.emit_lse;
     d["lse_layout"] = s.lse_head_major ? "head_major" : "token_major";
     return d;
@@ -1799,6 +1804,8 @@ static py::dict tiled_2d_selectors(const py::dict& d, const std::string& arch)
     r["enable_transposed_half_local_pv"]
         = rocke_unified_attn_enable_transposed_half_local_pv(pp, a);
     r["enable_register_pv"] = rocke_unified_attn_enable_register_pv(pp, a);
+    r["enable_2d_exp2_fast"] = rocke_unified_attn_enable_2d_exp2_fast(pp, a);
+    r["enable_2d_boundary_tile_mask"] = rocke_unified_attn_enable_2d_boundary_tile_mask(pp, a);
     r["enable_single_batch_combo"] = rocke_unified_attn_enable_single_batch_combo(pp, a);
     r["enable_transposed_subflags"] = rocke_unified_attn_enable_transposed_subflags(pp, a);
     r["enable_d128_small_tile"] = rocke_unified_attn_enable_d128_small_tile(pp, a);

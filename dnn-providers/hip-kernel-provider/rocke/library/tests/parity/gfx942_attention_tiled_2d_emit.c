@@ -1138,6 +1138,230 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(57, s);
         s->use_v_hbm_direct = true;
         break;
+
+    /* --- idx61-74: use_exp2_fast on. Each row is an existing config with the knob
+     * on (the Python emitter's _EXP2_FAST_BASES, in the same order). */
+    case 61: /* 16x16, plain */
+        make_spec(36, s);
+        s->use_exp2_fast = true;
+        break;
+    case 62: /* 16x16, register-P */
+        make_spec(7, s);
+        s->use_exp2_fast = true;
+        break;
+    case 63: /* non-transposed 32x32, LSE */
+        make_spec(15, s);
+        s->use_exp2_fast = true;
+        break;
+    case 64: /* transposed 32x32 */
+        make_spec(5, s);
+        s->use_exp2_fast = true;
+        break;
+    case 65: /* transposed, conflict-free V store */
+        make_spec(18, s);
+        s->use_exp2_fast = true;
+        break;
+    case 66: /* fp16 K ring */
+        make_spec(27, s);
+        s->use_exp2_fast = true;
+        break;
+    case 67: /* bf16 K ring, mask limit */
+        make_spec(28, s);
+        s->use_exp2_fast = true;
+        break;
+    case 68: /* 16x16, sinks, sliding window */
+        make_spec(0, s);
+        s->use_exp2_fast = true;
+        break;
+    case 69: /* fp16, sinks, softcap */
+        make_spec(1, s);
+        s->use_exp2_fast = true;
+        break;
+    case 70: /* transposed, sinks, ALiBi, QQ bias, sliding window */
+        make_spec(23, s);
+        s->use_exp2_fast = true;
+        break;
+    case 71: /* fp16 transposed, softcap, ALiBi */
+        make_spec(24, s);
+        s->use_exp2_fast = true;
+        break;
+    case 72: /* transposed, LSE */
+        make_spec(13, s);
+        s->use_exp2_fast = true;
+        break;
+    case 73: /* causal mask phase split, conflict-free V store */
+        make_spec(31, s);
+        s->use_exp2_fast = true;
+        break;
+    case 74: /* narrow, mask phase split, softcap, sinks */
+        make_spec(32, s);
+        s->use_exp2_fast = true;
+        break;
+
+    /* --- idx75-92: use_boundary_tile_mask on. Each row is an existing config with
+     * the knob on and the causal mask phase split off, or a production spec (the
+     * Python emitter's _BTM_BASES, in the same order). */
+    case 75: /* 16x16, plain */
+        make_spec(36, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 76: /* 16x16, sinks, sliding window */
+        make_spec(0, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 77: /* 16x16, wide sliding window */
+        make_spec(2, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 78: /* fp16, sinks, softcap */
+        make_spec(1, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 79: /* 16x16, register-P */
+        make_spec(7, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 80: /* transposed 32x32, plain */
+        make_spec(5, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 81: /* transposed, LSE */
+        make_spec(13, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 82: /* transposed, sliding window, softcap */
+        make_spec(30, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 83: /* transposed, sinks */
+        make_spec(29, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 84: /* transposed, mask-once */
+        make_spec(59, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 85: /* fp16 transposed, mask limit, invariant hoist, mask-once */
+        make_spec(20, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 86: /* transposed, mask limit, mask-once, sinks */
+        make_spec(22, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 87: /* bf16 K ring, mask limit */
+        make_spec(28, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 88: /* production: fp16 D128 K ring, block size 16, 4 groups */
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_seqs = 4;
+        s->num_warps = 4;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->block_m_per_warp = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_transposed_scalar_state = true;
+        s->use_transposed_invariant_hoist = true;
+        s->use_transposed_mask_once = true;
+        s->use_transposed_mask_limit = true;
+        s->use_conflict_free_v_store = true;
+        s->use_k_sliced_ring = true;
+        s->ring_depth = 2;
+        s->kv_cache_policy = "all";
+        s->use_exp2_fast = true;
+        s->use_boundary_tile_mask = true;
+        break;
+    case 89: /* narrow, softcap, sinks (the causal mask phase split off) */
+        make_spec(32, s);
+        s->use_causal_mask_phase_split = false;
+        s->use_boundary_tile_mask = true;
+        break;
+    case 90: /* fp16 D256 sliding window, 16x16, 8 groups (off by default) */
+        s->head_size = 256;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 2;
+        s->dtype = "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 128;
+        s->has_softcap = false;
+        s->num_seqs = 1;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->use_boundary_tile_mask = true;
+        break;
+
+    case 91: /* bf16 K ring, mask limit, exp2_fast */
+        make_spec(67, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 92: /* mask limit, exp2_fast (the causal mask phase split off) */
+        make_spec(73, s);
+        s->use_causal_mask_phase_split = false;
+        s->use_boundary_tile_mask = true;
+        break;
+
+    /* --- idx93-95: the knob on a config its branch does not cover; the builder
+     * must refuse (the .py's _EXPECTED_REJECTIONS pins the reason). */
+    case 93: /* ALiBi */
+        make_spec(23, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 94: /* causal mask phase split */
+        make_spec(31, s);
+        s->use_boundary_tile_mask = true;
+        break;
+    case 95: /* non-transposed 32x32 */
+        make_spec(15, s);
+        s->use_boundary_tile_mask = true;
+        break;
+
+    /* --- idx96-97: the other production bodies the knob defaults on for (D64 K
+     * ring, bf16 at block size 16 and fp16 at block size 32, 8 groups). */
+    case 96:
+    case 97:
+        s->head_size = 64;
+        s->block_size = idx == 96 ? 16 : 32;
+        s->num_query_heads = idx == 96 ? 32 : 64;
+        s->num_kv_heads = idx == 96 ? 4 : 8;
+        s->dtype = idx == 96 ? "bf16" : "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_seqs = 1;
+        s->num_warps = 4;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->block_m_per_warp = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_transposed_scalar_state = true;
+        s->use_transposed_invariant_hoist = true;
+        s->use_transposed_mask_once = true;
+        s->use_transposed_mask_limit = true;
+        s->use_conflict_free_v_store = true;
+        s->use_k_sliced_ring = true;
+        s->k_slice_hd = 16;
+        s->use_q_direct_global = true;
+        s->kv_cache_policy = "all";
+        s->use_exp2_fast = true;
+        s->use_boundary_tile_mask = true;
+        break;
     default:
         return -1;
     }

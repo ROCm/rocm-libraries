@@ -395,7 +395,18 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_gfx942_gqa_head_fold.py"
     "test_attn_k_slice_hd.py"
     "test_gfx942_4wgqa_softmax_exp2fast.py"
+    "test_gfx942_2d_exp2fast_emit.py"
+    "test_gfx942_2d_exp2fast_select.py"
+    "test_gfx942_2d_exp2fast_sweep_script.py"
+    "test_gfx942_2d_exp2fast_c_table.py"
+    "test_gfx950_2d_exp2fast_emit.py"
+    "test_gfx950_2d_exp2fast_select.py"
+    "test_tiled_2d_boundary_tile_bounds.py"
+    "test_tiled_2d_boundary_tile_emit.py"
+    "test_tiled_2d_boundary_tile_select.py"
+    "test_exp2fast_ulp.py"
     "test_gfx942_3d_d192_lds.py"
+    "test_gfx942_tiled_2d_parity_rows.py"
     "test_attention_dense_gfx942_lds.py"
     "test_attention_dense_d64_lds.py"
     "test_attention_dense_bottom_right.py"
@@ -997,8 +1008,10 @@ else()
   message(STATUS "rocKE: rocke_library_engine_parity_exhaustive_pytest not registered (the build makes no rocke_engine; see comment above)")
 endif()
 
-# Library attention GPU numeric tests (gfx950 kernels, and the unified mask
-# tests' scalar-kernel cases, which run on any GPU; require a GPU).
+# Library attention GPU numeric tests (gfx950 kernels, the gfx942 tiled 2D
+# exp2_fast numeric test, the tiled 2D boundary tile mask test (both arches), and
+# the unified mask tests' scalar-kernel cases, which run on any GPU; all of them
+# require a GPU).
 # Separate from the omnibus GPU suite so it can be targeted on its own when only
 # attention hardware is available: select it by name (`ctest -R
 # rocke_library_attention_gpu_pytest`), as `-L gpu` and `-L attention` also
@@ -1009,6 +1022,9 @@ set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_extended_parity_attention.py"
     "test_attention_unified_mask_gfx950_numeric.py"
     "test_attention_unified_swa_sink_gfx950_numeric.py"
+    "test_gfx950_2d_exp2fast_numeric.py"
+    "test_gfx942_2d_exp2fast_numeric.py"
+    "test_tiled_2d_boundary_tile_numeric.py"
     # Each score modifier and each transposed 32x32 route once; the mixes run
     # in rocke_library_attention_biased_mixes_gpu_pytest below.
     "test_attention_tiled_2d_gfx950_biased_numeric.py::test_each_modifier_on_each_route")
