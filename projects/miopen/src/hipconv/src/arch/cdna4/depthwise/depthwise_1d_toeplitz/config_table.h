@@ -80,9 +80,8 @@ constexpr bool tf32_wave_ok(int kh, int w)
 // instead bought 0.6% of the mean for four times the regressions.
 //
 // Where the shape wants something else the gap survives (up to 1.6x): the best rung ranges
-// over the whole ladder and no fixed order can track that. Closing it needs an index that
-// reads the shape, which is what get_weighted_throughput_index is for; the family reports a
-// flat 1 today, so this order is the whole selection story.
+// over the whole ladder and no fixed order can track that. On an architecture with a
+// performance model, the model's prediction orders the rungs instead.
 constexpr auto wave_order = std::array{4, 8, 2, 12, 16, 1};
 
 // conv3d rungs, read off the compiled asm like wave_ok: a tile holds kd taps of weights, so
@@ -130,11 +129,41 @@ struct Config
     // Depth taps per output plane: 1 for conv2d, else the largest kd served.
     int kd = 1;
 
+    // Waves per SIMD the register allocator must leave room for, the kernel's
+    // __launch_bounds__ minimum. tf32 conv3d 3x3 holds a kd-deep split weight tile (168
+    // VGPRs at kd 7) and lands right at 256, where a few registers more drop it to one wave
+    // per SIMD and run ~1.5x slower; pinning 2 keeps it under. Wider plane filters are past
+    // 256 at any kd, so they keep the default.
+    constexpr int min_waves_per_simd() const
+    {
+        return (elem_bytes == 4 && kd > 1 && kh <= 3) ? 2 : 1;
+    }
+
     constexpr int block_c() const { return group_size * waves_per_wg; }
     constexpr int block_size() const { return waves_per_wg * WAVE_SIZE; }
     // Outputs per sub-image, and MFMA tile-columns per sub-image (2 outputs each).
     constexpr int w_sub() const { return BLOCK_Q / w_fold; }
     constexpr int subtiles() const { return 16 / w_fold; }
+
+    // Dense 16×16×32 passes: each contracts 4 input positions of a tile's kw + 1.
+    constexpr int dense_passes() const { return ((kw + 1) + 3) / 4; }
+    // Whether the passes run as 16×16×64 smfmac, each covering two dense passes.
+    constexpr bool sparse() const { return dense_passes() >= 2; }
+    constexpr int sparse_passes() const { return (dense_passes() + 1) / 2; }
+    constexpr int passes() const { return sparse() ? sparse_passes() : dense_passes(); }
+
+    // A 1-D config (kh or kw of 1) runs any filter up to its size along the other axis, loading
+    // the taps past the layer's filter as zero. A square config, and a 1-D config's axis of 1,
+    // match the layer's filter.
+    constexpr bool bucketed() const { return kh == 1 || kw == 1; }
+    constexpr int filter_h(int layer_kh) const { return (bucketed() && kh != 1) ? layer_kh : kh; }
+    constexpr int filter_w(int layer_kw) const { return (bucketed() && kw != 1) ? layer_kw : kw; }
+
+    // Rows streamed for `rows` input rows, upsampled by `dilation`.
+    constexpr int streamed_rows(int rows) const
+    {
+        return (dilation > 1) ? ((rows - 1) * dilation + 1) : rows;
+    }
 
     // Shared memory the kernel statically allocates: the input ring (w_fold segments, each
     // w_sub columns plus a kw-1 halo, lds_buffers deep) and the output staging tile, both
