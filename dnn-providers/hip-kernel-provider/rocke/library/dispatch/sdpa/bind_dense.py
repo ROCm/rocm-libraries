@@ -13,8 +13,9 @@ This module adds no shape, dtype or head-size rule of its own: "can it run"
 is the candidates' own ``admits()``. What it adds is the guarantee that
 nothing is admitted and then dropped: every feature in ``SDPA_FEATURES`` is
 either carried (:data:`SDPA_DENSE_FEATURES`) or declined with a reason; a
-scale outside the kernel's own range is declined, because an
-``AttentionRequest`` does not carry the scale; and a candidate counts only
+scale outside the kernel's own range, and a bias the kernels cannot read in
+place (:func:`_bias_reject`), are declined, because an ``AttentionRequest``
+carries neither the scale nor the bias layout; and a candidate counts only
 when the band in the spec it builds keeps the keys the request asks for.
 
 :func:`sdpa_dense_bind` launches the first admitting candidate, in registry
@@ -26,6 +27,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from kernels.common._attention_additive_bias import (
+    additive_bias_layout,
+    check_additive_bias_index,
+)
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding, opt_in_probe
 from rocke.runtime.device_array import (
@@ -48,6 +53,7 @@ from .bind_shared import (
     Operand,
     asked_band,
     band_text,
+    bias_rank4,
     declined_table,
     keeps_asked_keys,
     launch_stream,
@@ -95,6 +101,8 @@ SDPA_DENSE_FEATURES = frozenset(
         "window_br",
         "noncausal_window",
         "lse",
+        "bias",
+        "bias_broadcast",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -104,8 +112,7 @@ SDPA_DENSE_FEATURES = frozenset(
 # bind_shared.py, so the unified and dense wording cannot drift apart; a
 # dense-only feature like d_v_differs/padded/ragged keeps its own text in
 # ``overrides`` since unified does not decline it at all -- it carries it
-# instead -- and bias/bias_broadcast keep theirs because the shared reason is
-# untrue for dense). Checked in this order, so the reported reason is deterministic.
+# instead). Checked in this order, so the reported reason is deterministic.
 _DECLINED = declined_table(
     "dense",
     (
@@ -114,8 +121,6 @@ _DECLINED = declined_table(
         "dtype_mixed",
         "compute_dtype",
         "scale_tensor",
-        "bias",
-        "bias_broadcast",
         "alibi",
         "sinks",
         "padded",
@@ -128,19 +133,6 @@ _DECLINED = declined_table(
         "max_sum_exp",
     ),
     overrides={
-        # Some dense candidates declare ``attn_bias``, so the shared "no candidate
-        # declares additive-bias support" would be untrue here: it is this binding that
-        # has no bias operand to pass on (``_DensePlan``), and nothing in the gate maps
-        # an SdpaRequest's bias onto ``AttentionRequest.use_attn_bias``.
-        "bias": (
-            "bias: NOT_YET_IMPLEMENTED: the dense SDPA binding passes no additive bias "
-            "to the dense kernels, although some dense candidates declare attn_bias"
-        ),
-        "bias_broadcast": (
-            "bias_broadcast: NOT_YET_IMPLEMENTED: the dense SDPA binding passes no "
-            "additive bias to the dense kernels, although some dense candidates "
-            "declare attn_bias"
-        ),
         "d_v_differs": "d_v_differs: the dense kernels take one head size for Q/K and V",
         "padded": "padded: the dense candidates take one sequence length per batch",
         "ragged": "ragged: the dense candidates take one sequence length per batch",
@@ -191,6 +183,51 @@ def _scale_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     return None
 
 
+def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
+    """Decline a bias the dense kernels cannot read in place.
+
+    The kernels read an fp32 bias at ``seq * batch_stride + head * head_stride +
+    row * sq_stride + key`` straight from the caller's tensor, so a bias in
+    another dtype, or in a layout their validator refuses (the key dim
+    broadcast, a non-unit key stride), is declined: nothing converts or expands
+    it. The layout rules are
+    :func:`~kernels.common._attention_additive_bias.additive_bias_layout`'s. The
+    dtype and layout declines are ``NOT_YET_IMPLEMENTED`` (the unified binding
+    converts and expands); an index past the kernels' i32 addressing is a kernel
+    limit. A ragged bias never gets here: it makes the request ``ragged``.
+
+    The gate sees descriptors only. It cannot see the storage behind the array
+    (a stride that reaches past it is refused at launch, by the runner's
+    ``check_additive_bias_reach``), the values (a -inf bias scores -inf, as in
+    the reference), or whether the bias shares memory with O (refused when the
+    binding is built, in :class:`_DensePlan`).
+    """
+    if req.bias is None:
+        return None
+    bias = req.bias.tensor
+    if bias.dtype != "fp32":
+        return False, (
+            "bias: NOT_YET_IMPLEMENTED: the dense kernels read an fp32 bias in "
+            f"place; {bias.dtype} is not converted"
+        )
+    try:
+        _, max_idx = additive_bias_layout(
+            bias.dims,
+            bias.strides,
+            batch=req.batch,
+            num_query_heads=req.h_q,
+            seqlen_q=req.s_q,
+            seqlen_kv=req.s_kv,
+        )
+    except ValueError as exc:
+        return False, f"bias: NOT_YET_IMPLEMENTED: {exc}"
+    try:
+        check_additive_bias_index(max_idx)
+    except NotImplementedError as exc:
+        return False, f"bias: {exc}"
+    return None
+
+
 def _sdpa_dense_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
     """Return ``(False, reason)`` if this request cannot be served, else ``None``.
 
@@ -207,6 +244,9 @@ def _sdpa_dense_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
         if feature in features:
             return False, reason
 
+    rejected = _bias_reject(req)
+    if rejected is not None:
+        return rejected
     rejected = value_rejects(req, "dense")
     if rejected is not None:
         return rejected
@@ -277,16 +317,51 @@ class _DensePlan:
     An operand already in that form is used in place; any other is copied
     through a buffer of the caller's kind allocated once, at bind time (Q/K/V
     in before each launch, O and LSE out after), queued on the launch stream.
+    The additive bias is always read in place (the admission gate has declined
+    any layout the descriptors show the kernels cannot read).
     """
 
     def __init__(self, req: SdpaRequest, tensors: Mapping[str, Any]) -> None:
         dtype = ELEMENT_TYPES[req.dtype]
         like = tensors["q"]
+        if req.bias is not None and "bias" not in tensors:
+            raise ValueError("the request has a bias, but tensors has no 'bias'")
         require_one_device(tensors)
         self.operands = {
             name: Operand(name, getattr(req, name), tensors[name])
             for name in ("q", "k", "v", "o")
         }
+        # The bias and stats arrays come first: the aliasing checks below need
+        # only their descriptions, so they refuse before any workspace exists.
+        self.bias = None
+        if req.bias is not None:
+            self.bias = Operand(
+                "bias", req.bias.tensor, bias_rank4(tensors["bias"])
+            ).array
+        self.stats = None
+        if req.stats is not None:
+            # ``Operand`` refuses stats whose dtype is not the request's, so
+            # the copy back from the FP32 LSE never narrows silently.
+            self.stats = Operand("stats", req.stats, tensors["stats"]).array
+        if self.bias is not None:
+            # The bias is read in place on every launch. An in-place O is
+            # written while other workgroups still read it; a copied O or
+            # stats is written back to the caller's array after the launch,
+            # so a later launch would read it as bias. The caller's arrays are
+            # checked, whatever dtype views they are: the check compares byte
+            # spans.
+            bias = array_info(self.bias)
+            for name, array in (
+                ("o", self.operands["o"].array),
+                ("stats", self.stats),
+            ):
+                if array is not None and bias.overlaps(array_info(array)):
+                    raise ValueError(
+                        f"bias shares memory with {name}: the dense launch "
+                        "reads the bias in place and writes the output through "
+                        "that memory"
+                    )
+
         self.views = {}
         self.copied = set()
         for name, op in self.operands.items():
@@ -297,12 +372,8 @@ class _DensePlan:
                 self.views[name] = device_workspace(bshd.shape, dtype, like=like)
                 self.copied.add(name)
 
-        self.stats = None
         self.lse = None
-        if req.stats is not None:
-            # ``Operand`` refuses stats whose dtype is not the request's, so
-            # the copy back from the FP32 LSE never narrows silently.
-            self.stats = Operand("stats", req.stats, tensors["stats"]).array
+        if self.stats is not None:
             stats = array_info(self.stats)
             in_place = stats.dtype == "fp32" and usable_in_place(stats)
             self.lse = (
@@ -320,6 +391,8 @@ class _DensePlan:
         }
         if self.lse is not None:
             out["lse"] = self.lse
+        if self.bias is not None:
+            out["attn_bias"] = self.bias
         return out
 
     def pack(self, stream: int = 0) -> None:
@@ -347,8 +420,11 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     """Bind an admitted request and its device arrays to a dense launch.
 
     ``tensors`` holds ``q``, ``k``, ``v``, ``o`` (each its logical BHSD array
-    with the request's strides) and ``stats`` when the request sets it: torch
-    tensors or :class:`rocke.runtime.device_array.DeviceArray` s. The launch
+    with the request's strides), ``stats`` when the request sets it and ``bias``
+    when it has one (an fp32 array with the request's dims and strides, rank
+    below 4 right-aligned as the request does; the kernels read it in place,
+    so it must not share memory with ``o`` or ``stats``): torch tensors or
+    :class:`rocke.runtime.device_array.DeviceArray` s. The launch
     runs the first dense candidate that serves the request, at its default
     spec, on the current stream (Torch's, or HIP's null stream without
     torch), with the request's scale. Every array's element type must be the

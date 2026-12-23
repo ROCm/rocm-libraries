@@ -1416,6 +1416,55 @@ def _dense_tile_cases():
     )
     add(_mk("dense_tile_none_q_lt_kv", reqs=(8,), s_q=256, s_kv=512))
     add(_mk("dense_tile_br_q_lt_kv", reqs=(6,), s_q=256, s_kv=512, **_mask("br")))
+    # Bias on whole tiles. ``row_padded`` is left out: it pads the row stride to
+    # a multiple of 8, which a whole-tile S_kv already is.
+    bias_cases = (
+        (
+            "full_tl_lse_d128_bf16",
+            (1, 9, 14, 5, 7),
+            {
+                "dtype": "bf16",
+                "d": 128,
+                "bias": BiasSpec((2, 8, 256, 256)),
+                "emit_lse": True,
+                **_mask("tl"),
+            },
+        ),
+        (
+            "key_row_d64_fp16",
+            (1, 9, 14),
+            {"dtype": "fp16", "d": 64, "bias": BiasSpec((1, 1, 1, 256))},
+        ),
+        (
+            "neginf_rows_window",
+            (14, 11, 5, 7),
+            {
+                "bias": BiasSpec((1, 1, 256, 256), kind="neginf_rows"),
+                "emit_lse": True,
+                **masks["window"][1],
+            },
+        ),
+        (
+            "mask_neginf",
+            (14, 7),
+            {
+                "bias": BiasSpec((1, 1, 256, 256), kind="mask_neginf"),
+                "emit_lse": True,
+            },
+        ),
+        (
+            "br_q_lt_kv",
+            (14, 6, 8),
+            {"s_kv": 512, "bias": BiasSpec((1, 1, 256, 512)), **_mask("br")},
+        ),
+        (
+            "expanded",
+            (14, 2),
+            {"bias": BiasSpec((2, 1, 256, 256), layout="expanded")},
+        ),
+    )
+    for name, reqs, kw in bias_cases:
+        add(_mk(f"dense_tile_bias_{name}", reqs=reqs, s_q=256, **kw))
     return out
 
 

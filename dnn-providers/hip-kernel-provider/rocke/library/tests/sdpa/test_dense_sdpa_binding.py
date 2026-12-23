@@ -4,10 +4,11 @@
 """The dense SDPA binding's data movement.
 
 The kernel is replaced by a stand-in that reads only what the binding hands
-it -- contiguous ``[B, S, H, D]`` Q/K/V -- and writes O (and LSE) through the
-same arrays, computing attention with ``sdpa_reference`` using the request's
-band and scale. Comparing the written-back O and LSE with the case-table
-oracle then checks the layout copies and write-back for every layout. The
+it -- contiguous ``[B, S, H, D]`` Q/K/V and the additive bias -- and writes O
+(and LSE) through the same arrays, computing attention with
+``sdpa_reference`` using the request's band and scale. Comparing the
+written-back O and LSE with the case-table oracle then checks the layout
+copies, the bias hand-off and the write-back for every layout. The
 arrays are rocKE ``DeviceArray`` s, so the binding's copies run on the current
 GPU, whatever its arch; no kernel is built. The kernels themselves are checked
 by ``test_dense_sdpa_numeric.py``.
@@ -16,14 +17,16 @@ by ``test_dense_sdpa_numeric.py``.
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from rocke.numeric.sdpa_reference import hipdnn_left_to_window, sdpa_reference
-from rocke.runtime.device_array import DeviceArray
+from rocke.runtime.device_array import DeviceArray, array_info
 from rocke.tests.gpu import current_device_arch
 
 from dispatch.sdpa.bind_dense import _DensePlan, sdpa_dense_admits, sdpa_dense_bind
+from dispatch.sdpa.common import SdpaBias
 from tests.sdpa import cases as C
 from tests.sdpa import helpers as H
 from tests.sdpa.binding_harness import (
@@ -53,6 +56,7 @@ def fake_kernel(plan, req):
     kt = plan.kernel_tensors()
     b, s_q = kt["q"].shape[:2]
     s_kv = kt["k"].shape[1]
+    bias = kt.get("attn_bias")
 
     def flat(array):
         return host_float64(array).reshape(-1, *array.shape[2:])
@@ -62,6 +66,7 @@ def fake_kernel(plan, req):
         flat(kt["k"]),
         flat(kt["v"]),
         scale=float(req.scale),
+        bias=None if bias is None else host_float64(bias),
         left_bound=hipdnn_left_to_window(req.left_bound),
         right_bound=req.right_bound,
         top_left=req.diagonal == "top_left",
@@ -93,6 +98,7 @@ def test_the_table_covers_the_layouts():
         "mixed",
     }
     assert any(c.emit_lse for c in _CASES)
+    assert {c.bias.layout for c in _CASES if c.bias} >= {"contiguous", "row_padded"}
 
 
 @pytest.mark.parametrize("case", _CASES, ids=[c.id for c in _CASES])
@@ -229,3 +235,112 @@ def test_stats_of_another_dtype_are_refused():
     tensors["stats"] = DeviceArray.zeros(req.stats.dims, "fp16")
     with pytest.raises(ValueError, match="stats must be fp32"):
         _DensePlan(req, tensors)
+
+
+def _biased(dims=(2, 4, 8, 8)):
+    """A request with a bias of ``dims`` and its arrays, the bias among them."""
+    req = replace(make_request(d=64), bias=SdpaBias(packed(dims)))
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    tensors["bias"] = DeviceArray(
+        np.random.default_rng(0).standard_normal(dims, np.float32)
+    )
+    return req, tensors
+
+
+def test_the_bias_reaches_the_kernel_in_place_as_attn_bias():
+    req, tensors = _biased()
+    assert _DensePlan(req, tensors).kernel_tensors()["attn_bias"] is tensors["bias"]
+    plain = make_request(d=64)
+    plain_tensors = {n: strided_array(getattr(plain, n)) for n in ("q", "k", "v", "o")}
+    assert "attn_bias" not in _DensePlan(plain, plain_tensors).kernel_tensors()
+
+
+def test_a_bias_of_lower_rank_is_right_aligned_in_place():
+    req, tensors = _biased((8, 8))
+    bias = _DensePlan(req, tensors).kernel_tensors()["attn_bias"]
+    assert bias.shape == (1, 1, 8, 8)
+    assert bias.data_ptr() == tensors["bias"].data_ptr()
+
+
+def test_bind_hands_the_bias_to_the_dense_binding(monkeypatch):
+    seen = {}
+
+    def record(probe, spec, tensors, **kwargs):
+        seen.update(probe=probe, tensors=tensors)
+        return SimpleNamespace(grid=(1, 1, 1), block=(1, 1, 1))
+
+    monkeypatch.setattr(
+        "dispatch.attention.bindings.bind_dense_attention_torch", record
+    )
+    req, tensors = _biased()
+    sdpa_dense_bind(req, tensors)
+    assert seen["probe"].use_attn_bias
+    assert seen["tensors"]["attn_bias"] is tensors["bias"]
+
+
+def test_a_request_with_a_bias_needs_the_bias_array():
+    req, tensors = _biased()
+    del tensors["bias"]
+    with pytest.raises(ValueError, match="tensors has no 'bias'"):
+        _DensePlan(req, tensors)
+
+
+# id -> (the bias array given for a (2, 4, 8, 8) fp32 request, message regex)
+_BAD_BIAS = {
+    "dtype": (lambda: DeviceArray.zeros((2, 4, 8, 8), "fp16"), "bias must be fp32"),
+    "shape": (
+        lambda: DeviceArray.zeros((2, 4, 8, 4), "fp32"),
+        "not the request's dims",
+    ),
+    "strides": (
+        lambda: DeviceArray.zeros((2, 4, 8, 8), "fp32").view(
+            (2, 4, 8, 8), (256, 64, 1, 8)
+        ),
+        "not the request's strides",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_BAD_BIAS))
+def test_a_bias_that_disagrees_with_the_request_is_refused(case):
+    make, match = _BAD_BIAS[case]
+    req, tensors = _biased()
+    tensors["bias"] = make()
+    with pytest.raises(ValueError, match=match):
+        _DensePlan(req, tensors)
+
+
+def test_a_bias_that_shares_memory_with_o_is_refused():
+    """The kernels write O while other workgroups still read the bias.
+
+    Reachable through ``sdpa_dense_bind``, where this check is the only guard:
+    the overlap test compares byte spans, not dtypes, so an fp16 O and an fp32
+    bias aliasing one allocation (a reinterpreting view, or two tensor UIDs with
+    overlapping device pointers) pass the gate. ``test_dense_sdpa_wiring.py``
+    runs that mixed-dtype case without a GPU. Here the request is fp32 only
+    because one ``DeviceArray`` cannot back two dtypes."""
+    req = make_request(d=64, dtype="fp32")
+    shared = DeviceArray.zeros((req.o.strides[0] * 2,), "fp32")
+    tensors = {n: strided_array_fp32(getattr(req, n)) for n in ("q", "k", "v")}
+    tensors["o"] = shared.view(req.o.dims, req.o.strides)
+    req = replace(req, bias=SdpaBias(packed((2, 4, 8, 8))))
+    tensors["bias"] = shared.view((2, 4, 8, 8))
+    with pytest.raises(ValueError, match="shares memory with o"):
+        _DensePlan(req, tensors)
+
+
+def test_a_bias_on_another_device_is_refused():
+    """``require_one_device`` covers the bias: a stand-in array that claims the
+    next device must be refused before anything is read."""
+    from rocke.tests.host_arrays import HostArray
+
+    req, tensors = _biased()
+    other = array_info(tensors["q"]).device + 1
+    tensors["bias"] = HostArray((2, 4, 8, 8), "fp32", device=other)
+    with pytest.raises(ValueError, match="expected an array on device"):
+        _DensePlan(req, tensors)
+
+
+def strided_array_fp32(desc) -> DeviceArray:
+    total = 1 + sum((n - 1) * s for n, s in zip(desc.dims, desc.strides))
+    return DeviceArray.zeros((total,), "fp32").view(desc.dims, desc.strides)

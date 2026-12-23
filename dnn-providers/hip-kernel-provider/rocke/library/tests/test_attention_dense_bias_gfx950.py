@@ -15,7 +15,11 @@ from dataclasses import replace
 import pytest
 
 from _dense_bias_common import assert_kernel_bias_constants
-from kernels.common._attention_additive_bias import additive_bias_strides
+from kernels.common._attention_additive_bias import (
+    additive_bias_layout,
+    additive_bias_strides,
+    check_additive_bias_index,
+)
 from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
 from kernels.common.attention_dense_spec import attention_dense_cache_key
 from kernels.gfx950.attention_dense import (
@@ -27,6 +31,7 @@ from kernels.gfx950.attention_dense import (
     run_attention_dense_torch,
 )
 from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.runtime.device_array import array_info
 from rocke.tests.host_arrays import HostArray
 
 _BIAS_PARAMS = [
@@ -779,6 +784,56 @@ def test_the_storage_offset_counts_against_the_backing():
     )
     with pytest.raises(ValueError, match="only backs"):
         additive_bias_strides(shifted, **_DIMS)
+
+
+_LAYOUT_DIMS = {k: v for k, v in _DIMS.items() if k != "device"}
+
+
+@pytest.mark.parametrize(
+    "shape, strides, want",
+    [
+        ((_B, _H, _SQ, _SKV), _PACKED, (_PACKED[:3], _PACKED_ELEMS - 1)),
+        # Broadcast axes give 0 whatever stride is written there, and add nothing.
+        ((1, 1, 1, _SKV), (99, 99, 99, 1), ((0, 0, 0), _SKV - 1)),
+        (
+            (_B, 1, _SQ, _SKV),
+            (_SQ * _SKV, 99, _SKV, 1),
+            ((_SQ * _SKV, 0, _SKV), _B * _SQ * _SKV - 1),
+        ),
+        # A full axis at stride 0 (an expanded bias) is a broadcast too.
+        ((_B, _H, _SQ, _SKV), (0, 0, _SKV, 1), ((0, 0, _SKV), _SQ * _SKV - 1)),
+    ],
+    ids=["packed", "key-row", "batch-only", "expanded"],
+)
+def test_layout_is_the_strides_and_the_largest_index_from_shape_alone(
+    shape, strides, want
+):
+    assert additive_bias_layout(shape, strides, **_LAYOUT_DIMS) == want
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in _MALFORMED if c not in ("missing", "fp16")]
+)
+def test_layout_refuses_what_the_runner_refuses(case):
+    bias, error, match = _MALFORMED[case]
+    info = array_info(bias)
+    with pytest.raises(error, match=match):
+        additive_bias_layout(info.shape, info.strides, **_LAYOUT_DIMS)
+
+
+def test_layout_leaves_the_index_bound_to_its_caller():
+    strides = (2**31, 2**28, _SKV, 1)
+    _, max_idx = additive_bias_layout((_B, _H, _SQ, _SKV), strides, **_LAYOUT_DIMS)
+    assert max_idx >= 2**31
+
+
+def test_the_index_check_needs_no_tensor():
+    check_additive_bias_index(2**31 - 1)
+    with pytest.raises(
+        NotImplementedError,
+        match=r"max element index 2147483648 exceeds the kernels' i32 bias addressing",
+    ):
+        check_additive_bias_index(2**31)
 
 
 # --------------------------------------------------------------------------- #
