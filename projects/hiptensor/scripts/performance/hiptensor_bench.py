@@ -13,7 +13,9 @@ Runs the hipTensor benchmarks and the GEMM baseline of their contractions.
   hiptensor_bench.py gemm --output-dir OUT [options]
       Times, for every contraction in OUT's CSVs, a GEMM of the same M, N and K (the free
       extents of A, of B, and the contracted extents) and the same data types, with
-      hipblaslt-bench, rocblas-bench or hipblas-bench. Writes OUT/gemm_baseline.csv.
+      hipblaslt-bench, rocblas-bench or hipblas-bench, and the timing, flushing and clock
+      options the contraction ran with (manifest.json; the command line's for results
+      without them). Writes OUT/gemm_baseline.csv, replacing it only when a GEMM ran.
       This GEMM, which does the same arithmetic, is the reference a contraction is compared
       with (as in TCCG).
 
@@ -160,6 +162,12 @@ def detect_arch():
     return None
 
 
+# Timing, flushing and clock options of a run, recorded in manifest.json. The GEMM baseline of
+# a contraction is timed with the options its entry ran with.
+RECORDED_OPTIONS = ('hot_runs', 'cold_runs', 'min_bench_ms', 'flush_batch_count', 'flush_mb',
+                    'freq', 'freq_all')
+
+
 def run_record(args, arch):
     """The GPU, options and environment of a run, stored with each of its entries."""
     environment = {key: value for key, value in os.environ.items()
@@ -171,11 +179,7 @@ def run_record(args, arch):
         'date': datetime.datetime.now().isoformat(timespec='seconds'),
         'arch': arch,
         'host': os.uname().nodename,
-        'options': {
-            'hot_runs': args.hot_runs, 'cold_runs': args.cold_runs,
-            'min_bench_ms': args.min_bench_ms, 'flush_batch_count': args.flush_batch_count,
-            'flush_mb': args.flush_mb, 'freq': args.freq, 'freq_all': args.freq_all,
-        },
+        'options': {name: getattr(args, name) for name in RECORDED_OPTIONS},
         'environment': environment,
     }
 
@@ -502,32 +506,76 @@ def run_gemm(key, args, tools, failures, unsupported):
     return None
 
 
-def result_files(out_dir):
+def result_entries(out_dir):
     """
-    The result CSVs of a results directory: those of the manifest's entries when there is a
-    manifest, so the CSVs of an earlier run with other entries are left out; else every CSV.
+    (CSV, manifest entry) of the results of a results directory: the CSVs of the manifest's
+    entries when there is a manifest, so the CSVs of an earlier run with other entries are left
+    out; else every CSV, with no entry (None).
     """
     out_dir = Path(out_dir)
     entries = read_manifest(out_dir).get('entries')
     if entries:
-        return [out_dir / e['csv'] for e in entries if e.get('csv') and (out_dir / e['csv']).exists()]
-    return [p for p in sorted(out_dir.glob('*.csv')) if p.name != GEMM_BASELINE]
+        return [(out_dir / e['csv'], e) for e in entries
+                if e.get('csv') and (out_dir / e['csv']).exists()]
+    return [(p, None) for p in sorted(out_dir.glob('*.csv')) if p.name != GEMM_BASELINE]
+
+
+def result_files(out_dir):
+    """The result CSVs of a results directory (see result_entries)."""
+    return [path for path, _ in result_entries(out_dir)]
 
 
 def contraction_rows(out_dir):
-    for path in result_files(out_dir):
+    """(row, manifest entry or None) of the measured contractions of a results directory."""
+    for path, entry in result_entries(out_dir):
         operation, rows = perf_model.read_results(path)
         if operation == perf_model.CONTRACTION:
-            yield from (row for row in rows if perf_model.is_measured(row))
+            yield from ((row, entry) for row in rows if perf_model.is_measured(row))
+
+
+def entry_args(args, entry):
+    """args with the timing, flushing and clock options entry (a manifest entry) ran with."""
+    options = (entry or {}).get('options') or {}
+    merged = argparse.Namespace(**vars(args))
+    for name in RECORDED_OPTIONS:
+        if options.get(name) is not None:
+            setattr(merged, name, options[name])
+    return merged
+
+
+def gemm_options(out_dir):
+    """
+    {gemm key: manifest entry or None} of the contractions of a results directory: the entry
+    whose options time the key's GEMM. A shape measured by entries with different options
+    takes those of the latest entry, with a warning.
+    """
+    entries = {}
+    for row, entry in contraction_rows(out_dir):
+        key = gemm_key(row)
+        if not key:
+            continue
+        if key in entries:
+            earlier = entries[key]
+            options = lambda e: (e or {}).get('options')  # noqa: E731
+            if options(earlier) != options(entry):
+                print(f'M={key[5]} N={key[6]} K={key[7]} {key[0]} was measured with different '
+                      'options; its GEMM uses those of the latest run', file=sys.stderr)
+            if (earlier or {}).get('date', '') > (entry or {}).get('date', ''):
+                continue
+        entries[key] = entry
+    return entries
 
 
 def command_gemm(args, tools=None):
     """
     Writes OUT/gemm_baseline.csv with tools (GemmTools; by default the BLAS clients of
-    --gemm-baseline). Returns 1 when no shape gets a baseline, else 0.
+    --gemm-baseline), timing each GEMM with the options of the contraction's entry (args'
+    for results without a manifest). Returns 1 when no shape gets a baseline, else 0; the
+    earlier OUT/gemm_baseline.csv is then kept.
     """
     out_dir = Path(args.output_dir)
-    keys = sorted({key for key in map(gemm_key, contraction_rows(out_dir)) if key})
+    entries = gemm_options(out_dir)
+    keys = sorted(entries)
     if not keys:
         print('no measured contraction in', out_dir)
         return 0
@@ -539,33 +587,47 @@ def command_gemm(args, tools=None):
                   f'(--blas-bench-dir, $ROCM_PATH/bin, /opt/rocm/bin, PATH)', file=sys.stderr)
             return 1
 
+    # Written to a temporary file that replaces the earlier baseline only when a GEMM ran, so
+    # a failed or interrupted run keeps it.
     output = out_dir / GEMM_BASELINE
+    partial = out_dir / (GEMM_BASELINE + '.tmp')
     done = 0
     no_equivalent = 0
     failures = {}
     unsupported = {}
-    with open(output, 'w', newline='') as handle:
-        writer = csv.writer(handle)
-        writer.writerow(GEMM_COLUMNS)
-        for i, key in enumerate(keys):
-            if gemm_types(key) is None:
-                no_equivalent += 1
-                continue
-            print(f'[gemm {i + 1}/{len(keys)}] M={key[5]} N={key[6]} K={key[7]} {key[0]} '
-                  f'{key[4]}', flush=True)
-            result = run_gemm(key, args, tools, failures, unsupported)
-            if result is not None:
-                writer.writerow(key + result)
-                done += 1
-    print(f'wrote {output}: {done} of {len(keys)} shapes'
-          + (f', {no_equivalent} with no GEMM of the same types' if no_equivalent else ''))
+    try:
+        with open(partial, 'w', newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(GEMM_COLUMNS)
+            for i, key in enumerate(keys):
+                if gemm_types(key) is None:
+                    no_equivalent += 1
+                    continue
+                print(f'[gemm {i + 1}/{len(keys)}] M={key[5]} N={key[6]} K={key[7]} {key[0]} '
+                      f'{key[4]}', flush=True)
+                result = run_gemm(key, entry_args(args, entries[key]), tools, failures,
+                                  unsupported)
+                if result is not None:
+                    writer.writerow(key + result)
+                    done += 1
+        succeeded = done or no_equivalent == len(keys)
+        if succeeded:
+            os.replace(partial, output)
+    finally:
+        if partial.exists():
+            partial.unlink()
+    if succeeded:
+        print(f'wrote {output}: {done} of {len(keys)} shapes'
+              + (f', {no_equivalent} with no GEMM of the same types' if no_equivalent else ''))
+    else:
+        print(f'no GEMM ran: {output} is unchanged', file=sys.stderr)
     for tool, count in unsupported.items():
         print(f'{count} shapes unsupported by {tool} (complex data)')
     for tool, (command, message) in failures.items():
         print(f'{tool} failed on at least one shape, for example:\n  '
               + ' '.join(shlex.quote(w) for w in command) + '\n  '
               + '\n  '.join(message.strip().splitlines()[-5:]), file=sys.stderr)
-    return 0 if done or no_equivalent == len(keys) else 1
+    return 0 if succeeded else 1
 
 
 def read_gemm_baseline(out_dir):
