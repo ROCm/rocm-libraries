@@ -50,6 +50,7 @@ __all__ = [
     "is_valid_nchw_mfma_spec",
     "K32Mfma",
     "k32_mfma_reason",
+    "nchw_wgrad_arch_reason",
     "launch_arch_reason",
     "load_elem",
     "mfma_arch_reason",
@@ -267,13 +268,24 @@ def mma_reason(
 def k32_mfma_reason(target, arch: str, dtype: str) -> Optional[str]:
     """Why ``target`` runs no :class:`K32Mfma` for the 16-bit ``dtype``: it
     has neither the 16x16x32 MFMA nor the 16x16x16 one the split takes (the
-    reason names the 16x16x32 atom, as the C++ validator's does)."""
+    reason names both atoms, as the C++ validator's does)."""
     if mma_reason(target, arch, "16x16x32", 16, 32, dtype) is None:
         return None
     if mma_reason(target, arch, "16x16x16", 16, 16, dtype) is None:
         return None
     ab = "bf16" if dtype == "bf16" else "f16"
-    return f"missing mfma_f32_16x16x32_{ab} on {arch}"
+    return f"missing mfma_f32_16x16x32_{ab} and mfma_f32_16x16x16_{ab} on {arch}"
+
+
+def nchw_wgrad_arch_reason(arch: str) -> Optional[str]:
+    """Why the native-NCHW wgrad kernels refuse ``arch``, or ``None``: they
+    are validated on device on gfx950 and the archs :data:`NCHW_ARCH_ATOMS`
+    ports the grids to (gfx942) only, so another arch that has the MFMAs and
+    wave64 (e.g. gfx90a) is refused until it is."""
+    if arch == "gfx950" or arch in NCHW_ARCH_ATOMS:
+        return None
+    ported = " and ".join(["gfx950", *sorted(NCHW_ARCH_ATOMS)])
+    return f"native NCHW wgrad is validated on {ported} only (not {arch})"
 
 
 class K32Mfma:

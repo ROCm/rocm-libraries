@@ -671,7 +671,15 @@ static void test_validators(void)
         check_reason("wgrad gfx1201",
                      rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx1201", why, sizeof why),
                      why,
-                     "missing mfma_f32_16x16x32_f16 on gfx1201");
+                     "missing mfma_f32_16x16x32_f16 and mfma_f32_16x16x16_f16 on gfx1201");
+    }
+    { /* wgrad with the MFMAs and wave64 on an arch not validated on device */
+        rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
+        set_problem(&s.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 1);
+        check_reason("wgrad gfx90a",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx90a", why, sizeof why),
+                     why,
+                     "native NCHW wgrad is validated on gfx950 and gfx942 only (not gfx90a)");
     }
     { /* wgrad: cpg=3, tile_c=16, waves_c=1, epilogue=direct, c_mask=True */
         rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();

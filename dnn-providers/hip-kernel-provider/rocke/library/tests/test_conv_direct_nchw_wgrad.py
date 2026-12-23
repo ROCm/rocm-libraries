@@ -305,7 +305,15 @@ class TestDirectNchwWgradGfx942Host(unittest.TestCase):
         # No MFMA at all (RDNA): neither atom of K32Mfma.
         ok, why = is_valid_direct_nchw_wgrad_spec(s1, "gfx1201")
         self.assertFalse(ok)
-        self.assertEqual(why, "missing mfma_f32_16x16x32_f16 on gfx1201")
+        self.assertEqual(
+            why, "missing mfma_f32_16x16x32_f16 and mfma_f32_16x16x16_f16 on gfx1201"
+        )
+        # MFMAs and wave64, but not validated on device: refused until it is.
+        ok, why = is_valid_direct_nchw_wgrad_spec(s1, "gfx90a")
+        self.assertFalse(ok)
+        self.assertEqual(
+            why, "native NCHW wgrad is validated on gfx950 and gfx942 only (not gfx90a)"
+        )
 
 
 class TestDirectNchwWgradWTailHost(unittest.TestCase):

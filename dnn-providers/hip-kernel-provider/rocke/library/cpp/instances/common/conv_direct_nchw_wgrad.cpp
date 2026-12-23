@@ -575,6 +575,10 @@ extern "C" bool rocke_direct_nchw_wgrad_is_valid_spec(const rocke_direct_nchw_wg
         rocke_spec_set_reasonf(reason, reason_cap, "needs wave64 (absent on %s)", arch);
         return false;
     }
+    if(!rocke_dnchw::nchw_wgrad_arch_check(arch, reason, reason_cap))
+    {
+        return false;
+    }
     if(s->pp && !rocke_dnchw::async_lds_has_dwords(target, 1))
     {
         rocke_spec_set_reasonf(

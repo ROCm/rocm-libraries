@@ -294,7 +294,7 @@ inline bool mma_check(const rocke_arch_target_t* target,
 
 /* k32_mfma_reason: whether target runs a K32Mfma for the 16-bit storage type:
  * it has the 16x16x32 MFMA or the 16x16x16 one the split takes (the reason
- * names the 16x16x32 atom). */
+ * names both atoms). */
 inline bool k32_mfma_check(
     const rocke_arch_target_t* target, const char* arch, bool bf16, char* reason, size_t reason_cap)
 {
@@ -304,7 +304,29 @@ inline bool k32_mfma_check(
     {
         return true;
     }
-    rocke_spec_set_reasonf(reason, reason_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
+    rocke_spec_set_reasonf(reason,
+                           reason_cap,
+                           "missing mfma_f32_16x16x32_%s and mfma_f32_16x16x16_%s on %s",
+                           ab,
+                           ab,
+                           arch);
+    return false;
+}
+
+/* nchw_wgrad_arch_reason: whether the native-NCHW wgrad kernels take arch:
+ * they are validated on device on gfx950 and gfx942 (the archs NCHW_ARCH_ATOMS
+ * ports the grids to) only, so another arch that has the MFMAs and wave64
+ * (e.g. gfx90a) is refused until it is. */
+inline bool nchw_wgrad_arch_check(const char* arch, char* reason, size_t reason_cap)
+{
+    if(strcmp(arch, "gfx950") == 0 || strcmp(arch, "gfx942") == 0)
+    {
+        return true;
+    }
+    rocke_spec_set_reasonf(reason,
+                           reason_cap,
+                           "native NCHW wgrad is validated on gfx950 and gfx942 only (not %s)",
+                           arch);
     return false;
 }
 

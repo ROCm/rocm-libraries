@@ -143,6 +143,7 @@ from kernels.common.conv_direct_nchw_common import (
     WideHalo,
     k32_mfma_reason,
     max_operand_bytes,
+    nchw_wgrad_arch_reason,
     tail_end_load,
     tail_has,
 )
@@ -672,6 +673,9 @@ def is_valid_direct_nchw_wgrad_spec(
             return False, why
         if target.wave_size != _WAVE:
             return False, f"needs wave64 (absent on {arch})"
+        why = nchw_wgrad_arch_reason(arch)
+        if why:
+            return False, why
         if spec.pp and 1 not in target.async_lds_dwords:
             return False, f"pp needs buffer_load ... lds (absent on {arch})"
         if spec.threads > target.max_threads_per_block:
