@@ -993,23 +993,23 @@ To facilitate plugin development, the plugin CMake project embeds `RPATH` (`RUNP
 in the `.so` as follows:
 
 ```cmake
+# Top-level CMakeLists.txt defaults CMAKE_INSTALL_RPATH_USE_LINK_PATH to TRUE.
 set_target_properties(example_provider_plugin PROPERTIES
     CXX_VISIBILITY_PRESET hidden
-    BUILD_WITH_INSTALL_RPATH TRUE
-    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../.."
-    INSTALL_RPATH_USE_LINK_PATH TRUE
+    BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}
+    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../.."
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 ```
-- `BUILD_WITH_INSTALL_RPATH TRUE` -- the RPATH is the same for the library in the
-  build folder and when the library is installed (otherwise CMake uses a different
-  RPATH for the library in the build folder and changes this when the library is
-  installed using `cmake --install`).
-- `INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../.."` -- search both the folder that the
-  plugin is located in and the plugin's grandparent folder.
-- `INSTALL_RPATH_USE_LINK_PATH TRUE` -- automatically adds directories of
-  linked libraries to the plugin's RPATH (e.g., the `hiprtc` library's ROCm
-  library folder).
+- `BUILD_WITH_INSTALL_RPATH ${CMAKE_INSTALL_RPATH_USE_LINK_PATH}` -- reuses the
+  install RPATH in the build folder when link paths are enabled, and keeps
+  CMake's build RPATH when `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF` is passed.
+- `INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN/../.."` --
+  searches the plugin's folder, adjacent `../lib`, and the grandparent folder.
+- `CMAKE_INSTALL_RPATH_USE_LINK_PATH` (default `TRUE` in the top-level
+  `CMakeLists.txt`) -- inherited by the target so directories of linked
+  libraries (e.g., the `hiprtc` library's ROCm folder) are added unless disabled
+  with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`.
 
 It is important to ensure the `RPATH` set on the plugin matches the deployment environment.
 Hard-coded paths like `/opt/rocm/lib` will fail on machines with different
@@ -1017,10 +1017,11 @@ layouts. The default `$ORIGIN` entries mitigate this by resolving relative to
 the plugin's installed location. See
 [Plugin Loading](#plugin-loading) for further context on deploying the plugin.
 
-**Note:** `INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
+**Note:** `CMAKE_INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
 hard-codes linked library paths (e.g., the ROCm folder) into the `RPATH`. Consider
-removing it for production builds because it can mask deployment failures when
-folder layouts differ from the development environment. See
+disabling it for production builds with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`
+because it can mask deployment failures when folder layouts differ from the
+development environment. See
 [Troubleshooting Plugin Loading](#troubleshooting-plugin-loading).
 
 To add additional paths to the plugin's `RPATH`, modify the `INSTALL_RPATH`
