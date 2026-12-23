@@ -121,7 +121,8 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
 }
 
 /* tg_kchunks 0 is 1: a zero-filled spec (no ..._spec_default()) predates the
- * field, which counts the dY chunks of the tg_ng form, and means one chunk. */
+ * field, which counts the dY chunks of the tg_ng form, and means one chunk
+ * (DirectNchwDgradSpec.__post_init__ reads 0 the same way). */
 rocke_direct_nchw_dgrad_spec_t normalized(const rocke_direct_nchw_dgrad_spec_t* s)
 {
     rocke_direct_nchw_dgrad_spec_t n = *s;

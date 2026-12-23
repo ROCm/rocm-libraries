@@ -394,3 +394,18 @@ def test_the_tap_gemm_tile_and_chunk_rules(knobs, why):
     spec = _tapgemm_spec(**knobs)
     assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
     assert validate_direct_spec(DIRECT_NCHW_DGRAD, spec, _ARCH) == (why == "ok", why)
+
+
+@pytest.mark.parametrize("tap", [False, True])
+def test_tg_kchunks_zero_is_one_chunk(tap):
+    # The C++ normalized() reads a zero-filled tg_kchunks as 1; Python agrees:
+    # the same spec, verdict and kernel name, with and without tap_gemm.
+    if tap:
+        zero, one = _tapgemm_spec(tg_kchunks=0), _tapgemm_spec()
+    else:
+        p = _problem(H=16, W=16, cpg=64, kpg=64)
+        zero = DirectNchwDgradSpec(problem=p, tg_kchunks=0)
+        one = DirectNchwDgradSpec(problem=p)
+    assert zero == one and zero.tg_kchunks == 1
+    assert zero.kernel_name() == one.kernel_name()
+    assert is_valid_direct_nchw_dgrad_spec(zero, _ARCH) == (True, "ok")

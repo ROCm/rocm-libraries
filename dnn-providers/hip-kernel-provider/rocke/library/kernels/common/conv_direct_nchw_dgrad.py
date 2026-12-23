@@ -245,7 +245,12 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     # N tiles at once).
     tg_ng: int = 0
     # tg_ng form: dY chunks staged one after the other into one LDS slot.
+    # 0 is 1, as the C++ normalized() reads a zero-filled spec.
     tg_kchunks: int = 1
+
+    def __post_init__(self) -> None:
+        if self.tg_kchunks == 0:
+            object.__setattr__(self, "tg_kchunks", 1)
 
     # ---- derived ----------------------------------------------------------
 
