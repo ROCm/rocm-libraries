@@ -32,6 +32,8 @@ struct CPU_ConvFindRecheck_NONE : testing::TestWithParam<int>
         {63.0715f, 0}, {60.7156f, 1844121600}, {60.8524f, 55296000}};
 };
 
+} // namespace
+
 TEST_P(CPU_ConvFindRecheck_NONE, ReversesTransientLead)
 {
     const std::array<float, 4> samples = {61.0f, 53.0f, 54.0f, 62.0f};
@@ -95,5 +97,3 @@ TEST_P(CPU_ConvFindRecheck_NONE, RejectsIncompleteOrConflictingUpdates)
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_ConvFindRecheck_NONE, testing::Values(0));
-
-} // namespace
