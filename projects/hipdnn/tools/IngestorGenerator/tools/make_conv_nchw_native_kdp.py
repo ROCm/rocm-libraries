@@ -159,6 +159,19 @@ KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
 
 
+#: The engine directions each multi-launch recipe's packs belong to (a plain label has no
+#: such restriction: its own cache direction must match the engine's). The pw: pack is
+#: shared by the forward and backward-weight engines; dpw: is the dgrad engine's alone.
+RECIPE_DIRECTIONS = {
+    "pw": ("fwd", "wgrad"),
+    "dpw": ("dgrad",),
+    **{
+        name: ("wgrad",)
+        for name in ("pwf", "stem", "fold", "ts", "pwts", "pwfts", "stemts")
+    },
+}
+
+
 def foreign_direction_ok(direction: str, recipe: str, identity) -> bool:
     """Whether an engine of ``direction`` packages ``identity`` of another cache
     direction: the dgrad engine runs a forward kernel in its ``dpw:`` recipe."""
@@ -380,6 +393,15 @@ def main(argv=None) -> int:
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
         if why is None and recipe and recipe not in RECIPE_LAUNCHES:
             why = f"recipe {recipe} has no launch list here"
+        if (
+            why is None
+            and recipe
+            and args.direction not in RECIPE_DIRECTIONS.get(recipe, (args.direction,))
+        ):
+            why = (
+                f"recipe {recipe}: is served by {'/'.join(RECIPE_DIRECTIONS[recipe])} "
+                f"engines, not {args.direction}"
+            )
         if why is None:
             kept.append((instance_id, recipe, identity))
         else:
