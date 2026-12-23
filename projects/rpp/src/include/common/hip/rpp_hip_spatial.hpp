@@ -38,6 +38,14 @@ SOFTWARE.
 
 namespace rpp {
 
+/**
+ * @brief Tuning of spatial_hip for the op functor MakeOp: only the thread block shape, 16x16 by default.
+ * Each thread handles 8 adjacent pixels of one row.
+ *
+ * To override, specialize in the operator's kernel file and derive from HipBlockShape<X, Y>.
+ *
+ * @tparam MakeOp The executor's op functor.
+ */
 template <typename MakeOp>
 struct HipSpatialSchedule : HipBlockShape<> {};
 

@@ -43,18 +43,41 @@ SOFTWARE.
 
 namespace rpp {
 
-// Where a window op reads its KxK taps from: words copied into registers once per row, or the LDS
-// tile directly.
+/**
+ * @brief Where a window op reads its KxK taps from: words copied into registers once per row, or the
+ * LDS tile directly.
+ */
 enum class HipWindowSource { Registers, Lds };
 
-// The driver's tuning choices. An op changes them by specializing HipStencilSchedule<Op, T> in its
-// own kernel file, deriving from the default; the driver never tests which op it runs.
+/**
+ * @brief Default tuning of the HIP stencil driver (stencil_hip). Override it by specializing
+ * HipStencilSchedule.
+ *
+ * Settings:
+ * - kThreadsX, kThreadsY: thread block, and so the output tile each block computes. A thread handles
+ *   one 4-byte word of adjacent pixels, so the tile is kThreadsX * (4 / sizeof(T)) pixels wide and
+ *   kThreadsY rows high.
+ * - window(k): where a window (non-separable) op reads its taps for kernel size k. Separable ops
+ *   ignore it.
+ */
 struct HipStencilDefaultSchedule {
+    /** @brief Threads per block, across and down. */
     static constexpr int kThreadsX = 32, kThreadsY = 8;
+    /** @brief Tap source for a KxK window op. Registers up to k = 5, LDS above. */
     static constexpr HipWindowSource window(int k) {
         return k <= 5 ? HipWindowSource::Registers : HipWindowSource::Lds;
     }
 };
+
+/**
+ * @brief Schedule stencil_hip uses for op Op on element type T.
+ *
+ * To override, specialize in the operator's kernel file, derive from HipStencilDefaultSchedule and
+ * redeclare only what changes: kThreadsX, kThreadsY or window(k).
+ *
+ * @tparam Op The window or separable op.
+ * @tparam T  Element type of the tensor.
+ */
 template <typename Op, typename T>
 struct HipStencilSchedule : HipStencilDefaultSchedule {};
 

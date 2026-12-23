@@ -45,16 +45,37 @@ SOFTWARE.
 
 namespace rpp {
 
-// HOST tuning choices. An op changes one by specializing HostReduceSchedule in its kernel file,
-// deriving from the default.
+/**
+ * @brief Default tuning of the HOST reduce driver (reduce_host). Override it by specializing
+ * HostReduceSchedule.
+ *
+ * Settings:
+ * - kBandRows: rows folded into one partial.
+ * - kByteRows: fold raw bytes instead of floats.
+ */
 struct HostReduceDefaultSchedule {
-    // Rows folded into one partial. Bands are fixed, so the result does not depend on the thread
-    // count.
+    /**
+     * @brief Rows folded into one partial. Bands are fixed, so the result does not depend on the
+     * thread count.
+     */
     static constexpr int kBandRows = 16;
-    // Fold U8/I8 on raw bytes, 32 per step, instead of widening to float. For ops with one term
-    // whose fold is their combine (sum, min, max); results are exact.
+    /**
+     * @brief Fold raw bytes, 32 per step, instead of widening to float.
+     * @note Only for U8/I8 (the specialization must leave it false for other types), and only for
+     * ops with one term whose fold is their combine (sum, min, max). Results are exact.
+     */
     static constexpr bool kByteRows = false;
 };
+
+/**
+ * @brief Schedule reduce_host uses for op Op on element type T.
+ *
+ * To override, specialize in the operator's kernel file, derive from HostReduceDefaultSchedule and
+ * redeclare only what changes: kBandRows or kByteRows (typically sizeof(T) == 1).
+ *
+ * @tparam Op The reduce op.
+ * @tparam T  Element type of the tensor.
+ */
 template <typename Op, typename T>
 struct HostReduceSchedule : HostReduceDefaultSchedule {};
 

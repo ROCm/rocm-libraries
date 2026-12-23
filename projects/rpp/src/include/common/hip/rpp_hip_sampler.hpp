@@ -42,9 +42,19 @@ SOFTWARE.
 
 namespace rpp {
 
-// Specialize for an executor's map functor, and for its interpolation policy where that matters.
+/**
+ * @brief Tuning of the HIP sampler driver (sampler_hip) for a map functor and interpolation.
+ *
+ * To override, specialize in the operator's kernel file (for MakeMap alone, or for MakeMap with one
+ * Interp) and derive from HipBlockShape<X, Y> (16x16 by default), declaring:
+ * - kPixelsPerThread: adjacent output pixels each thread samples; 1, 2, 4 or 8.
+ *
+ * @tparam MakeMap The executor's map functor.
+ * @tparam Interp  The interpolation policy.
+ */
 template <typename MakeMap, typename Interp>
 struct HipSamplerSchedule : HipBlockShape<> {
+    /** @brief Adjacent output pixels per thread. More pixels need more registers. */
     static constexpr int kPixelsPerThread = 1;
 };
 

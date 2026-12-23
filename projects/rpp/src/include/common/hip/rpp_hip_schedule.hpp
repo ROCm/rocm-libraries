@@ -29,8 +29,16 @@ SOFTWARE.
 
 namespace rpp {
 
-// Specialize the driver's schedule in the operator translation unit. Each block covers
-// X groups per row and Y rows of one image. The driver supplies the group width.
+/**
+ * @brief Thread block shape of a HIP driver's kernel. Base of the HIP schedules that launch 2D blocks.
+ *
+ * To change the shape, specialize the driver's schedule in the operator's kernel file and derive
+ * from HipBlockShape<X, Y>.
+ *
+ * @tparam X Threads per row. Each handles one group of adjacent pixels or elements, whose width the
+ *           driver sets.
+ * @tparam Y Rows per block. X * Y must not exceed 1024.
+ */
 template <int X = 16, int Y = 16>
 struct HipBlockShape {
     static_assert(X > 0 && Y > 0 && X * Y <= 1024, "invalid HIP block dimensions");

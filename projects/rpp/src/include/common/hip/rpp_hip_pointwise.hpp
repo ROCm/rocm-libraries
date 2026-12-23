@@ -109,10 +109,21 @@ __global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 ds
     });
 }
 
-// Independent plane loads can hide lookup latency, at the cost of more live registers.
-// Opt in per params functor to keep the default loop for register-heavy operations.
+/**
+ * @brief Tuning of the HIP pointwise driver (pointwise_hip) for the params functor MakeOp.
+ *
+ * To override, specialize in the operator's kernel file and derive from HipBlockShape<X, Y> (16x16
+ * by default; each thread handles 8 adjacent elements of one row), declaring:
+ * - kUnrollPlanes: for planar layouts, issue the plane loads together.
+ *
+ * @tparam MakeOp The executor's params functor.
+ */
 template <typename MakeOp>
 struct HipPointwiseSchedule : HipBlockShape<> {
+    /**
+     * @brief Planar layouts only: unroll the plane loop. This can hide load latency, at the cost
+     * of more live registers, so leave it off for register-heavy ops.
+     */
     static constexpr bool kUnrollPlanes = false;
 };
 

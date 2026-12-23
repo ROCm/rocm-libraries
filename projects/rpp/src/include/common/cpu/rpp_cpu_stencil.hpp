@@ -53,13 +53,31 @@ inline vbyte32 wmax(vbyte32 a, vbyte32 b) {
     return {_mm256_max_epu8(a.v, b.v)};
 }
 
-// The driver's tuning choices. An op changes them by specializing HostStencilSchedule<Op, T> in its
-// own kernel file, deriving from the default; the driver never tests which op it runs.
+/**
+ * @brief Default tuning of the HOST stencil driver (stencil_host). Override it by specializing
+ * HostStencilSchedule.
+ *
+ * Settings:
+ * - kByteRows: run U8/I8 on rows of bytes instead of float rows.
+ */
 struct HostStencilDefaultSchedule {
-    // U8 and I8 run on rows of bytes, 32 pixels per step, instead of float rows. Only for ops exact
-    // on bytes in the working range (order statistics).
+    /**
+     * @brief U8 and I8 run on rows of bytes, 32 pixels per step, instead of float rows. Other
+     * types ignore it.
+     * @note Only for ops exact on bytes in the working range (order statistics).
+     */
     static constexpr bool kByteRows = false;
 };
+
+/**
+ * @brief Schedule stencil_host uses for op Op on element type T.
+ *
+ * To override, specialize in the operator's kernel file, derive from HostStencilDefaultSchedule and
+ * redeclare kByteRows.
+ *
+ * @tparam Op The window or separable op.
+ * @tparam T  Element type of the tensor.
+ */
 template <typename Op, typename T>
 struct HostStencilSchedule : HostStencilDefaultSchedule {};
 

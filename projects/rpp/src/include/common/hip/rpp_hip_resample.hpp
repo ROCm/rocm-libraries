@@ -43,13 +43,39 @@ SOFTWARE.
 
 namespace rpp {
 
-// Each block writes a kBlockX x kBlockY tile, one pixel per thread. The driver halves the tile
-// height until the source rows it reads fit kMaxRows. A window of at most kDirectTaps texels, one
-// wider than kMaxTaps, or one too tall for a single row runs without local memory instead.
-// MakeValue is the executor's value functor.
+/**
+ * @brief Default tuning of the two-pass HIP resample driver (resample_hip). Override it by
+ * specializing HipResampleSchedule.
+ *
+ * Each block writes a kBlockX x kBlockY tile, one pixel per thread, keeping the filtered source rows
+ * of the tile in local memory. The driver halves the tile height until those rows fit kMaxRows.
+ *
+ * Settings:
+ * - block shape (HipBlockShape<32, 8>): the tallest tile.
+ * - kMaxRows: source rows a tile can hold in local memory.
+ * - kMaxTaps: widest filter window that uses local memory.
+ * - kDirectTaps: windows of at most this many texels skip local memory.
+ *
+ * A window over kMaxTaps, or a tile too tall even at one row, also runs without local memory.
+ */
 struct HipResampleDefaultSchedule : HipBlockShape<32, 8> {
-    static constexpr int kMaxRows = 80, kMaxTaps = 64, kDirectTaps = 4;
+    /** @brief Source rows a tile can hold in local memory. */
+    static constexpr int kMaxRows = 80;
+    /** @brief Widest filter window, in texels, that uses local memory. */
+    static constexpr int kMaxTaps = 64;
+    /** @brief Windows of at most this many texels are sampled directly. */
+    static constexpr int kDirectTaps = 4;
 };
+
+/**
+ * @brief Schedule resample_hip uses with value functor MakeValue.
+ *
+ * To override, specialize in the operator's kernel file, derive from HipResampleDefaultSchedule and
+ * redeclare only what changes: kMaxRows, kMaxTaps or kDirectTaps. A different block shape needs the
+ * HipBlockShape members redeclared too.
+ *
+ * @tparam MakeValue The executor's value functor.
+ */
 template <typename MakeValue>
 struct HipResampleSchedule : HipResampleDefaultSchedule {};
 

@@ -44,13 +44,29 @@ SOFTWARE.
 
 namespace rpp {
 
-// How resample_host runs. MakeTaps is the executor's table builder; specialize this for it in the
-// operator's kernel file.
+/**
+ * @brief Default tuning of the HOST resample driver (resample_host). Override it by specializing
+ * HostResampleSchedule.
+ *
+ * Settings:
+ * - kGatherRatio: when to gather single texels instead of converting whole source rows.
+ */
 struct HostResampleDefaultSchedule {
-    // Gather only the texels the taps read, instead of converting whole source rows, once the ROI
-    // is at least this many times wider than all the taps of an output row together.
+    /**
+     * @brief Gather only the texels the taps read once the ROI is at least this many times wider
+     * than all the taps of an output row together.
+     */
     static constexpr int kGatherRatio = 3;
 };
+
+/**
+ * @brief Schedule resample_host uses with tap table builder MakeTaps.
+ *
+ * To override, specialize in the operator's kernel file, derive from HostResampleDefaultSchedule and
+ * redeclare kGatherRatio.
+ *
+ * @tparam MakeTaps The executor's table builder.
+ */
 template <typename MakeTaps>
 struct HostResampleSchedule : HostResampleDefaultSchedule {};
 

@@ -46,9 +46,24 @@ namespace rpp {
 // Keep the reduction tree fixed. Schedules can reshape its 256 threads and trade
 // row reuse for more partials. Changing either can change floating-point summation order.
 constexpr int kReduceThreads = 256;
+/**
+ * @brief Tuning of the HIP reduce driver (reduce_hip) for op Op.
+ *
+ * To override, specialize in the operator's kernel file and derive from HipBlockShape<X, Y>,
+ * declaring all of:
+ * - the block shape: X * Y must equal kReduceThreads (256).
+ * - kTargetTiles: blocks to aim for per image.
+ * - kMaxRows: most rows a thread folds into one partial, at most 32.
+ *
+ * @note The block shape and the other two settings can change floating-point summation order.
+ *
+ * @tparam Op The reduce op.
+ */
 template <typename Op>
 struct HipReduceSchedule : HipBlockShape<> {
+    /** @brief Blocks to aim for per image. More rows go to each thread once a row has this many. */
     static constexpr int kTargetTiles = 256;
+    /** @brief Most rows a thread folds into one partial. Bounded so float partials stay exact. */
     static constexpr int kMaxRows = 32;
 };
 
