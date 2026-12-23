@@ -52,6 +52,7 @@ Tensor allocateMatmulOutput(const Tensor& a, const Tensor& b, ScalarType outputT
 GemmSupportInfo checkRuntimeGemm(const GemmInvocation& invocation);
 GemmSupportInfo queryGemmSupport(const GemmInvocation& invocation, GemmBackend backend);
 GemmExecutionInfo executeGemm(const GemmInvocation& invocation, GemmBackend backend);
+GemmExecutionInfo executeValidatedBlockedGemm(const GemmInvocation& invocation);
 GemmSupportInfo queryBlasGemmSupport(const GemmInvocation& invocation, GemmBackend backend);
 GemmExecutionInfo executeBlasGemm(const GemmInvocation& invocation, GemmBackend backend);
 }  // namespace roc::hostnumerics::detail

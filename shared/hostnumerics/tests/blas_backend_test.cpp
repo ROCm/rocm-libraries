@@ -7,6 +7,7 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -75,7 +76,7 @@ void testTransformingBlockScaleFallsBack(roc::hostnumerics::ScalarType accumulat
             "Transforming BLAS block-scale fallback differs from the built-in reference.");
 }
 
-void testPartialIndices() {
+TEST(BlasBackend, PartialSelectionFallsBackWithoutWritingOtherElements) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 6> a{1, 4, 2, 5, 3, 6};
@@ -119,7 +120,7 @@ void testPartialIndices() {
             "Blocked BLAS fallback did not preserve unselected outputs.");
 }
 
-void testTransformingAutomaticCostPolicy() {
+TEST(BlasBackend, AccountsForReusableInputsWhenChoosingABackend) {
     using namespace roc::hostnumerics;
 
     auto makeProblem = [](ScalarType inputType, size_t rows, size_t columns, size_t reductions) {
@@ -144,7 +145,7 @@ void testTransformingAutomaticCostPolicy() {
             "Automatic GEMM ignored reusable BLAS inputs for a skinny request.");
 }
 
-void testZeroExtentsDoNotInvokeBlas() {
+TEST(BlasBackend, ZeroExtentsDoNotInvokeBlas) {
     using namespace roc::hostnumerics;
 
     for (const auto& [rows, columns, reductions] :
@@ -176,7 +177,7 @@ void testZeroExtentsDoNotInvokeBlas() {
             "Owning BLAS GEMM did not initialize an empty reduction to zero.");
 }
 
-void testModeratelyLargeExactGemm() {
+TEST(BlasBackend, DenseFloat32Product) {
     using namespace roc::hostnumerics;
 
     constexpr size_t dimension = 256;
@@ -196,7 +197,7 @@ void testModeratelyLargeExactGemm() {
                     "Moderately large BLAS GEMM result mismatch.");
 }
 
-void testPlainLowPrecisionMaterialization() {
+TEST(BlasBackend, LowPrecisionInputsWithPaddedAndReversedLayouts) {
     using namespace roc::hostnumerics;
 
     constexpr std::array<float, 6> aValues{1, 4, 2, 5, 3, 6};
@@ -333,55 +334,54 @@ TEST(BlasBackend, ComplexLowPrecisionOperandsAndOutput) {
     }
 }
 
-TEST(BlasBackend, Behavior) {
+TEST(BlasBackend, ConjugateViewAndConvertedInputPreserveRowPadding) {
     using namespace roc::hostnumerics;
+    using C = std::complex<double>;
+    const auto a = Tensor::copyNativeStorage<C>(
+        Layout({2, 2}, {1, 3}, 1), std::array<C, 6>{-99, C{1, 2}, C{3, -1}, -99, 4, 5});
+    const auto b = Tensor::copyNativeValues<float>({2, 3}, std::array<float, 6>{1, 0, 1, 0, 1, 1});
+    const auto storage = std::make_shared<std::array<C, 10>>();
+    storage->fill(-99);
+    const auto d = Tensor::shareExternalMutableBackingStorage(
+        ScalarType::ComplexFloat64, Layout({2, 3}, {5, 1}, 1), storage,
+        std::as_writable_bytes(std::span(*storage)));
+    GemmTestCase problem(a, b, d, ScalarType::ComplexFloat64);
+    problem.conjugateA = true;
+    referenceGemmWithBlasBackend(problem, GemmBackend::Blas);
 
-    const std::array<float, 6> a{1, 4, 2, 5, 3, 6};
-    const std::array<float, 6> b{7, 9, 11, 8, 10, 12};
-    Tensor d = Tensor::copyNativeStorage<float>(
-        Layout(Shape{2, 2}, {1, 2}, 0), std::span<const float>(std::array<float, 4>{1, 1, 1, 1}));
-    GemmTestCase problem(
-        Tensor::copyNativeStorage<float>(Layout(Shape{2, 3}, {1, 2}, 0), std::span<const float>(a)),
-        Tensor::copyNativeStorage<float>(Layout(Shape{3, 2}, {1, 3}, 0), std::span<const float>(b)),
-        d, ScalarType::Float32);
-    require(queryGemmSupportWithBlasBackend(problem, GemmBackend::Blas).supported,
-            "BLAS backend unexpectedly rejected F32 GEMM.");
-    const GemmTestRunInfo runInfo = referenceGemmWithBlasBackend(problem, GemmBackend::Blas);
-    require(runInfo.backendUsed == GemmBackend::Blas, "BLAS backend run information mismatch.");
-    require(d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
-                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
-                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
-                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
-            "BLAS backend F32 result mismatch.");
+    const std::array<C, 10> expected{-99, C{1, -2}, 4, C{5, -2}, -99,
+                                     -99, C{3, 1},  5, C{8, 1},  -99};
+    EXPECT_EQ(*storage, expected);
+}
 
-    const Tensor ones = Tensor::copyNativeStorage<float>(
-        d.layout(), std::span<const float>(std::array<float, 4>{1, 1, 1, 1}));
-    d.copyLogicalElementsFrom(ones);
-    problem.computeTypeA = ScalarType::Float32;
-    problem.computeTypeB = ScalarType::Float32;
-    const GemmTestRunInfo explicitIdentity =
-        referenceGemmWithBlasBackend(problem, GemmBackend::Automatic);
-    require(explicitIdentity.backendUsed == GemmBackend::Blas &&
-                d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
-                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
-                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
-                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
-            "Automatic GEMM did not reuse explicit identity compute types.");
+TEST(BlasBackend, DirectProductAcceptsImplicitAndExplicitIdentityComputeTypes) {
+    using namespace roc::hostnumerics;
+    const auto a = Tensor::copyNativeStorage<float>(Layout({2, 3}, {1, 2}, 0),
+                                                    std::array<float, 6>{1, 4, 2, 5, 3, 6});
+    const auto b = Tensor::copyNativeStorage<float>(Layout({3, 2}, {1, 3}, 0),
+                                                    std::array<float, 6>{7, 9, 11, 8, 10, 12});
+    const auto expected =
+        Tensor::copyNativeValues<float>({2, 2}, std::array<float, 4>{58, 64, 139, 154});
+    for (bool explicitCompute : {false, true}) {
+        MatmulOptions options(ScalarType::Float32);
+        if (explicitCompute) {
+            options.computeTypeA = ScalarType::Float32;
+            options.computeTypeB = ScalarType::Float32;
+        }
+        for (auto backend : {GemmBackend::Blas, GemmBackend::Automatic}) {
+            const auto d = Tensor::copyNativeStorage<float>(Layout({2, 2}, {1, 2}, 0),
+                                                            std::array<float, 4>{1, 1, 1, 1});
+            GemmTestCase problem(a, b, d, options);
+            ASSERT_TRUE(queryGemmSupportWithBlasBackend(problem, backend));
+            EXPECT_EQ(referenceGemmWithBlasBackend(problem, backend).backendUsed,
+                      GemmBackend::Blas);
+            EXPECT_TRUE(compare(d, expected, {}).passed());
+        }
+    }
+}
 
-    d.copyLogicalElementsFrom(ones);
-    problem.computeTypeA.reset();
-    problem.computeTypeB.reset();
-    const GemmTestRunInfo automatic = referenceGemmWithBlasBackend(problem, GemmBackend::Automatic);
-    require(automatic.backendUsed == GemmBackend::Blas &&
-                d.loadAs<float>({0, 0}, test::truncateAndWrap) == 58 &&
-                d.loadAs<float>({1, 0}, test::truncateAndWrap) == 139 &&
-                d.loadAs<float>({0, 1}, test::truncateAndWrap) == 64 &&
-                d.loadAs<float>({1, 1}, test::truncateAndWrap) == 154,
-            "Automatic runtime backend selection mismatch.");
-
-    testPartialIndices();
-    testTransformingAutomaticCostPolicy();
-    testZeroExtentsDoNotInvokeBlas();
+TEST(BlasBackend, PreservesExplicitEmptyLayoutBeyondBlasDimensions) {
+    using namespace roc::hostnumerics;
     const size_t huge = std::numeric_limits<size_t>::max();
     const Tensor emptyA(ScalarType::Float32, Layout(Shape{0, 1}, {0, 0}, 0));
     const Tensor broadcastB(ScalarType::Float32, Layout(Shape{1, huge}, {0, 0}, 0));
@@ -392,57 +392,41 @@ TEST(BlasBackend, Behavior) {
     require(emptyProduct.layout() == emptyOutputLayout &&
                 emptyProduct.rawEncodedBackingStorage().empty(),
             "BLAS matmul failed to use the supplied empty output layout.");
-    testModeratelyLargeExactGemm();
-    testPlainLowPrecisionMaterialization();
+}
 
-    const std::array<std::complex<float>, 1> complexA{std::complex<float>(1, 2)};
-    const std::array<std::complex<float>, 1> complexB{std::complex<float>(3, 4)};
-    Tensor complexD(ScalarType::ComplexFloat32, Shape{1, 1});
-    Tensor operandA = Tensor::copyNativeStorage<std::complex<float>>(
-        Layout(Shape{1, 1}, {2, 1}, 0), std::span<const std::complex<float>>(complexA));
-    GemmTestCase complexProblem(std::move(operandA),
-                                Tensor::copyNativeStorage<std::complex<float>>(
-                                    Layout::contiguousLastDimensionFastest(Shape{1, 1}),
-                                    std::span<const std::complex<float>>(complexB)),
-                                complexD, ScalarType::ComplexFloat32);
-    complexProblem.conjugateA = true;
-    referenceGemmWithBlasBackend(complexProblem, GemmBackend::Blas);
-    require(complexD.loadAs<std::complex<float>>({0, 0}, test::truncateAndWrap) ==
-                std::complex<float>(11, -2),
-            "BLAS backend complex result mismatch.");
+TEST(BlasBackend, ConjugatesTransposedComplexInput) {
+    using namespace roc::hostnumerics;
+    using C = std::complex<float>;
+    const auto a =
+        Tensor::copyNativeStorage<C>(Layout({1, 1}, {2, 1}, 0), std::array<C, 1>{C{1, 2}});
+    const auto b = Tensor::copyNativeValues<C>({1, 1}, std::array<C, 1>{C{3, 4}});
+    Tensor d(ScalarType::ComplexFloat32, Shape{1, 1});
+    GemmTestCase problem(a, b, d, ScalarType::ComplexFloat32);
+    problem.conjugateA = true;
+    referenceGemmWithBlasBackend(problem, GemmBackend::Blas);
+    EXPECT_EQ(d.loadAs<C>({0, 0}, test::truncateAndWrap), C(11, -2));
+}
 
-    const std::array<float, 1> transformedA{0.3f};
-    const std::array<float, 1> transformedB{1.0f};
-    const std::array<float, 1> transformedScaleA{0.7f};
-    const std::array<float, 1> transformedAlphaVector{0.6f};
-    Tensor transformedD(ScalarType::Float32, Shape{1, 1});
-    Tensor transformedOperandA = Tensor::copyNativeStorage<float>(
-        Layout::contiguousLastDimensionFastest(Shape{1, 1}), std::span<const float>(transformedA));
-    GemmTestCase transformedProblem(
-        std::move(transformedOperandA),
-        Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1, 1}),
-                                         std::span<const float>(transformedB)),
-        transformedD, ScalarType::Float32);
-    transformedProblem.computeTypeA = ScalarType::Float8E4M3;
-    transformedProblem.preQuantizationScalesA.push_back(
-        Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1}),
-                                         std::span<const float>(transformedScaleA)));
-    transformedProblem.preQuantizationScalesA.push_back(
-        Tensor::copyNativeStorage<float>(Layout::contiguousLastDimensionFastest(Shape{1}),
-                                         std::span<const float>(transformedAlphaVector)));
-    referenceGemmWithBlasBackend(transformedProblem, GemmBackend::Blas);
-    const float transformedBlasResult = transformedD.loadAs<float>({0, 0}, test::truncateAndWrap);
-    transformedD.storeFrom({0, 0}, 0.0f, test::truncateAndWrap);
-    referenceGemm(transformedProblem, GemmBackend::Blocked);
-    require(transformedD.loadAs<float>({0, 0}, test::truncateAndWrap) == transformedBlasResult,
-            "Transforming BLAS scalar A/B scales differ from Blocked.");
-    transformedD.storeFrom({0, 0}, 0.0f, test::truncateAndWrap);
-    const GemmTestRunInfo smallAutomatic =
-        referenceGemmWithBlasBackend(transformedProblem, GemmBackend::Automatic);
-    require(smallAutomatic.backendUsed == GemmBackend::Blocked &&
-                transformedD.loadAs<float>({0, 0}, test::truncateAndWrap) == transformedBlasResult,
-            "Automatic GEMM did not avoid staging a tiny transformed request.");
+TEST(BlasBackend, AvoidsPackingTinyProductsWithTwoInputScales) {
+    using namespace roc::hostnumerics;
+    const auto a = Tensor::copyNativeValues<float>({1, 1}, std::array{0.3f});
+    const auto b = Tensor::copyNativeValues<float>({1, 1}, std::array{1.0f});
+    MatmulOptions options(ScalarType::Float32);
+    options.computeTypeA = ScalarType::Float8E4M3;
+    options.preQuantizationScalesA = {Tensor::copyNativeValues<float>({1}, std::array{0.7f}),
+                                      Tensor::copyNativeValues<float>({1}, std::array{0.6f})};
+    for (auto backend : {GemmBackend::Blas, GemmBackend::Blocked, GemmBackend::Automatic}) {
+        Tensor d(ScalarType::Float32, Shape{1, 1});
+        const auto run = referenceGemmWithBlasBackend(GemmTestCase(a, b, d, options), backend);
+        EXPECT_EQ(run.backendUsed,
+                  backend == GemmBackend::Blas ? GemmBackend::Blas : GemmBackend::Blocked);
+        // 0.3 * 0.7 * 0.6 rounds to 0.125 in E4M3.
+        EXPECT_EQ(d.loadAs<float>({0, 0}, test::truncateAndWrap), 0.125f);
+    }
+}
 
+TEST(BlasBackend, PreservesBlockScaleBoundariesThroughFallback) {
+    using namespace roc::hostnumerics;
     testTransformingBlockScaleFallsBack<float>(ScalarType::Float32);
     testTransformingBlockScaleFallsBack<double>(ScalarType::Float64);
 }

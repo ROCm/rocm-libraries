@@ -5,32 +5,31 @@
 
 #include <cstdlib>
 #include <new>
+#include <optional>
 
 #include "../src/detail/gemm_invocation.hpp"
-#ifdef HOSTNUMERICS_TEST_BLAS
-#include "../src/backends/blas_transforming.hpp"
-#endif
+#include "test_support.hpp"
 
 namespace {
 // This executable owns the allocation override; other test executables retain
 // their normal allocator. Arm only after the complete invocation exists.
-thread_local bool failNextAllocation = false;
+thread_local std::optional<std::size_t> failAllocationAtLeast;
 
 template <typename Function>
-void withAllocationFailure(Function&& function) {
+void withAllocationFailure(Function&& function, std::size_t minimumBytes = 0) {
     struct Reset {
         ~Reset() {
-            failNextAllocation = false;
+            failAllocationAtLeast.reset();
         }
     } reset;
-    failNextAllocation = true;
+    failAllocationAtLeast = minimumBytes;
     function();
 }
 }  // namespace
 
 void* operator new(std::size_t size) {
-    if (failNextAllocation) {
-        failNextAllocation = false;
+    if (failAllocationAtLeast && size >= *failAllocationAtLeast) {
+        failAllocationAtLeast.reset();
         throw std::bad_alloc();
     }
     if (void* memory = std::malloc(size == 0 ? 1 : size)) return memory;
@@ -71,15 +70,35 @@ TEST(GemmResourceFailure, ValidationFailurePropagatesInsteadOfBecomingUnsupporte
         withAllocationFailure([&] { (void)detail::executeGemm(request, GemmBackend::Blocked); }),
         std::bad_alloc);
 #ifdef HOSTNUMERICS_TEST_BLAS
-    EXPECT_THROW(withAllocationFailure([&] { (void)BlasGemmBackend{}.querySupport(request); }),
-                 std::bad_alloc);
-    EXPECT_THROW(withAllocationFailure([&] { (void)queryTransformingBlasGemmSupport(request); }),
+    EXPECT_THROW(withAllocationFailure(
+                     [&] { (void)detail::queryBlasGemmSupport(request, GemmBackend::Blas); }),
                  std::bad_alloc);
     EXPECT_THROW(withAllocationFailure(
                      [&] { (void)detail::executeBlasGemm(request, GemmBackend::Automatic); }),
                  std::bad_alloc);
 #endif
 }
+
+#ifdef HOSTNUMERICS_TEST_BLAS
+TEST(GemmResourceFailure, ConvertingOneOperandNeedsNoOutputBuffer) {
+    using namespace roc::hostnumerics;
+    const Tensor a(ScalarType::Float16, Shape{256, 32});
+    const Tensor b(ScalarType::Float32, Shape{32, 256});
+    const Tensor d(ScalarType::Float32, Layout({256, 256}, {1, 260}, 2));
+    a.storeFrom({0, 0}, 2.0f, test::truncateAndWrap);
+    b.storeFrom({0, 0}, 3.0f, test::truncateAndWrap);
+    d.storeFrom({0, 0}, -1.0f, test::truncateAndWrap);
+    const detail::GemmInvocation request(a, b, d, MatmulOptions{ScalarType::Float32},
+                                         IndexRange::all(d.elementCount()), LastDimensionFastest{});
+    auto run = [&] { return detail::executeBlasGemm(request, GemmBackend::Automatic); };
+    EXPECT_THROW(withAllocationFailure(run, a.elementCount() * sizeof(float)), std::bad_alloc);
+    EXPECT_EQ(d.loadAs<float>({0, 0}, test::truncateAndWrap), -1.0f);
+
+    withAllocationFailure([&] { EXPECT_EQ(run().backendUsed, GemmBackend::Blas); },
+                          d.elementCount() * sizeof(float));
+    EXPECT_EQ(d.loadAs<float>({0, 0}, test::truncateAndWrap), 6.0f);
+}
+#endif
 
 TEST(GemmResourceFailure, CheckedGeometryDoesNotAllocateButOwningFactoriesCan) {
     using namespace roc::hostnumerics;
@@ -91,8 +110,8 @@ TEST(GemmResourceFailure, CheckedGeometryDoesNotAllocateButOwningFactoriesCan) {
         const auto offset = layout.elementOffset(valid);
         const auto failure = layout.elementOffset(invalid);
         const auto bytes = detail::getStorageBytesForLayout(ScalarType::Float32, layout);
-        const bool noAllocation = failNextAllocation;
-        failNextAllocation = false;
+        const bool noAllocation = failAllocationAtLeast.has_value();
+        failAllocationAtLeast.reset();
         ASSERT_TRUE(offset);
         EXPECT_EQ(*offset, 5);
         ASSERT_FALSE(failure);

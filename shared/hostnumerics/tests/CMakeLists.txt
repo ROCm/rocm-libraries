@@ -94,18 +94,14 @@ add_test(NAME hostnumerics-blocked-tests COMMAND hostnumerics-blocked-tests)
 
 # Allocation fault injection is isolated from the other test executables.
 add_executable(hostnumerics-gemm-resource-failure-tests gemm_resource_failure_test.cpp)
-target_include_directories(
-    hostnumerics-gemm-resource-failure-tests
-    PRIVATE "${PROJECT_SOURCE_DIR}/src"
-)
 target_link_libraries(
     hostnumerics-gemm-resource-failure-tests
-    PRIVATE roc::hostnumerics GTest::gtest_main OpenMP::OpenMP_CXX
+    PRIVATE roc::hostnumerics GTest::gtest_main
 )
 if(TARGET hostnumerics-blas)
     target_link_libraries(
         hostnumerics-gemm-resource-failure-tests
-        PRIVATE roc::hostnumerics-blas CBLAS::CBLAS
+        PRIVATE roc::hostnumerics-blas
     )
     target_compile_definitions(
         hostnumerics-gemm-resource-failure-tests

@@ -359,6 +359,10 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
 GemmExecutionInfo detail::executeGemm(const GemmInvocation& problem, GemmBackend backend) {
     const GemmSupportInfo support = queryGemmSupport(problem, backend);
     if (!support) throw std::runtime_error(support.reason);
+    return executeValidatedBlockedGemm(problem);
+}
+
+GemmExecutionInfo detail::executeValidatedBlockedGemm(const GemmInvocation& problem) {
     switch (problem.accumulatorType) {
         case ScalarType::Float16:
         case ScalarType::BFloat16:
