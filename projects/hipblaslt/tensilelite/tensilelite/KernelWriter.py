@@ -83,7 +83,8 @@ from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
-  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup
+  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup, \
+  a_rotate_mid_group as segARotateMidGroup
 from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
@@ -93,7 +94,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
@@ -8696,11 +8697,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.a2aExitTally(kernel))
 
-    # Drop GlobalReadIncs* from the free pool so endSummation's store-phase SRDs don't
-    # re-check-out an already-grabbed slot.
-    for grIncName in ("GlobalReadIncsA", "GlobalReadIncsB", "GlobalReadIncsMXSA", "GlobalReadIncsMXSB"):
-      self.removeSgprVarFromPool(grIncName)
-
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
@@ -10571,7 +10567,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
         # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
         # wave per component, or bcontig) the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1:
+        if kernel.get("LDSSegmentInterleave") in (1, 2):
           numComp = segNumComponents(kernel)
           segOffsets = kernel["LDSSegInterleaveOffsets"]
           for tc in ("A", "B"):
@@ -10584,7 +10580,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             else:
               maxOffsetB = max(maxOffsetB, lastComp * readStride + maxOffsetB // numComp)
 
-        numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
+        if kernel.get("LDSSegmentARotate"):
+          numVgprMultiplierA = (maxOffsetA + maxLDSConstOffset - 1) // maxLDSConstOffset
+          if segARotateMidGroup(kernel):
+            assert numVgprMultiplierA == 1, "LDSSegmentARotate: odd A vIdx count needs every A read offset within one 64K window"
+            numVgprMultiplierA = 3
+        else:
+          numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
         # maxOffsetB is an extent (last byte is maxOffsetB-1), so an exact multiple of the reach needs no extra register.
         # B-rotate asserts exactly two B local-read addresses, which this exposes at 128 KiB extents.
         if kernel.get("LDSSegmentBRotate"):
@@ -10641,6 +10643,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         assert self.states.mxsb.numVgprLocalReadAddr == 1, \
           "LDSSegmentBRotate: split MXSB needs local-read offsets below 64K"
         self.states.mxsb.numVgprLocalReadAddr = 3 if mxsbRotateMidGroup(kernel) else 2
+      if mxsaRotateSplit(kernel):
+        assert self.states.mxsa.numVgprLocalReadAddr == 1, \
+          "LDSSegmentARotate: split MXSA needs local-read offsets below 64K"
+        self.states.mxsa.numVgprLocalReadAddr = 3 if mxsaRotateMidGroup(kernel) else 2
 
       # do not allocate local read address register if DirectToVgpr is enabled
       if kernel["DirectToVgprA"]:
@@ -11918,6 +11924,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("MXSBRotateLRDelta", 1)
       if mxsbRotateMidGroup(kernel):
         self.defineSgpr("MXSBRotateMidDelta", 1)
+    if kernel.get("LDSSegmentARotate"):
+      self.defineSgpr("ARotateLRDelta", 1)
+      if segARotateMidGroup(kernel):
+        self.defineSgpr("ARotateMidDelta", 1)
+      if mxsaRotateSplit(kernel):
+        self.defineSgpr("MXSARotateLRDelta", 1)
+      if mxsaRotateMidGroup(kernel):
+        self.defineSgpr("MXSARotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.
       _owners = list(tdmPairedSwapOwners(kernel) or ["A"])
@@ -12375,6 +12389,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                  printRP=self.db["PrintRP"])
     self.savedVgprPool = None
     self.savedSgprPool = None
+    self.savedFreeSgprVarPool = None
 
     ## accumulator Buffer for storeCinUnroll feature
     self.agprPool = RegisterPool(self.states.totalAgprs, RegisterType.Accvgpr, defaultPreventOverflow=False, printRP=False)
