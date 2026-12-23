@@ -518,4 +518,30 @@ TEST(MxGemmTdmScheduledHost, Fp6ShortK)
                  ck_tile::mx_tdm_scheduled_reason_message(MxTdmScheduledReason::KScaleBlock));
 }
 
+// The schedule knobs on the MAF tile (FP4 256x256x512, 2x2 waves, the 32x16 atom, a 4x4 cluster):
+// where each applies and its name part. Knobs is the policy's parameters after RegisterScales.
+using Maf = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 256, 256, 512, 2, 2, 32>;
+template <bool... Knobs>
+using SchedulePolicy = ck_tile::
+    MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, true, true, 2, false, false, Knobs...>;
+constexpr bool kMachineScheduler = CK_TILE_TDM_SCHEDULED_SOURCE_ORDER == 0;
+
+// WarSafeReads: on by default with split-B reads (machine scheduler), off with B whole or a half
+// too short to hold the read lead and tail (one A row and one B fragment per half); _war0 off.
+TEST(MxGemmTdmScheduledHost, WarSafeReads)
+{
+    using Off    = SchedulePolicy<false>;
+    using WholeB = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false>;
+    using Small  = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 64, 64, 512, 2, 2, 32>;
+    EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kWarSafeReads), kMachineScheduler);
+    EXPECT_EQ((PipelineOf<Maf, SchedulePolicy<>>::kReadWindow), 16 - 4 - 4 + 1);
+    EXPECT_FALSE((PipelineOf<Maf, Off>::kWarSafeReads));
+    EXPECT_FALSE((PipelineOf<Maf, WholeB>::kWarSafeReads));
+    EXPECT_FALSE((PipelineOf<Small, SchedulePolicy<>>::kWarSafeReads));
+    EXPECT_EQ(SchedulePolicy<>::GetTuningName<Maf>(), "_c4x4");
+    EXPECT_EQ(Off::GetTuningName<Maf>(), "_c4x4_war0");
+    EXPECT_EQ((PipelineOf<Maf, Off>::GetKernelName()),
+              "mx_gemm_tdm_scheduled_mxfp4_t256x256x512_c4x4_war0");
+}
+
 } // namespace

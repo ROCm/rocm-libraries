@@ -121,9 +121,11 @@ class TestTuning(unittest.TestCase):
                 )
                 self.assertEqual(
                     sched.cpp_epilogue_type(spec, tuning),
-                    "ck_tile::MxTdmStoreEpilogue<P, true>"
-                    if sched.normalize_tuning(tuning)["wide_e"]
-                    else "ck_tile::MxTdmStoreEpilogue<P>",
+                    (
+                        "ck_tile::MxTdmStoreEpilogue<P, true>"
+                        if sched.normalize_tuning(tuning)["wide_e"]
+                        else "ck_tile::MxTdmStoreEpilogue<P>"
+                    ),
                 )
 
     def test_lds_buffers_must_be_an_integer(self):
@@ -658,19 +660,44 @@ class TestParity(unittest.TestCase):
             "group_lds_reads": (False, True),
             "register_scales": (False, True),
         }
-        self.assertEqual(
-            set(domains),
-            set(sched.TUNING_DEFAULTS) - {"cluster_dim", "gl2_prefetch_distance"},
-        )
+        fixed = ("cluster_dim", "gl2_prefetch_distance", *sched.SCHEDULE_KNOBS)
+        self.assertEqual(set(domains), set(sched.TUNING_DEFAULTS) - set(fixed))
         self.assertEqual(
             {tuple(t[k] for k in domains) for t in tunings},
             set(itertools.product(*domains.values())),
         )
-        for key in ("cluster_dim", "gl2_prefetch_distance"):
+        for key in fixed:
             with self.subTest(key=key):
                 self.assertEqual(
                     {t[key] for t in tunings}, {sched.TUNING_DEFAULTS[key]}
                 )
+
+    def test_schedule_knobs(self):
+        # Each schedule knob off its default: the policy argument (those of the knobs before it
+        # spelled at their defaults), the name part, and the same validity and LDS layout.
+        base = ["4", "true", "true", "true", "2", "false", "false"]
+        default = sched.spec_from_tile(TILE, {})
+        cases = [
+            ("war_safe_reads", False, "_war0"),
+        ]
+        before = []
+        self.assertEqual([key for key, _, _ in cases], list(sched.SCHEDULE_KNOBS))
+        for key, value, part in cases:
+            with self.subTest(key=key):
+                self.assertEqual(sched.TUNING_DEFAULTS[key], not value)
+                args = ", ".join(base + before + ["true" if value else "false"])
+                self.assertEqual(
+                    sched.cpp_policy_type({key: value}),
+                    f"ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<{args}>",
+                )
+                spec = sched.spec_from_tile(TILE, {key: value})
+                self.assertEqual(spec.tuning_name(), "_c4x4" + part)
+                self.assertEqual(spec.validate(), default.validate())
+                self.assertEqual(spec.lds_layout(), default.lds_layout())
+                self.assertEqual(
+                    sched.cpp_policy_type({key: not value}), sched.cpp_policy_type({})
+                )
+            before.append("false" if value else "true")
 
     def test_unreachable_reasons_are_unreachable(self):
         # Every instance the tile grid offers (each MX type, tile_m and tile_n 16..256, tile_k

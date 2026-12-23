@@ -316,6 +316,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     /// Half B's reads before its first half's WMMAs, and the s_wait_dscnt of a refill after them.
     static constexpr index_t kReadsHalfB   = kReadsA + kReadsBFrag * kHalf;
     static constexpr index_t kPendingHalfB = kReadsHalfB < 63 ? kReadsHalfB : 63;
+    /// WarSafeReads (half-B, machine scheduler): each half's last kHalfTail WMMAs cover all its A
+    /// rows and B fragments, so every operand dies among them (in the second half A's rows too),
+    /// and the half's reads go after its first kReadLead WMMAs and before its tail. A register
+    /// free at a read was then last read kReadLead or more WMMAs before, which the compiler's
+    /// s_wait_alu depctr_va_vdst waits for: the further back, the shorter the wait.
+    static constexpr index_t kHalfTail   = kRm > kHalf ? kRm : kHalf;
+    static constexpr index_t kReadLead   = 4;
+    static constexpr index_t kReadWindow = kRm * kHalf - kReadLead - kHalfTail + 1;
+    static constexpr bool kWarSafeReads =
+        Policy::kWarSafeReads && kSplitBLdsRead && !kSourceOrder && kReadWindow > 0;
     static_assert(min(kReadsA + kReadsBFrag * kRn, index_t{63}) == kReadsPerStep,
                   "comp_tdm_scheduled: the read counts are the policy's GetReadsPerStep");
     /// GroupLdsReads: the read groups of a K step (and its WMMA chunks), and the s_wait_dscnt of a
@@ -1221,6 +1231,75 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             block_gemm.template Run<First, Count, BOuter, 0, kRm * Count>(acc, a, b);
         }
 
+        /// WarSafeReads: WMMA i of a half's tail reads A row tail_row(i) and B fragment i % kHalf,
+        /// so the tail reads every A row and B fragment of the half once.
+        static constexpr index_t tail_row(index_t i) { return i % kRm; }
+
+        static constexpr bool in_half_tail(index_t rm, index_t n)
+        {
+            for(index_t i = 0; i < kHalfTail; ++i)
+                if(tail_row(i) == rm && i % kHalf == n)
+                    return true;
+            return false;
+        }
+
+        /// WMMA p of a half's issue order, as A row rm and B fragment n of the half: B outer, and
+        /// with WarSafeReads the tail's WMMAs last.
+        struct HalfCell
+        {
+            index_t rm;
+            index_t n;
+        };
+        static constexpr HalfCell half_cell(index_t p)
+        {
+            if constexpr(kWarSafeReads)
+            {
+                if(p >= kRm * kHalf - kHalfTail)
+                    return {tail_row(p - (kRm * kHalf - kHalfTail)),
+                            (p - (kRm * kHalf - kHalfTail)) % kHalf};
+                for(index_t n = 0; n < kHalf; ++n)
+                    for(index_t rm = 0; rm < kRm; ++rm)
+                        if(!in_half_tail(rm, n) && p-- == 0)
+                            return {rm, n};
+                return {-1, -1};
+            }
+            else
+                return {p % kRm, p / kRm};
+        }
+
+        /// WMMAs [Begin, End) of a half's issue order (half_cell), B fragments
+        /// [First, First + kHalf).
+        template <index_t First, index_t Begin = 0, index_t End = kRm * kHalf>
+        CK_TILE_DEVICE void gemm_half(AccTile& acc, const ATile& a, const BTile& b) const
+        {
+            static_for<Begin, End, 1>{}([&](auto p) {
+                constexpr HalfCell cell = half_cell(p);
+                // Protects the order: every WMMA of the half once (tail cells are distinct).
+                static_assert(0 <= cell.rm && cell.rm < kRm && 0 <= cell.n && cell.n < kHalf,
+                              "comp_tdm_scheduled: half_cell covers the half's WMMAs");
+                block_gemm.template Run<First + cell.n, 1, true, cell.rm, cell.rm + 1>(acc, a, b);
+            });
+        }
+
+        /// A half's scheduling region with WarSafeReads: Reads ds_loads after WMMAs kReadLead - 1
+        /// to kReadLead + kReadWindow - 2, spread evenly, then the tail. Lead is the count of the
+        /// half's first kReadLead WMMAs in the region: 0 when an earlier region issued them.
+        template <index_t Reads, index_t Lead = kReadLead>
+        CK_TILE_DEVICE static void war_safe_scheduler()
+        {
+            constexpr index_t per_slot = (Reads + kReadWindow - 1) / kReadWindow;
+            constexpr index_t slots    = Reads > 0 ? (Reads + per_slot - 1) / per_slot : 0;
+            if constexpr(Lead > 0)
+                __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::MFMA, Lead, 0);
+            static_for<0, slots, 1>{}([](auto) {
+                __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::DS_READ, per_slot, 0);
+                __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::MFMA, 1, 0);
+            });
+            __builtin_amdgcn_sched_group_barrier(
+                LLVMSchedGroupMask::MFMA, kRm * kHalf - kReadLead - slots, 0);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+
         /// The wait for a K step's reads before its WMMAs: pinned in the source order, else left
         /// to the compiler's waitcnt insertion.
         template <index_t N>
@@ -1262,7 +1341,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         /// PrefetchLdsRead and SplitBLdsRead: all reads of K step s + 1 before the first wait but
         /// B's second half, which follows the first half's WMMAs.
         /// The WMMAs run B outer (rn outer, rm inner), so each half's WMMAs use only that half's
-        /// B fragments and each B fragment feeds kRm WMMAs in a row.
+        /// B fragments and each B fragment feeds kRm WMMAs in a row (with WarSafeReads all but
+        /// its tail WMMA, see half_cell).
         /// The same split applies to A (A's halves, rm outer); only B's is implemented.
         template <index_t Steps, index_t StaticParity>
         CK_TILE_DEVICE void k_tile_half_b(AccTile& acc,
@@ -1293,8 +1373,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                     block_gemm.template LocalPrefetchB<0, kHalf>(b_tile, next_buffer, 0);
                 }
                 step_wait<kReadsPerStep>();
-                gemm<true, 0, kHalf>(acc, cur, cur_b);
-                hot_loop_scheduler<kReadsHalfB, kRm * kHalf>();
+                gemm_half<0>(acc, cur, cur_b);
+                if constexpr(kWarSafeReads)
+                    war_safe_scheduler<kReadsHalfB>();
+                else
+                    hot_loop_scheduler<kReadsHalfB, kRm * kHalf>();
                 if constexpr(!last)
                     block_gemm.template LocalPrefetchB<kHalf, kHalf>(b_tile, buffer, step + 1);
                 else if constexpr(kSourceOrder)
@@ -1312,8 +1395,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(gl2_early<Steps, step>)
                     PrefetchAhead<StaticParity>(k0);
                 step_wait<kReadsPerStep>();
-                gemm<true, kHalf, kHalf>(acc, cur, cur_b);
-                hot_loop_scheduler<kReadsBFrag * kHalf, kRm * kHalf>();
+                gemm_half<kHalf>(acc, cur, cur_b);
+                if constexpr(kWarSafeReads)
+                    war_safe_scheduler<kReadsBFrag * kHalf>();
+                else
+                    hot_loop_scheduler<kReadsBFrag * kHalf, kRm * kHalf>();
                 if constexpr(last && kSplitCluster)
                     fill_wait(refill);
             });
@@ -1653,8 +1739,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 block_gemm.template LocalPrefetchB<0, kRn>(b_tile, BufferBase(0), 0);
                 // A sched_group_barrier takes its instructions from all those of its type above it
                 // in its scheduling region: with GroupLdsReads these reads end the region, so they
-                // fill none of the first K step's read groups.
-                if constexpr(kGroupLdsReads && !kSourceOrder)
+                // fill none of the first K step's read groups. With WarSafeReads they would fill
+                // the first half's read slots, which are for the next K step's reads.
+                if constexpr((kGroupLdsReads || kWarSafeReads) && !kSourceOrder)
                     __builtin_amdgcn_sched_barrier(0);
             }
             // TailNumber::Three with 3 buffers, and Two with 2 buffers, GroupLdsReads and FP4 or

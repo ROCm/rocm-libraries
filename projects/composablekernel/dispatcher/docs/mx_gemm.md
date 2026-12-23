@@ -139,12 +139,13 @@ never name it; pipelines without an extension take no tuning. `comp_tdm_schedule
 | `lds_buffers` | `2` | K tiles the LDS holds, 2 or 3: tile k refills its buffer with tile k + `lds_buffers` (A and B rows that divide a 256 B GL2 line, 64 or 128 B, need 2) |
 | `group_lds_reads` | `false` | Run a K step's WMMAs in chunks, those of A row and B fragment p after those of rows and fragments 0 .. p - 1 (L order), and read the next K step in groups between the chunks (needs `prefetch_lds_read`, no `split_b_lds_read` and a 16 × 16 warp tile) |
 | `register_scales` | `false` | Load the E8M0 scales from global memory into registers, one K tile ahead, instead of staging them in LDS with the TDM: no scale TDM loads, LDS regions or LDS reads (needs `prefetch_lds_read` and `split_b_lds_read` off, a 16 × 16 warp tile and wave repeats of at most 8) |
+| `war_safe_reads` | `true` | With `split_b_lds_read`, order each half K step's WMMAs so that its LDS reads overwrite no register a WMMA read just before (such a read waits for that WMMA); off, B-outer order and reads from the half's start |
 | `edge_m`, `edge_n` | `true` | Partial M or N tiles (`false` drops that edge code) |
 | `tail_steps` | `0` | K tail in 128-wide steps: ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 (that partial tile runs in the loop) |
 | `wide_a`, `wide_b`, `wide_e` | `false` | 64-bit offsets for A or B past 2^31 bytes, or E past 2^31 elements (`wide_e`: the epilogue rebases E) |
 
 
-The first eight are the tuning knobs; the rest are shape traits fixed at compile time
+The rows above `edge_m` are the tuning knobs; the rest are shape traits fixed at compile time
 (`MxTdmGemmTraits`, which `MxTdmScheduledGemmTraits` aliases, and for `wide_e` the
 `RebaseE` of `MxTdmStoreEpilogue`), one key per trait. Two
 aliases set several at once: `edge` sets `edge_m` and `edge_n`, and `wide` sets `wide_a`, `wide_b`
@@ -160,6 +161,11 @@ buffers; `_rg` for grouped reads; `_sreg` for register scales) and the non-defau
 (`_noedge` for both edges off, else `_edgem` or `_edgen` for the one edge on; `_tail<n>`;
 `_wide` for all three operands, else `_wide` and their letters, such as `_widea`), for
 example `..._256x256x512_2x2x1_32x16x128_c2x2_pf2_noedge`.
+
+The schedule knobs (`SCHEDULE_KNOBS` in `mx_tdm_scheduled.py`) change only the K loop's
+order and the hardware's modes: never whether an instance builds or runs, nor its LDS layout.
+Where its conditions do not hold, a knob has no effect. Off its default, each adds its name
+part after the other knobs': `_war0` (`war_safe_reads` off).
 
 In the dispatcher, put the keys at the top level of the configuration, or in
 `MxGemmKernelConfig(tuning={...})`:

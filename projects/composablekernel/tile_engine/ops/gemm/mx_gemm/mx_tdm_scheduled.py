@@ -83,9 +83,9 @@ FP6_READ_AHEAD_REPEAT_MAX = 8
 #: kRegisterScalesRepeatMax).
 REGISTER_SCALES_REPEAT_MAX = 8
 
-#: The tuning knobs and their defaults: the cluster and the policy's template parameters
-#: (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions, LdsBuffers,
-#: GroupLdsReads, RegisterScales).
+#: The tuning knobs and their defaults: the cluster and the policy's template parameters, in
+#: their order (Gl2PrefetchDistance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions,
+#: LdsBuffers, GroupLdsReads, RegisterScales, then the SCHEDULE_KNOBS).
 TUNING_DEFAULTS: Dict[str, object] = {
     "cluster_dim": (4, 4, 1),
     "gl2_prefetch_distance": 4,
@@ -95,7 +95,13 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "lds_buffers": 2,
     "group_lds_reads": False,
     "register_scales": False,
+    "war_safe_reads": True,
 }
+
+#: Knobs that only reorder the K loop or set hardware modes: they never change whether an
+#: instance builds or runs, its LDS layout or its results (reuse_b aside, see its docs), so
+#: validate() ignores them. Where one does not apply (the pipeline's conditions) it is off.
+SCHEDULE_KNOBS: Tuple[str, ...] = ("war_safe_reads",)
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmGemmTraits<EdgeM, EdgeN, WideA,
 #: WideB, TailSteps>, and wide_e the epilogue's RebaseE, MxTdmStoreEpilogue<P, RebaseE>): an
@@ -282,6 +288,7 @@ class MxTdmScheduledSpec:
     lds_buffers: int = 2
     group_lds_reads: bool = False
     register_scales: bool = False
+    war_safe_reads: bool = True
     mma: str = "32x16"
     warp_tile_k: int = WMMA_K
     a_dtype: str = "fp4"
@@ -800,6 +807,8 @@ class MxTdmScheduledSpec:
             name += "_rg"
         if self.register_scales:
             name += "_sreg"
+        if not self.war_safe_reads:
+            name += "_war0"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -829,6 +838,7 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
         "interleave_lds_regions",
         "group_lds_reads",
         "register_scales",
+        "war_safe_reads",
         *_EDGE_KEYS,
         *_WIDE_KEYS,
     ):
@@ -877,7 +887,8 @@ def schedule_tunings() -> List[Dict[str, object]]:
 
 def expand_tuning_config(tuning_config: Optional[Dict]) -> List[Dict[str, object]]:
     """The product of a sweep's comp_tdm_scheduled tuning section (``tuning_config`` or
-    ``pipeline_tuning_config.comp_tdm_scheduled``: {"key": {"values": [...]}}), normalized."""
+    ``pipeline_tuning_config.comp_tdm_scheduled``: {"key": {"values": [...]}}), normalized.
+    """
     return _common.expand_tuning_config(
         tuning_config, normalize_tuning, label="comp_tdm_scheduled tuning "
     )
@@ -926,6 +937,7 @@ def spec_from_tile(
         lds_buffers=t["lds_buffers"],
         group_lds_reads=t["group_lds_reads"],
         register_scales=t["register_scales"],
+        war_safe_reads=t["war_safe_reads"],
         mma=mma,
         warp_tile_k=warp_tile_k,
         a_dtype=a_dtype,
@@ -1003,9 +1015,9 @@ def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
 
 def cpp_policy_type(tuning: Optional[Dict]) -> str:
     """The MxGemmPipelineAgBgCrCompTDMScheduledPolicy<...> spelling of a tuning's other knobs.
-    The defaulted parameters after InterleaveLdsRegions (LdsBuffers 2, GroupLdsReads false,
-    RegisterScales false) are spelled up to the last one that is not its default, as C++ fills
-    in the rest."""
+    The defaulted parameters after InterleaveLdsRegions (LdsBuffers, GroupLdsReads,
+    RegisterScales and the SCHEDULE_KNOBS) are spelled up to the last one that is not its
+    default, as C++ fills in the rest."""
     t = normalize_tuning(tuning)
     knobs = ("prefetch_lds_read", "split_b_lds_read", "interleave_lds_regions")
     args = [str(t["gl2_prefetch_distance"])]
@@ -1015,6 +1027,7 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
         (str(t["lds_buffers"]), "2"),
         ("true" if t["group_lds_reads"] else "false", "false"),
         ("true" if t["register_scales"] else "false", "false"),
+        ("true" if t["war_safe_reads"] else "false", "true"),
     ]
     while defaulted and defaulted[-1][0] == defaulted[-1][1]:
         defaulted.pop()
@@ -1049,6 +1062,7 @@ __all__ = [
     "Pad",
     "REASONS",
     "SHAPE_ALIASES",
+    "SCHEDULE_KNOBS",
     "SHAPE_DEFAULTS",
     "TUNING_DEFAULTS",
     "cpp_cluster_sequence",

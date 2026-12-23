@@ -35,6 +35,7 @@
         "lds_buffers": {"values": [2, 3]},
         "group_lds_reads": {"values": [false]},
         "register_scales": {"values": [false]},
+        "war_safe_reads": {"values": [true]},
         "edge_m": {"values": [true]},
         "edge_n": {"values": [true]},
         "tail_steps": {"values": [0]},
@@ -51,7 +52,8 @@
             "interleave_lds_regions": {"values": [true, false]},
             "lds_buffers": {"values": [2, 3]},
             "group_lds_reads": {"values": [false]},
-            "register_scales": {"values": [false]}
+            "register_scales": {"values": [false]},
+            "war_safe_reads": {"values": [true]}
         }
     },
     "k_block_per_cu": 1

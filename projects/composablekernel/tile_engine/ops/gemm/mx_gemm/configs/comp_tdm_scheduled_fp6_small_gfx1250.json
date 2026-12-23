@@ -28,7 +28,8 @@
             "interleave_lds_regions": {"values": [false]},
             "lds_buffers": {"values": [2, 3]},
             "group_lds_reads": {"values": [true, false]},
-            "register_scales": {"values": [true, false]}
+            "register_scales": {"values": [true, false]},
+            "war_safe_reads": {"values": [true]}
         }
     },
     "k_block_per_cu": 1

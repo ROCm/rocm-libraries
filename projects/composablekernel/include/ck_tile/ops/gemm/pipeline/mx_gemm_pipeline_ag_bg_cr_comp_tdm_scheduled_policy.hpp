@@ -272,6 +272,13 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              repeat both hold its word), and each WMMA's scale selector picks
  *                              the half. Needs PrefetchLdsRead off, the 16x16 atom and wave
  *                              repeats of at most 8 along M and N.
+ * @tparam WarSafeReads         With SplitBLdsRead (and the machine scheduler), each half K step's
+ *                              WMMAs run B outer with a tail of WMMAs that read every A row and B
+ *                              fragment of the half last, and the half's LDS reads go between its
+ *                              first WMMAs and its tail: a read then overwrites no register a WMMA
+ *                              read just before it, which would make it wait for that WMMA
+ *                              (s_wait_alu depctr_va_vdst). Off, the WMMAs run B outer and the
+ *                              reads spread from the half's start.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -279,7 +286,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool InterleaveLdsRegions   = true,
           index_t LdsBuffers          = 2,
           bool GroupLdsReads          = false,
-          bool RegisterScales         = false>
+          bool RegisterScales         = false,
+          bool WarSafeReads           = true>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -289,6 +297,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr index_t kLdsBuffers          = LdsBuffers;
     static constexpr bool kGroupLdsReads          = GroupLdsReads;
     static constexpr bool kRegisterScales         = RegisterScales;
+    static constexpr bool kWarSafeReads           = WarSafeReads;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1108,6 +1117,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_rg";
         if(kRegisterScales)
             name += "_sreg";
+        if(!kWarSafeReads)
+            name += "_war0";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
