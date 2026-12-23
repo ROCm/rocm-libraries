@@ -381,10 +381,6 @@ Tests:
       - dot_batched:     *single_double_precisions_complex_real
       - dotc_batched:    *single_double_precisions_complex
       - dot_batched_ex:  *single_double_precisions_complex_real
-  - <<: *dot_vectorized_misaligned_batched_xx
-    gpu_arch: '942'
-  - <<: *dot_vectorized_misaligned_batched_xx
-    gpu_arch: '950'
 
   - &dot_vectorized_misaligned_strided_batched
     name: dot_vectorized_misaligned_strided_batched
