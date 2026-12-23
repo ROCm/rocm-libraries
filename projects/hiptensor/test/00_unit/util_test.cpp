@@ -97,6 +97,37 @@ TEST(elementsAreContiguousTest, UtilTest)
     EXPECT_FALSE(hiptensor::elementsAreContiguous(V{3, 4}, V{}));
 }
 
+TEST(hasSameLayoutTest, UtilTest)
+{
+    using M = std::vector<int32_t>;
+    using V = std::vector<std::size_t>;
+
+    // The output has modes a and b, lengths 3 and 4, strides 1 and 3.
+    M const modesOut{'a', 'b'};
+    V const lengthsOut{3, 4};
+    V const stridesOut{1, 3};
+
+    // Each mode of the output has the same stride in the input, in any mode order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{3, 1}, modesOut, lengthsOut, stridesOut));
+    // The same padded strides.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'b', 'a'}, V{8, 2}, modesOut, lengthsOut, V{2, 8}));
+    // An input without modes carries the output's modes in the output's order.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // The stride of a mode of extent 1 moves no element.
+    EXPECT_TRUE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 7}, modesOut, V{3, 1}, stridesOut));
+
+    // A mode with another stride: row-major against column-major.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{}, V{4, 1}, modesOut, lengthsOut, stridesOut));
+    // A mode of the output that the input does not have.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'c'}, V{1, 3}, modesOut, lengthsOut, stridesOut));
+    // Modes, lengths and strides that disagree in size.
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1}, modesOut, lengthsOut, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, V{3}, stridesOut));
+    EXPECT_FALSE(hiptensor::hasSameLayout(M{'a', 'b'}, V{1, 3}, modesOut, lengthsOut, V{1}));
+}
+
 TEST(alignStridesToModesTest, UtilTest)
 {
     std::vector<std::size_t> const strides = {1, 3, 12}; // packed col-major for {3, 4, 5}
