@@ -655,7 +655,7 @@ TEST(TestAsmKpackLoading, AsmKpackArchiveAcceptsJunctionAboveArchiveRoot)
 }
 #endif // _WIN32
 
-TEST(TestAsmKpackLoading, LoadKernelModuleFromMemoryRejectsMalformedImagesWithoutGpu)
+TEST(TestAsmKpackLoading, LoadKernelModuleFromMemoryRejectsMalformedImagesBeforeDriver)
 {
     EXPECT_FALSE(loadKernelModuleFromMemory(nullptr, 0, "dummy", 0).has_value());
 
