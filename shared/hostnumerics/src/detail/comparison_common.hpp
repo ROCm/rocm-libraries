@@ -43,6 +43,10 @@ struct ComparisonInvocation : ComparisonOptions {
 void validateComparisonOptions(const ComparisonOptions& options);
 bool allCloseOnlyComparison(const ComparisonOptions& options);
 
+inline bool zeroElementwiseTolerance(const ComparisonOptions& options) {
+    return options.absoluteTolerance == 0.0 && options.relativeTolerance == 0.0;
+}
+
 inline bool frobeniusOnlyComparison(const ComparisonOptions& options) {
     return options.computeFrobenius && !options.allClose && !options.computeElementwiseStatistics &&
            !options.computeUlp && !options.reportMatchingElements;
@@ -153,6 +157,9 @@ bool valuesCloseFixed(Observed observed, Expected expected, const ComparisonOpti
         if (std::isnan(a) || std::isnan(b))
             return options.equalNaNs && std::isnan(a) && std::isnan(b);
         if (std::isinf(a) || std::isinf(b)) return false;
+        if constexpr (!Strict && std::is_same_v<Arithmetic, float>) {
+            if (zeroElementwiseTolerance(options)) return false;
+        }
         const Arithmetic difference = std::abs(a - b);
         const Arithmetic absolute = static_cast<Arithmetic>(options.absoluteTolerance);
         const Arithmetic relative = static_cast<Arithmetic>(options.relativeTolerance);
@@ -212,7 +219,6 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                         const ComparisonValue& expected,
                                         const ComparisonOptions& options,
                                         std::optional<double> realDifference = std::nullopt);
-bool elementwiseStatisticsOnlyComparison(const ComparisonOptions& options);
 
 template <typename Function>
 void forEachSelectedOffsetPair(const Layout& observedLayout, const Layout& expectedLayout,
@@ -233,14 +239,6 @@ void forEachSelectedOffsetPair(const Layout& observedLayout, const Layout& expec
                                function(index, preparedElementOffset(observedLayout, coordinates),
                                         preparedElementOffset(expectedLayout, coordinates));
                            });
-}
-
-template <typename Observed, typename Expected>
-bool valuesClose(Observed observed, Expected expected, const ComparisonOptions& options) {
-    if (!options.equalNaNs && options.absoluteTolerance == 0.0 && options.relativeTolerance == 0.0)
-        return observed == expected;
-
-    return valuesCloseFast(observed, expected, options);
 }
 
 }  // namespace detail

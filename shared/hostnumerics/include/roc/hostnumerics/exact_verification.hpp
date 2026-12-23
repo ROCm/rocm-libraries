@@ -7,6 +7,7 @@
 #include <variant>
 
 #include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/operation_types.hpp>
 #include <roc/hostnumerics/verification.hpp>
 
 namespace roc::hostnumerics {

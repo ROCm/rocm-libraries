@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include <roc/hostnumerics/operation_types.hpp>
+#include <roc/hostnumerics/index_range.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
@@ -60,6 +60,8 @@ enum class ComparisonArithmeticPrecision {
 /// reference value. `SymmetricUnitScaled` instead uses
 /// `absoluteTolerance + relativeTolerance * (|observed| + |expected| + 1)`; callers can select
 /// strict inequality and float arithmetic to reproduce comparison rules evaluated in float.
+/// With both tolerances zero, finite values must be equal before any conversion to the comparison
+/// precision. Asking for statistics or mismatch examples never changes the decision.
 ///
 /// A mixed integer/floating comparison forms the double-precision difference from the stored
 /// operands. Float32 tolerance arithmetic rounds that difference to float. With zero tolerances,
@@ -79,7 +81,7 @@ enum class ComparisonArithmeticPrecision {
 ///
 /// - `allClose`: every selected logical element must pass the component rule above.
 /// - `relativeFrobeniusTolerance`: `||observed - expected||F / ||expected||F` must satisfy the
-///   configured inclusive or strict tolerance. By default, a zero expected norm produces 0 for a
+///   configured inclusive tolerance. By default, a zero expected norm produces 0 for a
 ///   zero difference and infinity otherwise. This criterion requires `computeFrobenius`.
 /// - `maximumUlpTolerance`: the maximum component ULP distance must be less than or equal to the
 ///   configured tolerance. This criterion requires `computeUlp` and a concrete `ulpType`.
@@ -101,7 +103,7 @@ struct ComparisonOptions {
     ComplexComparisonMode complexComparisonMode = ComplexComparisonMode::Componentwise;
 
     // Evidence. These fields do not affect pass/fail by themselves.
-    /// Collect non-finite/signed-zero counters and maximum elementwise differences.
+    /// Collect non-finite counters and maximum elementwise differences.
     bool computeElementwiseStatistics = true;
     /// Collect observed, expected, and difference Frobenius norms and maximum magnitudes.
     bool computeFrobenius = true;

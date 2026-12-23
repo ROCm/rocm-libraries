@@ -7,6 +7,66 @@ from _hostnumerics_test_support import *  # noqa: F403
 
 
 class ComparisonToleranceTests(unittest.TestCase):  # noqa: F405
+    def test_zero_tolerance_compares_stored_values_before_float32_rounding(self):
+        # The inputs differ in storage but round to the same float32.
+        delta = 2**-30
+        for value, mode in (
+            (1.0, hv.ComplexComparisonMode.Componentwise),
+            (1.0j, hv.ComplexComparisonMode.Componentwise),
+            (1.0j, hv.ComplexComparisonMode.Magnitude),
+        ):
+            observed = hv.copy_from_numpy(
+                np.array([value * (1 + delta)]), layout="compact"
+            )
+            expected = hv.copy_from_numpy(np.array([value]), layout="compact")
+            options = hv.ComparisonOptions()
+            options.arithmetic_precision = hv.ComparisonArithmeticPrecision.Float32
+            options.complex_comparison_mode = mode
+            for equal_nans in (False, True):
+                options.equal_nans = equal_nans
+                for statistics, limit in ((False, 0), (False, 1), (True, 1)):
+                    with self.subTest(
+                        value=value,
+                        mode=mode,
+                        equal_nans=equal_nans,
+                        statistics=statistics,
+                        limit=limit,
+                    ):
+                        options.compute_elementwise_statistics = statistics
+                        options.compute_frobenius = False
+                        options.max_reported_mismatches = limit
+                        report = hv.compare(observed, expected, options)
+                        self.assertFalse(report.passed)
+                        self.assertEqual(report.mismatches, 1)
+                        self.assertEqual(len(report.reported_mismatches), limit)
+                        if limit:
+                            self.assertEqual(
+                                report.reported_mismatches[0].absolute_difference, delta
+                            )
+                        tolerance = hv.find_allclose_tolerance(
+                            observed, expected, [0.0, delta], [0.0], options
+                        )
+                        self.assertEqual(tolerance.absolute, delta)
+
+    def test_tolerance_search_keeps_independent_norm_and_ulp_limits(self):
+        observed = hv.Tensor.from_values(hv.ScalarType.Float64, [1], [1.5], CAST)
+        expected = hv.Tensor.from_values(hv.ScalarType.Float64, [1], [1.0], CAST)
+        options = hv.ComparisonOptions()
+        options.compute_ulp = True
+        options.ulp_type = hv.ScalarType.Float64
+        # Both limits are inclusive. The values are 2^51 binary64 steps apart.
+        for norm, ulps, passes in (
+            (0.5, 2**51, True),
+            (0.25, 2**51, False),
+            (0.5, 1, False),
+        ):
+            options.relative_frobenius_tolerance = norm
+            options.maximum_ulp_tolerance = ulps
+            result = hv.find_allclose_tolerance(
+                observed, expected, [0.5], [0.0], options
+            )
+            self.assertEqual(result is not None, passes)
+
     def test_allclose_requires_explicit_tolerances_and_nan_policy(self):
         with self.assertRaises(TypeError):
             hv.allclose_comparison_options()

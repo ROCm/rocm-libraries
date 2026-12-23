@@ -182,7 +182,7 @@ size_t countTypedMismatches(const Tensor& observed, const Tensor& expected,
         return mismatches;
     };
 
-    if (!options.equalNaNs && options.absoluteTolerance == 0.0 && options.relativeTolerance == 0.0)
+    if (!options.equalNaNs && zeroElementwiseTolerance(options))
         return run(
             [](auto observedValue, auto expectedValue) { return observedValue == expectedValue; });
 
@@ -226,6 +226,7 @@ std::optional<ComparisonReport> exactEncodedComparisonReport(const Tensor& obser
         const size_t componentsPerElement =
             scalarTypeInfo(observed.type()).category == ScalarCategory::Complex ? 2 : 1;
         result.ulpCompared = result.compared * componentsPerElement;
+        if (options.maximumUlpTolerance) result.ulpPassed = 0.0 <= *options.maximumUlpTolerance;
     }
     return result;
 }
