@@ -23,6 +23,7 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from rocke.numeric import storage
 from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
@@ -266,6 +267,7 @@ def _rel(out, ref, dtype, is_f32):
     return peak_error(out, ref, dtype)
 
 
+@pytest.mark.gpu
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
 class TestKcyxGpu(unittest.TestCase):
     def _check(self, rel, spec, p):
@@ -363,6 +365,10 @@ class TestKcyxGpu(unittest.TestCase):
             (_p(1, 12, 32, 48, 64), dict(c_tail=True)),
             (_p(2, 12, 30, 64, 64), dict(w_tail=True)),
             (_p(1, 12, 32, 128, 128, groups=4), {}),
+            # Odd widths: the KCYX tail-end fix (it only fires at an odd W).
+            (_p(1, 12, 31, 64, 64), dict(w_tail=True)),
+            (_p(1, 12, 31, 128, 128, groups=4), dict(w_tail=True)),
+            (_p(1, 12, 32, 96, 128, groups=4), dict(c_tail=True)),
             (_p(1, 24, 64, 64, 64), dict(persist=2, persist_ep=1, num_cus=8)),
             (_p(1, 16, 32, 64, 64, dtype="bf16"), {}),
         ]
@@ -400,17 +406,19 @@ class TestKcyxGpu(unittest.TestCase):
     def test_fwd_grouped_split_c(self):
         for sc in (2, 4):
             for W in (8, 14):
-                with self.subTest(sc=sc, W=W):
-                    self._run_fwd(
-                        _fwd(
-                            _p(1, W, W, 512, 256, groups=4),
-                            split_c=sc,
-                            tile_i=4,
-                            tile_j=16,
-                            tile_k=32,
-                            w_tail=bool(W % 8),
+                for wk in (False, True):
+                    with self.subTest(sc=sc, W=W, w_kcyx=wk):
+                        self._run_fwd(
+                            _fwd(
+                                _p(1, W, W, 512, 256, groups=4),
+                                split_c=sc,
+                                tile_i=4,
+                                tile_j=16,
+                                tile_k=32,
+                                w_tail=bool(W % 8),
+                                w_kcyx=wk,
+                            )
                         )
-                    )
 
     def test_dgrad_through_the_forward(self):
         cases = [
@@ -423,6 +431,7 @@ class TestKcyxGpu(unittest.TestCase):
             ),
             (_p(1, 16, 32, 128, 128, groups=4), {}),
             (_p(1, 15, 30, 64, 64), dict(w_tail=True)),
+            (_p(1, 15, 31, 128, 128, groups=4), dict(w_tail=True)),
             (
                 _p(1, 8, 8, 128, 256),
                 dict(split_c=2, tile_i=4, tile_j=16, atom="16x16x32"),
@@ -433,6 +442,16 @@ class TestKcyxGpu(unittest.TestCase):
             for wk in (False, True):
                 with self.subTest(p=p, w_kcyx=wk, **kw):
                     self._run_fprop(p, w_kcyx=wk, **kw)
+
+    def test_dgrad_through_the_forward_persist(self):
+        # Persistent fprop (CYXK only: w_kcyx with w_flip refuses persist).
+        cases = [
+            (_p(1, 24, 64, 64, 64), dict(persist=2, persist_ep=1)),
+            (_p(2, 13, 31, 64, 64), dict(w_tail=True, persist=1)),
+        ]
+        for p, kw in cases:
+            with self.subTest(p=p, **kw):
+                self._run_fprop(p, num_cus=8, **kw)
 
     def test_dgrad_through_the_forward_channel_tail(self):
         # The transposed problem's C' is the dgrad's K: K % ck != 0.
@@ -461,6 +480,10 @@ class TestKcyxGpu(unittest.TestCase):
             (_p(1, 16, 32, 128, 128, groups=4), {}),
             (_p(1, 12, 32, 64, 48), dict(c_tail=True)),
             (_p(1, 14, 30, 64, 64), dict(w_tail=True)),
+            # Odd widths: the KCYX tail-end fix (it only fires at an odd W).
+            (_p(1, 14, 31, 64, 64), dict(w_tail=True)),
+            (_p(1, 14, 31, 128, 128, groups=4), dict(w_tail=True)),
+            (_p(1, 12, 32, 128, 96, groups=4), dict(c_tail=True)),
             (
                 _p(1, 1, 256, 64, 64, F=1, KW=11, P=0, PW=15, dil=(1, 3)),
                 dict(tile_i=1, tile_j=128, waves_n=1, tile_c=32, atom="16x16x32"),

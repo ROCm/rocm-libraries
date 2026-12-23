@@ -3,11 +3,9 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -17,10 +15,10 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvNchwNativeGeometry.hpp
-/// The label layer of the label-carried direct conv instances of the gfx950 conv AOT
-/// engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
-/// ConvNchwNativeDgradGeometry.hpp, flex in ConvFlexGeometry.hpp, the generic label
-/// family in ConvDirectLabelGeometry.hpp).
+/// The label layer of the label-carried direct conv instances of the gfx950/gfx942 conv
+/// AOT engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
+/// ConvNchwNativeDgradGeometry.hpp, for gfx950 and gfx942; flex in ConvFlexGeometry.hpp and
+/// the generic label family in ConvDirectLabelGeometry.hpp, gfx950 only).
 ///
 /// Such an instance's descriptor names the kernel by its rocKE KernelIdentity label
 /// (instance_id, kernels/conv/kernel_label.py). The label holds the baked capabilities
@@ -40,8 +38,36 @@ constexpr int64_t OOB_BASE = 0x7F000000;
 /// kernel_family of a native-NCHW instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC
 /// direct; KERNEL_FAMILY_NATIVE_NCHW in convolution_nchw_native.py).
 constexpr int64_t KERNEL_FAMILY = 2;
+/// kernel_family of the label-carried direct kernels (rocKE KERNEL_FAMILY_FLEX ==
+/// KERNEL_FAMILY_DIRECT_LABEL): one value for the flex instances (layout NCHW,
+/// ConvFlexGeometry.hpp) and the generic label instances (layout NHWC,
+/// ConvDirectLabelGeometry.hpp); the descriptor's layout tells them apart.
+constexpr int64_t KERNEL_FAMILY_DIRECT_LABEL = 3;
 constexpr int64_t ELEMENT_BYTES = 2; // fp16 and bf16
 constexpr int64_t WAVE_SIZE = 64;
+/// The archs whose conv AOT engines serve native-NCHW instances (ARCHES in
+/// convolution_nchw_native.py, in the same order; test_convolution_nchw_native_packaging.py
+/// pins the two lists together).
+// Keep this declaration on one line, in this form: test_the_cpp_decoders_serve_the_packaged_archs
+// (rocKE's test_convolution_nchw_native_packaging.py and IngestorGenerator's
+// test_make_conv_nchw_native_kdp.py) parses it.
+// clang-format off
+constexpr std::array<std::string_view, 2> ARCHES{conv_aot::GFX950.arch, conv_aot::GFX942.arch};
+// clang-format on
+
+/// Whether the conv AOT engine of @p arch serves native-NCHW instances; the label's own
+/// arch must still be @p arch.
+constexpr bool servesArch(std::string_view arch)
+{
+    for(const auto served : ARCHES)
+    {
+        if(served == arch)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 constexpr int64_t ALIGN = 8; // 16-bit elements in 16 bytes
 /// direct_split_reduce (DirectSplitReduceSpec.threads, _REDUCE_VEC).
 constexpr int64_t SPLIT_REDUCE_THREADS = 256;
@@ -87,8 +113,9 @@ inline std::optional<int64_t> parseInt(std::string_view text)
     {
         return std::nullopt;
     }
-    const auto* end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
+    const char* const begin = text.data();
+    const char* const end = begin + text.size();
+    const auto result = std::from_chars(begin, end, value);
     if(result.ec != std::errc() || result.ptr != end)
     {
         return std::nullopt;
@@ -120,10 +147,7 @@ inline bool parsePair(std::string_view token, char prefix, int64_t& a, int64_t& 
     return true;
 }
 
-inline int64_t ceilDiv(int64_t a, int64_t b)
-{
-    return (a + b - 1) / b;
-}
+using conv_aot::ceilDiv;
 
 } // namespace detail
 
@@ -196,7 +220,13 @@ inline std::optional<Label> parseLabel(std::string_view text)
         {
             return std::nullopt;
         }
-        label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)));
+        // A knob named twice is malformed: which value the binary was built with is
+        // ambiguous (rocKE's own decode refuses a repeated token).
+        if(!label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)))
+                .second)
+        {
+            return std::nullopt;
+        }
     }
     return label;
 }
@@ -232,20 +262,35 @@ struct Problem
     /// padded input gives an extent below 1 (which every family refuses).
     int64_t ho() const
     {
-        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, strideH) + 1;
+        return conv_aot::floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, strideH) + 1;
     }
     int64_t wo() const
     {
-        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, strideW) + 1;
-    }
-
-private:
-    static int64_t floorDiv(int64_t a, int64_t b)
-    {
-        const auto q = a / b;
-        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+        return conv_aot::floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, strideW) + 1;
     }
 };
+
+/// @p p, an engine's graph problem (the conv AOT engines' conv::Problem and
+/// dgrad::Problem: totals over the groups, hi / wi the input extents, y / x the filter), as
+/// a Problem.
+template <typename GraphProblem>
+Problem problemOf(const GraphProblem& p)
+{
+    return Problem{p.n,
+                   p.c,
+                   p.k,
+                   p.hi,
+                   p.wi,
+                   p.y,
+                   p.x,
+                   p.strideH,
+                   p.strideW,
+                   p.padH,
+                   p.padW,
+                   p.dilationH,
+                   p.dilationW,
+                   p.groups};
+}
 
 /// One launch: grid and the workgroup size along x.
 struct Launch
@@ -334,6 +379,30 @@ public:
         {
             _ok = false;
         }
+    }
+
+    /// A knob the spec holds as a bool or an int (False / True / 2 / 3): "true" reads as
+    /// 1, "false" as 0, an integer as itself (the caller checks its closed set).
+    void flagOrInteger(const char* name, int64_t& field)
+    {
+        const auto it = _label.knobs.find(name);
+        if(it == _label.knobs.end())
+        {
+            return;
+        }
+        ++_used;
+        if(it->second == "true" || it->second == "false")
+        {
+            field = it->second == "true" ? 1 : 0;
+            return;
+        }
+        const auto value = parseInt(it->second);
+        if(!value)
+        {
+            _ok = false;
+            return;
+        }
+        field = *value;
     }
 
     /// A knob that only shapes the code (LDS layout, scheduling): present or not, its

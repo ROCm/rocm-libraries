@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,11 +15,11 @@
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
 /// @file ConvNchwNativeFwdGeometry.hpp
-/// Native-NCHW direct conv forward instances of the gfx950 conv AOT engines: rocKE's
-/// direct_nchw_* kernels (rocke/library/kernels/common/conv_direct_nchw_*.py), which read
-/// X and write Y in NCHW as the graph holds them. Only the filter is staged per call (KCYX
-/// to KRSC through the engines' NCHW transposes, zero-padded where a c_mask binary needs
-/// it).
+/// Native-NCHW direct conv forward instances of the gfx950/gfx942 conv AOT engines:
+/// rocKE's direct_nchw_* kernels (rocke/library/kernels/common/conv_direct_nchw_*.py),
+/// which read X and write Y in NCHW as the graph holds them. Only the filter is staged per
+/// call (KCYX to KRSC through the engines' NCHW transposes, zero-padded where a c_mask
+/// binary needs it).
 ///
 /// The label layer (ConvNchwNativeGeometry.hpp) parses the instance's rocKE label; this
 /// header restates, per forward family, the rules rocKE's plan_for
@@ -434,14 +433,11 @@ inline Launch patchLaunch(const FwdInstance& s, const Problem& p, int64_t ho, in
     return launch;
 }
 
-/// The hardware launch limits: a grid of at most 2^32 - 1 work-items per axis and
-/// i32 kernargs.
+/// The hardware launch limits (conv_aot::gridFits): a block of [1, 1024] threads, grid x
+/// at most a 32-bit dispatch in work-items, y and z at most HIP_GRID_YZ_MAX.
 inline bool launchFits(const Launch& launch)
 {
-    constexpr int64_t MAX_ITEMS = std::numeric_limits<uint32_t>::max();
-    return launch.block >= 1 && launch.block <= 1024 && launch.grid[0] >= 1 && launch.grid[1] >= 1
-           && launch.grid[2] >= 1 && launch.grid[0] * launch.block <= MAX_ITEMS
-           && launch.grid[1] <= 65535 && launch.grid[2] <= 65535;
+    return conv_aot::gridFits(launch.grid, launch.block, conv_aot::MAX_DISPATCH_ITEMS);
 }
 
 } // namespace detail

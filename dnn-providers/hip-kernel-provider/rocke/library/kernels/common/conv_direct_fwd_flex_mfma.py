@@ -427,12 +427,13 @@ class FwdFlexMfmaSpec:
     # row, input granule, transposing-read lane part) formed again from an
     # opaque lane at each use instead of held through the kernel.
     rb: int = 0
-    # WIP cold-robust loads (0: off). 1: sw only, a third LDS stage: every
-    # wave's DMAs of step j + 2 go out at the start of step j and each step
-    # waits only for step j + 1's (vmcnt = the DMAs of one step), so the
-    # next stage's loads stay in flight across the barrier (two steps of
-    # latency instead of one; cold HBM). bk 128 (wt: bk 128), not the bk 256
-    # x256 plain kernel.
+    # WIP cold-robust loads (0: off). Forward (no ds): 1 only, with sw, bk 128
+    # and no grp: a third LDS stage; every wave's DMAs of step j + 2 go out at
+    # the start of step j and each step waits only for step j + 1's (vmcnt =
+    # the DMAs of one step), so the next stage's loads stay in flight across
+    # the barrier (two steps of latency instead of one; cold HBM). ds (with
+    # wt, cs 1, no zf / h1; bk 128, or bk 256 with bx 128): 1 or 2, the ds
+    # cursor walk over 2 + cold_pf LDS stages (look-ahead of 1 + cold_pf).
     cold_pf: int = 0
     # WIP split-C item order (split_c > 1): the walk is piece-major (item u
     # = piece * tiles + tile) and block b is renumbered so each of the 8 XCDs
@@ -670,6 +671,9 @@ def _nxi(spec: FwdFlexMfmaSpec) -> int:
     return 4 if n == 3 else n
 
 
+_PF_RULE = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx"
+
+
 def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
     was_ds = spec.ds
@@ -677,6 +681,13 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "rb: 0..3"
     if spec.rb & 2 and spec.cs != 1:
         return "rb 2: cs 1 only"
+    # the stage-count knobs first: the ds LDS sum below already reads cold_pf
+    if spec.cold_pf not in (0, 1, 2):
+        return "cold_pf: 0, 1 or 2"
+    if spec.cold_pf == 2 and not was_ds:
+        return "cold_pf 2: ds only"
+    if spec.pf not in (0, 1, 2, 3, 4, 5, 6):
+        return _PF_RULE
     if spec.zf and not spec.ds:
         # (checked here: the ds branch below goes on with ds off and zf kept)
         return "zf: needs ds"
@@ -761,7 +772,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.cs not in (1, 2, 4):
         return "cs must be 1, 2 or 4"
     if spec.cs == 2:
-        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or spec.ds or spec.flat:
+        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or was_ds or spec.flat:
             return "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat"
         if (p.KH * p.KW) % 3:
             return (
@@ -787,46 +798,45 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return why
     if spec.xcd not in (False, True, 2, 3):
         return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)"
-    if spec.xcd in (2, 3) and (not spec.sw or spec.ds or spec.zl or spec.cs != 1):
+    if spec.xcd in (2, 3) and (not spec.sw or was_ds or spec.zl or spec.cs != 1):
         return "xcd 2 / 3: sw, cs 1, no ds / zl"
-    if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
-        return "kmaj: needs xcd, no ds, no grp"
+    # kmaj under ds is allowed on purpose: the K-major tile list restarts the
+    # falling-tap phase order at every K tile, so the ds slot reversal no
+    # longer pairs one round's long tiles with the next round's short ones;
+    # kmaj trades that pairing for its weight-stationary L2 walk.
+    if spec.kmaj and (not spec.xcd or spec.grp):
+        return "kmaj: needs xcd, no grp"
     if spec.onchw and (
-        spec.cs == 4 or spec.split_c != 1 or spec.ds or spec.grp or spec.k_tail
+        spec.cs == 4 or spec.split_c != 1 or was_ds or spec.grp or spec.k_tail
     ):
         return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail"
-    if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
+    if spec.sw and (spec.cs != 1 or was_ds or spec.flat or p.KH * p.KW < 3):
         return "sw: cs 1 only, no ds or flat, at least 3 taps"
-    if spec.cold_pf not in (0, 1, 2):
-        return "cold_pf: 0, 1 or 2"
     if spec.cold_pf and was_ds:
         # the ds cursor walk (the pixel tables by item: LA + 2 buffers)
         if not spec.wt or spec.cs != 1 or spec.zf or spec.h1:
             return "cold_pf with ds: wt, cs 1, no zf / h1"
         if spec.bk not in (128, 256) or spec.bk == 256 and spec.bx != 128:
             return "cold_pf with ds: bk 128, or bk 256 with bx 128"
-    elif spec.cold_pf == 2:
-        return "cold_pf 2: ds only"
     elif spec.cold_pf and (not spec.sw or spec.grp or spec.bk != 128):
         # (bk 128: three stages fit; wt keeps its weight stages below 64 KiB)
         return "cold_pf: sw with bk 128 only, no grp"
     if spec.spx and (
-        spec.split_c < 2 or spec.cs != 1 or spec.ds or spec.grp or spec.xcd
+        spec.split_c < 2 or spec.cs != 1 or was_ds or spec.grp or spec.xcd
     ):
         return "spx: split_c > 1, cs 1, no ds, grp or xcd"
-    if spec.hcw and (spec.cs != 2 or (p.KH * p.KW) % 3):
-        return "hcw: cs 2 with a tap count that is a multiple of 3"
+    if spec.hcw and spec.cs != 2:
+        # (cs 2 already needs a tap count that is a multiple of 3)
+        return "hcw: cs 2 only"
     if spec.pf and (
-        spec.pf not in (1, 2, 3, 4, 5, 6)
-        or was_ds
-        or (spec.cs == 1 and (spec.flat or spec.grp or spec.zl or spec.spx))
+        was_ds or (spec.cs == 1 and (spec.flat or spec.grp or spec.zl or spec.spx))
     ):
-        return "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx"
+        return _PF_RULE
     if spec.grp:
         if p.groups < 2:
             return "grp: grouped problems only"
         if (
-            spec.ds
+            was_ds
             or spec.flat
             or spec.k_tail
             or spec.xt8
@@ -855,7 +865,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     ):
         return "xt8: bx 256 / 192, bk 128 / 256, cs 1 only"
     if spec.flat:
-        if spec.c_tail or spec.wt or spec.ds or spec.cs != 1:
+        if spec.c_tail or spec.wt or was_ds or spec.cs != 1:
             return "flat: no c_tail, wt, ds or cs"
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"flat: C {p.total_c} must be a multiple of 8 and not of {_CK}"
@@ -869,7 +879,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.k_tail:
         if KK % 8 == 0:
             return f"k_tail: K {KK} must not be a multiple of 8"
-        if spec.cs != 1 or spec.wt or spec.ds:
+        if spec.cs != 1 or spec.wt or was_ds:
             return "k_tail: no cs, wt or ds"
     elif KK % 8:
         return f"K {KK} must be a multiple of 8 (16-byte output writes)"

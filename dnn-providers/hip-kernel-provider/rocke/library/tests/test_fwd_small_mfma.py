@@ -810,6 +810,78 @@ def test_patch_mode_is_validated_and_default_off():
     )
 
 
+def test_patch_vgpr_estimate_counts_the_loaded_fragments():
+    """Patch mode has no window offsets but holds a tile's B fragments (two
+    8-byte loads per pixel tile and step) from their loads to its MFMAs, and
+    with prefetch the next tile's too: the estimate counts them."""
+    problem = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0)
+    big = dict(patch=True, nt=True, waves_k=1, waves_p=1, out_h=2, out_w=64)
+    big |= dict(tiles_k=8, tiles_p=8)
+    # 256 accumulators + 64 weights + 4 offsets + 64 fragments
+    assert fwd_smallc_mfma_reason(FwdSmallcMfmaSpec(problem=problem, **big)) is None
+    # prefetch: + 64 (the windowed model said 344 here)
+    spec = FwdSmallcMfmaSpec(problem=problem, prefetch=True, tiles_per_block=2, **big)
+    assert fwd_smallc_mfma_reason(spec) == (
+        "~452 VGPRs of accumulators, weights and offsets"
+    )
+
+
+def test_patch_vgpr_estimate_on_both_engines():
+    """The C++ mirror counts the patch fragments alike."""
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+    from kernels.conv.engine_bridge import conv_direct_fwd_smallc_mfma_spec_to_dict
+
+    problem = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0)
+    base = dict(patch=True, waves_k=1, waves_p=1, out_h=2, out_w=64)
+    for knobs in (
+        dict(tiles_k=8, tiles_p=8),
+        dict(tiles_k=8, tiles_p=8, tiles_per_block=2, prefetch=True),
+        dict(tiles_k=8, tiles_p=4, tiles_per_block=4, prefetch=True),
+    ):
+        spec = FwdSmallcMfmaSpec(problem=problem, **(base | knobs))
+        why = fwd_smallc_mfma_reason(spec)
+        ok, why_cpp, *_ = eng.conv_direct_fwd_smallc_mfma_describe(
+            conv_direct_fwd_smallc_mfma_spec_to_dict(spec), "gfx950"
+        )
+        assert ok == (why is None), (knobs, why, why_cpp)
+        assert why is None or why_cpp == why, (knobs, why, why_cpp)
+
+
+@pytest.mark.parametrize(
+    "prob, knobs, expect",
+    (
+        # K % 8 (quad too: each 16-byte store is masked on its own) and
+        # tiles_k % 2 (quad: 4)
+        (dict(K=68, KH=4, S=4, C=3), dict(tiles_k=2), "K % 8"),
+        (dict(K=68, KH=4, S=4, C=3), dict(tiles_k=4, quad=True), "K % 8"),
+        (
+            dict(K=64, KH=4, S=4, C=3),
+            dict(tiles_k=2, quad=True),
+            "tiles_k % 2 (quad: 4)",
+        ),
+        (dict(K=64, KH=4, S=4, C=3), dict(tiles_k=3), "tiles_k % 2"),
+        # KH*KW*C % 8 (which also implies KW*C % 4 for the square patch problems)
+        (dict(K=64, KH=3, S=3, C=4), dict(tiles_k=2), "KH*KW*C % 8"),
+        (dict(K=64, KH=2, S=2, C=1), dict(tiles_k=2), "KH*KW*C % 8"),
+    ),
+)
+def test_patch_mode_refuses_misaligned_k_and_channel_runs(prob, knobs, expect):
+    problem = _cpu_problem(N=1, H=64, W=64, PAD=0, **prob)
+    knobs = dict(patch=True, out_h=2, out_w=64) | knobs
+    why = fwd_smallc_mfma_reason(FwdSmallcMfmaSpec(problem=problem, **knobs))
+    assert why is not None and "patch mode needs" in why and expect in why, why
+    # the aligned neighbour of each row is accepted
+    ok = _cpu_problem(N=1, H=64, W=64, PAD=0, K=64, KH=4, S=4, C=3)
+    assert (
+        fwd_smallc_mfma_reason(
+            FwdSmallcMfmaSpec(
+                problem=ok, patch=True, tiles_k=4, out_h=2, out_w=64, quad=True
+            )
+        )
+        is None
+    )
+
+
 def test_small_mfma_is_served_from_the_cache(tmp_path):
     """The small-C stems and the small-K layers get their MFMA kernels from a
     gfx950 cache, with the launch the knobs make on the request; a filter or a
@@ -935,6 +1007,19 @@ _PATCH_CASES = (
             tiles_per_block=3,
             prefetch=True,
         ),
+    ),
+    # W * C odd (C 3, W 67, H 37: neither a multiple of the stride): every
+    # other input row starts 2 bytes past an 8-byte boundary, so the 8-byte
+    # fragment loads run unaligned; the dropped last column and row are read
+    # by no patch.
+    (
+        dict(N=2, H=37, W=67, K=64, KH=4, S=4, PAD=0),
+        dict(patch=True, tiles_k=2, out_h=2, out_w=64),
+    ),
+    # quad with K % 16 != 0 (K 72: the last 16-channel run half past K)
+    (
+        dict(N=1, H=37, W=67, K=72, KH=4, S=4, PAD=0, dtype="fp16"),
+        dict(patch=True, quad=True, tiles_k=4, out_h=2, out_w=64),
     ),
 )
 _SMALLK_CASES = (

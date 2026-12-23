@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDirectProblem.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
 /// @file ConvFlexGeometry.hpp
@@ -28,11 +31,14 @@
 ///  - forward: direct_fwd_flex_mfma (no wt) on the forward problem, forward ABI; split_c > 1
 ///    writes fp32 slabs [split_c, N, Ho, Wo, K] that direct_split_reduce folds into Y
 ///    over the same problem;
-///  - strided dgrad: direct_dgrad_flex_mfma (ds, wt) on the dgrad problem, dgrad ABI, one
-///    launch (split_c 1: _dgrad_flex_plan);
-///  - stride-1 dgrad via forward: direct_fwd_flex_mfma with wt on the dgrad's transposed
-///    problem (dgrad_4c_transposed_problem), forward ABI, reading the dgrad's own KRSC
-///    filter (dgrad_via_fwd_plans, split_c 1).
+///  - strided dgrad: direct_dgrad_flex_mfma (ds) on the dgrad problem, dgrad ABI
+///    (_dgrad_flex_plan): the conv alone with wt; without wt the filter transpose first
+///    (direct_dgrad_transpose_rtc); split_c > 1 writes fp32 slabs that direct_split_reduce
+///    folds into dX last;
+///  - stride-1 dgrad via forward: direct_fwd_flex_mfma on the dgrad's transposed problem
+///    (dgrad_4c_transposed_problem), forward ABI (dgrad_via_fwd_plans): with wt reading the
+///    dgrad's own KRSC filter, without wt the transposed filter (its own transpose launch,
+///    or the engine's merged prep flip).
 ///
 /// An instance's descriptor names the kernel by its rocKE label (instance_id, layout NCHW,
 /// kernel_family KERNEL_FAMILY); the label is parsed by conv_nchw_native::parseLabel.
@@ -43,8 +49,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_flex
 using conv_nchw_native::Label;
 
 /// kernel_family of a flex instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC direct,
-/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py).
-constexpr int64_t KERNEL_FAMILY = 3;
+/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py): the label family's
+/// shared value, layout NCHW.
+constexpr int64_t KERNEL_FAMILY = conv_nchw_native::KERNEL_FAMILY_DIRECT_LABEL;
 constexpr int64_t WAVE_SIZE = 64;
 /// FwdFlexMfmaSpec.threads_per_block: 8 waves.
 constexpr int64_t THREADS = 8 * WAVE_SIZE;
@@ -52,7 +59,9 @@ constexpr int64_t THREADS = 8 * WAVE_SIZE;
 constexpr int64_t PERSIST = 256;
 /// _CK: channels per reduction chunk.
 constexpr int64_t CHUNK = 64;
-constexpr int64_t I32_MAX = 2147483647;
+using conv_aot::I32_MAX;
+/// Python DIV_MAX: the kernel's runtime divisors (Ho * Wo, Wo) are exact below 2^24 only.
+constexpr int64_t DIV_MAX = int64_t{1} << 24;
 /// ZF_BITS: the zf epilogue's dX pixel index bits.
 constexpr int64_t ZF_BITS = 26;
 /// ZL_PX: phase pixels of a zl light zero unit.
@@ -72,7 +81,10 @@ struct Instance
     int64_t splitC = 1;
     int64_t bx = 256;
     int64_t cs = 1;
-    bool xcd = false;
+    /// xcd: 0 off, 1 the XCD-local tile walk, 2 contiguous XCD runs, 3 the walk without
+    /// the rotation (FwdFlexMfmaSpec.xcd: False, True, 2 or 3); the item order only, no
+    /// effect on the geometry, the grid or the workspace.
+    int64_t xcd = 0;
     bool kmaj = false;
     bool cTail = false;
     bool wt = false;
@@ -134,25 +146,38 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.integer("split_c", instance.splitC);
     read.integer("bx", instance.bx);
     read.integer("cs", instance.cs);
-    read.flag("xcd", instance.xcd);
+    read.flagOrInteger("xcd", instance.xcd);
     read.flag("kmaj", instance.kmaj);
     read.flag("c_tail", instance.cTail);
     read.flag("wt", instance.wt);
     read.flag("h1", instance.h1);
     read.flag("zf", instance.zf);
-    read.integer("zl", instance.zl);
+    read.integer("zl", instance.zl, 0);
     read.flag("k_tail", instance.kTail);
     read.flag("flat", instance.flat);
     read.flag("xt8", instance.xt8);
     read.flag("grp", instance.grp);
     read.flag("sw", instance.sw);
     read.flag("onchw", instance.onchw);
-    read.integer("rb", instance.rb);
-    read.integer("cold_pf", instance.coldPf);
+    read.integer("rb", instance.rb, 0);
+    read.integer("cold_pf", instance.coldPf, 0);
     read.flag("spx", instance.spx);
     read.flag("hcw", instance.hcw);
-    read.integer("pf", instance.pf);
+    read.integer("pf", instance.pf, 0);
     if(!read.complete())
+    {
+        return std::nullopt;
+    }
+    // The closed value sets of fwd_flex_mfma_reason's spec rules (bk and bx are divisors
+    // of items(), split_c the slab count): a descriptor outside them is malformed.
+    const auto in = [](int64_t value, std::initializer_list<int64_t> set) {
+        return std::find(set.begin(), set.end(), value) != set.end();
+    };
+    if(!in(instance.bk, {64, 128, 192, 256}) || !in(instance.bx, {128, 192, 256})
+       || (instance.bx == 128 && instance.bk == 64) || !in(instance.cs, {1, 2, 4})
+       || instance.splitC < 1 || instance.zl < 0 || instance.pf < 0 || instance.pf > 6
+       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2
+       || instance.xcd < 0 || instance.xcd > 3)
     {
         return std::nullopt;
     }
@@ -160,53 +185,13 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     return instance;
 }
 
-/// rocKE's DirectConvProblem: C and K per group, one stride, a column padding.
-struct DirectProblem
-{
-    int64_t n;
-    int64_t h;
-    int64_t w;
-    int64_t groups;
-    int64_t cpg;
-    int64_t kpg;
-    int64_t kh;
-    int64_t kw;
-    int64_t padH;
-    int64_t padW;
-    int64_t stride;
-    int64_t dilH;
-    int64_t dilW;
-
-    int64_t totalC() const
-    {
-        return groups * cpg;
-    }
-    int64_t totalK() const
-    {
-        return groups * kpg;
-    }
-    int64_t ho() const
-    {
-        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, stride) + 1;
-    }
-    int64_t wo() const
-    {
-        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, stride) + 1;
-    }
-    static int64_t floorDiv(int64_t a, int64_t b)
-    {
-        const auto q = a / b;
-        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
-    }
-};
+using conv_nchw_native::DirectProblem;
+using conv_nchw_native::directProblem;
 
 namespace detail
 {
 
-inline int64_t ceilDiv(int64_t a, int64_t b)
-{
-    return (a + b - 1) / b;
-}
+using conv_aot::ceilDiv;
 
 /// One axis of ds_phases: per output phase a < st, (taps t, input offset pa).
 inline std::vector<std::pair<int64_t, int64_t>> axisPhases(int64_t n, int64_t pad, int64_t st)
@@ -237,7 +222,10 @@ struct Phases
         {
             for(const auto& c : cols)
             {
-                count += !zf || r.first * c.first > 0;
+                if(!zf || r.first * c.first > 0)
+                {
+                    ++count;
+                }
             }
         }
         return count;
@@ -289,7 +277,7 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
             {
                 return false;
             }
-            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd || s.kTail))
+            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd != 0 || s.kTail))
             {
                 return false;
             }
@@ -321,7 +309,7 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
                 }
             }
         }
-        if(p.ho() < 1 || p.wo() < 1)
+        if(p.ho() < 1 || p.wo() < 1 || p.wo() >= DIV_MAX)
         {
             return false;
         }
@@ -406,6 +394,11 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
     {
         return false;
     }
+    // Ho * Wo and Wo are runtime divisors (_Div): exact below 2^24 only.
+    if(p.ho() * p.wo() >= DIV_MAX)
+    {
+        return false;
+    }
     const auto nx = p.n * p.ho() * p.wo();
     if(2 * p.n * p.h * p.w * totalC > I32_MAX || 2 * nx * p.totalK() > I32_MAX
        || 2 * p.totalK() * p.kh * p.kw * totalC > I32_MAX
@@ -416,14 +409,10 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
     return workspaceBytes(s, p, false) <= I32_MAX;
 }
 
-/// identity_supports_problem's baked capabilities (filter, padding, stride, dilation,
-/// channels per group; one stride for both axes).
+/// identity_supports_problem's baked capabilities (conv_nchw_native::capsServe).
 inline bool capsServe(const Label& label, const DirectProblem& p)
 {
-    const auto& c = label.caps;
-    return c.kh == p.kh && c.kw == p.kw && c.strideH == p.stride && c.strideW == p.stride
-           && c.dilH == p.dilH && c.dilW == p.dilW && c.padH == p.padH && c.padW == p.padW
-           && (c.cpg == 0 || c.cpg == p.cpg) && (c.kpg == 0 || c.kpg == p.kpg);
+    return conv_nchw_native::capsServe(label.caps, p);
 }
 
 /// FwdFlexMfmaSpec.items().
@@ -473,35 +462,6 @@ struct Plan
     int64_t transposeBytes = 0;
 };
 
-/// The forward problem of a graph (hipDNN terms: totals over the groups; dgrad: H / W are
-/// dX's), as DirectConvProblem holds it, or nullopt for two strides.
-inline std::optional<DirectProblem> directProblem(conv_nchw_native::Problem p)
-{
-    // One input row, a one-row filter and no row padding: the row stride is moot (one
-    // output row for any stride), so a two-stride 1-D problem takes its column stride.
-    if(p.h == 1 && p.kh == 1 && p.padH == 0)
-    {
-        p.strideH = p.strideW;
-    }
-    if(p.strideH != p.strideW || p.groups < 1 || p.c % p.groups != 0 || p.k % p.groups != 0)
-    {
-        return std::nullopt;
-    }
-    return DirectProblem{p.n,
-                         p.h,
-                         p.w,
-                         p.groups,
-                         p.c / p.groups,
-                         p.k / p.groups,
-                         p.kh,
-                         p.kw,
-                         p.padH,
-                         p.padW,
-                         p.strideH,
-                         p.dilH,
-                         p.dilW};
-}
-
 namespace detail
 {
 
@@ -535,11 +495,12 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
 
 } // namespace detail
 
-/// The forward plan of a forward-direction instance (no ds, no wt) on @p problem.
+/// The forward plan of a forward-direction instance (no ds, wt or onchw) on @p problem.
 inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Problem& problem)
 {
     const auto p = directProblem(problem);
-    if(s.ds || s.wt || !p)
+    // ds, wt and onchw kernels are dgrad forms (dgradPlan): onchw stores its output NCHW.
+    if(s.ds || s.wt || s.onchw || !p)
     {
         return std::nullopt;
     }
@@ -550,14 +511,21 @@ namespace detail
 {
 
 /// The filter transpose a dgrad instance without wt launches first (direct_dgrad_transpose_rtc
-/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256).
-inline void addTranspose(Plan& plan, const DirectProblem& p)
+/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256); false when its
+/// grid y (kpg tiles) or z (cpg tiles) passes the hardware cap.
+inline bool addTranspose(Plan& plan, const DirectProblem& p)
 {
-    plan.transposeGrid
-        = std::array<int64_t, 3>{p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    const std::array<int64_t, 3> grid{
+        p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    if(grid[1] > conv_aot::HIP_GRID_YZ_MAX || grid[2] > conv_aot::HIP_GRID_YZ_MAX)
+    {
+        return false;
+    }
+    plan.transposeGrid = grid;
     plan.transposeBlock = 256;
     plan.transposeArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
     plan.transposeBytes = 2 * p.totalC() * p.kh * p.kw * p.kpg;
+    return true;
 }
 
 } // namespace detail
@@ -592,28 +560,11 @@ inline std::optional<Plan>
             blocks += detail::ceilDiv(nxp, ZL_PX);
         }
         plan.grid = {std::min(blocks, PERSIST), 1, 1};
-        const auto ho = p->ho();
-        const auto wo = p->wo();
         const auto c = p->totalC();
-        const auto k = p->totalK();
-        const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-        plan.kernargs = {i32(p->n),
-                         i32(p->h),
-                         i32(p->w),
-                         i32(ho),
-                         i32(wo),
-                         i32(p->groups),
-                         i32(c),
-                         i32(k),
-                         i32(ho * wo * k),
-                         i32(wo * k),
-                         i32(k),
-                         i32(p->h * p->w * c),
-                         i32(p->w * c),
-                         i32(c)};
-        if(!s.wt)
+        plan.kernargs = conv_nchw_native::dgradKernargs(*p);
+        if(!s.wt && !detail::addTranspose(plan, *p))
         {
-            detail::addTranspose(plan, *p);
+            return std::nullopt;
         }
         if(s.splitC > 1)
         {
@@ -632,25 +583,13 @@ inline std::optional<Plan>
     {
         return std::nullopt;
     }
-    // dgrad_4c_transposed_problem: H = Ho, W = Wo, cpg' = kpg, kpg' = cpg, the flipped
-    // padding dil (KH - 1) - PAD per axis.
-    const DirectProblem t{p->n,
-                          p->ho(),
-                          p->wo(),
-                          p->groups,
-                          p->kpg,
-                          p->cpg,
-                          p->kh,
-                          p->kw,
-                          p->dilH * (p->kh - 1) - p->padH,
-                          p->dilW * (p->kw - 1) - p->padW,
-                          1,
-                          p->dilH,
-                          p->dilW};
-    if(t.padH < 0 || t.padW < 0 || p->ho() < 1 || p->wo() < 1)
+    // dgrad_4c_transposed_problem (conv_nchw_native::dgradTransposedProblem, stride 1 here).
+    const auto transposed = conv_nchw_native::dgradTransposedProblem(*p);
+    if(!transposed)
     {
         return std::nullopt;
     }
+    const auto& t = *transposed;
     // dgrad_via_fwd_plans takes the tiled transpose only on channel counts of 8s (the
     // engine ships no other)
     if(prepFlip && (s.wt || s.splitC != 1 || p->groups != 1))
@@ -662,9 +601,9 @@ inline std::optional<Plan>
         return std::nullopt;
     }
     auto plan = detail::forwardOn(s, t);
-    if(plan && !s.wt && !prepFlip)
+    if(plan && !s.wt && !prepFlip && !detail::addTranspose(*plan, *p))
     {
-        detail::addTranspose(*plan, *p);
+        return std::nullopt;
     }
     return plan;
 }

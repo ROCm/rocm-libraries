@@ -42,8 +42,9 @@ def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32, N=2):
 # grid specs of the coverage knobs (w_tail, c_tail, c_mask, grouped, dilation,
 # wide halos, row_bands, per-axis padding), one per feature combination
 # (``P`` is the whole problem); 66..68 are rejected by both engines.
-# Configs 69..75 are w_kcyx; 76..81 the tap_gemm kernel (stride 2, C <= 4,
-# chunked and column-group forms), 82..85 its refusals.
+# Configs 69..77 are w_kcyx (76, 77 rejected by both engines); 78..83 the
+# tap_gemm kernel (stride 2, C <= 4, chunked and column-group forms), 84..87 its
+# refusals.
 _CONFIGS = [
     # 0: baseline fp16 3x3 s1 p1, default knobs.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16"),
@@ -1224,7 +1225,50 @@ _CONFIGS = [
         ck=16,
         tile_c=32,
     ),
-    # 76: fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row).
+    # 76: rejected by both engines: w_kcyx with c_mask.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=64,
+            kpg=3,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+        atom="32x32x8",
+        ck=8,
+        c_mask=True,
+    ),
+    # 77: rejected by both engines: w_kcyx with C * KH * KW % 8 != 0.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+    ),
+    # 78: fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row).
     dict(
         P=dict(
             N=2,
@@ -1250,7 +1294,7 @@ _CONFIGS = [
         tile_i=4,
         tile_j=64,
     ),
-    # 77: bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row).
+    # 79: bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1277,7 +1321,7 @@ _CONFIGS = [
         tile_j=64,
         w_tail=True,
     ),
-    # 78: fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row).
+    # 80: fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1305,7 +1349,7 @@ _CONFIGS = [
         tg_ng=1,
         tg_kchunks=2,
     ),
-    # 79: bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row).
+    # 81: bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1332,7 +1376,7 @@ _CONFIGS = [
         tile_j=64,
         tg_ng=1,
     ),
-    # 80: fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks).
+    # 82: fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks).
     dict(
         P=dict(
             N=1,
@@ -1358,7 +1402,7 @@ _CONFIGS = [
         tile_i=2,
         tile_j=16,
     ),
-    # 81: fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail.
+    # 83: fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail.
     dict(
         P=dict(
             N=1,
@@ -1387,7 +1431,7 @@ _CONFIGS = [
         tg_kchunks=2,
         w_tail=True,
     ),
-    # 82: rejected by both engines: tap_gemm 3 on a C 4 problem.
+    # 84: rejected by both engines: tap_gemm 3 on a C 4 problem.
     dict(
         P=dict(
             N=1,
@@ -1413,7 +1457,7 @@ _CONFIGS = [
         tile_i=4,
         tile_j=64,
     ),
-    # 83: rejected by both engines: tg_ng without tap_gemm.
+    # 85: rejected by both engines: tg_ng without tap_gemm.
     dict(
         P=dict(
             N=1,
@@ -1435,7 +1479,7 @@ _CONFIGS = [
         tile_j=64,
         tg_ng=1,
     ),
-    # 84: rejected by both engines: tap_gemm at stride 1.
+    # 86: rejected by both engines: tap_gemm at stride 1.
     dict(
         P=dict(
             N=1,
@@ -1461,7 +1505,7 @@ _CONFIGS = [
         tile_i=4,
         tile_j=64,
     ),
-    # 85: rejected by both engines: tap_gemm with w_kcyx.
+    # 87: rejected by both engines: tap_gemm with w_kcyx.
     dict(
         P=dict(
             N=1,

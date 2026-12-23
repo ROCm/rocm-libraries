@@ -168,6 +168,35 @@ _FWD_ROWS = [
     ("bx192_bk128", dict(C=512, K=96), dict(bx=192, bk=128)),
     ("bx192_xt8", dict(C=512, K=96), dict(bx=192, bk=256, xt8=True)),
     ("bx192_split2_sw", dict(C=512, K=96), dict(bx=192, bk=256, split_c=2, sw=True)),
+    # bx 192 with the channel tails, the flattened reduction and cold_pf (three
+    # 64-pixel DMA rows per wave, the offset table padded to four)
+    ("bx192_flat", dict(C=200, K=96), dict(bx=192, bk=128, flat=True)),
+    ("bx192_c_tail", dict(C=200, K=96), dict(bx=192, bk=256, c_tail=True)),
+    ("bx192_k_tail", dict(C=512, K=36), dict(bx=192, bk=128, k_tail=True)),
+    ("bx192_cold_pf1_sw", dict(C=512, K=96), dict(bx=192, bk=128, sw=True, cold_pf=1)),
+    # knob combinations the gfx950 conv packs ship (their labels' knobs on small
+    # problems); spx at split_c 4 / 5 with an item count off a multiple of 8, so
+    # the XCD remap is not the identity
+    (
+        "bx192_xt8_sw_split8",
+        dict(C=512, K=96),
+        dict(bx=192, bk=256, split_c=8, sw=True, xt8=True),
+    ),
+    ("spx_split4_sw", dict(C=512, K=96), dict(split_c=4, sw=True, spx=True)),
+    ("spx_split5_sw", dict(C=320, K=96), dict(split_c=5, sw=True, spx=True)),
+    (
+        "hcw_pf5_split4",
+        dict(C=512, K=96),
+        dict(bx=128, cs=2, hcw=True, pf=5, split_c=4),
+    ),
+    ("rb1_cs4_split4", dict(C=512, K=96), dict(bx=128, bk=128, cs=4, rb=1, split_c=4)),
+    # spx past one round of the persistent grid: 260 items on 256 blocks (four
+    # full XCD runs of 32 and a partial last round of 4 in the dealt order)
+    (
+        "spx_split5_sw_multi_round",
+        dict(N=4, H=40, W=41, C=320, K=512),
+        dict(split_c=5, sw=True, spx=True),
+    ),
 ]
 
 # Own-filter rows (wt): the kernel reads a dgrad's filter as it is, so these
@@ -185,6 +214,12 @@ _WT_ROWS = [
     ("pf6_bk128", dict(C=512, K=96), dict(pf=6, wt=True, bk=128)),
     ("wt_split3", dict(C=192), dict(bk=192, wt=True, split_c=3)),
     ("wt_bx128", dict(), dict(bx=128, bk=128, wt=True)),
+    ("wt_bx192", dict(C=512, K=96), dict(bx=192, bk=256, wt=True)),
+    (
+        "wt_bx192_cold_pf1_sw",
+        dict(C=512, K=96),
+        dict(bx=192, bk=128, sw=True, wt=True, cold_pf=1),
+    ),
     ("wt_xt8_c_tail", dict(C=200), dict(wt=True, xt8=True, c_tail=True)),
     ("wt_xt8_sw_xcd", dict(), dict(wt=True, xt8=True, sw=True, xcd=True)),
     (
@@ -202,6 +237,22 @@ _WT_ROWS = [
         dict(C=128, K=256, groups=2),
         dict(bx=128, grp=True, sw=True, wt=True),
     ),
+    # shipped label combinations (see _FWD_ROWS)
+    (
+        "spx_split4_sw_xt8",
+        dict(C=512, K=96),
+        dict(split_c=4, sw=True, wt=True, xt8=True, spx=True),
+    ),
+    (
+        "spx_split5_sw_cold_pf1",
+        dict(C=320, K=96),
+        dict(bk=128, split_c=5, sw=True, wt=True, cold_pf=1, spx=True),
+    ),
+    (
+        "cold_pf1_xt8_sw_dil1x3",
+        dict(C=128, K=96, KH=1, KW=11, PAD=0, pad_w=15, dil=(1, 3)),
+        dict(bk=128, sw=True, wt=True, xt8=True, cold_pf=1),
+    ),
 ]
 
 # Stride-1 dgrad rows through the forward kernel after the tiled filter
@@ -217,11 +268,27 @@ _TRANSPOSED_ROWS = [
 # Strided dgrad in one launch (ds): (id, DGRAD problem kwargs, knobs). The
 # problem is the dgrad's: H / W are dX's, cpg is dX's channels, kpg dY's.
 _DS_ROWS = [
+    (
+        "s2_3x3_wt_xcd_kmaj",
+        dict(stride=2, C=256, K=128),
+        dict(bx=128, bk=128, wt=True, xcd=True, kmaj=True),
+    ),
     ("s2_3x3_wt", dict(stride=2, C=256, K=128), dict(bx=128, bk=128, wt=True)),
     (
         "s2_3x3_wt_cold_pf1",
         dict(stride=2, C=128, K=128),
         dict(wt=True, bk=128, cold_pf=1),
+    ),
+    # cold_pf 1 on the 128-pixel tile, with bk 128 and with bk 256
+    (
+        "s2_3x3_wt_bx128_cold_pf1",
+        dict(stride=2, C=256, K=128),
+        dict(wt=True, bx=128, bk=128, cold_pf=1),
+    ),
+    (
+        "s2_3x3_wt_bx128_bk256_cold_pf1",
+        dict(stride=2, C=256, K=128),
+        dict(wt=True, bx=128, bk=256, cold_pf=1),
     ),
     (
         "s2_3x3_wt_bx128_cold_pf2",
@@ -418,12 +485,107 @@ def test_knob_class_reasons():
         problem=_problem(C=256, K=128), ds=True, wt=True
     )
     assert "LDS" in why(problem=_problem(KH=7, KW=7, PAD=3))
+    # spx under ds: the ds branch resets spec.ds before the spx rule, which must
+    # still see it (else the spec builds as ..._wt_ds_spx)
+    strided = _problem(C=256, K=128, stride=2)
+    assert why(problem=strided, ds=True, wt=True, split_c=2) is None
+    assert "spx: split_c > 1, cs 1, no ds" in (
+        why(problem=strided, ds=True, wt=True, split_c=2, spx=True) or ""
+    )
+    # the other rules after the ds branch: each names ds, and each must see it
+    assert "flat: no c_tail, wt, ds or cs" in (
+        why(problem=_problem(C=128, K=200, stride=2), ds=True, bk=128, flat=True) or ""
+    )
+    assert "k_tail: no cs, wt or ds" in (
+        why(problem=_problem(C=36, K=128, stride=2), ds=True, bk=128, k_tail=True) or ""
+    )
+    assert "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat" in (
+        why(problem=strided, ds=True, wt=True, cs=2, bx=128) or ""
+    )
+    assert "xcd 2 / 3: sw, cs 1, no ds / zl" in (
+        why(problem=strided, ds=True, wt=True, xcd=2, sw=True) or ""
+    )
+    assert "sw: cs 1 only, no ds or flat" in (
+        why(problem=strided, ds=True, wt=True, sw=True) or ""
+    )
+    # kmaj only reorders the items: a ds spec takes it (a GPU row below)
+    assert why(problem=strided, ds=True, wt=True, xcd=True, kmaj=True) is None
     assert why(arch="gfx942") == (
         "fwd_flex_mfma needs the 16-byte LDS DMA (absent on gfx942)"
     )
     assert why(arch="gfx1250") == "fwd_flex_mfma is a wave64 MFMA kernel"
     with pytest.raises(ValueError, match="invalid FwdFlexMfmaSpec"):
         build_fwd_flex_mfma(FwdFlexMfmaSpec(problem=base, bk=96), arch="gfx950")
+
+
+_PF_RULE = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx"
+_BX192_RULE = "bx 192: cs 1 and bk 128 / 256 only, no ds, grp or zl"
+_STRIDED = dict(C=256, K=128, stride=2)
+
+# (id, problem kwargs, knobs, the exact reason): the rules of rb, cold_pf, hcw,
+# pf and bx 192, each on the spec that reaches it first. ds rows (ds=True) also
+# pin the was_ds half of a rule: the ds branch validates the forward over dY
+# with ds off. The C++ mirror pins the same texts
+# (conv_direct_fwd_flex_mfma_host.cpp, test_stage_knob_refusals).
+_STAGE_KNOB_REFUSALS = [
+    ("rb 4", dict(), dict(rb=4), "rb: 0..3"),
+    ("rb -1", dict(), dict(rb=-1), "rb: 0..3"),
+    ("rb 2 cs 2", dict(), dict(rb=2, cs=2, bx=128), "rb 2: cs 1 only"),
+    ("cold_pf 3", dict(), dict(cold_pf=3), "cold_pf: 0, 1 or 2"),
+    ("cold_pf -1", dict(), dict(cold_pf=-1), "cold_pf: 0, 1 or 2"),
+    # (checked before the LDS sum, which already reads cold_pf)
+    ("cold_pf 3 ds", _STRIDED, dict(ds=True, wt=True, cold_pf=3), "cold_pf: 0, 1 or 2"),
+    ("cold_pf 2 sw", dict(), dict(cold_pf=2, sw=True, bk=128), "cold_pf 2: ds only"),
+    ("cold_pf 2 bk 256", dict(), dict(cold_pf=2), "cold_pf 2: ds only"),
+    (
+        "cold_pf 1 ds without wt",
+        _STRIDED,
+        dict(ds=True, cold_pf=1, bx=128, bk=128),
+        "cold_pf with ds: wt, cs 1, no zf / h1",
+    ),
+    (
+        "cold_pf 1 without sw",
+        dict(),
+        dict(cold_pf=1, bk=128),
+        "cold_pf: sw with bk 128 only, no grp",
+    ),
+    (
+        "cold_pf 1 sw bk 256",
+        dict(),
+        dict(cold_pf=1, sw=True, bx=128),
+        "cold_pf: sw with bk 128 only, no grp",
+    ),
+    ("hcw cs 1", dict(), dict(hcw=True), "hcw: cs 2 only"),
+    ("hcw cs 4", dict(C=256), dict(hcw=True, cs=4, bx=128, bk=128), "hcw: cs 2 only"),
+    ("pf 7", dict(), dict(pf=7), _PF_RULE),
+    ("pf -1", dict(), dict(pf=-1), _PF_RULE),
+    ("pf 7 ds", _STRIDED, dict(ds=True, wt=True, pf=7), _PF_RULE),
+    ("pf 1 ds", _STRIDED, dict(ds=True, wt=True, pf=1), _PF_RULE),
+    ("pf 1 flat", dict(C=200), dict(pf=1, flat=True, bk=128), _PF_RULE),
+    ("pf 1 spx", dict(C=256), dict(pf=1, split_c=2, spx=True), _PF_RULE),
+    ("bx 192 cs 2", dict(), dict(bx=192, cs=2, bk=256), _BX192_RULE),
+    ("bx 192 bk 64", dict(), dict(bx=192, bk=64), _BX192_RULE),
+    ("bx 192 ds", _STRIDED, dict(ds=True, wt=True, bx=192, bk=128), _BX192_RULE),
+]
+
+
+@pytest.mark.parametrize(
+    "pkw,knobs,want",
+    [r[1:] for r in _STAGE_KNOB_REFUSALS],
+    ids=[r[0] for r in _STAGE_KNOB_REFUSALS],
+)
+def test_stage_knob_reasons(pkw, knobs, want):
+    spec = FwdFlexMfmaSpec(problem=_problem(**pkw), **knobs)
+    assert fwd_flex_mfma_reason(spec) == want
+
+
+def test_cpp_mirror_pins_the_step_schedule_constants():
+    """The C++ mirror implements EPI_CONC and K2_DMIX at these values only (named
+    constants plus a static_assert in conv_direct_fwd_flex_mfma.cpp): keep them."""
+    import kernels.common.conv_direct_fwd_flex_mfma as flex
+
+    assert flex.EPI_CONC is True
+    assert flex.K2_DMIX == 3
 
 
 def test_geometry_of_the_tile_classes():
@@ -1040,6 +1202,11 @@ def test_onchw_rows_are_valid():
             assert fwd_flex_mfma_reason(spec) is None, (pkw, knobs)
     bad = FwdFlexMfmaSpec(problem=_problem(C=512, K=96), onchw=True, split_c=2)
     assert fwd_flex_mfma_reason(bad) is not None
+    # the ds branch resets spec.ds before the onchw rule, which must still see it
+    ds_onchw = FwdFlexMfmaSpec(
+        problem=_problem(C=256, K=128, stride=2), ds=True, wt=True, onchw=True
+    )
+    assert "onchw" in (fwd_flex_mfma_reason(ds_onchw) or "")
 
 
 @pytest.mark.gpu

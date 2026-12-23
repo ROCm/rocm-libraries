@@ -244,20 +244,27 @@ extern "C" {
  *     rocke_direct_nchw_dw_fwd_spec_t / rocke_direct_nchw_dw_dgrad_spec_t
  *     gained dot2 and mfma, at their ends, in their old tail padding: sizes
  *     unchanged, but an old caller leaves those bytes unset.
- * 36: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
+ * 36: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
+ *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
+ *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
+ *     gained ws_store at its end (after prefetch_global_regs), which changes
+ *     their sizes.
+ * 37: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
+ *     pp_depth at its end (after grouped), which changes its size; new
+ *     entry points rocke_build_nchw_stem_phase_split / _gather and
+ *     rocke_build_nchw_subsample / _scatter (and their _new / _kernel_name /
+ *     _spec_default forms).
+ * 38: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
  *     rocke_fwd_rr_mfma_spec_t gained wt8, rocke_fwd_rr_wfmt_spec_t gained t8
  *     and rocke_fwd_smallc_mfma_spec_t gained patch, nt and quad, all at their
  *     ends, which changes their sizes; rocke_dgrad_smallc_mfma_spec_t is new.
- * 37: taken by the sibling wgrad change (rocke_direct_wgrad_tiled_spec_t,
- *     rocke_implicit_gemm_conv_wgrad_spec_t).
- * 38: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained
+ * 39: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained
  *     out_nchw at their end (after dtl), and rocke_cshuffle_epilogue_t gained
  *     m_major_vec and m_major_x at its end (after no_alias), which changes
  *     their sizes.
- * 39: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
- *     its end (after w_kcyx), which changes its size;
- *     rocke_nchw_subsample_spec_t and rocke_nchw_scatter_spec_t are new. */
-#define ROCKE_ABI_VERSION 39
+ * 40: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
+ *     its end (after w_kcyx), which changes its size. */
+#define ROCKE_ABI_VERSION 40
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

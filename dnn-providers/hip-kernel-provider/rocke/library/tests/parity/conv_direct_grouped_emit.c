@@ -35,7 +35,8 @@
  * shapes, from index 461 the rocke_dw_wgrad_mfma_spec_t adir form, from
  * index 464 the spatial dot2 configs with dgrad and row_tile, indices
  * 467..496 unassigned, from index 497 the tiled wgrad pp_sched and pk16 split
- * cap configs, indices 506..526 unassigned, and from index 527 the helpers of
+ * cap configs, from index 506 the later tiled wgrad knobs, from index 535 more
+ * of them (mostly refusals), and from index 527 the helpers of
  * the flex kernels) identically to the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
@@ -206,17 +207,21 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define DW_ADIR_CFG_BASE 461
 /* Spatial dot2 with dgrad and/or row_tile (gfx950), past the adir block. */
 #define SPATIAL_DOT2_CFG_BASE 464
-/* Indices 467..496 and 506..526 are unassigned; both engines refuse them (a
+/* Indices 467..496 are unassigned; both engines refuse them (a
  * builder refusal, not "unknown config", which ends the family). */
 /* The first unassigned block starts past the dot2 configs. */
 #define RESERVED_END_CFG_BASE 467
 /* Tiled wgrad pp_sched and the pk16 split cap follow the unassigned indices. */
 #define WGRAD_PPS_CFG_BASE 497
-/* First index past the pp_sched block (497..505). */
-#define WGRAD_PPS_END 506
+/* The later tiled wgrad knobs (seg_tail, kpad, cw, acc2, lds_acc, sflush,
+ * ndy, ndyw, q2t, sf_rot, sf_per) follow the pp_sched block (497..505). */
+#define WGRAD_KNOB_CFG_BASE 506
 /* The flex kernels' helpers (tiled weight transpose, split-C folds of the flex
  * split degrees, two tiled transposes to reject) follow the unassigned indices. */
 #define FLEX_HELPER_CFG_BASE 527
+/* More tiled wgrad knob configs, mostly refusals, follow the flex helpers
+ * (527..534). */
+#define WGRAD_KNOB2_CFG_BASE 535
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3298,6 +3303,248 @@ static int make_wgrad_pps_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* The q_groups 2 ping-pong of the knob configs: q_groups 2, pingpong,
+ * waves_k 2, wave_k16 1, prefetch 3 (the Python q2 dict). */
+static void mk_wgrad_q2(rocke_direct_wgrad_tiled_spec_t* ts)
+{
+    ts->q_groups = 2;
+    ts->pingpong = true;
+    ts->waves_k = 2;
+    ts->wave_k16 = 1;
+    ts->prefetch = 3;
+}
+
+/* Later tiled wgrad knobs, emitted as WGRAD_KNOB_CFG_BASE + idx (see
+ * _wgrad_knob_spec in the Python emitter). Returns 0 on success, -1 if
+ * unknown. */
+static int make_wgrad_knob_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
+{
+    *ts = rocke_direct_wgrad_tiled_spec_default();
+    ts->problem = mk_wp();
+    switch(idx)
+    {
+    case 0:
+        ts->problem.H = 20;
+        ts->rows_per_seg = 12;
+        ts->seg_tail = true;
+        return 0;
+    case 1:
+        ts->problem.H = 30;
+        ts->rows_per_seg = 12;
+        ts->seg_tail = true;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 2:
+        ts->problem.kpg = 20;
+        ts->kpad = true;
+        ts->waves_k = 1;
+        ts->waves_c = 4;
+        return 0;
+    case 3:
+        ts->slab = true;
+        ts->cw = true;
+        ts->rows_per_seg = 3;
+        ts->target_blocks = 64;
+        return 0;
+    case 4:
+        ts->problem.H = 13;
+        ts->slab = true;
+        ts->cw = true;
+        ts->row_tail = true;
+        ts->rows_per_seg = 0;
+        return 0;
+    case 5:
+        ts->acc2 = true;
+        return 0;
+    case 6:
+        ts->lds_acc = true;
+        ts->rows_per_seg = 12;
+        ts->waves_c = 2;
+        ts->wave_c16 = 1;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 7:
+        ts->lds_acc = true;
+        ts->q_groups = 4;
+        ts->waves_k = 2;
+        ts->waves_c = 1;
+        ts->wave_k16 = 1;
+        return 0;
+    case 8:
+        ts->slab = true;
+        ts->sflush = true;
+        ts->rows_per_seg = 6;
+        return 0;
+    case 9:
+        ts->slab = true;
+        ts->sflush = true;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 10:
+        ts->ndy = true;
+        return 0;
+    case 11:
+        ts->problem.W = 16;
+        ts->ndy = true;
+        ts->unfold_n = 2;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 12:
+    case 13:
+        ts->problem.H = 8;
+        ts->problem.W = 8;
+        ts->ndy = true;
+        ts->ndyw = 8;
+        ts->rows_per_seg = 0;
+        ts->unfold_n = 4;
+        if(idx == 13)
+        {
+            mk_wgrad_q2(ts);
+        }
+        return 0;
+    case 14:
+        ts->q2t = true;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 15:
+        ts->slab = true;
+        ts->pingpong = true;
+        ts->sf_rot = 4;
+        ts->rows_per_seg = 12;
+        return 0;
+    case 16:
+        ts->slab = true;
+        ts->sf_rot = 3;
+        ts->sf_per = 2;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 17:
+        ts->problem.H = 13;
+        ts->slab = true;
+        ts->pingpong = true;
+        ts->wave_k16 = 1;
+        ts->wave_c16 = 1;
+        ts->sf_rot = 9;
+        ts->row_tail = true;
+        ts->rows_per_seg = 0;
+        return 0;
+    case 18:
+        ts->problem.H = 20;
+        ts->slab = true;
+        ts->pingpong = true;
+        ts->sf_rot = 4;
+        ts->sf_per = 3;
+        ts->rows_per_seg = 12;
+        ts->seg_tail = true;
+        return 0;
+    case 19: /* must reject: q2t with pp_sched */
+        ts->q2t = true;
+        ts->pp_sched = true;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 20: /* must reject: sf_rot 5 does not divide the 36 quads */
+        ts->slab = true;
+        ts->pingpong = true;
+        ts->sf_rot = 5;
+        ts->rows_per_seg = 12;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+/* More tiled wgrad knob configs, emitted as WGRAD_KNOB2_CFG_BASE + idx (see
+ * _wgrad_knob2_spec in the Python emitter). Returns 0 on success, -1 if
+ * unknown. */
+static int make_wgrad_knob2_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
+{
+    *ts = rocke_direct_wgrad_tiled_spec_default();
+    ts->problem = mk_wp();
+    switch(idx)
+    {
+    case 0:
+        ts->nhw_cap = 4096;
+        ts->nhw_floor = 1024;
+        return 0;
+    case 1:
+        ts->problem.H = 8;
+        ts->problem.W = 8;
+        ts->problem.dtype = "fp16";
+        ts->ndy = true;
+        ts->ndyw = 8;
+        ts->rows_per_seg = 0;
+        ts->unfold_n = 4;
+        ts->slab = true;
+        ts->sf_rot = 3;
+        ts->sf_per = 2;
+        mk_wgrad_q2(ts);
+        return 0;
+    case 2:
+        ts->problem.kpg = 16;
+        ts->problem.dtype = "fp16";
+        ts->kpad = true;
+        ts->waves_k = 1;
+        ts->waves_c = 4;
+        ts->pk16 = true;
+        ts->rows_per_seg = 6;
+        return 0;
+    case 3:
+        ts->acc2 = true;
+        ts->slab = true;
+        ts->cw = true;
+        ts->target_blocks = 32;
+        ts->rows_per_seg = 6;
+        ts->unfold_n = 2;
+        return 0;
+    /* Must reject. */
+    case 4:
+        ts->nhw_cap = 1024;
+        ts->nhw_floor = 1024;
+        return 0;
+    case 5:
+        ts->ndyw = 8;
+        ts->rows_per_seg = 0;
+        return 0;
+    case 6:
+        ts->lds_acc = true;
+        return 0;
+    case 7:
+        ts->problem.groups = 2;
+        ts->problem.kpg = 20;
+        ts->kpad = true;
+        ts->waves_k = 1;
+        ts->waves_c = 4;
+        return 0;
+    case 8:
+        ts->cw = true;
+        return 0;
+    case 9:
+        ts->seg_tail = true;
+        ts->rows_per_seg = 0;
+        return 0;
+    case 10:
+        ts->ndy = true;
+        ts->l64 = true;
+        return 0;
+    case 11:
+        ts->sflush = true;
+        return 0;
+    case 12:
+        ts->q2t = true;
+        ts->lds_acc = true;
+        ts->rows_per_seg = 12;
+        mk_wgrad_q2(ts);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* WIP knobs of the direct wgrad kernels, emitted as WGRAD_WIP_CFG_BASE + idx
  * (see _wgrad_wip_spec in the Python emitter). Returns 0 on success, -1 if
  * unknown. */
@@ -4537,7 +4784,16 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= FLEX_HELPER_CFG_BASE)
+    if(idx >= WGRAD_KNOB2_CFG_BASE)
+    {
+        if(make_wgrad_knob2_cfg(idx - WGRAD_KNOB2_CFG_BASE, &swd.tiled) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_WGRAD_TILED;
+    }
+    else if(idx >= FLEX_HELPER_CFG_BASE)
     {
         if(make_flex_helper_cfg(idx - FLEX_HELPER_CFG_BASE, &kind, &stp, &sred) != 0)
         {
@@ -4545,10 +4801,14 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    else if(idx >= WGRAD_PPS_END)
+    else if(idx >= WGRAD_KNOB_CFG_BASE)
     {
-        fprintf(stderr, "config index %d is reserved\n", idx);
-        return 1;
+        if(make_wgrad_knob_cfg(idx - WGRAD_KNOB_CFG_BASE, &swd.tiled) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_WGRAD_TILED;
     }
     else if(idx >= WGRAD_PPS_CFG_BASE)
     {

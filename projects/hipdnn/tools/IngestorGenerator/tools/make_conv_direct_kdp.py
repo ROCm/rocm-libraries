@@ -19,8 +19,17 @@ existing descriptor:
 Each label goes through the engine's own catalog tool (``instance_spec`` of
 ``make_conv_{aot,dgrad_aot,wgrad_aot}_config.py``), so an instance is exactly what the
 engine's catalog would hold for that identity; the builder is the engine's own. An
-instance whose ``instance_id`` the bundle already ships is dropped. Kernel ids are
+instance whose ``instance_id`` the bundle already ships is dropped, so the bundle's
+catalog (its DVC ``artifacts/``) must be pulled; the packs' header (contract, engine,
+matchers) is the one of the catalog's own direct shard. Kernel ids are
 ``uuid5("fx:" + instance_id)`` so a helper the bundle also ships keeps an id of its own.
+An instance whose enrolled knob tuple another one takes is tagged with an ordinal in
+``block_q``.
+
+The packs go to the bundle's ``artifacts/`` (DVC content: run ``dvc add artifacts`` after;
+a pack that comes out empty is removed). A rerun keeps the ordinals and the order
+of the instances those packs hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts
+out).
 
     python tools/make_conv_direct_kdp.py --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot \\
         --direction fwd --labels fx_fwd.txt --mirror --report fx_fwd.json
@@ -41,10 +50,10 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import conv_aot_common as _common  # noqa: E402
+import conv_label_kdp_common as _native  # noqa: E402
 
-DEFAULT_ROCKE_ROOT = (
-    _HERE.parents[3] / "dnn-providers" / "hip-kernel-provider" / "rocke"
-)
+#: rocKE in this checkout.
+DEFAULT_ROCKE_ROOT = _native.DEFAULT_ROCKE_ROOT
 SOURCES = {
     "fwd": "builders/common/convolution_forward.py",
     "dgrad": "builders/common/convolution_backward_data.py",
@@ -62,19 +71,7 @@ BUILDERS = {
 }
 
 
-#: The capabilities a direct instance bakes (a graph matches them exactly).
-CAPS = (
-    "filter_h",
-    "filter_w",
-    "stride_h",
-    "stride_w",
-    "pad_h",
-    "pad_w",
-    "dilation_h",
-    "dilation_w",
-    "cpg",
-    "kpg",
-)
+CAPS = _native.CAPS
 #: Direct variants whose launch reads block_q (fwd grouped; dgrad MFMA / fused / 4c).
 ORDINAL_USERS = (
     "grouped",
@@ -89,30 +86,6 @@ ORDINAL_USERS = (
 )
 
 
-def read_labels(paths):
-    out = []
-    for p in paths:
-        for line in Path(p).read_text().splitlines():
-            line = line.split("#")[0].strip()
-            if line and line.split()[0] not in out:
-                out.append(line.split()[0])
-    return out
-
-
-def mirror_label(label: str) -> str:
-    for a, b in (("-fp16-", "-bf16-"), ("-bf16-", "-fp16-")):
-        if a in label:
-            return label.replace(a, b, 1)
-    return label
-
-
-def bundle_kdps(bundle: Path):
-    for f in sorted(bundle.rglob("*.kdp.json")):
-        if "_fx_" in f.name:
-            continue
-        yield f, json.loads(f.read_text())
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--rocke-root", type=Path, default=DEFAULT_ROCKE_ROOT)
@@ -122,11 +95,30 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--mirror", action="store_true", help="add the fp16<->bf16 twin of each label"
     )
-    ap.add_argument("--out-dir", type=Path, default=None, help="default: the bundle")
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="write the packs here (default: the bundle's artifacts/)",
+    )
+    ap.add_argument(
+        "--renumber",
+        action="store_true",
+        help="number every instance afresh instead of keeping the ordinals and order "
+        "of the packs this run rewrites",
+    )
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse a run that drops an instance a pack it rewrites holds now (it is "
+        "otherwise only reported on stderr)",
+    )
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args(argv)
 
+    _native.check_dvc_outputs(args.bundle)
     _common.bind_rocke(args.rocke_root)
+    from builders.common.convolution_nchw_native import mirror_label
     from kernels.conv.kernel_identity import KernelIdentity
 
     d = args.direction
@@ -149,21 +141,19 @@ def main(argv=None) -> int:
 
     bundle = args.bundle
     name = bundle.name
-    shipped, keys_of, headers = set(), {}, {}
-    ued = list(json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"])
-    kmd_default = {
-        f["name"]: f.get("default_value")
-        for f in json.loads(next(bundle.glob("*.kmd.json")).read_text())["fields"]
-    }
-    tuples = set()
+    keys_of = {}
+    kmd = json.loads(next(bundle.glob("*.kmd.json")).read_text())
+    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())
+    kmd_default = {f["name"]: f.get("default_value") for f in kmd["fields"]}
+    # Every pack but this tool's own (the fx ones): the hashes and enrolled tuples taken.
+    skip = lambda pack: "_fx_" in pack  # noqa: E731
+    shipped = set(_native.shipped_hashes(bundle, KernelIdentity, skip))
+    tuples = set(_native.bundle_tuples(bundle, kmd, ued, "block_q", skip)[1])
     same_spec = set()
 
     def enrolled(meta):
-        """The enrolled knob tuple, with the baked capabilities: two kernels whose
-        capabilities differ never serve one graph, so only equal ones can be ambiguous.
-        """
-        names = ["dtype", *ued, *CAPS]
-        return tuple(meta.get(n, kmd_default.get(n)) for n in names)
+        """The enrolled tuple, the formula ``bundle_tuples`` counts with."""
+        return _native.enrolled_tuple(meta, ued, kmd_default)
 
     def spec_key(meta):
         """Every KMD field but instance_id (defaults filled): two instances equal here are
@@ -176,11 +166,11 @@ def main(argv=None) -> int:
             )
         )
 
-    for f, kdp in bundle_kdps(bundle):
-        for k in kdp.get("kernelDescriptors", []):
+    for path in sorted(bundle.rglob("*.kdp.json")):
+        if skip(path.name):
+            continue
+        for k in json.loads(path.read_text()).get("kernelDescriptors", []):
             meta = k["metadata"]
-            shipped.add(meta.get("instance_id"))
-            tuples.add(enrolled(meta))
             same_spec.add(spec_key(meta))
             src = k.get("kernel_source") or next(
                 iter(k.get("sources", {}).values()), None
@@ -193,9 +183,19 @@ def main(argv=None) -> int:
                 "sources" in k,
             )
             keys_of.setdefault(variant, list(src["spec"]))
-            headers.setdefault("split" if "sources" in k else "main", kdp)
 
-    labels = read_labels(args.labels)
+    def file_name(dtype, split):
+        return f"{name}_fx{'_split' if split else ''}_{dtype}.kdp.json"
+
+    own = [
+        _native.pack_path(bundle, file_name(dtype, split), args.out_dir)
+        for dtype in ("fp16", "bf16")
+        for split in (False, True)
+    ]
+    kept = _native.Kept(own, "block_q", renumber=args.renumber)
+    used_ordinals = set(kept.ordinals.values())
+
+    labels = _native.read_labels(args.labels)
     if args.mirror:
         labels = list(
             dict.fromkeys(x for lab in labels for x in (lab, mirror_label(lab)))
@@ -208,15 +208,26 @@ def main(argv=None) -> int:
             dropped.append((label, f"parse: {exc}"[:200]))
     identities = with_helpers(identities)
 
-    packs = collections.defaultdict(list)
-    ordinal = 0
-    seen = set()
-    for ident in identities:
+    # Which of two instances that enroll one knob tuple is tagged depends on the order:
+    # the instances the packs hold go first, in their order there.
+    rank = {}
+    for path in own:
+        for position, key in enumerate(kept.order.get(path.name, {})):
+            rank.setdefault(key, (len(rank), position))
+    resolved = []
+    for index, ident in enumerate(identities):
         label = KernelIdentity.from_dict(ident).label()
         spec, why = cfg.instance_spec(ident)
         if spec is None:
             dropped.append((label, why[:200]))
             continue
+        resolved.append((rank.get(spec.instance_id, (len(rank), index)), ident, spec))
+    resolved.sort(key=lambda entry: entry[0])
+
+    packs = collections.defaultdict(list)
+    seen = set()
+    for _, ident, spec in resolved:
+        label = KernelIdentity.from_dict(ident).label()
         is_helper = ident["direction"].endswith("_helper")
         if spec.instance_id in seen:
             continue
@@ -253,7 +264,9 @@ def main(argv=None) -> int:
             continue
         if not is_helper:
             tup = enrolled(spec_out)
-            if tup in tuples:
+            # An instance the packs already ship tagged stays tagged (its ordinal is
+            # kept below), whatever the order of this run's labels.
+            if tup in tuples or kept.ordinals.get(spec.instance_id):
                 # Another instance (his or ours) enrolls the same knob tuple (they
                 # differ only in baked capabilities): tag this one with an ordinal in
                 # block_q, a knob its variant does not read; the engine resets it to 0
@@ -265,19 +278,54 @@ def main(argv=None) -> int:
                 ):
                     dropped.append((label, "enrolled knob tuple taken"))
                     continue
-                ordinal += 1
+                ordinal = kept.ordinals.get(spec.instance_id)
+                if not ordinal:
+                    ordinal = max(used_ordinals | {0}) + 1
+                    # past every ordinal in use, and not onto a tuple the bundle's
+                    # other packs (or this run) already enroll
+                    while enrolled({**spec_out, "block_q": ordinal}) in tuples:
+                        ordinal += 1
+                used_ordinals.add(ordinal)
                 spec_out["block_q"] = ordinal
                 tup = enrolled(spec_out)
+                if tup in tuples:
+                    dropped.append((label, "enrolled knob tuple taken (tagged)"))
+                    continue
             tuples.add(tup)
         packs[(spec.dtype, split)].append((label, spec_out, is_helper))
 
-    out_dir = args.out_dir or bundle
     report = {"dropped": dropped, "kdps": {}}
+    kept.check_lost(
+        {
+            file_name(dtype, split): [
+                spec_out["instance_id"] for _, spec_out, _ in entries
+            ]
+            for (dtype, split), entries in packs.items()
+            if not all(h for _, _, h in entries)
+        },
+        args.strict,
+    )
+    for dtype in ("fp16", "bf16"):
+        for split in (False, True):
+            path = _native.pack_path(bundle, file_name(dtype, split), args.out_dir)
+            entries = packs.get((dtype, split), [])
+            if entries and not all(h for _, _, h in entries):
+                continue
+            # empty, or helpers only (nothing launches them): no pack
+            if path.exists():
+                path.unlink()
     for (dtype, split), entries in sorted(packs.items()):
         if all(h for _, _, h in entries):
             continue  # helpers only: nothing launches them
-        kind = "split" if split else "main"
-        head = headers[kind]
+        # The header of the catalog's own direct shard of this dtype: its contract,
+        # engine and matchers describe these instances (they are the catalog's kind).
+        shard = f"{name}_{dtype}_direct{'_split' if split else ''}.kdp.json"
+        shard_path = _native.pack_path(bundle, shard)
+        if not shard_path.exists():
+            raise SystemExit(
+                f"{bundle} has no catalog shard {shard} to take the header from"
+            )
+        head = json.loads(shard_path.read_text())
         kdp_name = f"hipkernel:{name}_fx{'_split' if split else ''}_{dtype}"
         out = {k: v for k, v in head.items() if k != "kernelDescriptors"}
         out["id"] = str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, kdp_name))
@@ -335,9 +383,11 @@ def main(argv=None) -> int:
                         "priority": 0,
                     }
                 )
-        out["kernelDescriptors"] = kernels
-        path = out_dir / f"{name}_fx{'_split' if split else ''}_{dtype}.kdp.json"
-        path.write_text(json.dumps(out, indent=2) + "\n")
+        path = _native.pack_path(bundle, file_name(dtype, split), args.out_dir)
+        out["kernelDescriptors"] = kept.sorted(
+            path.name, kernels, lambda k: k["metadata"]["instance_id"]
+        )
+        _native.write_json(path, out)
         report["kdps"][str(path)] = [label for label, _, _ in entries]
         print(
             f"{path.name}: {len(kernels)} kernels ({sum(h for _, _, h in entries)} helpers)"

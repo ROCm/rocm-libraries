@@ -493,7 +493,7 @@ DGRAD_PATCH_KNOBS = (
 )
 # dgrad_smallc_mfma (gfx950): (filter, pad, C) of the small-C stride-1 dgrad
 # layers it serves, and its (waves, out_h, out_w, ck) tiles.
-DGRAD_SMALLC_MFMA_CAPS = ((3, 1, 4), (3, 1, 16))
+DGRAD_SMALLC_MFMA_CAPS = ((3, 1, 4), (3, 1, 8), (3, 1, 16))
 DGRAD_SMALLC_MFMA_KNOBS = (
     (4, 4, 16, 64),
     (4, 8, 16, 64),
@@ -2770,6 +2770,16 @@ _WG_TAPS3 = dict(
     tile_m=32, tile_c=32, waves_m=1, waves_c=1, waves_t=3, tile_h=8, tile_w=16
 )
 _WG_2ROW = dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2)
+# Dense "same" 3x3 stride-1 wgrad, row-pipelined (DirectNchwWgradSpec.pp):
+# 32 x 32 wave tiles on 4 x 2 waves (512 threads) and, for K or C 64, on
+# 2 x 2 waves; the rows per segment picked at run time.
+_WG_PP = dict(pp=True, tile_w=32, tile_h=0)
+_NCHW_WGRAD_PP_KNOBS: Dict[Tuple[int, ...], tuple] = {
+    (3, 3, 1, 1, 1): (
+        dict(_WG_PP, tile_m=128, tile_c=64, waves_m=4, waves_c=2),
+        dict(_WG_PP, tile_m=64, tile_c=64, waves_m=2, waves_c=2),
+    ),
+}
 _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
         (3, 3, 1, 1, 1): _FWD_TAIL_GEOMS + _FWD_TAIL_S12_P1,
@@ -3099,10 +3109,6 @@ _DGRAD_FPROP_GEOMS = (
     (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "ps1+pe"),
     (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 2, 64, 5, 8, ""),
     (1, 0, "16x16x32", 8, 64, 64, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps1+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps2+pe"),
     (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
     (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
     (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 4, "wh"),
@@ -3173,20 +3179,13 @@ def _nchw_dgrad_fprop_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
         # The persistent-epilogue 8x64x128 chiplet-swizzled forms spill (scratch
-        # 12-68 B at their waves_per_eu): not part of this grid.
-        for knobs in itertools.chain(
+        # 12-68 B at their waves_per_eu): no row of this grid has one.
+        yield from itertools.chain(
             nchw_fwd_knobs(1, rows=_DGRAD_FPROP_GEOMS + _DGRAD_FPROP_S12_P1),
             nchw_fwd_knobs(1, rows=_DGRAD_FPROP_TAIL_PERSIST_GEOMS),
             _NCHW_SMALL_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
             _NCHW_GROUPED_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
-        ):
-            if not (
-                knobs.get("persist_ep")
-                and knobs.get("chiplet_swizzle")
-                and (knobs.get("tile_i"), knobs.get("tile_j"), knobs.get("tile_k"))
-                == (8, 64, 128)
-            ):
-                yield knobs
+        )
         yield from _RG_DGRAD_FPROP[key]
         return
     yield from _NCHW_DGRAD_FPROP_KNOBS.get(key, ())
@@ -3480,6 +3479,18 @@ _NCHW_PATCH_VARIANTS = (
     DIRECT_NCHW_PATCH_FWD,
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
+)
+#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward and
+#: dgrad. The wgrad families stay gfx950 only (direct_nchw_wgrad hard-codes
+#: gfx950's 16x16x32 atom; the others are not ported).
+_NCHW_ARCH_PORTED = (
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
+    DIRECT_NCHW_DW_FWD,
+    DIRECT_NCHW_DW_DGRAD,
+    DIRECT_NCHW_PATCH_FWD,
+    DIRECT_NCHW_PATCH_DGRAD,
 )
 _PATCH_TILES = (
     dict(tm=2, tn=2, waves_m=2, waves_n=2),
@@ -7482,9 +7493,24 @@ def _knob_grid_base(
                 carry=cy,
             )
     elif variant_layout(variant) == "NCHW" and arch != "gfx950":
-        # The native-NCHW families are gfx950 kernels: nothing is cached for
-        # another arch, even where a binary would validate there (the c_mask
-        # 32x32x8 rows, the depthwise VALU kernels, the patch family).
+        # The native-NCHW grids are tuned on gfx950. An arch of
+        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad grid with
+        # its MFMA atoms and persistent-grid size (nchw_arch_knobs); the
+        # validator drops what does not fit there (LDS, missing atoms). The
+        # wgrad families stay gfx950 only.
+        from kernels.common.conv_direct_nchw_common import (
+            NCHW_ARCH_ATOMS,
+            nchw_arch_knobs,
+        )
+
+        if arch in NCHW_ARCH_ATOMS and variant in _NCHW_ARCH_PORTED:
+            seen = set()
+            for knobs in _knob_grid_base(variant, "gfx950", dtype, caps):
+                mapped = nchw_arch_knobs(variant, knobs, arch)
+                key = json.dumps(mapped, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    yield mapped
         return
     elif variant == "direct_depthwise_wgrad_wmma":
         from rocke.core.arch import ArchTarget
@@ -7642,6 +7668,10 @@ def _knob_grid_base(
                 waves_t=3,
                 tile_h=8,
                 tile_w=16,
+            )
+        if caps is not None and not (caps.cpg or caps.kpg):
+            yield from _NCHW_WGRAD_PP_KNOBS.get(
+                (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride), ()
             )
         # W or Wo % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)

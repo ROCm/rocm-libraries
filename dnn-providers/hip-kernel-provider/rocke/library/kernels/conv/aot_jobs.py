@@ -722,12 +722,12 @@ CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
     (256, 256, 64, 4, 4, 16),
 )
 
-# (gfx950): deep-K forward geometries (tile_k 128 / 256) of the register-prefetch
-# loop with the 16-element LDS K-row pad. A small-M GEMM (a patch embedding: a few
-# hundred output rows, K = Y*X*C in the thousands) runs its K loop as a chain of global
-# load round trips with few CTAs; a tile_k 128 / 256 trip carries two / four times the
-# bytes of a tile_k 64 trip for the same latency, so the chain is two / four times
-# shorter. Reached through the label path (job_for_identity) only: the sweep grid
+# (gfx950): deep-K forward geometries (tile_k 256 / 512, the third field) of the
+# register-prefetch loop with the 16-element LDS K-row pad. A small-M GEMM (a patch
+# embedding: a few hundred output rows, K = Y*X*C in the thousands) runs its K loop as a
+# chain of global load round trips with few CTAs; a tile_k 256 / 512 trip carries four /
+# eight times the bytes of a tile_k 64 trip for the same latency, so the chain is four /
+# eight times shorter. Reached through the label path (job_for_identity) only: the sweep grid
 # (_geometries) does not walk them.
 CACHE_FWD_DEEP_K_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (64, 64, 256, 2, 4, 16),

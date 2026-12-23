@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
@@ -200,7 +201,7 @@ TEST(TestGfx950ConvWgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     };
     const auto viewed = matchOf(1);
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
-              (std::vector<int64_t>{2, 1, 1, 16 * 25, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, 1, 1, int64_t{16} * 25, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     EXPECT_EQ(viewed[19], 0);
     EXPECT_EQ(viewed[20], 0);
     const auto given = matchOf(2);
@@ -397,16 +398,18 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
 
 /// A single-stage split-K instance (packed 16-bit atomics, one rounding per split) serves
 /// an all-NHWC graph but not one with an NCHW operand: the NCHW route takes only instances
-/// that round dW once.
+/// that round dW once. The catalog ships none, so the kernel is a hand-built one.
 TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstances)
 {
     const std::string archive = "test_gfx950_conv_wgrad_nchw_atomic.kpack";
     const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-    const auto& entry = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
-        return candidate.instance && !candidate.isHelper() && candidate.instance->implicit
-               && wgrad::usesPacked16BitAtomic(*candidate.instance->implicit)
-               && wgrad::instancePlan(problem, *candidate.instance).has_value();
+    const auto& singles = catalog::singleStageSplitKEntries("fp16");
+    const auto it = std::find_if(singles.begin(), singles.end(), [&](const catalog::Entry& e) {
+        return e.instance && wgrad::instancePlan(problem, *e.instance).has_value();
     });
+    ASSERT_NE(it, singles.end()) << "no single-stage split-K instance serves the problem";
+    const auto& entry = *it;
+    ASSERT_TRUE(wgrad::usesPacked16BitAtomic(*entry.instance->implicit));
     const auto kernel = preparedKernelOf(entry, 2, archive);
     auto transposeFields = catalog::parseFields(vectors::DEFAULT_FIELDS, vectors::STRING_FIELDS);
     transposeFields["wave_size"] = int64_t{64};
@@ -439,7 +442,8 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstance
 
 /// An all-NHWC graph whose dY and X pass the i32 kernel ABI while one image fits: an
 /// instance whose slices add into one workspace serves it as batch slices, with the sliced
-/// plan's workspace; a single-stage split-K instance (packed 16-bit atomics) does not.
+/// plan's workspace; a single-stage split-K instance (packed 16-bit atomics, hand-built: the
+/// catalog ships none) does not.
 TEST(TestGfx950ConvWgradDispatch, BatchesPastTheI32AbiRunAsSlices)
 {
     const std::string archive = "test_gfx950_conv_wgrad_slices.kpack";
@@ -451,10 +455,9 @@ TEST(TestGfx950ConvWgradDispatch, BatchesPastTheI32AbiRunAsSlices)
     });
     const auto plan = wgrad::batchSplitPlan(whole, *sliced.instance);
     ASSERT_TRUE(plan);
-    const auto& atomic = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
-        return candidate.instance && !candidate.isHelper() && candidate.instance->implicit
-               && wgrad::usesPacked16BitAtomic(*candidate.instance->implicit);
-    });
+    const auto& atomic = catalog::singleStageSplitKEntry("fp16");
+    ASSERT_TRUE(atomic.instance && atomic.instance->implicit
+                && wgrad::usesPacked16BitAtomic(*atomic.instance->implicit));
     const auto slicedKernel = preparedKernelOf(sliced, 3, archive);
     const auto atomicKernel = preparedKernelOf(atomic, 4, archive);
     // Every helper the catalog ships, in the same archive.

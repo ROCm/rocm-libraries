@@ -108,8 +108,10 @@ struct Gfx950Traits : MfmaDgradVariants
 
     // The graphs of the native NCHW suite (every operand NCHW): the dgrad through the
     // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask dense and
-    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation and a 1-D
-    // row filter. The counts are unused: the engine decides which native kernels serve.
+    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation, a 1-D row
+    // filter, and a 1-D row at stride (1, 8), which the engine folds to rocKE's single
+    // stride 8 (foldRowStride) for the s8x8 patch kernels. The counts are unused: the
+    // engine decides which native kernels serve.
     static const std::vector<DgradGraph>& nativeGraphs()
     {
         static const std::vector<DgradGraph> s_graphs{
@@ -125,6 +127,7 @@ struct Gfx950Traits : MfmaDgradVariants
             {"NativeDepthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}, {}, {}},
             {"NativeDilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}, {}, {}},
             {"NativeRow1x7", {2, 64, 64, 1, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}, {}, {}},
+            {"NativeRow1x16RowStride1ColStride8", {2, 64, 64, 1, 256, 1, 16, 1, 8, 0, 4, 1, 1, 1}, {}, {}},
         };
         return s_graphs;
     }
@@ -169,6 +172,13 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryRe
     aCapturedPlanRestoresItsTablesOnEveryReplay();
 }
 
+// The merged ConvNchwPrep launch of a dX zero fill and a one-chunk record table, and the
+// separate launches of a table past its argument block.
+TEST_F(IntegrationGpuGfx950ConvDgradAot, AZeroFillAndOneChunkTableRunMergedOrSeparately)
+{
+    aZeroFillAndOneChunkTableRunMergedOrSeparately();
+}
+
 // The NCHW checks run once, not per graph: a one-graph instantiation under the Standard
 // prefix keeps these device tests out of the quick tier.
 class IntegrationGpuGfx950ConvDgradAotSingle : public ConvDgradAotHarness<Gfx950Traits>
@@ -190,6 +200,13 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, ACapturedPlanReplaysTheTransposes
     aCapturedPlanRestoresItsTablesOnEveryReplay({true, true, true});
 }
 
+// A full-window NCHW conv runs as its 1x1 view
+// (ConvDgradAotHarness::aFullWindowNchwConvRunsAsAOneByOneConv).
+TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, AFullWindowNchwConvRunsAsAOneByOneConv)
+{
+    aFullWindowNchwConvRunsAsAOneByOneConv();
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx950ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx950Traits>
@@ -203,7 +220,28 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
-    everyNativeInstanceServingAGraphMatchesCpuReference(GetParam(), Gfx950Traits::nativeGraphs());
+    // The native dgrad kernels of a dtype these graphs run (129 of 236 when last raised).
+    constexpr size_t MINIMUM_KERNELS_RUN = 129;
+    everyNativeInstanceServingAGraphMatchesCpuReference(
+        GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
+}
+
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryPackInstanceMatchesCpuReference)
+{
+    // The pack kernels of a dtype their own graphs ran when last raised: 265 of 293 fp16,
+    // 102 of 142 bf16 (the rest are declined on every rung; their graphs need shapes
+    // packGraphOf does not build).
+    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 265 : 102;
+    everyPackInstanceServingItsGraphMatchesCpuReference(GetParam(), minimumKernelsRun);
+}
+
+// The native launch's own workspace refusals (missing, misaligned, over dY), on a native
+// kernel that stages its filter.
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
+{
+    aStagedNativeKernelRefusesAMissingMisalignedOrOverlappingWorkspace(
+        GetParam(), {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1});
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,

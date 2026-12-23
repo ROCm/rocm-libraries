@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
@@ -351,6 +352,14 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
     {
         return std::nullopt;
     }
+    // The slice width the launch passes (ConvArgs._split_values: K_gemm over the degree,
+    // rounded up to tile_k). A degree whose last slice starts at or past K_gemm leaves
+    // trailing slices empty: refused, as no such launch is meant to run.
+    const auto ks = ceilDiv(kGemm, tileK * degree) * tileK;
+    if((degree - 1) * ks >= kGemm)
+    {
+        return std::nullopt;
+    }
     auto stage1 = base;
     stage1.gridZ = static_cast<unsigned int>(gridZ);
     const auto perBlock = SPLIT_REDUCE_VEC * SPLIT_REDUCE_BLOCK;
@@ -359,7 +368,7 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
                                        1u,
                                        1u,
                                        static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
-                        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
+                        ks,
                         degree,
                         elems,
                         wsBytes};
@@ -430,6 +439,17 @@ inline std::optional<LaunchGeometry> mergedInstanceLaunch(const Problem& problem
                           static_cast<unsigned int>(instance.warpM * instance.warpN * 64)};
 }
 
+/// Whether @p instance's async chunks fit a contiguous run of @p runElements (C / groups,
+/// or the folded C of a patch): both async loaders' chunks are positive and divide it, as
+/// the chunk would otherwise read across filter positions. True without asyncDma.
+inline bool asyncChunksServe(const AotInstance& instance, int64_t runElements)
+{
+    return !instance.asyncDma
+           || (instance.asyncChunkA > 0 && instance.asyncChunkB > 0
+               && runElements % instance.asyncChunkA == 0
+               && runElements % instance.asyncChunkB == 0);
+}
+
 /// The launch of @p instance on @p problem, or std::nullopt when the binary cannot
 /// compute it. Mirrors conv_fwd_aot_serves in convolution_forward.py, the forward
 /// subset of rocKE's KernelCache.supports_problem: implicitGemmServes, on the width-folded
@@ -458,9 +478,7 @@ inline std::optional<LaunchGeometry>
         return std::nullopt;
     }
     const auto cpg = launched.c / launched.groups;
-    if(instance.asyncDma
-       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0 || cpg % instance.asyncChunkA != 0
-           || cpg % instance.asyncChunkB != 0))
+    if(!asyncChunksServe(instance, cpg))
     {
         return std::nullopt;
     }
@@ -468,25 +486,60 @@ inline std::optional<LaunchGeometry>
         problem, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
 }
 
+/// The launch of a patch @p instance (AotInstance::patch) on @p problem: the width-folded
+/// problem it runs (patchFoldedProblem) and its grid, or std::nullopt when the binary
+/// cannot compute it. Mirrors the patch rules of rocKE's identity_supports_problem: A
+/// loads along C, B along Y * C and D stores along K, and an async chunk divides the
+/// folded C, the contiguous run of both async loaders (it would otherwise read across
+/// filter rows).
+inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
+    const Problem& problem, const Geometry& geometry, const AotInstance& instance)
+{
+    const auto folded = patchFoldedProblem(problem);
+    if(!folded || instance.vectorA <= 0 || instance.vectorB <= 0 || instance.vectorC <= 0
+       || folded->c % instance.vectorA != 0 || (folded->y * folded->c) % instance.vectorB != 0
+       || folded->k % instance.vectorC != 0)
+    {
+        return std::nullopt;
+    }
+    if(!asyncChunksServe(instance, folded->c))
+    {
+        return std::nullopt;
+    }
+    const auto launch = launchGeometry(
+        *folded, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(*folded, *launch);
+}
+
 /// Deterministic order among the AOT instances that serve one problem, used only when
 /// nothing is benchmarked or recorded. Higher is better: the fraction of the launched
 /// tile area that is real output (padding waste costs work), times how well the grid
 /// fills a device of CU_COUNT compute units, with wider vectors breaking ties. A
 /// placeholder until rocKE's dispatcher ranks instances; BenchmarkPlan replaces it.
+/// @p launch is the launch the instance runs (a split-K instance's Stage 1, whose z holds
+/// groups x degree K slices that each cover the whole output tile grid; a patch instance's
+/// grid over the width-folded problem, whose GEMM M and N are the problem's own).
 inline double aotInstanceScore(const Problem& problem,
                                const Geometry& geometry,
                                const AotInstance& instance,
                                const LaunchGeometry& launch)
 {
     constexpr double CU_COUNT = 256.0;
-    // Over every z slice: a merged instance's slice covers groupMerge groups.
+    // Over every z slice: a merged instance's slice covers groupMerge groups. The padding
+    // is the output tile grid's: a split-K launch's K slices tile the same output.
     const int64_t kPerGroup = problem.k / problem.groups;
     const auto kpg = static_cast<double>(kPerGroup);
     const auto useful
         = static_cast<double>(geometry.gemmM) * kpg * static_cast<double>(problem.groups);
+    const auto outputSlices = static_cast<double>(launch.gridZ)
+                              / static_cast<double>(instance.splitK > 1 ? instance.splitK : 1);
     const auto launched = static_cast<double>(launch.gridY) * static_cast<double>(instance.tileM)
                           * static_cast<double>(launch.gridX) * static_cast<double>(instance.tileN)
-                          * static_cast<double>(launch.gridZ);
+                          * outputSlices;
     const auto tiles = static_cast<double>(launch.gridX) * static_cast<double>(launch.gridY)
                        * static_cast<double>(launch.gridZ);
     const auto fill = tiles >= CU_COUNT ? 1.0 : tiles / CU_COUNT;

@@ -57,7 +57,8 @@ extern "C" {
  *      onchw: bool                  # WIP: the output stored NCHW (cs 1 / 2)
  *      rb: int = 0                  # WIP register budget bits (1: min-register
  *                                   # scheduler, 2: lane bases at each use)
- *      cold_pf: int = 0             # WIP cold-robust loads (1: sw, 2: ds)
+ *      cold_pf: int = 0             # WIP cold-robust loads (1: sw, or ds;
+ *                                   # 2: ds only)
  *      spx: bool                    # WIP split-C piece-major XCD-local walk
  *      hcw: bool                    # WIP cs 2 counted waits
  *      pf: int = 0                  # WIP cold-robust weight prefetch (1..6)
@@ -90,8 +91,9 @@ typedef struct rocke_fwd_flex_mfma_spec
     bool onchw; /* WIP: the epilogue stores the output NCHW (cs 1 / 2, split_c 1) */
     int rb; /* WIP register budget bits (0: off; 1: min-register scheduler;
              * 2: cs 1, the lane-derived LDS bases formed at each use) */
-    int cold_pf; /* WIP cold-robust loads (0: off; 1: sw, a third LDS stage;
-                  * 2: the ds cursor walk, four stages) */
+    int cold_pf; /* WIP cold-robust loads (0: off; 1: a third LDS stage, with
+                  * sw on the forward or the ds cursor walk; 2: ds only, the
+                  * cursor walk over four stages) */
     bool spx; /* WIP split-C item order: piece-major, XCD-local runs */
     bool hcw; /* WIP cs 2 counted waits (three-stage look-ahead of two) */
     int pf; /* WIP cold-robust weight prefetch by the blocks past the compute

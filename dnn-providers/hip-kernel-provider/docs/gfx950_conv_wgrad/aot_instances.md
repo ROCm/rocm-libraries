@@ -20,7 +20,8 @@ identities are valid for that flavor only). Edit it with
 reads that list, adds the helper each instance launches (the fold of a folded direct
 family, the Stage 2 reduce of a two-stage or cast-through-workspace instance) and writes
 `configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json`. The KDPs are generated from
-those lists by `make_conv_wgrad_aot_config.py` (see its docstring for the flow). The
+those lists by `make_conv_wgrad_aot_config.py` (see its docstring for the flow) and live
+in the bundle's DVC output `artifacts/` (`dvc add artifacts` after regenerating them). The
 shipped KDPs are not 1:1 with the registered list, by design: rocKE's
 `PROVIDER_HELD_DIRECT_VARIANTS` (`direct_wgrad_dw_cols` and the fold helper only it
 needs) is kept out of the KDPs until a ranker trained on a shape it serves codes it, while
@@ -38,7 +39,14 @@ divergence.
   `atomic_16bit_split_k` pins off) and two-stage (an fp32 workspace and a reduce helper).
   `async_dma` is not modelled by the native plan. A single-stage split-K instance rounds
   its 16-bit dW once per split, so it serves only all-NHWC graphs that run unsliced; NCHW
-  graphs and batch slices take the instances that round once.
+  graphs and batch slices take the instances that round once. On a long reduction the
+  resolver runs it at its degree cap (`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`, 64), where its dW
+  misses `torch.testing.assert_close`'s default 16-bit tolerance on any layout while a plan
+  that rounds once meets it (the device case `TwoStageSplitKRoundsDwOnceOnLongReductions`
+  measures the two-stage side). All-NHWC graphs keep it as the staging base serves them;
+  `atomic_16bit_split_k=0` drops it on every layout. The gfx950 catalog currently ships no
+  single-stage split-K instance (they run as two-stage instances); the host tests pin
+  their handling on hand-built descriptors.
 - Direct families, with their fold and reduce helpers.
 - Batch slices: on an all-NHWC graph whose dY or X passes the i32 kernel ABI while one
   image fits, an instance whose compute steps add into one zeroed workspace runs its
@@ -46,8 +54,9 @@ divergence.
   steps once. A plan that stores dW (a `one_split` tiled instance, a fold) is not sliced.
 - A filter covering its whole unpadded NCHW X is planned as a 1x1 conv on C * H * W
   channels over the same bytes (dense convs only).
-- bf16 3x3 stride-1 NHWC problems drop the kernel ids `ConvWgradNumericsRefusalIds.inc`
-  lists for their shape (never the last candidate); the list ships empty.
+- bf16 3x3 stride-1 problems (NHWC or NCHW) drop the kernel ids
+  `ConvWgradNumericsRefusalIds.inc` lists for their shape, even the last candidate (the
+  problem then goes to another engine); the list ships empty.
 
 The launch plan (zeroing, steps, workspace regions) is `gfx950_conv_wgrad_aot_plan`; the
 host geometry and the golden vectors that pin the native plan to it are described in the

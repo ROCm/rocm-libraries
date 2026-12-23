@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -515,7 +516,18 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->ck = 16;
         spec->tile_c = 32;
         break;
-    case 76: /* fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row). */
+    case 76: /* rejected by both engines: w_kcyx with c_mask. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 3, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->c_mask = true;
+        break;
+    case 77: /* rejected by both engines: w_kcyx with C * KH * KW % 8 != 0. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 3, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 78: /* fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row). */
         spec->problem = make_problem_full(2, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -525,7 +537,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_i = 4;
         spec->tile_j = 64;
         break;
-    case 77: /* bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row). */
+    case 79: /* bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row). */
         spec->problem = make_problem_full(1, 35, 35, 1, 3, 32, 3, 3, 0, 2, "bf16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -536,7 +548,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_j = 64;
         spec->w_tail = true;
         break;
-    case 78: /* fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row). */
+    case 80: /* fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -548,7 +560,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tg_ng = 1;
         spec->tg_kchunks = 2;
         break;
-    case 79: /* bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row). */
+    case 81: /* bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "bf16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -559,7 +571,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_j = 64;
         spec->tg_ng = 1;
         break;
-    case 80: /* fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks). */
+    case 82: /* fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks). */
         spec->problem = make_problem_full(1, 32, 32, 1, 1, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -569,7 +581,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_i = 2;
         spec->tile_j = 16;
         break;
-    case 81: /* fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail. */
+    case 83: /* fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail. */
         spec->problem = make_problem_full(1, 32, 35, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -582,7 +594,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tg_kchunks = 2;
         spec->w_tail = true;
         break;
-    case 82: /* rejected by both engines: tap_gemm 3 on a C 4 problem. */
+    case 84: /* rejected by both engines: tap_gemm 3 on a C 4 problem. */
         spec->problem = make_problem_full(1, 64, 64, 1, 4, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -592,13 +604,13 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_i = 4;
         spec->tile_j = 64;
         break;
-    case 83: /* rejected by both engines: tg_ng without tap_gemm. */
+    case 85: /* rejected by both engines: tg_ng without tap_gemm. */
         spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 64;
         spec->tg_ng = 1;
         break;
-    case 84: /* rejected by both engines: tap_gemm at stride 1. */
+    case 86: /* rejected by both engines: tap_gemm at stride 1. */
         spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -608,7 +620,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_i = 4;
         spec->tile_j = 64;
         break;
-    case 85: /* rejected by both engines: tap_gemm with w_kcyx. */
+    case 87: /* rejected by both engines: tap_gemm with w_kcyx. */
         spec->problem = make_problem_full(1, 64, 64, 1, 3, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
@@ -627,6 +639,7 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: conv_direct_nchw_dgrad_emit <config_index> [ll|ir|verify]\n");

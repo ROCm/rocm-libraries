@@ -36,7 +36,7 @@
 /// NCHW support for the conv AOT engines (hipkernel:Gfx950ConvFwdAot,
 /// hipkernel:Gfx942ConvFwdAot, hipkernel:Gfx1250ConvFwdAot, hipkernel:Gfx950ConvDgradAot,
 /// hipkernel:Gfx942ConvDgradAot, hipkernel:Gfx1250ConvDgradAot,
-/// hipkernel:Gfx950ConvWgradAot). Their kernels address
+/// hipkernel:Gfx950ConvWgradAot, hipkernel:Gfx942ConvWgradAot). Their kernels address
 /// packed NHWC only, so an operand the graph holds packed NCHW (a filter KCYX) runs through
 /// an NHWC copy in the caller's workspace: an input is transposed into its copy before the
 /// convolution, an output out of its copy after it.
@@ -164,6 +164,46 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
     }
     staging.workspaceBytes = end;
     return staging;
+}
+
+/// A wgrad problem's extents as its staging reads them: dY [N, K, Ho*Wo], X [N, C, Hi*Wi]
+/// and dW [K, C/G, Y*X] in hipDNN order.
+struct WgradExtents
+{
+    int64_t n;
+    int64_t c;
+    int64_t k;
+    int64_t cpg;
+    int64_t outPixels;
+    int64_t inPixels;
+    int64_t taps;
+};
+
+/// The NHWC copies of a wgrad convolution's NCHW operands (dY, X, dW in @p layouts, of
+/// @p bytes each, dW at its graph tensor's width) after @p base bytes of its own workspace.
+/// One rule for every wgrad engine (ConvWgradAotNative, Gfx942ConvWgradNative).
+inline Staging stageWgrad(int64_t base,
+                          const std::array<Layout, 3>& layouts,
+                          const WgradExtents& e,
+                          const std::array<int64_t, 3>& bytes)
+{
+    return stage(base,
+                 {Operand{layouts[0], true, e.n, e.k, e.outPixels, bytes[0]},
+                  Operand{layouts[1], true, e.n, e.c, e.inPixels, bytes[1]},
+                  Operand{layouts[2], false, e.k, e.cpg, e.taps, bytes[2]}});
+}
+
+/// The bytes a wgrad plan's merged prep launch zeroes: the workspace it adds into
+/// (@p workspaceBytes, when the plan zeroes it and has one), else dW (@p dwBytes) when the
+/// plan zeroes dW, else none.
+inline int64_t
+    wgradZeroBytes(bool zeroDw, int64_t dwBytes, bool zeroWs, std::optional<int64_t> workspaceBytes)
+{
+    if(zeroWs && workspaceBytes)
+    {
+        return *workspaceBytes;
+    }
+    return zeroDw ? dwBytes : 0;
 }
 
 /// The NCHW store width of a label-carried implicit-GEMM instance whose @p instanceId is a
@@ -453,68 +493,64 @@ inline std::vector<Variant> transposeVariants(std::string_view engine, const std
     return found;
 }
 
-/// Where a ConvNchwPrep kernel is filed: the engine that loaded it and its archive.
-struct PrepKey
+/// Where a ConvNchwPrep or ConvNchwTail kernel is filed: the engine that loaded it and its
+/// archive.
+struct BundleKey
 {
     std::string engine;
     std::string archive;
 
-    bool operator<(const PrepKey& other) const
+    bool operator<(const BundleKey& other) const
     {
         return std::tie(engine, archive) < std::tie(other.engine, other.archive);
     }
 };
 
 /// Every ConvNchwPrep kernel the conv AOT engines have loaded.
-inline HelperRegistry<PrepKey>& prepRegistry()
+inline HelperRegistry<BundleKey>& prepRegistry()
 {
-    static HelperRegistry<PrepKey> s_registry;
+    static HelperRegistry<BundleKey> s_registry;
     return s_registry;
-}
-
-/// Whether @p kernel is a ConvNchwPrep kernel of an engine of wave size @p waveSize:
-/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "prep".
-inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
-{
-    const auto field = [&](const char* name) -> const auto* {
-        const auto it = kernel.metadata.find(name);
-        return it == kernel.metadata.end() ? nullptr : &it->second;
-    };
-    const auto* variant = field("direct_variant");
-    const auto* pipeline = field("pipeline");
-    const auto* wave = field("wave_size");
-    const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
-    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
-    const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
-    return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
-           && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
-           && *pipelineName == "prep" && waveValue != nullptr && *waveValue == waveSize;
 }
 
 /// Every ConvNchwTail kernel the conv AOT engines have loaded.
-inline HelperRegistry<PrepKey>& tailRegistry()
+inline HelperRegistry<BundleKey>& tailRegistry()
 {
-    static HelperRegistry<PrepKey> s_registry;
+    static HelperRegistry<BundleKey> s_registry;
     return s_registry;
 }
 
-/// Whether @p kernel is a ConvNchwTail kernel of an engine of wave size @p waveSize:
-/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "tail".
-inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
+/// Whether @p kernel is packaged code of an engine of wave size @p waveSize whose metadata
+/// names TRANSPOSE_VARIANT and the pipeline @p pipeline.
+inline bool
+    isPipelineKernel(const KernelDefinition& kernel, int64_t waveSize, std::string_view pipeline)
 {
     const auto field = [&](const char* name) -> const auto* {
         const auto it = kernel.metadata.find(name);
         return it == kernel.metadata.end() ? nullptr : &it->second;
     };
     const auto* variant = field("direct_variant");
-    const auto* pipeline = field("pipeline");
+    const auto* pipelineField = field("pipeline");
     const auto* wave = field("wave_size");
     const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
-    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
+    const auto* pipelineName
+        = pipelineField == nullptr ? nullptr : std::get_if<std::string>(pipelineField);
     const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
     return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
            && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
-           && *pipelineName == "tail" && waveValue != nullptr && *waveValue == waveSize;
+           && *pipelineName == pipeline && waveValue != nullptr && *waveValue == waveSize;
+}
+
+/// Whether @p kernel is a ConvNchwPrep kernel of an engine of wave size @p waveSize.
+inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    return isPipelineKernel(kernel, waveSize, "prep");
+}
+
+/// Whether @p kernel is a ConvNchwTail kernel of an engine of wave size @p waveSize.
+inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    return isPipelineKernel(kernel, waveSize, "tail");
 }
 
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
@@ -523,12 +559,12 @@ inline bool fileTranspose(std::string_view engine, int64_t waveSize, const Kerne
 {
     if(isPrepKernel(kernel, waveSize))
     {
-        prepRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        prepRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     if(isTailKernel(kernel, waveSize))
     {
-        tailRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        tailRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     const auto variant = transposeVariantOf(kernel, waveSize);
@@ -727,8 +763,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             return std::nullopt;
         }
-        task->variant
-            = static_cast<int32_t>(static_cast<int64_t>(variant.shape) * 16 + variant.width);
+        task->variant = prep::taskVariant(variant.shape, static_cast<int32_t>(variant.width));
         task->batch = static_cast<int32_t>(t.batch);
         task->rows = static_cast<int32_t>(t.rows);
         task->cols = static_cast<int32_t>(t.cols);
@@ -738,20 +773,20 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
     }
     if(zeroBytes > 0)
     {
-        const int64_t units = zeroBytes / 16;
-        const int64_t perBlock = int64_t{prep::BLOCK_THREADS} * 4;
-        const auto blocks = std::clamp<int64_t>((units + perBlock - 1) / perBlock, 1, 8192);
+        const int64_t units = zeroBytes / prep::ZERO_UNIT_BYTES;
         if(units > I32_MAX)
         {
             return std::nullopt;
         }
+        const int64_t perBlock = int64_t{prep::BLOCK_THREADS} * 4;
+        const auto blocks = std::clamp<int64_t>((units + perBlock - 1) / perBlock, 1, 8192);
         auto* task = add(prep::Kind::ZERO, blocks);
         if(task == nullptr)
         {
             return std::nullopt;
         }
         task->rows = static_cast<int32_t>(units);
-        task->cols = static_cast<int32_t>(zeroBytes % 16);
+        task->cols = static_cast<int32_t>(zeroBytes % prep::ZERO_UNIT_BYTES);
         plan.zeroTask = count - 1;
     }
     if(!table.empty())
@@ -793,7 +828,7 @@ struct PreparedPrep
 /// there (the copy has no separate launch).
 inline bool flipFilterServed(std::string_view engine, const std::string& archive)
 {
-    return prepRegistry().find(PrepKey{std::string(engine), archive}).has_value();
+    return prepRegistry().find(BundleKey{std::string(engine), archive}).has_value();
 }
 
 /// The prepared ConvNchwPrep launch of @p staging's inputs, a zero fill of @p zeroBytes
@@ -807,7 +842,7 @@ inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoa
                                                int64_t zeroBytes,
                                                const std::vector<int32_t>& table)
 {
-    const auto kernel = prepRegistry().find(PrepKey{std::string(engine), archive});
+    const auto kernel = prepRegistry().find(BundleKey{std::string(engine), archive});
     const auto variants = stagingVariants(engine, archive, staging);
     if(!kernel || !variants)
     {
@@ -876,6 +911,50 @@ struct TailSource
     bool bf16;
 };
 
+/// The fp32 partial sums a wgrad plan's last step folds (a two-stage reduce, or the cast of
+/// a direct pipeline's fp32 dW), as ConvNchwTail reads them: @p replicas slabs of the
+/// [groups][replicas][wgM][wgN] workspace (conv_wgrad_workspace_reduce). Served only when
+/// @p staging holds dW as an output whose copy is that [wgM * groups][wgN] matrix; nullopt
+/// otherwise (the plan keeps its fold and dW's transpose). One rule for every wgrad engine.
+inline std::optional<TailSource> wgradFoldTailSource(
+    const Staging& staging, int64_t replicas, int64_t wgM, int64_t wgN, int64_t groups, bool bf16)
+{
+    const auto* dw = staging.find(2);
+    if(dw == nullptr || dw->input || replicas < 1 || wgM < 1 || groups < 1
+       || dw->transpose.batch != wgM * groups || dw->transpose.rows * dw->transpose.cols != wgN)
+    {
+        return std::nullopt;
+    }
+    return TailSource{replicas, wgM * wgN, wgM, replicas * wgM * wgN, wgN, bf16};
+}
+
+/// The fp32 partial sums of a split-C fold into a staged NHWC output, as ConvNchwTail reads
+/// them: @p splitBytes of whole [slabs][output elements] fp32 slabs. Served only when
+/// @p staging holds the output (operand 2) as an output copy and the bytes are a whole,
+/// nonzero number of its slabs; nullopt otherwise (the plan keeps its fold and the output's
+/// transpose). The dgrad engine's split-C flex kernels fold through it.
+inline std::optional<TailSource>
+    splitFoldTailSource(const Staging& staging, int64_t splitBytes, bool bf16)
+{
+    const auto* output = staging.find(2);
+    if(output == nullptr || output->input)
+    {
+        return std::nullopt;
+    }
+    const auto& t = output->transpose;
+    const int64_t elems = t.batch * t.rows * t.cols;
+    if(elems < 1 || splitBytes < elems * 4 || splitBytes % (elems * 4) != 0)
+    {
+        return std::nullopt;
+    }
+    return TailSource{splitBytes / (elems * 4),
+                      elems,
+                      std::numeric_limits<int32_t>::max(),
+                      0,
+                      t.rows * t.cols,
+                      bf16};
+}
+
 /// A ConvNchwTail launch's arguments but the pointers, its grid and the operand it writes.
 struct TailPlan
 {
@@ -912,11 +991,10 @@ inline std::optional<TailPlan> planTail(const Staging& staging, const TailSource
         return std::nullopt;
     }
     const auto ceilDiv = [](int64_t a, int64_t b) { return (a + b - 1) / b; };
+    // A tile of at most 32 rows keeps at least 16 columns.
+    static_assert(tail::TILE_ELEMENTS / 32 >= 16, "conv NCHW tail tile shape");
     const int64_t tileRows = std::min<int64_t>(t.rows, 32);
-    const int64_t tileCols
-        = std::min<int64_t>({t.cols,
-                             std::max<int64_t>(16, tail::TILE_ELEMENTS / tileRows),
-                             tail::TILE_ELEMENTS / tileRows});
+    const int64_t tileCols = std::min<int64_t>(t.cols, tail::TILE_ELEMENTS / tileRows);
     const auto tilesRows = ceilDiv(t.rows, tileRows);
     const auto tilesCols = ceilDiv(t.cols, tileCols);
     const auto blocks = t.batch * tilesRows * tilesCols;
@@ -959,8 +1037,26 @@ inline const std::vector<KernelArgument>& tailSignature()
     return s_signature;
 }
 
-/// The prepared ConvNchwTail launch of planTail(@p staging, @p source), when @p engine
-/// ships ConvNchwTail in @p archive and planTail takes the output; nullopt otherwise.
+/// The ConvNchwTail kernel @p engine ships in @p archive and its launch planTail(@p staging,
+/// @p source), when both exist; nullopt otherwise. The one check prepareTail runs, for a
+/// caller that must know before preparing whether the tail will run (a plan that drops a
+/// zero fill because the tail folds only the slabs it wrote).
+inline std::optional<std::pair<KernelDefinition, TailPlan>> findTail(std::string_view engine,
+                                                                     const std::string& archive,
+                                                                     const Staging& staging,
+                                                                     const TailSource& source)
+{
+    auto kernel = tailRegistry().find(BundleKey{std::string(engine), archive});
+    auto plan = kernel ? planTail(staging, source) : std::nullopt;
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(std::move(*kernel), *plan);
+}
+
+/// The prepared ConvNchwTail launch of findTail(@p engine, @p archive, @p staging,
+/// @p source); nullopt when findTail finds none.
 inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoader& loader,
                                                const MatchContext& context,
                                                std::string_view engine,
@@ -968,18 +1064,18 @@ inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoa
                                                const Staging& staging,
                                                const TailSource& source)
 {
-    const auto kernel = tailRegistry().find(PrepKey{std::string(engine), archive});
-    auto plan = kernel ? planTail(staging, source) : std::nullopt;
-    if(!plan)
+    const auto found = findTail(engine, archive, staging, source);
+    if(!found)
     {
         return std::nullopt;
     }
-    auto code = buildIngestorKernelCode(loader, context, *kernel, tailSignature());
+    const auto& [kernel, plan] = *found;
+    auto code = buildIngestorKernelCode(loader, context, kernel, tailSignature());
     code.setBlockSize(static_cast<unsigned int>(tail::BLOCK_THREADS), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(plan->blocks), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(plan.blocks), 1, 1);
     // The tile stages through statically allocated LDS.
     code.setSharedMemBytes(0);
-    return PreparedTail{std::move(code), *plan};
+    return PreparedTail{std::move(code), plan};
 }
 
 /// Launches @p prepared on @p stream: the partial sums at @p partials folded into the

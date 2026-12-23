@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -36,10 +37,13 @@
 #include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotTail.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -68,6 +72,7 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace wgrad = conv_wgrad_aot;
+namespace native = conv_nchw_native;
 
 // gfx950ConvWgradAotKpackModuleCache / registerGfx950ConvWgradAotSymbols /
 // resetGfx950ConvWgradAotModuleCache are declared in IngestorKernelCode.hpp /
@@ -332,7 +337,16 @@ std::optional<wgrad::AotInstance> aotInstance(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
-    return wgrad::parseAotInstance(KernelMetadata{kernel});
+    const KernelMetadata metadata{kernel};
+    auto instance = wgrad::parseAotInstance(metadata);
+    const auto* instanceId = metadata.stringField("instance_id");
+    if(!instance || instanceId == nullptr)
+    {
+        return instance;
+    }
+    // Label-carried entries (make_conv_wgrad_label_kdp.py): the label's launch knobs.
+    return wgrad::applyLabel(
+        std::move(*instance), *instanceId, metadata.intField(wgrad::LABEL_ORDINAL_FIELD));
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype, and
@@ -366,8 +380,9 @@ HelperKey helperKey(const KernelDefinition& kernel,
                     const std::string& dtype,
                     const wgrad::DirectInstance& helper)
 {
-    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD
-                           ? helper.taps
+    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD ? helper.taps
+                       : helper.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD
+                           ? helper.slabSlices
                            : helper.reduceWsReplicas;
     return HelperKey{archiveOf(kernel), kernel.packId, dtype, helper.variant, extra};
 }
@@ -394,22 +409,73 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
         variant = wgrad::DirectVariant::HELPER_REDUCE;
         extra = reduceWsReplicas;
         break;
+    case wgrad::PlanKernel::HELPER_SLAB_FOLD:
+        // helperExtras carries a slab instance's fold slices in the taps slot.
+        variant = wgrad::DirectVariant::HELPER_SLAB_FOLD;
+        extra = taps;
+        break;
     case wgrad::PlanKernel::SELF:
     default:
         return std::nullopt;
     }
+    if(auto helper
+       = helperRegistry().find(HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra}))
+    {
+        return helper;
+    }
+    // The helper of another pack of the same archive, when exactly one ships it.
     return helperRegistry().find(
-        HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra});
+        HelperKey{archiveOf(kernel), DescriptorId{}, dtype, variant, extra});
 }
 
 struct AotPrepared
 {
     std::optional<wgrad::AotInstance> instance;
+    /// A native-NCHW instance (make_conv_nchw_native_kdp.py): layout NCHW and
+    /// kernel_family 2, which no instance above takes (it reads layout NHWC only).
+    std::optional<native::WgradInstance> native = std::nullopt;
 };
+
+std::optional<native::WgradInstance> nativeWgradInstance(const KernelDefinition& kernel);
 
 AotPrepared decodeAot(const KernelDefinition& kernel)
 {
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    const auto* variant = metadata.stringField("direct_variant");
+    if(layout != nullptr && *layout == "NCHW" && variant != nullptr && *variant == "none"
+       && metadata.intField("kernel_family") == std::optional<int64_t>(native::KERNEL_FAMILY))
+    {
+        return AotPrepared{std::nullopt, nativeWgradInstance(kernel)};
+    }
     return AotPrepared{aotInstance(kernel)};
+}
+
+/// The native-NCHW wgrad instance @p kernel describes: prebuilt code (kpack), wave size
+/// 64, an instance_id naming a native wgrad family this pack launches in the kernel's
+/// dtype for this architecture, and (direct_nchw_wgrad) its split in split_k.
+std::optional<native::WgradInstance> nativeWgradInstance(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    if(!prebuilt || metadata.intField("wave_size") != std::optional<int64_t>(native::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = native::parseWgradInstance(*label, metadata.intField("split_k").value_or(0));
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != ARCH)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvWgradAot: skipping native NCHW kernel " << *label);
+        return std::nullopt;
+    }
+    return instance;
 }
 
 /// The KernelPrepareFn registered under the kernel matcher's symbol: runs once per kernel
@@ -424,9 +490,15 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->isHelper() && instance->direct
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, instance->dtype, *instance->direct), kernel);
+            auto key = helperKey(kernel, instance->dtype, *instance->direct);
+            helperRegistry().add(key, kernel);
+            // Also filed for any pack of the archive (packId unset): an instance packaged
+            // in a pack of its own (make_conv_direct_kdp.py) finds the helper the engine's
+            // catalog already ships instead of a duplicate descriptor.
+            key.packId = DescriptorId{};
+            helperRegistry().add(std::move(key), kernel);
         }
-        else if(!instance)
+        else if(!instance && !prepared->native)
         {
             conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
         }
@@ -448,18 +520,23 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan)
+/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace;
+/// @p nativeDy: the instance reads dY NCHW (label-carried ndy), which stays unstaged.
+conv_nchw::Staging
+    stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan, bool nativeDy = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     // dW at its native 16-bit width, the graph tensor's own size.
-    const auto bytes = wgrad::tensorBytes(p, g, 2);
-    return conv_nchw::stage(
-        plan.workspaceBytes(),
-        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, bytes[0]},
-         conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
+    auto layouts = matched.layouts;
+    if(nativeDy)
+    {
+        layouts[0] = conv_nchw::Layout::NHWC;
+    }
+    return conv_nchw::stageWgrad(plan.workspaceBytes(),
+                                 layouts,
+                                 {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+                                 wgrad::tensorBytes(p, g, 2));
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -467,6 +544,11 @@ struct StagedPlan
 {
     wgrad::Plan plan;
     conv_nchw::Staging staging;
+    /// The helper extras (fold taps, reduce workspace replicas) the plan's helpers were
+    /// found by, read on the problem each launch computes (one batch slice when sliced),
+    /// so prepare() loads the helpers the matcher checked.
+    int64_t taps = 0;
+    int64_t reduceWsReplicas = 0;
 };
 
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
@@ -481,13 +563,22 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
-    // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
-    // tolerance that a single rounding of the fp32 sum meets. The paths this engine serves
-    // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
-    // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
-    // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
-    // is served as that NHWC problem.
+    // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
+    // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
+    // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
+    // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
+    // the fp32 sum once meets (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases
+    // pins the degree; IntegrationGpuGfx950ConvWgrad.TwoStageSplitKRoundsDwOnceOnLongReductions
+    // measures the two-stage side, the only one the gfx950 catalog ships). The error is
+    // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
+    // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
+    // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the
+    // instances that round once. A full-window NCHW graph is matched as its 1x1 NHWC view
+    // (no copies, a reduction over N alone) and is served as that NHWC problem. Plain NHWC
+    // graphs keep the staging base's serving set unchanged: gating every layout (on the
+    // degree, or on the reduction length) would drop serving coverage the base ships and
+    // belongs with the base engine's split-K policy. The atomic_16bit_split_k=0 pin drops
+    // these instances on every layout.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;
@@ -523,12 +614,105 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    auto staging = stagingOf(matched, *plan);
+    const bool nativeDy = prepared.instance->direct && prepared.instance->direct->ndy;
+    if(nativeDy && matched.layouts[0] != conv_nchw::Layout::NCHW)
+    {
+        return std::nullopt; // ndy reads an NCHW dY only
+    }
+    auto staging = stagingOf(matched, *plan, nativeDy);
     if(!conv_nchw::stagingVariants(ENGINE_NAME, archiveOf(kernel), staging))
     {
         return std::nullopt;
     }
-    return StagedPlan{std::move(*plan), std::move(staging)};
+    // A ws-store plan whose reduce runs as dW's NCHW tail: the tail folds exactly the
+    // plan->wsStoreSlabs slabs Stage 1 wrote whole, so the workspace needs no zero fill.
+    // Decided here, with the staging, so the matcher's plan and prepare()'s agree.
+    if(wgrad::wsStoreFoldTail(*plan,
+                              staging,
+                              reduceWsReplicas,
+                              prepared.instance->dtype,
+                              ENGINE_NAME,
+                              archiveOf(kernel)))
+    {
+        plan->zeroWs = false;
+    }
+    return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
+}
+
+/// The launches @p plan runs from the kernel's `sources` (make_conv_nchw_native_kdp's
+/// RECIPE_LAUNCHES): none for a single-launch plan.
+std::set<std::string> planLaunchNames(const native::WgradPlan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(!step.launchName.empty())
+        {
+            names.insert(step.launchName);
+        }
+    }
+    return names;
+}
+
+/// The launches @p kernel packages in `sources` (none for a single-launch kernel).
+std::set<std::string> packagedLaunchNames(const KernelDefinition& kernel)
+{
+    std::set<std::string> names;
+    for(const auto& launch : kernel.sources)
+    {
+        names.insert(launch.first);
+    }
+    return names;
+}
+
+/// The plan of native-NCHW @p kernel on @p matched: dY, X and dW all packed NCHW (dW
+/// KCYX) in the instance's dtype, rocKE's plan for the whole problem (native::wgradPlan)
+/// and its launches the ones the kernel packages; nullopt for every other kernel.
+std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
+                                                  const KernelDefinition& kernel)
+{
+    AotPrepared scratch;
+    const auto& prepared = preparedOf(kernel, scratch);
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || native::nhwcIsAlsoNchw(channels, pixels);
+    };
+    if(!prepared.native || prepared.native->label.dtype != dtypeName(matched.dtype)
+       || !wgrad::deriveGeometry(p) || !readsNchw(0, p.k, g.ho * g.wo)
+       || !readsNchw(1, p.c, p.hi * p.wi) || !readsNchw(2, g.cpg, p.y * p.x))
+    {
+        return std::nullopt;
+    }
+    auto plan = native::wgradPlan(*prepared.native,
+                                  native::Problem{p.n,
+                                                  p.c,
+                                                  p.k,
+                                                  p.hi,
+                                                  p.wi,
+                                                  p.y,
+                                                  p.x,
+                                                  p.strideH,
+                                                  p.strideW,
+                                                  p.padH,
+                                                  p.padW,
+                                                  p.dilationH,
+                                                  p.dilationW,
+                                                  p.groups});
+    // The plan's launches must be the ones the kernel packages: declined here, at match,
+    // so no handler reaches prepare with a kernel it cannot launch.
+    if(!plan || planLaunchNames(*plan) != packagedLaunchNames(kernel))
+    {
+        return std::nullopt;
+    }
+    return plan;
+}
+
+bool isNativeKernel(const KernelDefinition& kernel)
+{
+    AotPrepared scratch;
+    return preparedOf(kernel, scratch).native.has_value();
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -536,6 +720,10 @@ bool aotKernelMatches(const MatchContext& context,
                       const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound(context, bound);
+    if(matched && isNativeKernel(kernel))
+    {
+        return nativeKernelPlan(*matched, kernel).has_value();
+    }
     return matched && aotKernelPlan(*matched, kernel).has_value();
 }
 
@@ -548,6 +736,12 @@ double
     if(!matched)
     {
         return -1.0;
+    }
+    if(isNativeKernel(kernel))
+    {
+        // Native NCHW: unranked here (the trained ranker scores the catalog), above a
+        // refusal; it needs no NCHW transpose.
+        return nativeKernelPlan(*matched, kernel) ? -0.25 : -1.0;
     }
     const auto plan = aotKernelPlan(*matched, kernel);
     if(!plan)
@@ -594,6 +788,7 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
     static const auto s_direct = buildStepSignature(wgrad::Abi::DIRECT_WGRAD);
     static const auto s_fold = buildStepSignature(wgrad::Abi::FOLD);
     static const auto s_reduce = buildStepSignature(wgrad::Abi::WGRAD_REDUCE);
+    static const auto s_slabFold = buildStepSignature(wgrad::Abi::SLAB_FOLD);
     switch(abi)
     {
     case wgrad::Abi::IMPLICIT:
@@ -604,6 +799,8 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
         return s_direct;
     case wgrad::Abi::FOLD:
         return s_fold;
+    case wgrad::Abi::SLAB_FOLD:
+        return s_slabFold;
     case wgrad::Abi::WGRAD_REDUCE:
     default:
         return s_reduce;
@@ -756,8 +953,8 @@ public:
         auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
-        const auto [taps, reduceWsReplicas]
-            = wgrad::helperExtras(matched->problem, *prepared.instance);
+        const auto taps = staged->taps;
+        const auto reduceWsReplicas = staged->reduceWsReplicas;
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
@@ -781,50 +978,45 @@ public:
         const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
+        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
+        // replicas, the cast and dW's transpose as one launch. A ws-store plan's Stage 1 writes
+        // exactly plan->wsStoreSlabs slabs per group whole, so its tail folds only those (slab
+        // stride and group stride unchanged); aotKernelPlan already dropped its zero fill.
+        // (The steps were moved out of the plan above; the tail reads the prepared ones.)
+        std::optional<conv_nchw::PreparedTail> tail;
+        wgrad::Plan tailPlan{};
+        tailPlan.wsStoreSlabs = plan->wsStoreSlabs;
+        if(!steps.empty())
+        {
+            tailPlan.steps = {steps.back().step};
+        }
+        if(const auto source = wgrad::reduceTailSource(
+               tailPlan, staged->staging, reduceWsReplicas, prepared.instance->dtype))
+        {
+            tail = conv_nchw::prepareTail(
+                _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
+        }
+        // A ws-store plan that launches fewer slabs than the workspace holds and has no tail
+        // (wgrad::wsStoreFoldTail refused it, or the tail kernel left the registry since
+        // matching): the plain reduce folds every slab, so the unwritten ones must read zero.
+        if(!tail && plan->wsStoreSlabs > 0 && plan->wsStoreSlabs < reduceWsReplicas)
+        {
+            plan->zeroWs = true;
+        }
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.
-        int64_t zeroBytes = plan->zeroDw ? bytes[2] : 0;
-        if(plan->zeroWs && !steps.empty())
+        std::optional<int64_t> wsBytes;
+        for(const auto& entry : plan->workspaces)
         {
-            for(const auto& entry : plan->workspaces)
+            if(entry.name == wgrad::Buffer::WS)
             {
-                if(entry.name == wgrad::Buffer::WS)
-                {
-                    zeroBytes = entry.bytes;
-                }
+                wsBytes = entry.bytes;
             }
         }
+        const auto zeroBytes = conv_nchw::wgradZeroBytes(
+            plan->zeroDw, bytes[2], plan->zeroWs && !steps.empty(), wsBytes);
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
-        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
-        // replicas, the cast and dW's transpose as one launch.
-        std::optional<conv_nchw::PreparedTail> tail;
-        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
-           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
-           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
-        {
-            const auto& values = steps.back().step.values;
-            const int64_t wgM = values[0];
-            const int64_t wgN = values[1];
-            const int64_t groups = values[4];
-            const auto* dwStaged = staged->staging.find(2);
-            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
-               && dwStaged->transpose.batch == wgM * groups
-               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
-            {
-                tail = conv_nchw::prepareTail(_loader,
-                                              context,
-                                              ENGINE_NAME,
-                                              archiveOf(kernel),
-                                              staged->staging,
-                                              {reduceWsReplicas,
-                                               wgM * wgN,
-                                               wgM,
-                                               reduceWsReplicas * wgM * wgN,
-                                               wgN,
-                                               prepared.instance->dtype == "bf16"});
-            }
-        }
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,
                                                                  bytes,
                                                                  std::move(steps),
@@ -974,7 +1166,8 @@ public:
             switch(step.abi)
             {
             case wgrad::Abi::FOLD:
-                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels.
+            case wgrad::Abi::SLAB_FOLD:
+                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels (n_elems).
                 params = {static_cast<void*>(pointers.data()),
                           static_cast<void*>(&pointers[2]),
                           static_cast<void*>(sizes.data()),
@@ -1030,6 +1223,308 @@ private:
     const compilation::KpackKernelLoader& _loader;
 };
 
+// ---------------------------------------------------------------------------------------
+// Native-NCHW dispatch (ConvNchwNativeWgradGeometry.hpp)
+// ---------------------------------------------------------------------------------------
+
+/// The ABI of a native plan step: its pointers, then i32s (rocKE's signature names).
+const std::vector<KernelArgument>& nativeStepSignature(native::WgradKernel kind, bool grouped)
+{
+    const auto make = [](auto pointers, auto names, bool groups) {
+        std::vector<conv_aot::ArgumentSpec> arguments;
+        for(const auto name : pointers)
+        {
+            arguments.push_back({name, true});
+        }
+        for(const auto name : names)
+        {
+            arguments.push_back({name, false});
+        }
+        if(groups)
+        {
+            arguments.push_back({"groups", false});
+        }
+        return kernelSignature(arguments);
+    };
+    static const auto s_nchw
+        = make(native::NCHW_WGRAD_POINTER_NAMES, native::NCHW_WGRAD_KERNARG_NAMES, false);
+    static const auto s_nchwGrouped
+        = make(native::NCHW_WGRAD_POINTER_NAMES, native::NCHW_WGRAD_KERNARG_NAMES, true);
+    static const auto s_direct = make(
+        native::DIRECT_WGRAD_POINTER_NAMES, native::DIRECT_WGRAD_KERNARG_NAMES_NATIVE, false);
+    static const auto s_fold
+        = make(native::FOLD_POINTER_NAMES, native::FOLD_KERNARG_NAMES_NATIVE, false);
+    static const auto s_subsample
+        = make(native::SUBSAMPLE_POINTER_NAMES, native::SUBSAMPLE_KERNARG_NAMES, false);
+    static const auto s_split
+        = make(native::PHASE_SPLIT_POINTER_NAMES, native::PHASE_SPLIT_KERNARG_NAMES, false);
+    static const auto s_gather
+        = make(native::GATHER_POINTER_NAMES, native::GATHER_KERNARG_NAMES, false);
+    static const auto s_cast = make(native::CAST_POINTER_NAMES, native::CAST_KERNARG_NAMES, false);
+    switch(kind)
+    {
+    case native::WgradKernel::CAST:
+        return s_cast;
+    case native::WgradKernel::NCHW_WGRAD:
+        return grouped ? s_nchwGrouped : s_nchw;
+    case native::WgradKernel::DIRECT_WGRAD:
+        return s_direct;
+    case native::WgradKernel::FOLD:
+        return s_fold;
+    case native::WgradKernel::SUBSAMPLE:
+        return s_subsample;
+    case native::WgradKernel::PHASE_SPLIT:
+        return s_split;
+    case native::WgradKernel::GATHER:
+    default:
+        return s_gather;
+    }
+}
+
+struct PreparedNativeStep
+{
+    IngestorKernelCode code;
+    native::WgradStep step;
+};
+
+class PreparedNativeWgrad : public PreparedDispatch
+{
+public:
+    PreparedNativeWgrad(Binding binding,
+                        native::WgradPlan plan,
+                        std::vector<PreparedNativeStep> steps)
+        : _binding(binding)
+        , _plan(std::move(plan))
+        , _steps(std::move(steps))
+    {
+    }
+
+    const Binding& binding() const
+    {
+        return _binding;
+    }
+    const native::WgradPlan& plan() const
+    {
+        return _plan;
+    }
+    const std::vector<PreparedNativeStep>& steps() const
+    {
+        return _steps;
+    }
+
+private:
+    Binding _binding;
+    native::WgradPlan _plan;
+    std::vector<PreparedNativeStep> _steps;
+};
+
+/// The handler of one native pack: its kernels carry exactly @p launchNames (none for
+/// the single-launch dense pack; conv + fold; conv + cast; subsample + conv + cast; split +
+/// conv + cast + gather).
+/// dW zero-fill (dense), every step and the hand-off through the workspace run on the
+/// handle's stream.
+class NativeWgradDispatchHandler : public IKernelDispatchHandler<Handle>
+{
+public:
+    NativeWgradDispatchHandler(const compilation::KpackKernelLoader& loader,
+                               std::set<std::string> launchNames)
+        : _loader(loader)
+        , _launchNames(std::move(launchNames))
+    {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return _launchNames;
+    }
+
+    size_t workspaceBytes(const MatchContext& context,
+                          const BoundTokens& /*bound*/,
+                          const KernelDefinition& kernel) const override
+    {
+        const auto matched = matchProblem(context);
+        const auto plan = matched ? nativeKernelPlan(*matched, kernel) : std::nullopt;
+        // Refused together with prepare: this handler launches only plans of its launches.
+        return plan && planLaunchNames(*plan) == _launchNames
+                   ? static_cast<size_t>(plan->workspaceBytes)
+                   : 0;
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens& bound,
+                                              const KernelDefinition& kernel) const override
+    {
+        const auto matched = matchProblem(context);
+        auto plan = matched ? nativeKernelPlan(*matched, kernel) : std::nullopt;
+        if(!plan || planLaunchNames(*plan) != _launchNames)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage("graph or native NCHW kernel does not satisfy the convolution "
+                              "contract of this dispatch"));
+        }
+        requireBindings(bound, matched->binding);
+        AotPrepared scratch;
+        const bool grouped = preparedOf(kernel, scratch).native->grouped;
+        std::vector<PreparedNativeStep> steps;
+        for(const auto& step : plan->steps)
+        {
+            const auto& signature = nativeStepSignature(step.kernel, grouped);
+            auto code
+                = step.launchName.empty()
+                      ? buildIngestorKernelCode(_loader, context, kernel, signature)
+                      : buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, step.launchName),
+                                                signature);
+            code.setBlockSize(static_cast<unsigned int>(step.launch.block), 1, 1);
+            code.setGridSize(static_cast<unsigned int>(step.launch.grid[0]),
+                             static_cast<unsigned int>(step.launch.grid[1]),
+                             static_cast<unsigned int>(step.launch.grid[2]));
+            code.setSharedMemBytes(0);
+            steps.push_back({std::move(code), step});
+        }
+        return std::make_unique<PreparedNativeWgrad>(
+            matched->binding, std::move(*plan), std::move(steps));
+    }
+
+    void launch(const Handle& handle,
+                const PreparedDispatch& prepared,
+                const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                uint32_t numDeviceBuffers,
+                void* workspace) const override
+    {
+        const auto& nativePrepared = dynamic_cast<const PreparedNativeWgrad&>(prepared);
+        if(deviceBuffers == nullptr)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM, engineMessage("requires device buffers"));
+        }
+        const auto& binding = nativePrepared.binding();
+        const auto& plan = nativePrepared.plan();
+        void* dy
+            = hipdnn_plugin_sdk::findDeviceBuffer(binding.dy, deviceBuffers, numDeviceBuffers).ptr;
+        void* x
+            = hipdnn_plugin_sdk::findDeviceBuffer(binding.x, deviceBuffers, numDeviceBuffers).ptr;
+        void* dw
+            = hipdnn_plugin_sdk::findDeviceBuffer(binding.dw, deviceBuffers, numDeviceBuffers).ptr;
+        for(const auto* ptr : {dy, x, dw})
+        {
+            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % 16 != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    engineMessage("requires non-null device pointers aligned to 16 bytes"));
+            }
+        }
+        if(!wgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(dy),
+                                             reinterpret_cast<uintptr_t>(x),
+                                             reinterpret_cast<uintptr_t>(dw)},
+                                            plan.graphBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(
+                    "requires nonoverlapping gradient, input, and weight-gradient storage"));
+        }
+        if(plan.workspaceBytes > 0
+           && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage("native NCHW requires a workspace aligned to 16 bytes"));
+        }
+        const auto stream = handle.getStream();
+        if(plan.zeroDw)
+        {
+            // The atomic dense kernels add every split's partials into dW.
+            checkHip(hipMemsetAsync(dw, 0, static_cast<size_t>(plan.graphBytes[2]), stream),
+                     "native NCHW dW zero-fill");
+        }
+        if(plan.zeroWsBytes > 0)
+        {
+            // A two-stage plan's fp32 accumulator: its conv adds every split's partials.
+            checkHip(hipMemsetAsync(static_cast<char*>(workspace) + plan.zeroWsOffset,
+                                    0,
+                                    static_cast<size_t>(plan.zeroWsBytes),
+                                    stream),
+                     "native NCHW workspace zero-fill");
+        }
+        for(const auto& [code, step] : nativePrepared.steps())
+        {
+            std::array<void*, 3> pointers{};
+            for(size_t i = 0; i < step.pointers.size(); ++i)
+            {
+                const auto& operand = step.pointers[i];
+                switch(operand.buffer)
+                {
+                case native::WgradBuffer::DY:
+                    pointers[i] = dy;
+                    break;
+                case native::WgradBuffer::X:
+                    pointers[i] = x;
+                    break;
+                case native::WgradBuffer::DW:
+                    pointers[i] = dw;
+                    break;
+                case native::WgradBuffer::WORKSPACE:
+                default:
+                    pointers[i] = static_cast<char*>(workspace) + operand.offset;
+                    break;
+                }
+            }
+            std::vector<void*> params;
+            params.reserve(step.pointers.size() + step.args.size());
+            for(size_t i = 0; i < step.pointers.size(); ++i)
+            {
+                params.push_back(static_cast<void*>(&pointers[i]));
+            }
+            for(const auto& value : step.args)
+            {
+                params.push_back(const_cast<int32_t*>(&value));
+            }
+            code.kernelForStream(stream).launchWithParams(stream, params.data());
+        }
+    }
+
+private:
+    const compilation::KpackKernelLoader& _loader;
+    std::set<std::string> _launchNames;
+};
+
+const compilation::KpackKernelLoader& nativeLoader()
+{
+    static const compilation::KpackKernelLoader s_loader(gfx950ConvWgradAotKpackModuleCache());
+    return s_loader;
+}
+
+/// The native packs' dispatch symbols (the bundle's gfx950_conv_wgrad_aot_nchw_*.udd.json)
+/// and their handlers.
+void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
+{
+    static const NativeWgradDispatchHandler s_single(nativeLoader(), {});
+    static const NativeWgradDispatchHandler s_fold(
+        nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_FOLD_LAUNCH});
+    // Two-stage (two_stage labels): the recipe's launches plus the cast. The pw: / pwf: /
+    // stem: recipes ship only in this form (make_conv_nchw_native_kdp.py --wgrad-two-stage
+    // on two_stage labels), so their single-stage launch sets have no dispatch.
+    static const NativeWgradDispatchHandler s_ts(
+        nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
+    static const NativeWgradDispatchHandler s_pwTs(
+        nativeLoader(),
+        {native::WGRAD_SUBSAMPLE_LAUNCH, native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
+    static const NativeWgradDispatchHandler s_stemTs(nativeLoader(),
+                                                     {native::WGRAD_SPLIT_LAUNCH,
+                                                      native::WGRAD_CONV_LAUNCH,
+                                                      native::WGRAD_CAST_LAUNCH,
+                                                      native::WGRAD_GATHER_LAUNCH});
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_single_dispatch", &s_single);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_ts_dispatch", &s_ts);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_pw_ts_dispatch", &s_pwTs);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_stem_ts_dispatch", &s_stemTs);
+    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_fold_dispatch", &s_fold);
+}
+
 const ConvWgradDispatchHandler& dispatchHandler()
 {
     static const compilation::KpackKernelLoader s_loader(gfx950ConvWgradAotKpackModuleCache());
@@ -1038,8 +1533,12 @@ const ConvWgradDispatchHandler& dispatchHandler()
 }
 
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
-/// NHWC 3x3 stride-1 dilation-1 ungrouped problems; every other serving instance is a
-/// candidate and the ranker chooses.
+/// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
+/// instances on its NHWC copies); every other serving instance is a candidate and the
+/// ranker chooses. Scope and key read the matched problem, so a full-window graph (matchProblem's
+/// view) is keyed as the 1x1 problem it runs, and an entry of its 3x3 extents does not
+/// apply to it: the view runs other arithmetic (a 1x1 conv over C*H*W channels, reducing
+/// over N alone) than the 3x3 problems the table's entries were measured on.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1048,11 +1547,8 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     if(const auto matched = matchedFromBound(context, bound))
     {
         const auto& p = matched->problem;
-        const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
-                          && matched->layouts[1] == conv_aot::Layout::NHWC
-                          && matched->layouts[2] == conv_aot::Layout::NHWC;
         conv_wgrad_numerics_refusal::apply(
-            nhwc && matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
+            matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
                 && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
                 && p.groups == 1,
             conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),
@@ -1078,6 +1574,7 @@ void registerGfx950ConvWgradAotSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotPrepare);
     scope.add(std::string(SCORE_SYMBOL), &aotScore);
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
+    registerNativeWgradSymbols(scope);
 }
 
 void resetGfx950ConvWgradAotModuleCache()

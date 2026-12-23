@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -127,6 +128,23 @@ static const cfg_t kCfgs[] = {
     {FWD, 3, 3, 2, 1, "fp16", -1, 32, 32, 1, 4, 4, 0, 0, 0, 1},
     /* 39: rejected by both engines: dot2 and mfma together. */
     {FWD, 3, 3, 1, 1, "fp16", -1, 32, 32, 1, 4, 4, 0, 0, 1, 1},
+
+    /* 40: fp16 3x3 s2 p1, dot2, 8 x 16 tiles (vec 8): the stride-2 pymod / pyfloordiv window. */
+    {DGRAD, 3, 3, 2, 1, "fp16", -1, 8, 16, 2, 8, 8, 0, 0, 1, 0},
+    /* 41: bf16 5x5 s2 p2, dot2, 8 x 16 tiles (vec 8). */
+    {DGRAD, 5, 5, 2, 2, "bf16", -1, 8, 16, 2, 8, 8, 0, 0, 1, 0},
+    /* 42: fp16 3x3 s1 p1 / column pad 0, dot2. */
+    {FWD, 3, 3, 1, 1, "fp16", 0, 8, 8, 1, 4, 4, 0, 0, 1, 0},
+    /* 43: fp16 3x3 s1 p1 / column pad 0, Toeplitz MFMA. */
+    {FWD, 3, 3, 1, 1, "fp16", 0, 16, 16, 1, 4, 4, 0, 0, 0, 1},
+    /* 44: bf16 3x3 s1 p1 / column pad 0, Toeplitz MFMA. */
+    {DGRAD, 3, 3, 1, 1, "bf16", 0, 16, 16, 1, 4, 4, 0, 0, 0, 1},
+    /* 45: fp16 3x3 s1 p1 / column pad 2, dot2. */
+    {DGRAD, 3, 3, 1, 1, "fp16", 2, 8, 8, 1, 4, 4, 0, 0, 1, 0},
+    /* 46: rejected by both engines: dot2 tile origin advancing by 12 columns. */
+    {FWD, 3, 3, 1, 1, "fp16", -1, 16, 12, 1, 4, 4, 0, 0, 1, 0},
+    /* 47: rejected by both engines: dot2 dgrad at stride 2 with a thread column step of 2. */
+    {DGRAD, 3, 3, 2, 1, "fp16", -1, 8, 16, 1, 4, 4, 0, 0, 1, 0},
 };
 
 static rocke_direct_conv_problem_t make_problem(const cfg_t* c)
@@ -201,6 +219,7 @@ static rocke_kernel_def_t* build_cfg(int idx, rocke_ir_builder_t* b, const char*
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: conv_direct_nchw_dw_emit <config_index> [ll|ir|verify]\n");

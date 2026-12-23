@@ -28,26 +28,27 @@ import json
 from dataclasses import dataclass, replace
 
 from kernels.conv.direct_aot_jobs import (
-    DirectCaps,
     direct_job_for_identity,
     direct_kernel_for_job,
-    probe_problem,
     rr_wfmt_identity,
 )
-from kernels.conv.direct_variants import make_direct_spec, validate_direct_spec
+from kernels.conv.direct_variants import validate_direct_spec
 from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 
 from builders.common import convolution_backward_data as _dgrad
 from builders.common import convolution_forward as _fwd
+from builders.common.convolution_nchw_native import KERNEL_FAMILY_FLEX, probe_spec
 
 _ARCH = "gfx950"
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 
 #: ``kernel_family`` of a generic label instance (layout NHWC). 0 implicit GEMM,
-#: 1 the engines' NHWC direct variants, 2 native NCHW, 4 Winograd.
-KERNEL_FAMILY_DIRECT_LABEL = 3
+#: 1 the engines' NHWC direct variants, 2 native NCHW, 3 this family and the flex
+#: family (``convolution_nchw_native.KERNEL_FAMILY_FLEX``, layout NCHW): one value
+#: the two share, told apart by ``layout``; 4 Winograd.
+KERNEL_FAMILY_DIRECT_LABEL = KERNEL_FAMILY_FLEX
 LABEL_LAYOUT = "NHWC"
 
 #: Algorithms of the generic family, by the engine direction that runs them. The
@@ -73,11 +74,12 @@ LABEL_ALGORITHMS = {
         # the stride-1 dgrad as the rr forward over dY: its weight format reads the
         # dgrad's own filter (``dg``), no transpose
         "direct_fwd_rr_mfma",
-        # the 1-D stride-1 dgrad as the tap1d forward over dY: the engine's NCHW prep launch
-        # flips the filter (taps reversed, C and K swapped), so NCHW graphs only
+        # the 1-D stride-1 dgrad as the tap1d forward over dY, reading the filter the
+        # engine's prep launch flips (taps reversed, C and K swapped): from KCYX on NCHW
+        # graphs, from KYXC (FLIP_SWAP) on all-NHWC graphs
         "direct_fwd_tap1d_mfma",
         # the stride-1 dgrad as the pp forward over dY, reading the filter the engine's prep
-        # launch flips (NHWC and NCHW graphs)
+        # launch flips from KYXC (all-NHWC graphs only; NCHW graphs keep their candidates)
         "direct_fwd_pp_mfma",
     ),
 }
@@ -102,10 +104,13 @@ _ORDINAL_USERS = {
 
 
 def _untagged(spec, direction: str):
+    """The untagged spec of an ordinal-tagged instance (block_q reset to 0), or
+    (None, why). The ordinal is 1..n: an untagged instance (block_q 0) is built by
+    the engine's own builder, never by these."""
     if spec.direct_variant in _ORDINAL_USERS[direction]:
         return None, f"direct variant {spec.direct_variant!r} reads block_q"
-    if spec.block_q < 0:
-        return None, "block_q must be an ordinal >= 0"
+    if type(spec.block_q) is not int or spec.block_q < 1:
+        return None, "block_q must be an ordinal >= 1"
     return replace(spec, block_q=0), ""
 
 
@@ -201,12 +206,22 @@ def label_engine_direction(identity: KernelIdentity) -> str | None:
 
 
 def label_engines(identity: KernelIdentity) -> tuple:
-    """Every engine direction whose packs take ``identity``'s algorithm."""
-    return tuple(
+    """Every engine direction whose packs take ``identity``'s algorithm. An rr
+    label with ``wt8`` (the dgrad-only weight format of the dgrad's own filter)
+    runs in the dgrad engine only: the forward engine's plan refuses it, so a
+    forward pack would carry a dead binary."""
+    engines = tuple(
         d
         for d, algorithms in LABEL_ALGORITHMS.items()
         if identity.algorithm in algorithms
     )
+    if identity.algorithm == RR_ALGORITHM and _knobs(identity).get("wt8"):
+        engines = tuple(d for d in engines if d != "fwd")
+    return engines
+
+
+def _knobs(identity: KernelIdentity) -> dict:
+    return json.loads(identity.knobs) if identity.knobs else {}
 
 
 def direct_label_reason(label: str, arch: str = _ARCH) -> str | None:
@@ -232,18 +247,6 @@ def direct_label_reason(label: str, arch: str = _ARCH) -> str | None:
         return f"the direct grid does not build it: {exc}"
     ok, why = validate_direct_spec(identity.algorithm, spec, arch)
     return None if ok else f"spec does not validate on the grid probe: {why}"
-
-
-def probe_spec(label: str):
-    """The spec of ``label``'s kernel on the problem the direct grid builds it for."""
-    identity = KernelIdentity.from_label(label)
-    job = direct_job_for_identity(identity)
-    probe = probe_problem(
-        DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs
-    )
-    return make_direct_spec(
-        identity.algorithm, probe, job.spec_kwargs, identity.wave_size
-    )
 
 
 def _label_spec_reason(spec: Gfx950ConvDirectLabelAotSpec, arch: str) -> str | None:

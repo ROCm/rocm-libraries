@@ -3,7 +3,8 @@
 
 // C++ half of the flex geometry harness (nchw_flex_harness.py): reads its cases on stdin
 // and writes one record per case from packs/ConvFlexGeometry.hpp, in the Python
-// records' format. Usage: nchw_flex_harness {fwd|dgrad} < cases.tsv > cpp.tsv
+// records' format. Usage: nchw_flex_harness < cases.tsv > cpp.tsv (the direction is the
+// cases file's first line, "#direction\t{fwd|dgrad}"; an argument, if given, must match it)
 //   g++ -std=c++17 -O2 -I<tree>/dnn-providers/hip-kernel-provider/src nchw_flex_harness.cpp
 
 #include <iostream>
@@ -75,8 +76,20 @@ std::string
 
 int main(int argc, char** argv)
 {
-    const std::string direction = argc > 1 ? argv[1] : "fwd";
+    // The cases file names its direction on its first line; a mismatching or missing one
+    // is refused (the records of one direction compared with the other's are noise).
     std::string line;
+    std::string direction;
+    if(std::getline(std::cin, line) && line.rfind("#direction\t", 0) == 0)
+    {
+        direction = line.substr(std::string("#direction\t").size());
+    }
+    if((direction != "fwd" && direction != "dgrad") || (argc > 1 && argv[1] != direction))
+    {
+        std::cerr << "the cases file must start with #direction<TAB>{fwd|dgrad}"
+                  << (argc > 1 ? " matching the argument" : "") << "\n";
+        return 2;
+    }
     while(std::getline(std::cin, line))
     {
         const auto a = line.find('\t');

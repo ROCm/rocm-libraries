@@ -36,7 +36,21 @@ from ._direct_conv_numeric import direct_dgrad_reference, poisoned
 GPU_ARCH = get_device_arch(0)
 
 
-def _problem(N=2, H=32, W=40, C=4, K=128, KH=3, PAD=1, S=1, groups=1, dtype="fp16"):
+def _problem(
+    N=2,
+    H=32,
+    W=40,
+    C=4,
+    K=128,
+    KH=3,
+    PAD=1,
+    S=1,
+    groups=1,
+    dtype="fp16",
+    KW=None,
+    pad_w=-1,
+    dil=1,
+):
     return DirectConvProblem(
         N=N,
         H=H,
@@ -45,19 +59,67 @@ def _problem(N=2, H=32, W=40, C=4, K=128, KH=3, PAD=1, S=1, groups=1, dtype="fp1
         cpg=C // groups,
         kpg=K // groups,
         KH=KH,
-        KW=KH,
+        KW=KH if KW is None else KW,
         PAD=PAD,
+        pad_w=pad_w,
         stride=S,
+        dil_h=dil,
+        dil_w=dil,
         dtype=dtype,
     )
+
+
+# (problem kwargs, knobs, the exact reason): every refusal of
+# dgrad_smallc_mfma_reason past the arch gate, each on the spec that reaches it
+# first. test_engines_agree_on_specs holds the C++ mirror to the same texts.
+_REFUSALS = (
+    (dict(dtype="fp32"), {}, "unsupported dtype 'fp32'"),
+    (dict(N=0), {}, "N must be >= 1 (got 0)"),
+    (dict(dil=2), {}, "ungrouped, undilated convolutions only"),
+    (dict(C=8, K=128, groups=2), {}, "ungrouped, undilated convolutions only"),
+    (dict(S=2), {}, "stride 1 only"),
+    (dict(KW=5), {}, "square filters 2..7"),
+    (dict(KH=1, PAD=0), {}, "square filters 2..7"),
+    (dict(KH=8), {}, "square filters 2..7"),
+    (dict(C=3), {}, "C 3 not in (4, 8, 16)"),
+    (dict(PAD=3), {}, "PAD 3 outside 0..K-1"),
+    (dict(PAD=-1), {}, "PAD -1 outside 0..K-1"),
+    (dict(pad_w=0), {}, "one padding for both axes (got PAD=1x0)"),
+    (dict(), dict(ck=16), "ck 16 not in (32, 64, 128)"),
+    (dict(), dict(ck=256), "ck 256 not in (32, 64, 128)"),
+    (dict(K=96), {}, "K 96 must be a multiple of ck 64"),
+    (dict(), dict(waves=3), "waves 2 / 4 / 8"),
+    (dict(), dict(waves_per_eu=3), "waves_per_eu 1 / 2 / 4"),
+    (dict(), dict(out_h=0), "out tile 0x16"),
+    (dict(), dict(out_w=0), "out tile 4x0"),
+    (dict(), dict(out_h=64, out_w=32), "out tile 64x32"),
+    # dX past the i32 offsets
+    (
+        dict(N=1, H=8192, W=8192, C=16),
+        {},
+        "tensors of 17179869184 B exceed the i32 byte offsets",
+    ),
+    # the filter alone past them (the W chunk DMA walks it whole)
+    (
+        dict(N=1, H=1, W=1, K=1 << 25),
+        {},
+        "tensors of 2415919104 B exceed the i32 byte offsets",
+    ),
+    # HIP's gridDim.z (images) and gridDim.y (dX row tiles)
+    (dict(N=65536, H=4, W=4), {}, "grid 1x1x65536: y / z above 65535"),
+    (dict(N=1, H=4 * 65536 + 1, W=4), {}, "grid 1x65537x1: y / z above 65535"),
+)
 
 
 class TestDgradSmallcMfmaSpecs(unittest.TestCase):
     def test_rejects(self):
         ok = DgradSmallcMfmaSpec(problem=_problem())
         self.assertIsNone(dgrad_smallc_mfma_reason(ok))
-        self.assertIn("gfx950", dgrad_smallc_mfma_reason(ok, "gfx942"))
+        self.assertIn("gfx942", dgrad_smallc_mfma_reason(ok, "gfx942"))
         for problem, knobs, needle in (
+            (_problem(N=0), {}, "N must be >= 1 (got 0)"),
+            (_problem(H=0), {}, "H must be >= 1 (got 0)"),
+            (_problem(W=-3), {}, "W must be >= 1 (got -3)"),
             (_problem(S=2), {}, "stride 1"),
             (_problem(C=8, K=128, groups=2), {}, "ungrouped"),
             (_problem(), dict(waves=3), "waves 2 / 4 / 8"),
@@ -80,6 +142,31 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
                         DgradSmallcMfmaSpec(problem=problem, **knobs)
                     )
                 )
+
+    def test_refusal_texts(self):
+        for problem_kw, knobs, want in _REFUSALS:
+            with self.subTest(want=want):
+                spec = DgradSmallcMfmaSpec(problem=_problem(**problem_kw), **knobs)
+                self.assertEqual(dgrad_smallc_mfma_reason(spec), want)
+        # the grid limits themselves are accepted
+        for problem_kw in (dict(N=65535, H=4, W=4), dict(N=1, H=4 * 65535, W=4)):
+            spec = DgradSmallcMfmaSpec(problem=_problem(**problem_kw))
+            self.assertIsNone(dgrad_smallc_mfma_reason(spec), problem_kw)
+
+    def test_knobs_must_be_ints(self):
+        """A bool or a float knob passes the range checks by equality and
+        would name the kernel "ck64.0": the spec refuses it."""
+        for knobs in (
+            dict(ck=64.0),
+            dict(waves=True),
+            dict(out_h=4.0),
+            dict(out_w=16.0),
+            dict(waves_per_eu=True),
+            dict(wave_size=64.0),
+        ):
+            with self.subTest(knobs=knobs):
+                with self.assertRaisesRegex(TypeError, "must be an int"):
+                    DgradSmallcMfmaSpec(problem=_problem(), **knobs)
 
     def test_builder_raises_on_invalid_spec(self):
         spec = DgradSmallcMfmaSpec(problem=_problem(S=2))
@@ -115,6 +202,9 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
             DgradSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
             for pkw, knobs in _CASES
             + (
+                (dict(N=0), {}),
+                (dict(H=0), {}),
+                (dict(W=-3), {}),
                 (dict(S=2), {}),
                 (dict(C=3), {}),
                 (dict(K=96), {}),
@@ -124,6 +214,7 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
                 (dict(), dict(waves=3)),
                 (dict(), dict(waves_per_eu=3)),
             )
+            + tuple((pkw, knobs) for pkw, knobs, _ in _REFUSALS)
         ]
         for arch in ("gfx950", "gfx942", "gfx1250"):
             for spec in specs:

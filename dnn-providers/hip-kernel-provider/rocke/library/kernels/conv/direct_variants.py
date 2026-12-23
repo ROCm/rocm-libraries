@@ -633,6 +633,11 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
     if variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
 
+        if knobs.get("w_flip"):
+            raise ValueError(
+                "w_flip is the dgrad through the forward's "
+                f"({DIRECT_NCHW_DGRAD_FPROP}); a plain forward does not flip"
+            )
         return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
     if variant == DIRECT_NCHW_DGRAD:
         from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
@@ -645,6 +650,8 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         # forward kernel on its transpose.
         from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
 
+        if "w_flip" in knobs:
+            raise ValueError(f"{DIRECT_NCHW_DGRAD_FPROP} sets w_flip itself")
         return DirectNchwFwdSpec(
             problem=dc.dgrad_4c_transposed_problem(problem),
             name="conv_direct_nchw_dgrad_fprop",

@@ -103,7 +103,7 @@ long rocke_fwd_smallc_mfma_lds_bytes(const rocke_fwd_smallc_mfma_spec_t* spec);
 void rocke_fwd_smallc_mfma_grid(const rocke_fwd_smallc_mfma_spec_t* spec, int grid[3]);
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}, s{stride}, p{PAD}, c{C},
- * wk{}, wp{}, tk{}, tp{}, oh{}, ow{}, tb{}, [pf], [bf16]). */
+ * wk{}, wp{}, tk{}, tp{}, oh{}, ow{}, tb{}, [pf], [pt], [nt], [qd], [bf16]). */
 rocke_status_t rocke_fwd_smallc_mfma_kernel_name(const rocke_fwd_smallc_mfma_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);

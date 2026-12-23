@@ -5,12 +5,16 @@
 
 Proves ``packs/ConvDirectLabelGeometry.hpp`` equal to rocKE's own launch plan for every
 (graph, label instance) pair: accept or decline, grid, block and kernargs. The engine may
-decline a pair rocKE takes only for an operand past its masked-access bound (reported as
-``conservative``); every other difference is a mismatch.
+decline a pair rocKE takes only where the engine is knowingly conservative (reported as
+``conservative``): an operand past its masked-access bound (record ``B``), or a dgrad
+tap1d label on a problem of more than one row (record ``C``: the engine serves the 1-D
+problem only); every other difference is a mismatch, and ``compare`` exits 1 on one.
 
-    python direct_label_harness.py emit --direction fwd --graphs <dir> --graph-map <tsv> \\
-        --kdp <bundle>/<bundle>_label_fp16.kdp.json --cases cases.tsv --records py.tsv
-    direct_label_harness fwd < cases.tsv > cpp.tsv   (direct_label_harness.cpp, built alone)
+    python direct_label_harness.py emit --direction fwd [--graphs <dir> --graph-map <tsv>] \\
+        [--synth] --kdp <bundle>/artifacts/<bundle>_label_fp16.kdp.json --cases cases.tsv \\
+        --records py.tsv
+    direct_label_harness < cases.tsv > cpp.tsv   (direct_label_harness.cpp, built alone;
+                                                   the direction is the cases file's first line)
     python direct_label_harness.py compare py.tsv cpp.tsv
 
 rocKE's record: ``identity_supports_problem`` then ``plan_for`` (the forward problem of
@@ -21,7 +25,6 @@ over the transposed problem). Graphs of either layout (packed NCHW or NHWC strid
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sys
@@ -29,60 +32,7 @@ from pathlib import Path
 
 import conv_label_harness_common as _h
 
-NODE_TYPE = {"fwd": "ConvolutionFwdAttributes", "dgrad": "ConvolutionBwdAttributes"}
 MAX_TENSOR_BYTES = 0x7F000000
-
-
-def _packed(t) -> bool:
-    d, s = t["dims"], t["strides"]
-    if len(d) != 4:
-        return False
-    nchw = [d[1] * d[2] * d[3], d[2] * d[3], d[3], 1]
-    nhwc = [d[1] * d[2] * d[3], 1, d[3] * d[1], d[1]]
-    return s in (nchw, nhwc)
-
-
-def graph_problem(graph: dict, direction: str):
-    """(N, C, K, H, W, KH, KW, sH, sW, pH, pW, dH, dW, G, dtype) of a 16-bit 2-D graph
-    (the forward problem; dgrad: dX's extents), or None."""
-    nodes = graph.get("nodes", [])
-    if len(nodes) != 1 or nodes[0].get("type") != _h.NODE_TYPE[direction]:
-        return None
-    node = nodes[0]
-    tensors = {t["uid"]: t for t in graph["tensors"]}
-    if direction == "fwd":
-        x = tensors[node["inputs"]["x_tensor_uid"]]
-        y = tensors[node["outputs"]["y_tensor_uid"]]
-    else:
-        y = tensors[node["inputs"]["dy_tensor_uid"]]
-        x = tensors[node["outputs"]["dx_tensor_uid"]]
-    w = tensors[node["inputs"]["w_tensor_uid"]]
-    if any(t["data_type"] not in ("half", "bfloat16") for t in (x, w, y)):
-        return None
-    if not (_packed(x) and _packed(w) and _packed(y)):
-        return None
-    par = node["parameters"]
-    if par["pre_padding"] != par["post_padding"] or len(par["stride"]) != 2:
-        return None
-    n, c, h, wi = x["dims"]
-    k, cpg, kh, kw = w["dims"]
-    if c % cpg:
-        return None
-    dtype = "fp16" if x["data_type"] == "half" else "bf16"
-    return (
-        n,
-        c,
-        k,
-        h,
-        wi,
-        kh,
-        kw,
-        *par["stride"],
-        *par["pre_padding"],
-        *par["dilation"],
-        c // cpg,
-        dtype,
-    )
 
 
 def label_record(identity, problem, rocke, dgrad=False) -> str:
@@ -171,7 +121,12 @@ def label_record(identity, problem, rocke, dgrad=False) -> str:
         + ",".join(str(int(v)) for v in vals)
         + wfmt
     )
-    return ("B" + rec[1:]) if big else rec
+    if big:
+        return "B" + rec[1:]
+    if dgrad and identity.algorithm == "direct_fwd_tap1d_mfma" and h != 1:
+        # rocKE folds the rows of a 1-row filter; the engine serves dX of one row only.
+        return "C" + rec[1:]
+    return rec
 
 
 def emit(args) -> int:
@@ -191,16 +146,14 @@ def emit(args) -> int:
             cols = line.split("\t")
             if cols[1] == args.direction and cols[3] in ("fp16", "bf16"):
                 keep.add(cols[0])
-    files = []
-    for g in args.graphs:
-        files += (
-            sorted(glob.glob(os.path.join(g, "*.json"))) if os.path.isdir(g) else [g]
-        )
+    files = _h.graph_files(args.graphs)
     problems = []
     for f in files:
         if keep is not None and os.path.basename(f) not in keep:
             continue
-        prob = graph_problem(json.loads(Path(f).read_text()), args.direction)
+        prob = _h.any_layout_graph_problem(
+            json.loads(Path(f).read_text()), args.direction
+        )
         if prob is None:
             continue
         problems.append((os.path.basename(f), prob))
@@ -221,12 +174,14 @@ def emit(args) -> int:
         for label, ident in zip(labels, identities):
             for i, prob in enumerate(_h.synthetic_problems(ident)):
                 pairs.append((f"synth~{i}", prob, label, ident))
+    pairs = pairs[:: args.every]
     accepted = 0
     with open(args.cases, "w") as cases, open(args.records, "w") as records:
+        cases.write(_h.CASES_HEADER.format(direction=args.direction))
         for name, prob, label, ident in pairs:
             cases.write(f"{name}\t{' '.join(str(v) for v in prob)}\t{label}\n")
             rec = label_record(ident, prob, rocke, args.direction == "dgrad")
-            accepted += rec[0] in "AB"
+            accepted += rec[0] in "ABC"
             records.write(f"{name}\t{label}\t{rec}\n")
     print(
         f"problems {len(problems)} labels {len(labels)} pairs {len(pairs)} accepted {accepted}"
@@ -247,16 +202,16 @@ def compare(args) -> int:
     bad, conservative = [], 0
     for key in keys:
         a, b = py.get(key, ""), cpp.get(key, "")
-        if a.startswith("B") and b == "D":
+        if a[:1] in ("B", "C") and b == "D":
             conservative += 1
             continue
         if a.startswith("D") and b == "D":
             continue
-        if a.startswith("B"):
+        if a[:1] in ("B", "C"):
             a = "A" + a[1:]
         if a != b:
             bad.append((key, a, b))
-    accepted = sum(1 for k in keys if py.get(k, "")[:1] in ("A", "B"))
+    accepted = sum(1 for k in keys if py.get(k, "")[:1] in ("A", "B", "C"))
     print(
         f"pairs {len(keys)} python-accepted {accepted} conservative {conservative} mismatches {len(bad)}"
     )
@@ -270,14 +225,20 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("emit")
     e.add_argument("--rocke-root", type=Path, default=_h.DEFAULT_ROCKE_ROOT)
-    e.add_argument("--direction", choices=sorted(NODE_TYPE), default="fwd")
-    e.add_argument("--graphs", action="append", required=True)
+    e.add_argument("--direction", choices=sorted(_h.NODE_TYPE), required=True)
+    e.add_argument("--graphs", action="append", default=[])
     e.add_argument("--graph-map", default=None)
     e.add_argument("--kdp", action="append", required=True)
     e.add_argument("--cases", required=True)
     e.add_argument("--records", required=True)
     e.add_argument("--perturb", action="store_true")
     e.add_argument("--synth", action="store_true")
+    e.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="keep every N-th (graph or synthetic problem, label) pair (a quicker sample)",
+    )
     c = sub.add_parser("compare")
     c.add_argument("python")
     c.add_argument("cpp")

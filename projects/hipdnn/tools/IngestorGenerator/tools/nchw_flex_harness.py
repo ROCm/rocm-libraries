@@ -8,22 +8,31 @@ Proves ``packs/ConvFlexGeometry.hpp`` equal to rocKE's own launch plan for every
 split-C fold and its workspace. The graph readers, perturbations and synthetic
 problems are ``conv_label_harness_common.py``'s:
 
-    python nchw_flex_harness.py emit --direction fwd --graphs <dir> --graph-map <tsv> \\
-        --kdp <bundle>/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv --records py.tsv
-    nchw_flex_harness < cases.tsv > cpp.tsv     (nchw_flex_harness.cpp, built alone)
+    python nchw_flex_harness.py --direction {fwd|dgrad} [--graphs <dir> --graph-map <tsv>] \\
+        [--synth] --kdp <bundle>/artifacts/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv \\
+        --records py.tsv
+    nchw_flex_harness < cases.tsv > cpp.tsv     (nchw_flex_harness.cpp, built alone; the
+                                                 direction is the cases file's first line)
     python direct_label_harness.py compare py.tsv cpp.tsv
 
 rocKE's records: forward ``plan_for`` after ``identity_supports_problem``; dgrad
 ``plan_for`` of ``direct_dgrad_flex_mfma`` (``_dgrad_flex_plan``) or, for a
 forward kernel with ``wt``, the forward plan of ``dgrad_4c_transposed_problem``
-(``dgrad_via_fwd_plans``). The engine takes no split-C dgrad plan, so those
-records are declines.
+(``dgrad_via_fwd_plans``). A split-C dgrad plan carries the fold last (the ``ds``
+form's ``ws_split`` workspace); only the engine's prep-flip form (a merged prep
+launch) declines split-C.
+
+The "rocKE reference" side is rocKE's plans plus the engine's own policy, which rocKE
+does not decide: the dgrad engine's stride-1 / non-empty-output restriction for a
+forward kernel run as a dgrad, its tiled-only runtime-channel transpose (channel counts
+of 8s) and its refusal of a negative transposed pad are written into ``flex_record``
+below (declines ``D``), so the harness checks the C++ against that policy, not only
+against rocKE. A change to the engine's policy changes this file with it.
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sys
@@ -72,11 +81,13 @@ def flex_record(direction, identity, problem, rocke) -> str:
         if identity.algorithm == "direct_dgrad_flex_mfma":
             abi = "dgrad"
         else:
+            # Engine policy (not rocKE's): stride 1 and a non-empty output only.
             if sh != 1 or p.Ho < 1 or p.Wo < 1:
                 return "D"
             if not knobs.get("wt"):
                 # dgrad_via_fwd_plans: the runtime-channel transpose first, tiled on
                 # channel counts of 8s (the engine ships no untiled one)
+                # (engine policy: rocKE has an untiled one too)
                 if p.cpg % 8 or p.kpg % 8:
                     return "D"
                 tspec = make_direct_spec(
@@ -86,6 +97,7 @@ def flex_record(direction, identity, problem, rocke) -> str:
                 pre = [("T", grid, block[0], (p.cpg, p.kpg))]
                 ws_t = dc.direct_dgrad_workspace_bytes(p)
             p = dc.dgrad_4c_transposed_problem(p)
+            # Engine policy: a negative transposed pad is declined.
             if p.PAD < 0 or p.pad_w < -1:
                 return "D"
     elif knobs.get("wt"):
@@ -148,11 +160,7 @@ def emit(args) -> int:
         plan_for,
         direct_spec_for_problem,
     )
-    files = []
-    for g in args.graphs:
-        files += (
-            sorted(glob.glob(os.path.join(g, "*.json"))) if os.path.isdir(g) else [g]
-        )
+    files = _h.graph_files(args.graphs)
     keep = None
     if args.graph_map:
         keep = set()
@@ -204,8 +212,10 @@ def emit(args) -> int:
                 )
             for i, prob in enumerate(_h.synthetic_problems(shape)):
                 pairs.append((f"synth~{i}", prob, label, ident))
+    pairs = pairs[:: args.every]
     accepted = 0
     with open(args.cases, "w") as cases, open(args.records, "w") as records:
+        cases.write(_h.CASES_HEADER.format(direction=args.direction))
         for name, prob, label, ident in pairs:
             cases.write(f"{name}\t{' '.join(str(v) for v in prob)}\t{label}\n")
             rec = flex_record(args.direction, ident, prob, rocke)
@@ -220,14 +230,20 @@ def emit(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rocke-root", type=Path, default=_h.DEFAULT_ROCKE_ROOT)
-    parser.add_argument("--direction", choices=("fwd", "dgrad"), default="fwd")
-    parser.add_argument("--graphs", action="append", required=True)
+    parser.add_argument("--direction", choices=("fwd", "dgrad"), required=True)
+    parser.add_argument("--graphs", action="append", default=[])
     parser.add_argument("--graph-map", default=None)
     parser.add_argument("--kdp", action="append", required=True)
     parser.add_argument("--cases", required=True)
     parser.add_argument("--records", required=True)
     parser.add_argument("--perturb", action="store_true")
     parser.add_argument("--synth", action="store_true")
+    parser.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="keep every N-th (graph or synthetic problem, label) pair (a quicker sample)",
+    )
     return emit(parser.parse_args(argv))
 
 

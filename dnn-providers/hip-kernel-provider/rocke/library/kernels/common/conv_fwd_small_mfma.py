@@ -258,10 +258,10 @@ def fwd_smallc_mfma_reason(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> str
             return (
                 f"patch mode needs KH*KW*C % 8 == 0 and KW*C % 4 == 0 (got {spec.nc})"
             )
-        if spec.tiles_k % (4 if spec.quad else 2) or p.kpg % (16 if spec.quad else 8):
-            return (
-                "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 (quad: 16) == 0"
-            )
+        # K % 8 for quad too: each of its two 16-byte stores is masked on its
+        # own 8-channel run
+        if spec.tiles_k % (4 if spec.quad else 2) or p.kpg % 8:
+            return "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 == 0"
     elif spec.nt or spec.quad:
         return "nt / quad are patch-mode fields"
     if spec.out_h < 1 or spec.out_w < 1:
@@ -275,12 +275,23 @@ def fwd_smallc_mfma_reason(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> str
         return f"{spec.threads_per_block} threads per block"
     if not target.fits_lds(spec.lds_bytes()):
         return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
-    vgprs = (
-        4 * spec.tiles_k * spec.tiles_p  # accumulators
-        + 4 * spec.tiles_k * spec.steps  # resident weight fragments
-        + 8 * spec.steps  # window offsets
-        + 4 * spec.steps  # one B fragment in flight
-    )
+    if spec.patch:
+        # no LDS window: the per-step offsets of a lane's two 4-element pieces,
+        # and a tile's B fragments loaded whole before its MFMAs (two 8-byte
+        # loads per pixel tile and step; prefetch: the next tile's too)
+        vgprs = (
+            4 * spec.tiles_k * spec.tiles_p  # accumulators
+            + 4 * spec.tiles_k * spec.steps  # resident weight fragments
+            + 2 * spec.steps  # piece offsets
+            + 4 * spec.tiles_p * spec.steps * (2 if spec.prefetch else 1)
+        )
+    else:
+        vgprs = (
+            4 * spec.tiles_k * spec.tiles_p  # accumulators
+            + 4 * spec.tiles_k * spec.steps  # resident weight fragments
+            + 8 * spec.steps  # window offsets
+            + 4 * spec.steps  # one B fragment in flight
+        )
     if vgprs > SMALLC_MFMA_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators, weights and offsets"
     return None

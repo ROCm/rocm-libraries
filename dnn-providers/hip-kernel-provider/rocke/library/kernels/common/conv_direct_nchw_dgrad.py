@@ -123,6 +123,7 @@ from kernels.common.conv_direct_grouped import (
     emit_direct_params,
 )
 from kernels.common.conv_direct_nchw_common import (
+    NCHW_DEFAULT_ATOM,
     ALIGN as _ALIGN,
     OOB_BASE as _OOB_BASE,
     NchwMfmaTiling,
@@ -204,7 +205,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     waves_m: int = 2  # split tile_c
     waves_n: int = 2  # split tile_i
 
-    atom: str = "32x32x16"
+    atom: str = NCHW_DEFAULT_ATOM
     wave_size: int = 64
     lds_pad: int = 8
     # Channels per dY staging unit: G runs are loaded and written as G-wide

@@ -166,13 +166,46 @@ TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceServesAsItsBase)
     {
         const auto base = aotKernel(widths);
         auto label = base;
-        label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+        label.metadata["instance_id"] = implicitLabelOf(base);
         label.metadata["block_q"] = int64_t{3};
         EXPECT_EQ(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label),
                   matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
         label.metadata["block_q"] = int64_t{0};
         EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label));
     }
+}
+
+// A label-carried instance is read from its parsed label, not from substrings of it: a
+// label that does not parse, a tile K other than the descriptor's tile_k, or a split-K
+// degree without the label's own 2stage tag (or the tag without a degree) is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceIsReadFromItsParsedLabel)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 64;
+    shape.k = 64;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    const auto base = aotKernel({8, 8, 8});
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+    const auto labelled = [&](const std::string& id, int64_t degree) {
+        auto label = base;
+        label.metadata["instance_id"] = id;
+        label.metadata["block_q"] = int64_t{3};
+        label.metadata["split_c"] = degree;
+        return matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label);
+    };
+    EXPECT_TRUE(labelled(implicitLabelOf(base), 1));
+    EXPECT_FALSE(labelled("fwd-implicit_gemm-test-label", 1));
+    // t64x64x32 names another tile K than the descriptor's tile_k (64).
+    auto otherTile = base;
+    otherTile.metadata["tile_k"] = int64_t{32};
+    EXPECT_FALSE(labelled(implicitLabelOf(otherTile), 1));
+    // 2stage and the degree come together.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-sk2-2stage"), 1));
+    EXPECT_FALSE(labelled(implicitLabelOf(base), 2));
+    EXPECT_TRUE(labelled(implicitLabelOf(base, "-sk2-2stage"), 2));
+    // A tag is a whole token: "x2stage" is not 2stage.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-x2stage"), 2));
 }
 
 TEST(TestGfx950ConvFwdAotKernelMatcher, BakedWidthsMustDivideThePerGroupChannelRuns)
@@ -793,29 +826,6 @@ TEST(TestGfx950ConvFwdAotDispatch, EveryDirectVariantPassesTheContractAndReaches
     }
 }
 
-/// The tile-shaped NCHW transpose kernel of vector width @p width as
-/// gfx950_conv_fwd_aot_nchw_transpose
-/// .kdp.json gives it (omitted fields completed from the KMD defaults), its code in
-/// @p archive.
-KernelDefinition aotNchwTransposeKernel(int64_t width, const std::string& archive)
-{
-    auto kernel = aotKernel({width, 0, 0}, 0, "fp16", 0, 0);
-    for(const auto* field :
-        {"tile_k", "warp_m", "warp_n", "warp_tile_m", "warp_tile_n", "warp_tile_k"})
-    {
-        kernel.metadata[field] = int64_t{0};
-    }
-    kernel.name = "gfx950_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
-    kernel.kernelId[15] = static_cast<uint8_t>(width);
-    kernel.source.library = archive;
-    kernel.metadata["pipeline"] = std::string("tile");
-    kernel.metadata["epilogue"] = std::string("direct");
-    kernel.metadata["layout"] = std::string("NCHW");
-    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
-    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
-    return kernel;
-}
-
 // Each operand may be packed NCHW (W as KCYX) on its own or with the others; the problem
 // token carries each one's layout (1 NCHW) after the dtype.
 TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayouts)
@@ -841,8 +851,7 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLay
 }
 
 // A filter covering its whole unpadded NCHW input is the same bytes as a 1x1 conv on
-// C * H * W channels: gfx950 plans that view (NHWC layouts, so no transposes); gfx942,
-// whose kernels have not been checked on it, plans the conv as given.
+// C * H * W channels: gfx950 and gfx942 plan that view (NHWC layouts, so no transposes).
 TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
 {
     auto shape = denseShape(32, 64, 7, 7);
@@ -859,15 +868,14 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     ASSERT_EQ(viewed.size(), 21U);
     // n, c, k, hi, wi, y, x, strides, pads, dilations, groups.
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
-              (std::vector<int64_t>{2, 32 * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, int64_t{32} * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     // X and W read as NHWC; Y (1x1 image) is NHWC either way.
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
               (std::vector<int64_t>{0, 0, 0}));
-    const auto given = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
-    ASSERT_EQ(given.size(), 21U);
-    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
-              (std::vector<int64_t>{2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}));
-    EXPECT_EQ(given[18], 1);
+    const auto gfx942 = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
+    ASSERT_EQ(gfx942.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(gfx942.begin() + 3, gfx942.end())),
+              (std::vector<int64_t>(viewed.begin() + 3, viewed.end())));
     // Padding, or a filter smaller than the image, is no full window.
     auto padded = shape;
     padded.pH = padded.pW = 1;

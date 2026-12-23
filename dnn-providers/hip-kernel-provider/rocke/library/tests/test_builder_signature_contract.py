@@ -170,6 +170,18 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
         "seqlen_q",
     ),
     "kernels.common.lightning_indexer.IndexerTileSpec": (),
+    # DSA top-k's problem shape: the two score-matrix dimensions and how many
+    # positions to select. These size the grid, the row stride and the output,
+    # so a descriptor cannot omit them. They are all runtime kernel arguments
+    # too, which is why one binary serves every shape, but a descriptor still
+    # has to state the problem it describes. `TopkTileSpec` (the nested `tile`
+    # struct) demands nothing -- every knob carries a default.
+    "kernels.common.dsa_topk.TopkSpec": (
+        "k",
+        "seqlen_k",
+        "seqlen_q",
+    ),
+    "kernels.common.dsa_topk.TopkTileSpec": (),
     "kernels.gfx1250.attention_tiled_2d.UnifiedAttention2DTiledSpec": (
         "block_size",
         "dtype",
@@ -297,6 +309,10 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_direct_nchw_fwd.DirectNchwFwdSpec": ("problem",),
     "kernels.common.conv_direct_nchw_dgrad.DirectNchwDgradSpec": ("problem",),
     "kernels.common.conv_direct_nchw_wgrad.DirectNchwWgradSpec": ("problem",),
+    "kernels.common.conv_direct_nchw_phase.ScatterSpec": (),
+    "kernels.common.conv_direct_nchw_phase.SubsampleSpec": (),
+    "kernels.common.conv_direct_nchw_stem_wgrad.StemGatherSpec": (),
+    "kernels.common.conv_direct_nchw_stem_wgrad.StemPhaseSplitSpec": (),
     "kernels.common.conv_dgrad_patch_wmma.DgradPatchWmmaSpec": ("problem",),
     "kernels.common.conv_dgrad_smallc_wmma.DgradSmallcWmmaSpec": ("problem",),
     "kernels.common.conv_dgrad_smallc_mfma.DgradSmallcMfmaSpec": ("problem",),

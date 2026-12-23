@@ -23,7 +23,9 @@ from dataclasses import replace
 from typing import Optional, Tuple
 
 from rocke.core.ir import IRBuilder, Value
+from rocke.helpers.grid import NUM_XCDS_GFX942, NUM_XCDS_GFX950
 from rocke.helpers.spec import ceil_div
+from rocke.helpers.split_k import num_cus
 
 from kernels.common.conv_direct_grouped import _buf_load_vN, _io_type
 from kernels.common.conv_direct_nongrouped import _ATOMS as ATOMS
@@ -54,7 +56,74 @@ __all__ = [
     "tail_has",
     "tail_in",
     "WideHalo",
+    "NCHW_ARCH_ATOMS",
+    "ARCH_XCD_CUS",
+    "NCHW_DEFAULT_ATOM",
+    "NCHW_DEFAULT_NUM_XCDS",
+    "NCHW_DEFAULT_NUM_CUS",
+    "nchw_arch_knobs",
 ]
+
+#: Per arch other than gfx950: the MFMA atom it runs for each gfx950 atom of
+#: the native-NCHW grids (the same output tile at half the reduction depth;
+#: gfx942 has no 16x16x32 / 32x32x16 16-bit MFMA).
+NCHW_ARCH_ATOMS = {
+    "gfx942": {"32x32x16": "32x32x8", "16x16x32": "16x16x16"},
+}
+#: (XCDs, CUs) a persistent native-NCHW grid is sized for, per arch
+#: (``num_xcds`` / ``num_cus`` of DirectNchwFwdSpec), from rocKE's XCD and CU
+#: tables (``rocke.helpers.grid``, ``rocke.helpers.split_k.num_cus``).
+#: One entry per arch: gfx942 is sized for its 304-CU / 8-XCD part, so on
+#: another gfx942 part (e.g. the 228-CU / 6-XCD one ``rocke.helpers.grid``
+#: lists) the persistent grid is oversized and the chiplet remap assumes the
+#: wrong XCD count. That costs performance only: the persistent loop strides
+#: over every tile whatever the grid, and the remap is a permutation of the
+#: workgroup ids, so every output tile is still computed exactly once.
+ARCH_XCD_CUS = {
+    "gfx950": (NUM_XCDS_GFX950, num_cus("gfx950")),
+    "gfx942": (NUM_XCDS_GFX942, num_cus("gfx942")),
+}
+#: Spec defaults :func:`nchw_arch_knobs` reads off a grid row that leaves them
+#: out: the MFMA atom of DirectNchwFwdSpec and DirectNchwDgradSpec, and the
+#: persistent-grid size (XCDs, CUs) of DirectNchwFwdSpec, gfx950's. The specs
+#: take these defaults from here.
+NCHW_DEFAULT_ATOM = "32x32x16"
+NCHW_DEFAULT_NUM_XCDS = 8
+NCHW_DEFAULT_NUM_CUS = 256
+#: The families whose knobs carry an MFMA ``atom``.
+_ATOM_FAMILIES = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_dgrad_fprop")
+
+
+def nchw_arch_knobs(variant: str, knobs: dict, arch: str) -> dict:
+    """``knobs`` of a gfx950 native-NCHW grid row, for ``arch``: its atom
+    (explicit, the spec's default when absent) mapped by
+    :data:`NCHW_ARCH_ATOMS`, and a persistent grid of one workgroup per gfx950
+    CU resized to the arch's CUs (:data:`ARCH_XCD_CUS`). Such a row must be
+    laid out for the arch's XCD count: one whose ``num_xcds`` differs raises
+    ``ValueError`` rather than keep a grid sized for gfx950. gfx950 rows come
+    back unchanged."""
+    if arch == "gfx950":
+        return dict(knobs)
+    out = dict(knobs)
+    if variant in _ATOM_FAMILIES:
+        atom = out.get("atom", NCHW_DEFAULT_ATOM)
+        out["atom"] = NCHW_ARCH_ATOMS.get(arch, {}).get(atom, atom)
+    # A persistent grid of one workgroup per gfx950 CU (the spec default)
+    # becomes one per CU of the arch; a row naming another size keeps it.
+    if out.get("persist") and out.get("num_cus", NCHW_DEFAULT_NUM_CUS) == (
+        ARCH_XCD_CUS["gfx950"][1]
+    ):
+        xcds, cus = ARCH_XCD_CUS[arch]
+        row_xcds = out.get("num_xcds", NCHW_DEFAULT_NUM_XCDS)
+        if row_xcds != xcds:
+            raise ValueError(
+                f"{variant} row {knobs} is a persistent grid sized for gfx950's "
+                f"CUs over {row_xcds} XCDs; {arch} has {xcds}: map its XCD "
+                "count in nchw_arch_knobs"
+            )
+        out["num_cus"] = cus
+    return out
+
 
 #: Storage dtypes every native-NCHW family builds.
 DTYPES = ("fp16", "bf16")
@@ -633,6 +702,7 @@ class NchwStageEmitter:
             CK = sp.ck
             self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
             self.w_chunk_bytes = b.mul(b.const_i32(CK * N_TAPS * self.EB), m_total)
+        if self.w_row_step is None:
             self.w_row_step = [None] + [
                 b.mul(m_total, b.const_i32(i * N_TAPS * self.EB))
                 for i in range(1, FRAG)
