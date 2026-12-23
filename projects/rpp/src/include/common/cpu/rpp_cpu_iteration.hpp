@@ -39,6 +39,7 @@ SOFTWARE.
 
 #include "rpp_cpu_common.hpp"
 #include "rpp_roi.hpp"
+#include "rpp_voxel.hpp"
 
 namespace rpp {
 
@@ -76,6 +77,22 @@ RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDes
         RpptROI roi;
         roi.xywhROI = {{r.x, r.y}, r.w, r.h};
         fn(b, roi, get_intra_image_threads(handle, n, roi.xywhROI.roiHeight));
+    }
+    return RPP_SUCCESS;
+}
+
+// The voxel form of for_each_image: calls fn(b, box, intraThreads) for every volume b of the
+// batch, box being its voxel_window. Pass intraThreads to for_each_row over the volume's rows.
+template <typename Fn>
+RppStatus for_each_volume(Handle& handle, const VoxelDesc& src, const VoxelDesc& dst,
+                          const RpptROI3D* roiTensor, RpptRoi3DType roiType, const Fn& fn) {
+    const int n = dst.n;
+
+    omp_set_dynamic(0);
+#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
+    for (int b = 0; b < n; b++) {
+        const RoiBox box = voxel_window(roiTensor, b, roiType, src, dst);
+        fn(b, box, get_intra_image_threads(handle, n, src.planes() * box.d * box.h));
     }
     return RPP_SUCCESS;
 }
