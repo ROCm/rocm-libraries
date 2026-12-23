@@ -171,7 +171,6 @@
         "rocke_library_attention_cache_key_pytest",
         "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_gpu_pytest",
-        "rocke_library_attention_pytest",
         "rocke_library_dsa_pytest",
         "rocke_library_gdn_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
@@ -179,6 +178,9 @@
         "rocke_library_sdpa_pytest",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
+      ],
+      "Linux gfx942 run of the CI test job in emulation at ca71d21bf97, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, ROCM_PATH exported as in CI; a local run, to be re-recorded from a CI log; up to two timing runs ran concurrently on the two sockets": [
+        "rocke_library_attention_pytest"
       ]
     },
     "seconds": {
@@ -257,7 +259,7 @@
       "rocke_library_attention_cpu_pytest": 94.74,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 10.71,
-      "rocke_library_attention_pytest": 45.31,
+      "rocke_library_attention_pytest": 45.94,
       "rocke_library_attention_strided_gpu_pytest": 20.04,
       "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
       "rocke_library_conv_ir_pytest": 19.77,
@@ -914,7 +916,7 @@
       "rocke_library_attention_cpu_pytest": 6650,
       "rocke_library_attention_dense_bias_gpu_pytest": 550,
       "rocke_library_attention_gpu_pytest": 824,
-      "rocke_library_attention_pytest": 1199,
+      "rocke_library_attention_pytest": 1208,
       "rocke_library_attention_strided_gpu_pytest": 59,
       "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
