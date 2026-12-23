@@ -438,6 +438,32 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
     file(GLOB_RECURSE COMPOSABLE_KERNEL_INCLUDE "legacy_composable_kernel/composable_kernel/include/*.hpp")
     file(GLOB_RECURSE COMPOSABLE_KERNEL_SOURCE "legacy_composable_kernel/composable_kernel/src/*.cpp")
     file(GLOB_RECURSE COMPOSABLE_KERNEL_DYNAMIC_ASM_SOURCE "kernels/dynamic_igemm/*.s")
+    if(_MIOPEN_GFX115X_ONLY)
+        file(GLOB_RECURSE COMPOSABLE_KERNEL_DYNAMIC_ASM_MFMA
+            "kernels/dynamic_igemm/igemm_gtc_bwd/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_bwd_fp16/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_fwd/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_fwd_fp16/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_wrw_fp16/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_xdlops_nhwc/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_xdlops_nhwc_gfx90a/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_xdlops_nhwc_gfx940/*.s"
+            "kernels/dynamic_igemm/igemm_gtc_xdlops_nhwc_gfx950/*.s"
+            "kernels/dynamic_igemm/igemm_wrw_gtc_gfx908/*.s"
+        )
+        if(COMPOSABLE_KERNEL_DYNAMIC_ASM_MFMA)
+            list(REMOVE_ITEM COMPOSABLE_KERNEL_DYNAMIC_ASM_SOURCE ${COMPOSABLE_KERNEL_DYNAMIC_ASM_MFMA})
+        endif()
+        file(GLOB_RECURSE COMPOSABLE_KERNEL_DYNAMIC_ASM_OTHER_ARCH
+            "kernels/dynamic_igemm/igemm_gtc_nchwc_gfx1030/*.s"
+            "kernels/dynamic_igemm/igemm_v4r1_dynamic.s"
+            "kernels/dynamic_igemm/igemm_v4r1_wrw_dynamic.s"
+            "kernels/dynamic_igemm/igemm_bwd_gtc_dynamic.s"
+        )
+        if(COMPOSABLE_KERNEL_DYNAMIC_ASM_OTHER_ARCH)
+            list(REMOVE_ITEM COMPOSABLE_KERNEL_DYNAMIC_ASM_SOURCE ${COMPOSABLE_KERNEL_DYNAMIC_ASM_OTHER_ARCH})
+        endif()
+    endif()
     file(GLOB_RECURSE COMPOSABLE_KERNEL_DYNAMIC_ASM_INCLUDE "kernels/dynamic_igemm/*.inc")
     file(GLOB_RECURSE COMPOSABLE_KERNEL_DYNAMIC_CPP_SOURCE "kernels/dynamic_igemm/*.cpp")
     file(GLOB_RECURSE GPU_REFERENCE_KERNEL_HIP "kernels/gpu_reference_kernel/*.cpp")
@@ -445,6 +471,56 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
     file(GLOB_RECURSE GPU_BATCHED_TRANSPOSE_KERNEL_HIP "kernels/gpu_batched_transpose_kernel/*.cpp")
     file(GLOB_RECURSE GPU_GENERAL_TENSOR_REORDER_KERNEL_HIP_INCLUDE "kernels/gpu_general_tensor_reorder_kernel/*.hpp")
     file(GLOB_RECURSE GPU_GENERAL_TENSOR_REORDER_KERNEL_HIP_SOURCE "kernels/gpu_general_tensor_reorder_kernel/*.cpp")
+
+    if(NOT _MIOPEN_GFX115X_ONLY)
+        set(_MIOPEN_LEGACY_WINOGRAD_INCLUDES
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride1.inc
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dec.inc
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dil.inc
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride1.inc
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dec.inc
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dil.inc)
+        set(_MIOPEN_GFX9_WINOGRAD_INCLUDES
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_dilation2.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_stride1.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_stride2.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f3x2_stride1.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_dilation2.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_stride1.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_stride2.inc
+            kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f3x2_stride1.inc
+            kernels/Conv_Winograd_v21_1_3_metadata.inc)
+        set(_MIOPEN_LEGACY_ASM_KERNELS
+            kernels/conv3x3.s
+            kernels/conv1x1u.s
+            kernels/conv1x1u_stride2.s
+            kernels/conv1x1u_bias_activ.s
+            kernels/conv3x3wrw.s
+            kernels/conv1x1wrw.s
+            kernels/conv5x10u2v2f1.s
+            kernels/conv5x10u2v2b1.s
+            kernels/conv7x7c3h224w224k64u2v2p3q3f1.s)
+        set(_MIOPEN_LEGACY_WINOGRAD_KERNELS
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride1.s
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dec.s
+            kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dil.s
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride1.s
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dec.s
+            kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dil.s
+            kernels/Conv_Winograd_v16_5_0_stride1.s
+            kernels/conv_3x3_wheel_alpha_v9_0_15_stride_2_dil.s
+            kernels/conv_3x3_wheel_alpha_v9_0_15_stride_2_dec.s
+            kernels/conv_3x3_wheel_alpha_v9_0_15.s
+            kernels/conv_3x3_wheel_alpha_v7_0_3b.s
+            kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_dilation2.s
+            kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_stride1.s
+            kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_stride2.s
+            kernels/Conv_Winograd_v21_1_3_fp16_dot2_f3x2_stride1.s
+            kernels/Conv_Winograd_v21_1_3_fp32_f2x3_dilation2.s
+            kernels/Conv_Winograd_v21_1_3_fp32_f2x3_stride1.s
+            kernels/Conv_Winograd_v21_1_3_fp32_f2x3_stride2.s
+            kernels/Conv_Winograd_v21_1_3_fp32_f3x2_stride1.s)
+    endif()
 
     set(MIOPEN_KERNEL_INCLUDES
         ${STATIC_COMPOSABLE_KERNEL_INCLUDE}
@@ -462,12 +538,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/default_configurations.hpp
         kernels/gpu_reference_kernel/naive_conv.hpp
         kernels/gpu_reference_kernel/fp8_kern_types.h
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride1.inc
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dec.inc
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dil.inc
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride1.inc
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dec.inc
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dil.inc
+        ${_MIOPEN_LEGACY_WINOGRAD_INCLUDES}
         kernels/Conv_Winograd_v13_3_12_epilogue.inc
         kernels/Conv_Winograd_v13_3_12_prologue.inc
         kernels/Conv_Winograd_v16_5_0_epilogue.inc
@@ -481,15 +552,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/conv_3x3_wheel_alpha_v9_0_15_gfx9_stride_2_dil.inc
         kernels/conv_3x3_wheel_alpha_v9_0_15_gfx9_stride_2_dec.inc
         kernels/conv_3x3_wheel_alpha_v9_0_15_gfx9.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_dilation2.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_stride1.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f2x3_stride2.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp16_dot2_edc_f3x2_stride1.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_dilation2.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_stride1.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f2x3_stride2.inc
-        kernels/Conv_Winograd_v21_1_3_gfx9_fp32_f3x2_stride1.inc
-        kernels/Conv_Winograd_v21_1_3_metadata.inc
+        ${_MIOPEN_GFX9_WINOGRAD_INCLUDES}
         kernels/Conv_Winograd_v30_3_1_gfx94x_fp16_dot2_edc_f2x3_dilation2.inc
         kernels/Conv_Winograd_v30_3_1_gfx94x_fp16_dot2_edc_f2x3_stride1.inc
         kernels/Conv_Winograd_v30_3_1_gfx94x_fp16_dot2_edc_f2x3_stride2.inc
@@ -673,40 +736,14 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/MIOpenRNNFusedInference.cpp
         kernels/bugzilla_34765_detect.s
         kernels/dummy_kernel.s
-        kernels/conv3x3.s
-        kernels/conv1x1u.s
-        kernels/conv1x1u_stride2.s
-        kernels/conv1x1u_bias_activ.s
-        kernels/conv3x3wrw.s
-        kernels/conv1x1wrw.s
-        kernels/conv5x10u2v2f1.s
-        kernels/conv5x10u2v2b1.s
-        kernels/conv7x7c3h224w224k64u2v2p3q3f1.s
+        ${_MIOPEN_LEGACY_ASM_KERNELS}
         kernels/xform_out.s
         kernels/MIOpenTensorKernelsHip.cpp
         kernels/MIOpenSubTensorOpWithScalarKernel.cpp
         kernels/MIOpenSubTensorOpWithSubTensorKernel.cpp
         kernels/MIOpenSubTensorOpWithCastTensorKernel.cpp
         kernels/MIOpenSubTensorOpWithTransformKernel.cpp
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride1.s
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dec.s
-        kernels/Conv_Winograd_v13_3_12_fp16dot_stride2_dil.s
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride1.s
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dec.s
-        kernels/Conv_Winograd_v14_3_3_fp16dot_stride2_dil.s
-        kernels/Conv_Winograd_v16_5_0_stride1.s
-        kernels/conv_3x3_wheel_alpha_v9_0_15_stride_2_dil.s
-        kernels/conv_3x3_wheel_alpha_v9_0_15_stride_2_dec.s
-        kernels/conv_3x3_wheel_alpha_v9_0_15.s
-        kernels/conv_3x3_wheel_alpha_v7_0_3b.s
-        kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_dilation2.s
-        kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_stride1.s
-        kernels/Conv_Winograd_v21_1_3_fp16_dot2_f2x3_stride2.s
-        kernels/Conv_Winograd_v21_1_3_fp16_dot2_f3x2_stride1.s
-        kernels/Conv_Winograd_v21_1_3_fp32_f2x3_dilation2.s
-        kernels/Conv_Winograd_v21_1_3_fp32_f2x3_stride1.s
-        kernels/Conv_Winograd_v21_1_3_fp32_f2x3_stride2.s
-        kernels/Conv_Winograd_v21_1_3_fp32_f3x2_stride1.s
+        ${_MIOPEN_LEGACY_WINOGRAD_KERNELS}
         kernels/Conv_Winograd_v30_3_1_fp16_dot2_f2x3_dilation2.s
         kernels/Conv_Winograd_v30_3_1_fp16_dot2_f2x3_stride1.s
         kernels/Conv_Winograd_v30_3_1_fp16_dot2_f2x3_stride2.s
@@ -748,6 +785,13 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/xform_bidirect_winograd_filter.s
         kernels/xform_bidirect_winograd_out.s
         kernels/UniversalTranspose.cpp)
+
+        if(_MIOPEN_GFX115X_ONLY)
+           list(FILTER MIOPEN_KERNEL_INCLUDES EXCLUDE REGEX
+               "Conv_Winograd_v30_3_1_(gfx9|gfx94x|gfx10)_|Conv_Winograd_v40_6_0|Conv_Winograd_Fury_v4_|Conv_Winograd_Rage_|conv_3x3_wheel_alpha_[a-z0-9_]*gfx9")
+           list(FILTER MIOPEN_KERNELS EXCLUDE REGEX
+               "Conv_Winograd_v40_6_0|Conv_Winograd_Fury_v4_|Conv_Winograd_Rage_")
+        endif()
 
     # Kernels in development lists.
     # Should be ALWAYS empty in develop branch (at the time of PR merge)
@@ -1212,7 +1256,14 @@ if(MIOPEN_ENABLE_AI_KERNEL_TUNING OR MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK)
         endforeach()
         list(APPEND MODEL_FILES ${KERAS2_MODEL_FILES})
     endif()
-    if(NOT ENABLE_ASAN_PACKAGING )
+    if(_MIOPEN_GFX115X_ONLY)
+        # Keep the architecture-neutral files (lgbm_*) and the gfx1150-gfx1153 ones.
+        set(_MIOPEN_OTHER_ARCH_MODELS ${MODEL_FILES})
+        list(FILTER _MIOPEN_OTHER_ARCH_MODELS INCLUDE REGEX "/gfx[0-9a-f]+[_.]")
+        list(FILTER _MIOPEN_OTHER_ARCH_MODELS EXCLUDE REGEX "/gfx115[0-3][_.]")
+        list(REMOVE_ITEM MODEL_FILES ${_MIOPEN_OTHER_ARCH_MODELS})
+    endif()
+    if(NOT ENABLE_ASAN_PACKAGING AND MODEL_FILES)
         install(FILES ${MODEL_FILES} DESTINATION ${DATABASE_INSTALL_DIR})
     endif()
     # Test-only golden-vector fixtures for the LGBM forest walker parity gates

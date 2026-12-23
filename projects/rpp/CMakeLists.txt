@@ -464,18 +464,20 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rpp_version.h
         COMPONENT dev)
 
 # install Test
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/cmake DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test COMPONENT test)
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/utilities/test_suite/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test COMPONENT test)
+if(BUILD_TESTING)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/cmake DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test COMPONENT test)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/utilities/test_suite/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test COMPONENT test)
 
-# Install shared ctest infrastructure for test filtering (quick, standard, comprehensive, full labels)
-# Files are installed to cmake/shared/ctest/ to match the path expected by TestCategories.cmake
-if(DEFINED ROCM_LIBRARIES_ROOT AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest")
-    install(FILES
-        ${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake
-        ${ROCM_LIBRARIES_ROOT}/shared/ctest/parse_ctest_categories.py
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/cmake/shared/ctest
-        COMPONENT test
-    )
+    # Install shared ctest infrastructure for test filtering (quick, standard, comprehensive, full labels)
+    # Files are installed to cmake/shared/ctest/ to match the path expected by TestCategories.cmake
+    if(DEFINED ROCM_LIBRARIES_ROOT AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest")
+        install(FILES
+            ${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake
+            ${ROCM_LIBRARIES_ROOT}/shared/ctest/parse_ctest_categories.py
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/test/cmake/shared/ctest
+            COMPONENT test
+        )
+    endif()
 endif()
 
 # set license information
