@@ -128,6 +128,24 @@ TEST(HostUnitMatmulValidation, smoke_PointerArrayOutputsKeepCombinedAllCloseTole
     EXPECT_DOUBLE_EQ(relative, 1e-2);
 }
 
+TEST(HostUnitMatmulValidation, smoke_StridedAllClosePairCoversBothBatches)
+{
+    using namespace hipblaslt::hostnumerics;
+    using roc::hostnumerics::ScalarType;
+
+    // The zero result needs atol >= 0.0005. The other batch needs rtol >=
+    // (5 - atol) / 1000. Keeping only the pair with the larger atol loses the latter.
+    BatchedOutputs outputs(ScalarType::Float32, 1, 1, 2);
+    outputs.expected.storeFrom({0, 0, 0}, 0.0005, truncateAndWrap);
+    outputs.observed.storeFrom({0, 0, 0}, 0.0, truncateAndWrap);
+    outputs.expected.storeFrom({0, 0, 1}, 1005.0, truncateAndWrap);
+    outputs.observed.storeFrom({0, 0, 1}, 1000.0, truncateAndWrap);
+    const auto summary = outputs.validate(ScalarType::Float32);
+    EXPECT_DOUBLE_EQ(summary.absoluteTolerance, 1e-3);
+    EXPECT_DOUBLE_EQ(summary.relativeTolerance, 1e-2);
+    EXPECT_FALSE(summary.allCloseFailure);
+}
+
 TEST(HostUnitMatmulValidation, smoke_GroupedCasesKeepEarlierAllCloseFailure)
 {
     using namespace hipblaslt::hostnumerics;
@@ -193,10 +211,46 @@ TEST(HostUnitMatmulValidation, smoke_NormOnlyPreservesNonFiniteConsistencyCheck)
     const MatmulValidationOptions search{.compareNorm = true, .searchAllClose = true};
     EXPECT_FALSE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
     mismatching.outputs.front() = scalarComparison(infinity, infinity);
-    EXPECT_TRUE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
+    const auto matching         = validateMatmulOutputs(search, std::span(&mismatching, 1));
+    EXPECT_TRUE(matching.passed);
+    EXPECT_TRUE(matching.outputCheckFailures.empty());
     const float nan             = std::numeric_limits<float>::quiet_NaN();
     mismatching.outputs.front() = scalarComparison(nan, nan);
     EXPECT_FALSE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
+}
+
+TEST(HostUnitMatmulValidation, smoke_NormDistinguishesZeroFromALostResult)
+{
+    using namespace hipblaslt::hostnumerics;
+
+    MatmulValidationCase testCase;
+    testCase.outputs.push_back(scalarComparison(0.0f, -0.0f));
+    const auto validate = [&] {
+        return validateMatmulOutputs({.compareNorm = true, .assertNorm = true},
+                                     std::span(&testCase, 1));
+    };
+    EXPECT_TRUE(validate().passed);
+    // Both norms are below double epsilon, but losing the whole result is a 100% error.
+    testCase.outputs.front() = scalarComparison(0x1p-53f, 0.0f);
+    const auto lost          = validate();
+    EXPECT_FALSE(lost.passed);
+    EXPECT_DOUBLE_EQ(lost.relativeFrobeniusError, 1.0);
+    testCase.outputs.front() = scalarComparison(100000.0f, 100001.0f);
+    EXPECT_FALSE(validate().passed); // Exactly at the strict FP32 limit.
+}
+
+TEST(HostUnitMatmulValidation, smoke_AllCloseRejectsInfiniteResultForFiniteReference)
+{
+    using namespace hipblaslt::hostnumerics;
+
+    // An infinite result also makes rtol * |result| infinite. Check its class first.
+    MatmulValidationCase testCase;
+    testCase.outputs.push_back(scalarComparison(1.0f, std::numeric_limits<float>::infinity()));
+    const auto summary = validateMatmulOutputs({.searchAllClose = true, .assertAllClose = true},
+                                               std::span(&testCase, 1));
+    EXPECT_FALSE(summary.passed);
+    ASSERT_TRUE(summary.allCloseFailure);
+    EXPECT_EQ(summary.allCloseFailure->badCount, 1u);
 }
 
 TEST(HostUnitMatmulValidation, smoke_NormKeepsFiniteErrorAndEarlierSpecialValueFailure)
