@@ -377,6 +377,54 @@ TEST(TestGfx950ConvDgradAotNativeNchw, DeclinesAPlanWhoseLaunchesTheKernelDoesNo
     expectContractRefusal(split, dense, *denseBound, packagedAsSplit);
 }
 
+/// The flat forward kernel behind the dpw: recipe (a 1x1 stride-1 problem over dY).
+const std::string DPW = "dpw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                        "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                        "waves_n=1-wave64-gfx950-llvm24";
+const std::set<std::string> DPW_LAUNCHES{"conv", "scatter"};
+constexpr const char* DPW_DISPATCH = "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch";
+
+/// 2 x 64 x 32x32 dX, 64 dY channels, 1x1 s2 p0 (dY 16x16): the dpw: kernel's problem.
+DgradShape dpwShape()
+{
+    DgradShape shape;
+    shape.c = shape.k = 64;
+    shape.h = shape.w = 32;
+    shape.y = shape.x = 1;
+    shape.sH = shape.sW = 2;
+    shape.pH = shape.pW = 0;
+    return shape;
+}
+
+// The dpw: pack's dispatch resolves under its symbol with its own launches (conv, scatter);
+// neither the engine's single-launch handler nor the split-C one takes a dpw: kernel, and
+// its workspace is the conv's dXs image (N * C * Ho * Wo elements, Ho = Wo = 16 here) and
+// then the repacked filter (K * C elements) at the next offset.
+TEST(TestGfx950ConvDgradAotNativeNchw, DpwKernelsRouteToTheirOwnHandler)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_native_dpw.kpack";
+    fileTransposes(archive, 72);
+    const auto& single = dispatchHandler(GFX950_CONV_DGRAD_AOT);
+    const auto& split = splitCHandler();
+    const auto* dpw = DispatchRegistry<Handle>::tryResolve(DPW_DISPATCH);
+    ASSERT_NE(dpw, nullptr) << DPW_DISPATCH << " is not registered";
+    EXPECT_EQ(dpw->launchNames(), DPW_LAUNCHES);
+
+    const auto kernel = nativeKernel(DPW, archive, DPW_LAUNCHES);
+    const auto fixture = fixtureOf(dpwShape());
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernel, *bound));
+    constexpr size_t DXS_BYTES = 2U * 2 * 64 * 16 * 16;
+    constexpr size_t FILTER_BYTES = 2U * 64 * 64;
+    EXPECT_EQ(dpw->workspaceBytes(fixture.context(), *bound, kernel), DXS_BYTES + FILTER_BYTES);
+    EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    expectContractRefusal(single, fixture, *bound, kernel);
+    expectContractRefusal(split, fixture, *bound, kernel);
+    expectReachesCodeLoading(*dpw, fixture, *bound, kernel);
+}
+
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 namespace shipped = hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog;
 

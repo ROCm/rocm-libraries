@@ -167,6 +167,30 @@ TEST(TestConvNchwNativeDgradGeometry, TapGemmServesTheBakedChannels)
         parsed(TAP_GEMM), native::Problem{4, 4, 64, 1024, 1024, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
 }
 
+// The tap-GEMM kernel's width rules (tapgemm_reason): Wo % 8 == 0 and an even W, unless the
+// w_tail variant, which takes exactly the Wo the plain one refuses. An odd W is not served
+// by the plain kernel even where Wo % 8 == 0 (extending it needs new binaries).
+TEST(TestConvNchwNativeDgradGeometry, TapGemmWidthRulesAndTheWTailVariant)
+{
+    const auto widthProblem
+        = [](int64_t w) { return native::Problem{4, 3, 64, 1024, w, 7, 7, 2, 2, 3, 3, 1, 1, 1}; };
+    const auto plain = parsed(TAP_GEMM);
+    auto tailLabel = TAP_GEMM;
+    tailLabel.replace(tailLabel.find("waves_m"), 0, "w_tail=true-");
+    const auto tail = parsed(tailLabel);
+    ASSERT_TRUE(tail.wTail);
+    ASSERT_FALSE(plain.wTail);
+    // W 1024: Wo 512 (a multiple of 8), even W.
+    EXPECT_TRUE(native::dgradPlan(plain, widthProblem(1024)));
+    EXPECT_FALSE(native::dgradPlan(tail, widthProblem(1024)));
+    // W 1023: Wo 512 but W odd: the plain kernel refuses it, and so does the w_tail one.
+    EXPECT_FALSE(native::dgradPlan(plain, widthProblem(1023)));
+    EXPECT_FALSE(native::dgradPlan(tail, widthProblem(1023)));
+    // W 1025: Wo 513, not a multiple of 8: the w_tail kernel's.
+    EXPECT_FALSE(native::dgradPlan(plain, widthProblem(1025)));
+    EXPECT_TRUE(native::dgradPlan(tail, widthProblem(1025)));
+}
+
 TEST(TestConvNchwNativeDgradGeometry, PointwiseStride2RunsTheFlatKernelThenScatters)
 {
     const native::Problem p{128, 1024, 2048, 16, 16, 1, 1, 2, 2, 0, 0, 1, 1, 1};

@@ -301,6 +301,44 @@ TEST(TestGfx950ConvFwdAotNativeNchw, SplitCKernelsRouteToTheSplitCHandler)
     expectReachesCodeLoading(single, denseFixture, *denseBound, krsc);
 }
 
+/// The flat 1x1 stride-1 kernel behind the pw: recipe (a 1x1 stride-2 problem over Xs).
+const std::string PW = "pw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                       "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                       "waves_n=1-wave64-gfx950-llvm24";
+constexpr const char* PW_DISPATCH = "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch";
+
+// The pw: pack's dispatch resolves under its symbol with its own launches (subsample, conv);
+// neither the engine's single-launch handler nor the split-C one takes a pw: kernel, and its
+// workspace starts with the subsampled image Xs (N * C * Ho * Wo elements, Ho = Wo = 16 here)
+// before the conv's own staging.
+TEST(TestGfx950ConvFwdAotNativeNchw, PwKernelsRouteToTheirOwnHandler)
+{
+    const std::string archive = "test_gfx950_conv_fwd_native_pw.kpack";
+    fileTransposes(archive);
+    const auto& single = dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto& split = splitCHandler();
+    const auto* pw = DispatchRegistry<Handle>::tryResolve(PW_DISPATCH);
+    ASSERT_NE(pw, nullptr) << PW_DISPATCH << " is not registered";
+    EXPECT_EQ(pw->launchNames(), (std::set<std::string>{"subsample", "conv"}));
+
+    auto kernel = nativeKernel(PW, archive);
+    kernel.sources = {{"subsample", kernel.source}, {"conv", kernel.source}};
+    auto shape = denseShape(64, 64, 32, 32, 2);
+    shape.y = shape.x = 1;
+    shape.pH = shape.pW = 0;
+    const auto fixture = fixtureOf(shape);
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
+    constexpr size_t XS_BYTES = 2U * 2 * 64 * 16 * 16;
+    EXPECT_GE(pw->workspaceBytes(fixture.context(), *bound, kernel), XS_BYTES);
+    EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    expectContractRefusal(single, fixture, *bound, kernel);
+    expectContractRefusal(split, fixture, *bound, kernel);
+    expectReachesCodeLoading(*pw, fixture, *bound, kernel);
+}
+
 // An rr label kernel on a batch past the i32 launch ABI launches once per batch chunk
 // (rrBatchSplitLaunch). On an NCHW graph the engine's transposes stage the operands as for
 // any NHWC kernel (each image one i32 matrix, the batch addressed in int64), as the dgrad
