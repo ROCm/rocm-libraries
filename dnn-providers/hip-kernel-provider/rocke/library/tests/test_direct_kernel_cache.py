@@ -2804,6 +2804,7 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
                 or k.get("c_tail")
                 or k.get("c_mask")
                 or k.get("grouped")
+                or k.get("tap_gemm")
             )
         )
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
@@ -3088,14 +3089,15 @@ def test_native_nchw_w_tail_grid_probe_and_count():
                 assert rebuilt.spec_kwargs == job.spec_kwargs
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
-    # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
+    # small-channel ones: fwd 2, dgrad 1 + the tap-GEMM "valid" 3x3 stem 1,
+    # wgrad 2.) The 5x5 "same" dgrad /
     # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4. The
     # forward "same" 3x3 adds its 30 searched w_tail rows, 7 persistent ones
     # and 3 of _RG_FWD, the "valid" 3x3 3 + 2 (c_tail ones included) and 2 of
     # _RG_FWD.
     assert counts == {
         "direct_nchw_fwd": 74,
-        "direct_nchw_dgrad": 21,
+        "direct_nchw_dgrad": 22,
         "direct_nchw_wgrad": 21,
     }
 
@@ -3280,7 +3282,8 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
         small = list(daj._NCHW_SMALL_KNOBS[variant].get(key, ()))
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
-        assert len(small) <= 4, (variant, c)
+        # (+ the tap-GEMM dgrad stems: C baked, probed on their own channels.)
+        assert len([k for k in small if not k.get("tap_gemm")]) <= 4, (variant, c)
         assert all(k in grid for k in small)
         if c in daj._NCHW_SMALL_CH_CAPS[variant]:
             assert grid == small, (variant, c)
@@ -3307,9 +3310,10 @@ def test_native_nchw_small_channel_grid_probe_and_count():
             rows.add((variant,) + key)
         counts[variant] = counts.get(variant, 0) + len(small)
         masked[variant] = masked.get(variant, 0) + len(cm)
+    # (dgrad: + the 6 tap-GEMM stem knobs.)
     assert counts == {
         "direct_nchw_fwd": 10,
-        "direct_nchw_dgrad": 10,
+        "direct_nchw_dgrad": 16,
         "direct_nchw_wgrad": 11,
     }
     assert masked == {
@@ -3325,6 +3329,7 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         ("direct_nchw_dgrad", 7, 7, 3, 3, 2),
         ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
         ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_dgrad", 3, 3, 0, 0, 2),
         ("direct_nchw_dgrad", 1, 7, 0, 3, 1),
         ("direct_nchw_wgrad", 7, 7, 3, 3, 2),
         ("direct_nchw_wgrad", 3, 3, 1, 1, 1),

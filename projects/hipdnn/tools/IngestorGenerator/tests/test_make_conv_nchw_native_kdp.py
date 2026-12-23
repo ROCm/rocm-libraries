@@ -954,3 +954,19 @@ def test_the_report_counts_the_entries(bundle, tmp_path, capsys):
     assert data["single"] == 2 and data["split_c"] == 1
     assert data["ordinals"] == 2  # A and B share every knob but the ordinal
     capsys.readouterr()
+
+
+_DPW = (
+    "dpw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+    "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+    "waves_n=1-wave64-gfx950-llvm24"
+)
+
+
+def test_a_dpw_label_is_refused_by_the_forward_engine(make_bundle, capsys):
+    """dpw: is the dgrad engine's recipe, though its label is a forward one."""
+    bundle = make_bundle()
+    with pytest.raises(SystemExit):
+        run(bundle, [_DPW], direction="fwd", split=False)
+    err = capsys.readouterr().err
+    assert "engines, not" in err

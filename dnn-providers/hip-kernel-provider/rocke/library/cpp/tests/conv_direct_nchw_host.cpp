@@ -23,11 +23,14 @@
 #include <stddef.h>
 
 #include "rocke/abi.h"
+#include "rocke/helper_rocke.helpers.epilogues.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_nchw_patch.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
+#include "rocke/instance_conv_implicit_gemm.h"
+#include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_nchw_phase.h"
 #include "rocke/instance_conv_nchw_stem_wgrad.h"
 
@@ -38,7 +41,7 @@
  * platform/python/rocke/portable_ir/src/abi.py; then update the pin. The fwd
  * spec's pin lives in conv_direct_dw_dgrad_host.cpp. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 128 && ROCKE_ABI_VERSION >= 22,
+static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 136 && ROCKE_ABI_VERSION >= 40,
               "rocke_direct_nchw_dgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 176 && ROCKE_ABI_VERSION >= 37,
               "rocke_direct_nchw_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
@@ -59,6 +62,25 @@ static_assert(offsetof(rocke_direct_nchw_fwd_spec_t, w_kcyx) == 178
                   && offsetof(rocke_direct_nchw_dgrad_spec_t, w_kcyx) == 121
                   && ROCKE_ABI_VERSION >= 35,
               "a native-NCHW spec moved w_kcyx: bump ROCKE_ABI_VERSION");
+/* v40 appended tap_gemm / tg_ng / tg_kchunks after w_kcyx. */
+static_assert(offsetof(rocke_direct_nchw_dgrad_spec_t, tap_gemm) == 124
+                  && offsetof(rocke_direct_nchw_dgrad_spec_t, tg_ng) == 128
+                  && offsetof(rocke_direct_nchw_dgrad_spec_t, tg_kchunks) == 132
+                  && ROCKE_ABI_VERSION >= 40,
+              "rocke_direct_nchw_dgrad_spec_t moved its tap-GEMM fields: bump ROCKE_ABI_VERSION");
+/* v39 appended out_nchw to the implicit-GEMM fwd / dgrad specs (the NCHW
+ * output of the direct-NCHW recipes' implicit-GEMM twins) and m_major_vec /
+ * m_major_x to the cshuffle epilogue that stores it. */
+static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 336
+                  && offsetof(rocke_implicit_gemm_conv_spec_t, out_nchw) == 332
+                  && sizeof(rocke_dgrad_conv_spec_t) == 344
+                  && offsetof(rocke_dgrad_conv_spec_t, out_nchw) == 340 && ROCKE_ABI_VERSION >= 39,
+              "an implicit-GEMM conv spec moved or resized out_nchw: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_cshuffle_epilogue_t) == 168
+                  && offsetof(rocke_cshuffle_epilogue_t, m_major_vec) == 160
+                  && offsetof(rocke_cshuffle_epilogue_t, m_major_x) == 164
+                  && ROCKE_ABI_VERSION >= 39,
+              "rocke_cshuffle_epilogue_t moved its m_major fields: bump ROCKE_ABI_VERSION");
 static_assert(offsetof(rocke_direct_nchw_dw_fwd_spec_t, dot2) == 100
                   && offsetof(rocke_direct_nchw_dw_fwd_spec_t, mfma) == 101
                   && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, dot2) == 100
@@ -1220,9 +1242,119 @@ static void test_pp_and_stem(void)
     }
 }
 
+/* The tap-GEMM dgrad (tap_gemm): a valid spec (parity config 78) and one
+ * refusal per tile / chunk rule, in Python's order and words
+ * (conv_direct_nchw_dgrad_tapgemm.py tapgemm_reason). */
+static rocke_direct_nchw_dgrad_spec_t tapgemm_spec(void)
+{
+    rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
+    set_problem(&s.problem, 2, 64, 64, 1, 3, 32, 3, 3, 1, 2);
+    s.atom = "16x16x32";
+    s.waves_m = 1;
+    s.waves_n = 4;
+    s.ck = 32;
+    s.tap_gemm = 3;
+    s.tile_i = 4;
+    s.tile_j = 64;
+    return s;
+}
+
+static void test_tapgemm_validators(void)
+{
+    char why[ERR_CAP];
+    const struct
+    {
+        int tile_i, tile_j, ck, waves_n;
+        const char* expected;
+    } cases[] = {
+        {4, 64, 32, 4, NULL},
+        {4, 0, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, -16, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, 8, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, 24, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {0, 64, 32, 4, "tap_gemm: tile_i >= 1"},
+        {4, 64, 0, 4, "tap_gemm: ck 32, K % ck"},
+        {4, 64, -32, 4, "tap_gemm: ck 32, K % ck"},
+        {4, 64, 48, 4, "tap_gemm: ck 32, K % ck"},
+        /* Outside the envelope the parity configs and GPU cases cover: two
+         * k-atoms per chunk, two overlap-add passes, 2 waves. */
+        {4, 64, 64, 4, "tap_gemm: ck 32, K % ck"},
+        {8, 64, 32, 4, "tap_gemm: tile_i * tile_j <= 64 * waves_n"},
+        {8, 64, 32, 8, NULL},
+        {2, 64, 32, 2, "tap_gemm: waves_n 4/8"},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_nchw_dgrad_spec_t s = tapgemm_spec();
+        s.tile_i = c.tile_i;
+        s.tile_j = c.tile_j;
+        s.ck = c.ck;
+        s.waves_n = c.waves_n;
+        check_reason("dgrad tap_gemm",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     c.expected);
+    }
+    /* A 1x1 or even filter leaves a stride phase without taps. */
+    const struct
+    {
+        int kh, kw, pad;
+        const char* expected;
+    } filters[] = {
+        {3, 3, 1, NULL},
+        {5, 5, 2, NULL},
+        {7, 7, 3, NULL},
+        {1, 1, 0, "tap_gemm: KH, KW odd and >= 3"},
+        {2, 2, 0, "tap_gemm: KH, KW odd and >= 3"},
+        {4, 4, 1, "tap_gemm: KH, KW odd and >= 3"},
+        {3, 4, 1, "tap_gemm: KH, KW odd and >= 3"},
+    };
+    for(const auto& f : filters)
+    {
+        rocke_direct_nchw_dgrad_spec_t s = tapgemm_spec();
+        set_problem(&s.problem, 2, 64, 64, 1, 3, 32, f.kh, f.kw, f.pad, 2);
+        s.tg_ng = 1;
+        check_reason("dgrad tap_gemm filter",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     f.expected);
+    }
+    /* A zero-filled tg_kchunks (a caller that skips ..._spec_default()) is one
+     * chunk: the same verdict and name as 1, with and without tap_gemm. */
+    char name0[256], name1[256];
+    for(int tap = 0; tap < 2; ++tap)
+    {
+        rocke_direct_nchw_dgrad_spec_t s = tapgemm_spec();
+        if(!tap)
+        {
+            s = rocke_direct_nchw_dgrad_spec_default();
+            set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        }
+        s.tg_kchunks = 0;
+        check_reason("dgrad tg_kchunks 0",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+        if(rocke_direct_nchw_dgrad_kernel_name(&s, name0, sizeof name0) != ROCKE_OK)
+        {
+            fprintf(stderr, "FAIL dgrad tg_kchunks 0: no kernel name\n");
+            ++g_failures;
+            continue;
+        }
+        s.tg_kchunks = 1;
+        rocke_direct_nchw_dgrad_kernel_name(&s, name1, sizeof name1);
+        if(strcmp(name0, name1) != 0)
+        {
+            fprintf(stderr, "FAIL dgrad tg_kchunks 0: name '%s', want '%s'\n", name0, name1);
+            ++g_failures;
+        }
+    }
+}
+
 int main(void)
 {
     test_validators();
+    test_tapgemm_validators();
     test_pp_and_stem();
     if(g_failures != 0)
     {

@@ -220,6 +220,7 @@
    "packs": [
     "gfx950_conv_fwd_aot_fx_fp16.kdp.json",
     "gfx950_conv_fwd_aot_fx_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_fx_split_fp16.kdp.json",
     "gfx950_conv_fwd_aot_fx_split_bf16.kdp.json"
    ]
   },

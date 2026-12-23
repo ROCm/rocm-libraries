@@ -730,6 +730,10 @@ def _offers(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
                 "here (the plans launch an fp32 dW or an fp32 scratch and a cast)"
             )
     if not identity.is_direct:
+        if identity.out_nchw:
+            # An NCHW-output twin stores Y / dX channels-first; a request here
+            # is NHWC (ConvGroupedRequest.layout).
+            return False, "out_nchw kernels store NCHW; dispatch is NHWC only"
         if identity.direction == "wgrad":
             # WgradConvSpec runs the unfolded problem (see _gemm_problem's
             # docstring: every other problem, and wgrad, launches as it is),
