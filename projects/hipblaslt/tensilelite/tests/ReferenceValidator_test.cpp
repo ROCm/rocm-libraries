@@ -407,10 +407,7 @@ TEST_F(ReferenceValidatorTest, GuardReportsCountEveryOverwriteAndLimitExamplesPe
 
 TEST_F(ReferenceValidatorTest, EachDeviceUsesItsOwnReferenceAndBoundsMode)
 {
-    int count = 0;
-    ASSERT_EQ(hipGetDeviceCount(&count), hipSuccess);
-    if(count < 2)
-        GTEST_SKIP() << "needs two devices";
+    SKIP_IF_FEWER_DEVICES(2);
     setOption(args, "init-a", InitMode::One);
     setOption(args, "init-b", InitMode::One);
     setOption(args, "print-max", 0);

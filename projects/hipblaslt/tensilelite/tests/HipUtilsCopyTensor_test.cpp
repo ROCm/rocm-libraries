@@ -173,6 +173,7 @@ TEST(HipUtilsCopyTensor, VoidCopyOfAZeroStrideFirstDimensionKeepsTheOtherStrides
 
 TEST(HipUtilsCopyTensor, CopiesTheUnionOfOverlappingRows)
 {
+    SKIP_IF_NO_DEVICE();
     std::array<int32_t, 7> const        src{1, 2, 3, 4, 5, 6, 99};
     std::array<int32_t, 7> const        expected{1, 2, 3, 4, 5, 6, -1};
     TensileLite::TensorDescriptor const desc("overlap", rocisa::DataType::Int32, {4, 2}, {1, 2});
@@ -192,9 +193,7 @@ TEST(HipUtilsCopyTensor, PackedTransfersPreserveNeighboringNibblesOnTheRequested
 {
     if(TensileLite::DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f)
         GTEST_SKIP() << "requires packed FP4 storage";
-    int devices = 0;
-    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
-        GTEST_SKIP() << "requires a HIP device";
+    SKIP_IF_NO_DEVICE();
 
     // The four coordinates occupy nibbles 0, 3, 5 and 8.
     TensileLite::TensorDescriptor const desc("nibbles", rocisa::DataType::Float4, {2, 2}, {3, 5});
