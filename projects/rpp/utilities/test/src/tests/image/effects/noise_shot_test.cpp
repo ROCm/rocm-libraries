@@ -186,12 +186,6 @@ void run_noise_shot_seed_invariant(const TestConfig& cfg) {
         << "different seeds produced bit-identical output";
 }
 
-// The HOST Poisson sampler's rejection threshold overflows to +inf at kNontrivialFactor, so its
-// loop may not terminate. The RNG-active checks skip HOST; HIP uses a different algorithm.
-constexpr char kHostPoissonSkip[] =
-    "shot_noise HOST Poisson sampler's rejection threshold overflows to +inf for ordinary pixel "
-    "values at this factor, making the loop's runtime unbounded in practice";
-
 // The RNG-active checks run on a narrower grid: Seed runs three kernel calls per case and
 // ValidRange covers one integer and one float dtype.
 std::vector<WithParams<NoiseShotParams>> noise_shot_configs() {
@@ -225,9 +219,6 @@ class NoiseShotTest : public SkipListTest<WithParams<NoiseShotParams>> {};
 TEST_P(NoiseShotTest, Correctness) {
     const auto& p = GetParam();
     const TestConfig& cfg = p.cfg;
-    if (p.op.check != Check::Identity && cfg.backend == RPP_HOST_BACKEND)
-        GTEST_SKIP() << kHostPoissonSkip;
-
     switch (p.op.check) {
         case Check::Identity:
             dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(

@@ -68,11 +68,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
     "Image_Effects/FogNegativeTest.Negative/*_U8toU8_PKD3_FullRoi_*",
-    "Image_Effects/GaussianNoiseNegativeTest.Negative/*_U8toU8_PKD3_FullRoi_*",
-    "Image_Effects/GaussianNoiseTest.Correctness/HIP_I8toI8_*",
-    "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_PartialRoi_*",
-    "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_FullRoi_2x36x55",
-    "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_FullRoi_1x45x13",
     "Image_Effects/GlitchTest.Correctness/HIP_*_PartialRoi_*",
     "Image_Effects/GlitchTest.Correctness/HOST_U8toU8_PLN3_PartialRoi_*",
     "Image_Effects/GlitchTest.Correctness/HOST_U8toU8_PKD3_PartialRoi_1x45x13_*",
@@ -81,7 +76,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Effects/GlitchTest.Correctness/HOST_F16toF16_PLN3_PartialRoi_*_Shift",
     "Image_Effects/GlitchTest.Correctness/HOST_F32toF32_PLN3_PartialRoi_*_Shift",
     "Image_Effects/JitterTest.Correctness/HIP_*_PartialRoi_*",
-    "Image_Effects/NoiseShotTest.Correctness/HIP_U8toU8_PKD3_FullRoi_*_Seed",
     "Image_Effects/SnowTest.Correctness/HOST_*_FullRoi_*_b2p5_t0p5_d1",
     "Image_Effects/SnowTest.Correctness/HOST_*_PKD3_PartialRoi_*_b2p5_t0p5_d1",
     "Image_Effects/SnowTest.Correctness/HOST_*_PLN1_PartialRoi_*_b2p5_t0p5_d1",
@@ -118,9 +112,6 @@ inline constexpr const char* kSkipList[] = {
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F16toF16_2D_axis3_cms3_*",
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F32toF32_3D_axis7_*",
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F32toF32_4D_axis15_*",
-    "Voxel_Effects/GaussianNoiseVoxelNegativeTest.Negative/*_F32toF32_NCDHW1_FullRoi_XYZWHD_*",
-    "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_FullRoi_LTFRBB_*",
-    "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_2x3x10x19",
 };
 
 // GTest filter glob: '*' matches any run of characters, '?' matches one.
