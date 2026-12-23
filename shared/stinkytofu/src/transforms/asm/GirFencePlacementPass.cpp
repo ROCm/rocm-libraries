@@ -175,11 +175,15 @@ bool publishes(const StinkyInstruction& inst, const Markers& markers) {
 /// Nor does a fence placed for a later trip's reader discharge a nearer one: it also runs in the
 /// producer's own trip, but its wait there is for the older copy. The reverse holds, since a copy
 /// published for its nearest reader stays published for the farther ones.
+/// \p barriersPublish is false for a question about the reads alone, which a barrier already in the
+/// program does not answer.
 template <class OnPublish>
 void publishOwned(const StinkyInstruction& inst, Live& live,
                   const GirFrameHazardAnalysis::Result& hazards, const Markers& markers,
-                  const MarkerCoverage& markerCoverage, bool perFrame, OnPublish onPublish) {
+                  const MarkerCoverage& markerCoverage, bool perFrame, OnPublish onPublish,
+                  bool barriersPublish = true) {
     if (isBarrier(inst)) {
+        if (!barriersPublish) return;
         // Liveness moves on past a barrier; that is not a discharge, so nothing is killed here.
         live.clear();
         return;
@@ -211,13 +215,14 @@ template <class Report, class OnPublish = decltype([](const StinkyInstruction*, 
 Live transfer(const Node& node, const std::vector<StinkyInstruction*>& body,
               const GirFrameHazardAnalysis::Result& hazards, const HazardIndex& index,
               const Live& in, const Markers& markers, const MarkerCoverage& markerCoverage,
-              bool perFrame, Report report, OnPublish onPublish = {}) {
+              bool perFrame, Report report, OnPublish onPublish = {}, bool barriersPublish = true) {
     Live live = in;
     for (size_t i = 0; i < body.size(); ++i) {
         StinkyInstruction* inst = body[i];
         // A marker names the instruction the fence is inserted BEFORE, so it kills here, exactly
         // where a materialized barrier at this slot would.
-        publishOwned(*inst, live, hazards, markers, markerCoverage, perFrame, onPublish);
+        publishOwned(*inst, live, hazards, markers, markerCoverage, perFrame, onPublish,
+                     barriersPublish);
         for (size_t h : index.consumedAt(inst))
             if (hazards.hazards[h].consumerFrame == node.frame && live.count(h)) report(i, h);
         for (size_t h : index.producedAt(inst))
@@ -290,7 +295,8 @@ FrameCFG buildFrameCFG(Function& function, const GirFrameAnalysis::Result& frame
 /// unfenced here.  Finite frames plus a monotone transfer bound the iteration.
 std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
                         const HazardIndex& index, const Markers& markers,
-                        const MarkerCoverage& markerCoverage, bool perFrame = false) {
+                        const MarkerCoverage& markerCoverage, bool perFrame = false,
+                        bool barriersPublish = true) {
     std::vector<Live> in(cfg.nodes.size());
     std::vector<Live> out(cfg.nodes.size());
     std::deque<size_t> work;
@@ -303,8 +309,9 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
         for (size_t p : cfg.preds[n]) merged.insert(out[p].begin(), out[p].end());
         if (merged == in[n] && !out[n].empty()) continue;
         in[n] = merged;
-        Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers,
-                             markerCoverage, perFrame, [](size_t, size_t) {});
+        Live next = transfer(
+            cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage, perFrame,
+            [](size_t, size_t) {}, {}, barriersPublish);
         if (next == out[n]) continue;
         out[n] = std::move(next);
         for (size_t m = 0; m < cfg.nodes.size(); ++m)
@@ -354,6 +361,44 @@ bool countsFor(const StinkyInstruction& inst, Counter counter) {
     return false;
 }
 
+/// The cross-agent RAWs whose copy a nearer read has not published on every path. A copy is
+/// published once, at the first read a path reaches: a later trip that reads the same copy again
+/// needs no fence, and one placed there would wait for a newer fill it does not read. A read some
+/// path reaches first -- the loop head when the prologue reads nothing -- stays.
+GirFrameHazards firstReads(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards) {
+    GirFrameHazardAnalysis::Result raws;
+    std::vector<const GirFrameHazard*> source;
+    std::set<int> gaps;
+    for (const GirFrameHazard& hazard : hazards.hazards) {
+        if (!hazard.crossAgent || hazard.kind != GirHazardKind::RAW) continue;
+        raws.hazards.push_back(hazard);
+        source.push_back(&hazard);
+        gaps.insert(hazard.gap);
+    }
+    const HazardIndex index(raws);
+
+    GirFrameHazards first;
+    Markers nearer;
+    MarkerCoverage nearerReads;
+    for (int gap : gaps) {
+        // Every read at a smaller gap stands as a fence for exactly the copy it reads.
+        const std::vector<Live> in = solve(cfg, raws, index, nearer, nearerReads, true, false);
+        for (size_t n = 0; n < cfg.nodes.size(); ++n)
+            transfer(
+                cfg.nodes[n], cfg.body[n], raws, index, in[n], nearer, nearerReads, true,
+                [&](size_t, size_t h) {
+                    if (raws.hazards[h].gap == gap) first.insert(source[h]);
+                },
+                [](const StinkyInstruction*, size_t) {}, false);
+        for (const GirFrameHazard& hazard : raws.hazards) {
+            if (hazard.gap != gap) continue;
+            nearer.insert(hazard.consumer);
+            nearerReads[hazard.consumer].insert(&hazard);
+        }
+    }
+    return first;
+}
+
 /// Give every tensor/DS RAW its own latest physical publication point. RAWs from one logical
 /// producer action may share the earliest of their deadlines when that slot is legal for every
 /// edge and either no issue on the producer's counter lies between them -- so each edge's FIFO
@@ -361,13 +406,15 @@ bool countsFor(const StinkyInstruction& inst, Counter counter) {
 /// whole. A RAW on the copy its own block issued this trip does not move to the deadline of RAWs
 /// that read only an older copy: one wait there would drain this trip's copy before reads that do
 /// not need it. Different groups that land on the same instruction naturally share one marker.
+/// \p first is `firstReads`: only those RAWs need a publication point.
 GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
-                               int wmmaLead, FenceDischarge* discharge = nullptr) {
+                               const GirFrameHazards& first, int wmmaLead,
+                               FenceDischarge* discharge = nullptr) {
     using Group = std::tuple<BasicBlock*, uint64_t, Counter>;
     using ByDeadline = std::map<size_t, std::vector<const GirFrameHazard*>>;
     std::map<Group, ByDeadline> deadlines;
     for (const GirFrameHazard& hazard : hazards.hazards) {
-        if (!hazard.crossAgent || hazard.kind != GirHazardKind::RAW) continue;
+        if (!first.count(&hazard)) continue;
         const Counter counter = counterOfProducer(*hazard.producer);
         if (counter == Counter::None) continue;
         deadlines[{hazard.consumer->getParent(), hazard.producerAction, counter}]
@@ -781,7 +828,9 @@ class GirFencePlacementPass final : public StinkyInstPass {
         const HazardIndex repIndex(reps);
         const int wmmaLead = std::max(0, hardwareWmmaQueueDepth(function));
         FenceDischarge finalOwnership;
-        const GirRawPlacementPlan rawPlan = rawMarkers(cfg, hazards, wmmaLead, &finalOwnership);
+        const GirFrameHazards first = firstReads(cfg, hazards);
+        const GirRawPlacementPlan rawPlan =
+            rawMarkers(cfg, hazards, first, wmmaLead, &finalOwnership);
         const Markers& mandatoryRawMarkers = rawPlan.markers;
         Markers markers = mandatoryRawMarkers;
         MarkerCoverage markerCoverage;
@@ -1184,10 +1233,13 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, placedFor, true,
                     [](size_t, size_t) {},
                     [&](const StinkyInstruction* fence, size_t h) {
+                        const GirFrameHazard& hazard = hazards.hazards[h];
+                        // A later trip's read of a copy already published is no fence's reason to
+                        // stand, and its slot belongs to that trip, not to this one.
+                        if (hazard.kind == GirHazardKind::RAW && !first.count(&hazard)) return;
                         // Filed under the frame the CONSUMER reads in: that is the storage the
                         // query at the fence's block is asking about.
-                        finalOwnership[fence][hazards.hazards[h].consumerFrame].insert(
-                            &hazards.hazards[h]);
+                        finalOwnership[fence][hazard.consumerFrame].insert(&hazard);
                     });
         }
 
@@ -1282,7 +1334,7 @@ GirRawPlacementPlan computeGirRawPlacementPlan(Function& function,
                                                int wmmaLead) {
     const FrameCFG cfg = buildFrameCFG(function, frames);
     if (cfg.nodes.empty()) return {};
-    return rawMarkers(cfg, hazards, std::max(0, wmmaLead));
+    return rawMarkers(cfg, hazards, firstReads(cfg, hazards), std::max(0, wmmaLead));
 }
 
 std::unique_ptr<Pass> createGirFencePlacementPass() {

@@ -1,0 +1,45 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# Two buffers, two copies ahead (PrefetchGlobalRead 2): each trip reads the rest of the copy the
+# trip before started, then the first part of the next copy, then refills the buffer it is done
+# with. No read is on a copy its own trip issued. The next copy is published at its first read, the
+# second one here; the trip after reads it again at the loop head and needs no fence there. One at
+# the head would wait for the fill the trip before has only just issued.
+#
+# CHECK-LABEL: @gir_fence_two_ahead_first_read
+# CHECK: ^loop:
+# CHECK-NOT: "st.s_wait_tensorcnt"
+# CHECK-NOT: "st.s_barrier_signal"
+# CHECK: "st.ds_load_b128"(v11, LDS0)
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-NEXT: LDS1 = "st.s_barrier_signal"(-1, LDS1)
+# CHECK-NEXT: LDS1 = "st.s_barrier_wait"(-1, LDS1)
+# CHECK-NEXT: "st.ds_load_b128"(v12, LDS1)
+#
+# The refill's fence names only the buffer it overwrites, so the two fences share no token.
+# CHECK: LDS0 = "st.s_barrier_signal"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_wait"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=2 entry=0
+incoming  dst=10 src=10 gen=0 value=1 relative=1
+}
+
+st.func @gir_fence_two_ahead_first_read() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 1, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  v[0:3] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 2, anchor = 0, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[4:7] = "st.ds_load_b128"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 10, anchor = 10, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  v[8:11] = "st.ds_load_b128"(v12) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 11, anchor = 10, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 12, anchor = 10, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 2, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}
