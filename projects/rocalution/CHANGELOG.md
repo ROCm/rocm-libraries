@@ -6,6 +6,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ### Resolved issues
 * Fixed `LocalMatrix::ReadFileMTX()` and `GlobalMatrix::ReadFileMTX()` accepting invalid Matrix Market sizes and entries outside the declared dimensions. These errors and non-square symmetric or Hermitian matrices now cause the program to exit with an error.
+* Fixed `LocalMatrix::ReadFileMTX()` and `GlobalMatrix::ReadFileMTX()` copying real and integer values into the imaginary part of complex matrices and mirroring Hermitian entries without conjugating them. A nonzero imaginary part on a Hermitian diagonal now causes the program to exit with an error.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2

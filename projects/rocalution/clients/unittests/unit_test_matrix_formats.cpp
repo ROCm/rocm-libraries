@@ -646,6 +646,7 @@ TEST(host_matrix_coo, matrix_market_rejects_invalid_data_before_replacing_the_ma
                             "pattern general\n2 3 1\n1",
                             "real symmetric\n2 3 1\n1 3 1\n",
                             "real symmetric\n2 3 1\n1 1 1\n",
+                            "complex hermitian\n1 1 1\n1 1 1 2\n",
                             "complex hermitian\n3 2 0\n",
                             "complex hermitian\n3 2 1\n3 1 1 0\n"})
     {
@@ -690,6 +691,42 @@ TEST(host_matrix_coo, matrix_market_accepts_both_ends_of_rectangular_dimensions)
         expect_csr_eq(*host_csr_of(A), ref, false);
     }
 }
+
+#ifdef SUPPORT_COMPLEX
+TEST(host_matrix_coo, matrix_market_reads_real_and_integer_values_with_zero_imaginary_part)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T = typename decltype(type)::type;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "real general\n1 1 1\n1 1 2.5\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(2.5, 0)}}));
+
+        ASSERT_TRUE(read_matrix_market(A, "integer general\n1 1 1\n1 1 -4\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(-4, 0)}}));
+    });
+}
+
+TEST(host_matrix_coo, matrix_market_conjugates_only_hermitian_mirrors)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T       = typename decltype(type)::type;
+        using Entries = std::vector<Entry<T>>;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "complex hermitian\n2 2 2\n1 1 2 0\n2 1 3 4\n"));
+        const Entries hermitian = {{0, 0, T(2, 0)}, {1, 0, T(3, 4)}, {0, 1, T(3, -4)}};
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_FALSE(read_matrix_market(A, "complex hermitian\n1 1 1\n1 1 1 2\n"));
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_TRUE(read_matrix_market(A, "complex symmetric\n2 2 2\n1 1 2 1\n2 1 3 4\n"));
+        const Entries symmetric = {{0, 0, T(2, 1)}, {1, 0, T(3, 4)}, {0, 1, T(3, 4)}};
+        EXPECT_EQ(coo_entries(A), symmetric);
+    });
+}
+#endif
 
 TEST(host_matrix_coo, writing_a_matrix_market_file_into_a_missing_directory_fails)
 {

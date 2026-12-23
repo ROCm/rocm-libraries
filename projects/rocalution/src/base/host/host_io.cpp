@@ -25,6 +25,7 @@
 #include "../../utils/allocate_free.hpp"
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 #include "../../utils/rocsparseio.h"
 #include "rocalution/version.hpp"
 
@@ -223,7 +224,8 @@ namespace rocalution
         }
 
         // Mirroring an entry must leave both indices in bounds.
-        const bool expand = strncmp(b.storage_type, "general", 7) != 0;
+        const bool is_hermitian = !strncmp(b.storage_type, "hermitian", 9);
+        const bool expand       = is_hermitian || !strncmp(b.storage_type, "symmetric", 9);
         if(expand && nrow != ncol)
         {
             return false;
@@ -251,6 +253,11 @@ namespace rocalution
                 {
                     return false;
                 }
+                // Check before conversion to a real destination discards the imaginary part.
+                if(is_hermitian && (*row)[i] == (*col)[i] && imag != 0.0)
+                {
+                    return false;
+                }
                 (*val)[i] = read_complex<ValueType>(real, imag);
             }
             else if(is_pattern)
@@ -264,11 +271,11 @@ namespace rocalution
                 {
                     return false;
                 }
-                (*val)[i] = read_complex<ValueType>(tmp, tmp);
+                (*val)[i] = read_complex<ValueType>(tmp, 0.0);
             }
         }
 
-        // Expand symmetric matrix
+        // Expand symmetric and Hermitian matrices.
         if(expand)
         {
             int64_t mirrored = 0;
@@ -312,7 +319,7 @@ namespace rocalution
                 {
                     (*row)[idx] = sym_col[i];
                     (*col)[idx] = sym_row[i];
-                    (*val)[idx] = sym_val[i];
+                    (*val)[idx] = is_hermitian ? rocalution_conj(sym_val[i]) : sym_val[i];
                     ++idx;
                 }
             }
