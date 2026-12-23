@@ -265,14 +265,18 @@ def test_per_axis_pad_variants_name_every_per_axis_variant():
     assert variants("dgrad", **dw) == (
         "direct_depthwise_tiled_dgrad",
         "direct_fwd_flex_mfma",
+        "direct_nchw_dgrad_fprop",
         "direct_dgrad_wmma",
     )
     assert variants("dgrad") == (
         "direct_fwd_flex_mfma",
         "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
         "direct_nchw_patch_dgrad",
         "direct_dgrad_wmma",
     )
+    # The native-NCHW dgrad through the forward kernel: stride 1, not dilated.
+    assert "direct_nchw_dgrad_fprop" not in variants("dgrad", dil_h=2, dil_w=2)
     assert variants("dgrad", stride=2) == (
         "direct_dgrad_flex_mfma",
         "direct_nchw_dgrad",

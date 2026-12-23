@@ -33,6 +33,7 @@ from unittest import mock
 
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_dgrad_patch_wmma import DgradPatchWmmaSpec
+from kernels.common.conv_dgrad_smallc_mfma import DgradSmallcMfmaSpec
 from kernels.common.conv_dgrad_smallc_wmma import DgradSmallcWmmaSpec
 from kernels.common.conv_direct_dgrad_pp_mfma import (
     DgradPpMfmaSpec,
@@ -233,6 +234,13 @@ def _cases():
             ),
             {},
             "gfx1250",
+        ),
+        (
+            "conv_dgrad_smallc_mfma",
+            eb.lower_conv_dgrad_smallc_mfma,
+            (DgradSmallcMfmaSpec(problem=_p(4, 128)),),
+            {},
+            "gfx950",
         ),
         (
             "conv_dgrad_smallc_wmma",

@@ -182,6 +182,9 @@ class FwdRrMfmaSpec:
     # chunk sequence (any image); a slot stages its 8 + 2 halo columns, so a
     # width that is no multiple of 32 wastes < 8 columns per image row.
     chunk: bool = False
+    # (dgrad engine only): the weight-format launch is the t8 form of the
+    # dg format (FwdRrWfmtSpec.t8); this kernel's code is unchanged (name only)
+    wt8: bool = False
 
     def __post_init__(self) -> None:
         # Every flag changes the emitted kernel or its name, so a non-bool
@@ -223,6 +226,7 @@ class FwdRrMfmaSpec:
                 "grp": self.grp,
                 "xcd": self.xcd,
                 "chk": self.chunk,
+                "wt8": self.wt8,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -397,6 +401,11 @@ class FwdRrWfmtSpec:
     # read a dgrad's own KRSC filter (dgrad via forward): flip r, s and
     # swap C/K while formatting, so no separate filter transpose runs
     dg: bool = False
+    # (needs dg): one thread per 8 x 8 block (8 C rows x 8 K) of the dgrad
+    # filter: eight 16-byte loads along K (lanes 8-wide along K: 128-byte
+    # rows), an in-register transpose, eight 16-byte granule stores, instead
+    # of one thread per granule gathering its 8 channels with 2-byte loads
+    t8: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -412,10 +421,21 @@ class FwdRrWfmtSpec:
             "" if self.fw == 3 else f"w{self.fw}",
             "" if self.nwk == 2 else f"wk{self.nwk}",
             "dg" if self.dg else "",
+            "t8" if self.t8 else "",
             flags={"bf16": self.problem.dtype == "bf16"},
         )
 
     def launch_geometry(self):
+        if self.t8:
+            p = self.problem
+            threads = (
+                ceil_div(p.total_k, 64)
+                * 8
+                * (ceil_div(p.cpg, _CK) * _CK // 8)
+                * 3
+                * self.fw
+            )
+            return (ceil_div(threads, self.threads), 1, 1), (self.threads, 1, 1)
         granules = (
             self.problem.total_k
             * 3
@@ -454,6 +474,8 @@ def fwd_rr_wfmt_reason(spec: FwdRrWfmtSpec, arch: str = "gfx950") -> "str | None
         return "nwk must be 2 or 4 (k4w)"
     if spec.threads < 64 or spec.threads > 1024 or spec.threads % 64:
         return "threads must be a multiple of 64 in [64, 1024]"
+    if spec.t8 and not spec.dg:
+        return "t8 needs dg (it formats a dgrad's own filter)"
     return None
 
 
@@ -471,6 +493,8 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     why = fwd_rr_wfmt_reason(spec, arch)
     if why is not None:
         raise ValueError(f"invalid FwdRrWfmtSpec for {arch}: {why}")
+    if spec.t8:
+        return _build_fwd_rr_wfmt_t8(spec)
     io_type = _io_type(spec.problem.dtype)
     dtype = spec.problem.dtype
     b = IRBuilder(spec.kernel_name())
@@ -568,6 +592,134 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
             4,
         )
     _buf_store_vN(b, dtype, dst_rsrc, b.select(ok, b.mul(o, ci(16)), oob), ci(0), v, 4)
+    return b.kernel
+
+
+def _build_fwd_rr_wfmt_t8(spec: FwdRrWfmtSpec) -> KernelDef:
+    """:func:`build_fwd_rr_wfmt` ``dg`` form by 8 x 8 blocks (``t8``).
+
+    Thread ``t``: lane ``t % 8`` -> 8-K group, ``(t / 8) % 8`` -> 8-C block of a
+    64-channel chunk, then (64-K group, chunk, filter tap) with the K group
+    fastest. It loads the 8 C rows of its block (16 bytes = 8 K each; a wave
+    reads 8 rows x 128 contiguous bytes per load), transposes in registers and
+    stores the 8 granules (one per K, 8 C each). The 8 K of a block lie in one
+    16-channel MFMA tile, so its granules are two runs of 4 consecutive lanes.
+    Rows past C load zeros (C zero-padded to the chunk); K groups past K store
+    nothing.
+    """
+    io_type = _io_type(spec.problem.dtype)
+    dtype = spec.problem.dtype
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = spec.threads
+    src = b.param(
+        "A", PtrType(io_type, "global"), noalias=True, readonly=True, align=16
+    )
+    dst = b.param(
+        "D", PtrType(io_type, "global"), noalias=True, writeonly=True, align=16
+    )
+    src_bytes = b.param("A_bytes", I32)
+    dst_bytes = b.param("D_bytes", I32)
+    C = b.param("p_cpg", I32)
+    K = b.param("p_kpg", I32)
+
+    def ci(v: int) -> Value:
+        return b.const_i32(v)
+
+    KW, NWK, FW = spec.kw16, spec.nwk, spec.fw
+    t = b.add(b.mul(b.block_id_x(), ci(spec.threads)), b.thread_id_x())
+    kgl = b.mod(t, ci(8))
+    rest = b.div(t, ci(8))
+    cbl = b.mod(rest, ci(8))
+    rest = b.div(rest, ci(8))
+    nkg = b.div(b.add(K, ci(63)), ci(64))
+    nch = b.div(b.add(C, ci(_CK - 1)), ci(_CK))
+    kgo = b.mod(rest, nkg)
+    rest = b.div(rest, nkg)
+    ch = b.mod(rest, nch)
+    tap = b.div(rest, nch)
+    ra, sa = b.div(tap, ci(FW)), b.mod(tap, ci(FW))  # source (dgrad) tap
+    r, s = b.sub(ci(2), ra), b.sub(ci(FW - 1), sa)  # formatted (flipped) tap
+    k0 = b.mul(b.add(b.mul(kgo, ci(8)), kgl), ci(8))
+    c0 = b.add(b.mul(ch, ci(_CK)), b.mul(cbl, ci(8)))
+    ok = b.land(b.cmp_lt(tap, ci(3 * FW)), b.cmp_lt(k0, K))
+    src_rsrc = b.buffer_rsrc(src, src_bytes)
+    dst_rsrc = b.buffer_rsrc(dst, dst_bytes)
+    oob = ci(I32_MAX)
+    rows = []
+    for j in range(8):
+        cj = b.add(c0, ci(j))
+        el = b.add(b.mul(b.add(b.mul(b.add(b.mul(cj, ci(3)), ra), ci(FW)), sa), K), k0)
+        rows.append(
+            _buf_load_vN(
+                b,
+                dtype,
+                src_rsrc,
+                b.select(b.land(ok, b.cmp_lt(cj, C)), b.mul(el, ci(2)), oob),
+                ci(0),
+                4,
+            )
+        )
+    # The wave's 64 K x 64 C block is 8 whole 1 KiB granule tiles (4 K tiles x 2
+    # C halves). Each thread puts its 8 granules at their tile slots in the
+    # wave's 8 KiB of LDS; then store t writes tile t: 64 lanes x 16 bytes
+    # contiguous (the old per-granule form's store pattern).
+    tk = 16 * NWK * KW
+    lds = b.smem_alloc(io_type, [1, (spec.threads // 64) * 8 * 64 * 8], name_hint="t8")
+    lane = b.mod(b.thread_id_x(), ci(64))
+    wbase = b.mul(b.div(b.thread_id_x(), ci(64)), ci(8 * 64 * 8))
+    q, mbase = b.div(kgl, ci(2)), b.mul(
+        b.mod(kgl, ci(2)), ci(4)
+    )  # _chan: bits 2, 3 swapped
+    half, lq = b.div(cbl, ci(4)), b.mod(cbl, ci(4))
+    slot = b.add(
+        b.add(b.mul(b.add(b.mul(half, ci(4)), q), ci(64)), b.mul(lq, ci(16))), mbase
+    )
+    c00 = ci(0)
+    for kk in range(8):
+        v = b.vec_pack([b.vec_extract(rows[j], kk) for j in range(8)], io_type)
+        e = b.add(wbase, b.mul(b.add(slot, ci((kk & 3) + 8 * (kk >> 2))), ci(8)))
+        b.smem_store_vN(lds, [c00, e], v, 8)
+    b.s_waitcnt(lgkmcnt=0)
+    b.s_barrier_bare()  # also orders the LDS reads after the writes
+    tvalid = b.cmp_lt(tap, ci(3 * FW))
+    for t in range(8):
+        kt = b.add(b.mul(kgo, ci(64)), ci(16 * (t % 4)))
+        kb = b.div(kt, ci(tk))
+        rem = b.mod(kt, ci(tk))
+        wk = b.div(rem, ci(16 * KW))
+        k4 = b.div(b.mod(rem, ci(16 * KW)), ci(16))
+        st = b.add(b.mul(s, ci(2)), ci(t // 4))
+        tile = b.add(
+            b.mul(
+                b.add(
+                    b.mul(
+                        b.add(
+                            b.mul(
+                                b.add(b.mul(b.add(b.mul(kb, nch), ch), ci(2 * FW)), st),
+                                ci(NWK),
+                            ),
+                            wk,
+                        ),
+                        ci(3),
+                    ),
+                    r,
+                ),
+                ci(KW),
+            ),
+            k4,
+        )
+        v = b.smem_load_vN(
+            lds,
+            c00,
+            b.add(wbase, b.mul(b.add(ci(64 * t), lane), ci(8))),
+            dtype=io_type,
+            n=8,
+        )
+        o = b.add(b.mul(tile, ci(64)), lane)
+        okt = b.land(tvalid, b.cmp_lt(kt, K))
+        _buf_store_vN(
+            b, dtype, dst_rsrc, b.select(okt, b.mul(o, ci(16)), oob), ci(0), v, 4
+        )
     return b.kernel
 
 

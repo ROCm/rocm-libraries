@@ -3874,6 +3874,22 @@ def cases():
             ),
         ),
         (
+            "smallc",
+            "bf16_c3_k4s4_patch_nt_quad",
+            dict(cpg=3, kpg=64, KH=4, KW=4, PAD=0, stride=4, dtype="bf16"),
+            dict(
+                waves_k=2,
+                waves_p=1,
+                tiles_k=4,
+                tiles_p=4,
+                out_h=2,
+                out_w=32,
+                patch=True,
+                nt=True,
+                quad=True,
+            ),
+        ),
+        (
             "smallk",
             "bf16_k4",
             dict(cpg=64, kpg=4, dtype="bf16"),
@@ -3897,6 +3913,39 @@ def cases():
             f"conv_direct_fwd_{_kind}_mfma/gfx950/{_case_id}",
             "gfx950",
             build_fwd_small_mfma_case(_kind, _prob, **_over),
+        )
+
+    # --- conv_dgrad_smallc_mfma: wave64 MFMA small-C NHWC dgrad (gfx950): the
+    # GEMM over the flattened filter, then col2im in LDS. The C++ twin is
+    # gated by library/tests/parity/conv_dgrad_smallc_mfma_emit.*.
+    def build_dgrad_smallc_mfma_case(prob_kw, **spec_kw):
+        def _build():
+            from kernels.common.conv_dgrad_smallc_mfma import (
+                DgradSmallcMfmaSpec,
+                build_dgrad_smallc_mfma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            p = DirectConvProblem(N=2, H=32, W=40, groups=1, stride=1, **prob_kw)
+            return build_dgrad_smallc_mfma(
+                DgradSmallcMfmaSpec(problem=p, **spec_kw), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _prob, _over in (
+        ("fp16_3x3_c4_default", dict(cpg=4, kpg=128, KH=3, KW=3, PAD=1), {}),
+        (
+            "bf16_5x5_c8_ck32",
+            dict(cpg=8, kpg=128, KH=5, KW=5, PAD=2, dtype="bf16"),
+            dict(ck=32, waves_per_eu=1),
+        ),
+    ):
+        add(
+            "conv_dgrad_smallc_mfma",
+            f"conv_dgrad_smallc_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_dgrad_smallc_mfma_case(_prob, **_over),
         )
 
     # --- conv_direct_fwd_pp_mfma: LDS-DMA ping-pong MFMA forward (gfx950) ---

@@ -1141,7 +1141,7 @@ def test_the_provider_held_families_diverge_from_the_dispatcher_by_design():
     assert shipped == []
 
 
-@pytest.mark.parametrize("value", ("0", 2, True))
+@pytest.mark.parametrize("value", ("0", 3, True))
 def test_a_spec_outside_its_contract_gets_no_plan(value):
     """gfx950_conv_wgrad_aot_plan validates the instance before planning it:
     a spec supports_gfx950_conv_wgrad_aot refuses (a string or out-of-domain
@@ -1157,12 +1157,12 @@ def test_a_spec_outside_its_contract_gets_no_plan(value):
     assert gfx950_conv_wgrad_aot_plan(spec, problem)[0] is not None
     bad = dataclasses.replace(spec, two_stage=value)
     plan, why = gfx950_conv_wgrad_aot_plan(bad, problem)
-    assert (plan, why) == (None, "unsupported instance: two_stage must be 0 or 1")
+    assert (plan, why) == (None, "unsupported instance: two_stage must be 0, 1 or 2")
 
 
 @pytest.mark.parametrize(
     "field, value",
-    (("two_stage", "0"), ("two_stage", 2), ("async_dma", True), ("grouped", "1")),
+    (("two_stage", "0"), ("two_stage", 3), ("async_dma", True), ("grouped", "1")),
 )
 def test_a_spec_outside_its_flag_domain_builds_no_identity(field, value):
     """A flag is coerced with ``bool()`` on the way to a KernelIdentity, so
@@ -1174,11 +1174,13 @@ def test_a_spec_outside_its_flag_domain_builds_no_identity(field, value):
     spec = next(s for s in _catalog() if not s.is_direct and s.two_stage)
     bad = dataclasses.replace(spec, **{field: value})
     assert not supports_gfx950_conv_wgrad_aot(bad)[0]
-    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+    # two_stage 2 is the ws-store form, so its domain is 0..2.
+    domain = "0, 1 or 2" if field == "two_stage" else "0 or 1"
+    with pytest.raises(ValueError, match=f"{field} must be {domain}"):
         bad.to_identity()
-    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+    with pytest.raises(ValueError, match=f"{field} must be {domain}"):
         bad.to_instance_spec(_PROBLEMS[0].to_problem())
-    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+    with pytest.raises(ValueError, match=f"{field} must be {domain}"):
         gfx950_conv_wgrad_aot_split_k(bad, _PROBLEMS[0])
 
 
