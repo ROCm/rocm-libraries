@@ -1,13 +1,11 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <nanobind/stl/complex.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/set.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -27,73 +25,6 @@ using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
 namespace {
-Tensor scalarFromPython(nb::handle value) {
-    if (nb::isinstance<Tensor>(value)) {
-        Tensor tensor = nb::cast<Tensor>(value);
-        (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
-        return tensor.deepCopy();
-    }
-    nb::object array = nb::module_::import_("numpy").attr("asarray")(value);
-    Tensor tensor = nb::cast<Tensor>(nb::module_::import_("hostnumerics")
-                                         .attr("copy_from_numpy")(array, "layout"_a = "compact"));
-    (void)tensor.item<std::complex<double>>(detail::operationLoadOptions());
-    return tensor;
-}
-
-Tensor tensorOperand(nb::handle value, ScalarType scalarType) {
-    if (nb::isinstance<Tensor>(value)) return nb::cast<Tensor>(value);
-    // A Python number operand converts with the operation policy, as in C++.
-    return scalarFromPython(value).copyConvertedTo(scalarType,
-                                                   detail::operationStoreOptions(scalarType));
-}
-
-Tensor addOwned(const Tensor& left, nb::object right, std::optional<ScalarType> outputType,
-                std::optional<ScalarType> computeType) {
-    if (!outputType && !computeType) return add(left, tensorOperand(right, left.type()));
-    const ScalarType resolvedCompute = computeType.value_or(outputType.value_or(left.type()));
-    const ScalarType resolvedOutput = outputType.value_or(resolvedCompute);
-    return add(left, tensorOperand(right, resolvedCompute), resolvedOutput, resolvedCompute,
-               std::nullopt);
-}
-
-void addIntoBound(const Tensor& left, nb::object right, Tensor output, ScalarType computeType) {
-    const auto indices = IndexRange::all(output.elementCount());
-    addInto(left, tensorOperand(right, computeType), std::move(output), computeType, indices,
-            LastDimensionFastest{});
-}
-
-Tensor subtractOwned(const Tensor& left, nb::object right, std::optional<ScalarType> outputType,
-                     std::optional<ScalarType> computeType) {
-    if (!outputType && !computeType) return subtract(left, tensorOperand(right, left.type()));
-    const ScalarType resolvedCompute = computeType.value_or(outputType.value_or(left.type()));
-    const ScalarType resolvedOutput = outputType.value_or(resolvedCompute);
-    return subtract(left, tensorOperand(right, resolvedCompute), resolvedOutput, resolvedCompute,
-                    std::nullopt);
-}
-
-void subtractIntoBound(const Tensor& left, nb::object right, Tensor output,
-                       ScalarType computeType) {
-    const auto indices = IndexRange::all(output.elementCount());
-    subtractInto(left, tensorOperand(right, computeType), std::move(output), computeType, indices,
-                 LastDimensionFastest{});
-}
-
-Tensor multiplyOwned(const Tensor& left, nb::object right, std::optional<ScalarType> outputType,
-                     std::optional<ScalarType> computeType) {
-    if (!outputType && !computeType) return multiply(left, tensorOperand(right, left.type()));
-    const ScalarType resolvedCompute = computeType.value_or(outputType.value_or(left.type()));
-    const ScalarType resolvedOutput = outputType.value_or(resolvedCompute);
-    return multiply(left, tensorOperand(right, resolvedCompute), resolvedOutput, resolvedCompute,
-                    std::nullopt);
-}
-
-void multiplyIntoBound(const Tensor& left, nb::object right, Tensor output,
-                       ScalarType computeType) {
-    const auto indices = IndexRange::all(output.elementCount());
-    multiplyInto(left, tensorOperand(right, computeType), std::move(output), computeType, indices,
-                 LastDimensionFastest{});
-}
-
 ActivationFunction activationFunction(Activation activation, double parameter0, double parameter1) {
     switch (activation) {
         case Activation::None:
@@ -318,14 +249,6 @@ void registerOperationBindings(nb::module_& module) {
             },
             nb::rv_policy::reference_internal);
 
-    module.def("add", &addOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
-    module.def("add_into", &addIntoBound, "left"_a, "right"_a, "output"_a, "compute_type"_a);
-    module.def("subtract", &subtractOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
-    module.def("subtract_into", &subtractIntoBound, "left"_a, "right"_a, "output"_a,
-               "compute_type"_a);
-    module.def("multiply", &multiplyOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
-    module.def("multiply_into", &multiplyIntoBound, "left"_a, "right"_a, "output"_a,
-               "compute_type"_a);
     module.def("absolute", [](const Tensor& input) { return absolute(input); }, "input"_a);
     module.def("relu", [](const Tensor& input) { return relu(input); }, "input"_a);
     module.def("gelu", [](const Tensor& input) { return gelu(input); }, "input"_a);
