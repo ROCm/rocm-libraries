@@ -663,9 +663,19 @@ TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsFalseForMixedDataTypeBac
     }
 }
 
-// ALMIOPEN-3306: dy and dx of 2,147,488,281 elements. MIOpen offers a solver that faults on it
-// during Find. Descriptor creation allocates nothing, so the graph is cheap to build.
+// ALMIOPEN-3814 (forward: x and y) and ALMIOPEN-3306 (backward data: dy and dx) of 2,147,488,281
+// elements. MIOpen offers a solver that faults during Find or execution. Descriptor creation
+// allocates nothing, so the graph is cheap to build.
+TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsFalseForForwardAboveSizeLimit)
+{
+    expectDeclined(_planBuilder,
+                   *_handle,
+                   ConvKind::FORWARD,
+                   createGraph(ConvKind::FORWARD, aboveSizeLimitSpec()));
+}
+
 TEST_F(TestGpuMiopenConvPlanBuilder, IsApplicableReturnsFalseForBackwardDataAboveSizeLimit)
+
 {
     expectDeclined(
         _planBuilder, *_handle, ConvKind::DATA, createGraph(ConvKind::DATA, aboveSizeLimitSpec()));
@@ -1379,6 +1389,50 @@ TEST_F(TestGpuMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsLimitWhenBenchmark
     settings.setWorkspaceSizeLimit(1);
 
     EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_handle, graph, settings), 1u);
+}
+
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsExplicitZeroLimitWithoutQueryingMiopen)
+{
+    for(const auto& builder :
+        {createValidConvFwdGraph(), createValidConvBwdGraph(), createValidConvWrwGraph()})
+    {
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+        HipdnnMiopenSettings settings;
+        settings.setDefaultWorkspaceSize(4096);
+        settings.setWorkspaceSizeLimit(0);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+
+        settings.setBenchmarkingEnabled(true);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+    }
+}
+
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeHonorsExplicitZeroDefaultWithoutQueryingMiopen)
+{
+    for(const auto& builder :
+        {createValidConvFwdGraph(), createValidConvBwdGraph(), createValidConvWrwGraph()})
+    {
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+        HipdnnMiopenSettings settings;
+        settings.setDefaultWorkspaceSize(0);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+
+        settings.setBenchmarkingEnabled(true);
+        EXPECT_EQ(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings), 0u);
+    }
+}
+
+TEST_F(TestMiopenConvPlanBuilder, GetMaxWorkspaceSizeRejectsUnsupportedGraphWithExplicitZeroLimit)
+{
+    const auto builder = createValidBatchnormInferenceGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    HipdnnMiopenSettings settings;
+    settings.setWorkspaceSizeLimit(0);
+    EXPECT_THROW(_planBuilder.getMaxWorkspaceSize(*_dummyHandle, graph, settings),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
 TEST_F(TestGpuMiopenConvPlanBuilder, DefaultWorkspaceSizeIsRangeMaxWhenBenchmarking)

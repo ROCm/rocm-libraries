@@ -4,6 +4,7 @@
 """Generate pip requirements from the project's dependency groups and uv.lock."""
 
 import argparse
+import os
 import subprocess
 from pathlib import Path
 
@@ -52,11 +53,15 @@ header = (
     "# Regenerate with: python scripts/generate_requirements.py\n\n"
 )
 
+# The export is a FILE, not a terminal: a caller that forces colour would otherwise write
+# ANSI escapes into the tracked requirements.
+plain = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+
 # Finish every export before writing, so a failed export cannot partially update files.
 exports: dict[Path, str] = {}
 for name, (description, flags) in profiles.items():
     result = subprocess.run(
-        command + flags, cwd=project, stdout=subprocess.PIPE, text=True
+        command + flags, cwd=project, stdout=subprocess.PIPE, text=True, env=plain
     )
     if result.returncode:
         raise SystemExit(result.returncode)

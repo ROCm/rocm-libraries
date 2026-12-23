@@ -1,0 +1,24 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyDAGSchedulerPass --print-output
+#
+# The scheduler costs the v_nop that will follow a tensor op as a co-issue slot fill. The v_add
+# reads the WMMA's result and needs 4 slot fillers behind it; the tensor op in the window brings
+# one, so the scheduler places 3 filler v_nops (4 with --no-tensor-op-vnop). InsertTensorOpVNopPass
+# then takes the first of them as the tensor op's v_nop, and InsertCoexecHazardPass tops the
+# window up to 4.
+
+# CHECK-LABEL: @tensor_op_vnop_fills_slot
+# CHECK: v_wmma_f32_16x16x32_bf16
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @tensor_op_vnop_fills_slot() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [1] } }
+  v100 = "st.v_add_f32"(v0, v101) { issueCycles = 1, latencyCycles = 5 }
+}

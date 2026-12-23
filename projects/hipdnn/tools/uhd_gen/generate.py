@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +35,7 @@ from .correctness import (
 from .bench_env import bench_environment
 from .corpus_io import graph_key, write_json
 from .coverage import device_field_coverage, enforce_device_coverage, propose_features
-from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments, search_seeds
+from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments
 from .evaluate import (
     BENCHMARK_COLUMN,
     SOURCE_COLUMN,
@@ -82,6 +83,9 @@ logger = logging.getLogger(__name__)
 
 #: The graph list `hipdnn_corpus_gen` writes at a corpus root (CorpusManifest.hpp).
 MANIFEST = "manifest.json"
+#: Graphs one hipdnn_bench process measures in a collection when `--bench-batch` is not
+#: given: engine and provider setup is paid once per batch instead of once per graph.
+DEFAULT_BENCH_BATCH = 100
 
 
 def _positive_seconds(text: str) -> float:
@@ -158,14 +162,15 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--bench-batch",
         type=int,
-        default=1,
+        default=DEFAULT_BENCH_BATCH,
         metavar="N",
-        help=f"Engine-level ({ROLE}) collection: graphs one hipdnn_bench process measures "
-        "in turn (--graph-list), so engine and provider setup -- MIOpen loading its "
-        "kernel libraries, for one -- is paid once per N graphs instead of once per "
-        "graph. Each graph still gets its own plan and buffers. Graphs a batch leaves "
-        "unanswered (a crash or timeout) or fails are measured again one per process, so "
-        "a failure is still pinned to its graph (default: 1, one process per graph)",
+        help="Graphs one hipdnn_bench process measures in turn (--graph-list): an "
+        "engine-level measurement or a catalog sweep each, so engine and provider setup -- "
+        "MIOpen loading its kernel libraries, for one -- is paid once per N graphs instead "
+        "of once per graph. Each graph still gets its own plan and buffers. Graphs a batch "
+        "leaves unanswered (a crash or timeout) or fails, and sweeps whose every candidate "
+        "failed, are measured again one per process, so a failure is still pinned to its "
+        f"graph; 1 runs one process per graph (default: {DEFAULT_BENCH_BATCH})",
     )
     parser.add_argument(
         "--plugin-dir",
@@ -209,14 +214,14 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--feature-search",
         action="store_true",
-        help="Search the feature recipe (padding, ratio, grid and tier expressions over "
-        "the published columns) on the training rows instead of proposing one; the report "
-        "is written beside the model and summarised in generation_manifest.json. The "
-        "search is scored for one metric's label and for the --adapter tree_data or "
-        "mlp_data model, over the seeds --seed to --seed + 2, so it takes one --metric and "
-        "not --adapter linear_data. Edit feature_search/recipe.json and pass it as "
-        "--feature-signature to choose a subset. Not with --features, --feature-signature "
-        "or --dim-tile",
+        help="Search what to add to the proposed recipe (padding, ratio, grid, tier and, for "
+        "a catalog ranker, kernel tile expressions over the published columns) on the "
+        "training rows, scored by the role's own loss (top-1 regret, or the relative error "
+        "of an engine estimate). The additions are kept only if the --adapter tree_data or "
+        "mlp_data model beats the proposal on a gate fold of the training graphs the "
+        "selection never saw; otherwise the proposal is used. The report is written beside "
+        "the model and summarised in generation_manifest.json. One --metric, not "
+        "--adapter linear_data, and not with --features or --feature-signature",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
@@ -225,8 +230,7 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="DIMENSION=KERNEL_FIELD",
         help="Author-declared dimension-to-tile pair used to propose ceil_div/remainder "
-        "features (not with --feature-search, whose grid and tier templates take the "
-        "catalog's own fields)",
+        "features (with --feature-search they are part of the proposal the search adds to)",
     )
     parser.add_argument(
         "--feature-evaluator", help="Shared hipdnn_uhd_features executable"
@@ -276,8 +280,21 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         "same graphs score every model trained from it however its collections grow",
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--num-boost-round", type=int, default=500)
-    parser.add_argument("--early-stopping", type=int, default=50)
+    parser.add_argument(
+        "--num-boost-round",
+        type=int,
+        default=500,
+        help="The most boosting rounds of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter (default: 500)",
+    )
+    parser.add_argument(
+        "--early-stopping",
+        type=int,
+        default=50,
+        help="Early stopping patience of train's LightGBM fits and, with "
+        "--feature-search, of the search's for any --adapter; 0 or less keeps every "
+        "round, and the search's fits then hold no graph out (default: 50)",
+    )
     add_model_encoding_arguments(parser)
     add_adapter_arguments(parser)
     parser.add_argument("--name", default="Generated UHD")
@@ -1010,9 +1027,6 @@ def collect_graph(
 
     RFC 0019 §13.2: one process amortises plugin load, graph build and kernel compilation.
     """
-    candidates: list[dict] = []
-    seen_ids: set[str] = set()
-    seen_tuples: set[tuple] = set()
     measured = _run_json(
         [*command, "--sweep", "--json"],
         environment,
@@ -1021,6 +1035,27 @@ def collect_graph(
         commands,
         timeout=timeout,
     )
+    return _sweep_rows(
+        measured,
+        command,
+        engine_descriptor_id=engine_descriptor_id,
+        addressing_table=addressing_table,
+    )
+
+
+def _sweep_rows(
+    measured: dict,
+    command: list[str],
+    *,
+    engine_descriptor_id: str,
+    addressing_table: dict | None,
+) -> tuple[list[dict], set[str]]:
+    """The training rows of one graph's `--sweep --json` response and the feature names it
+    publishes, once the sweep is shown to have timed exactly the catalog it enumerated.
+    """
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_tuples: set[tuple] = set()
     first = measured
     identity = _identity(measured)
     if str(identity[0]) != command[command.index("--engine-id") + 1]:
@@ -1127,6 +1162,9 @@ def collect_graph(
             "stddevMs": result.get("stddev_ms"),
             "iters": result.get("iterations"),
             "knob_settings": json.dumps(candidate["knob_settings"], sort_keys=True),
+            # The revision the plugin computed the problem features at (RFC 0019 §6.9):
+            # recorded for whoever trains on the row, never checked here.
+            "feature_semantics_revision": first.get("feature_semantics_revision"),
         }
         if not result["is_valid"]:
             # Not timed, so no timings: a bench that wrote zeros for them would otherwise
@@ -1201,6 +1239,60 @@ def _immediate_rows(
     return [row], set(json.loads(row["features"]))
 
 
+def _collect_batch(
+    command: list[str],
+    graphs: list[Path],
+    mode: list[str],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    timeout: float | None,
+    needs_solo: Callable[[dict], bool],
+    measure_one: Callable[[Path], tuple[list[dict], set[str]]],
+    parse: Callable[[dict], tuple[list[dict], set[str]]],
+) -> list[tuple[list[dict], set[str]] | ValueError]:
+    """Run `graphs` through `--graph-list` in `mode`, isolating failures and re-batching
+    the untouched tail after a crash or stall."""
+    results: list[tuple[list[dict], set[str]] | ValueError] = []
+    pending = list(graphs)
+    while pending:
+        if len(pending) == 1:
+            try:
+                results.append(measure_one(pending[0]))
+            except ValueError as error:
+                results.append(error)
+            break
+        answered = _run_graph_list(
+            command,
+            pending,
+            mode,
+            environment,
+            log_dir,
+            commands,
+            timeout=timeout,
+        )
+        tail: list[Path] = []
+        for index, graph in enumerate(pending):
+            response = answered.get(str(graph))
+            if response is None:
+                try:
+                    results.append(measure_one(graph))
+                except ValueError as error:
+                    results.append(error)
+                tail = pending[index + 1 :]
+                break
+            try:
+                if needs_solo(response):
+                    results.append(measure_one(graph))
+                else:
+                    results.append(parse(response))
+            except ValueError as error:
+                results.append(error)
+        pending = tail
+    return results
+
+
 def collect_immediate_batch(
     command: list[str],
     graphs: list[Path],
@@ -1215,28 +1307,119 @@ def collect_immediate_batch(
 
     `command` is the bench and its options without `--graph`. The process gets the graphs
     as a `--graph-list` and `timeout` seconds per graph: it is killed once it goes that long
-    without answering one. A graph it leaves unanswered (it crashed or stalled on that graph
-    or an earlier one) or answers with a failure (an earlier graph may have left the device
-    or the handle broken) is measured again alone, so a graph is recorded as failed only
-    when it fails in a process of its own. Returns, in order, each graph's rows and published
-    names, or the error that failed it.
+    without answering one. If it crashes or stalls on a graph, that graph is measured alone
+    and the untouched tail is re-batched into a fresh `--graph-list` run; a graph it answers
+    with a failure (an earlier graph may have left the device or the handle broken) is also
+    measured again alone, so a graph is recorded as failed only when it fails in a process
+    of its own. Returns, in order, each graph's rows and published names, or the error that
+    failed it.
     """
     if "--knob" in command or "enumerate" in command or "--graph" in command:
         raise ValueError("L1 collection cannot pin knobs or enumerate candidates")
+    engine_id = command[command.index("--engine-id") + 1]
+    return _collect_batch(
+        command,
+        graphs,
+        ["--collect-immediate", "--ranking-metric", metric, "--json"],
+        environment,
+        log_dir,
+        commands,
+        timeout=timeout,
+        needs_solo=lambda response: response.get("skip_reason") is not None,
+        measure_one=lambda graph: collect_immediate_graph(
+            [*command, "--graph", str(graph)],
+            environment,
+            log_dir,
+            commands,
+            metric=metric,
+            timeout=timeout,
+        ),
+        parse=lambda response: _immediate_rows(response, metric, engine_id),
+    )
+
+
+def collect_catalog_batch(
+    command: list[str],
+    graphs: list[Path],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    engine_descriptor_id: str,
+    addressing_table: dict | None = None,
+    timeout: float | None = None,
+) -> list[tuple[list[dict], set[str]] | ValueError]:
+    """`collect_graph` for each of `graphs`, through one hipdnn_bench process sweeping each
+    graph's catalog in turn.
+
+    As `collect_immediate_batch`: a graph that crashes or stalls the process is swept alone
+    and the untouched tail is re-batched; a graph answered with a failure or whose every
+    candidate failed is swept again alone, since an earlier graph may have left the device
+    broken and a sweep stores failed candidates as rows. Returns, in order, each graph's
+    rows and published names, or the error that failed it.
+    """
+    if "enumerate" in command or "--graph" in command:
+        raise ValueError("a catalog sweep cannot enumerate a page or name one graph")
+    return _collect_batch(
+        command,
+        graphs,
+        ["--sweep", "--json"],
+        environment,
+        log_dir,
+        commands,
+        timeout=timeout,
+        needs_solo=lambda response: (
+            response.get("skip_reason") is not None
+            or not _any_candidate_succeeded(response)
+        ),
+        measure_one=lambda graph: collect_graph(
+            [*command, "--graph", str(graph)],
+            environment,
+            log_dir,
+            commands,
+            engine_descriptor_id=engine_descriptor_id,
+            addressing_table=addressing_table,
+            timeout=timeout,
+        ),
+        parse=lambda response: _sweep_rows(
+            response,
+            command,
+            engine_descriptor_id=engine_descriptor_id,
+            addressing_table=addressing_table,
+        ),
+    )
+
+
+def _any_candidate_succeeded(response: dict) -> bool:
+    """Whether a sweep response timed at least one candidate."""
+    results = response.get("results")
+    return isinstance(results, list) and any(
+        isinstance(result, dict) and result.get("succeeded") for result in results
+    )
+
+
+def _run_graph_list(
+    command: list[str],
+    graphs: list[Path],
+    mode: list[str],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    timeout: float | None,
+) -> dict[str, dict]:
+    """Run one hipdnn_bench process over `graphs` as a `--graph-list` in `mode`, and return
+    each answered graph's JSON line by its `graph_path`.
+
+    `command` is the bench and its options without `--graph`. The process gets `timeout`
+    seconds per graph: it is killed once it goes that long without answering one.
+    """
     ordinal = len(commands)
     log_dir.mkdir(parents=True, exist_ok=True)
     graph_list = log_dir / f"{ordinal:06d}.graphs.txt"
     graph_list.write_text("".join(f"{graph}\n" for graph in graphs), encoding="utf-8")
     _, stdout, _ = _run_bench(
-        [
-            *command,
-            "--graph-list",
-            str(graph_list),
-            "--collect-immediate",
-            "--ranking-metric",
-            metric,
-            "--json",
-        ],
+        [*command, "--graph-list", str(graph_list), *mode],
         environment,
         log_dir,
         ordinal,
@@ -1253,27 +1436,7 @@ def collect_immediate_batch(
             continue
         if isinstance(response, dict) and isinstance(response.get("graph_path"), str):
             answered.setdefault(response["graph_path"], response)
-    engine_id = command[command.index("--engine-id") + 1]
-    results: list[tuple[list[dict], set[str]] | ValueError] = []
-    for graph in graphs:
-        response = answered.get(str(graph))
-        try:
-            if response is None or response.get("skip_reason") is not None:
-                results.append(
-                    collect_immediate_graph(
-                        [*command, "--graph", str(graph)],
-                        environment,
-                        log_dir,
-                        commands,
-                        metric=metric,
-                        timeout=timeout,
-                    )
-                )
-            else:
-                results.append(_immediate_rows(response, metric, engine_id))
-        except ValueError as error:
-            results.append(error)
-    return results
+    return answered
 
 
 def _catalog_label(
@@ -1489,9 +1652,19 @@ def _measure(
         except ValueError as error:
             return error
 
-    batch = args.bench_batch if immediate else 1
-    for start in range(0, len(prepared), batch):
-        chunk = prepared[start : start + batch]
+    batch = args.bench_batch
+    # A training L1 run checks the UHD id the engine reads on its first measured graph
+    # (below), so graphs are measured alone until one produces rows: a refusal costs one
+    # graph, not a batch.
+    pos = 0
+    while pos < len(prepared):
+        size = (
+            1
+            if immediate and not args.collect_only and not any(rows.values())
+            else batch
+        )
+        chunk = prepared[pos : pos + size]
+        pos += len(chunk)
         graph_rows = [{source: [] for source in sources} for _ in chunk]
         graph_names = [set() for _ in chunk]
         errors: dict[int, ValueError] = {}
@@ -1503,14 +1676,28 @@ def _measure(
                 # A graph that failed once is not measured again on another device/metric.
                 live = [index for index in range(len(chunk)) if index not in errors]
                 if len(live) > 1:
-                    outcomes = collect_immediate_batch(
-                        command,
-                        [chunk[index][1] for index in live],
-                        run_env,
-                        stage / "commands",
-                        commands,
-                        metric=source,
-                        timeout=args.bench_timeout,
+                    graphs_live = [chunk[index][1] for index in live]
+                    outcomes = (
+                        collect_immediate_batch(
+                            command,
+                            graphs_live,
+                            run_env,
+                            stage / "commands",
+                            commands,
+                            metric=source,
+                            timeout=args.bench_timeout,
+                        )
+                        if immediate
+                        else collect_catalog_batch(
+                            command,
+                            graphs_live,
+                            run_env,
+                            stage / "commands",
+                            commands,
+                            engine_descriptor_id=ued["id"],
+                            addressing_table=ordinals,
+                            timeout=args.bench_timeout,
+                        )
                     )
                 else:
                     outcomes = [
@@ -2063,11 +2250,6 @@ def _check_generate_arguments(
             "pass one or the other"
         )
     if args.feature_search:
-        if args.dim_tile:
-            raise ValueError(
-                "--feature-search searches for a recipe and --dim-tile asks a proposal for "
-                "the ceil_div/remainder features of a tile; pass one or the other"
-            )
         if args.adapter not in SEARCH_ADAPTERS:
             raise ValueError(
                 f"--feature-search scores its candidates for a {' or '.join(SEARCH_ADAPTERS)} "
@@ -2100,11 +2282,6 @@ def _check_generate_arguments(
         raise ValueError("--shard slices a collection; it needs --collect-only")
     if args.bench_batch < 1:
         raise ValueError("--bench-batch must be at least 1")
-    if args.bench_batch > 1 and not immediate:
-        raise ValueError(
-            f"--bench-batch batches engine-level ({ROLE}) collection; a catalog sweep "
-            "already measures every candidate of its graph in one hipdnn_bench run"
-        )
     if args.collect_only and args.dataset:
         raise ValueError(
             "--collect-only measures --graphs; it cannot also read --dataset"
@@ -2239,14 +2416,14 @@ def _split_for_training(
 
 
 def _mlp_options(args: argparse.Namespace) -> dict:
-    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's MLP pass; the pass
-    always fits one member, and seeds each fit itself."""
+    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's gate, which fits the
+    ensemble the model will be (its members included) and seeds each fit itself."""
     from .__main__ import mlp_fit_options
 
     return {
         option: value
         for option, value in mlp_fit_options(args).items()
-        if option not in ("members", "seed")
+        if option != "seed"
     }
 
 
@@ -2271,10 +2448,18 @@ def _search_recipe(
     grouping,
     tree: Path,
     stage: Path,
+    proposal: list,
+    proposal_omitted: list,
+    immediate: bool,
 ) -> dict:
-    """The recipe `--feature-search` finds on the training rows (never the evaluation slice),
-    for the label of the run's one metric: the recipe, the proposals omitted, and the summary
-    the manifest records. The report and `recipe.json` are written under `stage`."""
+    """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
+    slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
+    summary the manifest records. The search reads the proposal as `train` reads it (its
+    optional features guarded for the metric) and records the proposal's omissions: it reads
+    no column the proposal does not, and the recipe keeps every proposal entry, so an entry
+    the search alone leaves out (an `optional_categorical` column the proposal reads) would
+    name a column the recipe reads. The report and `recipe.json` are written under `stage`.
+    """
     from .feature_search import (
         catalog_values_from_tree,
         search_features,
@@ -2283,7 +2468,7 @@ def _search_recipe(
     )
 
     declared, target = label[0], label[1]
-    columns, identifiers, guards, omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         train_frame, published, kmd_fields, knobs, declared, args.feature_evaluator
     )
     report = search_features(
@@ -2294,17 +2479,23 @@ def _search_recipe(
         target=target,
         objective=_label_objective(declared),
         # Folds hold whole graphs, as `train` validates: a graph's rows on several devices
-        # stay on one side.
-        groups=train_frame[grouping.columns[0]].astype(str),
+        # stay on one side. Stripped as `problem_keys` strips, so a problem is in one graph.
+        groups=train_frame[grouping.columns[0]].astype(str).str.strip(),
+        # A catalog ranker is judged by the regret within each problem, as `evaluate`
+        # groups one; an engine estimate by its error.
+        problems=None if immediate else problem_keys(train_frame, grouping),
+        baseline=proposal,
         catalog_values=catalog_values_from_tree(tree, args.engine),
         catalog_source=str(tree),
-        seeds=search_seeds(args.seed),
+        seed=args.seed,
         max_candidates=args.max_candidates,
-        omitted=omitted,
+        omitted=proposal_omitted,
         feature_evaluator=args.feature_evaluator,
-        adapter=SEARCH_ADAPTERS[args.adapter],
-        adapter_pass_budget=args.adapter_pass_budget,
+        adapter=args.adapter,
+        boost_rounds=args.num_boost_round,
+        early_stopping_rounds=args.early_stopping,
         mlp_options=_mlp_options(args),
+        metric=declared,
     )
     paths = write_search(report, stage / "feature_search")
     return {
@@ -2359,6 +2550,47 @@ def _feature_signature(
             f"features are not published by this engine: {sorted(unknown)}"
         )
     return signature, omitted, withheld
+
+
+def _recipe(
+    args: argparse.Namespace,
+    train_frame: pd.DataFrame,
+    published: set,
+    kmd_fields: list | None,
+    knobs: list,
+    immediate: bool,
+    label: tuple,
+    grouping,
+    tree: Path,
+    stage: Path,
+) -> tuple[list, list, list, dict | None]:
+    """The recipe the run trains, the proposals omitted, the KMD fields withheld, and the
+    search (None without `--feature-search`). The search adds to the proposal, `--dim-tile`
+    pairs included, records the proposal's omissions, and keeps the proposal whenever the
+    gate does not pass."""
+    search = None
+    if args.feature_search:
+        proposal, proposal_omitted, _ = _feature_signature(
+            args, train_frame, published, kmd_fields, knobs, immediate
+        )
+        search = _search_recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            label,
+            grouping,
+            tree,
+            stage,
+            proposal,
+            proposal_omitted,
+            immediate,
+        )
+    signature, omitted, withheld = _feature_signature(
+        args, train_frame, published, kmd_fields, knobs, immediate, search
+    )
+    return signature, omitted, withheld, search
 
 
 def _promote_all(
@@ -2649,23 +2881,17 @@ def run_generate(args: argparse.Namespace) -> int:
             raise ValueError(
                 "multiple observed architectures require an explicit --arch promotion target"
             )
-        search = (
-            _search_recipe(
-                args,
-                train_frame,
-                published,
-                kmd_fields,
-                knobs,
-                labels[0],
-                grouping,
-                tree,
-                stage,
-            )
-            if args.feature_search
-            else None
-        )
-        signature, omitted, withheld = _feature_signature(
-            args, train_frame, published, kmd_fields, knobs, immediate, search
+        signature, omitted, withheld, search = _recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            immediate,
+            labels[0],
+            grouping,
+            tree,
+            stage,
         )
         enforce_device_coverage(signature, coverage)
         write_json(stage / "features.json", signature)

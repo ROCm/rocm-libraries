@@ -15,7 +15,7 @@
  * Faithful, byte-identical builder-call port. Reads/writes only ctx (+ the
  * builder it carries) and calls peer phase helpers via the internal header.
  */
-#include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h" /* rocke__mfma_32x32_c_row */
+#include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_32x32_c_row */
 #include "rocke/helper_rocke.helpers.transforms.h" /* descriptor offset     */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include "rocke/instance_lse_store_internal.h" /* rocke_lse_store / _row_has_mass */
@@ -224,7 +224,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
                      * (left-to-right); bind it first to keep value numbering. */
                     rocke_value_t* out_col_base = rocke_b_const_i32(b, n * 32);
                     rocke_value_t* out_col_t
-                        = rocke_b_add(b, out_col_base, rocke__mfma_32x32_c_row(b, lane, reg));
+                        = rocke_b_add(b, out_col_base, rocke_mfma_32x32_c_row(b, lane, reg));
                     rocke_value_t* v = rocke_b_vec_extract(b, acc32, reg);
                     rocke_value_t* normalized = rocke_b_fmul(b, v, inv_l_t);
                     rocke_value_t* final_h = rocke_b_cast_f32_to(
@@ -296,7 +296,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
             rocke_value_t* writer32 = rocke_b_cmp_eq(b, lane_col32_w, rocke_b_const_i32(b, 0));
             for(r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
             {
-                rocke_value_t* c_row = rocke__mfma_32x32_c_row(b, lane, r);
+                rocke_value_t* c_row = rocke_mfma_32x32_c_row(b, lane, r);
                 rocke_value_t* lse_row = rocke_b_add(b, wave_row_base, c_row);
                 epilogue_store_row_lse(ctx, lse_row, m_final[r], ctx->l_final[r], writer32);
             }
@@ -308,7 +308,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
             for(reg = 0; reg < REGS_PER_LANE; ++reg)
             {
                 rocke_value_t* row
-                    = rocke_b_add(b, wave_row_base, rocke__mfma_32x32_c_row(b, lane, reg));
+                    = rocke_b_add(b, wave_row_base, rocke_mfma_32x32_c_row(b, lane, reg));
                 /* Python's lane_col32 here is the Q32-gather-reassigned value
                  * (gfx950 3504 shadows the prologue one for the whole function). */
                 rocke_value_t* col_in_stripe
@@ -458,7 +458,7 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
         /* After the O stripes, not before: emitted ahead of them, the LSE store
          * let LLVM fuse the O multiply and FP16 convert into v_fma_mixlo_f16
          * (one rounding; LSE-off rounds twice), moving FP16 O by 1 ulp versus
-         * LSE-off on MI300X/MI355X (ROCm 10). Here the O ISA matches LSE-off.
+         * LSE-off on gfx942 / gfx950 (ROCm 10). Here the O ISA matches LSE-off.
          * Slot r is row wave_row_base + _in_warp_row(r), shared by the 16
          * lane_col lanes; lane_col == 0 (lanes 0/16/32/48) writes. */
         rocke_value_t* writer16 = rocke_b_cmp_eq(b, lane_col, rocke_b_const_i32(b, 0));

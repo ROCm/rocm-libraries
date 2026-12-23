@@ -12,6 +12,8 @@ on:
       - converted_to_draft
     paths: &host_asan_paths
       - "projects/hipblaslt/**"
+      # The Python bindings are tested by Component CI; negations must follow what they negate.
+      - "!projects/hipblaslt/python/**"
       - "projects/hipsparselt/**"
       - "test/therock/test_hipblaslt.py"
       - "test/therock/test_hipsparselt.py"
@@ -207,6 +209,7 @@ jobs:
             -DTHEROCK_ROCM_LIBRARIES_SOURCE_DIR=rocm-libraries
             -DTHEROCK_DIST_AMDGPU_FAMILIES=${{ matrix.family }}
             -DTHEROCK_ENABLE_ALL=OFF
+            -DTHEROCK_ENABLE_COMPILER=ON
             -DTHEROCK_ENABLE_BLAS=ON
             -DTHEROCK_ENABLE_SPARSE=ON
             -Drocprofiler-sdk_CMAKE_ARGS=-DROCPROFILER_BUILD_TESTS=OFF
@@ -270,9 +273,6 @@ jobs:
       ARTIFACT_GROUP: ${{ matrix.family }}-host-asan
       THEROCK_RUN_ID: ${{ github.run_id }}-host-asan-${{ matrix.family }}
       HSA_XNACK: "0"
-      # Work around intermittent correctness failures with device-memory signals.
-      # Remove after ROCM-34728 is fixed and default-signal repros pass HOST_ASAN.
-      DEBUG_CLR_DEV_SIGNALS: "0"
       TEST_COMPONENT: ${{ matrix.component }}
     steps:
       - name: Checkout TheRock repository
@@ -300,7 +300,7 @@ jobs:
         run: pip install --constraint build_tools/packaging/linux/requirements.txt boto3 pyzstd
 
       - name: Download and install TheRock artifacts
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           # Require fresh destinations: artifact_manager treats existing archives as cached.
           mkdir "${OUTPUT_ARTIFACTS_DIR}"

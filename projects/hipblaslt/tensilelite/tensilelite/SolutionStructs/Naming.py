@@ -28,6 +28,7 @@ from ..Common.Constants import MAX_FILENAME_LENGTH
 from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredParametersFull
 from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
+from ..Components.LoopModel.Order import FACTOR_PARAM
 
 from .Problem import ProblemType
 
@@ -195,13 +196,17 @@ def _nameSafe(value) -> str:
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
-  # CustomKernel.name on a generated kernel is the assembly identity.
-  # Solution names (ignoreInternalArgs=False) still append the runtime
-  # dispatch tokens below: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
-  # Handwritten kernels have no parameter encoding, so the stamped name
-  # is the whole name for both callers.
-  generated = isinstance(ck, dict) and bool(ck.get("generated", False))
-  if isinstance(ck, dict) and ck.get("name") and (not generated or ignoreInternalArgs):
+  # Handwritten kernels have no parameter encoding, so the stamped name is the
+  # whole name for both callers.
+  #
+  # A generated kernel's CustomKernel.name only records the symbol codegen
+  # emitted (CustomKernel.FromOriginalState requires the key). It is not read
+  # back here: the name is derived from the live state below, so a parameter that
+  # changes after a stamp is written (a new default, or an override such as the
+  # CompactLoopStore -> False ones in Solution.py) is in the name by
+  # construction. Solution names (ignoreInternalArgs=False) append the runtime
+  # dispatch tokens: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
+  if isinstance(ck, dict) and ck.get("name") and not ck.get("generated", False):
     return ck["name"]
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
@@ -365,10 +370,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("A2APeerGroups")
 
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
-    if state.get("LDSSegmentBRotate", 0):
-      requiredParametersTemp.add("LDSSegmentBRotate")
-    else:
-      requiredParametersTemp.discard("LDSSegmentBRotate")
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state.get(_rotateKey, 0):
+        requiredParametersTemp.add(_rotateKey)
+      else:
+        requiredParametersTemp.discard(_rotateKey)
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:
@@ -382,6 +388,61 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
+    # naming it would rename every kernel.
+    if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
+      requiredParametersTemp.discard("MXScaleVgprInterleaveExtraVgpr")
+
+    # An equal pair says nothing the scalar does not, so it collapses onto it; a differing pair
+    # REPLACES the scalar, which could not have said it. Either way the name states it once.
+    for _scalar in ("PrefetchLocalRead", "ClusterLocalRead"):
+      _a, _b = state.get(_scalar + "A", -1), state.get(_scalar + "B", -1)
+      if _a == _b:
+        requiredParametersTemp.discard(_scalar + "A")
+        requiredParametersTemp.discard(_scalar + "B")
+      else:
+        requiredParametersTemp.update((_scalar + "A", _scalar + "B"))
+        requiredParametersTemp.discard(_scalar)
+
+    # Same rule for the split, whose scalar is the BOOL that only an equal 0/1 pair can spell;
+    # an equal pair of any other factor has no scalar spelling and keeps the pair.  An unresolved
+    # -1 (the LoopModelAutoSelect default) splits nothing, so it spells like 0.
+    _sa = max(0, int(state.get("TDMSplitA", 0) or 0))
+    _sb = max(0, int(state.get("TDMSplitB", 0) or 0))
+    if _sa == _sb and _sa in (0, 1):
+      requiredParametersTemp.add("TDMSplit")
+      requiredParametersTemp.discard("TDMSplitA")
+      requiredParametersTemp.discard("TDMSplitB")
+    else:
+      requiredParametersTemp.update(("TDMSplitA", "TDMSplitB"))
+      requiredParametersTemp.discard("TDMSplit")
+
+    # Registers calculates every value; names describe the final schedule.
+    for _registerParam in ("VgprGroupA", "VgprGroupB", "VgprAllocA", "VgprAllocB"):
+      if state.get("UseLoopModel", False):
+        requiredParametersTemp.add(_registerParam)
+      else:
+        requiredParametersTemp.discard(_registerParam)
+
+    # The search writes what it picked into the solution, so the switch names nothing.
+    requiredParametersTemp.discard("LoopModelAutoSelect")
+
+    # Same rule for the LoopModel knobs: UseLoopModel=False is every shipped kernel, and the
+    # traversal order only exists on that path, so neither is named off it.
+    if state.get("UseLoopModel", False):
+      requiredParametersTemp.update(("UseLoopModel", "WmmaInnerOrder", "WmmaOuterOrder"))
+    else:
+      requiredParametersTemp.difference_update(
+          ("UseLoopModel", "WmmaInnerOrder", "WmmaOuterOrder"))
+
+    # The factor IS the nest, so it is named whenever it makes an axis -- including where
+    # TDMSplit pins it, which the name would otherwise only imply.  A factor of 1 adds no
+    # axis and naming it would rename every kernel that has none.
+    for _factorParam in FACTOR_PARAM.values():
+      if state.get("UseLoopModel", False) and int(state.get(_factorParam, 1) or 1) > 1:
+        requiredParametersTemp.add(_factorParam)
+      else:
+        requiredParametersTemp.discard(_factorParam)
 
     for key in sorted(requiredParametersTemp):
       if key not in state or key == "CustomKernel":

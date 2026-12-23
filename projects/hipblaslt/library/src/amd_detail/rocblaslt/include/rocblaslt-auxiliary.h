@@ -63,14 +63,15 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle);
  *
  *  \details
  *  \p rocblaslt_destroy destroys the rocBLASLt library context and releases all
- *  resources used by the rocBLASLt library.
+ *  resources used by the rocBLASLt library. A non-null \p handle is always
+ *  deleted; if a free fails, the status is the first failure's.
  *
  *  @param[in]
  *  handle  the handle to the rocBLASLt library context.
  *
  *  \retval rocblaslt_status_success the operation completed successfully.
- *  \retval rocblaslt_status_invalid_handle \p handle is invalid.
- *  \retval rocblaslt_status_internal_error an internal error occurred.
+ *  \retval rocblaslt_status_invalid_value \p handle is NULL.
+ *  \retval other the first free that failed, mapped from its HIP error.
  */
 rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle);
 
@@ -109,7 +110,6 @@ rocblaslt_status rocblaslt_set_sm_count_target(rocblaslt_handle handle,
 rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
                                                int32_t*         sm_count_target);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 /*! \ingroup aux_module
  *  \brief Bytes in one device communicator channel's flag region.
  *
@@ -122,7 +122,14 @@ rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
  *  addresses corrupts memory rather than returning a wrong answer.
  */
 size_t rocblaslt_device_comm_flag_block_bytes(void);
-#endif
+
+/*! \ingroup aux_module
+ *  \brief Enqueue the pending deferred-completion wait of a communicator channel on a stream.
+ *  See hipblasLtExperimentalDeviceCommWait.
+ */
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream);
 
 /*! \ingroup aux_module
  *  \brief Set the handle-level uniform-summation-order request.
@@ -444,6 +451,11 @@ rocblaslt_status rocblaslt_matmul_get_all_algos_cpp(
 rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     rocblaslt_handle                                handle,
     std::vector<int>&                               solutionIndex,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
+
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
     std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
 
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,

@@ -35,18 +35,40 @@ with the library lane:
 
 import dataclasses
 import itertools
+import operator
 import re
+import tempfile
+from pathlib import Path
 
 import pytest
+from rocke.core.ir import I32, I64
 
 from kernels.common.attention_arch import attention_lds_capacity_bytes
+from kernels.gfx942 import attention_dense as _dense
 from kernels.gfx942.attention_dense import (
     Gfx942AttentionDenseSpec,
     build_attention_dense,
     supports_attention_dense,
     _DEFAULT_LDS_ROW_PAD,
+    _QKLA_O_STAGE_WAVE,
+    _QKLA_Q_STAGE_WAVE,
+    _check_qkla_staging,
+    _k_row_bytes,
+    _k_slot_bytes,
+    _kswz_key,
     _lds_bytes,
+    _lds_row_stride,
+    _qkla_k_read_bases,
+    _qkla_k_read_elem,
+    _qkla_vt_read_base,
+    _qkla_vt_read_elem,
+    _qkla_vt_read_pack,
+    _qkla_vt_store_base,
+    _qkla_vt_store_elem,
+    _vswz_key,
 )
+
+from ._dense_ir_integer_walk import walk_ops
 
 _POOL_RE = re.compile(r"addrspace\(3\)\s+global\s+\[(\d+) x i8\]")
 _CAPACITY = attention_lds_capacity_bytes("gfx942")
@@ -66,6 +88,16 @@ def _spec(**kw) -> Gfx942AttentionDenseSpec:
     )
     base.update(kw)
     return Gfx942AttentionDenseSpec(**base)
+
+
+@pytest.mark.parametrize("head", [0, 129, 256])
+def test_lds_probe_rejects_undefined_head_size(head):
+    spec = _spec()
+    object.__setattr__(
+        spec, "head_size", head
+    )  # direct budget probe, not __post_init__
+    with pytest.raises(ValueError, match=f"head_size={head} is outside"):
+        _lds_bytes(spec)
 
 
 def _lower(spec) -> str:
@@ -107,6 +139,23 @@ def _lds_pool_bytes(spec) -> int:
 # live) and a block_m variant (the footprint is block_m-invariant; that invariance is
 # itself worth pinning, since a builder that started sizing LDS from block_m would
 # silently escape the budget check).
+# The qk_lookahead scope on the _spec() base: BF16 D128 persistent KDB + VPF + diag
+# split, K row pad 0, on the xcd_local decode (NP 304, Hq 32, Hkv 8).
+_QKLA = dict(
+    use_cfvst=True,
+    persistent=True,
+    num_persistent=304,
+    persist_decode="xcd_local",
+    num_query_heads=32,
+    num_kv_heads=8,
+    block_m=256,
+    lds_num_buffers=2,
+    v_reg_prefetch=True,
+    causal_diag_split=True,
+    lds_row_pad=0,
+    qk_lookahead=True,
+)
+
 _TUNING_VARIANTS = (
     dict(),
     dict(lds_row_pad=0),
@@ -122,6 +171,8 @@ _TUNING_VARIANTS = (
     dict(use_cfvst=True, persistent=True, lds_num_buffers=2),
     dict(use_cfvst=True, persistent=True, v_reg_prefetch=True),
     dict(use_cfvst=True, persistent=True, lds_num_buffers=2, v_reg_prefetch=True),
+    # qk_lookahead (two K and two V^T slots), in its scope on the xcd_local decode.
+    dict(_QKLA),
     dict(use_cfvst=False, v_row_pad=32),
     dict(block_m=128),
 )
@@ -235,6 +286,9 @@ def test_cohort_is_not_vacuous():
         and sp.block_n == 64
         for sp in specs
     ), "cohort must exercise the combined KDB + VPF pipeline"
+    assert any(
+        sp.qk_lookahead and sp.dtype == "bf16" and sp.head_size == 128 for sp in specs
+    ), "cohort must exercise the qk_lookahead two-V^T-slot allocation"
     assert {s.lds_row_pad for s in specs} > {_DEFAULT_LDS_ROW_PAD}
     # v_row_pad is tri-state: None ("ask the policy") is its shipped default.
     assert {s.v_row_pad for s in specs} > {None}
@@ -366,3 +420,219 @@ def test_bf16_d128_kdb_and_vpf_have_independent_lds_footprints():
     assert _lds_pool_bytes(both) - _lds_pool_bytes(vpf) == extra_k_slot
     assert _lds_pool_bytes(vpf) == _lds_pool_bytes(cfvst)
     assert _lds_pool_bytes(both) == _lds_pool_bytes(kdb)
+
+
+def _compiled_lds_bytes(kernel) -> int:
+    """``group_segment_fixed_size`` of ``kernel`` compiled for gfx942. A host without
+    comgr for gfx942 or the HSACO tools skips, and fails instead under
+    ``ROCKE_REQUIRE_COMPILER_TOOLS=1`` (the compiler-tools CTest entry); a compile
+    error is the kernel's and fails. Same reader as
+    ``test_attention_tiled_3d_reduce_lds._compiled_lds_bytes``, ported rather than
+    imported for the reason the module docstring gives for ``_lds_pool_bytes``."""
+    from rocke.analysis.isa import analyze_hsaco
+    from rocke.tests.comgr import compile_kernel_or_skip
+    from rocke.tests.compiler_tools import require_hsaco_tools, require_tools_or_skip
+
+    require_hsaco_tools()
+    art = compile_kernel_or_skip(kernel, arch="gfx942")
+    with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
+        fh.write(bytes(art.hsaco))
+        fh.flush()
+        try:
+            lds = analyze_hsaco(Path(fh.name)).resources.lds_bytes
+        except (FileNotFoundError, RuntimeError) as e:  # pragma: no cover
+            require_tools_or_skip(f"HSACO introspection tool unavailable: {e}")
+    assert lds is not None, "no group_segment_fixed_size in the HSACO metadata"
+    return lds
+
+
+def test_qk_lookahead_lds_budget_is_what_comgr_allocates():
+    """The qk_lookahead code object allocates exactly ``_lds_bytes`` (64 KiB): the
+    Q transpose (V^T slot 1) and the O store (K slots) reuse the K and V^T slots,
+    so codegen adds no LDS beyond the budget the gate checks."""
+    spec = _spec(dtype="bf16", head_size=128, block_n=64, **_QKLA)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    lds = _compiled_lds_bytes(build_attention_dense(spec, arch="gfx942"))
+    assert lds == _lds_bytes(spec) == _CAPACITY == 64 * 1024
+
+
+def test_qk_lookahead_adds_one_v_slot_over_kdb_vpf():
+    """qk_lookahead keeps KDB's two K slots and adds a second V^T slot: exactly one
+    V^T slot over the same KDB + VPF spec without it, filling the 64 KiB LDS."""
+    qkla = _spec(dtype="bf16", head_size=128, block_n=64, **_QKLA)
+    kdbvpf = dataclasses.replace(
+        qkla, qk_lookahead=False, persist_decode="bt_hkv_minor"
+    )
+    for spec in (qkla, kdbvpf):
+        ok, why = supports_attention_dense(spec, arch="gfx942")
+        assert ok, why
+    k_slot = 64 * (128 + 0) * 2  # block_n rows of D + lds_row_pad 0, bf16
+    v_slot = 128 * (64 + qkla.resolved_v_row_pad()) * 2  # D rows of block_n + pad
+    assert _lds_bytes(kdbvpf) == _lds_pool_bytes(kdbvpf) == 2 * k_slot + v_slot
+    assert _lds_bytes(qkla) == _lds_pool_bytes(qkla) == 2 * k_slot + 2 * v_slot
+    assert _lds_bytes(qkla) == 64 * 1024
+
+
+# --------------------------------------------------------------------------- #
+# qk_lookahead LDS layout: the builder's own address helpers, on Python ints
+# --------------------------------------------------------------------------- #
+class _Ints:
+    """The integer builder ops the qk_lookahead LDS helpers emit, on Python ints
+    (every operand here is non-negative and far below 2**31)."""
+
+    const_i32 = staticmethod(int)
+    add = staticmethod(operator.add)
+    mul = staticmethod(operator.mul)
+    xor = staticmethod(operator.xor)
+    shl = staticmethod(operator.lshift)
+    lshr = staticmethod(operator.rshift)
+    land = staticmethod(operator.and_)
+
+
+_I = _Ints()
+
+
+def _qkla_geometry():
+    """The shipped qk_lookahead spec and the LDS geometry the builder reads from it."""
+    spec = _spec(dtype="bf16", head_size=128, block_n=64, **_QKLA)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    v_ldrow = spec.block_n + spec.resolved_v_row_pad()
+    return spec, dict(
+        waves=spec.block_m // 32,
+        D=spec.head_size,
+        BN=spec.block_n,
+        LDROW=_lds_row_stride(spec),
+        V_LDROW=v_ldrow,
+        K_BUFS=spec.lds_num_buffers,
+        MASK=v_ldrow // 4 - 1,
+    )
+
+
+def test_qk_lookahead_k_reads_hit_what_the_k_dma_wrote():
+    """The K DMA writer and the qk_lookahead K reader, both from the builder's
+    helpers: each row's swizzle is a bijection on its D columns, and every 16 B
+    read returns the K row and the dims the paired b128 Q layout pairs it with
+    (row ``nsub * 32 + lane_m``, dims ``16t + 8 * lane_h .. +7``), in either slot.
+
+    Writer: a one-dword DMA lands lane ``l``'s 4 bytes at the row base plus ``4l``
+    (the hardware's LDS-DMA placement), and the lane fetched logical column
+    ``2l ^ _kswz_key(row)`` (``_async_load_rows``)."""
+    _, g = _qkla_geometry()
+    written = {}  # LDS element -> (slot, row, dim)
+    for kbuf, row in itertools.product(range(g["K_BUFS"]), range(g["BN"])):
+        row_byte = _k_slot_bytes(_I, kbuf, g["BN"], g["LDROW"]) + _k_row_bytes(
+            _I, row, g["LDROW"]
+        )
+        dims = []
+        for lane in range(64):
+            dim = (2 * lane) ^ _kswz_key(_I, row)
+            for i in range(2):
+                written[(row_byte + 4 * lane) // 2 + i] = (kbuf, row, dim + i)
+                dims.append(dim + i)
+        assert sorted(dims) == list(range(g["D"])), (kbuf, row)
+    slot_elems = g["BN"] * g["LDROW"]
+    assert sorted(written) == list(range(g["K_BUFS"] * slot_elems))
+    reads = 0
+    for kbuf, lane_m, lane_h in itertools.product(
+        range(g["K_BUFS"]), range(32), range(2)
+    ):
+        bases = _qkla_k_read_bases(_I, kbuf, lane_m, lane_h, g["BN"], g["LDROW"])
+        for t, nsub in itertools.product(range(g["D"] // 16), range(g["BN"] // 32)):
+            e = _qkla_k_read_elem(_I, bases, t, nsub, g["LDROW"])
+            assert e % 8 == 0, "a ds_read_b128 needs a 16 B aligned address"
+            want = [
+                (kbuf, nsub * 32 + lane_m, 16 * t + 8 * lane_h + i) for i in range(8)
+            ]
+            assert [written[e + i] for i in range(8)] == want, (kbuf, lane_m, t, nsub)
+            reads += 1
+    assert reads == g["K_BUFS"] * 64 * (g["D"] // 16) * (g["BN"] // 32)
+
+
+def test_qk_lookahead_v_reads_hit_what_both_v_stores_wrote():
+    """The two V^T writers and the PV reader, from the builder's helpers. V(0) is
+    stored by ``_cfvst_store_v`` at index ``[slot, dim, token ^ (key(dim) << 2)]``
+    and V(j+1) by ``v_store_steps`` at the flat element the qk_lookahead store
+    helpers build: both must give the same element for every (slot, dim, token),
+    one per element of the slot. Every PV read then returns V^T row
+    ``dt * 32 + lane_m``, tokens ``kk * 8 + 4 * lane_h .. +3``.
+
+    Writer coverage: wave ``w``, lane ``l``, item ``it`` hold dims ``2l, 2l+1`` at
+    tokens ``2w + it * 2 * waves`` and the next one (``publish_prefetched_v``)."""
+    _, g = _qkla_geometry()
+    D, BN, V_LDROW, waves, mask = g["D"], g["BN"], g["V_LDROW"], g["waves"], g["MASK"]
+    written = {}  # LDS element -> (slot, dim, token)
+    for slot, wave, lane, r in itertools.product(
+        range(2), range(waves), range(64), range(2)
+    ):
+        dim, w2 = 2 * lane + r, 2 * wave
+        base = _qkla_vt_store_base(_I, slot, dim, w2, D, V_LDROW, mask)
+        sw = _vswz_key(_I, dim, mask, True) << 2
+        for it in range(BN // (2 * waves)):
+            c = it * 2 * waves
+            e = _qkla_vt_store_elem(_I, base, c)
+            for i in range(2):
+                token = w2 + c + i
+                assert e + i == (slot * D + dim) * V_LDROW + (token ^ sw), (dim, token)
+                written[e + i] = (slot, dim, token)
+    assert sorted(written) == list(range(2 * D * V_LDROW))
+    for slot, lane_m, lane_h in itertools.product(range(2), range(32), range(2)):
+        rb = _qkla_vt_read_base(_I, slot, lane_m, 4 * lane_h, D, V_LDROW, mask)
+        for kk, dt in itertools.product(range(BN // 8), range(D // 32)):
+            e = _qkla_vt_read_elem(_I, _qkla_vt_read_pack(_I, rb, kk), dt, V_LDROW)
+            want = [(slot, dt * 32 + lane_m, kk * 8 + 4 * lane_h + i) for i in range(4)]
+            assert [written[e + i] for i in range(4)] == want, (slot, lane_m, kk, dt)
+
+
+def test_qk_lookahead_staging_fits_the_slots_it_reuses():
+    """Q staging (per wave, in V^T slot 1) and O staging (per wave, in the K slots)
+    fill their slots exactly at the shipped geometry, and the builder's check
+    refuses a geometry where they would overflow: more waves, or one K slot."""
+    spec, g = _qkla_geometry()
+    args = (g["waves"], g["D"], g["BN"], g["LDROW"], g["V_LDROW"], g["K_BUFS"])
+    _check_qkla_staging(*args)
+    assert g["waves"] * _QKLA_Q_STAGE_WAVE == g["D"] * g["V_LDROW"]
+    assert g["waves"] * _QKLA_O_STAGE_WAVE == g["K_BUFS"] * g["BN"] * g["LDROW"]
+    with pytest.raises(ValueError, match="Q staging"):
+        _check_qkla_staging(2 * g["waves"], *args[1:])
+    with pytest.raises(ValueError, match="O staging"):
+        _check_qkla_staging(*args[:5], 1)
+
+
+def test_qk_lookahead_builder_runs_the_staging_check(monkeypatch):
+    """The builder calls the staging check on the spec's own geometry: with the gate
+    bypassed, block_m 512 (16 waves) is refused there instead of emitting stores
+    past V^T slot 1."""
+    spec, _ = _qkla_geometry()
+    monkeypatch.setattr(_dense, "supports_attention_dense", lambda s, arch: (True, ""))
+    with pytest.raises(ValueError, match="Q staging needs 16384 elements"):
+        build_attention_dense(dataclasses.replace(spec, block_m=512), arch="gfx942")
+
+
+def test_qk_lookahead_k_lds_byte_offsets_widen_an_i32_product():
+    """The K LDS byte offsets of the qk_lookahead DMA (row and slot terms) are i32
+    products zero-extended to i64 once, and the largest stays inside the 64 KiB
+    LDS, so the i32 multiply cannot wrap before the widening."""
+    spec, g = _qkla_geometry()
+    row_bytes, slot_bytes = 2 * g["LDROW"], 2 * g["BN"] * g["LDROW"]
+    seen = {row_bytes: 0, slot_bytes: 0}
+    kernel = build_attention_dense(spec, arch="gfx942")
+    for op in walk_ops(kernel.body):
+        if op.name != "arith.zext":
+            continue
+        src = op.operands[0]
+        if src.op is None or src.op.name != "arith.mul":
+            continue
+        consts = [
+            o.op.attrs["value"]
+            for o in src.op.operands
+            if o.op is not None and o.op.name == "arith.constant"
+        ]
+        for c in consts:
+            if c in seen:
+                assert src.type == I32 and op.results[0].type == I64, op
+                seen[c] += 1
+    assert all(seen.values()), seen
+    largest = (g["K_BUFS"] - 1) * slot_bytes + (g["BN"] - 1) * row_bytes + row_bytes
+    assert largest <= _CAPACITY < 2**31

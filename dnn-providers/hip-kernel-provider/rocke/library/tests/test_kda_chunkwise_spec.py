@@ -15,7 +15,12 @@ be refused rather than silently miscompiled or quietly slow.
 
 from __future__ import annotations
 
+import dataclasses
+import math
+import re
+
 import pytest
+from rocke.tests.comgr import compile_kernel_or_skip
 
 from kernels.gfx950.kda_chunkwise import (
     KdaChunkFusedSpec,
@@ -28,6 +33,9 @@ from kernels.gfx950.kda_chunkwise import (
     is_valid_fused_spec,
     is_valid_scan_spec,
     is_valid_spec,
+    kda_chunk_fused_spec_to_dict,
+    kda_chunk_prep_spec_to_dict,
+    kda_chunk_scan_spec_to_dict,
 )
 
 ARCH = "gfx950"
@@ -53,22 +61,6 @@ def test_gdn_fused_l2norm_requires_head_k_128():
     good = dc.replace(bad, head_k=128, tile=KdaTileSpec(chunk=32, block_size=256))
     ok2, why2 = is_valid_spec(good, arch=ARCH)
     assert ok2, why2
-
-
-def _compile_or_skip(kernel, *, arch: str = ARCH):
-    """Compile through comgr, skipping only when the toolchain is missing.
-
-    A failed compile is a real defect and propagates; an absent toolchain is an
-    environment fact and skips.
-    """
-    try:
-        from rocke.helpers.compile import compile_kernel
-    except Exception as e:  # noqa: BLE001  # pragma: no cover - env-dependent
-        pytest.skip(f"comgr toolchain unavailable: {e}")
-    try:
-        return compile_kernel(kernel, arch=arch, capture_ir_text=False)
-    except ImportError as e:  # pragma: no cover - env-dependent
-        pytest.skip(f"comgr toolchain unavailable: {e}")
 
 
 def _tile(**kw) -> KdaTileSpec:
@@ -135,7 +127,7 @@ class TestPrepSpec:
 
     def test_builds_and_fits(self):
         spec = KdaChunkPrepSpec()
-        art = _compile_or_skip(build_kda_chunk_prep(spec))
+        art = compile_kernel_or_skip(build_kda_chunk_prep(spec), arch=ARCH)
         assert art.hsaco_bytes > 0
 
     def test_invalid_spec_raises(self):
@@ -221,7 +213,9 @@ class TestFusedSpec:
         )
 
     def test_builds_and_fits(self):
-        art = _compile_or_skip(build_kda_chunk_fused(KdaChunkFusedSpec()))
+        art = compile_kernel_or_skip(
+            build_kda_chunk_fused(KdaChunkFusedSpec()), arch=ARCH
+        )
         assert art.hsaco_bytes > 0
 
 
@@ -249,7 +243,6 @@ class TestScanSpec:
         assert "tm" in spec.kernel_name()
 
     def test_raw_prep_preserves_scan_tile_knobs(self):
-        pytest.importorskip("torch")
         from builders.gfx950.kda.kda_chunk_split import prep_spec_of
 
         tile = KdaTileSpec(
@@ -290,6 +283,14 @@ class TestScanSpec:
         assert not ok
         assert "workgroups per CU" in why
 
+    @pytest.mark.parametrize("min_occupancy", [0, -1])
+    def test_non_positive_min_occupancy_rejected(self, min_occupancy):
+        ok, why = is_valid_scan_spec(
+            KdaChunkScanSpec(min_occupancy=min_occupancy), arch=ARCH
+        )
+        assert not ok
+        assert "min_occupancy" in why and "positive" in why
+
     def test_head_v_must_match_wave_count(self):
         ok, why = is_valid_scan_spec(KdaChunkScanSpec(head_v=64), arch=ARCH)
         assert not ok
@@ -315,7 +316,9 @@ class TestScanSpec:
             assert "8" in why
 
     def test_builds_and_fits(self):
-        art = _compile_or_skip(build_kda_chunk_scan(KdaChunkScanSpec()))
+        art = compile_kernel_or_skip(
+            build_kda_chunk_scan(KdaChunkScanSpec()), arch=ARCH
+        )
         assert art.hsaco_bytes > 0
 
 
@@ -533,3 +536,806 @@ def test_shortcut_rejections_say_they_are_shortcuts():
     )
     ok, why = is_valid_spec(gdn_unfused)
     assert not ok and "NOT a hardware limit" in why, why
+
+
+class TestI32IndexSpanGuard:
+    """Host-side guard against signed 32-bit element index overflow in the
+    gfx950 chunkwise KDA / GDN kernels (CPU-only, before compile or launch)."""
+
+    def test_exact_i32_max_passes_and_one_above_raises(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Exact 2**31 - 1 elements (Mersenne prime) passes cleanly.
+        assert (
+            check_i32_index_span(
+                batch=1,
+                tseq=I32_MAX,
+                heads=1,
+                head_k=1,
+                head_v=0,
+                chunk=0,
+                kv_group=1,
+            )
+            == I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=1,
+                tseq=I32_MAX + 1,
+                heads=1,
+                head_k=1,
+                head_v=0,
+                chunk=0,
+                kv_group=1,
+            )
+
+    @pytest.mark.parametrize(
+        "family, kwargs",
+        [
+            (
+                "raw q/k",
+                dict(batch=1, heads=1, tseq="N", head_k=1, head_v=0, chunk=0),
+            ),
+            (
+                "raw v/o",
+                dict(batch=1, heads=1, tseq=1, head_k=1, head_v="N", chunk=0),
+            ),
+            (
+                "packed tiles (C*DK)",
+                dict(num_tiles=1, head_k="N", head_v=0, chunk=1),
+            ),
+            # chunk=1, head_k=1 is the only exact-I32_MAX shape for C*C, so it
+            # ties with C*DK; the boundary is still pinned.
+            (
+                "packed tiles (C*C)",
+                dict(num_tiles="N", head_k=1, head_v=0, chunk=1),
+            ),
+            (
+                "packed v/o (C*DV)",
+                dict(num_tiles=1, head_k=1, head_v="N", chunk=1),
+            ),
+            (
+                "state (DV*DK)",
+                dict(bh=1, head_k=1, head_v="N", chunk=0),
+            ),
+        ],
+    )
+    def test_each_span_family_boundary(self, family, kwargs):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        def with_n(n):
+            return {k: (n if v == "N" else v) for k, v in kwargs.items()}
+
+        assert check_i32_index_span(**with_n(I32_MAX)) == I32_MAX
+        with pytest.raises(ValueError, match="i32") as excinfo:
+            check_i32_index_span(**with_n(I32_MAX + 1))
+        if family != "packed tiles (C*C)":
+            assert family in str(excinfo.value)
+
+    def test_head_v_and_chunk_are_required(self):
+        from builders.common.kda_host import check_i32_index_span
+
+        with pytest.raises(TypeError, match="head_v"):
+            check_i32_index_span(num_tiles=1, chunk=32, head_k=128)
+        with pytest.raises(TypeError, match="chunk"):
+            check_i32_index_span(num_tiles=1, head_k=128, head_v=0)
+
+    def test_partly_supplied_families_raise(self):
+        from builders.common.kda_host import check_i32_index_span
+
+        base = dict(head_k=128, head_v=128, chunk=32)
+        with pytest.raises(ValueError, match="heads"):
+            check_i32_index_span(batch=2, tseq=64, **base)
+        with pytest.raises(ValueError, match="batch"):
+            check_i32_index_span(heads=2, tseq=64, **base)
+        with pytest.raises(ValueError, match="tseq"):
+            check_i32_index_span(tseq=64, **base)
+        with pytest.raises(ValueError, match="nc"):
+            check_i32_index_span(nc=2, **base)
+        with pytest.raises(ValueError, match="num_tiles"):
+            check_i32_index_span(num_tiles=2, head_k=128, head_v=0, chunk=0)
+        with pytest.raises(ValueError, match="nc"):
+            check_i32_index_span(bh=2, nc=2, head_k=128, head_v=0, chunk=0)
+        with pytest.raises(ValueError, match="no packed form"):
+            check_i32_index_span(bh=2, head_k=128, head_v=0, chunk=32)
+        # State with an incomplete packed family must not pass silently.
+        with pytest.raises(ValueError, match="no packed form"):
+            check_i32_index_span(bh=2, head_k=128, head_v=128, chunk=32)
+        with pytest.raises(ValueError, match="no packed form"):
+            check_i32_index_span(batch=2, heads=4, head_k=128, head_v=128, chunk=32)
+        # A state-only launch says so with chunk=0; the full forms still pass.
+        assert (
+            check_i32_index_span(bh=2, head_k=128, head_v=128, chunk=0) == 2 * 128 * 128
+        )
+        assert check_i32_index_span(num_tiles=2, head_k=128, head_v=0, chunk=32) > 0
+        assert check_i32_index_span(bh=2, nc=2, head_k=128, head_v=128, chunk=32) > 0
+        assert (
+            check_i32_index_span(
+                batch=2, heads=4, tseq=64, head_k=128, head_v=128, chunk=32
+            )
+            > 0
+        )
+        # tseq with a state-only call (chunk=0, no batch+heads) feeds no span.
+        with pytest.raises(ValueError, match="tseq.*feeds no span"):
+            check_i32_index_span(bh=2, tseq=10**9, head_k=128, head_v=128, chunk=0)
+        # Valid raw and packed (bh + tseq, chunk > 0) tseq calls still pass.
+        assert (
+            check_i32_index_span(
+                batch=2, heads=4, tseq=64, head_k=128, head_v=0, chunk=0
+            )
+            == 2 * 64 * 4 * 128
+        )
+        assert check_i32_index_span(bh=8, tseq=64, head_k=128, head_v=128, chunk=32) > 0
+        with pytest.raises(ValueError, match="no span"):
+            check_i32_index_span(head_k=128, head_v=0, chunk=0)
+        with pytest.raises(ValueError, match="no span"):
+            check_i32_index_span(bh=2, head_k=128, head_v=0, chunk=0)
+
+    @pytest.mark.parametrize(
+        "kwargs, text",
+        [
+            pytest.param(
+                dict(kv_group=0, head_k=128, head_v=128, chunk=32, bh=2, nc=2),
+                "kv_group must be positive, got 0",
+                id="kv_group",
+            ),
+            pytest.param(
+                dict(batch=2, tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: batch and heads go together; heads is missing",
+                id="batch-without-heads",
+            ),
+            pytest.param(
+                dict(heads=2, tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: batch and heads go together; batch is missing",
+                id="heads-without-batch",
+            ),
+            pytest.param(
+                dict(tseq=64, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: tseq given without batch+heads (raw "
+                "token-major) or bh (packed tiles); the other half of the family "
+                "is missing",
+                id="tseq-without-batch-or-bh",
+            ),
+            pytest.param(
+                dict(num_tiles=2, head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: num_tiles=2 given but chunk=0; packed tiles "
+                "need chunk > 0",
+                id="num_tiles-without-chunk",
+            ),
+            pytest.param(
+                dict(nc=2, head_k=128, head_v=128, chunk=32),
+                "check_i32_index_span: nc given without bh (or batch+heads); "
+                "packed tiles need the head count",
+                id="nc-without-bh",
+            ),
+            pytest.param(
+                dict(bh=2, nc=2, head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: nc=2 given but chunk=0; packed tiles need "
+                "chunk > 0",
+                id="nc-without-chunk",
+            ),
+            pytest.param(
+                dict(bh=2, head_k=128, head_v=0, chunk=32),
+                "check_i32_index_span: chunk=32 given but no packed form is "
+                "complete (need num_tiles, or bh/batch+heads with nc or tseq); "
+                "pass chunk=0 for a launch with no packed tiles",
+                id="chunk-without-a-packed-form",
+            ),
+            pytest.param(
+                dict(bh=2, tseq=10**9, head_k=128, head_v=128, chunk=0),
+                "check_i32_index_span: tseq=1000000000 given but it feeds no span; "
+                "the raw token-major family needs batch and heads as well, and the "
+                "packed form needs chunk > 0 (got chunk=0) with bh or batch+heads",
+                id="tseq-feeds-no-span",
+            ),
+            pytest.param(
+                dict(head_k=128, head_v=0, chunk=0),
+                "check_i32_index_span: no span formed; supply raw (batch, heads, "
+                "tseq), packed (num_tiles, or bh with nc/tseq, and chunk > 0) or "
+                "state (bh with head_v > 0) arguments",
+                id="no-span-formed",
+            ),
+        ],
+    )
+    def test_each_refusal_names_itself(self, kwargs, text):
+        """One case per distinct refusal, matched on its whole text: a loose match
+        let a neighbouring refusal stand in for a check that had been removed."""
+        import re
+
+        from builders.common.kda_host import check_i32_index_span
+
+        with pytest.raises(ValueError, match=f"^{re.escape(text)}$"):
+            check_i32_index_span(**kwargs)
+
+    def test_raw_token_major_boundary_and_batch_wrap(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Largest valid chunk-aligned shape below 2**31:
+        # 511 * 1024 * 32 * 128 = 2,143,289,344 <= 2**31 - 1.
+        below = check_i32_index_span(
+            batch=511,
+            tseq=1024,
+            heads=32,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=1,
+        )
+        assert below == 511 * 1024 * 32 * 128 <= I32_MAX
+
+        # Exact 2**31 boundary: 512 * 1024 * 32 * 128 = 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=512,
+                tseq=1024,
+                heads=32,
+                head_k=128,
+                head_v=128,
+                chunk=32,
+                kv_group=1,
+            )
+
+        # Concrete wrap case: batch index 1024 wraps 1024 * 4,194,304 = 2**32.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=1025,
+                tseq=1024,
+                heads=32,
+                head_k=128,
+                head_v=0,
+                chunk=0,
+                kv_group=1,
+            )
+
+        # GQA: raw q/k is 2**29, but raw v/o and workspace tiles reach 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=512,
+                tseq=1024,
+                heads=32,
+                head_k=128,
+                head_v=128,
+                chunk=32,
+                kv_group=4,
+            )
+
+    def test_flat_packed_and_state_boundaries(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Flat packed tiles [NT, C*DK]: 524287 * 32 * 128 < 2**31; 524288 == 2**31.
+        # ``num_tiles`` alone is a complete packed launch (the non-raw run_prep).
+        assert (
+            check_i32_index_span(num_tiles=524287, chunk=32, head_k=128, head_v=0)
+            == 524287 * 32 * 128
+            <= I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(num_tiles=524288, chunk=32, head_k=128, head_v=0)
+
+        # State [BH, DV, DK] can overflow even when T < DK (nc=1, C=32).
+        assert (
+            check_i32_index_span(bh=131071, nc=1, chunk=32, head_k=128, head_v=128)
+            == 131071 * 128 * 128
+            <= I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(bh=131072, nc=1, chunk=32, head_k=128, head_v=128)
+
+    def test_host_builders_reject_before_compile_or_launch(self):
+        from types import SimpleNamespace
+
+        from builders.gfx950.kda import (
+            gdn_prefill,
+            kda_chunk_fused,
+            kda_chunk_prep,
+            kda_chunk_split,
+        )
+
+        # Raw prep: batch=1025, tseq=1024, heads=32, head_k=128 wraps i32.
+        raw_prep = KdaChunkPrepSpec(
+            raw_inputs=True,
+            fuse_gate=True,
+            fuse_qk_l2norm=True,
+            fuse_beta_sigmoid=True,
+        )
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_prep.run_prep(
+                raw_prep,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+                nc=32,
+            )
+
+        # Packed prep: 524288 tiles * 32 * 128 == 2**31.
+        fake_q = SimpleNamespace(shape=(524288, 32 * 128))
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_prep.run_prep(
+                KdaChunkPrepSpec(), fake_q, None, None, None, None, 1.0
+            )
+
+        # Fused: bh=512*32=16384, nc=32 -> 16384 * 32 * 32 * 128 == 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_fused.run_fused(
+                KdaChunkFusedSpec(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                bh=512 * 32,
+                nc=32,
+            )
+
+        # Scan (token-major) and raw split: batch=1025, heads=32, tseq=1024.
+        scan_tm = KdaChunkScanSpec(token_major_io=True)
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_split.run_scan(
+                scan_tm,
+                None,
+                None,
+                None,
+                None,
+                bh=1025 * 32,
+                nc=32,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+            )
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_split.run_raw_split(
+                scan_tm,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+            )
+
+        # GDN prefill validator with lightweight shape/dtype stubs (no allocation).
+        import numpy as np
+
+        scan_gdn, prep_gdn = gdn_prefill.gdn_specs(128, 128, kv_group=1, with_h0=False)
+        io_dt = np.dtype(np.uint16)
+        f32 = np.dtype(np.float32)
+        stub = lambda shape, dt: SimpleNamespace(shape=shape, dtype=dt)  # noqa: E731
+        B, T, H = 1025, 1024, 32
+        with pytest.raises(ValueError, match="i32"):
+            gdn_prefill._validate_prefill_inputs(
+                scan_gdn,
+                prep_gdn,
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H), f32),
+                stub((B, T, H), f32),
+                stub((H,), f32),
+                stub((H,), f32),
+                None,
+            )
+
+    def test_dispatchers_reject_overflow_and_admit_below_boundary(self):
+        from dispatch.gdn import GdnPrefillRequest, dispatch_gdn_prefill
+        from dispatch.kda import KdaRequest, dispatch_kda
+
+        ok_kda = KdaRequest(
+            batch=511,
+            num_heads=32,
+            seqlen=1024,
+            arch="gfx950",
+            head_k=128,
+            head_v=128,
+            chunk_size=32,
+        )
+        assert dispatch_kda(ok_kda).candidate.name == "kda_gfx950_chunk_fused"
+
+        for bad_batch in (512, 1025):
+            bad_kda = KdaRequest(
+                batch=bad_batch,
+                num_heads=32,
+                seqlen=1024,
+                arch="gfx950",
+                head_k=128,
+                head_v=128,
+                chunk_size=32,
+            )
+            with pytest.raises(ValueError, match="i32"):
+                dispatch_kda(bad_kda)
+
+        ok_gdn = GdnPrefillRequest(
+            batch=511,
+            seqlen=1024,
+            arch="gfx950",
+            num_k_heads=32,
+            num_v_heads=32,
+            head_k_dim=128,
+            head_v_dim=128,
+            algorithm="chunk_prep",
+        )
+        assert (
+            dispatch_gdn_prefill(ok_gdn).candidate.name
+            == "gdn_prefill_gfx950_chunk_prep"
+        )
+
+        for bad_batch in (512, 1025):
+            bad_gdn = GdnPrefillRequest(
+                batch=bad_batch,
+                seqlen=1024,
+                arch="gfx950",
+                num_k_heads=32,
+                num_v_heads=32,
+                head_k_dim=128,
+                head_v_dim=128,
+                algorithm="chunk_prep",
+            )
+            with pytest.raises(ValueError, match="i32"):
+                dispatch_gdn_prefill(bad_gdn)
+
+    def test_candidate_support_reports_i32_boundary(self):
+        """``support()`` answers ``(False, reason)`` just above the boundary and
+        ``(True, ...)`` exactly below it, for KDA and GDN prefill on gfx950."""
+        from dispatch.gdn import GdnPrefillRequest
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import KdaRequest
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        def kda(batch):
+            return KdaRequest(
+                batch=batch,
+                num_heads=32,
+                seqlen=1024,
+                arch="gfx950",
+                head_k=128,
+                head_v=128,
+                chunk_size=32,
+            )
+
+        def gdn(batch):
+            return GdnPrefillRequest(
+                batch=batch,
+                seqlen=1024,
+                arch="gfx950",
+                num_k_heads=32,
+                num_v_heads=32,
+                head_k_dim=128,
+                head_v_dim=128,
+                algorithm="chunk_prep",
+            )
+
+        kda_cand = kda_gfx950._fused_candidate()
+        assert kda_cand.admits(kda(511))[0]
+        for bad in (512, 1025):
+            ok, why = kda_cand.admits(kda(bad))
+            assert not ok and "i32" in why, why
+
+        (cand,) = [
+            c
+            for c in gdn_gfx950.candidates()
+            if c.name == "gdn_prefill_gfx950_chunk_prep"
+        ]
+        assert cand.admits(gdn(511))[0]
+        for bad in (512, 1025):
+            ok, why = cand.admits(gdn(bad))
+            assert not ok and "i32" in why, why
+
+    def test_dispatcher_i32_checks_agree_with_host_guard(self):
+        """The dispatcher's span verdict (``i32_span_verdict``, one call of the
+        host guard) and the host launch guard (``check_i32_index_span``, which a
+        launch calls once per launch form) give the same ok/refused answer for
+        every shape the dispatcher could admit: chunk in (16, 32) and a whole
+        number of chunks. Fixed-seed random shapes plus, for each span family,
+        shapes exactly at and one chunk past the 2**31 - 1 limit."""
+        import random
+
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+        from dispatch.gdn import GdnPrefillRequest
+        from dispatch.kda import KdaRequest
+        from kernels.common.kda_i32_span import i32_span_verdict
+
+        def host_ok(b, h, t, dk, dv, c, g):
+            # The three launch shapes: raw token-major, raw plus packed, dense.
+            for kw in (
+                dict(batch=b, heads=h, tseq=t, chunk=c, kv_group=g),
+                dict(
+                    batch=b, heads=h, tseq=t, bh=b * h, nc=t // c, chunk=c, kv_group=g
+                ),
+                dict(bh=b * h, nc=t // c, chunk=c),
+            ):
+                try:
+                    check_i32_index_span(head_k=dk, head_v=dv, **kw)
+                except ValueError:
+                    return False
+            return True
+
+        shapes = []
+        rng = random.Random(20240601)
+        for _ in range(4500):
+            b = rng.choice([1, 2, 4, 8, 16])
+            h = rng.choice([1, 2, 4, 8, 16, 32, 48, 64])
+            c = rng.choice([16, 32])
+            dk = rng.choice([64, 128, 192, 256])
+            dv = rng.choice([64, 128, 192, 256])
+            g = rng.choice([g for g in (1, 2, 4, 8) if h % g == 0])
+            t_hi = (1 << 33) // (c * b * h * max(dk, dv, c)) + 2
+            t = c * rng.randint(1, t_hi) + (1 if rng.random() < 0.1 else 0)
+            shapes.append((b, h, t, dk, dv, c, g))
+        # Boundary: the largest whole-chunk T at the limit, and one chunk past
+        # it, with the widest of dk / dv / chunk being each in turn.
+        for b, h, dk, dv, c in (
+            (1, 1, 128, 128, 32),  # q/k and v/o width 128
+            (2, 4, 64, 256, 16),  # v/o is widest
+            (2, 4, 256, 64, 16),  # q/k is widest
+            (1, 8, 8, 8, 32),  # chunk is widest (C*C tiles)
+            (3, 7, 16, 16, 16),
+        ):
+            width = max(dk, dv, c)
+            t_at = (I32_MAX // (b * h * width)) // c * c
+            shapes += [(b, h, t_at, dk, dv, c, 1), (b, h, t_at + c, dk, dv, c, 1)]
+        # State span (bh * dv * dk) at and past the limit with a tiny T.
+        for heads in (32767, 32768):
+            shapes.append((1, heads, 32, 256, 256, 32, 1))
+
+        compared = skipped = refused = 0
+        for b, h, t, dk, dv, c, g in shapes:
+            kreq = KdaRequest(
+                batch=b,
+                seqlen=t,
+                arch="gfx950",
+                num_heads=h,
+                head_k=dk,
+                head_v=dv,
+                chunk_size=c,
+            )
+            greq = GdnPrefillRequest(
+                batch=b,
+                seqlen=t,
+                arch="gfx950",
+                num_k_heads=h // g,
+                num_v_heads=h,
+                head_k_dim=dk,
+                head_v_dim=dv,
+                chunk_size=c,
+            )
+            if kreq.num_chunks == 0 or greq.num_chunks == 0:
+                skipped += 1
+                continue
+            expect = host_ok(b, h, t, dk, dv, c, g)
+            kok = i32_span_verdict(
+                batch=b, heads=h, tseq=t, head_k=dk, head_v=dv, chunk=c
+            )[0]
+            gok = i32_span_verdict(
+                batch=b, heads=h, tseq=t, head_k=dk, head_v=dv, chunk=c, kv_group=g
+            )[0]
+            assert kok == expect, ("kda", b, h, t, dk, dv, c, g, kok, expect)
+            assert gok == expect, ("gdn", b, h, t, dk, dv, c, g, gok, expect)
+            compared += 1
+            refused += not expect
+        assert compared + skipped == len(shapes)
+        assert skipped >= 100, skipped  # ragged T is the dispatcher's other check
+        assert compared >= 3000, (compared, skipped)
+        # Both verdicts must occur, or the test compares nothing of substance.
+        assert 500 <= refused < compared - 500, (compared, refused)
+
+    def test_dispatchers_pass_the_launch_shape_to_the_shared_span_check(
+        self, monkeypatch
+    ):
+        """Both dispatchers call ``i32_span_verdict`` with the request's shape; the
+        GDN one with the request's kv group, as the launch does."""
+        from dispatch.gdn import GdnPrefillRequest
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import KdaRequest
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        seen = {}
+
+        def spy(name):
+            def verdict(**kwargs):
+                seen[name] = kwargs
+                return True, "ok"
+
+            return verdict
+
+        monkeypatch.setattr(kda_gfx950, "i32_span_verdict", spy("kda"))
+        monkeypatch.setattr(gdn_gfx950, "i32_span_verdict", spy("gdn"))
+        kreq = KdaRequest(
+            batch=3,
+            num_heads=32,
+            seqlen=1024,
+            arch="gfx950",
+            head_k=128,
+            head_v=128,
+            chunk_size=32,
+        )
+        greq = GdnPrefillRequest(
+            batch=3,
+            seqlen=1024,
+            arch="gfx950",
+            num_k_heads=8,
+            num_v_heads=32,
+            head_k_dim=128,
+            head_v_dim=128,
+            algorithm="chunk_prep",
+        )
+        assert kda_gfx950._fused_candidate().admits(kreq)[0]
+        (cand,) = [
+            c
+            for c in gdn_gfx950.candidates()
+            if c.name == "gdn_prefill_gfx950_chunk_prep"
+        ]
+        assert cand.admits(greq)[0]
+        assert seen["kda"] == dict(
+            batch=3, heads=32, tseq=1024, head_k=128, head_v=128, chunk=32
+        )
+        assert seen["gdn"] == dict(
+            batch=3,
+            heads=32,
+            tseq=1024,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=4,
+        )
+
+    def test_dispatchers_define_no_i32_constant_of_their_own(self):
+        """The span limit and formula live in ``kernels.common.kda_i32_span``; a
+        dispatcher copy of either is how they drifted before."""
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        for module in (kda_gfx950, gdn_gfx950):
+            assert not hasattr(module, "_I32_MAX"), module.__name__
+            assert not hasattr(module, "_check_i32_span"), module.__name__
+
+
+@pytest.mark.parametrize("kv_group", [0, -1])
+def test_check_i32_index_span_refuses_non_positive_kv_group(kv_group):
+    """``kv_group`` divides the head count; zero or negative is refused by name
+    before any span forms, on both the raw and the packed path."""
+    from builders.common.kda_host import check_i32_index_span
+
+    with pytest.raises(ValueError, match="kv_group must be positive"):
+        check_i32_index_span(
+            batch=1,
+            heads=4,
+            tseq=64,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=kv_group,
+        )
+    with pytest.raises(ValueError, match="kv_group must be positive"):
+        check_i32_index_span(
+            num_tiles=2, head_k=128, head_v=0, chunk=32, kv_group=kv_group
+        )
+
+
+@pytest.mark.parametrize("field_name", ["head_k", "head_v"])
+@pytest.mark.parametrize("bad", [True, False, 128.0])
+@pytest.mark.parametrize("cls", [KdaChunkPrepSpec, KdaChunkFusedSpec, KdaChunkScanSpec])
+def test_spec_int_fields_refuse_bool_and_float(cls, bad, field_name):
+    """The strict-int check (``type(val) is not int``) refuses a bool or a float
+    for ``head_k``/``head_v`` with a TypeError naming the field, the C++
+    bridge's text, without needing the C++ engine."""
+    with pytest.raises(TypeError, match=f"^{field_name} must be an int$"):
+        cls(**{field_name: bad})
+
+
+@pytest.mark.parametrize("block_size", [0, 32])
+def test_scan_refuses_zero_head_v_with_zero_waves(block_size):
+    """The v-slice equality holds for head_v == 0 with zero waves: the validator
+    used to divide by the block size (block_size 0) or admit it (block_size 32).
+    It now refuses cleanly, with the text the C++ validator uses."""
+    head_v = 0
+    spec = KdaChunkScanSpec(head_v=head_v, tile=KdaTileSpec(block_size=block_size))
+    ok, why = is_valid_scan_spec(spec, arch="gfx950")
+    assert not ok
+    assert why == (
+        f"head_v ({head_v}) must be positive; block_size ({block_size}) "
+        "must hold at least one wave of 64 threads"
+    )
+    with pytest.raises(ValueError, match="must be positive; block_size"):
+        build_kda_chunk_scan(spec, arch="gfx950")
+
+
+def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
+    ok, why = is_valid_scan_spec(
+        KdaChunkScanSpec(tile=KdaTileSpec(block_size=0)), arch="gfx950"
+    )
+    assert not ok
+    assert why.startswith("v slice (128) must equal waves (0) * scan atom m")
+
+
+def test_single_wave_prep_is_refused_and_fused_still_admits_it():
+    """The prep kernel overlaps Kt with the wave-0 solve on ``BLOCK - 64``
+    helper threads, so a 64-thread block is refused before the builder divides
+    by zero; the fused kernel only overlaps at block_size >= 512 and keeps it."""
+    tile = KdaTileSpec(chunk=32, tile_atom_m=32, block_size=64, solve_block=16)
+    prep = KdaChunkPrepSpec(head_k=32, tile=tile)
+    want = (
+        "block_size (64) must exceed 64 so the prep kernel has threads outside "
+        "wave 0 to overlap Kt with the solve"
+    )
+    assert is_valid_spec(prep, arch=ARCH) == (False, want)
+    with pytest.raises(ValueError, match=re.escape(want)):
+        build_kda_chunk_prep(prep, arch=ARCH)
+
+    fused = KdaChunkFusedSpec(
+        head_k=16,
+        head_v=16,
+        tile=KdaTileSpec(
+            chunk=32, block_size=64, tile_atom_m=32, solve_block=8, scan_atom_m=16
+        ),
+    )
+    assert is_valid_fused_spec(fused, arch=ARCH) == (True, "ok")
+    build_kda_chunk_fused(fused, arch=ARCH)
+
+
+@pytest.mark.parametrize("solve_block", [0, -8])
+def test_non_positive_solve_block_is_refused(solve_block):
+    """``chunk % solve_block`` must not divide by zero (or admit a negative
+    block) in the prep or the fused validator."""
+    want = f"solve_block ({solve_block}) must be positive"
+    prep = KdaChunkPrepSpec(tile=KdaTileSpec(solve_block=solve_block))
+    assert is_valid_spec(prep, arch=ARCH) == (False, want)
+    fused_tile = dataclasses.replace(KdaChunkFusedSpec().tile, solve_block=solve_block)
+    fused = KdaChunkFusedSpec(tile=fused_tile)
+    assert is_valid_fused_spec(fused, arch=ARCH) == (False, want)
+
+
+@pytest.mark.parametrize("bound", [0.0, 1.5, math.inf, -math.inf, math.nan])
+def test_fused_kda_gate_needs_a_finite_negative_lower_bound(bound):
+    """``lower_bound * sigmoid(...)`` is the log decay: a non-negative bound turns
+    decay into growth, a non-finite one poisons every token."""
+    spec = KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=bound)
+    assert is_valid_spec(spec, arch=ARCH) == (
+        False,
+        f"lower_bound must be finite negative for the fused KDA gate, got {bound}",
+    )
+
+
+def test_lower_bound_is_unread_without_the_fused_kda_gate():
+    """Only the fused KDA gate reads ``lower_bound``; an unfused spec keeps it."""
+    spec = KdaChunkPrepSpec(raw_inputs=True, fuse_qk_l2norm=True, lower_bound=1.5)
+    assert is_valid_spec(spec, arch=ARCH) == (True, "ok")
+    assert is_valid_spec(
+        KdaChunkPrepSpec(raw_inputs=True, fuse_gate=True, lower_bound=-2), arch=ARCH
+    ) == (True, "ok")
+
+
+@pytest.mark.parametrize("bad", [True, False, "-5.0", None])
+def test_lower_bound_refuses_non_numbers(bad):
+    """An int or a float, not a bool: the engine's spec reader's text."""
+    with pytest.raises(TypeError, match="^lower_bound must be a float$"):
+        KdaChunkPrepSpec(lower_bound=bad)
+
+
+@pytest.mark.parametrize(
+    ("cls", "to_dict"),
+    [
+        (KdaChunkPrepSpec, kda_chunk_prep_spec_to_dict),
+        (KdaChunkFusedSpec, kda_chunk_fused_spec_to_dict),
+        (KdaChunkScanSpec, kda_chunk_scan_spec_to_dict),
+    ],
+)
+def test_spec_to_dict_has_one_key_per_dataclass_field(cls, to_dict):
+    """A field added to a spec must reach the engine, which refuses unknown keys."""
+    d = to_dict(cls())
+    assert d.keys() == {f.name for f in dataclasses.fields(cls)}
+    assert d["tile"].keys() == {f.name for f in dataclasses.fields(KdaTileSpec)}

@@ -863,6 +863,31 @@ namespace
         }
     }
 
+    TEST_F(PersistentExecutionPolicySerializationTest, DynamicCapabilitiesRoundTripAndDefaultToFalse)
+    {
+        using Support = ContractionSolution::InternalArgsSupport;
+        struct Capability
+        {
+            char const* key;
+            bool Support::* member;
+        };
+        for(auto const& c : {Capability{"arrivalFixup", &Support::arrivalFixup},
+                             Capability{"dynamicUnevenParts", &Support::dynamicUnevenParts}})
+        {
+            SCOPED_TRACE(c.key);
+            canonical(policies[4]);
+            internalArgs[c.key] = object(true);
+            auto loaded         = readSolution();
+            EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
+            internalArgs = output(loaded->internalArgsSupport);
+            EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
+
+            // Older logic files omit the field: off.
+            internalArgs.erase(c.key);
+            EXPECT_FALSE(readSolution()->internalArgsSupport.*c.member);
+        }
+    }
+
     TEST_F(PersistentExecutionPolicySerializationTest, PrebuiltLegacyMetadataIsPreserved)
     {
         legacy(policies[1]);

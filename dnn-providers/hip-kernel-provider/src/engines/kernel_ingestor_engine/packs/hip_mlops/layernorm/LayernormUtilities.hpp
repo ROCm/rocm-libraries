@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 
+#include "../VectorAccess.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 
 namespace hip_kernel_provider::layernorm
@@ -21,13 +23,14 @@ enum class Direction
     BACKWARD
 };
 
-/// One launch of a layernorm kernel: the entry point of the compiled source and its 1D
-/// geometry.
+/// One launch of a layernorm kernel: the entry point of the compiled source, its block
+/// (blockSize by blockSizeY threads) and its 1D grid.
 struct LayernormLaunch
 {
     const char* entryPoint;
     unsigned int blockSize;
     unsigned int gridSize;
+    unsigned int blockSizeY = 1;
 };
 
 /// What a layernorm plan compiles and launches: the compile options that bake the graph into
@@ -47,8 +50,13 @@ inline bool isLocalSizeSupported(int64_t localSize)
     return localSize >= 1 && localSize <= 1024 && (localSize & (localSize - 1)) == 0;
 }
 
-/// The performance choice of the layernorm forward launch: the workgroup that normalizes each
-/// row (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE). The default is LayernormFwdParams::LOCAL_SIZE.
+/// rowLocalSize(), RowBlockShape, rowBlockShape() and defaultFwdLocalSize() moved to
+/// VectorAccess.hpp: rmsnorm's forward launch sizing shares them (defaultRMSnormFwdConfig()).
+
+/// The performance choice of the layernorm forward launch: the thread budget of the workgroup
+/// that normalizes each row, or each outer index's rows when they share a 2D block
+/// (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE; see rowBlockShape()). The default is
+/// defaultLayernormFwdConfig().
 struct LayernormFwdConfig
 {
     int64_t localSize = 1024;
@@ -68,9 +76,9 @@ inline bool operator!=(const LayernormFwdConfig& lhs, const LayernormFwdConfig& 
 /// reduction splits across workgroups (LayernormBwdScaleBiasParallel then
 /// LayernormBwdScaleBiasReduceSum) or runs in one pass (LayernormBwdScaleBias), and the
 /// workgroup every launch takes (HIP_PLUGIN_LAYERNORM_LOCAL_SIZE; the default is
-/// LayernormBwdParams::MAX_LOCAL_SIZE). The parallel size derives from the problem and the
-/// device, sized for MAX_LOCAL_SIZE whatever the local size, so the partial sums and the
-/// workspace do not depend on it.
+/// rowLocalSize()). The parallel size derives from the problem and the device, sized for
+/// LayernormBwdParams::MAX_PARALLEL_LOCAL_SIZE whatever the local size, so the partial sums and
+/// the workspace do not depend on it.
 struct LayernormBwdConfig
 {
     bool parallel = false;
@@ -116,10 +124,16 @@ public:
     {
         return _stride;
     }
+    /// Size in bytes of one element of the input tensor.
+    int64_t elementBytes() const
+    {
+        return _elementBytes;
+    }
 
 private:
     Direction _direction;
     size_t _normalizedDim;
+    int64_t _elementBytes;
     int64_t _outerSize{1};
     int64_t _innerSize{1};
     int64_t _stride{1};
