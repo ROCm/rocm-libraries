@@ -30,7 +30,6 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorS
 from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
-from ..Common.Utilities import isSubtileSwizzledTensor
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
@@ -647,17 +646,17 @@ class StreamK(TileProcessingStrategy):
         whose StreamK range starts mid-tile has to start from the same scale or
         it reads a K position 16x too close to the tile.
 
-        Only the subtile global read walks blocks this way.  The classic (DTV)
-        swizzle path steps one row per K window, so scaling its start would move
-        the workgroup off its own range.  Swizzled-TDM needs no scaling here
-        either: its StreamKLocalStart * GlobalReadIncs K offset is applied to the
-        TDM descriptor address, and GlobalReadIncs already carries the MI factor.
+        Both the subtile and the classic (DirectToVgpr) swizzled global reads
+        walk blocks this way; GSU.graIncrements and GSUOn.computeLoadSrd use the
+        same MatrixInstM/N factor.  Swizzled-TDM needs no scaling here: its
+        StreamKLocalStart * GlobalReadIncs K offset is applied to the TDM
+        descriptor address, and GlobalReadIncs already carries the MI factor.
         """
         if tc not in ("A", "B"):
             return 1
         if not kernel["ProblemType"].get("SwizzleTensor%s" % tc):
             return 1
-        if not isSubtileSwizzledTensor(kernel):
+        if kernel.get("TDMInst", 0) & (0x01 if tc == "A" else 0x02):
             return 1
         return kernel["MatrixInstM"] if tc == "A" else kernel["MatrixInstN"]
 

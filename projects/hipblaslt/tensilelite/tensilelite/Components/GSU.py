@@ -34,7 +34,7 @@ from rocisa.functions import scalarStaticMultiply64, scalarUInt32DivideAndRemain
 
 from ..Common import ceilDivide, log2, print2, INDEX_CHARS
 from ..Common.MxScaleLayout import mxFreeTile, mulScaleRows
-from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import SWIZZLE_BLOCK_ROWS, isSubtileSwizzledTensor
 from ..Component import Component
 from ..AsmStoreState import StoreState, VectorDataTypes
 from ..AsmAddressCalculation import AddrCalculation
@@ -240,6 +240,10 @@ class GSUOff(GSU):
         # wrong data.
         if tP.get("isSwizzledTDM"):
           m *= SWIZZLE_BLOCK_ROWS     # the host swizzle blocks 16 rows whatever the WMMA shape
+        # Classic (DirectToVgpr) swizzle: one K step also spans MatrixInstM/N rows, as in
+        # GSUOn.graIncrements (mi_dim). Persistent kernels (Stream-K) select GSUOff.
+        elif tP.get("isSwizzled") and not isSubtileSwizzledTensor(kernel):
+          m *= kernel["MatrixInstM"] if tP["isA"] else kernel["MatrixInstN"]
         if isMirrorIdx:
           m = -m
 
