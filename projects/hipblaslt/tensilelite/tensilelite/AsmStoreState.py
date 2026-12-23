@@ -483,7 +483,7 @@ class StoreState:
                 coordOffset1  = eIdx1 * (self.kernel["WavefrontSize"] // matrixInstN) * MFMAContinuousOutputs
                 coordOffset1 += bIdx1 * matrixInstN
                 # Subtile kernels: successive wave tiles step by MIBShape1 (not MIBShape1 * MIWaveGroup[1]).
-                wtStep1 = matrixInstN * matrixInstBN if kernel.get("UseSubtileImpl") else matrixInstN * matrixInstBN * kernel["MIWaveGroup"][1]
+                wtStep1 = matrixInstN * matrixInstBN if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousB") else matrixInstN * matrixInstBN * kernel["MIWaveGroup"][1]
                 coordOffset1 += wtIdex * wtStep1
                 coordOffset1  = coordOffset1 * vectorWidth + vc1
             else: # mac instruction

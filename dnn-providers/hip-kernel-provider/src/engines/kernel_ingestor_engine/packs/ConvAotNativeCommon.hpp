@@ -198,6 +198,39 @@ struct KernelMetadata
     }
 };
 
+/// The rocKE label prefixes of the label-carried implicit-GEMM instances of each direction.
+inline constexpr std::string_view FWD_LABEL_PREFIX = "fwd-implicit_gemm-";
+inline constexpr std::string_view DGRAD_LABEL_PREFIX = "dgrad-implicit_gemm-";
+
+/// Whether @p kernel is a label-carried implicit-GEMM instance (a rocKE label-carried
+/// catalog entry) of the direction whose labels start with @p prefix: its fields are the
+/// engine's spec of a base identity whose other fields select code only, its instance_id
+/// the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its enrolled knob
+/// tuple apart from the base's. It launches exactly as that base (labelCarriedBase).
+inline bool isLabelCarried(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                           std::string_view prefix)
+{
+    const auto* id = KernelMetadata{kernel}.stringField("instance_id");
+    return id != nullptr && id->rfind(prefix, 0) == 0;
+}
+
+/// The base a label-carried @p kernel launches as: block_q read as 0 and instance_id no
+/// longer its label; nullopt when it carries no catalog ordinal. The caller still checks
+/// that the base decodes as an implicit-GEMM instance.
+inline std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition>
+    labelCarriedBase(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    const auto ordinal = KernelMetadata{kernel}.intField("block_q");
+    if(!ordinal || *ordinal < 1)
+    {
+        return std::nullopt;
+    }
+    auto base = kernel;
+    base.metadata["block_q"] = int64_t{0};
+    base.metadata["instance_id"] = std::string("label-carried");
+    return base;
+}
+
 /// The loaded code of one plan step: @p kernel verified against @p signature, launched at
 /// the step's block (x only) and grid. Every kernel of the conv AOT packs uses statically
 /// allocated LDS only.
