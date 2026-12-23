@@ -110,7 +110,9 @@ namespace hiptensor
         // (HIPTENSOR_ALGO_DEFAULT) times every candidate kernel, which can take much longer than
         // the benchmark itself. A handle's plan cache keeps the kernel selected for a problem, and
         // the file keeps it across handles and runs, so each problem is selected once per GPU and
-        // build. A kernel the build does not have is selected again.
+        // build. A kernel the build does not have is selected again, but a kernel the build still
+        // has is kept even when a newer one would be faster: use one file per build (as
+        // hiptensor_bench.py does) and one client per file at a time.
 
         // Plan cache lines of a handle with a plan cache file: room for every problem of a run.
         constexpr uint32_t kBenchPlanCacheLines = 1u << 16;
