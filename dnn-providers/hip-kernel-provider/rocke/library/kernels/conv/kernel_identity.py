@@ -640,6 +640,11 @@ def identity_supports_problem(
     for name, (extent, extent_name) in zip(
         ("vector_size_a", "vector_size_b", "vector_size_c"), extents
     ):
+        if name == "vector_size_c" and identity.out_nchw:
+            # An NCHW-output kernel stores out_nchw GEMM-M elements along
+            # (h, w) (CShuffleEpilogue m_major_vec, checked above); its
+            # vector_size_c caps an N-major store it does not issue.
+            continue
         vec = getattr(identity, name)
         if vec and extent and extent % vec != 0:
             return False, f"{extent_name}={extent} not divisible by {name}={vec}"

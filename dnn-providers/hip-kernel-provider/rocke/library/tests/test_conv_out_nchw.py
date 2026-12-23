@@ -268,3 +268,43 @@ def test_the_cpp_engine_refuses_like_python():
     d["out_nchw"] = True
     with pytest.raises(TypeError, match="out_nchw must be an int"):
         eng.conv_implicit_gemm_lower_llvm(d, "gfx950")
+
+
+_PATCH_UKD = (
+    "dgrad-implicit_gemm-fp16-2d-t128x256x64-w1x4-a16x16x32-v8x8x8-compv4-"
+    "cshuffle-kpad16-kouter-ukd-patch-msg1024-wave64-gfx950-llvm24"
+)
+_FWD = (
+    "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-"
+    "cshuffle-grp-wave64-gfx950-llvm24"
+)
+
+
+@pytest.mark.parametrize(
+    "label,v,problem,refusal",
+    [
+        # fwd: Y runs along K, which vector_size_c (8) would have to divide.
+        (
+            _FWD,
+            8,
+            ConvProblem(N=1, Hi=16, Wi=16, C=64, K=60, Y=3, X=3, pH=1, pW=1),
+            "kpg=60 not divisible by vector_size_c=8",
+        ),
+        # patch dgrad: dX's channel run of one filter row (2 * C = 12).
+        (
+            _PATCH_UKD,
+            2,
+            fold_width(
+                ConvProblem(N=1, Hi=32, Wi=64, C=6, K=128, Y=2, X=2, sH=2, sW=2)
+            ),
+            "dX run=12 not divisible by vector_size_c=8",
+        ),
+    ],
+)
+def test_the_store_width_is_out_nchw_not_vector_size_c(label, v, problem, refusal):
+    """A twin stores out_nchw GEMM-M elements along (h, w): vector_size_c caps
+    the N-major store it does not issue, so it does not bound the twin."""
+    ident = _ident(label, v)
+    assert _admits(replace(ident, out_nchw=0), problem) == (False, refusal)
+    ok, why = _admits(ident, problem)
+    assert ok, why
