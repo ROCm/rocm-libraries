@@ -278,6 +278,7 @@ def _supported(**overrides):
 
 def test_three_buffers_are_kept_where_the_contract_applies():
     assert girFrameSupports(_supported(), decoupled=False)
+    assert girFrameSupports(_supported(LocalSplitU=2), decoupled=False)
     assert girFrameSupports(_supported(**{"1LDSBuffer": -1}), decoupled=False)
     assert girFrameSupports(_supported(ProblemType={"MXBlockA": 32, "MXBlockB": 32}),
                             decoupled=False)
@@ -290,7 +291,6 @@ def test_three_buffers_are_kept_where_the_contract_applies():
     {"PrefetchGlobalRead": 1},
     {"enableTDMB": False},
     {"NumThreads": 32},
-    {"LocalSplitU": 2},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"PrefetchAcrossPersistent": True},
