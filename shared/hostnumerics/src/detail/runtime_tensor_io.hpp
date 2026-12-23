@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <initializer_list>
 #include <optional>
@@ -149,23 +148,17 @@ class RuntimeTensorWriter {
 template <typename Accumulator>
 class RuntimeQuantizer {
    public:
-    RuntimeQuantizer() = default;
-
     explicit RuntimeQuantizer(std::optional<ScalarType> type) {
-        if (!type || *type == nativeScalarType<Accumulator>) return;
-        m_load = runtimeLoadFunction<Accumulator>(*type);
-        m_store = runtimeStoreFunction<Accumulator>(*type);
+        if (type && *type != nativeScalarType<Accumulator>) m_round = roundFunction(*type);
     }
 
     Accumulator operator()(Accumulator value) const {
-        if (m_load == nullptr) return value;
-        std::array<std::byte, 16> storage{};
-        m_store(storage, 0, value);
-        return m_load(storage, 0);
+        return m_round ? m_round(value) : value;
     }
 
    private:
-    RuntimeLoadFunction<Accumulator> m_load = nullptr;
-    RuntimeStoreFunction<Accumulator> m_store = nullptr;
+    using Round = Accumulator (*)(Accumulator);
+    static Round roundFunction(ScalarType type);
+    Round m_round = nullptr;
 };
 }  // namespace roc::hostnumerics::detail
