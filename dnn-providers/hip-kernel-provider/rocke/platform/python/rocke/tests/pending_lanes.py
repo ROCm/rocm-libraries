@@ -1247,6 +1247,7 @@ PENDING: tuple[PendingTest, ...] = (
         "test image does not have",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_gfx942_2d_exp2fast_numeric.py",
         "library/tests/test_gfx950_2d_exp2fast_numeric.py",
     ),
     *_waiting(
