@@ -35,7 +35,8 @@
 // hiptensor includes
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/hiptensor_types.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
+
+#include "hiptensor_check_error.h"
 
 #include "common.hpp"
 #include "yaml_parser.hpp"

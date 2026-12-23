@@ -26,8 +26,9 @@
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 #include <hiptensor_element_wise_operation.hpp>
+
+#include "hiptensor_check_error.h"
 
 using ck::tensor_operation::element_wise::HiptensorBinaryOp;
 using ck::tensor_operation::element_wise::HiptensorUnaryOp;

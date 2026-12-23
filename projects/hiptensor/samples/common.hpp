@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include "../test/hiptensor_check_error.h"
 #include "../test/utils.hpp"
 
 #define MAX_ELEMENTS_PRINT_COUNT 128

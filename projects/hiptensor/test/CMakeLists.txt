@@ -508,6 +508,7 @@ set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
   api_exception_test
   batched_contraction_test
+  check_error_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test

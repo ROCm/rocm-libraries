@@ -29,7 +29,6 @@
 #include <fstream>
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/hiptensor_types.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 #include <iterator>
 #include <numeric>
 #include <unordered_map>

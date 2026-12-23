@@ -37,9 +37,9 @@
 #include <vector>
 
 // hiptensor includes
+#include "hiptensor_check_error.h"
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/hiptensor_types.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
 #include <hiptensor/internal/types.hpp>
 
 #include "data_types.hpp"

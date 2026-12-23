@@ -34,6 +34,10 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/util_test.cpp
      )
+ add_hiptensor_unit_test(check_error_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/check_error_test.cpp
+     )
  add_hiptensor_unit_test(hiptensor_options_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_options_test.cpp
