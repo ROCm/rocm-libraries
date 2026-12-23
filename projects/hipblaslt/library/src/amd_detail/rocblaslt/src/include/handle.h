@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include "hip_owners.hpp"
 #include "rocblaslt.h"
 #include "rocblaslt_adaptive_sm_controller.hpp"
 //#include "rocblaslt_ostream.hpp"
@@ -35,6 +36,7 @@
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <vector>
 
 /** Value of HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT that means
@@ -95,6 +97,17 @@ private:
     size_t _data_size = 0;
 };
 
+namespace TensileLite
+{
+    struct KernelInvocation;
+}
+
+struct PendingCommWait
+{
+    const void*                                streamKey;
+    std::vector<TensileLite::KernelInvocation> kernels;
+};
+
 /********************************************************************************
  * \brief rocblaslt_handle is a structure holding the rocblaslt library context.
  * It must be initialized using rocblaslt_create_handle()
@@ -102,12 +115,40 @@ private:
  * to all subsequent library function calls.
  * It should be destroyed at the end using rocblaslt_destroy_handle().
  *******************************************************************************/
+// Writes a failed free of a check-numerics buffer where the other
+// HIPBLASLT_CHECK_NUMERICS diagnostics go.
+void rocblaslt_check_numerics_log_release(const char* what, hipError_t err) noexcept;
+
+#ifdef HIPBLASLT_USE_ROCROLLER
+struct rocblaslt_rocroller_deleter
+{
+    void operator()(void* rocroller_handle) const noexcept;
+};
+#endif
+
 struct _rocblaslt_handle
 {
-    // constructor
+    // Acquires the members below in declaration order. If a required step
+    // fails, it throws a rocblaslt_status and the members built so far free
+    // themselves. An optional feature that fails to set up is turned off.
     _rocblaslt_handle();
-    // destructor
+    // Doesn't call release_all(), which rocblaslt_destroy calls first; the
+    // members of a handle deleted without it still free themselves.
     ~_rocblaslt_handle();
+
+    // Releases every resource in reverse order of acquisition and returns the
+    // first error, including a failure to make this handle's device current or
+    // to make the caller's device current again. Every resource is released
+    // whatever the earlier steps returned; one whose free fails is leaked and
+    // logged.
+    hipError_t release_all() noexcept;
+    // release_all()'s check-numerics step: the teardown drain (when `drain`
+    // is set, meaning this handle's device is current), the flag and mirror
+    // frees, and the tail report.
+    hipError_t release_check_numerics(bool drain) noexcept;
+    void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
+
+    void reset_pending_comm_wait(size_t channels);
 
     // device id
     int device;
@@ -120,10 +161,10 @@ struct _rocblaslt_handle
 
     // GSU (MBSK) reduction flags, and the amax reduction counter. Shared across
     // streams, indexed by problem, exactly as before.
-    void* Synchronizer = nullptr;
+    rocblaslt::DeviceBuffer Synchronizer{"Synchronizer"};
     // Stream-K inter-workgroup flags. Private to a (stream, problem) pair; see
     // streamKFlagsForStream below.
-    void* StreamKFlags = nullptr;
+    rocblaslt::DeviceBuffer StreamKFlags{"StreamKFlags"};
     // pointer mode ; default mode is host
     rocblaslt_pointer_mode pointer_mode = rocblaslt_pointer_mode_host;
 
@@ -141,7 +182,7 @@ struct _rocblaslt_handle
     //  1: force that path. 0: Tensile only. Parsed even when rocRoller is not linked.
     int useRocRoller = -1;
 #ifdef HIPBLASLT_USE_ROCROLLER
-    void* rocroller_handle = nullptr;
+    std::unique_ptr<void, rocblaslt_rocroller_deleter> rocroller_handle;
 #endif
 
     // HIPBLASLT_CHECK_NUMERICS state. Read once in the ctor; opt-in via env.
@@ -152,13 +193,14 @@ struct _rocblaslt_handle
     // holds the FIRST matmul's call_id whose D contained a NaN. Always a
     // hipMalloc allocation: a device atomic against mapped host memory is a
     // PCIe AtomicOp, and root ports without an AtomicOp completer drop it.
-    uint32_t*             check_numerics_flag          = nullptr;
-    // STOP_ON_FIRST host mirror (null otherwise). The CAS winner publishes
+    rocblaslt::DeviceBuffer check_numerics_flag{"check-numerics flag",
+                                                rocblaslt_check_numerics_log_release};
+    // STOP_ON_FIRST host mirror (empty otherwise). The CAS winner publishes
     // call_id here with a plain store so scan_D can peek without syncing.
-    // check_numerics_flag_host is the CPU address; _dev is the device
-    // address of the same allocation passed into the scanner kernel.
-    uint32_t*             check_numerics_flag_host     = nullptr;
-    uint32_t*             check_numerics_flag_host_dev = nullptr;
+    // get() is the CPU address; mapped() is the device address of the same
+    // allocation passed into the scanner kernel.
+    rocblaslt::PinnedHostBuffer check_numerics_flag_host{"check-numerics host mirror",
+                                                         rocblaslt_check_numerics_log_release};
     // Per-matmul counter; 1-indexed so 0 stays the "no NaN" sentinel.
     std::atomic<uint32_t> check_numerics_call_id{0};
     uint32_t              check_numerics_scan_every = 1u;
@@ -198,9 +240,9 @@ struct _rocblaslt_handle
     // SynchronizerSizeCheck and calculateAutoGSU are what ensure that.
     void* gsuFlagsForProblem(size_t problemIndex) const
     {
-        if(Synchronizer == nullptr || problemIndex >= c_syncGsuSlots)
+        if(Synchronizer.get() == nullptr || problemIndex >= c_syncGsuSlots)
             return nullptr;
-        return static_cast<char*>(Synchronizer) + problemIndex * c_syncGsuSlotBytes;
+        return Synchronizer.get<char>() + problemIndex * c_syncGsuSlotBytes;
     }
 
     // Stream-K indexes its flags by workgroup id (StreamK.py emits "flag offset
@@ -243,7 +285,7 @@ struct _rocblaslt_handle
     rocblaslt_status streamKFlagsForStream(hipStream_t stream, size_t problemIndex, void** out)
     {
         *out = nullptr;
-        if(StreamKFlags == nullptr)
+        if(StreamKFlags.get() == nullptr)
             return rocblaslt_status_success;
 
         if(problemIndex >= c_syncSkSlotsPerStream)
@@ -253,33 +295,38 @@ struct _rocblaslt_handle
         if(i < 0)
             return rocblaslt_status_internal_error;
 
-        *out = static_cast<char*>(StreamKFlags)
+        *out = StreamKFlags.get<char>()
                + (i * c_syncSkSlotsPerStream + problemIndex) * c_syncSkSlotBytes;
         return rocblaslt_status_success;
+    }
+
+    // Identifies the stream that `stream` names on the calling thread.
+    static const void* streamKey(hipStream_t stream)
+    {
+        // hipStreamPerThread is a sentinel that resolves to a different stream
+        // for every host thread, so every thread would present the same key.
+        // Key those by thread instead. The legacy null stream is nullptr, which
+        // streamSlot also uses to mean "block free", so it would reserve nothing
+        // and alias whichever stream claims that block next; hipStreamLegacy
+        // names that same stream and shares its key.
+        if(stream == hipStreamPerThread)
+        {
+            static thread_local char perThreadKey;
+            return &perThreadKey;
+        }
+        if(stream == nullptr || stream == hipStreamLegacy)
+        {
+            static char legacyNullKey;
+            return &legacyNullKey;
+        }
+        return static_cast<const void*>(stream);
     }
 
     // Index of the per-stream block owned by `stream`, claiming a free one on
     // first use; -1 once all c_syncSkStreamSlots are taken.
     int streamSlot(hipStream_t stream)
     {
-        // hipStreamPerThread is a sentinel that resolves to a different stream
-        // for every host thread, so every thread would present the same key and
-        // share one block. Key those by thread instead. The legacy null stream
-        // is nullptr, which the loop below also uses to mean "block free", so it
-        // would reserve nothing and alias whichever stream claims that block
-        // next; hipStreamLegacy names that same stream and shares its key.
-        const void* key = static_cast<const void*>(stream);
-        if(stream == hipStreamPerThread)
-        {
-            static thread_local char perThreadKey;
-            key = &perThreadKey;
-        }
-        else if(stream == nullptr || stream == hipStreamLegacy)
-        {
-            static char legacyNullKey;
-            key = &legacyNullKey;
-        }
-
+        const void* key = streamKey(stream);
         for(size_t i = 0; i < c_syncSkStreamSlots; ++i)
         {
             const void* owner = m_skSlotOwner[i].load(std::memory_order_acquire);
@@ -321,6 +368,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // Indexed by channel, sized to device_comm_channels at registration.
+    std::vector<std::optional<PendingCommWait>> pending_comm_wait;
 
     // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
     bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};

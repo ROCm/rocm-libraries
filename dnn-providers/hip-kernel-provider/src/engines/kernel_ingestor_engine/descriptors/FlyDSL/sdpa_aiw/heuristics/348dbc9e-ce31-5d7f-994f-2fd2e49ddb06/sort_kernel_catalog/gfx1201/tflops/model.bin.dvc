@@ -1,0 +1,6 @@
+outs:
+- md5: f1fa84fcc8ddfd207015934b1d4abca7
+  size: 650448
+  hash: md5
+  path: model.bin
+  remote: ingestor

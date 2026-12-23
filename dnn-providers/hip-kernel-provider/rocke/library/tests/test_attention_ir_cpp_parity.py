@@ -9,10 +9,11 @@ The IR-sha256 golden for these kernels lives in the platform parity harness
 ``rocke_golden_static`` CTest entry. That golden pins the *Python* lowering only.
 This file adds the other half for the same case set: the C++ engine
 (``rocke_engine``) must lower each of those kernels to byte-identical IR.
-The harness also pins representative ``emit_lse`` cases in that golden (gfx942 LSE
-cases live in ``tests/golden/attention_dense_gfx942_ir_sha256.json``); the extra dense
-cases declared below (LSE on, and the sliding-window cases with LSE off) widen only
-the cross-engine check.
+The harness also pins representative ``emit_lse`` cases in that golden (on gfx942 only
+its bias rows; the other gfx942 LSE cases live in
+``tests/golden/attention_dense_gfx942_ir_sha256.json``); the extra dense cases declared
+below (LSE on, and the sliding-window cases with LSE off) widen only the cross-engine
+check.
 
 The original cases are read back from the harness rather than redeclared.
 Importing the harness is the allowed ``library -> platform`` direction (the
@@ -23,6 +24,10 @@ The gfx942 MLA prefill kernels get the same check over their own golden's case
 table (``test_mla_prefill_gfx942_golden._cases``), at every LLVM flavor that
 golden records: MLA is not a harness family, but the C++ lowerer is
 family-agnostic, so its IR must match the Python lowering byte for byte too.
+
+The DSA top-k kernel gets the same check the same way, over its own golden's
+case table (``test_dsa_topk_golden._cases``): it is a library-owned family, and
+the platform harness may not grow a new import of a library kernel.
 """
 
 from __future__ import annotations
@@ -138,8 +143,9 @@ def test_attention_ir_cpp_python_byte_identity():
         )
 
     # gfx942 has one shared epilogue for both grids; cover each grid with and
-    # without keyless rows, with LSE on (the harness's gfx942 cases run without it),
-    # and the window cases with LSE off too: the same store mask zeroes their rows.
+    # without keyless rows, with LSE on (of the harness's gfx942 cases only the bias
+    # rows set it), and the window cases with LSE off too: the same store mask zeroes
+    # their rows.
     from kernels.gfx942.attention_dense import (
         Gfx942AttentionDenseSpec,
         build_attention_dense as build_gfx942_dense,
@@ -203,17 +209,24 @@ def test_attention_ir_cpp_python_byte_identity():
         )
 
     # Opt-in K LDS double buffering / V register prefetch (bf16 D128 persistent
-    # CFVST): the gfx942 golden's pipeline cases, which the harness and the LSE
-    # cases above build with both levers off.
+    # CFVST), the QK-lookahead body and the xcd_local decode: the gfx942 golden's
+    # pipeline cases, which the harness and the LSE cases above build with every
+    # lever off; and the golden's additive-bias cases, some of which (hkv_major
+    # decode, the persistent D64 LSE bodies, the fp16 wave skip) the harness's bias
+    # rows do not build.
     import test_attention_dense_gfx942_golden as gfx942_golden
 
+    golden_cases = gfx942_golden._cases()
     pipeline = {
         cid: build
-        for cid, build in gfx942_golden._cases().items()
-        if "_kdb" in cid or "_vpf" in cid
+        for cid, build in golden_cases.items()
+        if "_kdb" in cid or "_vpf" in cid or "_xcdlocal" in cid
     }
     assert pipeline, "gfx942 golden declares no KDB/VPF cases"
-    for cid, build in pipeline.items():
+    assert any("_qkla" in cid for cid in pipeline), "no qk_lookahead case"
+    bias = {cid: build for cid, build in golden_cases.items() if "/bias_" in cid}
+    assert bias, "gfx942 golden declares no additive-bias cases"
+    for cid, build in {**pipeline, **bias}.items():
         cases.append(
             {
                 "family": "attention_dense",
@@ -249,6 +262,10 @@ def test_attention_ir_cpp_python_byte_identity():
         else:
             os.environ["ROCKE_CPP_STRICT"] = prev
     assert not mism, "attention cpp/python IR byte-mismatch:\n  " + "\n  ".join(mism)
+    # A declared gap skips the whole test below; the bias bodies are lowered by both
+    # engines, so one landing there would hide the cases this gate exists to compare.
+    bias_gaps = [g for g in gaps if "/bias_" in g]
+    assert not bias_gaps, "additive-bias cases not gated:\n  " + "\n  ".join(bias_gaps)
     if gaps:
         pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
 
@@ -311,7 +328,60 @@ def test_mla_prefill_ir_cpp_python_byte_identity():
         pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
 
 
+def test_dsa_topk_ir_cpp_python_byte_identity():
+    """Every DSA top-k golden case, at every golden flavor, lowers to identical
+    IR through both engines. Same outcome classification as the tests above."""
+    import pytest
+
+    try:
+        from rocke.core.backend import BackendCoverageGap, BackendError
+        from rocke.core.ir_golden import GOLDEN_FLAVORS
+        from rocke.helpers.compile import _lower_llvm_via_backend
+    except ImportError as e:  # pragma: no cover
+        pytest.skip(f"backend lowering unavailable: {e}")
+    import test_dsa_topk_golden as topk
+
+    prev = os.environ.get("ROCKE_CPP_STRICT")
+    os.environ["ROCKE_CPP_STRICT"] = "1"
+    mism = []
+    gaps = []
+    compared = 0
+    try:
+        for flavor in GOLDEN_FLAVORS:
+            # Both engines resolve the flavor from the environment.
+            with topk._flavor_env(flavor):
+                for cid, (arch, build) in topk._cases().items():
+                    kernel = build()
+                    py = _lower_llvm_via_backend(
+                        kernel, arch=arch, backend="python", spec=None
+                    )
+                    try:
+                        cpp = _lower_llvm_via_backend(
+                            kernel, arch=arch, backend="cpp", spec=None
+                        )
+                    except BackendCoverageGap:
+                        gaps.append(f"{flavor}/{cid}")
+                        continue
+                    except BackendError as e:
+                        skip_without_cpp_engine(
+                            e, f"C++ engine not importable: {str(e)[:200]}"
+                        )
+                    compared += 1
+                    if py != cpp:
+                        mism.append(f"{flavor}/{cid}")
+    finally:
+        if prev is None:
+            os.environ.pop("ROCKE_CPP_STRICT", None)
+        else:
+            os.environ["ROCKE_CPP_STRICT"] = prev
+    assert not mism, "DSA top-k cpp/python IR byte-mismatch:\n  " + "\n  ".join(mism)
+    assert compared, "no DSA top-k case was compared"
+    if gaps:
+        pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
+
+
 if __name__ == "__main__":
     test_attention_ir_cpp_python_byte_identity()
     test_mla_prefill_ir_cpp_python_byte_identity()
+    test_dsa_topk_ir_cpp_python_byte_identity()
     print("PASS")

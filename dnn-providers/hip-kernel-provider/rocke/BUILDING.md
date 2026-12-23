@@ -25,6 +25,58 @@ roots overridable via `ROCKE_PLATFORM_ROOT` / `ROCKE_DSL_DOCS` /
 `ROCKE_PLATFORM_TOOLS_DIR` / `ROCKE_PLATFORM_PARITY_DIR` (`shape_utils_dir()`
 derives from `dsl_docs_dir()`) — never via per-file `parents[N]` math.
 
+## CI-matched environment (perf, parity and AOT work)
+
+CI compiles rocKE kernels with the COMGR of the TheRock revision pinned as
+`therock-ref` in `.github/actions/ci-env/action.yml`. A local `/opt/rocm`
+usually brings a different LLVM, so register use and timings measured there are
+not what CI ships. `tools/setup_dev_env.py` builds a venv whose COMGR is CI's:
+
+```sh
+VENV=$(python3 tools/setup_dev_env.py)        # Linux; stdout is the venv path
+. "$VENV/bin/activate"
+```
+
+```powershell
+$venv = py -3.12 tools\setup_dev_env.py        # Windows
+& "$venv\Scripts\Activate.ps1"
+```
+
+It resolves CI's LLVM commit from the pin, installs ROCm (`rocm[libraries,device-<arch>]`)
+for the visible GPU from the newest nightly built with that LLVM, from the package
+index CI's `hipdnn-superbuild-ci.yml` installs ROCm from, into a shared base venv,
+gives this checkout its own small venv on top of it with `platform[dev]` and
+`library` editable-installed, and pins `ROCKE_COMGR_LIB` / `ROCKE_HIP_LIB` to that
+ROCm's runtime for every process that runs the venv's Python. Like CI's test
+environment, the venv has no torch. Venvs live under `--venv-root` (default
+`~/rocke-venvs`) as `<arch>-<llvm commit>-<cpXY>/{base,<checkout>-<hash>}`; a
+re-run reuses complete ones, and a pin with a new LLVM (or another Python) gets
+new ones. Run it where the GPU is (inside the Slurm job, not on a login node),
+with the interpreter you will use. It fails rather than install a nightly built
+with a different LLVM.
+
+For AOT packaging builds pass the same COMGR to CMake:
+`-DHIPKERNELPROVIDER_ROCKE_COMGR_LIB=$ROCKE_COMGR_LIB`. A process that also
+loads C++ libraries linked against `/opt/rocm` (e.g. a hipDNN you built there)
+before rocKE cannot use the venv's COMGR. In that process, after activating,
+point both variables at the `/opt/rocm` library files (an explicit value wins
+over the venv's):
+
+```sh
+export ROCKE_COMGR_LIB=/opt/rocm/lib/libamd_comgr.so.3
+export ROCKE_HIP_LIB=/opt/rocm/lib/libamdhip64.so.7
+```
+
+`deactivate` restores whatever values the two variables had before activation.
+
+The base venv is large (larger on Windows, which also installs
+`rocm-sdk-devel`, the `ROCM_PATH` for the hipDNN superbuild), so point
+`--venv-root` at shared storage with room when the home quota is small.
+Some wheel files sit deep in the tree, so on Windows either enable long paths
+(`projects/hipdnn/scripts/windows/windows_build_setup.ps1`, needs
+Administrator) or pass a short root such as `--venv-root C:\rv`; the script
+checks this before downloading.
+
 ## Quick start (CMake-managed environment)
 
 When the rocke features are enabled, the build creates and maintains the

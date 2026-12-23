@@ -39,10 +39,9 @@ auto FusedElementGenerator()
 // The second shape has more output than input channels, so a bias add indexed by the wrong
 // channel cannot pass both.
 //
-// Only three-dimensional shapes are listed. The two-dimensional NHWC equivalent is served by
-// MIOpen on gfx90a but disagrees with the CPU reference by far more than half-precision
-// rounding, while the reference is the same code that agrees on the three-dimensional shapes.
-// That is a convolution bug to raise on its own, not something this test should carry.
+// The two-dimensional NHWC shape (2d-nhwc) is listed too. ConvCKIgemmFwdBiasResAddActivFused
+// used to pass its 2-D strides to a 3-D CK operation wrongly (ALMIOPEN-3485), which gave wrong
+// values or a GPU fault; it is fixed, and this case keeps it so.
 struct FusedCase
 {
     const char* name;
@@ -63,7 +62,8 @@ std::vector<FusedCase> FusedCases()
              miopenTensorNDHWC,
              {1, 4, 14, 11, 1},
              {8, 4, 3, 3, 3},
-             {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}}}};
+             {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}}},
+            {"2d-nhwc", miopenTensorNHWC, {1, 16, 8, 8}, {16, 16, 3, 3}, {{1, 1}, {1, 1}, {1, 1}}}};
 }
 
 // One value per output channel. Unit strides throughout: the bias is one value per channel,
@@ -416,10 +416,14 @@ enum class HandleStream
     Null,
     Legacy,
     PerThread,
+    DirectCtor,
 };
 
-constexpr std::array<HandleStream, 4> kHandleStreams = {
-    HandleStream::NoStream, HandleStream::Null, HandleStream::Legacy, HandleStream::PerThread};
+constexpr std::array<HandleStream, 5> kHandleStreams = {HandleStream::NoStream,
+                                                        HandleStream::Null,
+                                                        HandleStream::Legacy,
+                                                        HandleStream::PerThread,
+                                                        HandleStream::DirectCtor};
 
 const char* Describe(HandleStream stream)
 {
@@ -429,6 +433,7 @@ const char* Describe(HandleStream stream)
     case HandleStream::Null: return "miopenCreateWithStream(nullptr)";
     case HandleStream::Legacy: return "miopenCreateWithStream(hipStreamLegacy)";
     case HandleStream::PerThread: return "miopenCreateWithStream(hipStreamPerThread)";
+    case HandleStream::DirectCtor: return "new miopen::Handle()";
     }
     return "";
 }
@@ -441,6 +446,7 @@ miopenStatus_t CreateHandle(HandleStream stream, miopenHandle_t* handle)
     case HandleStream::Null: return miopenCreateWithStream(handle, nullptr);
     case HandleStream::Legacy: return miopenCreateWithStream(handle, hipStreamLegacy);
     case HandleStream::PerThread: return miopenCreateWithStream(handle, hipStreamPerThread);
+    case HandleStream::DirectCtor: *handle = new miopen::Handle(); return miopenStatusSuccess;
     }
     return miopenStatusBadParm;
 }
@@ -1071,6 +1077,75 @@ TEST(GPU_HipdnnShimConvBiasActivApi_FP16, FusedForwardMatchesCpuReference)
         ASSERT_NO_FATAL_FAILURE(RunFusedCase(config));
 }
 
+TEST(GPU_HipdnnShimConvBiasActivUndersizedWs_FP16, UndersizedWorkspace)
+{
+    const FusedCase config = FusedCases().front();
+    auto& handle_deref     = get_handle();
+    miopenHandle_t handle  = &handle_deref;
+
+    tensor<FusedType> x{config.layout, config.x_lengths};
+    tensor<FusedType> w{config.layout, config.w_lengths};
+    x.generate(FusedElementGenerator());
+    w.generate(FusedElementGenerator());
+    auto bias = MakeFusedBias(config);
+
+    OwnedConvDescriptor conv;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(conv, miopenConvolution, config.geometry));
+    std::vector<std::size_t> out_lengths;
+    ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, out_lengths));
+    tensor<FusedType> y{config.layout, out_lengths};
+    tensor<FusedType> z{config.layout, out_lengths};
+
+    OwnedActivationDescriptor activation;
+    ASSERT_EQ(miopenCreateActivationDescriptor(&activation.handle), miopenStatusSuccess);
+    ASSERT_EQ(miopenSetActivationDescriptor(activation.handle, miopenActivationRELU, 0.0, 0.0, 0.0),
+              miopenStatusSuccess);
+
+    auto x_dev    = handle_deref.Write(x.data);
+    auto w_dev    = handle_deref.Write(w.data);
+    auto bias_dev = handle_deref.Write(bias.data);
+    auto y_dev    = handle_deref.Write(y.data);
+    auto z_dev    = handle_deref.Write(z.data);
+
+    Workspace small_ws{1};
+    const FusedScales scales{1.0f, 0.0f};
+    const auto result = CaptureCall([&] {
+        return miopenConvolutionBiasActivationForward(handle,
+                                                      &scales.alpha1,
+                                                      &x.desc,
+                                                      x_dev.get(),
+                                                      &w.desc,
+                                                      w_dev.get(),
+                                                      conv.handle,
+                                                      miopenConvolutionFwdAlgoImplicitGEMM,
+                                                      small_ws.ptr(),
+                                                      small_ws.size(),
+                                                      &scales.alpha2,
+                                                      &z.desc,
+                                                      z_dev.get(),
+                                                      &bias.desc,
+                                                      bias_dev.get(),
+                                                      activation.handle,
+                                                      &y.desc,
+                                                      y_dev.get());
+    });
+
+    RecordStatus("undersized-3d-ndhwc", result.status);
+    if(result.status == miopenStatusSuccess)
+    {
+        y.data = handle_deref.Read<FusedType>(y_dev, y.data.size());
+        CheckMatchesCpuBiasActivation(config, scales, x, w, z, bias, y);
+    }
+    else
+    {
+        EXPECT_TRUE(result.status == miopenStatusUnsupportedOp ||
+                    result.status == miopenStatusBadParm)
+            << result.message << '\n'
+            << result.logged;
+        ExpectForwardedDecline(result);
+    }
+}
+
 // Forwarding declines these: its graph has no z and no scale on the convolution. Kept out of
 // FusedCases so these gaps get their own parity entry.
 TEST(GPU_HipdnnShimConvFusedAlpha_FP16, FusedForwardMatchesCpuReference)
@@ -1482,9 +1557,9 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         const char* reason;
     };
     for(const AttributeCase& attribute_case :
-        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC,
-                       1,
-                       "non-default MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC"},
+        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
+                       0,
+                       "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},
          AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
                        1,
                        "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},

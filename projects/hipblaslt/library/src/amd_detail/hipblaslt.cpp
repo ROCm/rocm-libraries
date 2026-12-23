@@ -36,8 +36,11 @@
 #include "rocblaslt_mat_utils.hpp"
 #include "utility.hpp" /* fixedPointEmulatedComputeDataType */
 
+#include <algorithm>
+#include <cstring>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
+#include <optional>
 #include <rocblaslt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +79,35 @@ hipblasStatus_t RocBlasLtStatusToHIPStatus(rocblaslt_status_ status)
     default:
         throw HIPBLAS_STATUS_INVALID_ENUM;
     }
+}
+
+hipblasLtMatmulHeuristicResult_t toPublicResult(const rocblaslt_matmul_heuristic_result& result)
+{
+    static_assert(sizeof(hipblasLtMatmulAlgo_t) == sizeof(rocblaslt_matmul_algo));
+    hipblasLtMatmulHeuristicResult_t out{};
+    std::memcpy(&out.algo, &result.algo, sizeof(out.algo));
+    out.workspaceSize = result.workspaceSize;
+    // A result's state is not the call's status, so a state this enum does not
+    // name does not fail the call.
+    try
+    {
+        out.state = RocBlasLtStatusToHIPStatus(result.state);
+    }
+    catch(hipblasStatus_t)
+    {
+        out.state = HIPBLAS_STATUS_INTERNAL_ERROR;
+    }
+    out.wavesCount = result.wavesCount;
+    std::memcpy(out.reserved, result.reserved, sizeof(out.reserved));
+    return out;
+}
+
+rocblaslt_matmul_algo toInternalAlgo(const hipblasLtMatmulAlgo_t& algo)
+{
+    static_assert(sizeof(hipblasLtMatmulAlgo_t) == sizeof(rocblaslt_matmul_algo));
+    rocblaslt_matmul_algo out;
+    std::memcpy(&out, &algo, sizeof(out));
+    return out;
 }
 
 hipblasStatus_t refuse_unsupported_order(const char*      caller,
@@ -604,6 +636,14 @@ namespace
             }
         }
 
+        if(desc->a2a_completion != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL)
+        {
+            log_error(__func__,
+                      "all-to-all prologue supports only the in-kernel completion mode",
+                      (int)desc->a2a_completion);
+            return HIPBLAS_STATUS_INVALID_VALUE;
+        }
+
         if(desc->a2a_staging_buffer == nullptr)
         {
             log_error(__func__, "all-to-all prologue is missing its staging buffer");
@@ -623,16 +663,16 @@ namespace
                 log_error(__func__, "all-to-all SDMA queue array does not have world entries");
                 return HIPBLAS_STATUS_INVALID_VALUE;
             }
-            for(size_t j = 0; j < desc->a2a_queues.size(); ++j)
+            if(!rocblaslt::prologueSdmaQueuesValid(
+                   desc->a2a_queues.data(),
+                   world,
+                   handle->device_comm_rank,
+                   rocblaslt_internal_get_arch_name(handle->device).find("gfx1250")
+                       != std::string::npos))
             {
-                const hipblasLtExperimentalSdmaQueue_t& q = desc->a2a_queues[j];
-                if(j != handle->device_comm_rank
-                   && (q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
-                       || q.doorbell == nullptr))
-                {
-                    log_error(__func__, "incomplete all-to-all SDMA queue for rank", (int)j);
-                    return HIPBLAS_STATUS_INVALID_VALUE;
-                }
+                log_error(__func__,
+                          "all-to-all SDMA queue array has an incomplete entry or no remote queue");
+                return HIPBLAS_STATUS_INVALID_VALUE;
             }
         }
 
@@ -766,66 +806,13 @@ extern "C" {
         }                                                               \
     }
 
-#ifndef CHECK_HIP_ERROR
-#define CHECK_HIP_ERROR(error)                    \
-    if(error != hipSuccess)                       \
-    {                                             \
-        fprintf(stderr,                           \
-                "Hip error: '%s'(%d) at %s:%d\n", \
-                hipGetErrorString(error),         \
-                error,                            \
-                __FILE__,                         \
-                __LINE__);                        \
-        exit(EXIT_FAILURE);                       \
-    }
-#endif
-
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtCreate");
-
-    // Check if handle is valid
-    if(handle == nullptr)
-    {
-        rocblaslt::Debug::Instance().markerStop();
-        return HIPBLAS_STATUS_INVALID_VALUE;
-    }
-
-    int             deviceId;
-    hipError_t      err;
-    hipblasStatus_t retval = HIPBLAS_STATUS_SUCCESS;
-    // Two flag regions with different shapes: GSU reduction keeps the large
-    // per-problem buffer it has always had, Stream-K gets a small one that can
-    // afford a private region per stream. Both are allocated here so that no
-    // matmul path allocates device memory, which would break hipGraph capture.
-    void*            d_Synchronizer = nullptr;
-    void*            d_StreamKFlags = nullptr;
-    constexpr size_t gsuBytes = _rocblaslt_handle::c_syncGsuTotalElements * sizeof(int);
-    constexpr size_t skBytes  = _rocblaslt_handle::c_syncSkTotalElements * sizeof(int);
-    CHECK_HIP_ERROR(hipMalloc(&d_Synchronizer, gsuBytes));
-    CHECK_HIP_ERROR(hipMemset(d_Synchronizer, 0, gsuBytes));
-    if(hipError_t e = hipMalloc(&d_StreamKFlags, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
-    if(hipError_t e = hipMemset(d_StreamKFlags, 0, skBytes); e != hipSuccess)
-    {
-        static_cast<void>(hipFree(d_StreamKFlags));
-        static_cast<void>(hipFree(d_Synchronizer));
-        CHECK_HIP_ERROR(e);
-    }
-
-    err = hipGetDevice(&deviceId);
-    if(err == hipSuccess)
-    {
-        retval = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
-        (*(rocblaslt_handle*)handle)->Synchronizer = d_Synchronizer;
-        (*(rocblaslt_handle*)handle)->StreamKFlags = d_StreamKFlags;
-    }
+    auto status = RocBlasLtStatusToHIPStatus(rocblaslt_create((rocblaslt_handle*)handle));
     rocblaslt::Debug::Instance().markerStop();
-    return retval;
+    return status;
 }
 catch(...)
 {
@@ -836,15 +823,6 @@ hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle)
 try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtDestroy");
-    if(handle != nullptr and (*(rocblaslt_handle)handle).Synchronizer != nullptr)
-    {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).Synchronizer));
-    }
-    if(handle != nullptr and (*(rocblaslt_handle)handle).StreamKFlags != nullptr)
-    {
-        CHECK_HIP_ERROR(hipFree((*(rocblaslt_handle)handle).StreamKFlags));
-    }
-
     auto status = RocBlasLtStatusToHIPStatus(rocblaslt_destroy((const rocblaslt_handle)handle));
     rocblaslt::Debug::Instance().markerStop();
     return status;
@@ -1264,7 +1242,8 @@ try
         hipblasLtExperimentalA2ACompletionMode_t mode
             = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
         memcpy(&mode, buf, sizeof(mode));
-        if(mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL)
+        if(mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL
+           && mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
         {
             log_error(__func__, "unsupported all-to-all completion mode", (int)mode);
             status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1483,11 +1462,67 @@ try
         h->device_comm_peer_flags[j] = peerFlags[j];
     h->device_comm_rank     = rank;
     h->device_comm_channels = nChannels;
+    h->reset_pending_comm_wait(nChannels);
     // Last, and what makes the handle registered: every peer's region is in hand.
     h->device_comm_world = world;
 
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return exception_to_hipblas_status();
+}
+
+hipblasStatus_t hipblasLtExperimentalDeviceCommWait(hipblasLtHandle_t handle,
+                                                    uint32_t          channel,
+                                                    hipStream_t       stream)
+try
+{
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalDeviceCommWait");
+
+    if(handle == nullptr)
+    {
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_NOT_INITIALIZED;
+    }
+
+    rocblaslt_handle h = (rocblaslt_handle)handle;
+
+    if(h->device_comm_world == 0)
+    {
+        log_error(__func__, "this handle carries no communicator");
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    if(channel >= h->device_comm_channels)
+    {
+        log_error(__func__, "comm channel out of range", (int)channel);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    const std::optional<PendingCommWait>& pending = h->pending_comm_wait[channel];
+    if(!pending)
+    {
+        log_error(__func__, "no deferred operation is waiting on channel", (int)channel);
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    if(pending->streamKey != _rocblaslt_handle::streamKey(stream))
+    {
+        log_error(__func__, "stream differs from the deferred operation's stream");
+        rocblaslt::Debug::Instance().markerStop();
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
+
+    const hipblasStatus_t status
+        = RocBlasLtStatusToHIPStatus(rocblaslt_device_comm_wait(h, channel, stream));
+
+    rocblaslt::Debug::Instance().markerStop();
+    return status;
 }
 catch(...)
 {
@@ -1614,17 +1649,30 @@ try
         matB = &columnMajor.b;
     }
 
-    auto status = RocBlasLtStatusToHIPStatus(rocblaslt_matmul_algo_get_heuristic(
-        (rocblaslt_handle)handle,
-        desc,
-        matA,
-        matB,
-        matC,
-        matD,
-        (rocblaslt_matmul_preference)pref,
-        requestedAlgoCount,
-        (rocblaslt_matmul_heuristic_result*)heuristicResultsArray,
-        returnAlgoCount));
+    // The library fills internal results, which are converted into the caller's array.
+    // An argument error returns before the library writes the count, so only a count
+    // this call produced copies results; the caller's count and array are left as they were.
+    std::vector<rocblaslt_matmul_heuristic_result> results(
+        heuristicResultsArray ? std::max(requestedAlgoCount, 0) : 0);
+    int  produced = -1;
+    auto status   = RocBlasLtStatusToHIPStatus(
+        rocblaslt_matmul_algo_get_heuristic((rocblaslt_handle)handle,
+                                            desc,
+                                            matA,
+                                            matB,
+                                            matC,
+                                            matD,
+                                            (rocblaslt_matmul_preference)pref,
+                                            requestedAlgoCount,
+                                            heuristicResultsArray ? results.data() : nullptr,
+                                            returnAlgoCount ? &produced : nullptr));
+    if(returnAlgoCount && produced >= 0)
+    {
+        *returnAlgoCount   = produced;
+        const int returned = std::min(produced, static_cast<int>(results.size()));
+        for(int i = 0; i < returned; ++i)
+            heuristicResultsArray[i] = toPublicResult(results[i]);
+    }
 
     /* FP64 emulation workspace override. Only inspect descriptors after the
      * normal heuristic path has accepted the caller's arguments.  Pointer-array
@@ -1742,6 +1790,10 @@ try
         layoutB = &columnMajor.b;
     }
 
+    // A null algo asks the library to pick one.
+    rocblaslt_matmul_algo internalAlgo{};
+    if(algo)
+        internalAlgo = toInternalAlgo(*algo);
     return_status = RocBlasLtStatusToHIPStatus(rocblaslt_matmul((rocblaslt_handle)handle,
                                                                 desc,
                                                                 alpha,
@@ -1754,7 +1806,7 @@ try
                                                                 layoutC,
                                                                 D,
                                                                 layoutD,
-                                                                (const rocblaslt_matmul_algo*)algo,
+                                                                algo ? &internalAlgo : nullptr,
                                                                 workspace,
                                                                 workspaceSizeInBytes,
                                                                 stream));
