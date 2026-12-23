@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -978,6 +979,21 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     plan.steps.push_back(std::move(gather));
     plan.graphBytes = graphBytes;
     return plan;
+}
+
+/// The launches @p plan runs from the kernel's `sources` (make_conv_nchw_native_kdp's
+/// RECIPE_LAUNCHES): none for a single-launch plan.
+inline std::set<std::string> planLaunchNames(const WgradPlan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(!step.launchName.empty())
+        {
+            names.insert(step.launchName);
+        }
+    }
+    return names;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
