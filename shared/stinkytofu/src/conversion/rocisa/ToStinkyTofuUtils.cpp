@@ -1543,8 +1543,8 @@ static std::shared_ptr<StinkyAsmModule> toStinkyTofuModule(
     // per-arch cost table.
     GfxArchID archId = resolveArchId(arch, moduleOptions.ArchName);
 
-    // VgprMsbMode is auto-probed by Backend::configurePassManager() when it
-    // sees VgprMsbMode::None, so no need to read it from rocisa caps here.
+    // TensileLite passes VgprMsbMode in the module options; Backend::configurePassManager()
+    // probes it only when it is left at VgprMsbMode::None.
     StinkyAsmModule stinkyAsmModule(moduleName, arch, moduleOptions);
 
     // Add instruction groups registered by the target backend.

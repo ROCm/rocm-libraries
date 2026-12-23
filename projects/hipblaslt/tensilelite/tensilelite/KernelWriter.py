@@ -8923,6 +8923,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                # must follow every tensor op.
                                "RequiresVNopAfterTensorOp": bool(
                                    self.states.archCaps["RequiresVNopAfterTensorOp"]),
+                               # Assembler capability: the s_set_vgpr_msb encoding (0 none,
+                               # 1 8-bit, 2 16-bit). rocisa probed it once for the build;
+                               # unset, the backend probes comgr again in every worker.
+                               "VgprMsbMode": 2 if self.states.asmCaps["HasVgprMSB16"] else
+                                              1 if self.states.asmCaps["HasVgprMSB"] else 0,
                               }
 
       # Region-clone jobs for StinkyTofu RegionClonePass.
