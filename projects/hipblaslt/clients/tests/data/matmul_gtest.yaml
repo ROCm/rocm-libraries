@@ -7828,4 +7828,49 @@ Tests:
   unit_check: 1
   gpu_arch: '950'
 
+# Grouped GEMM tests for gfx950 at MoE expert sizes (K up to 2048, M up to 2816): each BBS / F8BS test
+# runs and checks every solution (algo_method 1, requested_solution_num -1), with beta 0 and 1.
+- name: matmul_groupedgemm_bbs_moe_gfx950
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  matrix_size:
+    - { M: 2048, N: 256, K: 1408 }
+    - { M:  768, N: 129, K: 2048 }
+    - { M: 1408, N:  64, K: 2048 }
+    - { M: 2816, N: 255, K:  704 }
+  transA_transB: *transA_transB_range
+  grouped_gemm: [1, 4]
+  use_user_args: 1
+  algo_method: [1]
+  requested_solution_num: -1
+  alpha: 2
+  beta: [0, 1]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+- name: matmul_groupedgemm_f8bs_moe_gfx950
+  category: pre_checkin
+  function:
+    matmul: *f8_precision_dst_bf16
+  matrix_size:
+    - { M: 2048, N: 256, K: 1408 }
+    - { M:  768, N: 129, K: 2048 }
+    - { M: 1408, N:  64, K: 2048 }
+    - { M: 2816, N: 255, K:  704 }
+  transA_transB: *transA_transB_range
+  grouped_gemm: [1, 4]
+  use_user_args: 1
+  algo_method: [1]
+  requested_solution_num: -1
+  alpha: 2
+  beta: [0, 1]
+  scaleA: 1
+  scaleB: 1
+  activation_type: none
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
 ...
