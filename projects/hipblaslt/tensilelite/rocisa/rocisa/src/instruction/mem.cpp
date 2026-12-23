@@ -1030,6 +1030,22 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::GlobalAtomicMaxU64Saddr(self);
         });
 
+    nb::class_<rocisa::GlobalAtomicAddU32SaddrNoRet, rocisa::GLOBALStoreInstruction>(
+        m_mem, "GlobalAtomicAddU32SaddrNoRet")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::GLOBALModifiers>,
+                      const std::string&>(),
+             nb::arg("vaddr"),
+             nb::arg("data"),
+             nb::arg("saddr"),
+             nb::arg("modifier") = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::GlobalAtomicAddU32SaddrNoRet& self, const nb::dict&) {
+            return new rocisa::GlobalAtomicAddU32SaddrNoRet(self);
+        });
+
     nb::class_<rocisa::GlobalStoreB64, rocisa::GLOBALStoreInstruction>(m_mem, "GlobalStoreB64")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,

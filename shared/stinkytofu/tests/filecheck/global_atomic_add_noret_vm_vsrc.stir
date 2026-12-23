@@ -1,0 +1,107 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertWaitAluPass --print-output
+#
+# The non-returning SADDR atomic global_atomic_add_u32 vaddr, vsrc, saddr has the
+# global_store format, so InsertWaitAluPass reads its VGPR sources as it reads a
+# global_store_b32's: overwriting vaddr or vsrc right after it needs the same
+# s_wait_alu vm_vsrc, and a VALU result it reads needs the same va_vdst wait. Each case
+# runs with global_store_b32 and with the atomic and expects the same wait.
+
+#--- VALU overwrites vaddr right after the op: vm_vsrc = 0.
+# CHECK-LABEL: @war_vaddr_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: vm_vsrc = 0
+# CHECK-NEXT: v_mov_b32
+
+st.func @war_vaddr_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v1 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+# CHECK-LABEL: @war_vaddr_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: vm_vsrc = 0
+# CHECK-NEXT: v_mov_b32
+
+st.func @war_vaddr_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v1 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+#--- VALU overwrites vsrc (the data) right after the op: vm_vsrc = 0.
+# CHECK-LABEL: @war_vsrc_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: vm_vsrc = 0
+# CHECK-NEXT: v_mov_b32
+
+st.func @war_vsrc_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v2 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+# CHECK-LABEL: @war_vsrc_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: vm_vsrc = 0
+# CHECK-NEXT: v_mov_b32
+
+st.func @war_vsrc_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v2 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+#--- A VALU write of another register needs no wait.
+# CHECK-LABEL: @no_war_global_store
+# CHECK: global_store_b32
+# CHECK-NEXT: v_mov_b32
+# CHECK-NOT: s_wait_alu
+
+st.func @no_war_global_store() {
+^entry:
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v3 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+# CHECK-LABEL: @no_war_global_atomic_add_noret
+# CHECK: global_atomic_add_u32
+# CHECK-NEXT: v_mov_b32
+# CHECK-NOT: s_wait_alu
+
+st.func @no_war_global_atomic_add_noret() {
+^entry:
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+  v3 = "st.v_mov_b32"(v200) { issueCycles = 1, latencyCycles = 5 }
+}
+
+#--- The op reads a VALU result as its data (RAW): va_vdst = 1 past the VALU between.
+# CHECK-LABEL: @raw_vsrc_global_store
+# CHECK: v_mov_b32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: va_vdst = 1
+# CHECK-NEXT: global_store_b32
+
+st.func @raw_vsrc_global_store() {
+^entry:
+  v2 = "st.v_add_f32"(v5, v6) { issueCycles = 1, latencyCycles = 5 }
+  v7 = "st.v_mov_b32"(v8) { issueCycles = 1, latencyCycles = 5 }
+  "st.global_store_b32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# CHECK-LABEL: @raw_vsrc_global_atomic_add_noret
+# CHECK: v_mov_b32
+# CHECK-NEXT: s_wait_alu
+# CHECK-SAME: va_vdst = 1
+# CHECK-NEXT: global_atomic_add_u32
+
+st.func @raw_vsrc_global_atomic_add_noret() {
+^entry:
+  v2 = "st.v_add_f32"(v5, v6) { issueCycles = 1, latencyCycles = 5 }
+  v7 = "st.v_mov_b32"(v8) { issueCycles = 1, latencyCycles = 5 }
+  "st.global_atomic_add_u32"(v1, v2, s[4:5]) { issueCycles = 1, latencyCycles = 1 }
+}

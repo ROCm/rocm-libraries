@@ -2424,6 +2424,61 @@ namespace rocisa
         }
     };
 
+    // Non-returning global atomic add, SADDR form: "global_atomic_add_u32 vaddr, vdata, saddr".
+    // With no vdst and no th:TH_ATOMIC_RETURN it has a store's operands and, like a store,
+    // completes on STOREcnt, so StinkyTofu gives it the global_store format (as it does
+    // buffer_atomic_pk_add_bf16) and handles it exactly like global_store_b32. That includes
+    // XNACK replay: the gfx1250 hazard pass does not drain XCNT before it as it does before
+    // the first atomic after other memory, and at O3 StinkyTofu drops an s_wait_xcnt written
+    // ahead of it in the main-loop regions. It is meant for adding +0 (a cache-line touch),
+    // which a replay leaves unchanged.
+    struct GlobalAtomicAddU32SaddrNoRet : public GLOBALStoreInstruction
+    {
+        GlobalAtomicAddU32SaddrNoRet(const std::shared_ptr<RegisterContainer>& vaddr,
+                                     const std::shared_ptr<RegisterContainer>& data,
+                                     const std::shared_ptr<RegisterContainer>& saddr,
+                                     std::optional<GLOBALModifiers> modifier = std::nullopt,
+                                     const std::string&             comment  = "")
+            : GLOBALStoreInstruction(InstType::INST_B32, vaddr, data, saddr, modifier, comment)
+        {
+            // GLOBALModifiers prints a temporal hint with a load/store name, but an atomic
+            // reads the same TH bits as TH_ATOMIC_* (TH_NT is TH_ATOMIC_RETURN), so take none.
+            if(modifier && hasTemporalHint(modifier->th))
+                throw std::invalid_argument(
+                    "GlobalAtomicAddU32SaddrNoRet takes no temporal hint: an atomic reads TH_NT as "
+                    "TH_ATOMIC_RETURN");
+            setInst("global_atomic_add_u32");
+        }
+
+        GlobalAtomicAddU32SaddrNoRet(const GlobalAtomicAddU32SaddrNoRet& other)
+            : GLOBALStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicAddU32SaddrNoRet>(*this);
+        }
+
+        std::string typeConvert() const override
+        {
+            return "";
+        }
+
+        std::string toString() const override
+        {
+            // Unlike GLOBALStoreInstruction, select the VGPR MSBs here, as the returning SADDR
+            // atomics do: vaddr -> src0, vdata -> src1, the slots StinkyTofu's InsertVgprMsb
+            // gives a global_store's vaddr and vsrc.
+            std::string kStr = preStr() + " " + getArgStr();
+            if(modifier)
+                kStr += modifier->toString();
+            kStr = formatWithComment(kStr);
+            setMsb(kStr, {vaddr, srcData, saddr}, nullptr);
+            return kStr;
+        }
+    };
+
     struct GlobalStoreB8 : public GLOBALStoreInstruction
     {
         GlobalStoreB8(const std::shared_ptr<RegisterContainer>& vaddr,
