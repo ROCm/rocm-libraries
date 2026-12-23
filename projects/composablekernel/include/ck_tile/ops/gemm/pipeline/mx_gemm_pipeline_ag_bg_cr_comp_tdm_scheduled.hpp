@@ -2121,6 +2121,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                       "comp_tdm_scheduled runs single A and B tensors");
         CBlockTile c_block_tile;
 #if defined(__gfx125__)
+        if constexpr(Policy::kDisableWmmaArbStall)
+            disable_wmma_arb_stall();
         using ADramWindow      = remove_cvref_t<decltype(a_dram_block_window_tmp[number<0>{}])>;
         using BDramWindow      = remove_cvref_t<decltype(b_dram_block_window_tmp[number<0>{}])>;
         using AScaleDramWindow = remove_cvref_t<decltype(scale_a_window[number<0>{}])>;

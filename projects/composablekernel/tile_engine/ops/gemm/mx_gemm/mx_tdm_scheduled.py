@@ -98,6 +98,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "war_safe_reads": True,
     "two_step_refill": False,
     "gl2_pointers": False,
+    "disable_wmma_arb_stall": False,
 }
 
 #: Knobs that only reorder the K loop or set hardware modes: they never change whether an
@@ -107,6 +108,7 @@ SCHEDULE_KNOBS: Tuple[str, ...] = (
     "war_safe_reads",
     "two_step_refill",
     "gl2_pointers",
+    "disable_wmma_arb_stall",
 )
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmGemmTraits<EdgeM, EdgeN, WideA,
@@ -297,6 +299,7 @@ class MxTdmScheduledSpec:
     war_safe_reads: bool = True
     two_step_refill: bool = False
     gl2_pointers: bool = False
+    disable_wmma_arb_stall: bool = False
     mma: str = "32x16"
     warp_tile_k: int = WMMA_K
     a_dtype: str = "fp4"
@@ -821,6 +824,8 @@ class MxTdmScheduledSpec:
             name += "_tsr"
         if self.gl2_pointers:
             name += "_gl2p"
+        if self.disable_wmma_arb_stall:
+            name += "_noarb"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -853,6 +858,7 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
         "war_safe_reads",
         "two_step_refill",
         "gl2_pointers",
+        "disable_wmma_arb_stall",
         *_EDGE_KEYS,
         *_WIDE_KEYS,
     ):
@@ -954,6 +960,7 @@ def spec_from_tile(
         war_safe_reads=t["war_safe_reads"],
         two_step_refill=t["two_step_refill"],
         gl2_pointers=t["gl2_pointers"],
+        disable_wmma_arb_stall=t["disable_wmma_arb_stall"],
         mma=mma,
         warp_tile_k=warp_tile_k,
         a_dtype=a_dtype,
@@ -1046,6 +1053,7 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
         ("true" if t["war_safe_reads"] else "false", "true"),
         ("true" if t["two_step_refill"] else "false", "false"),
         ("true" if t["gl2_pointers"] else "false", "false"),
+        ("true" if t["disable_wmma_arb_stall"] else "false", "false"),
     ]
     while defaulted and defaulted[-1][0] == defaulted[-1][1]:
         defaulted.pop()

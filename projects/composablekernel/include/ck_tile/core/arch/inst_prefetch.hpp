@@ -89,3 +89,12 @@ __device__ __forceinline__ void enable_scalar_prefetch()
     __builtin_amdgcn_s_setreg(1 | (24 << 6), 1);
 #endif
 }
+
+// Let a wave issue WMMAs back to back on gfx125x: DISABLE_XDL_ARB_STALL is bit 2 of SCHED_MODE
+// (hwreg 26). Set for the calling wave until it ends.
+__device__ __forceinline__ void disable_wmma_arb_stall()
+{
+#if defined(__gfx125__)
+    __builtin_amdgcn_s_setreg(26 | (2 << 6), 1);
+#endif
+}

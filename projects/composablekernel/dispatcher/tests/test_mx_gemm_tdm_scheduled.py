@@ -681,6 +681,7 @@ class TestParity(unittest.TestCase):
             ("war_safe_reads", False, "_war0"),
             ("two_step_refill", True, "_tsr"),
             ("gl2_pointers", True, "_gl2p"),
+            ("disable_wmma_arb_stall", True, "_noarb"),
         ]
         before = []
         self.assertEqual([key for key, _, _ in cases], list(sched.SCHEDULE_KNOBS))

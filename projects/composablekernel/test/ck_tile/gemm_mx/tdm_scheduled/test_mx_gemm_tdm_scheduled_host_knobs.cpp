@@ -602,4 +602,15 @@ TEST(MxGemmTdmScheduledHost, Gl2Pointers)
     EXPECT_EQ(Pf0::GetTuningName<Maf>(), "_c4x4_pf0_gl2p");
 }
 
+// DisableWmmaArbStall: a hardware mode set at kernel entry, on any instance; _noarb.
+TEST(MxGemmTdmScheduledHost, DisableWmmaArbStall)
+{
+    using On = SchedulePolicy<true, false, false, true>;
+    EXPECT_FALSE(SchedulePolicy<>::kDisableWmmaArbStall);
+    EXPECT_TRUE(On::kDisableWmmaArbStall);
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_noarb");
+    EXPECT_EQ((SchedulePolicy<true, true, true, true>::GetTuningName<Maf>()),
+              "_c4x4_tsr_gl2p_noarb");
+}
+
 } // namespace

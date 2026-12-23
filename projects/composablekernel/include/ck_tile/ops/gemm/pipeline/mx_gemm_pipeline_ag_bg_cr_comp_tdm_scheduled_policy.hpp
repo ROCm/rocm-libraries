@@ -288,6 +288,10 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  * @tparam Gl2Pointers          Hoist each lane's GL2 prefetch address and its stride along K out of
  *                              the K loop: a tile's address is then one multiply-add. Off for edge
  *                              tiles and FP6, whose addresses are not linear in K.
+ * @tparam DisableWmmaArbStall  Set SCHED_MODE's DISABLE_XDL_ARB_STALL at kernel entry, so that
+ *                              the wave issues WMMAs back to back instead of waiting out the
+ *                              arbitration stall after each. Helps dense schedules, can slow
+ *                              schedules with long stalls.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -298,7 +302,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool RegisterScales         = false,
           bool WarSafeReads           = true,
           bool TwoStepRefill          = false,
-          bool Gl2Pointers            = false>
+          bool Gl2Pointers            = false,
+          bool DisableWmmaArbStall    = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -311,6 +316,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kWarSafeReads           = WarSafeReads;
     static constexpr bool kTwoStepRefill          = TwoStepRefill;
     static constexpr bool kGl2Pointers            = Gl2Pointers;
+    static constexpr bool kDisableWmmaArbStall    = DisableWmmaArbStall;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1136,6 +1142,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_tsr";
         if(kGl2Pointers)
             name += "_gl2p";
+        if(kDisableWmmaArbStall)
+            name += "_noarb";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
