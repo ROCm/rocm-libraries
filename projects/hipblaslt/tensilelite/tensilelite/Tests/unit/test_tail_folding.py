@@ -373,14 +373,18 @@ def test_fold_gsu(tmp_path, gsu):
     _check_borrow_pairs(asm)
     for tag in (CEIL,
                 "// TailFolding: split start = start k-tile * DU, in the K dim field",
-                "// TailFolding: numIterL = ceil(SizesSum / DepthU(128))",
-                "// TailFolding: numIter = ceil(SizesSum / DepthU(128))",
                 "// TailFolding: last K index from the split start"):
         assert tag in asm, tag
     assert "label_TailLoopBeginL" not in asm
     # the fold is added to the k-tile count before GSU distributes it
     assert asm.index(CEIL) < asm.index("tensor_load_to_lds")
-    assert "numIterL = SizesSum / DepthU" not in asm and "numIter = SizesSum / DepthU" not in asm
+    # the TDM start offset and the GL2 prefetch start both take the folded count (calculateGsuNumIter)
+    for label in ("TDM_GSUC_", "GL2PrefetchGSUC"):
+        blocks = re.findall(r"^label_%s\w*:.*?^label_%s\w*_End\w*:" % (label, label), asm, re.M | re.S)
+        assert blocks, label
+        for block in blocks:
+            assert "// TailFolding: numIter = ceil(SizesSum / DepthU(128))" in block, label
+    assert "numIter = SizesSum / DepthU" not in asm
 
 
 @pytest.mark.parametrize("pgl", [1, 2])
