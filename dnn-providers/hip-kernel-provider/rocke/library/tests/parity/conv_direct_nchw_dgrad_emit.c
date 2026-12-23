@@ -631,6 +631,47 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_j = 64;
         spec->w_kcyx = true;
         break;
+    case 88: /* fp16 3x3 s2 p1 C2 K32 W64: tap_gemm 2. */
+        spec->problem = make_problem_full(2, 64, 64, 1, 2, 32, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 2;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 89: /* fp16 3x3 s2 p1 C4 K64 W64: tap_gemm 4, two K chunks. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 4, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 4;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
+    case 90: /* fp16 3x3 s2 p0 C3 K64 W35: tap_gemm 3 + w_tail, two K chunks. */
+        spec->problem = make_problem_full(1, 35, 35, 1, 3, 64, 3, 3, 0, 2, "fp16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        spec->w_tail = true;
+        break;
+    case 91: /* bf16 3x3 s2 p1 C3 K64 W64: tap_gemm 3, two K chunks. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 3, 3, 1, 2, "bf16", 1, 1, -1);
+        spec->atom = "16x16x32";
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        spec->ck = 32;
+        spec->tap_gemm = 3;
+        spec->tile_i = 4;
+        spec->tile_j = 64;
+        break;
     default:
         return -1;
     }

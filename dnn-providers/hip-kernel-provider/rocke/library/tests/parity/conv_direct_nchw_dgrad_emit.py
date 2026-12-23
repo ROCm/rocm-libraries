@@ -44,7 +44,8 @@ def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32, N=2):
 # (``P`` is the whole problem); 66..68 are rejected by both engines.
 # Configs 69..77 are w_kcyx (76, 77 rejected by both engines); 78..83 the
 # tap_gemm kernel (stride 2, C <= 4, chunked and column-group forms), 84..87 its
-# refusals.
+# refusals, 88..91 more chunked tap_gemm forms (C 2 and 4, w_tail and bf16 over
+# two K chunks).
 _CONFIGS = [
     # 0: baseline fp16 3x3 s1 p1, default knobs.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16"),
@@ -1531,6 +1532,111 @@ _CONFIGS = [
         tile_i=4,
         tile_j=64,
         w_kcyx=True,
+    ),
+    # 88: fp16 3x3 s2 p1 C2 K32 W64: tap_gemm 2.
+    dict(
+        P=dict(
+            N=2,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=2,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=2,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 89: fp16 3x3 s2 p1 C4 K64 W64: tap_gemm 4, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=4,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=4,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 90: fp16 3x3 s2 p0 C3 K64 W35: tap_gemm 3 + w_tail, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=35,
+            W=35,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=0,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+        w_tail=True,
+    ),
+    # 91: bf16 3x3 s2 p1 C3 K64 W64: tap_gemm 3, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="bf16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
     ),
 ]
 
