@@ -110,6 +110,7 @@ add_library(hostnumerics STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mx_packing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/periodic_matmul.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reference_validation.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_tensor_io.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/axis_reduction.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reduction.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/structured_sparsity.cpp"

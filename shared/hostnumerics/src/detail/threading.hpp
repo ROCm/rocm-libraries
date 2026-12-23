@@ -18,7 +18,6 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 #include "layout_analysis.hpp"
-#include "tensor_storage.hpp"
 
 namespace roc::hostnumerics::detail {
 // Returns [first, pastLast) of `partition` when [0, count) is split into
@@ -35,11 +34,6 @@ inline std::pair<size_t, size_t> evenlyPartitionedRange(size_t count, size_t par
 inline bool hasProvablyIndependentElements(const Tensor& destination) {
     if (scalarTypeInfo(destination.type()).storageBits % 8 != 0) return false;
     return detail::hasProvablyDistinctElementOffsets(destination.layout());
-}
-
-inline bool storageOverlaps(const Tensor& left, const Tensor& right) {
-    return detail::byteRangesOverlap(left.rawEncodedBackingStorage(),
-                                     right.rawEncodedBackingStorage());
 }
 
 inline size_t saturatedProduct(size_t left, size_t right) {

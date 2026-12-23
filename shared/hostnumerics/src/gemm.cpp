@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include <array>
+#include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -12,9 +15,11 @@
 
 #include "detail/checked_arithmetic.hpp"
 #include "detail/gemm_invocation.hpp"
+#include "detail/gemm_operand.hpp"
+#include "detail/layout_analysis.hpp"
+#include "detail/prepared_scalar_storage.hpp"
 #include "detail/reference_validation.hpp"
 #include "detail/runtime_tensor_io.hpp"
-#include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
 namespace {
@@ -32,7 +37,69 @@ bool isRuntimeGemmAccumulator(ScalarType type) {
             return false;
     }
 }
+
+template <typename Accumulator, typename Tag>
+void decodeMatrixBlock(const Tensor& operand, size_t rowBase, size_t columnBase, size_t rows,
+                       size_t columns, std::span<Accumulator> destination) {
+    const auto storage = operand.rawEncodedBackingStorage();
+    const auto offset = operand.layout().offset();
+    const auto rowStride = operand.layout().strides()[0];
+    const auto columnStride = operand.layout().strides()[1];
+    const auto decode = [&](ptrdiff_t logicalOffset) {
+        return detail::preparedDecodeScalarKnown<Tag, Accumulator>(storage, logicalOffset);
+    };
+    // A sampled dot product reads one row of A and one column of B.
+    // Keep the varying dimension in the inner loop even when it has the larger stride.
+    if (columns == 1 ||
+        (rows != 1 && detail::strideMagnitude(rowStride) < detail::strideMagnitude(columnStride))) {
+        for (size_t column = 0; column < columns; ++column) {
+            const ptrdiff_t sourceColumn =
+                offset + static_cast<ptrdiff_t>(columnBase + column) * columnStride;
+            for (size_t row = 0; row < rows; ++row) {
+                const ptrdiff_t sourceOffset =
+                    sourceColumn + static_cast<ptrdiff_t>(rowBase + row) * rowStride;
+                destination[row * columns + column] = decode(sourceOffset);
+            }
+        }
+        return;
+    }
+    for (size_t row = 0; row < rows; ++row) {
+        const ptrdiff_t sourceRow = offset + static_cast<ptrdiff_t>(rowBase + row) * rowStride;
+        for (size_t column = 0; column < columns; ++column) {
+            const ptrdiff_t sourceOffset =
+                sourceRow + static_cast<ptrdiff_t>(columnBase + column) * columnStride;
+            destination[row * columns + column] = decode(sourceOffset);
+        }
+    }
+}
 }  // namespace
+
+namespace detail {
+template <typename Accumulator>
+GemmOperandReader<Accumulator>::GemmOperandReader(const Tensor& operand,
+                                                  std::optional<ScalarType> computeType,
+                                                  std::span<const Tensor> scales, bool conjugate,
+                                                  MathMode mode)
+    : m_operand(operand),
+      m_decode(visitScalarType(
+          operand.type(), []<typename Tag>() { return &decodeMatrixBlock<Accumulator, Tag>; })),
+      m_quantize(computeType),
+      m_conjugate(conjugate),
+      m_mode(mode),
+      m_transform(conjugate ||
+                  requiresGemmOperandTransform(operand.type(), computeType,
+                                               nativeScalarType<Accumulator>, scales, mode)) {
+    m_scales.reserve(scales.size());
+    for (const Tensor& scale : scales) m_scales.emplace_back(scale.broadcastTo(operand.shape()));
+}
+
+// Both GEMM backends use these decoders for every supported input encoding.
+template class GemmOperandReader<float>;
+template class GemmOperandReader<double>;
+template class GemmOperandReader<int32_t>;
+template class GemmOperandReader<std::complex<float>>;
+template class GemmOperandReader<std::complex<double>>;
+}  // namespace detail
 
 std::array<size_t, 2> MatmulBlockScale::tileCounts(std::array<size_t, 2> operandExtents,
                                                    std::array<size_t, 2> tileExtents) {
@@ -190,20 +257,21 @@ detail::GemmSupportInfo detail::checkRuntimeGemm(const GemmInvocation& problem) 
     if (!hasProvablyDistinctElementOffsets(problem.d.layout()))
         return {.reason = "Reference GEMM requires distinct logical destination elements."};
 
-    if (storageOverlaps(problem.d, problem.a) || storageOverlaps(problem.d, problem.b))
+    if (tensorStorageRangesOverlap(problem.d, problem.a) ||
+        tensorStorageRangesOverlap(problem.d, problem.b))
         return {.reason = "Reference GEMM destination must not overlap A or B."};
 
     for (const Tensor& scale : problem.preQuantizationScalesA)
-        if (storageOverlaps(problem.d, scale))
+        if (tensorStorageRangesOverlap(problem.d, scale))
             return {.reason =
                         "Reference GEMM destination must not overlap an A pre-quantization scale."};
     for (const Tensor& scale : problem.preQuantizationScalesB)
-        if (storageOverlaps(problem.d, scale))
+        if (tensorStorageRangesOverlap(problem.d, scale))
             return {.reason =
                         "Reference GEMM destination must not overlap a B pre-quantization scale."};
-    if (problem.blockScaleA && storageOverlaps(problem.d, problem.blockScaleA->scales))
+    if (problem.blockScaleA && tensorStorageRangesOverlap(problem.d, problem.blockScaleA->scales))
         return {.reason = "Reference GEMM destination must not overlap the A block scale."};
-    if (problem.blockScaleB && storageOverlaps(problem.d, problem.blockScaleB->scales))
+    if (problem.blockScaleB && tensorStorageRangesOverlap(problem.d, problem.blockScaleB->scales))
         return {.reason = "Reference GEMM destination must not overlap the B block scale."};
     return {.supported = true};
 }
