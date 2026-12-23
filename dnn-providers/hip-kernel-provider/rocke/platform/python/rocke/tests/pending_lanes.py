@@ -1329,6 +1329,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/core/test_constant_space_global_ops.py",
         "platform/tests/core/test_ds_read_tr16_b128_gate.py",
         "platform/tests/core/test_dtypes.py",
+        "platform/tests/core/test_exp2_fast_hip.py",
         "platform/tests/core/test_f8f6f4_16x16x128.py",
         "platform/tests/core/test_float_format.py",
         "platform/tests/core/test_fp8_scale_conversion_gate.py",
