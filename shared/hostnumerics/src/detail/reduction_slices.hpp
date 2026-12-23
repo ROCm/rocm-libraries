@@ -3,65 +3,82 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
-#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/tensor.hpp>
+
+#include "index_selection.hpp"
+#include "layout_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
-// A slice fixes the unreduced coordinates. Visit the selected axes in the
-// caller's order, varying the last one fastest, including for strided inputs.
+// A slice fixes the unreduced coordinates. Its terms follow the selected axes
+// in the caller's order, varying the last one fastest.
 class ReductionPlan {
    public:
-    ReductionPlan(const Shape& input, std::span<const size_t> axes)
-        : m_input(input), m_axes(axes.begin(), axes.end()) {
-        std::vector<bool> reduced(input.rank());
-        for (size_t axis : axes) {
-            if (axis >= input.rank())
+    ReductionPlan(Tensor source, std::vector<size_t> axes)
+        : input(std::move(source)), m_axes(std::move(axes)) {
+        const Shape& shape = input.shape();
+        std::vector<bool> reduced(shape.rank());
+        for (size_t axis : m_axes) {
+            if (axis >= shape.rank())
                 throw std::runtime_error("Reduction axis exceeds input rank.");
             if (reduced[axis]) throw std::runtime_error("Reduction axes must be unique.");
             reduced[axis] = true;
-            m_empty |= input[axis] == 0;
         }
         std::vector<size_t> dimensions;
-        for (size_t i = 0; i < input.rank(); ++i) {
+        std::vector<ptrdiff_t> strides;
+        const bool empty = input.elementCount() == 0;
+        for (size_t i = 0; i < shape.rank(); ++i) {
             if (reduced[i]) continue;
-            m_kept.push_back(i);
-            dimensions.push_back(input[i]);
+            dimensions.push_back(shape[i]);
+            strides.push_back(empty ? 0 : input.layout().strides()[i]);
         }
-        outputShape = Shape(std::move(dimensions));
+        // Empty slices have outputs but no valid input addresses to visit.
+        m_origins = Layout(Shape(std::move(dimensions)), std::move(strides),
+                           empty ? 0 : input.layout().offset());
+        if (empty) return;
+
+        m_inner = innerRun(std::array{&input.layout()}, m_axes);
+        m_runCount = input.elementCount() / outputShape().elementCount() / m_inner.count;
+    }
+
+    const Shape& outputShape() const {
+        return m_origins.shape();
     }
 
     template <typename Function>
-    void forEachSlice(Function function) const {
-        std::vector<size_t> index(m_input.rank());
-        outputShape.forEachCoordinateLastDimensionFastest([&](auto output) {
-            for (size_t i = 0; i < m_kept.size(); ++i) index[m_kept[i]] = output[i];
-            function(output, [&](auto consume) {
-                if (m_empty) return;
-                for (;;) {
-                    consume(std::span<const size_t>(index));
-                    size_t i = m_axes.size();
-                    for (;;) {
-                        if (i == 0) return;
-                        const size_t axis = m_axes[--i];
-                        if (++index[axis] < m_input[axis]) break;
-                        index[axis] = 0;
-                    }
-                }
+    void forEachSlice(const Layout& output, Function function) const {
+        IndexSelection::all(outputShape())
+            .forEachRun(std::array{&m_origins, &output}, [&](OffsetRun<2> run) {
+                run.forEach([&](size_t, ptrdiff_t base, ptrdiff_t destination) {
+                    function(base, destination);
+                });
             });
-        });
     }
 
-    Shape outputShape;
+    template <typename Function>
+    void forEachRun(ptrdiff_t base, Function function) const {
+        const Layout& layout = input.layout();
+        const auto outerAxes = std::span(m_axes).first(m_inner.outerRank);
+        for (size_t i = 0; i < m_runCount; ++i) {
+            // Translate the offset on the reduced axes to this slice's origin.
+            const auto offset = runOrigins(std::array{&layout}, outerAxes, i)[0].base;
+            const auto first = base + (offset - layout.offset());
+            function(StridedOffsets{first, m_inner.strides[0]}, m_inner.count);
+        }
+    }
+
+    const Tensor input;
 
    private:
-    Shape m_input;
+    Layout m_origins;
     std::vector<size_t> m_axes;
-    std::vector<size_t> m_kept;
-    bool m_empty = false;
+    size_t m_runCount = 0;
+    InnerRun<1> m_inner{};
 };
 }  // namespace roc::hostnumerics::detail

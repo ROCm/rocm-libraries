@@ -16,7 +16,11 @@ enum class ReductionOperation {
     MaximumAbsolute,  // Ignores NaN magnitudes and returns the largest remaining magnitude.
 };
 
-// Allocates a contiguous output whose shape is input.shape() with axes removed.
+// Reduce each slice in the given axis order, last axis fastest. Sum uses the
+// requested accumulator precision at every addition. MaximumAbsolute ignores
+// NaNs. Empty slices and all-NaN absolute maxima produce zero before storage.
+// With no axes each slice contains just the corresponding input element.
+// The allocated result is contiguous, with the reduced axes removed.
 Tensor referenceReduce(Tensor input, std::vector<size_t> axes, ReductionOperation operation,
                        ScalarType outputType, ScalarType accumulatorType);
 
