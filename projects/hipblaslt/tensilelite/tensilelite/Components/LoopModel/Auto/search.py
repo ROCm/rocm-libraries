@@ -190,7 +190,12 @@ def _walks(state, free, rejected, examples):
       examples.setdefault("order", str(error))
       continue
     nest = tuple((name[0], extent) for name, extent in walk.axes if extent > 1)
-    if not nest or nest[-1][0] == "K":
+    if not nest:
+      rejected["order"] += 1
+      examples.setdefault("order", "the trip is one WMMA; the search currently picks only nests "
+                          "with M or N (extent > 1) innermost")
+      continue
+    if nest[-1][0] == "K":
       # The search currently does not pick K as the innermost axis: the innermost axis with
       # extent > 1 has to be M or N.
       rejected["order"] += 1
