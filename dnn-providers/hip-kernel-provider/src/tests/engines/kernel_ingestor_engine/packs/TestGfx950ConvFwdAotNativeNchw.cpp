@@ -351,6 +351,50 @@ KernelDefinition labelKernel(const std::string& tags, const std::string& archive
     return kernel;
 }
 
+// An NCHW-output twin (onchw<v>) serves an NCHW Y whose Ho*Wo its store width divides and
+// writes that Y in place: the engine stages NHWC copies of X and W only. It is refused on
+// an NHWC Y and where the width does not divide Ho*Wo; its base serves all of them, staging
+// Y too on an NCHW one.
+TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
+{
+    const std::string archive = "test_gfx950_conv_fwd_onchw.kpack";
+    fileTransposes(archive);
+    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto base = labelKernel("", archive);
+    const auto twin = labelKernel("-onchw4", archive);
+    const auto twin1 = labelKernel("-onchw1", archive);
+
+    // 2 x 64 x 16x16 -> 64, f3x3 s1 p1: X and Y 65536 bytes each, W 73728.
+    const auto shape = denseShape(64, 64, 16, 16);
+    constexpr size_t X_BYTES = 2U * 2 * 64 * 16 * 16;
+    constexpr size_t W_BYTES = 2U * 64 * 64 * 9;
+    constexpr size_t Y_BYTES = X_BYTES;
+    const auto nchw = fixtureOf(shape);
+    const auto nchwBound = matchesGraph(GFX950_CONV_FWD_AOT, nchw.context());
+    ASSERT_TRUE(nchwBound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nchw.context(), base, *nchwBound));
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin, *nchwBound));
+    EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, base),
+              X_BYTES + W_BYTES + Y_BYTES);
+    EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, twin), X_BYTES + W_BYTES);
+
+    // An NHWC Y (X and W NCHW): the twin would store NCHW data into it.
+    const auto nhwcY = fixtureOf(shape, {true, true, false});
+    const auto nhwcYBound = matchesGraph(GFX950_CONV_FWD_AOT, nhwcY.context());
+    ASSERT_TRUE(nhwcYBound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nhwcY.context(), base, *nhwcYBound));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, nhwcY.context(), twin, *nhwcYBound));
+    EXPECT_EQ(handler.workspaceBytes(nhwcY.context(), *nhwcYBound, twin), 0U);
+
+    // Ho*Wo 15*15: a 4-wide store would cross an image; a 1-wide one serves.
+    const auto odd = fixtureOf(denseShape(64, 64, 15, 15));
+    const auto oddBound = matchesGraph(GFX950_CONV_FWD_AOT, odd.context());
+    ASSERT_TRUE(oddBound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), base, *oddBound));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), twin, *oddBound));
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), twin1, *oddBound));
+}
+
 // A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
 // graph and ranked as a refusal: it stores NCHW at a width the engine cannot tell, so it
 // must not run as an NHWC-output kernel either.
