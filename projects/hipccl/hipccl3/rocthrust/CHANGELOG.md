@@ -14,6 +14,11 @@ Documentation for rocThrust available at
 
 * `thrust::tuple` and `thrust::pair` are now aliases for `hip::std::tuple` and `hip::std::pair`. `thrust::zip_iterator` now takes a `hip::std::tuple` as its iterator tuple. The old rocThrust 4.4.0 fallbacks have been removed, because libhipcxx 3.4 is now required.
 
+### Resolved issues
+
+* Fixed `thrust::normal_distribution` failing to compile when constructed in HIP device code. HIP builds now use the
+  `erfcinv`-based sampler again, as in rocThrust 4.7.0.
+
 ## rocThrust 5.1.0 for ROCm 10.3.0
 
 ### Added
