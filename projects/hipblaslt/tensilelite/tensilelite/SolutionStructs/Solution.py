@@ -96,7 +96,8 @@ from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType, isFusedA2A
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
-  b_rotate_reason as segBRotateReason, b_contiguous_reason as segBContiguousReason, \
+  b_rotate_reason as segBRotateReason, a_rotate_reason as segARotateReason, \
+  b_contiguous_reason as segBContiguousReason, \
   contiguous_mi_supported as segContiguousMISupported, \
   paired_buffer_reason as segPairedReason, paired_buffer_offsets as segPairedOffsets, \
   paired_buffer_layout_reason as segPairedLayoutReason, \
@@ -109,10 +110,34 @@ from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStor
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from ..GirContract import girFrameSupports
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
+from .Validators.LocalReadPrefetch import localReadPrefetchRejections
+from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, \
+                                 segmentInterleaveSplitRejection, waveTileSplitRejection
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
 from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+
+
+def _splitVectorWidthCap(state, tc):
+  """The widest VectorWidth `tc` may take under UseLoopModel, or None for no cap.
+
+  A TDMSplit that cuts `tc`'s M/N axis needs a vector to stay inside one region of the wave
+  tile, so the vector cannot be the whole wave tile: at most MIWaveTile / factor."""
+  if not state.get("UseLoopModel"):
+    return None
+  factor, axis = TDMSplit.split_of(state, tc)
+  if axis != TDMSplit.AXIS_MT or factor <= 1:
+    return None
+  return max(1, int(state["MIWaveTile"][0 if tc == "A" else 1]) // factor)
+
+
+def _capSplitVectorWidth(state, tc, vw):
+  """An auto-derived `vw`, halved until it fits `_splitVectorWidthCap`."""
+  cap = _splitVectorWidthCap(state, tc)
+  while cap is not None and vw > cap and vw > 1:
+    vw //= 2
+  return vw
 
 
 def _oneSidedMX(state):
@@ -609,7 +634,7 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
       or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
       or state["LDSSegmentInterleave"] in (1, 2) or state["LDSSegInterleaveOffsets"]
-      or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
+      or state.get("TDMSplit") or state.get("LDSSegmentBRotate") or state.get("LDSSegmentARotate")
       or decouplePGRBlocks(state)[0]):
     return None
   stride = state["LdsOffsetA_Blk"]
@@ -637,14 +662,20 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   epilogue runs) and the AmaxD reduction region [LdsBytesNoAmax, LdsNumBytes).
   An overlap rejects the solution rather than stopping kernel generation.
 
-  A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
-  padding included. The alignment round-up to LdsNumElementsAlignedB after
-  bank 1 is never written, and the append fallback may start inside it."""
+  Unpaired, bank 1 repeats bank 0 at LdsOffsetA_Blk, and a bank's data ends
+  where TDM stops writing B: LdsOffsetB + ldsNumBytesB, padding included. The
+  alignment round-up to LdsNumElementsAlignedB after bank 1 is never written,
+  and the append fallback may start inside it. Paired buffers interleave both
+  banks below pairedUsedBytes instead, so that whole range is checked."""
   start = state["LdsOffsetBias"]
   end = start + int(epilogueSize)
   stride = state["LdsOffsetA_Blk"]
   bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
   ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  segOffsets = state.get("LDSSegInterleaveOffsets") or {}
+  if segOffsets.get("pairedBuffers"):
+    # Paired buffers interleave both banks below pairedUsedBytes.
+    ranges = [("paired compute buffers", 0, segOffsets["pairedUsedBytes"])]
   ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
   for name, lo, hi in ranges:
     if start < hi and lo < end:
@@ -1908,6 +1939,11 @@ class Solution(collections.abc.Mapping):
       state["_ScheduleIterAlg"] = state["ScheduleIterAlg"]
       state["_StinkyTofuOptLevel"] = 0
 
+    # -1 leaves a split to LoopModelAutoSelect, which states it before deriving; alone it is 0.
+    for _side in ("A", "B"):
+      if int(state.get("TDMSplit" + _side, 0) or 0) == -1:
+        state["TDMSplit" + _side] = 0
+
     # Read, do not consume: the scalar stays in the state so an equal 0/1 pair keeps spelling
     # itself the way every kernel always has. It is normalized against the pair below.
     if state.get("TDMSplit", 0):
@@ -2037,31 +2073,10 @@ class Solution(collections.abc.Mapping):
       if state.get("StreamK", 0) != 0:
         return _ulm_reject(state, "StreamK")
 
-      # TDMSplit factors either the operand's free axis or its shared-K axis.
-      _split = TDMSplit.split_factors(state)
-      if _split is not None:
-        _aMT, _bMT, _aDU, _bDU = _split
-        for _tc, _wt, _n in (("A", state["MIWaveTile"][0], _aMT), ("B", state["MIWaveTile"][1], _bMT)):
-          try:
-            TDMSplit.factor_axis(_wt, _n, "MIWaveTile%s" % _tc)
-          except ValueError as exc:
-            reject(state, printRejectionReason, "UseLoopModel requires %s" % exc)
-            return
-
-          # Wave placement is a separate physical fact.  It controls which region aliases a read
-          # across waves, but never changes the split or inner axis extents.
-          _vw = state.get("VectorWidth%s" % _tc) or 1
-          try:
-            _span = max(1, min(_n, int(TDMSplit.wave_region_span(state, _tc)) or _n))
-          except Exception:
-            _span = _n
-          _per = _wt // _span if _span else _wt
-          if _n > 1 and (_wt % _span or _vw > _per):
-            reject(state, printRejectionReason,
-                   "UseLoopModel: VectorWidth%s=%d does not fit the physical TDMSplit wave span "
-                   "(MIWaveTile=%d / wave-region-span=%d = %d tile(s))"
-                   % (_tc, _vw, _wt, _span, _per))
-            return
+      _splitReason = waveTileSplitRejection(state)
+      if _splitReason is not None:
+        reject(state, printRejectionReason, _splitReason)
+        return
 
     # SwInstructionPrefetch (single-integer bitmask): explicit Absolute(2) is only supported on
     # gfx1250 non-Stream-K. Auto(-1) already resolves to Relative on Stream-K / non-gfx1250, so it
@@ -3604,6 +3619,13 @@ class Solution(collections.abc.Mapping):
                  "a pair. Put MX scales on both tensors or on neither, or use %s=0"
                  % (_oneSidedMXHead(state), key, state[key], key))
           return
+    if int(state.get("LoopModelAutoSelect", 0) or 0):
+      reject(state, printRejectionReason,
+             "LoopModelAutoSelect=%s is resolved only when BenchmarkProblems expands the forks, "
+             "before their Solutions are built; this Solution was built without that step (the "
+             "Ductile backend does). State the LoopModel parameters instead, or set "
+             "LoopModelAutoSelect=0" % state["LoopModelAutoSelect"])
+      return
     if dcpAutoSkip is None:
       # Re-derive pair-dependent scalar state from pristine input on each retry.
       pristine = copy.deepcopy(state) if pgrAutoPairRequested(state) else None
@@ -4604,6 +4626,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -4612,6 +4636,7 @@ class Solution(collections.abc.Mapping):
             optVW //= 2
         if state["ProblemType"]["Sparse"] == 1:
           state["VectorWidthA"] = max(findSparseVectorWidth(2, state["VectorWidthA"]), 1)
+        state["VectorWidthA"] = _capSplitVectorWidth(state, "A", state["VectorWidthA"])
       else:
         state["VectorWidthA"] = 1
 
@@ -4629,6 +4654,7 @@ class Solution(collections.abc.Mapping):
             optVW //= 2
         if state["ProblemType"]["Sparse"] == 2:
           state["VectorWidthB"] = max(findSparseVectorWidth(2, state["VectorWidthB"]), 1)
+        state["VectorWidthB"] = _capSplitVectorWidth(state, "B", state["VectorWidthB"])
       else:
         state["VectorWidthB"] = 1
 
@@ -4760,6 +4786,16 @@ class Solution(collections.abc.Mapping):
     if state["enableLDSTrB"] or state["enableGLTrB"]:
       state["VectorWidthB"] = 1
 
+    for tc in ("A", "B"):
+      cap = _splitVectorWidthCap(state, tc)
+      if cap is not None and state["VectorWidth%s" % tc] > cap:
+        reject(state, printRejectionReason,
+               "TDMSplit%s=1 cuts %s's M/N axis, so VectorWidth%s=%u cannot span the whole "
+               "MIWaveTile (%u): use at most %u, or -1"
+               % (tc, tc, tc, state["VectorWidth%s" % tc],
+                  state["MIWaveTile"][0 if tc == "A" else 1], cap))
+        return
+
     if state["ProblemType"]["Sparse"]:
       if not state["DirectToVgprSparseMetadata"]:
         state["VectorWidthMetadata"] = state["VectorWidthA"] if state["ProblemType"]["Sparse"] == 1 else state["VectorWidthB"]
@@ -4838,6 +4874,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -4846,6 +4884,7 @@ class Solution(collections.abc.Mapping):
             optVW //= 2
         if state["ProblemType"]["Sparse"]:
           state["VectorWidthA"] = 1
+        state["VectorWidthA"] = _capSplitVectorWidth(state, "A", state["VectorWidthA"])
       else:
         state["VectorWidthA"] = 1
     # VW adjustment for F32XEmu + TLU + SubIter
@@ -4876,6 +4915,7 @@ class Solution(collections.abc.Mapping):
             optVW //= 2
         if state["ProblemType"]["Sparse"]:
           state["VectorWidthB"] = 1
+        state["VectorWidthB"] = _capSplitVectorWidth(state, "B", state["VectorWidthB"])
       else:
         state["VectorWidthB"] = 1
     # VW adjustment for F32XEmu + TLU + SubIter
@@ -5320,6 +5360,10 @@ class Solution(collections.abc.Mapping):
     else:
       depthuList = [state["DepthU"]]
     index = [0]
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state[_rotateKey] == -1 and not (
+          tuple(state["ISA"]) == (12, 5, 0) and state["LDSSegmentInterleave"] == 1):
+        state[_rotateKey] = 0
     backupValues = []
     for key, value in state.items():
       if isinstance(value, int) and value < 0:
@@ -5846,6 +5890,29 @@ class Solution(collections.abc.Mapping):
 
   ########################################
   @staticmethod
+  def _rotateAutoCandidates(inputs):
+    rotateA, rotateB = inputs["LDSSegmentARotate"], inputs["LDSSegmentBRotate"]
+    if rotateA != -1 and rotateB != -1:
+      return None
+    order = [(1, 1), (1, 0), (0, 1), (0, 0)]
+    if list(inputs["MIWaveGroup"]) == [1, 2] and inputs.get("LocalSplitU", 1) == 2:
+      order = [(1, 0), (1, 1), (0, 1), (0, 0)]
+    return [(a, b) for a, b in order if rotateA in (-1, a) and rotateB in (-1, b)]
+
+  @staticmethod
+  def _capRotateVectorWidth(candidate, rotateA, rotateB):
+    for tc, idx, rotate in (("A", 0, rotateA), ("B", 1, rotateB)):
+      if rotate != 1 or not candidate.get("_inputVW%s_was_auto" % tc):
+        continue
+      wt = candidate["MIWaveTile"][idx]
+      vw = candidate["VectorWidth" + tc]
+      while vw > 1 and (wt % vw or wt // vw < 2):
+        vw //= 2
+      candidate["VectorWidth" + tc] = vw
+      if candidate["ProblemType"].get("MXBlock" + tc) and not candidate.get("DirectToVgpr" + tc):
+        candidate["VectorWidthMXS" + tc] = vw
+
+  @staticmethod
   def _selectLdsLayoutForDepthU(
       baseline, inputs, isa, bufferLoad, packedC0, packedC1,
       printRejectionReason, isaInfoMap, rocmVersion
@@ -5874,6 +5941,22 @@ class Solution(collections.abc.Mapping):
         candidate.update(retryInputs)
       return info, output.getvalue()
 
+    rotateCandidates = Solution._rotateAutoCandidates(inputs) if requested == 1 else None
+    if rotateCandidates:
+      for rotateA, rotateB in rotateCandidates:
+        candidate = copy.deepcopy(inputs)
+        candidate["DepthU"] = depthU
+        candidate["LDSSegmentARotate"] = rotateA
+        candidate["LDSSegmentBRotate"] = rotateB
+        Solution._capRotateVectorWidth(candidate, rotateA, rotateB)
+        _, candidateOutput = derive(candidate)
+        if candidate["Valid"]:
+          break
+      if candidate["Valid"]:
+        print2("LDSSegmentRotate=-1: selected LDSSegmentARotate=%d LDSSegmentBRotate=%d"
+               % (rotateA, rotateB))
+      return candidate, candidateOutput
+
     trial = copy.deepcopy(inputs)
     trial["DepthU"] = depthU
     trialInfo, trialOutput = derive(trial)
@@ -5885,6 +5968,7 @@ class Solution(collections.abc.Mapping):
     baseline["_WaveTileContiguousA"] = False
     baseline["_WaveTileContiguousB"] = False
     baseline["LDSSegmentBRotate"] = 0
+    baseline["LDSSegmentARotate"] = 0
     baseInfo, baseOutput = derive(baseline)
 
     # Auto considers only the original A-priority mapping, including WTCA.
@@ -5894,7 +5978,7 @@ class Solution(collections.abc.Mapping):
       return trial, trialOutput
 
     # Explicit B rotation cannot be satisfied by an interleave-off fallback.
-    if inputs["LDSSegmentBRotate"]:
+    if inputs["LDSSegmentBRotate"] or inputs.get("LDSSegmentARotate"):
       reason = "LDSSegmentBRotate requires active interleave; auto fallback is unavailable"
       reject(trial, False, reason)
       return trial, trialOutput + "\nreject: " + reason + "\n"
@@ -8070,41 +8154,11 @@ class Solution(collections.abc.Mapping):
                % ("+".join(_ldsTr), "+".join(_ldsTr)))
         return
 
-    if tdmFusedGroups(state):
-      _regions = {"A": TDMSplit.split_of(state, "A")[0], "B": TDMSplit.split_of(state, "B")[0]}
-      _mxBoth = bool(state["ProblemType"]["MXBlockA"] and state["ProblemType"]["MXBlockB"])
-      if _mxBoth:
-        _regions["MXSA"] = 1        # scales are never split — `TDMSplitA/B` name the data only
-        _regions["MXSB"] = 1
-      for _g in tdmFusedGroups(state):
-        _counts = {_m: _regions[_m] for _m in _g if _m in _regions}
-        # An unsplit member rides region 0 and is nulled for the rest of the walk, so {1, R} is
-        # supported; two different splits in one group still are not.
-        if len({_c for _c in _counts.values() if _c > 1}) > 1:
-          reject(state, printRejectionReason,
-                 "TDMFuse=%d groups %s into ONE cooperative tensor_load, but its members have "
-                 "DIFFERENT REGION COUNTS (%s) under TDMSplitA=%s/TDMSplitB=%s.  A fused movement "
-                 "walks one region sequence, so two members split DIFFERENT ways cannot pair "
-                 "by index (an unsplit member is fine -- it rides region 0).  Give the split "
-                 "members the same number of regions -- the two AXES may differ, TDMSplitA=1 with "
-                 "TDMSplitB=2 is two regions each and is allowed."
-                 % (state["TDMFuse"], "+".join(_g),
-                    ", ".join("%s=%d" % kv for kv in sorted(_counts.items())),
-                    state.get("TDMSplitA"), state.get("TDMSplitB")))
-          return
-
-    _quantumSplit = TDMSplit.split_factors(state)
-    if _quantumSplit is not None and (_quantumSplit[2] > 1 or _quantumSplit[3] > 1):
-      _mik = state["MatrixInstK"]
-      for _tc, _n in (("A", _quantumSplit[2]), ("B", _quantumSplit[3])):
-        if _n > 1 and (_mik <= 0 or (state["DepthU"] // _n) % _mik != 0):
-          reject(state, printRejectionReason,
-                 "TDMSplit%s=2 (DU split by %d) leaves %d unroll elements per storage region, "
-                 "which is not a multiple of MatrixInstK=%d.  A region is a separately packed LDS "
-                 "block, so a K slab straddling the boundary would need a per-lane region term "
-                 "that neither read path derives."
-                 % (_tc, _n, state["DepthU"] // _n, _mik))
-          return
+    for _splitRule in (fusedRegionRejection, duSplitQuantumRejection):
+      _splitReason = _splitRule(state)
+      if _splitReason is not None:
+        reject(state, printRejectionReason, _splitReason)
+        return
 
     _disableUnsupportedRuntimeStaggerU(state)
 
@@ -9188,15 +9242,9 @@ class Solution(collections.abc.Mapping):
     # AFTER both resolution points, so the final value is the one tested.  LDSSI's components
     # partition the FREE axis, so it can only express a free-axis split; a DU split's regions are
     # K-ranges inside a component and the segment stride is not their step.
-    _segSplit = TDMSplit.split_factors(state)
-    if state["LDSSegmentInterleave"] == 1 and _segSplit is not None \
-       and (_segSplit[2] > 1 or _segSplit[3] > 1):
-      reject(state, printRejectionReason,
-             "LDSSegmentInterleave=1 with a DU split (TDMSplitA=%d/TDMSplitB=%d) is not supported: "
-             "the interleave lays components out along the FREE axis, so its port/component "
-             "placement cannot express a reduction-axis partition and `tdmSplitLdsBoundary` would "
-             "return the component jump where the region step is the packed half-tile."
-             % (state.get("TDMSplitA", 0), state.get("TDMSplitB", 0)))
+    _splitReason = segmentInterleaveSplitRejection(state)
+    if _splitReason is not None:
+      reject(state, printRejectionReason, _splitReason)
       return
 
     if state["1LDSBuffer"]:
@@ -9224,6 +9272,11 @@ class Solution(collections.abc.Mapping):
       if _bRotReason is not None:
         reject(state, printRejectionReason, "LDSSegmentBRotate: %s" % _bRotReason)
         return
+    if state.get("LDSSegmentARotate"):
+      _aRotReason = segARotateReason(state)
+      if _aRotReason is not None:
+        reject(state, printRejectionReason, "LDSSegmentARotate: %s" % _aRotReason)
+        return
     # Derivation expands the TDMSplit shorthand into TDMSplitA/B and leaves the scalar in place.
     # Either spelling is a split; the paired layout does not support one.
     _tdmSplit = bool(state.get("TDMSplit")) or TDMSplit.any_split(state)
@@ -9233,7 +9286,10 @@ class Solution(collections.abc.Mapping):
     _pairedCapacityExceeded = False
     if state["LDSSegmentInterleave"] in (1, 2) and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
-      _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
+      if state["LDSSegInterleaveOffsets"].get("rotateAB"):
+        _pairedReason = "the LDSSegmentARotate layout is aligned only"
+      else:
+        _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
         _pairedOffsets = segPairedOffsets(state)
         _pairedCapacityExceeded = _pairedOffsets is None
@@ -9242,9 +9298,10 @@ class Solution(collections.abc.Mapping):
         state["LDSSegInterleaveOffsets"] = _pairedOffsets
         state["StoreSwapAddr"] = True
         ldsNumBytesAB = _pairedOffsets["pairedUsedBytes"]
-      elif state["LDSSegmentBRotate"] or _segRequested == 2 or (_segRequested == 1 and not isPersistent(state)):
+      elif state["LDSSegmentBRotate"] or state.get("LDSSegmentARotate") or _segRequested == 2 or (_segRequested == 1 and not isPersistent(state)):
         # WTCB always requires pairing, including on persistent kernels.
-        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else f"LDSSegmentInterleave={_segRequested}"
+        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else \
+          "LDSSegmentARotate" if state.get("LDSSegmentARotate") else f"LDSSegmentInterleave={_segRequested}"
         if _pairedCapacityExceeded:
           state["ValidDepthU"] = False  # A smaller DepthU may fit the paired buffers.
         reject(state, printRejectionReason, "%s requires paired LDS placement: %s" % (_parameter, _pairedReason))
@@ -9771,52 +9828,10 @@ class Solution(collections.abc.Mapping):
         if state["LoopIters"] % (state["PrefetchLocalRead"]+1) != 0:
           reject(state, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
 
-    if (not state.get("UseLoopModel", False)
-        and state["EnableMatrixInstruction"] and not state["ClusterLocalRead"] and state["PrefetchLocalRead"] == 2
-        and state["LoopIters"] >= 4 and state["ProblemType"]["MacDataTypeA"].numBytes() < 4
-        and state["ProblemType"]["MacDataTypeB"].numBytes() < 4):
-      reject(state, printRejectionReason, "PrefetchLocalRead=2 with ClusterLocalRead=0 and numByte<4 does not support LoopIters>=4")
-      return
-
-    # reject iterations are not enough to use wider local read
-    if state["EnableMatrixInstruction"] and state["PrefetchLocalRead"] > 0:
-      # Multiple = WLR-size / input-size = how many iters could be covered by one WLR ?
-      wlrMultiple = state["LocalReadVectorWidthA"]//state["MIInputPerThreadA"]
-      # NOTE: wlrmultiple can be 0 for new MFMA
-      if not state["ProblemType"]["Sparse"] and not state["UseF32XEmulation"] and not((state["ProblemType"]["DataType"].is8bitFloat() or state["ProblemType"]["DataTypeA"].is8bitFloat()) and (state["MatrixInstK"] in [64, 128,])) and (not isaInfoMap[isa].asmCaps["HasWMMA_V3"]):
-        if wlrMultiple == 0:
-          reject(state, printRejectionReason, "LocalReadVectorWidthA %u is less than MIInputA" % (state["LocalReadVectorWidthA"]))
-          return
-      # for example, if the original ds_read is b32...
-      #   1. if LoopIters = 5 (b32 x 5 times), WLR-Multiple = 2 (b64), then we can fit the WLR
-      #   2. if LoopIters = 2 (b32 x 2 times), WLR-Multiple = 4 (b128), this is not allowed
-      #   3. if LoopIters = 2 (b32 x 2 times), WLR-Multiple = 2 (b64), this is allowed
-      if wlrMultiple and state["LoopIters"] % wlrMultiple != 0:
-        reject(state, printRejectionReason, "LocalReadVectorWidthA %u cannot be distributed evenly, LoopIters %u should be divisible by WLR-Multiple %u" \
-          % (state["LocalReadVectorWidthA"], state["LoopIters"], wlrMultiple))
-
-      if state["LoopIters"] - (state["PrefetchLocalRead"] * wlrMultiple) < 0 :
-        reject(state, printRejectionReason, "with PrefetchLocalRead %u LoopIters %u LocalReadVectorWidthA %u, not enough LoopIters to prefetch %ux%u iterations, " \
-          % (state["PrefetchLocalRead"],state["LoopIters"],state["LocalReadVectorWidthA"], state["PrefetchLocalRead"] , wlrMultiple) )
-
-      # Multiple = WLR-size / input-size = how many iters could be covered by one WLR ?
-      wlrMultiple = state["LocalReadVectorWidthB"]//state["MIInputPerThreadB"]
-      # NOTE: wlrmultiple can be 0 for new MFMA
-      if not state["ProblemType"]["Sparse"] and not state["UseF32XEmulation"] and not((state["ProblemType"]["DataType"].is8bitFloat() or state["ProblemType"]["DataTypeB"].is8bitFloat()) and (state["MatrixInstK"] in [64, 128,])) and (not isaInfoMap[isa].asmCaps["HasWMMA_V3"]):
-        if wlrMultiple == 0:
-          reject(state, printRejectionReason, "LocalReadVectorWidthB %u is less than MIInputB" % (state["LocalReadVectorWidthB"]))
-          return
-      # for example, if the original ds_read is b32...
-      #   1. if LoopIters = 5 (b32 x 5 times), WLR-Multiple = 2 (b64), then we can fit the WLR
-      #   2. if LoopIters = 2 (b32 x 2 times), WLR-Multiple = 4 (b128), this is not allowed
-      #   3. if LoopIters = 2 (b32 x 2 times), WLR-Multiple = 2 (b64), this is allowed
-      if wlrMultiple and state["LoopIters"] % wlrMultiple != 0:
-        reject(state, printRejectionReason, "LocalReadVectorWidthB %u cannot be distributed evenly, LoopIters %u should be divisible by WLR-Multiple %u" \
-          % (state["LocalReadVectorWidthB"], state["LoopIters"], wlrMultiple))
-
-      if state["LoopIters"] - (state["PrefetchLocalRead"] * wlrMultiple) < 0 :
-        reject(state, printRejectionReason, "with PrefetchLocalRead %u LoopIters %u LocalReadVectorWidthB %u, not enough LoopIters to prefetch %ux%u iterations, " \
-          % (state["PrefetchLocalRead"],state["LoopIters"],state["LocalReadVectorWidthB"], state["PrefetchLocalRead"] , wlrMultiple) )
+    for reason, stop in localReadPrefetchRejections(state, isaInfoMap[isa].asmCaps["HasWMMA_V3"]):
+      reject(state, printRejectionReason, reason)
+      if stop:
+        return
 
     # Only the gfx1250 MX scale-VGPR interleave reads MXScaleVgprInterleaveExtraVgpr.
     if state["MXScaleVgprInterleaveExtraVgpr"] and not (
@@ -10152,7 +10167,8 @@ class Solution(collections.abc.Mapping):
     if state.get("UseLoopModel", False):
       for _perOperand in ("PrefetchLocalRead", "ClusterLocalRead"):
         for _side in ("A", "B"):
-          if int(state.get(_perOperand + _side, -1) or -1) == -1:
+          _stated = state.get(_perOperand + _side)
+          if _stated is None or int(_stated) == -1:
             state[_perOperand + _side] = state[_perOperand]
 
     # The bool spells only an equal 0/1 pair; any other pair has no scalar form and is named
