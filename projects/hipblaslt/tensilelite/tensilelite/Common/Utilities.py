@@ -60,6 +60,17 @@ def isSubtileMultiDU(kernel) -> bool:
     return kernel.get("_DepthUA", du) < du or kernel.get("_DepthUB", du) < du
 
 
+# Largest LdsBlockSizePerPad (bytes) the TDM pad_interval field can encode.
+TDM_PAD_INTERVAL_LIMIT = 1024
+
+def isSubtileIterateMode(state, tc):
+    """True when subtile DepthU * bpeGR exceeds the 1024B pad_interval HW limit."""
+    return (state.get("UseSubtileImpl", False)
+            and state.get("enableTDM%s" % tc, False)
+            and state["DepthU"] * state["ProblemType"]["DataType%s" % tc].numBytes()
+                > TDM_PAD_INTERVAL_LIMIT)
+
+
 def lsuStoreFromVgpr(kernel) -> bool:
     """True when a subtile LocalSplitU reduction hands the store VGPRs.
 

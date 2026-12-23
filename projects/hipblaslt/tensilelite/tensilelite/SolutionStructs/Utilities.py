@@ -26,17 +26,8 @@ import sys
 import math
 
 from ..Common.DataType import DataType
+from ..Common.Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode
 from rocisa.enum import DataTypeEnum
-
-# Largest LdsBlockSizePerPad (bytes) the TDM pad_interval field can encode.
-TDM_PAD_INTERVAL_LIMIT = 1024
-
-def isSubtileIterateMode(state, tc):
-    """True when subtile DepthU * bpeGR exceeds the 1024B pad_interval HW limit."""
-    return (state.get("UseSubtileImpl", False)
-            and state.get("enableTDM%s" % tc, False)
-            and state["DepthU"] * state["ProblemType"]["DataType%s" % tc].numBytes()
-                > TDM_PAD_INTERVAL_LIMIT)
 
 
 def getMiInputType(kernel: dict):
