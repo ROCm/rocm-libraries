@@ -380,21 +380,21 @@ struct K32Mfma
         return f;
     }
 
-    /* The operand of an <8 x 16-bit> fragment. */
+    /* The operand of an <8 x 16-bit> fragment: its halves as the two 64-bit
+     * words of the vector, each bitcast to <4 x 16-bit>. */
     Frag operand(rocke_dwg::V v) const
     {
+        Frag f;
         if(native)
         {
-            Frag f;
             f.lo = v;
             return f;
         }
-        rocke_dwg::V el[8];
-        for(int i = 0; i < 8; ++i)
-        {
-            el[i] = rocke_b_vec_extract(b, v, i);
-        }
-        return pack(el);
+        rocke_dwg::V words = rocke_b_vec_bitcast(b, v, rocke_vector_type(b, rocke_i64(), 2));
+        const rocke_type_t* half = rocke_vector_type(b, io, 4);
+        f.lo = rocke_b_bitcast(b, rocke_b_vec_extract(b, words, 0), half);
+        f.hi = rocke_b_bitcast(b, rocke_b_vec_extract(b, words, 1), half);
+        return f;
     }
 
     rocke_dwg::V operator()(const Frag& a, const Frag& bv, rocke_dwg::V acc) const

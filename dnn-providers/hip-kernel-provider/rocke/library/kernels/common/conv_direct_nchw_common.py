@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Optional, Tuple
 
-from rocke.core.ir import IRBuilder, Value
+from rocke.core.ir import I64, IRBuilder, Value, VectorType
 from rocke.helpers.grid import NUM_XCDS_GFX942, NUM_XCDS_GFX950
 from rocke.helpers.spec import ceil_div
 from rocke.helpers.split_k import num_cus
@@ -329,10 +329,14 @@ class K32Mfma:
         )
 
     def operand(self, v: Value):
-        """The operand of an ``<8 x 16-bit>`` fragment."""
+        """The operand of an ``<8 x 16-bit>`` fragment: its halves as the two
+        64-bit words of the vector, each bitcast to ``<4 x 16-bit>``."""
         if self.native:
             return v
-        return self.pack([self.b.vec_extract(v, i) for i in range(8)])
+        b = self.b
+        words = b.vec_bitcast(v, VectorType(I64, 2))
+        half = VectorType(self.io, 4)
+        return tuple(b.bitcast(b.vec_extract(words, i), half) for i in range(2))
 
     def __call__(self, a, bv, acc: Value) -> Value:
         if self.native:
