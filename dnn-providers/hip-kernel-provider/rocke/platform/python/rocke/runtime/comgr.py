@@ -89,6 +89,17 @@ class ComgrOutOfMemory(ComgrProcessDied):
 # bound early instead of letting it take the host's memory.
 FRESH_PROCESS_MEMORY_CAP_BYTES = 4 * 1024**3
 
+# Names the directory of the opt-in on-disk code-object cache
+# (:mod:`.hsaco_cache`); unset or empty, that module is not imported and every
+# compile runs as without it.
+HSACO_CACHE_ENV = "ROCKE_HSACO_CACHE"
+
+
+def _hsaco_cache_requested() -> bool:
+    """Whether ``ROCKE_HSACO_CACHE`` names a directory: only then is
+    :mod:`.hsaco_cache` imported and consulted."""
+    return bool(os.environ.get(HSACO_CACHE_ENV, "").strip())
+
 
 def _load_lib() -> ctypes.CDLL:
     # Pair the loader with ``hip_module._load_lib`` so the two halves of
@@ -825,6 +836,9 @@ def _build_in_fresh_process(
     # The parent's own checks first: the same library, the same flavor gate.
     _assert_ir_flavor_matches_lib(ir_text)
     env = comgr_child_env()
+    # The parent looks the object up in and stores it to the code-object cache
+    # (hsaco_cache), under the fresh-process key; the child only compiles.
+    env.pop(HSACO_CACHE_ENV, None)
     pkg_root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
@@ -1000,8 +1014,30 @@ def build_hsaco_from_llvm_ir(
 
     A ``-mllvm`` option the loaded compiler does not accept raises before
     COMGR is called (:func:`require_options_accepted`).
+
+    With ``ROCKE_HSACO_CACHE=<dir>`` the object is looked up in and stored to
+    an on-disk cache keyed by the IR, the target, the options and the loaded
+    compiler (:mod:`rocke.runtime.hsaco_cache`); a hit returns zero timings.
     """
     require_options_accepted(options, needed_by="this COMGR compile")
+    if _hsaco_cache_requested():
+        from .hsaco_cache import cached_build
+
+        return cached_build(
+            (ir_text,),
+            isa=isa,
+            options=list(options or ["-O3"]),
+            fresh_process=fresh_process,
+            linked=False,
+            build=lambda: _build_one(ir_text, isa, options, fresh_process),
+        )
+    return _build_one(ir_text, isa, options, fresh_process)
+
+
+def _build_one(
+    ir_text: str, isa: str, options: Optional[List[str]], fresh_process: bool
+) -> Tuple[bytes, ComgrTimings]:
+    """:func:`build_hsaco_from_llvm_ir` after its option check, uncached."""
     if fresh_process:
         options = list(options or ["-O3"])
         return _build_in_fresh_process(ir_text, isa=isa, options=options)
@@ -1025,7 +1061,8 @@ def build_hsaco_from_llvm_modules(
     Internal-linkage globals (rocKE's LDS pools) are renamed by the linker
     when two modules spell the same name; two external definitions of one
     name -- two kernels sharing a symbol -- fail the link. ``options`` are
-    checked as in :func:`build_hsaco_from_llvm_ir`.
+    checked, and ``ROCKE_HSACO_CACHE`` honoured, as in
+    :func:`build_hsaco_from_llvm_ir`.
     """
     ir_texts = tuple(ir_texts)
     if len(ir_texts) < 2:
@@ -1034,6 +1071,17 @@ def build_hsaco_from_llvm_modules(
             "build_hsaco_from_llvm_ir for one"
         )
     require_options_accepted(options, needed_by="this COMGR compile")
+    if _hsaco_cache_requested():
+        from .hsaco_cache import cached_build
+
+        return cached_build(
+            ir_texts,
+            isa=isa,
+            options=list(options or ["-O3"]),
+            fresh_process=False,
+            linked=True,
+            build=lambda: _build_hsaco(ir_texts, isa=isa, options=options),
+        )
     return _build_hsaco(ir_texts, isa=isa, options=options)
 
 

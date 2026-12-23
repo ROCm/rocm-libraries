@@ -46,9 +46,7 @@ pack (``ConvDgradAotGeometry.hpp``) ports; the two are compared by
 from __future__ import annotations
 
 import functools
-import itertools
 import json
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import ClassVar
@@ -1661,70 +1659,12 @@ def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
     return _common_launch_values(conv_args, bytes_, omit=("sub_gemm_buf",), **extra)
 
 
-def _covered(extent: int, runs) -> bool:
-    """Whether the ``(offset, stride, count, width)`` runs -- ``width`` consecutive
-    positions from each of ``offset + stride * t``, ``t < count`` -- cover every
-    position in ``[0, extent)``.
-
-    Decided from the runs alone, in time and memory independent of ``extent``. Inside
-    its span ``[offset, offset + stride * (count - 1) + width)`` a run covers exactly
-    the positions ``p`` with ``(p - offset) % stride < width``. The span ends cut
-    ``[0, extent)`` into segments, each under a fixed set of runs whose union repeats
-    with the lcm of their strides, so one period of a segment (or the whole segment,
-    if shorter) decides it. ``coversExtent`` in Gfx950ConvDgradGeometry.hpp is the
-    C++ twin.
-    """
-    spans = []  # (lo, hi, offset, period, width)
-    for offset, stride, count, width in runs:
-        if count <= 0 or width <= 0:
-            continue
-        if stride < 0:
-            offset, stride = offset + stride * (count - 1), -stride
-        hi = offset + stride * (count - 1) + width
-        if count == 1 or stride <= width:
-            spans.append((offset, hi, offset, 1, 1))
-        else:
-            spans.append((offset, hi, offset, stride, width))
-    cuts = {0, extent}
-    for lo, hi, *_ in spans:
-        cuts.update(min(max(v, 0), extent) for v in (lo, hi))
-    cuts = sorted(cuts)
-    for a, b in itertools.pairwise(cuts):
-        active = [s for s in spans if s[0] <= a and b <= s[1]]
-        period = 1
-        for _, _, _, stride, _ in active:
-            period = math.lcm(period, stride)
-            if period >= b - a:
-                break
-        for pos in range(a, min(b, a + period)):
-            if not any((pos - o) % st < w for _, _, o, st, w in active):
-                return False
-    return True
-
-
-def _dx_fully_written(problem: ConvProblem, sub_gemms, patch: bool) -> bool:
-    """Whether the implicit-GEMM kernel stores every dX element of ``problem``.
-
-    A tilde record stores dX rows ``d_h_offset + d_h_stride * t`` (``t <
-    h_tilde_slice``) by columns ``d_w_offset + d_w_stride * t`` (``t <
-    w_tilde_slice``), every pixel of that grid -- a pixel whose taps all fall outside
-    dY still stores the zero it sums to. Which records exist depends on each axis'
-    tilde residue alone, and every record of one residue has the same row (column)
-    set, so the records cover the rectangle exactly when the union of their rows
-    covers ``[0, Hi)`` and the union of their columns ``[0, Wi)``. A strided problem
-    whose filter misses a residue (a 1x1 filter at stride 2) leaves rows unwritten.
-
-    A patch kernel's one record stores a whole ``Y x X`` patch from each of its
-    pixels: it covers dX when the stride equals the filter and divides the extent.
-    """
-    width_h, width_w = (problem.Y, problem.X) if patch else (1, 1)
-    rows = [
-        (sg.d_h_offset, sg.d_h_stride, sg.h_tilde_slice, width_h) for sg in sub_gemms
-    ]
-    cols = [
-        (sg.d_w_offset, sg.d_w_stride, sg.w_tilde_slice, width_w) for sg in sub_gemms
-    ]
-    return _covered(problem.Hi, rows) and _covered(problem.Wi, cols)
+#: Whether runs of positions cover an extent, and whether an implicit-GEMM kernel's
+#: records store every dX element (the plan's ``zero_dx``). Both live with the kernel
+#: in the kernels layer, where the dispatcher (which may not import builders) reads
+#: them for its own plan's ``zero_outputs``.
+_covered = _dgrad.runs_cover_extent
+_dx_fully_written = _dgrad.dgrad_dx_fully_written
 
 
 def conv_dgrad_aot_batch_chunks(

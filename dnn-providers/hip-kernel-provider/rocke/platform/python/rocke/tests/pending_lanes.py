@@ -955,9 +955,41 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_instance_health.py",
+        "it compiles every conv catalog instance for every arch (about 3,200 "
+        "compiles): it runs only in rocke_library_conv_instance_health_pytest, a "
+        "comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_blocks_tooling.py",
+        "the conv block benchmark tooling checks run only in "
+        "rocke_library_conv_blocks_tooling_pytest, a comprehensive-tier entry, "
+        "until their time is recorded for the standard tier",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_instance_allocation.py",
+        "it compiles every kernel of every conv catalog instance's launch plan "
+        "for every arch (about 3,900 compiles, each in a child process): it runs "
+        "only in rocke_library_conv_instance_allocation_pytest, a "
+        "comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_gfx950_wip_cells_numeric.py",
         "it builds about 900 conv kernels and needs gfx950: it runs only in "
         "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_instance_numeric.py",
+        "it builds and launches every conv catalog instance: it runs only in "
+        "rocke_library_conv_instance_gpu_pytest, a comprehensive-tier entry",
         _LIBRARY,
         whole_file=True,
     ),

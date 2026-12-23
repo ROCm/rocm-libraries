@@ -116,7 +116,9 @@ order -- each one's identity, launch geometry, kernarg signature and buffers
 the MFMA direct dgrad first runs the weight transforms named in its spec's
 ``helpers``, a split-C direct forward instance runs the reduction named there
 after it (into ``y`` from an fp32 workspace), and implicit-GEMM dgrad reads a
-tilde sub-GEMM table the caller uploads. Implicit-GEMM instances run a
+tilde sub-GEMM table the caller uploads and, where its records leave dX rows
+or columns unwritten, has the caller zero dX first
+(:attr:`ConvLaunchPlan.zero_outputs`). Implicit-GEMM instances run a
 convolution whose width folds into its channels (a patch embedding) folded.
 """
 
@@ -1524,12 +1526,16 @@ class ConvLaunchPlan:
     sub_gemm_table: tuple[int, ...] = ()
     num_sub_gemms: int = 0
     zero_workspaces: tuple[str, ...] = ()
-    #: The output buffers a plan accumulates into, which the caller must zero
-    #: before its first launch, like ``zero_workspaces``: ``dw`` of an
-    #: implicit-GEMM wgrad instance built with the atomic split-K epilogue
-    #: (catalog ``split_k > 1``) or launched at a degree above 1, and of an
-    #: unfolded direct wgrad kernel that adds fp32 into it. Every other plan
-    #: writes its outputs whole.
+    #: The output buffers a plan does not write whole, which the caller must
+    #: zero before its first launch, like ``zero_workspaces``. One it
+    #: accumulates into: ``dw`` of an implicit-GEMM wgrad instance built with
+    #: the atomic split-K epilogue (catalog ``split_k > 1``) or launched at a
+    #: degree above 1, and of an unfolded direct wgrad kernel that adds fp32
+    #: into it. One it stores only part of: ``dx`` of an implicit-GEMM dgrad
+    #: instance on a problem whose sub-GEMM records leave dX rows or columns
+    #: out (:func:`kernels.common.conv_implicit_gemm_dgrad.dgrad_dx_fully_written`:
+    #: a stride past the filter, a patch embedding with gaps or an edge),
+    #: where the gradient is zero. Every other plan writes its outputs whole.
     zero_outputs: tuple[str, ...] = ()
     #: The resolved split-K degree of an implicit-GEMM wgrad plan (a runtime
     #: value, never baked into an instance's binary identity, so it rides on
@@ -1683,15 +1689,25 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         )
         if spec.direction != "dgrad":
             return ConvLaunchPlan((step(args),))
-        from kernels.common.conv_implicit_gemm_dgrad import pack_sub_gemm_buffer
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            dgrad_dx_fully_written,
+            pack_sub_gemm_buffer,
+        )
 
         sub_gemms = list(_sub_gemms(ident, req))
+        # The records store the dX rows and columns they map to and no others:
+        # a strided problem whose filter misses a residue, or a patch kernel
+        # whose patches leave gaps or an edge, leaves the rest for the caller
+        # to zero -- the packaged plan's ``zero_dx``
+        # (builders.common.convolution_backward_data), decided by the same rule.
+        whole = dgrad_dx_fully_written(_gemm_problem(req), sub_gemms, ident.patch)
         return ConvLaunchPlan(
             (step(args),),
             sub_gemm_table=tuple(
                 pack_sub_gemm_buffer(sub_gemms, ident.tile_m, ident.tile_n)
             ),
             num_sub_gemms=len(sub_gemms),
+            zero_outputs=() if whole else ("dx",),
         )
     problem, _ = _direct_problem(req)
     if not spec.helpers:

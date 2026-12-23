@@ -16,7 +16,14 @@ from __future__ import annotations
 
 import operator
 
-__all__ = ["WAVE_LANES", "IntegerThread", "base_pointer", "path_walk", "walk_ops"]
+__all__ = [
+    "WAVE_LANES",
+    "BlockValues",
+    "IntegerThread",
+    "base_pointer",
+    "path_walk",
+    "walk_ops",
+]
 
 WAVE_LANES = 64
 _U32 = 0xFFFFFFFF
@@ -70,27 +77,80 @@ _PREDICATES = {
 }
 
 
+class BlockValues:
+    """What the threads of one workgroup share while they are walked one by one:
+    the Values none of them computes from its thread id (kernel parameters, block
+    ids, induction variables and the ops between them), each kept per value of the
+    induction variables it reads. Pass one to every :class:`IntegerThread` of a
+    workgroup, and only of that workgroup, to compute those values once for it."""
+
+    def __init__(self):
+        # (id(Value), induction variable values) -> value
+        self.values = {}
+        # id(Value) -> (reads a thread id, ids of the loops whose induction
+        # variables it reads); a property of the IR, so of every thread.
+        self.reads = {}
+
+
 class IntegerThread:
     """The integer Values of one thread of one workgroup: kernel parameters, block
     and thread ids, the induction variables of the loops being walked, and the
     integer ops between them. Anything else on an address path fails the test with
-    its op name, so the walk never guesses."""
+    its op name, so the walk never guesses.
 
-    def __init__(self, params, block, tid):
+    With ``shared``, the :class:`BlockValues` of the thread's workgroup, a value is
+    kept with the induction variable values it was computed at, so a loop's next
+    iteration recomputes only what reads its induction variable, and the values
+    that read no thread id are computed once for the workgroup. Without it, every
+    value is recomputed after an induction variable changes."""
+
+    def __init__(self, params, block, tid, shared=None):
         self._params, self._block, self._tid = params, block, tid
         self._ivs = {}
         self._memo = {}
+        self._shared = shared
 
     def set_iv(self, loop, value):
         self._ivs[id(loop)] = value
-        self._memo.clear()
+        if self._shared is None:
+            self._memo.clear()
 
     def value(self, v, tid=None):
         tid = self._tid if tid is None else tid
-        key = (id(v), tid)
-        if key not in self._memo:
-            self._memo[key] = self._compute(v, tid)
-        return self._memo[key]
+        if self._shared is None:
+            memo, key = self._memo, (id(v), tid)
+        else:
+            reads_tid, loops = self._reads(v)
+            ivs = tuple(self._ivs[loop] for loop in loops)
+            if reads_tid:
+                memo, key = self._memo, (id(v), tid, ivs)
+            else:
+                memo, key = self._shared.values, (id(v), ivs)
+        if key not in memo:
+            memo[key] = self._compute(v, tid)
+        return memo[key]
+
+    def _reads(self, v):
+        """Whether ``v`` reads a thread id, and the ids of the loops whose induction
+        variables it reads, in a fixed order: the inputs :meth:`_compute` takes."""
+        reads = self._shared.reads.get(id(v))
+        if reads is None:
+            op = v.op
+            if op is None or op.name in ("arith.constant", "gpu.block_id"):
+                reads = (False, ())
+            elif op.name in ("gpu.thread_id", "tile.lane_id"):
+                reads = (True, ())
+            elif op.name == "scf.for":
+                reads = (False, (id(op),))
+            else:
+                tid, loops = op.name == "tile.readfirstlane", {}
+                for operand in op.operands:
+                    operand_tid, operand_loops = self._reads(operand)
+                    tid = tid or operand_tid
+                    loops.update(dict.fromkeys(operand_loops))
+                reads = (tid, tuple(loops))
+            self._shared.reads[id(v)] = reads
+        return reads
 
     def _compute(self, v, tid):
         op = v.op

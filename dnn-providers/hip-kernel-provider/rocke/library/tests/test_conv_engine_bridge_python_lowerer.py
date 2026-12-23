@@ -65,9 +65,16 @@ from kernels.common.img2col import Img2ColSpec
 from kernels.conv import engine_bridge as eb
 from rocke.core import backend as bk
 from rocke.core import lower_llvm
+from rocke.tests.lanes import BUILD_VARIANT, skip_until, skip_until_reason
 
 _HAS_ENGINE = importlib.util.find_spec("rocke_library_engine") is not None
-_SKIP = "" if _HAS_ENGINE else "rocke_library_engine extension not importable"
+_SKIP = (
+    ""
+    if _HAS_ENGINE
+    else skip_until_reason(
+        BUILD_VARIANT, reason="rocke_library_engine extension not importable"
+    )
+)
 
 
 def _p(
@@ -374,7 +381,10 @@ class TestPyFnIsPythonOnly(unittest.TestCase):
                     except ValueError as exc:
                         if not _needs_llvm23(exc):
                             raise
-                        self.skipTest(f"{label}: needs LLVM flavor llvm23 ({exc})")
+                        skip_until(
+                            BUILD_VARIANT,
+                            reason=f"{label}: needs LLVM flavor llvm23 ({exc})",
+                        )
                 self.assertEqual(res.backend, "python")
                 self.assertTrue(res.llvm_text)
                 self.assertTrue(res.ir_text)
@@ -417,7 +427,10 @@ class TestBothRunsBothLowerers(unittest.TestCase):
                     except ValueError as exc:
                         if not _needs_llvm23(exc):
                             raise
-                        self.skipTest(f"{label}: needs LLVM flavor llvm23 ({exc})")
+                        skip_until(
+                            BUILD_VARIANT,
+                            reason=f"{label}: needs LLVM flavor llvm23 ({exc})",
+                        )
                 self.assertEqual(len(py_calls), 1)
                 self.assertEqual(len(cpp_calls), 1, cpp_calls)
                 self.assertEqual(res.backend, "both")

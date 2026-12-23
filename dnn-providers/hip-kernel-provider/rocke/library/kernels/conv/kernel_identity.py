@@ -262,8 +262,11 @@ class KernelIdentity:
     @functools.cached_property
     def _stable_digest(self) -> str:
         """The digest :meth:`stable_hash` returns, computed once: an identity is
-        immutable, and the sweeps and caches ask for it many times."""
-        fields = asdict(self)
+        immutable, and the sweeps and caches ask for it many times. The fields
+        are read directly rather than through ``asdict``, whose recursive copy of
+        each value costs more than the hash: every field is a scalar, so the JSON
+        payload is the same."""
+        fields = {name: getattr(self, name) for name in _IDENTITY_FIELD_NAMES}
         # Left out at its "no scratch" value so identities that predate the
         # field keep their hash (and their cache entries).
         if not fields["ws_replicas"]:
@@ -336,6 +339,11 @@ class KernelIdentity:
         # unknown flavor; "" never equals the current one, so it never matches.
         kw.setdefault("llvm_flavor", "")
         return cls(**kw)
+
+
+#: :class:`KernelIdentity`'s field names, in declaration order, which
+#: :meth:`KernelIdentity.stable_hash` hashes.
+_IDENTITY_FIELD_NAMES = tuple(f.name for f in dataclasses.fields(KernelIdentity))
 
 
 # ---------------------------------------------------------------------------

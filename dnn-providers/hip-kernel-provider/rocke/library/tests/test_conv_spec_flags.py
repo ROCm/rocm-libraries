@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from rocke.helpers.spec import annotated_bool_fields
+from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
 from kernels.common._conv_implicit_gemm_common import ConvProblem
 from kernels.common.conv_direct_dw_wgrad import DwWgradLdsSpec
@@ -166,7 +167,10 @@ _CPP_CASES = [
 ]
 
 
-@pytest.mark.skipif(_ENGINE is None, reason="rocke_library_engine is not built")
+@pytest.mark.skipif(
+    _ENGINE is None,
+    reason=skip_until_reason(BUILD_VARIANT, reason="rocke_library_engine is not built"),
+)
 @pytest.mark.parametrize("owner, flag", _CPP_CASES)
 @pytest.mark.parametrize("value", ["false", 1], ids=["str", "one"])
 def test_the_cpp_binding_refuses_a_flag_that_is_not_a_bool(owner, flag, value):

@@ -161,6 +161,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_library_layering.py"
     "test_aot_launch_zeroing.py"
     "test_batched_timing.py"
+    "test_conv_health_measured.py"
     "test_conv_fill.py"
     "test_capability_keys.py"
     "test_module_cache.py"
@@ -186,7 +187,9 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_wgrad_small_k.py"
     "test_fwd_merge_window.py"
     "test_kernel_label.py"
-    "test_gfx1250_conv_fwd_aot_packaging.py")
+    "test_gfx1250_conv_fwd_aot_packaging.py"
+    "test_conv_check.py"
+    "test_conv_coverage.py")
 # pytest-timeout applies per test item and is intentionally well below the
 # CTest limit so a hung import or structural check produces pytest diagnostics.
 # CTest remains the hard backstop for collection, cumulative runtime, and
@@ -210,6 +213,40 @@ rocke_library_pytest_entry(rocke_library_conv_exhaustive_pytest
   LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# L1 of the conv evidence ladder: every instance of every conv catalog, for
+# every arch, builds, compiles and fits its static budgets (LDS within the
+# arch's capacity, no spill or scratch beyond the loaded compiler's recorded
+# allowance, a workgroup resident per compute unit); one item per instance,
+# about 3,200 compiles. Scheduled CI only (the comprehensive tier). Linux only,
+# as the other entries that need the compiler tools.
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_conv_instance_health_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_conv_instance_health_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_conv_instance_health.py
+    ARGUMENTS -v -rs --timeout=300
+    LABELS ckc python conv host comprehensive full
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
+
+# Every instance of every conv catalog, for every arch: the loaded compiler
+# reloads from a scalar spill slot only what it stored there (each kernel of
+# the instance's launch plan is compiled once more with the allocator's machine
+# code printed; one item per instance). The check is trusted only on the
+# compiler builds recorded beside the health budgets, and skips on any other.
+# Scheduled CI only (the comprehensive tier). Linux only, as the entry above.
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_conv_instance_allocation_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_conv_instance_allocation_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_conv_instance_allocation.py
+    ARGUMENTS -v -rs --timeout=900
+    LABELS ckc python conv host comprehensive full
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
+
 # Library host unit tests that belong to no operator family: the shared
 # dispatch helpers (rocke.dispatch.core), the benchmarks' early-stop rule and
 # the occupancy calibration tool's parse/compare logic. No GPU, no compiler.
@@ -222,6 +259,17 @@ rocke_library_pytest_entry(rocke_library_host_pytest
   TESTS ${_ROCKE_LIBRARY_HOST_TESTS}
   ARGUMENTS -v -rs --timeout=30
   LABELS ckc python host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# The conv block benchmark tooling (benchmarks/common/conv_blocks): every block
+# calls the shared helpers it names, the LDS floor's addresses are conflict free
+# in the arch LDS model, the references and the verdict rules. No GPU, no
+# compiler, under a second. Scheduled CI only (the comprehensive tier) until its
+# time is recorded for both operating systems.
+rocke_library_pytest_entry(rocke_library_conv_blocks_tooling_pytest
+  TESTS test_conv_blocks_tooling.py
+  ARGUMENTS -v -rs --timeout=30
+  LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # The forward AOT-packaging cross-check gets its own entry: it samples far more of
@@ -1292,10 +1340,23 @@ rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
 
 # GPU numerics of the gfx950-only cells of the conv AOT grids (the direct
 # GFX950_EXTRA_CELLS, the windowed depthwise dense twins, the width-8 and
-# chiplet_swizzle patch dgrads): about 900 compiles. Scheduled CI only (the
+# chiplet_swizzle patch dgrads): about 900 compiles. Also the grouped flex MFMA
+# forward K-tail test, which is gfx950-only and gpu-marked, so neither the host
+# entry nor rocke_library_gpu_pytest above runs it. Scheduled CI only (the
 # comprehensive tier); skips off gfx950.
 rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
   TESTS test_conv_gfx950_wip_cells_numeric.py
+        test_direct_fwd_flex_mfma.py::test_grouped_forward_matches_the_reference
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# Every record of the grouped-conv instance catalogs launched on its own small
+# admitted shapes and compared with the float64 reference, one item per
+# instance (builders.common.conv_instances). Scheduled CI only (the
+# comprehensive tier); an instance of another arch than the GPU skips.
+rocke_library_pytest_entry(rocke_library_conv_instance_gpu_pytest GPU
+  TESTS test_conv_instance_numeric.py
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
