@@ -1,9 +1,17 @@
 # Solution UID foundation
 
-`SolutionUID` is a stable 64-bit identifier for a hipBLASLt/TensileLite
-solution. This first migration step provides the identifier format and
-maintenance tooling, but does not assign or consume UIDs in library generation
-or at runtime.
+`SolutionUID` is a 64-bit identifier for a hipBLASLt/TensileLite solution. A
+UID is stable once it is stored in logic YAML. Tensile and
+`TensileMergeLibrary` claim UIDs in the files they write. Geko draws new UIDs on
+every export, including for solutions copied from Origami, so the UIDs in
+`final_libs` and `full_libs` change from run to run. A Geko UID becomes stable
+only after `TensileMergeLibrary` merges it into the library.
+
+Library generation decodes a stored UID and stores it in runtime metadata. When
+the YAML has no UID, generation assigns one for that build without updating the
+YAML, so rebuilding can produce a different UID. Loading older prebuilt metadata
+with no UID leaves the runtime value at zero. Runtime selection by UID is a
+later migration step.
 
 ## Solution indices and the UID
 
@@ -74,19 +82,184 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
+`--index --inplace` rewrites the whole file in the LibraryLogic layout, so it
+can reorder keys in other solutions too, and it rejects list-format files. Use
+it to replace one duplicate UID in a file already in that layout, and check the
+diff. To add UIDs without touching any other line, use `--fill-missing` below.
+
+## Fill in missing UIDs
+
+The logic-corpus lane requires a UID on every solution. To add the missing
+ones:
+
+```bash
+cd projects/hipblaslt/tensilelite
+python3 -m tensilelite.TensileGenerateUID --fill-missing \
+  --corpus ../library/src/amd_detail/rocblaslt/src/Tensile/Logic \
+  path/to/logic.yaml [more.yaml ...]
+```
+
+The command only inserts `SolutionUID` lines and changes no other line. Each
+new UID goes where the rules above put it: right after `SolutionIndex` in a
+dict-format file, and right after `SolutionNameMin` in a list-format file.
+It is unique against the
+UIDs already in the given files and, with `--corpus`, every `*.yaml` under that
+directory. Solutions that already have a `SolutionUID` keep it, even a zero or
+malformed one; use `--index` to replace those.
+
 One Tensile process gives every solution it writes a UID that is unique in that
 run. A solution keeps its UID when the UID is non-zero, well-formed, and not
 used yet in the run. A missing, zero, malformed, or colliding UID is replaced
 with a new one. A normal tuning config builds its solutions from parameters, so
 they carry no UID, and every winner in `3_LibraryLogic` gets a new one. Only
 `TensileRetuneLibrary`, which benchmarks the solutions of an existing logic file
-again, keeps their stored UIDs. So a UID copied out of `3_LibraryLogic` after a
-normal tuning run is not the UID the library ships for that kernel. When the
-tuned file is merged, `TensileMergeLibrary` matches solutions by
-`SolutionNameMin`, and a matching name keeps the solution, and its UID, that the
-library already has. Uniqueness across the shipped logic tree is checked by
-`test_solution_uid_uniqueness.py` in the logic-corpus lane
-(`tox -e logic-corpus`).
+again, keeps their stored UIDs. When the tuned file is merged,
+`TensileMergeLibrary` matches solutions by `SolutionNameMin`. A kernel the
+library already has keeps the library's solution and its UID, so a UID copied
+out of `3_LibraryLogic` after a normal tuning run ships only for a kernel the
+merge adds as new. In each output file, a UID that is non-zero, well-formed,
+and not used yet in that file is kept, and a missing, zero, malformed, or
+colliding UID is replaced, including on solutions that came from the base file.
+An incremental file with no base file of the same name is written the same
+way, in the LibraryLogic layout, so a file not already in that layout is
+reordered; it is copied byte for byte when none of its UIDs needs replacing. A
+MeshBased file with a `.csv.xz` companion is copied unchanged. Input files are
+left unchanged unless the output path is one of them. The merge does not
+compare UIDs across output files. When library generation reads a logic file
+whose solution has no `SolutionUID`, it assigns a UID for that build only and
+does not write it back to the file. Uniqueness across the shipped logic tree
+is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
+(`tox -e logic-corpus`), and `TensileCreateLibrary` fails when one
+architecture's assembled library holds a stored UID that is zero or maps to
+two solution indices. The error names the logic file of each solution. A UID
+assigned for the build that matches a UID already in that architecture's
+library is drawn again, so logic files without stored UIDs, such as
+hipSPARSELt's, build as before.
 
-Runtime metadata, runtime selection, and mandatory uniqueness are introduced
-by later migration steps.
+## Runtime lookup
+
+For each architecture, `TensileCreateLibrary` writes the map from UID to
+solution index of the assembled library, lazy libraries included, to
+`TensileLiteLibrary_lazy_<arch>_UidMapping` next to the other library files.
+`MasterSolutionLibrary::getSolutionByUid` loads that file the first time it is
+called, then resolves the index like `getSolutionByIndex`. It returns null when
+the UID is not in the map, and when the file is absent or fails to load;
+`uidMappingStatus()` tells those cases apart, and a failed load is not retried
+for the life of the process. It also returns null when the solution at the
+mapped index stores another UID, as with a map left from another build of the
+same architecture, so a stale map never runs another kernel. JIT kernels are
+not in the map, so a lookup never returns them. A registered local kernel is
+found by the UID it kept at registration, before the map is consulted (see
+below).
+
+The public extension API exposes this lookup. `hipblaslt_ext::getUidFromAlgo`
+returns the UID of an algo, and `hipblaslt_ext::getAlgosFromUid` returns the
+algos of a list of UIDs, so a caller can store a UID and resolve it in a later
+build. That holds for a UID stored in the logic YAML; a UID assigned at build
+time, for a file that stores none, can change on rebuild.
+
+An algo holds both. Bytes 0-3 are the solution index in this build of the
+library, which is what every call that takes an algo runs, and they name
+another solution, or none, in another build. Bytes 8-15 hold the UID, and bit 1
+of byte 4 says they do. The algos that the heuristic, `getAllAlgos`,
+`getAlgosFromIndex` and `getAlgosFromUid` return store the UID of their
+solution, and `getUidFromAlgo` returns it without a lookup. For an algo that
+stores none, such as one from an earlier build or one built by writing only
+bytes 0-3, `getUidFromAlgo` looks the UID up from the index. To keep a
+solution across builds, keep its UID and get the algo again with
+`getAlgosFromUid`, not the algo's bytes. A JIT kernel and a rocRoller algo
+store no UID. `getIndexFromAlgo`, `getAlgosFromIndex` and everything else that
+takes an algo work as before.
+
+A kernel registered with `hipblasLtLocalKernelRegister` keeps the UID its
+payload's library file gives it, which TensileCreateLibrary writes for every
+solution, unless that UID already names a solution: one of the shipped library
+for the device's architecture, or a kernel registered earlier in the process.
+The first solution registered with a UID keeps it; any later one keeps none and
+is found by index only. A payload copied from the shipped library therefore
+keeps no UIDs. Without the architecture's UID map no shipped UID can be ruled
+out, so no registered kernel keeps a UID. A kernel that kept its UID is found by
+`getAlgosFromUid`, on the devices it can run on, and its algos store the UID.
+With `HIPBLASLT_LOCAL_KERNEL_LIBRARY`, "earlier" is across all processes:
+registration saves the payload, then registers it together with what other
+processes saved before it, in the order they were saved, and a later process
+registers the saved payloads in that order. So every process that loads the
+library gives a UID to the same kernel, and a UID saved in one process finds
+that kernel in the next. A process that skips a saved payload because its files
+are missing or damaged, or that cannot read the library back, would otherwise
+give that payload's UIDs to later kernels, which a process that loads it gives
+to its own. So the kernels it registers after the skipped payload keep no UID
+and reserve theirs: those UIDs find no kernel in that process, no kernel
+registered later there keeps them, and the kernels still work by index. Once the
+skipped payload loads, through `hipblasLtLocalKernelRefresh` or in a new
+process, it keeps the UIDs not reserved. Likewise, when the journal is replaced
+(deleted and written again), a process that read the old one cannot tell which
+kernel the new one gives a UID to, so when it reads the new journal, the kernels
+it registered before give up their UIDs, which stay reserved. A local kernel's
+UID is always looked up, so `getUidFromAlgo` reports 0 for it then, even for an
+algo returned earlier. Payloads are saved per kind of device,
+so all this holds for processes whose devices are of one kind, as local kernels
+require. As for
+any UID, it stays the same across rebuilds of the payload only if the logic
+YAML it is built from stores it.
+
+A UID that is neither in the UID map nor kept by a registered kernel, including
+zero, has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`;
+the results of the UIDs that were found are still returned. `getAlgosFromUid`
+never returns a JIT kernel, and a payload UID a registered kernel did not keep
+resolves to the solution that has it, if any: a shipped one, or a kernel
+registered earlier that kept it. When no UID map is
+loaded, because the library has none (a library built with
+`HIPBLASLT_ENABLE_LAZY_LOAD=OFF` never has one) or it failed to load, no UID
+can be found, and the call returns `HIPBLAS_STATUS_NOT_SUPPORTED` with no
+results; an empty list checks for that. Each result has a `workspaceSize` of 0
+and its algo sets no workspace limit, since no problem is given; use the size
+`matmulIsAlgoSupported` returns. The first call reads the architecture's UID
+map, which has one entry per shipped solution.
+
+A process loads one library, for the architecture of the first device it
+initializes, so UIDs can be looked up only for devices of that architecture.
+With a handle on a device of another architecture, `getAlgosFromUid` returns
+`HIPBLAS_STATUS_ARCH_MISMATCH` with no results.
+
+`hipblaslt-bench --algo_method uid --solution_uid <UID>` runs the solution with
+that UID, the same way `--algo_method index --solution_index <n>` runs a solution
+by index. `--solution_uid 0`, the default, searches the solutions that have a
+UID, as `--solution_index -1` does for indices: they are checked in batches of
+100, and the search stops at the first batch with a solution that supports the
+problem. With the C API, the default `--api_method c`, the bench keeps every
+solution in that batch that supports the problem and benchmarks each of them,
+so the default invocation can run more than one kernel. With `--api_method mix`
+or `cpp`, or a grouped GEMM, it keeps only the first. The client's
+YAML test data takes the same `solution_uid` text, and a solution is selected
+there, not on the command line: with `--yaml` or `--data`, the bench rejects
+`--solution_uid`, `--solution_index` and `--algo_method uid` or `index`, which
+the file runner would otherwise ignore. The `solution_uid` field changed the
+layout of the arguments in a `.data` file, so the bench rejects a `.data` file
+from an earlier version; regenerate it from its YAML with the
+`hipblaslt_gentest.py` of the same build, which rejects a nonzero `solution_uid`
+in a row whose `algo_method` is not 3. In `hipblaslt-test`, a UID case fails
+with `NO SolutionUID map` when the library has no map, and is skipped instead
+in a build with `HIPBLASLT_ENABLE_LAZY_LOAD=OFF`, which ships none. Only the bare `0` asks for
+a search: `0u0`, the text of a solution without a UID, is rejected on the
+command line and in YAML, so a command built from it cannot run another
+solution. In YAML, other spellings of the integer zero, such as `00`, `0x0`,
+`-0` and `+0`, are rejected too. A UID the library does not have, or one whose solution does not
+support the problem within the workspace limit (`max_workspace_size`), is an
+error, not a fallback to another solution. A line names the UID and says which
+of the two it is; without a UID map, the line says that the library cannot
+select by UID. The bench then prints `NO solution found!` but, like `--solution_index`, still exits 0,
+so a script must read that line rather than the exit code. `--solution_uid` is
+read only with `--algo_method uid`, and `--solution_index` only with
+`--algo_method index`; the bench warns when one is given with another method,
+and does not parse a `--solution_uid` it does not use.
+With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
+heuristic, as before, and the bench warns that the method and the solution it
+names are not used.
+
+A Geko export replaces every UID: each solution written to `final_libs` or
+`full_libs` gets a new UID, drawn against one set for the output directory,
+whatever UID the source solution had. Geko's `merge_solutions`, which a tune
+runs and which can also run on its own, replaces only missing, zero,
+malformed, or colliding UIDs in the libraries it returns, after merging
+solutions with the same `SolutionNameMin`. It does not edit its input files.

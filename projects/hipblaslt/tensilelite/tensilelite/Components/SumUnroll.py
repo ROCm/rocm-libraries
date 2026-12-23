@@ -26,7 +26,7 @@ from rocisa.code import RegSet, Module
 from rocisa.container import EXEC, vgpr, sgpr, DSModifiers, ContinuousRegister
 from rocisa.enum import HighBitSel, SelectBit
 from rocisa.instruction import SBarrier, \
-    SMovB32, SSetMask, VAddF32, VAddU32, VCmpXEqU32, \
+    SMovB32, SSetMask, SWaitCnt, VAddF32, VAddU32, VCmpXEqU32, \
     VDot2F32BF16, VDot2F32F16, VLShiftLeftB32, VMovB32, VCvtBF16toFP32, \
     ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorStaticMultiply
@@ -190,10 +190,10 @@ class SumUnrollMfma(SumUnroll):
     """
     def storeSumLDS(self, writer, kernel, tP):
         imod = Module("StoreSumLDS")
-        # Unregister defined sgpr
-        if kernel["ProblemType"]["DataType"].numRegisters() < 1:
-            if kernel["ProblemType"]["DataType"].isHalf():
-                writer.undefineSgpr("SumUnrollConstOne")
+        # The post-loop SGPR release already freed this constant if the
+        # partial sums were kept in VGPRs during the LocalSplitU reduction.
+        if kernel["ProblemType"]["DataType"].isHalf() and not kernel.get("_BiasSumAfterLSU", False):
+            writer.undefineSgpr("SumUnrollConstOne")
 
         # bias data type
         diasBpe        = int(kernel["ProblemType"]["ComputeDataType"].numBytes())
@@ -206,9 +206,16 @@ class SumUnrollMfma(SumUnroll):
         kReg    = writer.vgprPool.checkOut(1,"kReg") # remainder
         tmpVgpr = writer.vgprPool.checkOutAligned(2,2,"tmpVgpr")
         tmpVgprRes = ContinuousRegister(tmpVgpr, 2)
-        ldsVgpr = writer.vgprPool.checkOut(1,"ldsVgpr")
-        ldsVgpr1 = writer.vgprPool.checkOut(1,"ldsVgpr1")
         dummy   = writer.vgprPool.checkOut(1,"dummy")
+        # With LocalSplitU, each group of NumThreads / LocalSplitU threads summed
+        # its own part of K. A group's partial sums take the K slots after the
+        # previous group's, so the layout is computed from the thread's serial
+        # within its group.
+        lsu = kernel["LocalSplitU"]
+        if lsu > 1:
+            groupSerial = writer.vgprPool.checkOut(1, "bias group serial")
+            lsuReg = writer.vgprPool.checkOut(1, "bias LocalSplitU group")
+        serial = groupSerial if lsu > 1 else "Serial"
 
         # parameter for get each type index
         tile10           = 1 - tile01
@@ -225,13 +232,28 @@ class SumUnrollMfma(SumUnroll):
         vectorWidth      = writer.states.lraTileProperties[tile01].vectorWidth
         maxKId           = writer.states.lraTileProperties[tile01].maxKId
 
-        strideTile       = maxKId
+        strideTile       = maxKId * lsu
         strideBlock      = kernel["MatrixInstM"] * strideTile
-        strideWave       = kernel["MatrixInstM"] * num1DBlocks * strideTile * vectorWidth
+        tensor = ("A", "B")[tile01]
+        matrixDim = ("M", "N")[tile01]
+        contiguous = kernel.get("_WaveTileContiguous" + tensor, False)
+        # Only WTCB changes the wave numbering. Both contiguous layouts
+        # advance one full wave tile between waves on the contiguous axis.
+        fastDim = 1 if kernel.get("_WaveTileContiguousB", False) else 0
+        if contiguous:
+            strideWave = (kernel["MacroTile%u" % tile01] // num1DWaves) * strideTile
+        else:
+            strideWave = kernel["MatrixInstM"] * num1DBlocks * strideTile * vectorWidth
 
         with writer.allocTmpSgpr(1, tag="StoreSumLDS_tmpSgprInfo") as tmpSgprInfo:
+            if lsu > 1:
+                groupThreads = kernel["NumThreads"] // lsu
+                imod.add(vectorStaticRemainder(dummy, groupSerial, "Serial", groupThreads, tmpVgprRes, tmpSgprInfo, \
+                    "LocalSplitU: serial in group = tid %% group threads(%u)" % groupThreads))
+                imod.add(vectorStaticDivide(lsuReg, "Serial", groupThreads, tmpVgprRes, \
+                    "LocalSplitU: group = tid / group threads(%u)" % groupThreads))
             # tile offset
-            imod.add(vectorStaticRemainder(dummy, kReg, "Serial", waveWidth, tmpVgprRes, tmpSgprInfo, \
+            imod.add(vectorStaticRemainder(dummy, kReg, serial, waveWidth, tmpVgprRes, tmpSgprInfo, \
                 "0. thread id in wave: wtid = tid %% wavelength(%u)" % waveWidth))
             imod.add(vectorStaticRemainder(dummy, tReg, kReg, kernel["MatrixInstN"], tmpVgprRes, tmpSgprInfo, \
                 "1. N offset: nIdx = wtid %% MI_N(%u)" % kernel["MatrixInstN"]))
@@ -263,28 +285,33 @@ class SumUnrollMfma(SumUnroll):
                 "4. K offset: kIdx = wtid / (MIN(%u) * MIBB(%u))" % (kernel["MatrixInstN"], kernel["MatrixInstB"])))
             imod.add(vectorStaticMultiply(vgpr(kReg), vgpr(kReg), 1, tmpSgprInfo, \
                 "4. K offset: lrKOffset = kIdx * mStride(1)"))
+            if lsu > 1:
+                imod.add(vectorStaticMultiply(vgpr(lsuReg), vgpr(lsuReg), maxKId, tmpSgprInfo, \
+                    "4. LocalSplitU K offset: group * maxKId(%u)" % maxKId))
+                imod.add(VAddU32(dst=vgpr(kReg), src0=vgpr(lsuReg), src1=vgpr(kReg), \
+                    comment="4. K offset += LocalSplitU K offset"))
 
             imod.add(VAddU32(dst=vgpr(tReg), src0=vgpr(kReg), src1=vgpr(tReg), \
                 comment="5. offset in wave: lrOffset = bnOffset + lrKOffset"))
             # wave offset
             if num1DWaves > 1:
-            # FIXME: Should be two cases tile01 == 0 and tile01 == 1
-                imod.add(vectorStaticDivide(wReg, "Serial", dividedForWaveId, tmpVgprRes, \
-                    "6. wave offset in N dimen: wtid = tid / dividedForWaveId(%u)" % dividedForWaveId))
-                # Here we calculate the coordinate of the block offset, and remove the duplicated wave.
-                if tile01 == 0:
+                imod.add(vectorStaticDivide(wReg, serial, dividedForWaveId, tmpVgprRes, \
+                    "wave coordinate quotient = tid / %u" % dividedForWaveId))
+                # Only waves at coordinate zero on the other axis write sums.
+                # With WTCB this keeps W0/W2 for A and W0/W1 for B.
+                if tile01 == fastDim:
                     imod.add(vectorStaticDivide(dummy, wReg, num1DWaves, tmpVgprRes, \
-                    "6-1.mask duplicated: wtid0 = wtid / num1DWaves(%u)" % num1DWaves))
+                        "slow wave coordinate = wave id / %u" % num1DWaves))
                 else:
-                    imod.add(vectorStaticDivide(dummy, "Serial", waveWidth, tmpVgprRes, \
-                        "6-1. wave offset in N dimen (waveWidth): wtid_1 = tid / waveWidth(%u)" % waveWidth))
-                    imod.add(vectorStaticRemainder(dummy, dummy, dummy, kernel["MIWaveGroup"][0], tmpVgprRes, tmpSgprInfo, \
-                        "6-1. wave offset in M dimen (MIWaveGroup0): wtid0 = wtid_1 %% MIWaveGroup0(%u)" % kernel["MIWaveGroup"][0]))
+                    imod.add(vectorStaticDivide(dummy, serial, waveWidth, tmpVgprRes, \
+                        "wave id = tid / waveWidth(%u)" % waveWidth))
+                    imod.add(vectorStaticRemainder(dummy, dummy, dummy, kernel["MIWaveGroup"][fastDim], tmpVgprRes, tmpSgprInfo, \
+                        "fast wave coordinate = wave id %% %u" % kernel["MIWaveGroup"][fastDim]))
                 imod.add(VCmpXEqU32(dst=EXEC(), src0=vgpr(dummy), src1=0, comment="6-1. True if ans = 0"))
                 imod.add(vectorStaticRemainder(dummy, wReg, wReg, num1DWaves, tmpVgprRes, tmpSgprInfo, \
-                    "6. wave offset in M dimen: wtid0 = wtid %% num1DWaves(%u)" % num1DWaves))
+                    "wave coordinate = quotient %% %u" % num1DWaves))
                 imod.add(vectorStaticMultiply(vgpr(wReg), vgpr(wReg), strideWave, tmpSgprInfo, \
-                    "6. wave offset in M dimen: wOffset = wtid0 * W0Stride(%u)" % strideWave))
+                    "bias wave offset = wave coordinate * %u" % strideWave))
                 imod.add(VAddU32(dst=vgpr(tReg), src0=vgpr(wReg), src1=vgpr(tReg), \
                     comment="7. final local read offset: flrOffset = lrOffset + WOffset"))
             imod.add(VLShiftLeftB32(dst=vgpr(tReg), src=vgpr(tReg), shiftHex=hex(log2(diasBpe)), \
@@ -293,23 +320,29 @@ class SumUnrollMfma(SumUnroll):
         writer.vgprPool.checkIn(wReg)
         writer.vgprPool.checkIn(kReg)
         writer.vgprPool.checkIn(tmpVgpr)
-        writer.vgprPool.checkIn(ldsVgpr)
-        writer.vgprPool.checkIn(ldsVgpr1)
+        if lsu > 1:
+            writer.vgprPool.checkIn(groupSerial)
+            writer.vgprPool.checkIn(lsuReg)
         writer.vgprPool.checkIn(dummy)
 
-        # Add barrier here to avoid race condition if lds offset starts from 0
-        if kernel["LdsOffsetBias"] == 0:  # Compatible for both GSU1 and GSUM
-          imod.add(SBarrier(comment="Wait for all wavefronts"))
+        # The new writes can reuse LDS that another wave is still reading.
+        if kernel["LdsOffsetBias"] == 0 or lsu > 1:
+            imod.add(SWaitCnt(dscnt=0, comment="finish LDS reads before storing bias sums"))
+            imod.add(SBarrier(comment="wait for all waves before storing bias sums"))
 
-        MIWaveGroupShape = [ kernel["MatrixInstM"] * kernel["MatrixInstBM"] * kernel["MIWaveGroup"][0] * kernel["VectorWidthA"], \
-                            kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]]
+        # Interleaved vectors span all waves on this axis. Contiguous
+        # vectors cover only the current wave's rows or columns.
+        waveStep = 1 if contiguous else kernel["MIWaveGroup"][tile01]
+        vectorStride = (kernel["MatrixInst" + matrixDim] * kernel["MatrixInstB" + matrixDim]
+                        * waveStep * kernel["VectorWidth" + tensor])
         numReadPerTileVector = vectorWidth
         numVectorsPerTile    = kernel["MIWaveTile"][tile01] // numReadPerTileVector
         idx = 0
         for vIdx in range(0, numVectorsPerTile):
             for eIdx in range(0, numReadPerTileVector):
                 # normal case
-                offset_val = int((eIdx + vIdx * MIWaveGroupShape[tile01]) * maxKId * kernel["ProblemType"]["ComputeDataType"].numBytes())
+                # writeBiasToGlobal reads these from LdsOffsetBias on.
+                offset_val = int((eIdx + vIdx * vectorStride) * strideTile * kernel["ProblemType"]["ComputeDataType"].numBytes()) + kernel["LdsOffsetBias"]
                 bps = int(kernel["ProblemType"]["ComputeDataType"].numBytes())
                 ds  = DSModifiers(offset=offset_val)
                 dst = vgpr(tReg)

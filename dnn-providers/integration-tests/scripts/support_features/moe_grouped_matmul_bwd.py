@@ -10,8 +10,8 @@ group of ``doutput``. The features come from
 ``moe_grouped_matmul_bwd_attributes.fbs``. The serializer
 (``utilities/json/MoeGroupedMatmulBwdAttributes.hpp``) writes the ports
 under ``inputs`` and ``outputs``; its reader requires all four. No provider
-implements the op, so the dtypes are those the CPU reference executor
-registers (``MoeGroupedMatmulBwdSignatureKey``): ``doutput`` and ``token``
+implements the op, so the dtypes are a subset of those the CPU reference
+executor accepts (``reference_rules/MatmulRules.hpp``): ``doutput`` and ``token``
 of one float dtype, ``dweight`` in that dtype or, with the other fp32, in
 another. By group:
 

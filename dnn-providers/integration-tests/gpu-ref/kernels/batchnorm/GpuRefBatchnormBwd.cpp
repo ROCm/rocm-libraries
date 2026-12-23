@@ -10,6 +10,29 @@
 
 using namespace gpu_ref;
 
+// rsqrt for each compute type. float and double use the runtime's rsqrt exactly as before;
+// a _Float16 or __bf16 argument is ambiguous between its float and double overloads, so those
+// two go through float.
+__device__ inline double batchnormRsqrt(double x)
+{
+    return rsqrt(x);
+}
+
+__device__ inline float batchnormRsqrt(float x)
+{
+    return rsqrt(x);
+}
+
+__device__ inline _Float16 batchnormRsqrt(_Float16 x)
+{
+    return static_cast<_Float16>(rsqrtf(static_cast<float>(x)));
+}
+
+__device__ inline __bf16 batchnormRsqrt(__bf16 x)
+{
+    return static_cast<__bf16>(rsqrtf(static_cast<float>(x)));
+}
+
 extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
 {
     auto* dy = static_cast<const GRAD_OUTPUT_TYPE*>(args.dy);
@@ -85,7 +108,7 @@ extern "C" __global__ void BatchnormBwdRef(BatchnormBwdArgs args)
         }
 
         const COMPUTE_TYPE variance = reduceB[0] * invNhw;
-        channelInvVariance = rsqrt(variance + toAccum(args.epsilon));
+        channelInvVariance = batchnormRsqrt(variance + toAccum(args.epsilon));
     }
     else
     {

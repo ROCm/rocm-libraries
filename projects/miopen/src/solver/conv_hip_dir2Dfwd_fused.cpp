@@ -85,6 +85,10 @@ bool ConvHipDirectFwdFused::IsApplicable(const FusionContext& context,
     const auto conv_problem = problem.GetConvProblem(0, miopen::conv::Direction::Forward);
     if(!conv_problem.IsFp32())
         return false;
+    // The fused kernel has no group handling (the plain direct kernel does) and reads outside the
+    // weights of a grouped convolution.
+    if(conv_problem.GetGroupCount() > 1)
+        return false;
     const auto conv_ctx = context.GetConvContext(conv_problem);
     return conv::ConvHipDirectFwd{}.IsApplicable(conv_ctx, conv_problem);
 }

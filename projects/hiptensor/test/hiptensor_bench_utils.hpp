@@ -63,14 +63,15 @@ namespace hiptensor
 
         TimingStats summarizeTimings(std::vector<float> const& timesMs);
 
-        // Upper bound on the number of timed calls, whatever --min_bench_ms asks for: every
-        // call keeps one event alive until the loop ends.
+        // Upper bound on the number of timed calls, whatever --hot_runs or --min_bench_ms asks
+        // for: every call of a batch keeps one event alive until the batch ends.
         constexpr int32_t kMaxTimedIterations = 10000;
 
-        // Runs `launch` coldRuns times untimed, then at least hotRuns times with an event
-        // before and after every call, until the timed calls add up to minMs. Returns the
-        // statistics of the per-call times. `launch(call)` enqueues call number `call` (0 for
-        // the first cold call) on `stream`; with cache flushing it selects the operand copy.
+        // Runs `launch` coldRuns times untimed, then at least hotRuns times (up to
+        // kMaxTimedIterations) with an event before and after every call, until the timed calls
+        // add up to minMs. Returns the statistics of the per-call times. `launch(call)` enqueues
+        // call number `call` (0 for the first cold call) on `stream`; with cache flushing it
+        // selects the operand copy.
         template <typename Launch>
         TimingStats timeLaunches(Launch&&    launch,
                                  int32_t     coldRuns,
@@ -215,29 +216,46 @@ namespace hiptensor
                 launch(call++);
             }
 
-            // events[i] is recorded before call i and events[i + 1] after it, so the calls
-            // are timed back to back and their mean equals the total time over the count.
-            std::vector<hipEvent_t> events;
-            auto                    recordEvent = [&]() {
-                hipEvent_t event;
-                CHECK_HIP_ERROR(hipEventCreate(&event));
-                CHECK_HIP_ERROR(hipEventRecord(event, stream));
-                events.push_back(event);
-            };
-
-            int32_t target  = std::max<int32_t>(1, hotRuns);
-            int32_t done    = 0;
-            float   totalMs = 0.0f;
-            recordEvent();
+            // Calls run in batches. events[i] is recorded before call i of a batch and
+            // events[i + 1] after it, so the calls of a batch are timed back to back and their
+            // mean equals the batch's total time over its count. The events are created before
+            // the batch is enqueued, and each batch starts on an event of its own, so neither
+            // event creation nor the host work between batches (synchronizing and estimating
+            // the next batch) is timed.
+            std::vector<float> timesMs;
+            int32_t            target  = std::clamp<int32_t>(hotRuns, 1, kMaxTimedIterations);
+            int32_t            done    = 0;
+            double             totalMs = 0.0;
             while(true)
             {
-                for(; done < target; ++done)
+                std::vector<hipEvent_t> events(target - done + 1);
+                for(auto& event : events)
+                {
+                    CHECK_HIP_ERROR(hipEventCreate(&event));
+                }
+
+                CHECK_HIP_ERROR(hipEventRecord(events.front(), stream));
+                for(size_t i = 1; i < events.size(); ++i)
                 {
                     launch(call++);
-                    recordEvent();
+                    CHECK_HIP_ERROR(hipEventRecord(events[i], stream));
                 }
                 CHECK_HIP_ERROR(hipEventSynchronize(events.back()));
-                CHECK_HIP_ERROR(hipEventElapsedTime(&totalMs, events.front(), events.back()));
+
+                float batchMs = 0.0f;
+                CHECK_HIP_ERROR(hipEventElapsedTime(&batchMs, events.front(), events.back()));
+                totalMs += batchMs;
+                for(size_t i = 1; i < events.size(); ++i)
+                {
+                    float callMs = 0.0f;
+                    CHECK_HIP_ERROR(hipEventElapsedTime(&callMs, events[i - 1], events[i]));
+                    timesMs.push_back(callMs);
+                }
+                for(auto event : events)
+                {
+                    CHECK_HIP_ERROR(hipEventDestroy(event));
+                }
+                done = target;
 
                 if(totalMs >= minMs || done >= kMaxTimedIterations)
                 {
@@ -245,20 +263,10 @@ namespace hiptensor
                 }
 
                 // Estimate how many more calls reach minMs, from the mean so far.
-                double perCall   = std::max(double(totalMs) / done, 1e-6);
+                double perCall   = std::max(totalMs / done, 1e-6);
                 double remaining = (minMs - totalMs) / perCall;
                 target           = static_cast<int32_t>(std::min<double>(
                     kMaxTimedIterations, done + std::max(1.0, std::ceil(remaining))));
-            }
-
-            std::vector<float> timesMs(done);
-            for(int32_t i = 0; i < done; ++i)
-            {
-                CHECK_HIP_ERROR(hipEventElapsedTime(&timesMs[i], events[i], events[i + 1]));
-            }
-            for(auto event : events)
-            {
-                CHECK_HIP_ERROR(hipEventDestroy(event));
             }
 
             return summarizeTimings(timesMs);

@@ -579,6 +579,19 @@ def test_ga_profile_leaves_shadow_init_default_for_non_mx(dt: str, streamk: bool
     assert not any("ForceDisableShadowInit" in e for g in groups for e in g)
 
 
+@pytest.mark.parametrize("streamk", [False, True])
+@pytest.mark.parametrize("dt", ["B", "F8", "H"])
+def test_ga_profile_forks_scale_hints_only_for_mx(dt: str, streamk: bool) -> None:
+    """MX problems fork TemporalHintMXSA/MXSB [0, 1]; other problems emit neither."""
+    cfg = _cfg(arch="gfx1250_96cu", dt=dt, streamk=streamk, library_type="Equality")
+    params, groups = g1250_opt.GFX1250GAParams(cfg).generate_for_size(_SIZE_4096X3072)
+    assert not {"TemporalHintMXSA", "TemporalHintMXSB"} & set(params)
+    assert not any({"TemporalHintMXSA", "TemporalHintMXSB"} & set(e) for g in groups for e in g)
+    mx, _ = g1250_opt.GFX1250GAParams(_mx_f4_cfg(streamk)).generate_for_size(_SIZE_4096X3072)
+    for name in ("TemporalHintMXSA", "TemporalHintMXSB"):
+        assert mx[name].values == [0, 1] and mx[name].active
+
+
 # ---------------------------------------------------------------------------
 # _GFX1250SourceSwapSplit
 # ---------------------------------------------------------------------------
@@ -734,7 +747,8 @@ _MI_NO_INTERLEAVE = [16, 16, 128, 1, 1, 4, 4, 2, 4]
 _MI_ONE_WAVE = [16, 16, 128, 1, 1, 8, 8, 1, 1]
 _MI_TWO_WAVES = [16, 16, 128, 1, 1, 8, 8, 2, 1]
 # Flat parameters that stay out of the MI groups.
-_FLAT_ONLY = ("TDMFuse", "LDSSegmentInterleave", "TemporalHintA", "TemporalHintB")
+_FLAT_ONLY = ("TDMFuse", "LDSSegmentInterleave", "TemporalHintA", "TemporalHintB",
+              "TemporalHintMXSA", "TemporalHintMXSB")
 
 
 def _lsi(values: list, active: bool = True) -> ForkParameter:
@@ -885,7 +899,7 @@ def test_ga_pipeline_keeps_tdm_fuse_interleave_and_hints_flat(streamk: bool) -> 
     f2, coupled = g1250_pp.GFX1250GAPostProcessor(cfg).apply(params, groups, _LSI_SIZE)
     assert f2["TDMFuse"].values == [0, 1, 3]
     assert f2["LDSSegmentInterleave"].values == [0, 1]
-    for name in ("TemporalHintA", "TemporalHintB", "TemporalHintD"):
+    for name in ("TemporalHintA", "TemporalHintB", "TemporalHintD", "TemporalHintMXSA", "TemporalHintMXSB"):
         assert f2[name].values == [0, 1] and f2[name].active
     assert not {"SourceSwap", "ClusterDim"} & set(f2)
     assert coupled
