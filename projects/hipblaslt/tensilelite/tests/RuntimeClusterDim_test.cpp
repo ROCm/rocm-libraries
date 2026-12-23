@@ -10,9 +10,11 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/UtilsOrigami.hpp>
+#include <Tensile/hip/HipHardware.hpp>
 
 #include "FallbackTestUtils.hpp"
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -214,6 +216,64 @@ TEST(RuntimeClusterDim, OrigamiConfigTakesTheResolvedShape)
     // A fixed ClusterDim keeps its own shape.
     configureSolution(solution, ClusterDim(4, 1, 1));
     EXPECT_EQ(makeOrigamiConfig(solution).cluster_dim, (origami::dim3_t{4, 1, 1}));
+}
+
+TEST(RuntimeClusterDim, WithAnalyticalHardwareTakesTheFastestOrigamiShapeOtherThan1x1)
+{
+    const auto analytical = origami::hardware_t::get_hardware_for_arch(
+        origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+    hip::HipAMDGPU hardware;
+    hardware.processor          = AMDGPU::Processor::gfx1250;
+    hardware.computeUnitCount   = 256;
+    hardware.deviceName         = "test-gfx1250-analytical";
+    hardware.analyticalHardware = std::make_shared<origami::hardware_t>(analytical);
+
+    size_t picksOver1x1 = 0;
+    for(auto strategy : {TileProcessingStrategy::None,
+                         TileProcessingStrategy::DataParallel,
+                         TileProcessingStrategy::StreamK})
+        for(size_t mTiles : {1, 5, 16, 34})
+            for(size_t nTiles : {1, 3, 16, 34})
+            {
+                SCOPED_TRACE(::testing::Message() << static_cast<int>(strategy) << ' ' << mTiles
+                                                  << 'x' << nTiles);
+                ContractionSolution solution;
+                configureSolution(solution, ClusterDim(-1, -1, 1));
+                solution.sizeMapping.tileProcessingStrategy = strategy;
+                auto problem = tiledProblem(mTiles, nTiles);
+
+                origami::problem_t origamiProblem = {
+                    .size        = {128 * mTiles, 128 * nTiles, 64},
+                    .batch       = 1,
+                    .a_transpose = origami::transpose_t::N,
+                    .b_transpose = origami::transpose_t::N,
+                    .a_dtype     = origami::data_type_t::Float,
+                    .b_dtype     = origami::data_type_t::Float,
+                    .c_dtype     = origami::data_type_t::Float,
+                    .d_dtype     = origami::data_type_t::Float,
+                    .mi_dtype    = origami::data_type_t::Float,
+                };
+                auto config           = makeOrigamiConfig(solution);
+                config.workspace_size = problem.workspaceSize();
+                config.workspace_size_per_elem_c
+                    = solution.sizeMapping.isPersistentDataParallel()
+                          ? 4
+                          : solution.sizeMapping.workspaceSizePerElemC;
+                const auto expected
+                    = origami::select_cluster_dim_excluding_1x1(origamiProblem, analytical, config);
+                if(origami::select_cluster_dim(origamiProblem, analytical, config)
+                   == origami::dim3_t{1, 1, 1})
+                    ++picksOver1x1;
+
+                auto shape = solution.resolveClusterDim(problem, hardware);
+                ASSERT_TRUE(shape.has_value());
+                EXPECT_EQ(*shape, Grid(expected.m, expected.n, 1));
+                EXPECT_GE(shape->x * shape->y, 2u);
+                // Cached: the same problem resolves to the same shape.
+                EXPECT_EQ(solution.resolveClusterDim(problem, hardware), shape);
+            }
+    // Some of these problems have 1x1 as Origami's own pick.
+    EXPECT_GT(picksOver1x1, 0u);
 }
 
 TEST(RuntimeClusterDim, SingleCallLaunchesThePickedClusterOverAPaddedGrid)

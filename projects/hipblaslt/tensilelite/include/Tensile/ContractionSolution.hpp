@@ -554,6 +554,7 @@ namespace TensileLite
         using WGMParamsCache
             = InsertOnceCache<std::tuple<int32_t, size_t, size_t, size_t>, Problem>;
         using StaggerUParamsCache = InsertOnceCache<std::tuple<size_t, size_t, size_t>, Problem>;
+        using ClusterDimCache     = InsertOnceCache<std::tuple<size_t, size_t>, Problem>;
 
         /**
          * Indicate a solution's matching type
@@ -709,11 +710,13 @@ namespace TensileLite
                                            ContractionSolution::Problem const& problem) const;
         // Cluster shape a launch of this problem uses, persistent or not. A fixed
         // ClusterDim is returned as declared. A runtime ClusterDim gets the shape
+        // TENSILE_RUNTIME_CLUSTER_DIM="x,y" forces, else the fastest shape other
+        // than 1x1 Origami predicts (origami::select_cluster_dim_excluding_1x1;
+        // the kernel needs a cluster), else, without analytical hardware, the shape
         // selectRuntimeClusterDim picks for the launch grid
         // (selectPersistentRuntimeClusterDim for the tiles of a persistent
-        // kernel), or the shape TENSILE_RUNTIME_CLUSTER_DIM="x,y" forces; nullopt
-        // when that shape does not fit the cluster launch limits or is not one a
-        // persistent kernel launches.
+        // kernel); nullopt when the forced shape does not fit the cluster launch
+        // limits or is not one a persistent kernel launches.
         std::optional<dim3>  resolveClusterDim(Problem const& problem, Hardware const& hardware) const;
         // Shape for a persistent kernel with a runtime ClusterDim, from its tile
         // grid: x and y powers of two up to 8 with 2 to 16 workgroups in all, the
@@ -1225,6 +1228,9 @@ namespace TensileLite
             = WGMParamsCache(std::make_tuple(INT32_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX));
         mutable StaggerUParamsCache staggerUParamsCache
             = StaggerUParamsCache(std::make_tuple(SIZE_MAX, SIZE_MAX, SIZE_MAX));
+        // Runtime ClusterDim per problem; {0, 0} when there is no shape.
+        mutable ClusterDimCache clusterDimCache
+            = ClusterDimCache(std::make_tuple(SIZE_MAX, SIZE_MAX));
 
         std::shared_ptr<Predicates::Predicate<Task>> taskPredicate
             = std::make_shared<Predicates::True<Task>>();

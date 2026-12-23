@@ -328,6 +328,9 @@ def test_select_cluster_dim():
     problem.size = origami.dim3_t(4352, 4352, 4096)
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
     assert sides(selected) == (1, 1, 1)
+    # Without 1x1 the next best cluster is picked.
+    selected = origami.select_cluster_dim_excluding_1x1(problem, HARDWARE["gfx1250"], config)
+    assert selected.m * selected.n >= 2
     config.tensile().prefetch_gl2 = 2
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
     assert sides(selected) == (2, 2, 1)

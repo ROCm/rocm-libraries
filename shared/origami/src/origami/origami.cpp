@@ -490,11 +490,13 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
  * @param problem Problem description (M, N, K, etc.)
  * @param hardware Hardware characteristics
  * @param config Kernel configuration.
+ * @param allow_1x1 Whether 1x1 is a candidate; without it the stride rule is not applied either.
  * @return A dim3_t: best predicted {Cm, Cn, 1}; {1, 1, 1} when there is nothing to select.
  */
-dim3_t select_cluster_dim(const problem_t& problem,
-                          const hardware_t& hardware,
-                          const config_t& config) {
+static dim3_t select_cluster_dim_impl(const problem_t& problem,
+                                      const hardware_t& hardware,
+                                      const config_t& config,
+                                      bool allow_1x1) {
   dim3_t best{1, 1, 1};
 
   // Early Exit: only gfx1250 has clusters
@@ -520,7 +522,8 @@ dim3_t select_cluster_dim(const problem_t& problem,
   const size_t b_stride_bits =
       ((problem.b_transpose == transpose_t::T) ? problem.size.n : problem.size.k) *
       static_cast<size_t>(datatype_to_bits(problem.b_dtype));
-  if (a_stride_bits % min_stride_bits != 0 || b_stride_bits % min_stride_bits != 0) return best;
+  if (allow_1x1 && (a_stride_bits % min_stride_bits != 0 || b_stride_bits % min_stride_bits != 0))
+    return best;
 
   const size_t grid_m = math::safe_ceil_div(problem.size.m, config.mt.m);
   const size_t grid_n = math::safe_ceil_div(problem.size.n, config.mt.n);
@@ -536,6 +539,7 @@ dim3_t select_cluster_dim(const problem_t& problem,
   for (size_t cm : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
     for (size_t cn : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
       const size_t cluster = cm * cn;
+      if (cluster == 1 && !allow_1x1) continue;
 
       // The launch of the candidate.  The context gets a fixed workgroup mapping, as in
       // select_workgroup_mapping_gfx1250: the launch does not read it, and an auto mapping would
@@ -603,6 +607,18 @@ dim3_t select_cluster_dim(const problem_t& problem,
     }
   }
   return best;
+}
+
+dim3_t select_cluster_dim(const problem_t& problem,
+                          const hardware_t& hardware,
+                          const config_t& config) {
+  return select_cluster_dim_impl(problem, hardware, config, true);
+}
+
+dim3_t select_cluster_dim_excluding_1x1(const problem_t& problem,
+                                        const hardware_t& hardware,
+                                        const config_t& config) {
+  return select_cluster_dim_impl(problem, hardware, config, false);
 }
 
 /**

@@ -112,16 +112,11 @@ namespace TensileLite
                                 concatenate("[ProblemPredictionLibrary] Invalid solution index: ",
                                             index));
                         }
-                        else if(solution->sizeMapping.hasRuntimeClusterDim())
-                        {
-                            iot::setError(
-                                io,
-                                concatenate("[ProblemPredictionLibrary] Solution ", index,
-                                            " has a runtime ClusterDim [-1, -1], which Origami "
-                                            "cannot rank"));
-                        }
                         else
                         {
+                            if(solution->sizeMapping.hasRuntimeClusterDim())
+                                lib.runtime_cluster_dim_positions.push_back(
+                                    lib.solution_list.size());
                             // origami_config_list below is built from this
                             // solution's sizeMapping and must stay index-aligned
                             // with solution_list, so both are filled here rather
