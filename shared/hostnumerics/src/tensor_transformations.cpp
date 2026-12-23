@@ -40,86 +40,42 @@ const std::array<float, size_t{1} << 16>& float16DecodeTable() {
     return values;
 }
 
-using CopyConvertedRangeFunction = void (*)(std::span<const std::byte>, ptrdiff_t, ptrdiff_t,
-                                            std::span<std::byte>, ptrdiff_t, ptrdiff_t, size_t,
-                                            const ScalarConversionOptions&);
+using detail::CopyConvertedRangeFunction;
 
 template <typename SourceTag, typename DestinationTag, bool UseFloat16Lookup>
-void copyConvertedRange(std::span<const std::byte> sourceStorage, ptrdiff_t sourceOffset,
-                        ptrdiff_t sourceStride, std::span<std::byte> destinationStorage,
-                        ptrdiff_t destinationOffset, ptrdiff_t destinationStride, size_t count,
-                        const ScalarConversionOptions& options) {
+void copyConvertedRange(std::span<const std::byte> sourceStorage, detail::StridedOffsets source,
+                        std::span<std::byte> destinationStorage, detail::StridedOffsets destination,
+                        size_t count, const ScalarConversionOptions& options) {
     if constexpr (SourceTag::type == DestinationTag::type) {
         if constexpr (!std::is_void_v<typename SourceTag::Storage>) {
-            using Storage = typename SourceTag::Storage;
-            if (sourceStride == 1 && destinationStride == 1) {
+            if (source.stride == 1 && destination.stride == 1) {
+                constexpr size_t bytes = sizeof(typename SourceTag::Storage);
                 std::memcpy(
-                    destinationStorage.data() +
-                        static_cast<size_t>(destinationOffset) * sizeof(Storage),
-                    sourceStorage.data() + static_cast<size_t>(sourceOffset) * sizeof(Storage),
-                    count * sizeof(Storage));
+                    destinationStorage.data() + static_cast<size_t>(destination.base) * bytes,
+                    sourceStorage.data() + static_cast<size_t>(source.base) * bytes, count * bytes);
                 return;
             }
-            for (size_t index = 0; index < count; ++index) {
-                Storage encoded;
-                std::memcpy(
-                    &encoded,
-                    sourceStorage.data() + static_cast<size_t>(sourceOffset) * sizeof(Storage),
-                    sizeof(encoded));
-                std::memcpy(destinationStorage.data() +
-                                static_cast<size_t>(destinationOffset) * sizeof(Storage),
-                            &encoded, sizeof(encoded));
-                if (index + 1 < count) {
-                    sourceOffset += sourceStride;
-                    destinationOffset += destinationStride;
-                }
-            }
-        } else {
-            constexpr uint16_t bits = scalarTypeInfo(SourceTag::type).storageBits;
-            for (size_t index = 0; index < count; ++index) {
-                detail::preparedCopyBitRange(
-                    sourceStorage, detail::preparedBitOffset(SourceTag::type, sourceOffset),
-                    destinationStorage,
-                    detail::preparedBitOffset(DestinationTag::type, destinationOffset), bits);
-                if (index + 1 < count) {
-                    sourceOffset += sourceStride;
-                    destinationOffset += destinationStride;
-                }
-            }
+        }
+        for (size_t i = 0; i < count; ++i) {
+            const auto code = detail::preparedReadCode<SourceTag>(sourceStorage, source[i]);
+            detail::preparedWriteCode<DestinationTag>(destinationStorage, destination[i], code);
         }
         return;
     }
 
     const auto convert = [&]<typename Intermediate>() {
         const float* float16Values = nullptr;
-        if constexpr (UseFloat16Lookup && SourceTag::type == ScalarType::Float16)
-            float16Values = float16DecodeTable().data();
-        for (size_t index = 0; index < count; ++index) {
+        if constexpr (UseFloat16Lookup) float16Values = float16DecodeTable().data();
+        for (size_t i = 0; i < count; ++i) {
+            const auto code = detail::preparedReadCode<SourceTag>(sourceStorage, source[i]);
             Intermediate value;
-            if constexpr (!std::is_void_v<typename SourceTag::Storage>) {
-                typename SourceTag::Storage encoded;
-                std::memcpy(&encoded,
-                            sourceStorage.data() + static_cast<size_t>(sourceOffset) *
-                                                       sizeof(typename SourceTag::Storage),
-                            sizeof(encoded));
-                if constexpr (UseFloat16Lookup && SourceTag::type == ScalarType::Float16)
-                    value =
-                        detail::convertNativeScalar<Intermediate>(float16Values[encoded], options);
-                else
-                    value = detail::decodeScalarCode<SourceTag, Intermediate>(encoded, options);
-            } else {
-                value = detail::preparedDecodeScalarKnown<SourceTag, Intermediate>(
-                    sourceStorage, sourceOffset, options);
-            }
-
-            detail::writeScalarCode<DestinationTag>(
-                destinationStorage,
-                detail::preparedBitOffset(DestinationTag::type, destinationOffset),
+            if constexpr (UseFloat16Lookup)
+                value = detail::convertNativeScalar<Intermediate>(float16Values[code], options);
+            else
+                value = detail::decodeScalarCode<SourceTag, Intermediate>(code, options);
+            detail::preparedWriteCode<DestinationTag>(
+                destinationStorage, destination[i],
                 detail::encodeTensorScalarCode<DestinationTag>(value, options));
-            if (index + 1 < count) {
-                sourceOffset += sourceStride;
-                destinationOffset += destinationStride;
-            }
         }
     };
 
@@ -138,24 +94,16 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, ptrdiff_t sour
 CopyConvertedRangeFunction copyConvertedRangeFunction(ScalarType sourceType,
                                                       ScalarType destinationType,
                                                       bool useFloat16Lookup) {
-    return visitScalarType(
-        sourceType,
-        [destinationType, useFloat16Lookup]<typename SourceTag>() -> CopyConvertedRangeFunction {
-            if constexpr (SourceTag::type == ScalarType::Float16) {
-                return visitScalarType(
-                    destinationType,
-                    [useFloat16Lookup]<typename DestinationTag>() -> CopyConvertedRangeFunction {
-                        return useFloat16Lookup
-                                   ? &copyConvertedRange<SourceTag, DestinationTag, true>
-                                   : &copyConvertedRange<SourceTag, DestinationTag, false>;
-                    });
-            } else {
-                return visitScalarType(
-                    destinationType, []<typename DestinationTag>() -> CopyConvertedRangeFunction {
-                        return &copyConvertedRange<SourceTag, DestinationTag, false>;
-                    });
-            }
-        });
+    return visitScalarType(sourceType, [&]<typename SourceTag>() {
+        return visitScalarType(
+            destinationType, [&]<typename DestinationTag>() -> CopyConvertedRangeFunction {
+                if constexpr (SourceTag::type == ScalarType::Float16) {
+                    if (useFloat16Lookup)
+                        return &copyConvertedRange<SourceTag, DestinationTag, true>;
+                }
+                return &copyConvertedRange<SourceTag, DestinationTag, false>;
+            });
+    });
 }
 
 Permutation preferredTraversalOrder(const Layout& source, const Layout& destination) {
@@ -254,10 +202,9 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     if (m_traversal == Traversal::Linear) {
         const size_t first = block * conversionBlockElements;
         const size_t count = std::min(conversionBlockElements, elementCount() - first);
-        m_copyRange(sourceStorage, m_source.layout().offset() + static_cast<ptrdiff_t>(first), 1,
-                    destinationStorage,
-                    m_destination.layout().offset() + static_cast<ptrdiff_t>(first), 1, count,
-                    m_options);
+        const auto offset = static_cast<ptrdiff_t>(first);
+        m_copyRange(sourceStorage, {m_source.layout().offset() + offset, 1}, destinationStorage,
+                    {m_destination.layout().offset() + offset, 1}, count, m_options);
         return;
     }
 
@@ -269,34 +216,16 @@ void detail::TensorConversion::copyBlock(size_t block) const {
         const size_t columnBase = block / rowTiles * m_tileExtent;
         const size_t blockRows = std::min(m_tileExtent, rows - rowBase);
         const size_t blockColumns = std::min(m_tileExtent, columns - columnBase);
-        if (m_sourceFirstDimensionFastest) {
-            for (size_t column = 0; column < blockColumns; ++column) {
-                const size_t coordinateColumn = columnBase + column;
-                m_copyRange(
-                    sourceStorage,
-                    m_source.layout().offset() +
-                        static_cast<ptrdiff_t>(rowBase) * m_source.layout().stride(0) +
-                        static_cast<ptrdiff_t>(coordinateColumn) * m_source.layout().stride(1),
-                    m_source.layout().stride(0), destinationStorage,
-                    m_destination.layout().offset() +
-                        static_cast<ptrdiff_t>(rowBase) * m_destination.layout().stride(0) +
-                        static_cast<ptrdiff_t>(coordinateColumn) * m_destination.layout().stride(1),
-                    m_destination.layout().stride(0), blockRows, m_options);
-            }
-        } else {
-            for (size_t row = 0; row < blockRows; ++row) {
-                const size_t coordinateRow = rowBase + row;
-                m_copyRange(
-                    sourceStorage,
-                    m_source.layout().offset() +
-                        static_cast<ptrdiff_t>(coordinateRow) * m_source.layout().stride(0) +
-                        static_cast<ptrdiff_t>(columnBase) * m_source.layout().stride(1),
-                    m_source.layout().stride(1), destinationStorage,
-                    m_destination.layout().offset() +
-                        static_cast<ptrdiff_t>(coordinateRow) * m_destination.layout().stride(0) +
-                        static_cast<ptrdiff_t>(columnBase) * m_destination.layout().stride(1),
-                    m_destination.layout().stride(1), blockColumns, m_options);
-            }
+        const size_t innerAxis = m_sourceFirstDimensionFastest ? 0 : 1;
+        const size_t outerAxis = 1 - innerAxis;
+        const std::array extents{blockRows, blockColumns};
+        std::array origin{rowBase, columnBase};
+        for (size_t i = 0; i < extents[outerAxis]; ++i) {
+            m_copyRange(sourceStorage, offsetsAlongAxis(m_source.layout(), origin, innerAxis),
+                        destinationStorage,
+                        offsetsAlongAxis(m_destination.layout(), origin, innerAxis),
+                        extents[innerAxis], m_options);
+            ++origin[outerAxis];
         }
         return;
     }
@@ -306,10 +235,8 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     const size_t pastLast = first + count;
     detail::forEachOffsetRun(std::array{&m_source.layout(), &m_destination.layout()}, *m_indexOrder,
                              IndexRange(first, pastLast, 1), [&](const detail::OffsetRun<2>& run) {
-                                 m_copyRange(sourceStorage, run.offsets[0].base,
-                                             run.offsets[0].stride, destinationStorage,
-                                             run.offsets[1].base, run.offsets[1].stride, run.count,
-                                             m_options);
+                                 m_copyRange(sourceStorage, run.offsets[0], destinationStorage,
+                                             run.offsets[1], run.count, m_options);
                              });
 }
 

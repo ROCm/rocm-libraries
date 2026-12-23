@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <functional>
 #include <set>
-#include <span>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -89,12 +88,10 @@ class IndexSelection {
         if (const auto* range = asRange())
             return forEachOffsetRun(layouts, m_order, *range, function);
         const Shape& shape = traversalShape(layouts);
-        forEachCoordinate(shape, [&](size_t index, std::span<const size_t> coordinates) {
-            OffsetRun<N> run{{}, index, 1, 1};
-            for (size_t i = 0; i < N; ++i)
-                run.offsets[i] = {preparedElementOffset(*layouts[i], coordinates), 0};
-            function(run);
-        });
+        const auto& indices = std::get<std::vector<size_t>>(m_indices);
+        validateCoordinateSelection(indices, m_order, shape.rank(), shape.elementCount());
+        for (size_t index : indices)
+            function(OffsetRun<N>{runOrigins(layouts, m_order.entries(), index), index, 1, 1});
     }
 
     Permutation m_order;
