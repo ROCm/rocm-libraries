@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -59,13 +60,13 @@ def require_hsaco_tools() -> None:
         )
 
 
-# What clang prints when the host has no HIP installation to supply the headers: a header that
-# is not found (``fatal error: 'hip/hip_runtime.h' file not found``), or no ROCm / HIP runtime
-# directory at all (``cannot find HIP runtime``, ``cannot find ROCm ...``).
-_MISSING_HIP_INSTALLATION = (
-    "file not found",
-    "cannot find HIP runtime",
-    "cannot find ROCm",
+# What clang prints, one ``error:`` line each, when the host has no HIP installation to supply the
+# headers: a HIP header that is not found (``fatal error: 'hip/hip_runtime.h' file not found``), or
+# no ROCm / HIP runtime directory at all (``cannot find HIP runtime``, ``cannot find ROCm ...``).
+# A header outside ``hip/`` that is not found (``stddef.h``) is a broken host toolchain, not a
+# missing HIP installation.
+_MISSING_HIP_INSTALLATION = re.compile(
+    r"'?hip/[^'\s]+'? file not found|cannot find HIP runtime|cannot find ROCm"
 )
 
 
@@ -77,13 +78,14 @@ def _hip_headers_error(amdclang: str) -> str:
 
     The probe is host-side preprocessing only (``--offload-host-only -E``): it names
     no GPU target, so it says nothing about which arches the compiler can build for
-    and cannot fail a test of one arch because of another. A failure that shows a
-    missing HIP installation (a header that is not found, no HIP or ROCm directory)
-    returns every ``error:`` line of the diagnostic, joined with ``"; "`` (not
+    and cannot fail a test of one arch because of another. A failure whose every
+    ``error:`` line shows a missing HIP installation (a HIP header that is not
+    found, no HIP or ROCm directory) returns those lines, joined with ``"; "`` (not
     clang's trailing ``N errors generated.``), for the caller to skip or fail on.
-    Any other failure (a compiler that crashes or rejects the headers) is not a
-    missing prerequisite and raises ``RuntimeError`` with the full stderr, in every
-    environment."""
+    Any other failure (a compiler that crashes or rejects the headers, a host
+    header such as ``stddef.h`` that is not found, a missing-HIP line beside any
+    other error line, or no ``error:`` line at all) is not a missing prerequisite
+    and raises ``RuntimeError`` with the full stderr, in every environment."""
     probe = subprocess.run(
         [amdclang, "-x", "hip", "--offload-host-only", "-E", "-"],
         input="#include <hip/hip_runtime.h>\n#include <hip/hip_fp16.h>\n",
@@ -94,9 +96,11 @@ def _hip_headers_error(amdclang: str) -> str:
     if probe.returncode == 0:
         return ""
     stderr = probe.stderr.strip()
-    errors = "; ".join(line.strip() for line in stderr.splitlines() if "error:" in line)
-    if any(marker in errors for marker in _MISSING_HIP_INSTALLATION):
-        return errors
+    error_lines = [line.strip() for line in stderr.splitlines() if "error:" in line]
+    if error_lines and all(
+        _MISSING_HIP_INSTALLATION.search(line) for line in error_lines
+    ):
+        return "; ".join(error_lines)
     raise RuntimeError(
         f"{amdclang} exited with status {probe.returncode} preprocessing the HIP "
         f"headers, and not because a HIP installation is missing:\n"

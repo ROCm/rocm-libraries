@@ -312,6 +312,25 @@ def test_require_hip_compiler_returns_where_amdclang_is_on_path(monkeypatch, tmp
     assert require_hip_compiler() is None
 
 
+def _fake_amdclang(tmp_path, *, stderr="", status=0):
+    """An ``amdclang++`` on PATH that appends its arguments to ``args.log``, prints
+    ``stderr`` on stderr and exits with ``status``; the arguments of its runs are
+    read back by the caller. Windows finds a command by its PATHEXT extension."""
+    args = tmp_path / "args.log"
+    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
+    # Shell builtins only: the test's PATH holds nothing but this script.
+    amdclang.write_text(
+        f'@echo %* >> "{args}"\n'
+        + "".join(f"@>&2 echo {line}\n" for line in stderr.splitlines())
+        + f"@exit /b {status}\n"
+        if os.name == "nt"
+        else f'#!/bin/sh\necho "$@" >> "{args}"\n'
+        f"printf '%s' {shlex.quote(stderr)} >&2\nexit {status}\n"
+    )
+    amdclang.chmod(0o755)
+    return args
+
+
 HIP_HEADERS_MISSING = (
     "amdclang++ cannot find the HIP headers the lowered source includes: "
     "fatal error: hip/hip_runtime.h file not found"
@@ -342,36 +361,11 @@ def test_require_hip_compiler_applies_the_policy_without_hip_headers(
     # An amdclang++ whose preprocessor cannot find <hip/hip_runtime.h>: the host
     # has the compiler and not the HIP SDK.
     message = "fatal error: hip/hip_runtime.h file not found"
-    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
-    amdclang.write_text(
-        f"@>&2 echo {message}\n@exit /b 1\n"
-        if os.name == "nt"
-        else f"#!/bin/sh\necho '{message}' >&2\nexit 1\n"
-    )
-    amdclang.chmod(0o755)
+    _fake_amdclang(tmp_path, stderr=message + "\n", status=1)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
     with pytest.raises(outcome, match=reason):
         require_hip_compiler()
-
-
-def _fake_amdclang(tmp_path, *, stderr="", status=0):
-    """An ``amdclang++`` on PATH that appends its arguments to ``args.log``, prints
-    ``stderr`` on stderr and exits with ``status``; the arguments of its runs are
-    read back by the caller. Windows finds a command by its PATHEXT extension."""
-    args = tmp_path / "args.log"
-    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
-    # Shell builtins only: the test's PATH holds nothing but this script.
-    amdclang.write_text(
-        f'@echo %* >> "{args}"\n'
-        + "".join(f"@>&2 echo {line}\n" for line in stderr.splitlines())
-        + f"@exit /b {status}\n"
-        if os.name == "nt"
-        else f'#!/bin/sh\necho "$@" >> "{args}"\n'
-        f"printf '%s' {shlex.quote(stderr)} >&2\nexit {status}\n"
-    )
-    amdclang.chmod(0o755)
-    return args
 
 
 def test_the_hip_header_probe_names_no_gpu_target(monkeypatch, tmp_path):
@@ -418,8 +412,19 @@ def test_a_missing_hip_installation_reports_every_error_line(monkeypatch, tmp_pa
         "1 error generated.\n",
         "error: unsupported option '--offload-host-only'\n1 error generated.\n",
         "",
+        # A host header is not a HIP header, alone or beside a missing HIP one.
+        "fatal error: 'stddef.h' file not found\n1 error generated.\n",
+        "fatal error: 'hip/hip_runtime.h' file not found\n"
+        "clang: error: unable to execute command: Segmentation fault (core dumped)\n"
+        "2 errors generated.\n",
     ],
-    ids=["crash", "unsupported-option", "silent"],
+    ids=[
+        "crash",
+        "unsupported-option",
+        "silent",
+        "host-header",
+        "missing-hip-header-beside-a-crash",
+    ],
 )
 def test_a_probe_failure_that_is_not_a_missing_installation_raises(
     monkeypatch, tmp_path, required, stderr
