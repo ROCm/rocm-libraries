@@ -38,6 +38,7 @@ SOFTWARE.
 #include <cstddef>
 
 #include "rpp_cpu_common.hpp"
+#include "rpp_nd.hpp"
 #include "rpp_roi.hpp"
 #include "rpp_voxel.hpp"
 
@@ -93,6 +94,21 @@ RppStatus for_each_volume(Handle& handle, const VoxelDesc& src, const VoxelDesc&
     for (int b = 0; b < n; b++) {
         const RoiBox box = voxel_window(roiTensor, b, roiType, src, dst);
         fn(b, box, get_intra_image_threads(handle, n, src.planes() * box.d * box.h));
+    }
+    return RPP_SUCCESS;
+}
+
+// The ND form of for_each_image: calls fn(b, window, intraThreads) for every sample b of the batch.
+// Pass intraThreads to for_each_row over the window's rows.
+template <int N, typename Fn>
+RppStatus for_each_nd_sample(Handle& handle, const NdBatch<N>& batch, const Fn& fn) {
+    const int n = batch.dst.n;
+
+    omp_set_dynamic(0);
+#pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
+    for (int b = 0; b < n; b++) {
+        const NdWindow<N> window = nd_window(batch, b);
+        fn(b, window, get_intra_image_threads(handle, n, window.rows()));
     }
     return RPP_SUCCESS;
 }
