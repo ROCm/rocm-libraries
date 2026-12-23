@@ -162,6 +162,10 @@ test_categories:
       - "tensilelite/Tests/common"
     pytest_markers:
       - "{AMDGPU_TARGETS}"
+    # ffm_full configs take longer than this category's per-test timeout under
+    # FFM, so they run only in ffm-full.
+    exclude_markers:
+      - "ffm_full"
     # These GEMM tests build/run independent kernels; run them across xdist
     # workers (overrides the global execution_settings.parallel_workers).
     parallel_workers: 16
@@ -176,6 +180,23 @@ test_categories:
       - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++,--gpu-targets,{AMDGPU_TARGETS}"
     labels:
       - "ffm-quick"
+
+  # ffm-full: every config for the target, including the ffm_full ones that
+  # ffm-quick leaves out; for a scheduled FFM job, not per-PR.
+  ffm-full:
+    description: "All common GEMM tests for the target under FFM emulation, including ffm_full configs (for a nightly job)"
+    test_paths:
+      - "tensilelite/Tests/common"
+    pytest_markers:
+      - "{AMDGPU_TARGETS}"
+    # Same workers and options as ffm-quick (see the comments there).
+    parallel_workers: 16
+    pytest_args:
+      - "--prebuilt-client={ROCM_PATH}/libexec/hipblaslt/tensilelite/tensilelite-client"
+      - "--global-parameters=LibraryFormat='msgpack'"
+      - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++,--gpu-targets,{AMDGPU_TARGETS}"
+    labels:
+      - "ffm-full"
 
   # Arch-agnostic emulation pre-submit tests. {AMDGPU_TARGETS} is substituted
   # at runtime by pytest_runner.py with the concrete gfx target (from
@@ -278,5 +299,6 @@ execution_settings:
     # slowest config seen there (streamk/sk_I8gemm_quick.yaml) took 3173s.
     hw-common: 5400       # 90 minutes
     ffm-quick: 2700       # 45 minutes
+    ffm-full: 28800       # 8 hours
     emu-fast: 2400        # 40 minutes
     emu-full: 28800       # 8 hours
