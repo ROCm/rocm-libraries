@@ -304,12 +304,13 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     const size_t first = block * conversionBlockElements;
     const size_t count = std::min(conversionBlockElements, elementCount() - first);
     const size_t pastLast = first + count;
-    detail::forEachOffsetPairRun(
-        m_source.layout(), m_destination.layout(), *m_indexOrder, IndexRange(first, pastLast, 1),
-        [&](const detail::OffsetPairRun& run) {
-            m_copyRange(sourceStorage, run.first.base, run.first.stride, destinationStorage,
-                        run.second.base, run.second.stride, run.count, m_options);
-        });
+    detail::forEachOffsetRun(std::array{&m_source.layout(), &m_destination.layout()}, *m_indexOrder,
+                             IndexRange(first, pastLast, 1), [&](const detail::OffsetRun<2>& run) {
+                                 m_copyRange(sourceStorage, run.offsets[0].base,
+                                             run.offsets[0].stride, destinationStorage,
+                                             run.offsets[1].base, run.offsets[1].stride, run.count,
+                                             m_options);
+                             });
 }
 
 void detail::TensorConversion::copyAll() const {

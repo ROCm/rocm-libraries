@@ -3,15 +3,20 @@
 
 #pragma once
 
+#include <array>
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <roc/hostnumerics/shape.hpp>
+
+#include "layout_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
 // A validated logical selection and the order in which its flat indices are interpreted.
@@ -71,7 +76,27 @@ class IndexSelection {
             m_indices);
     }
 
+    template <size_t N, typename Function>
+    void forEachRun(const std::array<const Layout*, N>& layouts, Function&& function) const {
+        // Share the traversal across codecs. The callback is synchronous and borrowed per run.
+        visitRuns<N>(layouts, std::ref(function));
+    }
+
    private:
+    template <size_t N>
+    void visitRuns(const std::array<const Layout*, N>& layouts,
+                   const std::function<void(const OffsetRun<N>&)>& function) const {
+        if (const auto* range = asRange())
+            return forEachOffsetRun(layouts, m_order, *range, function);
+        const Shape& shape = traversalShape(layouts);
+        forEachCoordinate(shape, [&](size_t index, std::span<const size_t> coordinates) {
+            OffsetRun<N> run{{}, index, 1, 1};
+            for (size_t i = 0; i < N; ++i)
+                run.offsets[i] = {preparedElementOffset(*layouts[i], coordinates), 0};
+            function(run);
+        });
+    }
+
     Permutation m_order;
     std::variant<IndexRange, std::vector<size_t>> m_indices;
 };

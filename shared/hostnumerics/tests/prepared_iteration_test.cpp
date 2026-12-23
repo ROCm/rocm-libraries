@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <vector>
 
 #include <roc/hostnumerics/generation.hpp>
@@ -10,6 +11,7 @@
 #include <roc/hostnumerics/tensor_operations.hpp>
 
 #include "detail/generation_values.hpp"
+#include "detail/index_selection.hpp"
 #include "detail/layout_iteration.hpp"
 #include "detail/runtime_tensor_io.hpp"
 #include "test_support.hpp"
@@ -151,8 +153,9 @@ TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
     for (auto range :
          {IndexRange(SIZE_MAX - 2, SIZE_MAX, 1), IndexRange(1, SIZE_MAX, SIZE_MAX / 2 + 1)}) {
         size_t calls = 0;
-        detail::forEachOffsetPairRun(
-            layout, layout, Permutation{0}, range, [&](const detail::OffsetPairRun& run) {
+        detail::forEachOffsetRun(
+            std::array{&layout, &layout}, Permutation{0}, range,
+            [&](const detail::OffsetRun<2>& run) {
                 run.forEach([&](size_t index, ptrdiff_t first, ptrdiff_t second) {
                     EXPECT_EQ(index, range.start() + calls * range.stride());
                     EXPECT_EQ(first, 0);
@@ -162,9 +165,29 @@ TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
             });
         EXPECT_EQ(calls, 2);
     }
-    EXPECT_THROW(detail::forEachOffsetPairRun(layout, layout, Permutation{}, IndexRange::all(0),
-                                              [](const detail::OffsetPairRun&) {}),
+    EXPECT_THROW(detail::forEachOffsetRun(std::array{&layout, &layout}, Permutation{},
+                                          IndexRange::all(0), [](const detail::OffsetRun<2>&) {}),
                  std::runtime_error);
+}
+
+TEST(PreparedIteration, SelectedRunsFoldOnlyAxesSharedByAllLayouts) {
+    const Shape shape{2, 3, 1, 4};
+    const Layout reversed(shape, {-12, -4, PTRDIFF_MIN, -1}, 23);
+    const Layout scalar(shape, {0, 0, 0, 0}, 2);
+    const Layout pitched(shape, {15, 4, 0, 1}, 0);
+    const detail::IndexSelection selection(shape, IndexRange(2, 23, 3), LastDimensionFastest{});
+    std::vector<size_t> lengths;
+    size_t visited = 0;
+    selection.forEachRun(std::array{&reversed, &scalar, &pitched}, [&](const auto& run) {
+        lengths.push_back(run.count);
+        run.forEach([&](size_t index, ptrdiff_t a, ptrdiff_t b, ptrdiff_t out) {
+            EXPECT_EQ(index, 2 + 3 * visited++);
+            EXPECT_EQ(a, 23 - static_cast<ptrdiff_t>(index));
+            EXPECT_EQ(b, 2);
+            EXPECT_EQ(out, static_cast<ptrdiff_t>(index + 3 * (index / 12)));
+        });
+    });
+    EXPECT_EQ(lengths, (std::vector<size_t>{4, 3}));
 }
 
 TEST(PreparedIteration, AffinePrefixOverflowFailsBeforeAnyOutputWrite) {

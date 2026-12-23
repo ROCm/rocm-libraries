@@ -5,20 +5,16 @@
 
 // Internal comparison implementation shared by the compiled runtime engine.
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
-#include <span>
-#include <stdexcept>
 #include <type_traits>
-#include <utility>
 
 #include <roc/hostnumerics/comparison.hpp>
 
 #include "index_selection.hpp"
-#include "layout_iteration.hpp"
 
 namespace roc::hostnumerics {
 namespace detail {
@@ -161,26 +157,6 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                         const ComparisonValue& expected,
                                         const ComparisonOptions& options,
                                         std::optional<double> realDifference = std::nullopt);
-
-template <typename Function>
-void forEachSelectedRun(const Layout& observedLayout, const Layout& expectedLayout,
-                        const ComparisonInvocation& invocation, Function&& function) {
-    if (observedLayout.shape() != expectedLayout.shape())
-        throw std::runtime_error("Comparison offset traversal shape mismatch.");
-    const Shape& shape = observedLayout.shape();
-    if (const auto* range = invocation.selection.asRange()) {
-        forEachOffsetPairRun(observedLayout, expectedLayout, invocation.selection.order(), *range,
-                             std::forward<Function>(function));
-        return;
-    }
-    invocation.selection.forEachCoordinate(
-        shape, [&](size_t index, std::span<const size_t> coordinates) {
-            function(OffsetPairRun{index,
-                                   {preparedElementOffset(observedLayout, coordinates), 0},
-                                   {preparedElementOffset(expectedLayout, coordinates), 0},
-                                   1});
-        });
-}
 
 }  // namespace detail
 }  // namespace roc::hostnumerics
