@@ -2015,25 +2015,20 @@ const std::vector<KernelArgument>& rrWfmtSignature()
 }
 
 /// The ABI of direct_nchw_subsample2 (subsample_signature in conv_direct_nchw_phase.py):
-/// X, Xs, Z, then native::SUBSAMPLE_KERNARG_NAMES as i32s.
+/// native::SUBSAMPLE_POINTER_NAMES, then native::SUBSAMPLE_KERNARG_NAMES as i32s.
 const std::vector<KernelArgument>& subsampleSignature()
 {
     static const auto s_signature = [] {
-        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
-        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
-        std::vector<KernelArgument> signature;
-        uint32_t offset = 0;
-        for(const auto* name : {"X", "Xs", "Z"})
+        std::vector<conv_aot::ArgumentSpec> arguments;
+        for(const auto name : native::SUBSAMPLE_POINTER_NAMES)
         {
-            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
-            offset += POINTER_BYTES;
+            arguments.push_back({name, true});
         }
         for(const auto name : native::SUBSAMPLE_KERNARG_NAMES)
         {
-            signature.push_back({"by_value", I32_BYTES, offset, std::string(name)});
-            offset += I32_BYTES;
+            arguments.push_back({name, false});
         }
-        return signature;
+        return conv_aot::kernelSignature(arguments);
     }();
     return s_signature;
 }
@@ -2738,7 +2733,9 @@ private:
         void* convInput = tensors[0];
         if(auto* subsample = prepared.subsampleKernelForStream(stream))
         {
-            // pw: Xs = X[:, :, ::2, ::2] at the start of the workspace (Z unused: z8 0).
+            // pw: Xs = X[:, :, ::2, ::2] at the start of the workspace. Z is the kernel's
+            // zero-fill slot (noalias): with z8 == 0 it is never addressed, so it is
+            // passed as Xs (a valid pointer) rather than null.
             convInput = workspace;
             const auto& a = plan.subsample->args;
             subsample->launch(stream,
