@@ -53,7 +53,9 @@ RppStatus tensor_arithmetic(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcPtr1GenericDescPtr),
                                    rpp::view(srcPtr2GenericDescPtr), rpp::view(dstGenericDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<Spec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<Spec>(views, handle.GetBatchSize(), srcPtr1GenericDescPtr,
+                                            srcPtr2GenericDescPtr, dstGenericDescPtr,
+                                            broadcastMode, roiTensorSrc1, roiTensorSrc2));
     return rpp::dispatch_dtypes<Spec>(views, [&](auto a, auto b, auto c) {
         auto* src1 = rpp::tensor_ptr(srcPtr1, srcPtr1GenericDescPtr, a);
         auto* src2 = rpp::tensor_ptr(srcPtr2, srcPtr2GenericDescPtr, b);
@@ -61,19 +63,15 @@ RppStatus tensor_arithmetic(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                if constexpr (std::is_same_v<typename decltype(a)::type, Rpp32f>)
-                    return tensor_binary_op_dispatch_host_tensor(
-                        src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
-                        dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-                else
-                    return tensor_binary_bitwise_op_dispatch_int_host_tensor(
-                        src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
-                        dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
+                return tensor_arithmetic_host_tensor(
+                    src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
+                    dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
             },
             [&] {
-                return RPP_HIP_CALL(tensor_binary_arithmetic_op_dispatch_gpu_tensor(
-                    src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
-                    dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle));
+                return RPP_HIP_CALL(hip_exec_tensor_arithmetic_tensor(
+                    rpp::hip_ptr(src1), rpp::hip_ptr(src2), srcPtr1GenericDescPtr,
+                    srcPtr2GenericDescPtr, rpp::hip_ptr(dst), dstGenericDescPtr, op, broadcastMode,
+                    roiTensorSrc1, roiTensorSrc2, handle));
             });
     });
 }

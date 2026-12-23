@@ -68,12 +68,14 @@ RppStatus hip_exec_magnitude_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescP
 
 // -------------------- tensor_arithmetic_operations --------------------
 
-template <typename T1, typename T2>
-RppStatus tensor_binary_arithmetic_op_dispatch_gpu_tensor(
-    T1* srcPtr1, T1* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
-    RpptGenericDescPtr srcPtr2GenericDescPtr, T2* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-    RpptOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* roiTensor1, Rpp32u* roiTensor2,
-    rpp::Handle& handle);
+// D is T for add, subtract and multiply, and Rpp32f for divide.
+template <typename T, typename D>
+RppStatus hip_exec_tensor_arithmetic_tensor(T* srcPtr1, T* srcPtr2,
+                                            RpptGenericDescPtr srcPtr1GenericDescPtr,
+                                            RpptGenericDescPtr srcPtr2GenericDescPtr, D* dstPtr,
+                                            RpptGenericDescPtr dstGenericDescPtr, RpptOp op,
+                                            RpptBroadcastMode broadcastMode, Rpp32u* roiTensor1,
+                                            Rpp32u* roiTensor2, rpp::Handle& handle);
 
 /**************************************** AUDIO AUGMENTATIONS
  * ****************************************/

@@ -25,13 +25,19 @@ SOFTWARE.
 #ifndef RPP_TENSOR_DIVIDE_TENSOR_SPEC_HPP
 #define RPP_TENSOR_DIVIDE_TENSOR_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "nd_check.hpp"
 
 namespace rpp {
 
 struct TensorDivideTensorSpec {
     static constexpr auto supported = configs(
-        config(src(DTypes{U8, I8, U16, I16, U32, I32, F32}), src(kSameDType), dst(DTypes{F32})));
+        config(src(DTypes{U8, I8, U16, I16, U32, I32, F16, F32}), src(kSameDType), dst(DTypes{F32})));
+
+    static RppStatus check(const DescView*, RpptGenericDescPtr src1, RpptGenericDescPtr src2,
+                           RpptGenericDescPtr dst, RpptBroadcastMode broadcastMode,
+                           const Rpp32u* roi1, const Rpp32u* roi2) {
+        return nd_binary_check(src1, src2, dst, broadcastMode, roi1, roi2);
+    }
 };
 
 }  // namespace rpp
