@@ -1,0 +1,62 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Minimal CPU-only code-generation input for a gfx950 BF16 TN kernel whose A
+# operand is loaded with DirectToVgpr and whose DepthU equals MatrixInstK
+# (16x16x32 MFMA, DepthU 32). MIWaveTile [4, 4] then turns on
+# ForceUnrollSubIter: the single K step of the unroll is walked as four
+# sub-tile iterations that all use the DirectToVgpr registers of that step.
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: 0
+  NumWarmups: 0
+  NumBenchmarks: 1
+  EnqueuesPerSync: 1
+  Device: 0
+
+BenchmarkProblems:
+  - - OperationType: GEMM
+      DataType: B
+      DestDataType: B
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+      TransposeA: True
+      TransposeB: False
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: [Assembly]
+      ForkParameters:
+        - MatrixInstruction:
+            - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WorkGroup:
+            - [32, 8, 1]
+        - DepthU: [32]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - 1LDSBuffer: [0]
+        - ClusterLocalRead: [1]
+        - ExpandPointerSwap: [False]
+        - DirectToVgprA: [True]
+        - DirectToLds: [0]
+        - TransposeLDS: [1]
+        - LdsPadA: [16]
+        - LdsPadB: [16]
+        - LdsBlockSizePerPadA: [1024]
+        - LdsBlockSizePerPadB: [1024]
+        - GlobalReadVectorWidthA: [8]
+        - GlobalReadVectorWidthB: [8]
+        - LocalReadVectorWidth: [8]
+        - SourceSwap: [True]
+        - StaggerU: [0]
+        - WorkGroupMapping: [0]
+        - WorkGroupMappingXCC: [1]
+        - GlobalSplitU: [1]
+        - StreamK: [0]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+            - Exact: [4096, 4096, 1, 4096]
