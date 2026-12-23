@@ -78,9 +78,34 @@ TEST(TestConvNchwNativeWgradGeometry, GroupedDenseZeroesDwAndAddsGroups)
     ASSERT_EQ(plan->steps.size(), 1U);
     EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{32, 1, 1}));
     EXPECT_EQ(plan->steps[0].launch.block, 192);
-    EXPECT_EQ(
-        plan->steps[0].args,
-        (std::vector<int32_t>{4194304, 4194304, 1, 16, 512, 512, 16, 16, 16, 16, 1, 0, 1, 1, 32}));
+    // ... nht_magic, nht_shift, num_xcds (the default 8), groups.
+    EXPECT_EQ(plan->steps[0].args,
+              (std::vector<int32_t>{
+                  4194304, 4194304, 1, 16, 512, 512, 16, 16, 16, 16, 1, 0, 1, 1, 8, 32}));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, TheDeviceXcdCountReachesOnlyTheDenseSteps)
+{
+    auto plan = native::wgradPlan(parsed(STEM, 256), problem(128, 3, 64, 224, 7, 2, 3, 1));
+    ASSERT_TRUE(plan.has_value());
+    const auto before = *plan;
+    // A device that reports no XCD count keeps the default.
+    native::withDeviceXcds(*plan, 0);
+    EXPECT_EQ(plan->steps[1].args, before.steps[1].args);
+    native::withDeviceXcds(*plan, 6);
+    ASSERT_EQ(plan->steps.size(), 3U);
+    EXPECT_EQ(plan->steps[1].kernel, native::WgradKernel::NCHW_WGRAD);
+    EXPECT_EQ(plan->steps[1].args.at(native::NCHW_WGRAD_NUM_XCDS_ARG), 6);
+    for(size_t i = 0; i < before.steps[1].args.size(); ++i)
+    {
+        if(i != native::NCHW_WGRAD_NUM_XCDS_ARG)
+        {
+            EXPECT_EQ(plan->steps[1].args[i], before.steps[1].args[i]) << i;
+        }
+    }
+    // The phase split and the gather take no XCD count.
+    EXPECT_EQ(plan->steps[0].args, before.steps[0].args);
+    EXPECT_EQ(plan->steps[2].args, before.steps[2].args);
 }
 
 TEST(TestConvNchwNativeWgradGeometry, DepthwiseFoldsSlotsIntoDw)
@@ -137,9 +162,10 @@ TEST(TestConvNchwNativeWgradGeometry, StemSplitsPhasesAndGathers)
     ASSERT_EQ(plan->steps.size(), 3U);
     EXPECT_EQ(plan->steps[0].args, (std::vector<int32_t>{1204224, 224, 224, 1536}));
     EXPECT_EQ(plan->steps[1].pointers[2].offset, 38535168);
-    EXPECT_EQ(plan->steps[1].args,
-              (std::vector<int32_t>{
-                  205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1, 2, 613566757, 5}));
+    EXPECT_EQ(
+        plan->steps[1].args,
+        (std::vector<int32_t>{
+            205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1, 2, 613566757, 5, 8}));
     EXPECT_EQ(plan->steps[2].launch.grid, (std::array<int64_t, 3>{37, 1, 1}));
     EXPECT_EQ(plan->steps[2].args, (std::vector<int32_t>{9408, 3}));
     // bf16 phase binaries stop at 128 partials (_STEM_MAX_SPLIT).

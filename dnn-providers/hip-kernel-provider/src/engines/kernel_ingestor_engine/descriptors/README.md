@@ -84,11 +84,13 @@ The gfx942 native catalogs are rocKE's gfx950 grids on gfx942's MFMA atoms
 (`nchw_arch_knobs` in `rocke/library/kernels/common/conv_direct_nchw_common.py`), with their
 persistent grids sized for the 304-CU / 8-XCD gfx942 part; the dense wgrad kernel runs each
 16x16x32 step as two 16x16x16 MFMAs and reads its X fragments without the gfx950 transpose
-read, and its row-pipelined form loads LDS one dword per lane. On a gfx942 part with fewer CUs
-or XCDs (e.g. 228 CUs / 6 XCDs) those kernels still compute every output tile exactly once
-(the persistent loop strides over all tiles; the chiplet remap only permutes workgroups), but
-the grid is oversized and the XCD remap assumes 8 XCDs, so they can run slower there. No
-per-part catalog is shipped.
+read, and its row-pipelined form loads LDS one dword per lane. The dense wgrad kernels take
+the XCD count of their block remap as a kernarg (`num_xcds`), which the dispatch sets from the
+device (`DeviceProperties::xcdCount`; 8 when the device reports none). On a gfx942 part with
+fewer CUs or XCDs (e.g. 228 CUs / 6 XCDs) the forward and dgrad kernels still compute every
+output tile exactly once (the persistent loop strides over all tiles; the chiplet remap only
+permutes workgroups), but their grid is oversized and their remap assumes 8 XCDs, so they can
+run slower there. No per-part catalog is shipped.
 The two gfx950 bundles' hand-made packs, `<bundle>_<kind>_<dtype>.kdp.json`, are in `artifacts/` too, each
 generated from a committed list of rocKE labels by a tool in
 `projects/hipdnn/tools/IngestorGenerator/tools/`:

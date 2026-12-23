@@ -328,6 +328,8 @@ public:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 message("dispatch requires this graph matcher's tensor bindings"));
         }
+        // The block remap of the dense steps runs on this device's XCD count.
+        withDeviceXcds(matched->plan, context.deviceProperties.xcdCount);
         std::vector<PreparedWgradStep> steps;
         for(const auto& step : matched->plan.steps)
         {
