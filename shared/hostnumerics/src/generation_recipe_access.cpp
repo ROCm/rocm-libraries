@@ -430,16 +430,17 @@ struct GenerationRecipeAccess {
         return component.randomDomain;
     }
 
-    static void generateElement(Tensor destination, const GenerationRecipe& recipe,
-                                std::span<const size_t> indices, size_t logicalIndex,
+    static void generateElement(const Tensor& destination, size_t logicalIndex,
+                                const GenerationRecipe& recipe,
                                 const ScalarConversionOptions* selectedOptions = nullptr) {
-        validateRecipe(recipe, destination.shape(), destination.type());
+        const Shape& shape = destination.shape();
+        const auto indices = shape.coordinates(logicalIndex, recipe.indexOrder(shape.rank()));
+        validateComponents(recipe, shape, destination.type());
         const auto options =
             selectedOptions ? *selectedOptions : operationStoreOptions(destination.type());
         if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex) {
             const auto generator = prepareComplexGenerator(recipe, destination.type());
-            destination.storeFrom(indices, generator(indices, destination.shape(), logicalIndex),
-                                  options);
+            destination.storeFrom(indices, generator(indices, shape, logicalIndex), options);
             return;
         }
 
@@ -448,7 +449,7 @@ struct GenerationRecipeAccess {
         if (bound.component.isRaw()) {
             const uint64_t bits =
                 rawGenerationValue(bound.component, recipe.seed(), bound.randomDomain, indices,
-                                   destination.shape(), sampleIndex, destination.type());
+                                   shape, sampleIndex, destination.type());
             rawWriter(destination.type())(
                 destination.rawEncodedBackingStorage(),
                 detail::preparedElementOffset(destination.layout(), indices), bits);
@@ -456,15 +457,14 @@ struct GenerationRecipeAccess {
         }
         if (withIntegralIndexGenerator(
                 bound.component, recipe.indexOffset(), [&](bool, const auto& generator) {
-                    destination.storeFrom(
-                        indices, generator(indices, destination.shape(), logicalIndex), options);
+                    destination.storeFrom(indices, generator(indices, shape, logicalIndex),
+                                          options);
                 }))
             return;
-        destination.storeFrom(
-            indices,
-            generationValue(bound.component, recipe.seed(), bound.randomDomain, indices,
-                            destination.shape(), sampleIndex, destination.type()),
-            options);
+        destination.storeFrom(indices,
+                              generationValue(bound.component, recipe.seed(), bound.randomDomain,
+                                              indices, shape, sampleIndex, destination.type()),
+                              options);
     }
 
     using NumericalWriter = void (*)(std::span<std::byte>, ptrdiff_t, double);
@@ -895,7 +895,7 @@ struct GenerationRecipeAccess {
     // applies. A modified component that no lookup supports returns false.
     template <typename Tag, typename Pattern>
     static std::optional<bool> generateContiguousLookupType(
-        Tensor destination, const GenerationRecipe& recipe,
+        const Tensor& destination, const GenerationRecipe& recipe,
         const GenerationRecipe::BoundComponent& bound, const Pattern& pattern,
         std::span<const size_t> indexOrder) {
         constexpr auto& info = scalarTypeInfo(Tag::type);
@@ -1041,7 +1041,7 @@ struct GenerationRecipeAccess {
     // Computes each chunk's values for the pattern, then encodes the chunk for the destination
     // type, so the loops are instantiated once per pattern and once per type.
     template <typename Value, typename ValueAt>
-    static bool generateContiguousChunks(Tensor destination, ValueAt&& valueAt) {
+    static bool generateContiguousChunks(const Tensor& destination, ValueAt&& valueAt) {
         const auto elements = contiguousElementStorage(destination);
         if (!elements) return false;
         const ChunkEncoder<Value> encode = chunkEncoder<Value>(destination.type());
@@ -1061,7 +1061,8 @@ struct GenerationRecipeAccess {
     // Serial indices and uniform integers for integer destinations keep their exact integer
     // values. Every other pattern converts from double, as element-wise generation does.
     template <typename Pattern>
-    static bool generateContiguousGenericValues(Tensor destination, const GenerationRecipe& recipe,
+    static bool generateContiguousGenericValues(const Tensor& destination,
+                                                const GenerationRecipe& recipe,
                                                 const GenerationRecipe::BoundComponent& bound,
                                                 const Pattern& pattern) {
         const ScalarType type = destination.type();
@@ -1089,7 +1090,8 @@ struct GenerationRecipeAccess {
     }
 
     template <typename Pattern>
-    static bool generateCommonNumericalType(Tensor destination, const GenerationRecipe& recipe,
+    static bool generateCommonNumericalType(const Tensor& destination,
+                                            const GenerationRecipe& recipe,
                                             const GenerationRecipe::BoundComponent& bound,
                                             const Pattern& pattern,
                                             std::span<const size_t> indexOrder) {
@@ -1118,7 +1120,7 @@ struct GenerationRecipeAccess {
     }
 
     template <typename Pattern>
-    static bool generateCommonRawType(Tensor destination, const GenerationRecipe& recipe,
+    static bool generateCommonRawType(const Tensor& destination, const GenerationRecipe& recipe,
                                       const GenerationRecipe::BoundComponent& bound,
                                       const Pattern& pattern, std::span<const size_t> indexOrder) {
         const auto& info = scalarTypeInfo(destination.type());
@@ -1153,7 +1155,7 @@ struct GenerationRecipeAccess {
         }
     }
 
-    static void generateNonComplex(Tensor destination, const GenerationRecipe& recipe,
+    static void generateNonComplex(const Tensor& destination, const GenerationRecipe& recipe,
                                    const GenerationRecipe::BoundComponent& bound,
                                    std::span<const size_t> indexOrder) {
         const auto storage = destination.rawEncodedBackingStorage();
@@ -1257,7 +1259,7 @@ struct GenerationRecipeAccess {
     }
 
     template <typename Generator>
-    static void generateConvertedValues(Tensor destination, std::span<const size_t> order,
+    static void generateConvertedValues(const Tensor& destination, std::span<const size_t> order,
                                         const ScalarConversionOptions& options,
                                         auto usesCoordinates, auto isConstant,
                                         const Generator& generator) {
@@ -1289,7 +1291,7 @@ struct GenerationRecipeAccess {
         });
     }
 
-    static bool generateIntegralIndices(Tensor destination, std::span<const size_t> order,
+    static bool generateIntegralIndices(const Tensor& destination, std::span<const size_t> order,
                                         const Component& component, size_t sampleOffset,
                                         const ScalarConversionOptions& options) {
         return withIntegralIndexGenerator(
@@ -1327,10 +1329,9 @@ struct GenerationRecipeAccess {
             component.pattern_);
     }
 
-    static Permutation validateRecipe(const GenerationRecipe& recipe, const Shape& shape,
-                                      ScalarType type) {
-        auto order = recipe.indexOrder(shape.rank());
-        if (shape.elementCount() == 0) return order;
+    static void validateComponents(const GenerationRecipe& recipe, const Shape& shape,
+                                   ScalarType type) {
+        if (shape.elementCount() == 0) return;
         if (recipe.indexOffset_ > std::numeric_limits<size_t>::max() - (shape.elementCount() - 1))
             throw std::runtime_error("Generation sample index offset overflows size_t.");
         std::visit(
@@ -1345,10 +1346,16 @@ struct GenerationRecipeAccess {
                 }
             },
             recipe.complexPolicy_);
+    }
+
+    static Permutation validateRecipe(const GenerationRecipe& recipe, const Shape& shape,
+                                      ScalarType type) {
+        auto order = recipe.indexOrder(shape.rank());
+        validateComponents(recipe, shape, type);
         return order;
     }
 
-    static void generateTensor(Tensor destination, const GenerationRecipe& recipe,
+    static void generateTensor(const Tensor& destination, const GenerationRecipe& recipe,
                                const ScalarConversionOptions* selectedOptions = nullptr) {
         const auto indexOrder = validateRecipe(recipe, destination.shape(), destination.type());
         if (destination.elementCount() == 0) return;
@@ -1410,21 +1417,24 @@ PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarT
         GenerationRecipeAccess::realComponent(recipe), recipe, destinationType);
 }
 
-void generateElement(Tensor destination, const GenerationRecipe& recipe,
-                     std::span<const size_t> indices, size_t logicalIndex) {
-    GenerationRecipeAccess::generateElement(destination, recipe, indices, logicalIndex);
+}  // namespace roc::hostnumerics::detail
+
+namespace roc::hostnumerics {
+void generate(Tensor destination, const GenerationRecipe& recipe) {
+    detail::GenerationRecipeAccess::generateTensor(destination, recipe);
 }
 
-void generateTensor(Tensor destination, const GenerationRecipe& recipe) {
-    GenerationRecipeAccess::generateTensor(std::move(destination), recipe);
+void generate(Tensor destination, const GenerationRecipe& recipe,
+              const ScalarConversionOptions& options) {
+    detail::GenerationRecipeAccess::generateTensor(destination, recipe, &options);
 }
-void generateTensor(Tensor destination, const GenerationRecipe& recipe,
-                    const ScalarConversionOptions& options) {
-    GenerationRecipeAccess::generateTensor(std::move(destination), recipe, &options);
+
+void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe) {
+    detail::GenerationRecipeAccess::generateElement(destination, logicalIndex, recipe);
 }
-void generateElement(Tensor destination, const GenerationRecipe& recipe,
-                     std::span<const size_t> indices, size_t logicalIndex,
-                     const ScalarConversionOptions& options) {
-    GenerationRecipeAccess::generateElement(destination, recipe, indices, logicalIndex, &options);
+
+void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
+                const ScalarConversionOptions& options) {
+    detail::GenerationRecipeAccess::generateElement(destination, logicalIndex, recipe, &options);
 }
-}  // namespace roc::hostnumerics::detail
+}  // namespace roc::hostnumerics
