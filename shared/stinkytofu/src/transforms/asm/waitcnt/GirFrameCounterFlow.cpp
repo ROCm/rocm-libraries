@@ -266,6 +266,8 @@ struct SpanWalk {
     bool reached = false;
     bool unaccounted = false;
     bool pruned = false;
+    /// The span ended an undrained path that can still reach the anchor.
+    bool truncated = false;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPredTail;
 };
@@ -319,9 +321,12 @@ size_t factsKey(const ScalarBranchFacts& facts) {
 ///
 /// With `branchFacts`, each path carries the `ScalarBranchFacts` its own instructions prove, from
 /// the producer on, and does not take an SCC edge they contradict.
+///
+/// A path answers at the first occurrence of the anchor from `span` to `span + detour` GIR blocks
+/// away.
 template <class RetireAt, class RetireAtEnd>
 SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, CounterKind counter,
-                    const GirFrameNode& producerNode, size_t producerIndex, int span,
+                    const GirFrameNode& producerNode, size_t producerIndex, int span, int detour,
                     bool branchFacts, const StinkyInstruction* anchor,
                     const GirFrameNode& anchorNode, size_t anchorIndex, RetireAt retireAt,
                     RetireAtEnd retireAtEnd) {
@@ -348,6 +353,7 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, CounterKind counter,
     bool reached = false;  // the traversal got to the anchor, discharged or not
     bool unaccounted = false;
     bool pruned = false;
+    bool truncated = false;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred, perPredTail;
     std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false, {}}};
     // The frame graph is a graph, so the same state is reachable many ways and an unmemoised walk
@@ -382,7 +388,7 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, CounterKind counter,
             // Match the chosen dynamic anchor occurrence exactly. The same static fence can occur
             // more than once within a ring period; accepting another occurrence would either bind
             // a RAW to an unrelated publication point or let a WAR overwrite before its drain.
-            if (inst == anchor && step.steps == span && here == anchorIndex &&
+            if (inst == anchor && step.steps >= span && here == anchorIndex &&
                 step.node == anchorNode) {
                 reached = true;  // the model's own path, found
                 if (!step.spent) {
@@ -446,7 +452,12 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, CounterKind counter,
             }
             feasible = true;
             const int advance = costOf(successor);
-            if (step.steps + advance > span) continue;
+            if (step.steps + advance > span + detour) {
+                truncated |= detour > 0 && !step.spent && !truncated &&
+                             (successor == anchorNode ||
+                              girFrameDistance(frames, successor, anchorNode) >= 0);
+                continue;
+            }
             extended = true;
             // Which ARM this path took, recorded going forward, because that is the direction the
             // walk runs. The block one step back is not it: a branch's arms rejoin before the
@@ -479,7 +490,8 @@ SpanWalk walkSpanAt(const GirFrameAnalysis::Result& frames, CounterKind counter,
         // hand and could not spend it within the span was not modelled.
         if (!extended && (!held || feasible)) unaccounted = true;
     }
-    return {best, reached, unaccounted, pruned, std::move(perPred), std::move(perPredTail)};
+    return {
+        best, reached, unaccounted, pruned, truncated, std::move(perPred), std::move(perPredTail)};
 }
 
 /// How far past the hazard's distance `walkSpan` looks for a path that can run, in GIR blocks.
@@ -507,9 +519,9 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
                     std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
     const int span = std::max(0, gap);
-    const auto walk = [&](int at, bool branchFacts) {
-        return walkSpanAt(frames, counter, producerNode, producerIndex, at, branchFacts, anchor,
-                          anchorNode, anchorIndex, retireAt, retireAtEnd);
+    const auto walk = [&](int at, bool branchFacts, int detour = 0) {
+        return walkSpanAt(frames, counter, producerNode, producerIndex, at, detour, branchFacts,
+                          anchor, anchorNode, anchorIndex, retireAt, retireAtEnd);
     };
     // The hazard model asserted a path at this distance. If the traversal reached the anchor at
     // all -- even on a path a standing wait had already discharged -- the model is reproduced.
@@ -519,7 +531,14 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
         return SpanResult{walked.best, walked.unaccounted && !walked.reached};
     };
     SpanWalk nearest = walk(span, true);
-    if (nearest.reached || !nearest.pruned) return answer(std::move(nearest));
+    if (nearest.reached) {
+        // An arm that issues more than its sibling reaches the anchor further away. Its own need
+        // is what lets a promotion leave the sibling's stricter wait in the sibling, and it counts
+        // only once every path has answered: one still under way may need the stricter wait too.
+        SpanWalk every = walk(span, true, kMaxFeasibleDetour);
+        return answer(std::move(every.truncated ? nearest : every));
+    }
+    if (!nearest.pruned) return answer(std::move(nearest));
     SpanWalk unpruned = walk(span, false);
     if (!unpruned.reached) return answer(std::move(unpruned));
     for (int detour = 1; detour <= kMaxFeasibleDetour; ++detour) {
