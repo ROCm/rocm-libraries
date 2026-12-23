@@ -738,6 +738,9 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
+        "hipkernel.gfx1250_sdpa_split_kv.dispatch",
+        "hipkernel.gfx1250_sdpa_grouped_bwd.dispatch",
+        "hipkernel.gfx1250_bwd_pitch_copy.dispatch",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
         // The HIP MLOps engines, one pack table row each.
         "hipkernel.prelu.dispatch",
@@ -768,6 +771,8 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_cdna.dispatch",
         "hipkernel.flydsl_sdpa_cdna_dualwave.dispatch",
         "hipkernel.flydsl_sdpa_cdna_decode.dispatch",
+        "hipkernel.flydsl_sdpa_gfx1250.dispatch",
+        "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch",
         "hipkernel.flydsl_sdpa_dropout_mask.dispatch",
         "hipkernel.flydsl_sdpa_head_pad.dispatch",
         "hipkernel.flydsl_sdpa_bwd_merged.dispatch",
@@ -799,6 +804,9 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_direct.dkdv.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_direct.dq.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_decode.dispatch",
 #endif
     };
 

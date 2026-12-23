@@ -142,7 +142,7 @@ def resolve_pull_request(client: GitHubCLIClient, repo: str, commit_sha: str) ->
         detail = ", ".join(numbers) if numbers else "none"
         raise RuntimeError(
             f"Commit {commit_sha} maps to {len(matches)} exact merged PRs ({detail}); "
-            "refusing to skip or guess"
+            "only one-commit squash merges are supported, so refusing to skip or guess"
         )
     return int(matches[0]["number"])
 

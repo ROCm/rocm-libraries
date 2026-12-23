@@ -3,6 +3,9 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HKP_TEST_GFX942_CONV_FWD_AOT)
 
+#include <algorithm>
+#include <array>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -200,6 +203,25 @@ INSTANTIATE_TEST_SUITE_P(Dtype,
                          ::testing::ValuesIn(gfx942Dtypes()),
                          [](const auto& info) { return info.param.name; });
 
+// Per dtype: every native NCHW instance (single-launch and split-C) pinned by its knobs on
+// NCHW graphs of its own geometry, X and Y NCHW with W stored KCYX and then KYXC, until one
+// serves it: the engine must select exactly that instance and its Y must match the
+// reference. Every native instance must serve at least once. A dtype without native
+// instances skips. The Standard prefix keeps it out of the quick tier.
+class IntegrationGpuGfx942ConvFwdAotNative : public IntegrationGpuGfx942ConvFwdAotCatalog
+{
+};
+
+TEST_P(IntegrationGpuGfx942ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    everyNativeNchwInstanceMatchesCpuReference(GetParam().dtype);
+}
+
+INSTANTIATE_TEST_SUITE_P(StandardDtype,
+                         IntegrationGpuGfx942ConvFwdAotNative,
+                         ::testing::ValuesIn(gfx942Dtypes()),
+                         [](const auto& info) { return info.param.name; });
+
 // The NCHW checks are device tests over every graph: an instantiation under the Standard
 // prefix keeps them out of the quick tier.
 class IntegrationGpuGfx942ConvFwdAotNchw : public IntegrationGpuGfx942ConvFwdAot
@@ -219,6 +241,25 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsMatchCpuReference)
 TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
 {
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes: the gfx942 bundle
+// ships the tail, and its catalog split_c 2, 4 and 8 instances for a 3x3 stride-1 conv
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view on gfx942 too, including the view's large
+// channel counts (C * H * W up to 50176)
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv). On gfx942 the
+// dense cases' selected kernel differs from the explicit 1x1 graph's (the grouped, C3 and
+// C256 cases match), so the kernel is not pinned: the workspace (no NHWC copies) and Y
+// against the reference still are. The selection is the engine owners' to look at.
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv(false);
 }
 
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,

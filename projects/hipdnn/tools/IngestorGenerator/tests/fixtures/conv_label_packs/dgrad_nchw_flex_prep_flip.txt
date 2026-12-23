@@ -1,0 +1,18 @@
+# make_conv_flex_kdp.py --prep-flip-labels of gfx950_conv_dgrad_aot _nchw_flex
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x11-p0x15-s1x1-d1x3-c0k0-bk=128-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x11-p0x15-s1x1-d1x3-c0k0-bk=128-split_c=1-xcd=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x11-p0x15-s1x1-d1x3-c0k0-bk=256-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x11-p0x25-s1x1-d1x5-c0k0-bk=256-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x11-p0x5-s1x1-d1x1-c0k0-bk=256-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x15-s1x1-d1x5-c0k0-bk=128-split_c=1-sw=true-xcd=true-cold_pf=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x15-s1x1-d1x5-c0k0-bk=128-split_c=1-sw=true-xcd=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x15-s1x1-d1x5-c0k0-bk=256-split_c=1-sw=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=128-split_c=1-sw=true-xcd=true-cold_pf=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=128-split_c=1-sw=true-xcd=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=192-flat=true-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=192-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=256-split_c=1-sw=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-bk=64-split_c=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x9-s1x1-d1x3-c0k0-bk=128-split_c=1-sw=true-cold_pf=1-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x9-s1x1-d1x3-c0k0-bk=128-split_c=1-sw=true-wave64-gfx950-llvm24
+fwd-direct_fwd_flex_mfma-fp16-2d-f1x7-p0x9-s1x1-d1x3-c0k0-bk=256-split_c=1-sw=true-wave64-gfx950-llvm24

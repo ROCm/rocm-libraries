@@ -311,6 +311,9 @@ def conv_direct_fwd_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         tiles_per_block=spec.tiles_per_block,
         prefetch=spec.prefetch,
         wave_size=spec.wave_size,
+        patch=spec.patch,
+        nt=spec.nt,
+        quad=spec.quad,
     )
 
 
@@ -365,6 +368,12 @@ def conv_direct_fwd_flex_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         xt8=spec.xt8,
         grp=spec.grp,
         sw=spec.sw,
+        onchw=spec.onchw,
+        rb=spec.rb,
+        cold_pf=spec.cold_pf,
+        spx=spec.spx,
+        hcw=spec.hcw,
+        pf=spec.pf,
         name=spec.name,
         wave_size=spec.wave_size,
     )
@@ -386,6 +395,7 @@ def conv_direct_fwd_rr_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         grp=spec.grp,
         xcd=spec.xcd,
         chunk=spec.chunk,
+        wt8=spec.wt8,
     )
 
 
@@ -399,6 +409,7 @@ def conv_direct_fwd_rr_wfmt_spec_to_dict(spec: Any) -> Dict[str, Any]:
         fw=spec.fw,
         nwk=spec.nwk,
         dg=spec.dg,
+        t8=spec.t8,
     )
 
 
@@ -517,6 +528,20 @@ def conv_dgrad_patch_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         prefetch=spec.prefetch,
         sched=spec.sched,
         wave_size=spec.wave_size,
+    )
+
+
+def conv_dgrad_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`DgradSmallcMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    return dict(
+        problem=_fwd_small_problem_dict(spec.problem),
+        name=spec.name,
+        waves=spec.waves,
+        out_h=spec.out_h,
+        out_w=spec.out_w,
+        ck=spec.ck,
+        wave_size=spec.wave_size,
+        waves_per_eu=spec.waves_per_eu,
     )
 
 
@@ -1325,6 +1350,39 @@ def lower_conv_dgrad_patch_wmma(
         py_fn=py_fn,
         cpp_ll_fn=lambda: eng.conv_dgrad_patch_wmma_lower_llvm(sd, arch=arch),
         cpp_ir_fn=lambda: eng.conv_dgrad_patch_wmma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_dgrad_smallc_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`DgradSmallcMfmaSpec` (the gfx950 MFMA small-C NHWC dgrad)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_dgrad_smallc_mfma import build_dgrad_smallc_mfma
+
+        k = build_dgrad_smallc_mfma(spec, arch=arch)
+        return lower_kernel_python_ll_ir(k, arch, wi)
+
+    # The engine is imported on the C++ path only: backend="python" needs no
+    # rocke_library_engine.
+    def eng():
+        return import_engine(ENGINE_MODULE)
+
+    sd = conv_dgrad_smallc_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_dgrad_smallc_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().conv_dgrad_smallc_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().conv_dgrad_smallc_mfma_serialize_ir(sd, arch=arch),
         spec_name=name_of(spec),
     )
 
