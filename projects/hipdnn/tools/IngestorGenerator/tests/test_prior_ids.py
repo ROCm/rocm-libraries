@@ -284,21 +284,34 @@ class TestDvcMismatches:
         text = b'{"a": 1}\n{"b": 2}\n'
         (tmp_path / "x.kdp.json").write_bytes(text.replace(b"\n", b"\r\n"))
         _write_pointer(
-            tmp_path, "x.kdp.json", "x.kdp.json", hashlib.md5(text).hexdigest()
+            tmp_path,
+            "x.kdp.json",
+            "x.kdp.json",
+            hashlib.md5(text, usedforsecurity=False).hexdigest(),
         )
         assert dvc_mismatches(tmp_path) == []
 
     def test_edited_tracked_file_is_stale(self, tmp_path):
         text = b"one\n"
         (tmp_path / "x.txt").write_bytes(b"two\n")
-        _write_pointer(tmp_path, "x.txt", "x.txt", hashlib.md5(text).hexdigest())
+        _write_pointer(
+            tmp_path,
+            "x.txt",
+            "x.txt",
+            hashlib.md5(text, usedforsecurity=False).hexdigest(),
+        )
         [message] = dvc_mismatches(tmp_path)
         assert "x.txt" in message and "stale or edited" in message
 
     def test_binary_file_is_hashed_byte_for_byte(self, tmp_path):
         data = b"\0\r\n\0"
         (tmp_path / "x.bin").write_bytes(data)
-        _write_pointer(tmp_path, "x.bin", "x.bin", hashlib.md5(data).hexdigest())
+        _write_pointer(
+            tmp_path,
+            "x.bin",
+            "x.bin",
+            hashlib.md5(data, usedforsecurity=False).hexdigest(),
+        )
         assert dvc_mismatches(tmp_path) == []
 
     @staticmethod
@@ -308,10 +321,21 @@ class TestDvcMismatches:
         (tree / "a.txt").write_bytes(b"alpha\n")
         (tree / "a" / "b.txt").write_bytes(b"beta\n")
         manifest = [
-            {"md5": hashlib.md5(b"alpha\n").hexdigest(), "relpath": "a.txt"},
-            {"md5": hashlib.md5(b"beta\n").hexdigest(), "relpath": "a/b.txt"},
+            {
+                "md5": hashlib.md5(b"alpha\n", usedforsecurity=False).hexdigest(),
+                "relpath": "a.txt",
+            },
+            {
+                "md5": hashlib.md5(b"beta\n", usedforsecurity=False).hexdigest(),
+                "relpath": "a/b.txt",
+            },
         ]
-        recorded = hashlib.md5(json.dumps(manifest).encode()).hexdigest() + ".dir"
+        recorded = (
+            hashlib.md5(
+                json.dumps(manifest).encode(), usedforsecurity=False
+            ).hexdigest()
+            + ".dir"
+        )
         _write_pointer(tmp_path, "tree", "tree", recorded)
         return tree
 
