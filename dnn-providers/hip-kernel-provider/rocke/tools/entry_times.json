@@ -161,14 +161,16 @@
       ],
       "two gfx942 runs of the four standard shards at 4929a97f965 in the CI container, 2026-12-13, each shard run twice by CI's retry": [
         "rocke_library_attention_bias_gpu_pytest",
-        "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_gpu_pytest",
-        "rocke_library_attention_strided_gpu_pytest",
-        "rocke_library_gpu_pytest",
-        "rocke_library_sdpa_pytest"
+        "rocke_library_attention_strided_gpu_pytest"
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
+      ],
+      "Linux gfx942 run of the CI test job in emulation at f7d22c867e6, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, llvm-objdump not on PATH so the HSACO-introspection tests skip; a local run, to be re-recorded from a CI log": [
+        "rocke_library_attention_cpu_pytest",
+        "rocke_library_gpu_pytest",
+        "rocke_library_sdpa_pytest"
       ]
     },
     "seconds": {
@@ -240,7 +242,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 90.91,
+      "rocke_library_attention_cpu_pytest": 89.68,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 9.31,
       "rocke_library_attention_pytest": 28.74,
@@ -254,10 +256,10 @@
       "rocke_library_engine_parity_pytest": 109.99,
       "rocke_library_gdn_pytest": 60.13,
       "rocke_library_gfx950_dense_builder_pytest": 9.17,
-      "rocke_library_gpu_pytest": 506.6,
+      "rocke_library_gpu_pytest": 579.81,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 12.92,
-      "rocke_library_sdpa_pytest": 31.53,
+      "rocke_library_sdpa_pytest": 39.47,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
       "rocke_lower_serialized_ir_text": 0.01,
@@ -903,10 +905,10 @@
       "rocke_library_engine_parity_pytest": 441,
       "rocke_library_gdn_pytest": 1357,
       "rocke_library_gfx950_dense_builder_pytest": 112,
-      "rocke_library_gpu_pytest": 3901,
+      "rocke_library_gpu_pytest": 3924,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 280,
-      "rocke_library_sdpa_pytest": 5620,
+      "rocke_library_sdpa_pytest": 5679,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,
       "rocke_oracle_free_pytest": 4,
