@@ -200,14 +200,6 @@ _BACKWARD_EXHAUSTIVE = (
     "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
     "covering sample of it"
 )
-_BACKWARD_DEBUG_CONFIG_DEVICE_CASES = (
-    "its device cases of the debug configuration run in no entry: "
-    "rocke_library_attention_bwd_gpu_pytest runs only the shipped configuration "
-    "(ROCKE_BWD_CONFIG=default), and rocke_library_attention_bwd_cpu_pytest, "
-    "which on a supported device collects every distinct configuration "
-    "(ROCKE_BWD_CONFIG unset), deselects device cases (-m 'not gpu'); no tier "
-    "runs the debug configuration on a device yet"
-)
 _BACKWARD_DEVICE_TWINS = (
     "per-lever device twins of the backward kernel, left out of the attention "
     "backward GPU entry; they need a GPU run on gfx942 and gfx950 first"
@@ -827,12 +819,10 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_dq_levers.py",
         "library/tests/test_attention_bwd_exhaustive_sample.py",
         "library/tests/test_attention_bwd_hsaco_cache.py",
-        "library/tests/test_attention_bwd_mutations.py",
         "library/tests/test_attention_bwd_perf_gate.py",
         "library/tests/test_attention_bwd_rocke_arm.py",
         "library/tests/test_attention_bwd_stage_sample.py",
         "library/tests/test_attention_bwd_sweep.py",
-        "library/tests/test_attention_bwd_unified_mutations.py",
         "library/tests/test_attention_bwd_xt.py",
         whole_file=True,
     ),
@@ -844,28 +834,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
-    ),
-    # Named per test: a record cannot name the debug parameters alone, so these
-    # also cover the same tests' default-configuration cases, which
-    # rocke_library_attention_bwd_gpu_pytest runs.
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_fwd_chain.py",
-        "test_chain_dropped_dead_row_select_gives_nan",
-        "test_chain_lse_in_log2_units_is_detected",
-        "test_frozen_fixture",
-        "test_lse_store_forward_chain",
-        "test_probe_forward_chain",
-    ),
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_noatomic.py",
-        "test_slice_store_forms_agree",
-        "test_slices_pass_and_repeat_bitwise",
     ),
     *_waiting(
         _SCHEDULED_TIERS,
@@ -1291,6 +1259,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build it",
         _LIBRARY,
         "library/tests/test_attention_dense_gfx950_binding.py",
+        "library/tests/test_dgrad_smallc_mfma.py",
         "library/tests/test_dgrad_stem_wmma.py",
         "library/tests/test_direct_dgrad_wmma.py",
         "library/tests/test_direct_dw_fwd_wmma.py",
@@ -1484,6 +1453,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attn_tiled_2d_gfx950_fp8_k_lds_numeric.py",
         "library/tests/test_conv_dgrad_4c.py",
         "library/tests/test_convolution_forward_aot_numeric.py",
+        "library/tests/test_dgrad_smallc_mfma.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
         "library/tests/test_direct_fwd_flex_knobs.py",
@@ -1492,6 +1462,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_direct_grouped_dw_gfx950.py",
         "library/tests/test_direct_wgrad_tiled_gather.py",
         "library/tests/test_dsa_indexer_numeric.py",
+        "library/tests/test_dsa_topk_numeric.py",
         "library/tests/test_extended_parity_attention.py",
         "library/tests/test_fwd_small_mfma.py",
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",
@@ -1872,6 +1843,46 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         (
             "rocke_attention_dense_d64_bn64_bf16_kpad8_causal_lazyrs_npbthkvmin_gfx942_wpe4_lse",
             44,
+        ),
+    ),
+    # The fp8 K/V twins of the two dispatched dense rows above and below. An fp8
+    # cache cannot ride the DMA (it has no register stop for the dequant), so the
+    # sync-dequant loader holds a chunk of each tile live where the bf16 path
+    # holds none, and the fp8 specs inherit their waves_per_eu from the bf16 row
+    # of the same (head_size, dtype) -- a cap picked by a measurement that had no
+    # fp8 in it. These are what that costs on each compiler. Which compiler
+    # spills is the inverse of the bf16 case in each pair, so the counts are keyed
+    # per build rather than shared.
+    *_measured(
+        _ATTENTION_BUILDS,
+        _LLVM_24,
+        "gfx942 dispatched bf16 D64 causal prefill with an fp8 K/V cache (wpe4 "
+        f"inherited from the bf16 row, K padded to 8): {_COMPILER_24} caps VGPR "
+        "at 128 and spills this many bytes (without, with LSE); ROCm 7.1 "
+        "(LLVM 20) compiles both at 111 / 114 VGPR with no scratch",
+        (
+            "rocke_attention_dense_d64_bn64_bf16_kvfp8e4m3_kpad8_causal_lazyrs_npbthkvmin_gfx942_wpe4",
+            28,
+        ),
+        (
+            "rocke_attention_dense_d64_bn64_bf16_kvfp8e4m3_kpad8_causal_lazyrs_npbthkvmin_gfx942_wpe4_lse",
+            32,
+        ),
+    ),
+    *_measured(
+        _ATTENTION_BUILDS,
+        _LLVM_20,
+        "gfx942 dispatched fp16 D128 causal prefill with an fp8 K/V cache (wpe2, "
+        f"non-persistent, V not transposed): {_COMPILER_20} caps VGPR at 256 and "
+        "spills this many bytes (without, with LSE); the LLVM 24 build compiles "
+        "both at 188 VGPR with no scratch",
+        (
+            "rocke_attention_dense_d128_bn64_fp16_kvfp8e4m3_causal_lazyrs_npbthkvmin_gfx942_wpe2_cfvst0",
+            28,
+        ),
+        (
+            "rocke_attention_dense_d128_bn64_fp16_kvfp8e4m3_causal_lazyrs_npbthkvmin_gfx942_wpe2_cfvst0_lse",
+            32,
         ),
     ),
     *_measured(

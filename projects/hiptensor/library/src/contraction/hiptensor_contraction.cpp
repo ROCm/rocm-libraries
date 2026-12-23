@@ -30,6 +30,7 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "ck_tensor_limits.hpp"
@@ -473,6 +474,7 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
                                              const hiptensorTensorDescriptor_t  descD,
                                              const int32_t                      modeD[],
                                              const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -572,7 +574,7 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
         }
     }
 
-    *desc = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
 
     bool hasUnaryOp = (opA != HIPTENSOR_OP_IDENTITY) || (opB != HIPTENSOR_OP_IDENTITY)
                       || (opC != HIPTENSOR_OP_IDENTITY);
@@ -617,7 +619,12 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
     (*desc)->mModeE = {};
 
     (*desc)->mDescCompute = descCompute;
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateContraction");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            handle,
@@ -863,6 +870,7 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
                                     void*                   workspace,
                                     uint64_t                workspaceSize,
                                     hipStream_t             stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -893,6 +901,10 @@ hiptensorStatus_t hiptensorContract(const hiptensorHandle_t handle,
                                            workspace,
                                            workspaceSize,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorContract");
 }
 
 hiptensorStatus_t contractionCreatePlanPreference(const hiptensorHandle_t   handle,
@@ -1491,6 +1503,7 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
                                                     const hiptensorTensorDescriptor_t  descE,
                                                     const int32_t                      modeE[],
                                                     const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1630,7 +1643,7 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
         }
     }
 
-    *desc = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
 
     bool hasUnaryOp = (opA != HIPTENSOR_OP_IDENTITY) || (opB != HIPTENSOR_OP_IDENTITY)
                       || (opC != HIPTENSOR_OP_IDENTITY) || (opD != HIPTENSOR_OP_IDENTITY);
@@ -1682,7 +1695,12 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
     logger->logAPITrace("hiptensorCreateContractionTrinary",
                         "Created trinary contraction descriptor");
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateContractionTrinary");
 }
 
 // Estimate the workspace required for a trinary contraction.
@@ -2357,6 +2375,7 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
                                            void*                   workspace,
                                            uint64_t                workspaceSize,
                                            hipStream_t             stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -2388,4 +2407,8 @@ hiptensorStatus_t hiptensorContractTrinary(const hiptensorHandle_t handle,
                                            workspace,
                                            workspaceSize,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorContractTrinary");
 }

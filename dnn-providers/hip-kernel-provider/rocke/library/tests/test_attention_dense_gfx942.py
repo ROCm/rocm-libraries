@@ -354,6 +354,9 @@ _PRIVATE_PERTURBATIONS = {
     # base only True does.
     "use_bias_x4": (True, False),
     "qk_lookahead": (False, True),  # on only in the *_qkla base's scope
+    # fp8 KV: legal only on the naive-V (non-cfvst) bases -- _fp8_kv_refusal
+    # rejects the transposed V^T path, paged/varlen, persistent and sinks.
+    "kv_storage_dtype": ("fp8e4m3",),
 }
 
 _PERTURBATIONS = {**_SPEC_PERTURBATIONS, **_PRIVATE_PERTURBATIONS}
@@ -2121,6 +2124,38 @@ _CONTRACT_GRID = [
     dict(dtype="fp16", use_cfvst=False),  # accepted: OFF is always legal
     dict(head_size=64, use_cfvst=True),  # REJECTED: policy says off at D64
     dict(dtype="bf16", head_size=128, use_cfvst=True),  # accepted: policy on at D128
+    # --- private: kv_storage_dtype (fp8 KV; the sync-dequant loader replaces the DMA)
+    # accepted: D64, where cfvst is off, so V_lds is the natural [token, dim]
+    # layout the loader fills. block_m=128 makes block_n*head_size divisible by
+    # threads*8.
+    dict(head_size=64, block_m=128, kv_storage_dtype="fp8e4m3"),
+    # accepted at D128 too, once cfvst is off: the refusal below is about the
+    # transposed V layout, not the head size.
+    dict(block_m=128, use_cfvst=False, kv_storage_dtype="fp8e4m3"),
+    # REJECTED: the D128 base puts cfvst on, and the loader cannot fill a
+    # transposed V^T V_lds.
+    dict(kv_storage_dtype="fp8e4m3"),
+    # REJECTED: attention sinks and the additive bias are the two fp8 refusals
+    # that are SCOPE, not an emission limit -- both live in the softmax epilogue
+    # and the body emits for either. They are in the grid because that is exactly
+    # what makes them easy to drop by accident: nothing downstream would fail.
+    dict(head_size=64, block_m=128, kv_storage_dtype="fp8e4m3", use_sinks=True),
+    dict(
+        head_size=64,
+        block_m=128,
+        kv_storage_dtype="fp8e4m3",
+        use_additive_bias=True,
+    ),
+    # REJECTED: block_n * head_size is not a multiple of threads * 8, so the
+    # sync loader would need a tail guard it does not emit. The accepted fp8
+    # rows above all sit on tiles that divide, so without this one the tile
+    # predicate has no rejected region here at all.
+    dict(head_size=64, block_n=32, block_m=256, kv_storage_dtype="fp8e4m3"),
+    # fp8 with persistent / paged / ragged / varlen is NOT in this grid: those
+    # four raise in Gfx942AttentionDenseSpec.__post_init__ (as they do on
+    # gfx950), so the rows would not be constructible. They are covered by
+    # direct construction in
+    # test_fp8_refuses_the_unservable_kv_addressing_modes_at_construction.
     # --- private: use_v_swizzle (independent of the pad; cfvst-gated) ---
     dict(dtype="fp16", use_v_swizzle=False),  # accepted: OFF is always legal
     dict(head_size=64, use_v_swizzle=True),  # REJECTED: no V^T path at D64
@@ -2462,6 +2497,98 @@ def test_tile_end_barrier_drains_lds_before_the_barrier():
         # And the tile-end barrier must not be elidable: the elide pass targets
         # body_ops[-2].
         assert loop.attrs["elide_trailing_barrier"] is False
+
+
+@pytest.mark.parametrize("head_size", (64, 128))
+def test_fp8_tile_start_barrier_drains_lds_before_the_barrier(head_size):
+    """The fp8 KV body's tile-START rendezvous, the third V-feed path.
+
+    fp8 keeps the naive [token, dim] V layout, but it does NOT ride the async
+    DMA: ``_sync_fp8_load`` publishes both K_lds and V_lds with in-loop
+    ``ds_write``s. So the naive path's bare ``s_barrier`` + ``vmcnt(0)`` is
+    wrong here for the cfvst reason -- without an lgkm drain ahead of the
+    barrier, FeatureBackOffBarrier lets LLVM sink the wait past it to the
+    ds_read consumer and the next wave reads K_lds/V_lds mid-write.
+
+    The loader emits the drain itself (as its last op) rather than switching
+    the caller to ``sync_lds_only``, so this asserts the emitted ORDER:
+    lgkmcnt(0), then vmcnt(0), then the barrier, with nothing in between.
+    Deleting that wait leaves every other gfx942 dense suite green.
+    """
+    # use_cfvst is explicit because policy turns it on at D128, which fp8
+    # refuses; the dispatch factory pins it off the same way.
+    spec = _spec(
+        head_size=head_size,
+        dtype="bf16",
+        kv_storage_dtype="fp8e4m3",
+        use_cfvst=False,
+    )
+    kernel = build_attention_dense(spec, arch="gfx942")
+    loops = [o for o in kernel.body.ops if o.name == "scf.for"]
+    assert len(loops) == 1, "expected exactly one KV loop"
+    ops = list(loops[0].regions[0].ops)
+    bar = [i for i, o in enumerate(ops) if o.name == "tile.s_barrier_bare"]
+    assert len(bar) == 1, f"expected one tile-start barrier, got {len(bar)}"
+    i = bar[0]
+    assert [o.name for o in ops[i - 2 : i]] == ["tile.s_waitcnt", "tile.s_waitcnt"], (
+        "the fp8 tile-start barrier must be preceded by two waits, not "
+        f"{[o.name for o in ops[i - 2 : i]]!r}"
+    )
+    assert ops[i - 2].attrs["lgkmcnt"] == 0, (
+        "LOAD-BEARING: the sync-dequant loader's ds_writes need an lgkm drain "
+        "immediately before the barrier, ahead of the vmcnt wait"
+    )
+    assert ops[i - 1].attrs["vmcnt"] == 0
+    # The ds_writes it drains are the last thing before it.
+    assert ops[i - 3].name == "tile.smem_store_vN"
+    # The tile-end rendezvous keeps the NBUF=1 guarantee the bf16 arms pin.
+    body = [o.name for o in ops]
+    assert body[-2:] == ["tile.sync_lds_only", "scf.yield"]
+    assert loops[0].attrs["elide_trailing_barrier"] is False
+
+
+@pytest.mark.parametrize(
+    "mode,extra",
+    [
+        ("persistent", dict(persistent=True, num_persistent=304)),
+        ("paged", dict(paged=True, block_size=16, num_kv_blocks=512)),
+        ("ragged", dict(ragged=True)),
+        ("varlen", dict(varlen=True)),
+    ],
+)
+def test_fp8_refuses_the_unservable_kv_addressing_modes_at_construction(mode, extra):
+    """fp8 + persistent / paged / ragged / varlen cannot be CONSTRUCTED on gfx942.
+
+    These four are the fp8 refusals that no other field can fix: each names a
+    KV-addressing mode (indirected, partial, or grid-rescheduled tiles) the
+    sync-dequant loader does not implement. gfx950 has refused them in
+    ``__post_init__`` since its own fp8 landed, and gfx942 refusing them only in
+    ``supports_attention_dense`` left a gfx942-only state where a hand-built
+    spec -- a sweep row, a rehydrated descriptor, a test -- exists, names itself
+    with the fp8 token, and no builder serves it.
+
+    They are therefore NOT in ``_CONTRACT_GRID``, which requires constructible
+    rows. The rest of what fp8 refuses stays in ``supports()`` and is in the
+    grid; see the fp8 block there.
+    """
+    kwargs = dict(
+        batch=1,
+        seqlen_q=2048,
+        seqlen_kv=2048,
+        num_query_heads=16,
+        num_kv_heads=4,
+        head_size=64,
+        causal=True,
+        dtype="bf16",
+        block_m=128,
+        kv_storage_dtype="fp8e4m3",
+        **extra,
+    )
+    # The same spec without the fp8 cache is legal, so the refusal is about the
+    # combination and not about the mode or this shape.
+    Gfx942AttentionDenseSpec(**{**kwargs, "kv_storage_dtype": None})
+    with pytest.raises(ValueError, match="fp8 KV is not yet supported"):
+        Gfx942AttentionDenseSpec(**kwargs)
 
 
 # --------------------------------------------------------------------------- #
@@ -3438,3 +3565,92 @@ def test_run_attention_dense_torch_rejects_cu_seqlens():
             scale=0.1,
             cu_seqlens_q=[0, 128],
         )
+
+
+def test_dispatched_fp8_specs_have_a_representative_golden_row():
+    """Every fp8 chunked-prefill spec dispatch SHIPS is pinned by the IR golden.
+
+    The representative golden's fp8 bottom-right rows are hand-written knobs, so
+    nothing stops them from drifting off what the factory actually builds. They
+    did: the rows pinned ``kv_segments=8`` while the factory RESOLVES 4 from the
+    shape, which left the shipped two-loop diag-split body -- the one a chunked
+    prefill launches -- with no golden at all, and a golden on a body nothing
+    launches reading as coverage.
+
+    So this asserts the pairing from the dispatch side rather than trusting the
+    comment: each name the factory produces for a bottom-right fp8 request must
+    appear among the kernel names the golden recorded. It deliberately checks
+    NAMES, not hashes -- the name carries every knob that splits the symbol, so
+    a resolved value moving is exactly what it catches, and the hashes stay the
+    harness's business.
+
+    Skips where the golden is not on disk (an installed test tree without the
+    platform sources), because a missing file is not a drift.
+    """
+    import json
+
+    from rocke.assets import platform_root
+
+    from dispatch.attention import (
+        AttentionMaskType,
+        AttentionRequest,
+        attention_tuning_spec,
+    )
+
+    golden = (
+        platform_root()
+        / "tests"
+        / "golden"
+        / "rocke_representative_ir_sha256"
+        / "attention_dense.json"
+    )
+    if not golden.is_file():
+        pytest.skip(f"representative golden not in this tree: {golden}")
+    recorded = set()
+
+    def _collect(node):
+        if isinstance(node, dict):
+            name = node.get("kernel_name")
+            if isinstance(name, str):
+                recorded.add(name)
+            for value in node.values():
+                _collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                _collect(value)
+
+    _collect(json.loads(golden.read_text()))
+    assert recorded, f"{golden} recorded no kernel names"
+
+    missing = []
+    for head_size in (64, 128):
+        for emit_lse in (False, True):
+            request = AttentionRequest(
+                batch=1,
+                nhead_q=32,
+                nhead_k=8,
+                seqlen_q=512,
+                seqlen_k=4096,
+                hdim_q=head_size,
+                hdim_v=head_size,
+                arch="gfx942",
+                mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                dtype="bf16",
+                emit_lse=emit_lse,
+                use_fp8=True,
+                fp8_fnuz=True,
+            )
+            spec = attention_tuning_spec(request, "gfx942_dense").kernel_spec
+            name = spec.kernel_name()
+            if name not in recorded:
+                missing.append(
+                    f"D{head_size} emit_lse={emit_lse}: {name} "
+                    f"(kv_segments={spec.kv_segments}, block_m={spec.block_m}, "
+                    f"causal_diag_split={spec.causal_diag_split})"
+                )
+    assert not missing, (
+        "the gfx942 dense factory ships fp8 chunked-prefill specs with no row in "
+        f"{golden.name}; add or correct the matching rows in "
+        "platform/tests/instances/rocke_ir_parity_harness.py and re-bless:\n  "
+        + "\n  ".join(missing)
+    )

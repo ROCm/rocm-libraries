@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -26,6 +28,7 @@
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PathSanitizer.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_frontend/Graph.hpp>
@@ -48,6 +51,7 @@
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
 // ---- hipkernel:Gfx942ConvWgradAot: the shipped wgrad catalog on the GPU ----
@@ -133,6 +137,21 @@ bool knobsUnsatisfiable(const std::string& error, const LogRecorderBase& recorde
 constexpr int64_t X_UID = 1;
 constexpr int64_t DY_UID = 2;
 constexpr int64_t DW_UID = 3;
+
+/// Which of dY, X and dW a graph stores packed NCHW (dW as KCYX) rather than NHWC.
+using NchwOperands = std::array<bool, 3>;
+
+/// Packed strides of hipDNN [outer, channels, H, W] @p dims: NCHW order when @p nchw, else
+/// channels innermost (NHWC, or KYXC for a filter).
+std::vector<int64_t> packedStrides(const std::array<int64_t, 4>& dims, bool nchw)
+{
+    const auto [n, c, h, w] = dims;
+    if(nchw)
+    {
+        return {c * h * w, h * w, w, 1};
+    }
+    return {c * h * w, 1, w * c, c};
+}
 
 struct WgradProblem
 {
@@ -239,7 +258,8 @@ std::vector<WgradVariant> graphVariants()
     return variants;
 }
 
-std::shared_ptr<Graph> buildWgradGraph(DataType dtype, const WgradProblem& problem)
+std::shared_ptr<Graph>
+    buildWgradGraph(DataType dtype, const WgradProblem& problem, const NchwOperands& nchw = {})
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name("gfx942_conv_wgrad")
@@ -247,21 +267,21 @@ std::shared_ptr<Graph> buildWgradGraph(DataType dtype, const WgradProblem& probl
         .set_intermediate_data_type(dtype)
         .set_compute_data_type(DataType::FLOAT);
 
-    // X [N, C, Hi, Wi] stored NHWC.
+    // X [N, C, Hi, Wi] stored NHWC (or NCHW).
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(X_UID)
         .set_name("X")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride({problem.c * problem.hi * problem.wi, 1, problem.wi * problem.c, problem.c})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[1]))
         .set_data_type(dtype);
     const auto ho = problem.ho();
     const auto wo = problem.wo();
-    // dY [N, K, Ho, Wo] stored NHWK.
+    // dY [N, K, Ho, Wo] stored NHWK (or NKHW).
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_uid(DY_UID)
         .set_name("DY")
         .set_dim({problem.n, problem.k, ho, wo})
-        .set_stride({problem.k * ho * wo, 1, wo * problem.k, problem.k})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[0]))
         .set_data_type(dtype);
 
     ConvWgradAttributes attributes;
@@ -270,12 +290,12 @@ std::shared_ptr<Graph> buildWgradGraph(DataType dtype, const WgradProblem& probl
         .set_stride({problem.strideH, problem.strideW})
         .set_dilation({problem.dilationH, problem.dilationW});
     const auto dw = graph->conv_wgrad(dy, x, attributes);
-    // dW [K, C/groups, Y, X] stored KYXC over the group's channels.
+    // dW [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.cpg();
     dw->set_uid(DW_UID)
         .set_name("DW")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[2]))
         .set_output(true)
         .set_data_type(dtype);
     return graph;
@@ -376,6 +396,63 @@ struct CatalogKernel
                                                : wgrad::ElementType::FP16,
                                false};
         return wgrad::instancePlan(p, *instance).has_value();
+    }
+
+    /// Whether the engine's plan for @p problem on this kernel, with the operands @p nchw
+    /// marks NCHW (dY, X, dW), ends in the workspace fold on a staged KCYX dW that the
+    /// fused ConvNchwTail replaces: the conditions Gfx942ConvWgradNative's prepareFoldTail
+    /// reads (the last step the WS_REDUCE helper, a tail source over the staged dW, and a
+    /// tail plan within its limits), over the same staging stagingOf lays out.
+    bool foldsThroughTheTail(const WgradProblem& problem, const NchwOperands& nchw) const
+    {
+        namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
+        namespace conv_nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+        using hip_kernel_provider::kernel_ingestor_engine::conv_aot::Layout;
+        if(!instance)
+        {
+            return false;
+        }
+        const bool bf16 = dtype == "bf16";
+        const wgrad::Problem p{problem.n,
+                               problem.c,
+                               problem.k,
+                               problem.hi,
+                               problem.wi,
+                               problem.y,
+                               problem.x,
+                               problem.strideH,
+                               problem.strideW,
+                               problem.padH,
+                               problem.padW,
+                               problem.dilationH,
+                               problem.dilationW,
+                               problem.groups,
+                               bf16 ? wgrad::ElementType::BF16 : wgrad::ElementType::FP16,
+                               false};
+        const auto plan = wgrad::instancePlan(p, *instance);
+        if(!plan || plan->steps.empty())
+        {
+            return false;
+        }
+        const auto& last = plan->steps.back();
+        if(last.kernel != wgrad::PlanKernel::WS_REDUCE || last.abi != wgrad::Abi::WS_REDUCE
+           || last.values.size() != wgrad::WS_REDUCE_KERNARG_NAMES.size())
+        {
+            return false;
+        }
+        const auto& g = plan->geometry;
+        const auto layout = [&](size_t i) { return nchw[i] ? Layout::NCHW : Layout::NHWC; };
+        const auto staging = conv_nchw::stageWgrad(
+            plan->workspaceBytes(),
+            {layout(0), layout(1), layout(2)},
+            {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+            {p.n * g.ho * g.wo * p.k * 2, p.n * p.hi * p.wi * p.c * 2, g.dwElements * 2});
+        const int64_t replicas = instance->implicit
+                                     ? wgrad::effectiveWsReplicas(*instance->implicit)
+                                     : wgrad::CAST_WS_REPLICAS;
+        const auto source = conv_nchw::wgradFoldTailSource(
+            staging, replicas, last.values[0], last.values[1], last.values[4], bf16);
+        return source && conv_nchw::planTail(staging, *source);
     }
 };
 
@@ -728,10 +805,14 @@ protected:
         ASSERT_TRUE(error.empty()) << error;
     }
 
-    Reference makeReference(const WgradVariant& variant, const WgradProblem& problem, unsigned seed)
+    Reference makeReference(const WgradVariant& variant,
+                            const WgradProblem& problem,
+                            unsigned seed,
+                            const NchwOperands& nchw = {})
     {
-        // Any built graph of the problem has the same tensors as every plan's graph.
-        const auto graph = buildWgradGraph(variant.dtype, problem);
+        // Any built graph of the problem in @p nchw's layouts has the same tensors as every
+        // plan's graph.
+        const auto graph = buildWgradGraph(variant.dtype, problem, nchw);
         const auto built = graph->build_operation_graph(_handle);
         EXPECT_EQ(built.code, ErrorCode::OK) << built.err_msg;
         Reference reference;
@@ -841,6 +922,119 @@ protected:
             }
         }
         return PinOutcome::SERVED;
+    }
+
+    /// Pins every knob of @p kernel on a graph of @p problem in @p nchw's layouts and checks
+    /// dW against @p reference (made in the same layouts). False when no candidate
+    /// satisfied the knobs.
+    bool pinLayoutsAndVerify(const WgradVariant& variant,
+                             const WgradProblem& problem,
+                             const NchwOperands& nchw,
+                             const CatalogKernel& kernel,
+                             Reference& reference,
+                             IsolatedLogRecorder& recorder)
+    {
+        recorder.clearLogs();
+        const auto graph = buildWgradGraph(variant.dtype, problem, nchw);
+        auto knobs = kernel.knobs;
+        knobs.push_back(benchmarkingKnob(false));
+        const auto error = tryBuild(*graph, knobs);
+        if(!error.empty())
+        {
+            EXPECT_TRUE(knobsUnsatisfiable(error, recorder)) << kernel.name << ": " << error << "\n"
+                                                             << recorder.getRecordedLogsAsString();
+            return false;
+        }
+        EXPECT_EQ(selectedKernel(recorder), kernel.id) << recorder.getRecordedLogsAsString();
+        executeAndVerify(*graph, variant.dtype, reference);
+        return true;
+    }
+
+    /// Runs @p problem (its n replaced) on a batch whose dY or X passes 2 GiB with every
+    /// knob of @p kernel pinned and checks dW exactly. The engine runs the compute steps
+    /// once per batch slice over windows of dY and X, adding into one zeroed workspace, and
+    /// the helper steps once (wgrad::batchSplitPlan). Too large for the CPU reference, so
+    /// the inputs make dW exact: X is all ones and dY is zero except a few marked images,
+    /// which are all ones. @p problem is unpadded and its output 8 x 8, so every dW element
+    /// counts the marked images' output pixels, 4 x 64 = 256: a sum fp32 holds exactly and
+    /// both 16-bit types store exactly. The marked images are the first and last of each
+    /// slice: a slice reading the wrong window, or a helper folding before every slice has
+    /// added, changes the count.
+    void verifyBatchSlices(DataType dtype, WgradProblem problem, const CatalogKernel& kernel)
+    {
+        ASSERT_EQ(problem.padH, 0);
+        ASSERT_EQ(problem.padW, 0);
+        ASSERT_EQ(problem.groups, 1);
+        const int64_t dyImageElements = problem.ho() * problem.wo() * problem.k;
+        const int64_t xImageElements = problem.hi * problem.wi * problem.c;
+        // The engine's slicing (wgrad::batchSliceImages): the fewest slices whose dY and X
+        // windows pass the ABI, balanced.
+        const int64_t i32Images
+            = std::numeric_limits<int32_t>::max() / (std::max(dyImageElements, xImageElements) * 2);
+        problem.n = i32Images + 4096;
+        const int64_t slices = (problem.n + i32Images - 1) / i32Images;
+        const int64_t sliceImages = (problem.n + slices - 1) / slices;
+        ASSERT_EQ(slices, 2);
+        const std::vector<int64_t> marked{0, sliceImages - 1, sliceImages, problem.n - 1};
+
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        const auto graph = buildWgradGraph(dtype, problem);
+        auto knobs = kernel.knobs;
+        knobs.push_back(benchmarkingKnob(false));
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+        ASSERT_EQ(selectedKernel(recorder), kernel.id) << recorder.getRecordedLogsAsString();
+        int64_t workspaceSize = 0;
+        auto result = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        const auto xBytes = static_cast<size_t>(problem.n * xImageElements * 2);
+        const auto dyBytes = static_cast<size_t>(problem.n * dyImageElements * 2);
+        const auto dwElements
+            = static_cast<size_t>(problem.k * problem.cpg() * problem.y * problem.x);
+        const hipdnn_data_sdk::utilities::Workspace<> x(xBytes);
+        const hipdnn_data_sdk::utilities::Workspace<> dy(dyBytes);
+        const hipdnn_data_sdk::utilities::Workspace<> dw(dwElements * 2);
+        const hipdnn_data_sdk::utilities::Workspace<> workspace(
+            static_cast<size_t>(std::max<int64_t>(workspaceSize, 1)));
+        const uint16_t one = dtype == DataType::BFLOAT16 ? 0x3F80 : 0x3C00;
+        ASSERT_EQ(hipMemsetD16Async(static_cast<hipDeviceptr_t>(x.get()), one, xBytes / 2, _stream),
+                  hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dy.get(), 0, dyBytes, _stream), hipSuccess);
+        // dW and the workspace poisoned: the plan must zero what it adds into.
+        ASSERT_EQ(hipMemsetAsync(dw.get(), 0xFF, dwElements * 2, _stream), hipSuccess);
+        ASSERT_EQ(
+            hipMemsetAsync(workspace.get(), 0xFF, static_cast<size_t>(workspaceSize), _stream),
+            hipSuccess);
+        for(const auto image : marked)
+        {
+            auto* at = static_cast<char*>(dy.get()) + image * dyImageElements * 2;
+            ASSERT_EQ(hipMemsetD16Async(static_cast<hipDeviceptr_t>(at),
+                                        one,
+                                        static_cast<size_t>(dyImageElements),
+                                        _stream),
+                      hipSuccess);
+        }
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+
+        std::unordered_map<int64_t, void*> variantPack{
+            {DY_UID, dy.get()}, {X_UID, x.get()}, {DW_UID, dw.get()}};
+        result = graph->execute(_handle, variantPack, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+
+        // 256: 0x5C00 in fp16, 0x4380 in bf16.
+        ASSERT_EQ(static_cast<int64_t>(marked.size()) * problem.ho() * problem.wo(), 256);
+        const uint16_t expected = dtype == DataType::BFLOAT16 ? 0x4380 : 0x5C00;
+        std::vector<uint16_t> host(dwElements);
+        ASSERT_EQ(hipMemcpy(host.data(), dw.get(), dwElements * 2, hipMemcpyDeviceToHost),
+                  hipSuccess);
+        size_t wrong = 0;
+        for(const auto bits : host)
+        {
+            wrong += bits != expected ? 1 : 0;
+        }
+        EXPECT_EQ(wrong, 0U) << "dW elements other than 256 from " << kernel.name;
     }
 
     // ---- Winner-record plumbing for the benchmarked plan, as the dgrad suite ----
@@ -1099,6 +1293,140 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
     EXPECT_TRUE(uncovered.empty())
         << uncovered.size() << " selectable instance(s) ran on no graph, e.g. "
         << uncovered.front();
+}
+
+// ---- NCHW operands: NHWC copies in the workspace, the merged prep and the fused tail ----
+
+// An NCHW dY or X, or a KCYX dW, runs through an NHWC copy after the plan's own workspace:
+// the merged ConvNchwPrep launch makes the input copies and zeroes what the plan adds into,
+// and a plan that ends in the two-stage reduce on a KCYX dW folds, casts and transposes dW
+// in one ConvNchwTail launch. Each layout mix runs the unbenchmarked plan, then a pinned
+// two-stage instance (the fused tail), against the CPU reference over a poisoned workspace.
+TEST_P(IntegrationGpuGfx942ConvWgradAot, NchwOperandsMatchCpuReference)
+{
+    namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
+    const auto& variant = GetParam();
+    const auto& graphCase = graphOf(variant);
+    const auto& catalog = shippedCatalog();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped wgrad bundle was not found";
+    const auto dtype = dtypeToken(variant.dtype);
+    if(catalog.total(dtype, graphCase.problem) == 0)
+    {
+        GTEST_SKIP() << "no catalog instance serves " << graphCase.name;
+    }
+    const CatalogKernel* twoStage = nullptr;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.instance && kernel.instance->implicit
+           && kernel.instance->implicit->twoStage && kernel.capabilityAdmits(graphCase.problem))
+        {
+            twoStage = &kernel;
+            break;
+        }
+    }
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    const std::vector<std::pair<const char*, NchwOperands>> layouts{
+        {"all NCHW", {true, true, true}},
+        {"NCHW dY", {true, false, false}},
+        {"NCHW X", {false, true, false}},
+        {"KCYX dW", {false, false, true}},
+    };
+    unsigned seed = 97;
+    size_t tails = 0;
+    for(const auto& [name, nchw] : layouts)
+    {
+        SCOPED_TRACE(name);
+        auto reference = makeReference(variant, graphCase.problem, seed++, nchw);
+        recorder.clearLogs();
+        auto graph = buildWgradGraph(variant.dtype, graphCase.problem, nchw);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        const auto* selected = catalog.find(selectedKernel(recorder));
+        ASSERT_NE(selected, nullptr) << recorder.getRecordedLogsAsString();
+        // NCHW operands take only the instances that round dW once (as on gfx950).
+        ASSERT_TRUE(selected->instance);
+        EXPECT_FALSE(selected->instance->implicit
+                     && wgrad::usesPacked16BitAtomic(*selected->instance->implicit))
+            << selected->name;
+        ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+        graph.reset();
+        if(twoStage != nullptr
+           && pinLayoutsAndVerify(variant, graphCase.problem, nchw, *twoStage, reference, recorder)
+           && nchw[2])
+        {
+            // A plan ending in the fold on a KCYX dW: the fused ConvNchwTail replaces the
+            // fold and dW's transpose, so the check above is the tail's dW, not the
+            // separate fold's.
+            EXPECT_TRUE(twoStage->foldsThroughTheTail(graphCase.problem, nchw)) << twoStage->name;
+            ++tails;
+        }
+    }
+    if(twoStage != nullptr)
+    {
+        EXPECT_GT(tails, 0U) << twoStage->name << " served no KCYX dW";
+    }
+}
+
+// A batch whose dY or X passes the i32 kernel ABI runs as batch slices into one accumulator
+// (wgrad::batchSplitPlan): every catalog instance of the dtype the geometry slices on the
+// problem below, pinned, computes the exact dW. Single-stage split-K instances never run
+// sliced; TestGfx942ConvWgradGeometry checks the refusals on the host.
+TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, ABatchPastTheI32AbiRunsAsSlicesIntoOneAccumulator)
+{
+    namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
+    const auto& variant = GetParam();
+    const auto& catalog = shippedCatalog();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped wgrad bundle was not found";
+    // 64 channels over an 8 x 8 image under a 1x1 filter.
+    WgradProblem problem;
+    problem.c = 64;
+    problem.k = 64;
+    problem.hi = 8;
+    problem.wi = 8;
+    problem.y = 1;
+    problem.x = 1;
+    problem.padH = 0;
+    problem.padW = 0;
+    const int64_t i32Images = std::numeric_limits<int32_t>::max() / (64 * 64 * 2);
+    const wgrad::Problem whole{i32Images + 4096,
+                               64,
+                               64,
+                               8,
+                               8,
+                               1,
+                               1,
+                               1,
+                               1,
+                               0,
+                               0,
+                               1,
+                               1,
+                               1,
+                               variant.dtype == DataType::BFLOAT16 ? wgrad::ElementType::BF16
+                                                                   : wgrad::ElementType::FP16,
+                               false};
+    const auto dtype = dtypeToken(variant.dtype);
+    std::vector<const CatalogKernel*> sliced;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.family != HELPER_FAMILY && kernel.instance
+           && wgrad::batchSplitPlan(whole, *kernel.instance))
+        {
+            sliced.push_back(&kernel);
+        }
+    }
+    ASSERT_FALSE(sliced.empty()) << "no " << dtype << " instance runs the batch as slices";
+    // A few instances of each family: every one allocates the whole batch.
+    std::map<std::string, size_t> perVariant;
+    for(const auto* kernel : sliced)
+    {
+        if(perVariant[kernel->variant]++ >= 2)
+        {
+            continue;
+        }
+        SCOPED_TRACE(kernel->name);
+        ASSERT_NO_FATAL_FAILURE(verifyBatchSlices(variant.dtype, problem, *kernel));
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
