@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <optional>
 #include <type_traits>
 
 #include "comparison_common.hpp"
@@ -111,7 +110,6 @@ class ComparisonAccumulator {
 
     void observeReal(size_t logicalIndex, ptrdiff_t observedOffset, ptrdiff_t expectedOffset,
                      double observed, double expected,
-                     std::optional<bool> allCloseDecision = std::nullopt,
                      const ExactRealEvidence* exactEvidence = nullptr);
 
     void observeNorm(double observed, double expected) {
@@ -183,14 +181,11 @@ class ComparisonAccumulator {
                 : 0.0,
         };
         observeReal(logicalIndex, observedOffset, expectedOffset, static_cast<double>(observed),
-                    static_cast<double>(expected),
-                    m_options.allClose ? std::optional<bool>(component.close) : std::nullopt,
-                    &exactEvidence);
+                    static_cast<double>(expected), &exactEvidence);
     }
 
     void observe(size_t logicalIndex, ptrdiff_t observedOffset, ptrdiff_t expectedOffset,
                  const ComparisonValue& observed, const ComparisonValue& expected,
-                 std::optional<bool> allCloseDecision = std::nullopt,
                  const ExactRealEvidence* exactEvidence = nullptr);
 
     void merge(ComparisonAccumulator&& other);

@@ -1,6 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <omp.h>
+
 #include <array>
 #include <complex>
 #include <cstddef>
@@ -183,6 +185,9 @@ void testComparisonProgram() {
                 identicalUlpResult.ulpCompared == identicalValues.size() &&
                 identicalUlpResult.maximumUlp == 0.0 && identicalUlpResult.sumUlp == 0.0,
             "Encoded-equality comparison produced incorrect zero-distance ULP evidence.");
+    auto invalidBound = identicalUlp;
+    invalidBound.maximumUlpTolerance = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(compare(Tensor(1.0f), Tensor(1.0f), invalidBound).ulpPassed);
 
     const std::array<std::complex<float>, 2> identicalComplex{{{1.0f, 2.0f}, {-3.0f, 4.0f}}};
     identicalUlp.ulpType = ScalarType::ComplexFloat32;
@@ -548,15 +553,16 @@ void testComparisonProgram() {
     parallelOptions.ulpType = ScalarType::Float32;
     parallelOptions.maxReportedMismatches = 3;
 
+    const int previousThreads = omp_get_max_threads();
+    omp_set_num_threads(2);
     const ComparisonReport parallelResult =
         compare(largeObservedTensor, largeExpectedTensor, parallelOptions,
                 IndexRange::all(largeObservedTensor.elementCount()), Permutation{1, 0});
-
-    ComparisonOptions serialOptions = parallelOptions;
-
+    omp_set_num_threads(1);
     const ComparisonReport serialResult =
-        compare(largeObservedTensor, largeExpectedTensor, serialOptions,
+        compare(largeObservedTensor, largeExpectedTensor, parallelOptions,
                 IndexRange::all(largeObservedTensor.elementCount()), Permutation{1, 0});
+    omp_set_num_threads(previousThreads);
     require(parallelResult.compared == serialResult.compared &&
                 parallelResult.mismatches == serialResult.mismatches &&
                 parallelResult.matchedNaNs == serialResult.matchedNaNs &&
@@ -574,6 +580,8 @@ void testComparisonProgram() {
                 "Parallel comparison reduction changed mismatch report order.");
 
     ComparisonOptions allCloseOnly = allCloseComparisonOptions(1.0, 0.0, true);
+    allCloseOnly.computeElementwiseStatistics = false;
+    allCloseOnly.computeFrobenius = false;
     allCloseOnly.maxReportedMismatches = 0;
     const ComparisonReport tolerantParallelResult =
         compare(largeObservedTensor, largeExpectedTensor, allCloseOnly);

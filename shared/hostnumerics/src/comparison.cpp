@@ -122,7 +122,7 @@ ComparisonReport compareIntegerAndFloating(const Tensor& observed, const Tensor&
             const detail::ExactRealEvidence evidence{
                 real, integerObserved ? intMagnitude : floatMagnitude,
                 integerObserved ? floatMagnitude : intMagnitude, real.difference, ulp};
-            accumulator.observe(index, aOffset, bOffset, a, b, std::nullopt, &evidence);
+            accumulator.observe(index, aOffset, bOffset, a, b, &evidence);
         });
 }
 
@@ -199,7 +199,6 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
     if (observed.shape() != expected.shape())
         throw std::runtime_error("HostNumerics tensor comparison shape mismatch.");
 
-    (void)detail::validatedIndexOrder(observed.shape().rank(), options.indicesOrder);
     const auto observedStorage = observed.rawEncodedBackingStorage();
     const auto expectedStorage = expected.rawEncodedBackingStorage();
 
@@ -208,20 +207,15 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
             return *encoded;
     }
 
-    if (observed.type() == expected.type() && detail::allCloseOnlyComparison(options)) {
+    if (observed.type() == expected.type() && detail::allCloseOnlyComparison(options) &&
+        !options.reportMatchingElements) {
         ComparisonReport result;
         result.allCloseEvaluated = true;
         result.compared = options.indicesCount;
         result.mismatches = detail::countAllCloseMismatches(observed, expected, options,
                                                             detail::MismatchCount::All);
         result.allClosePassed = result.mismatches == 0;
-        const bool needsSamples = options.maxReportedMismatches != 0 &&
-                                  (options.reportMatchingElements || result.mismatches != 0);
-        if (!needsSamples) return result;
-
-        detail::ComparisonInvocation detailed = options;
-        detailed.computeElementwiseStatistics = true;
-        return compareBound(observed, expected, detailed);
+        if (result.allClosePassed || options.maxReportedMismatches == 0) return result;
     }
 
     if (detail::isIntegralCategory(scalarTypeInfo(observed.type()).category) &&
@@ -264,33 +258,16 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                             detail::loadComparisonValueKnown<Tag>(observedStorage, observedOffset);
                         const ComparisonValue expectedValue =
                             detail::loadComparisonValueKnown<Tag>(expectedStorage, expectedOffset);
-                        std::optional<bool> decision;
-                        if (options.allClose) {
-                            if (options.complexComparisonMode == ComplexComparisonMode::Magnitude)
-                                decision.emplace(detail::compareComplexMagnitude(
-                                                     observedValue, expectedValue, options)
-                                                     .close);
-                            else
-                                decision.emplace(detail::valuesClose(observedValue.real,
-                                                                     expectedValue.real, options) &&
-                                                 detail::valuesClose(observedValue.imaginary,
-                                                                     expectedValue.imaginary,
-                                                                     options));
-                        }
                         accumulator.observe(logicalIndex, observedOffset, expectedOffset,
-                                            observedValue, expectedValue, decision);
+                                            observedValue, expectedValue);
                     } else {
                         const auto observedValue =
                             detail::loadComparisonScalar<Tag>(observedStorage, observedOffset);
                         const auto expectedValue =
                             detail::loadComparisonScalar<Tag>(expectedStorage, expectedOffset);
-                        const std::optional<bool> decision =
-                            options.allClose ? std::optional<bool>(detail::valuesCloseFast(
-                                                   observedValue, expectedValue, options))
-                                             : std::nullopt;
                         accumulator.observeReal(logicalIndex, observedOffset, expectedOffset,
                                                 static_cast<double>(observedValue),
-                                                static_cast<double>(expectedValue), decision);
+                                                static_cast<double>(expectedValue));
                     }
                 });
         });
@@ -410,6 +387,12 @@ static std::optional<ComparisonTolerance> findTolerance(
     if (absoluteCandidates.empty() || relativeCandidates.empty()) return std::nullopt;
     detail::ComparisonInvocation invocation(options, observed.shape(), indices, order);
     detail::validateComparisonOptions(invocation);
+    // The search returns only a tolerance. Keep all criteria, but skip unused diagnostics.
+    invocation.computeElementwiseStatistics = false;
+    invocation.computeFrobenius = options.relativeFrobeniusTolerance.has_value();
+    invocation.computeUlp = options.maximumUlpTolerance.has_value();
+    invocation.reportMatchingElements = false;
+    invocation.maxReportedMismatches = 0;
     const bool onlyAllClose = observed.type() == expected.type() &&
                               observed.shape() == expected.shape() &&
                               detail::allCloseOnlyComparison(invocation);

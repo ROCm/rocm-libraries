@@ -91,21 +91,17 @@ ComparisonAccumulator::ComparisonAccumulator(const ComparisonInvocation& options
     m_result.allCloseEvaluated = m_options.allClose;
     m_result.frobeniusEvaluated = m_options.relativeFrobeniusTolerance.has_value();
     m_result.ulpEvaluated = m_options.maximumUlpTolerance.has_value();
-    m_result.reportedMismatches.reserve(m_options.maxReportedMismatches);
-    if (m_options.reportMatchingElements)
-        m_result.reportedComparisons.reserve(m_options.maxReportedMismatches);
 }
 
 void ComparisonAccumulator::observeReal(size_t logicalIndex, ptrdiff_t observedOffset,
                                         ptrdiff_t expectedOffset, double observed, double expected,
-                                        std::optional<bool> allCloseDecision,
                                         const ExactRealEvidence* exactEvidence) {
-    ++m_result.compared;
     // ULP-only validation does not need the general elementwise or norm evidence. Most entries in
     // a passing numerical result are exactly equal, so count those directly and calculate a ULP
     // distance only for the exceptional values.
     if (!m_options.allClose && !m_options.computeElementwiseStatistics &&
         !m_options.computeFrobenius && m_options.computeUlp && !m_options.reportMatchingElements) {
+        ++m_result.compared;
         if ((exactEvidence ? exactEvidence->difference == 0.0L : observed == expected) ||
             (m_options.equalNaNs && std::isnan(observed) && std::isnan(expected)))
             ++m_result.ulpCompared;
@@ -113,24 +109,21 @@ void ComparisonAccumulator::observeReal(size_t logicalIndex, ptrdiff_t observedO
             accumulateUlp(expected, observed, exactEvidence);
         return;
     }
-    m_sawNonFinite = m_sawNonFinite || !std::isfinite(observed) || !std::isfinite(expected);
-    if ((!allCloseDecision || *allCloseDecision) &&
-        (exactEvidence ? exactEvidence->difference == 0.0L : observed == expected) &&
+    if ((exactEvidence ? exactEvidence->difference == 0.0L : observed == expected) &&
         !m_options.computeFrobenius && !m_options.computeUlp && !m_options.reportMatchingElements) {
+        ++m_result.compared;
         if (m_options.computeElementwiseStatistics)
             m_result.matchedInfinities += static_cast<size_t>(std::isinf(observed));
         return;
     }
 
-    --m_result.compared;
     observe(logicalIndex, observedOffset, expectedOffset, ComparisonValue{observed, 0.0, false},
-            ComparisonValue{expected, 0.0, false}, allCloseDecision, exactEvidence);
+            ComparisonValue{expected, 0.0, false}, exactEvidence);
 }
 
 void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffset,
                                     ptrdiff_t expectedOffset, const ComparisonValue& observed,
                                     const ComparisonValue& expected,
-                                    std::optional<bool> allCloseDecision,
                                     const ExactRealEvidence* exactEvidence) {
     ++m_result.compared;
     m_sawNonFinite = m_sawNonFinite || !std::isfinite(observed.real) ||
@@ -142,8 +135,7 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
     const bool exactReal =
         exactEvidence ? exactEvidence->difference == 0.0L : observed.real == expected.real;
     const bool exactImaginary = !complexValue || observed.imaginary == expected.imaginary;
-    if ((!allCloseDecision || *allCloseDecision) && exactReal && exactImaginary &&
-        !m_options.reportMatchingElements) {
+    if (exactReal && exactImaginary && !m_options.reportMatchingElements) {
         if (m_options.computeFrobenius && std::isfinite(observed.real) &&
             (!complexValue || std::isfinite(observed.imaginary))) {
             if (complexValue) {
@@ -191,8 +183,7 @@ void ComparisonAccumulator::observe(size_t logicalIndex, ptrdiff_t observedOffse
                                       exactEvidence ? std::optional(real.difference) : std::nullopt)
             : ComponentResult{.close = true};
 
-    const bool close =
-        allCloseDecision.value_or(magnitudeMode ? magnitude.close : real.close && imaginary.close);
+    const bool close = magnitudeMode ? magnitude.close : real.close && imaginary.close;
     const bool nonFiniteMismatch = magnitudeMode
                                        ? magnitude.nonFiniteMismatch
                                        : real.nonFiniteMismatch || imaginary.nonFiniteMismatch;

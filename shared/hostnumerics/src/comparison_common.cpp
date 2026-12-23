@@ -138,7 +138,8 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
         const float tolerance = elementwiseTolerance(
             observedMagnitude, std::hypot(expectedReal, expectedImaginary), options);
         result.tolerance = tolerance;
-        result.close = (!realDifference || tolerance != 0.0f) &&
+        result.close = !zeroElementwiseTolerance(options) &&
+                       (!realDifference || tolerance != 0.0f) &&
                        (options.strictElementwiseTolerance ? comparedDifference < tolerance
                                                            : comparedDifference <= tolerance);
     } else {
@@ -151,12 +152,6 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                                           : result.difference <= result.tolerance;
     }
     return result;
-}
-
-bool elementwiseStatisticsOnlyComparison(const ComparisonOptions& options) {
-    return options.computeElementwiseStatistics && !options.computeFrobenius &&
-           !options.computeUlp && !options.relativeFrobeniusTolerance &&
-           !options.maximumUlpTolerance;
 }
 
 }  // namespace roc::hostnumerics::detail
