@@ -645,8 +645,9 @@ class TestDirectNchwWgradHost(unittest.TestCase):
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
         with self.subTest(spec=spec.kernel_name(), split=split):
-            if _lds_only_on_gfx950(spec):
-                self.skipTest(_lds_only_on_gfx950(spec))
+            why = _lds_only_on_gfx950(spec)
+            if why:
+                self.skipTest(why)
             ok, rel = run_direct_nchw_wgrad(GPU_ARCH, spec, split, poison=poison)
             self.assertTrue(ok, f"{spec.kernel_name()} split{split}: rel_err={rel:.3e}")
 
