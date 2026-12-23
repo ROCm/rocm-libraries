@@ -112,7 +112,7 @@ launches without K length pointers and average K length is at least
 `max(4096, 4 * max_seqlen_q)`, otherwise tries its group-mode 64-by-128 tile
 when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
 query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
-unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries its
+unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries the dedicated `qr_tdm_asm` (`BlockFmhaPipelineQRKSVSTdmAsm`)
 4-wave `occupancy 1` 128-by-256 hybrid inline-ASM tile
 (`GFX125_D128_SCHED_M128_N256_CONSTRAINT` / `_HC4_CONSTRAINT`, 4-bank VGPR
 layout, 316 KiB LDS double-buffered ring + disjoint `LDS_Q`, 2D multi-axis
@@ -125,11 +125,11 @@ top-left/bottom-right Causal (`window_size_left < 0`) and wide sliding-window
 (`window_size_left >= 8192`) with `window_size_right == 0` (`Q, K >= 32768`,
 `>= 16384` at `>= 2` waves, `>= 8192` at `>= 12` waves, or chunked Causal
 `Q >= 2048` and `K - Q >= 6144` outside 256-CU `<= 512`-WG grids), then tries
-its 4-wave `occupancy 2` 128-by-128 hybrid inline-ASM tile
+the `qr_tdm_asm` 4-wave `occupancy 2` 128-by-128 hybrid inline-ASM tile
 (`GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT` / `_HC4_CONSTRAINT`, 2-bank
 `<= 512` VGPRs, 142 KiB LDS) for remaining no-mask and top-left/bottom-right
 `window_size_right == 0` launches without K length pointers, and finally
-falls back to the C++ `occupancy 1` 128-by-128 tile (in batch mode yielding queries shorter than 640
+falls back to the `qr_tdm_sched` C++ `occupancy 1` 128-by-128 tile (in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
 runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or
 `qr_tdm`). In group mode, D192/V128 first tries a 64-by-128 tile (`occupancy 1`)

@@ -17,8 +17,6 @@
 #include "ck_tile/ops/fmha/detail/fmha_tdm_prepared_v_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_k_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_v_read.hpp"
-#include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp"
-#include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp"
 
 #include <cassert>
 
@@ -49,25 +47,14 @@ template <typename Geometry_,
           index_t HeadCluster_   = 1>
 struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
 {
-    using BasePolicy                     = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
-    using Geometry                       = Geometry_;
-    using Tuning                         = Tuning_;
-    using Schedule                       = TileSchedule_;
-    static constexpr bool kIsNative16Bit = std::is_same_v<typename Geometry::QDataType, bf16_t> ||
-                                           std::is_same_v<typename Geometry::QDataType, half_t>;
-    static constexpr bool kUseAsmM128N256Mainloop =
-        kIsNative16Bit && Geometry::kM == 128 && Geometry::kN == 256 &&
-        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 && Geometry::kWaves == 4;
-    static constexpr bool kUseAsmM128N128Mainloop =
-        kIsNative16Bit && Geometry::kM == 128 && Geometry::kN == 128 &&
-        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 && Geometry::kWaves == 4 &&
-        Tuning::kBlockPerCu == 2;
+    using BasePolicy                      = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
+    using Geometry                        = Geometry_;
+    using Tuning                          = Tuning_;
+    using Schedule                        = TileSchedule_;
     static constexpr index_t kHeadCluster = HeadCluster_;
-    static_assert(kHeadCluster == 1 ||
-                      (kHeadCluster == 4 &&
-                       (Geometry::kM == 256 || kUseAsmM128N256Mainloop || kUseAsmM128N128Mainloop)),
-                  "qr_tdm_sched supports kHeadCluster == 1, or kHeadCluster == 4 on M256 and "
-                  "BF16/FP16 D128 M128xN256/M128xN128 (gfx1250 TDM multicast hardware ceiling)");
+    static_assert(kHeadCluster == 1 || (kHeadCluster == 4 && Geometry::kM == 256),
+                  "qr_tdm_sched supports kHeadCluster == 1, or kHeadCluster == 4 on M256 "
+                  "(gfx1250 TDM multicast hardware ceiling)");
     using Layout = FmhaTdmSchedLayout<Geometry>;
     using KLoad  = FmhaTdmSchedLoad<Geometry::kKSuLoadCount>;
     using VLoad  = FmhaTdmSchedTransposeLoad<Geometry::kVStageLoadCount>;
@@ -600,16 +587,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr index_t kLdsOffsetV1 = kLdsOffsetV0 + kVFootprintBytes;
     static constexpr index_t kLdsOffsetV2 =
         kNumKvLdsSlots == 3 ? (kLdsOffsetV1 + kVFootprintBytes) : kLdsOffsetV1;
-    static constexpr index_t kLdsBridgeBytes =
-        kUseAsmM128N256Mainloop
-            ? static_cast<index_t>(detail::qr_tdm_m128n256_asm::kLdsBridgeBytes)
-            : (kUseAsmM128N128Mainloop
-                   ? static_cast<index_t>(detail::qr_tdm_m128n128_asm::kLdsBridgeBytes)
-                   : 0);
-    static constexpr index_t kLdsQBytes =
-        kUseAsmM128N256Mainloop ? static_cast<index_t>(detail::qr_tdm_m128n256_asm::kLdsQBytes) : 0;
-    static constexpr index_t kLdsArenaSize = (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) +
-                                             kVFootprintBytes + kLdsBridgeBytes + kLdsQBytes;
+    static constexpr index_t kLdsArenaSize =
+        (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) + kVFootprintBytes;
 
     using OutputFragments =
         FmhaTdmSchedOutputFragmentsFor<Geometry::kPvNIter / 2, Geometry::kPvMIter>;

@@ -390,7 +390,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         # x LSE off/on, plus the generated API (129 blobs total).
         add_qr_tdm_sched_generic_fwd_instances(qr_tdm_sched_generic_fwd
             "generic M128" "64,128,192"
-            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x256x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1*_qr_tdm_sched_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
+            "fmha_fwd_d*_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_asm_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink|fmha_fwd_d128_*_*_b128x256x32x128x32x128_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1*_qr_tdm_asm_vr_*_nlogits_nbias_nmask_*_ndropout_nskip_nqscale_ntrload_nsink"
             129)
         # All group-mode M64 tiles across D64 (64x128, 64x256 mc), D128 (64x128 mc/mg, 64x256 mc),
         # and D192 (64x64, 64x128 mc), x BF16/FP16 x LSE off/on (28 kernels), plus the D128 128x64
@@ -413,7 +413,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     set(_prod_sched_m128n128_asm_count 0)
     if(DEFINED production_fwd_blobs)
         set(_prod_sched_blobs ${production_fwd_blobs})
-        list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_sched_.*_gfx125\\.cpp$")
+        list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_(sched|asm)_.*_gfx125\\.cpp$")
         list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
         set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
@@ -421,11 +421,11 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         list(LENGTH _prod_sched_d128_512_blobs _prod_sched_d128_512_count)
         set(_prod_sched_m128n256_asm_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_m128n256_asm_blobs INCLUDE REGEX
-            "_d128_.*_b128x256x32x128x32x128_.*_o1(_hc4)?_qr_tdm_sched_")
+            "_d128_.*_b128x256x32x128x32x128_.*_o1(_hc4)?_qr_tdm_asm_")
         list(LENGTH _prod_sched_m128n256_asm_blobs _prod_sched_m128n256_asm_count)
         set(_prod_sched_m128n128_asm_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_m128n128_asm_blobs INCLUDE REGEX
-            "_d128_.*_b128x128x32x128x32x128_.*_o2(_hc4)?_qr_tdm_sched_")
+            "_d128_.*_b128x128x32x128x32x128_.*_o2(_hc4)?_qr_tdm_asm_")
         list(LENGTH _prod_sched_m128n128_asm_blobs _prod_sched_m128n128_asm_count)
     endif()
     foreach(dtype IN ITEMS bf16 fp16)

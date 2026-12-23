@@ -50,39 +50,39 @@ _SELECTED_BLOBS = {
         "GenericMask",
     ),
     "d128_m128n256_batch_causal": (
-        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_mc_lse_",
+        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_asm_.*_nbias_mc_lse_",
         "CausalMask",
     ),
     "d128_m128n256_group_causal": (
-        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_sched_.*_nbias_mc_lse_",
+        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_asm_.*_nbias_mc_lse_",
         "CausalMask",
     ),
     "d128_m128n256_batch_unmasked": (
-        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
+        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_asm_.*_nbias_nmask_lse_",
         "NoMask",
     ),
     "d128_m128n256_group_unmasked": (
-        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
+        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_asm_.*_nbias_nmask_lse_",
         "NoMask",
     ),
     "d128_m128n256_fp16_unmasked_nlse": (
-        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_hc4_qr_tdm_sched_.*_nbias_nmask_nlse_",
+        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_hc4_qr_tdm_asm_.*_nbias_nmask_nlse_",
         "NoMask",
     ),
     "d128_m128n256_fp16_unmasked_lse": (
-        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
+        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_qr_tdm_asm_.*_nbias_nmask_lse_",
         "NoMask",
     ),
     "d128_m128n128_o2_fp16_causal": (
-        r"^fmha_fwd_d128_fp16_batch_b128x128x.*_o2_qr_tdm_sched_.*_nbias_mc_lse_",
+        r"^fmha_fwd_d128_fp16_batch_b128x128x.*_o2_qr_tdm_asm_.*_nbias_mc_lse_",
         "CausalMask",
     ),
     "d128_m128_batch_unmasked": (
-        r"^fmha_fwd_d128_bf16_batch_b128x128x.*_nbias_nmask_lse_",
+        r"^fmha_fwd_d128_bf16_batch_b128x128x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
         "NoMask",
     ),
     "d128_group_causal": (
-        r"^fmha_fwd_d128_bf16_group_b128x128x.*_nbias_mc_lse_",
+        r"^fmha_fwd_d128_bf16_group_b128x128x.*_o1_qr_tdm_sched_.*_nbias_mc_lse_",
         "CausalMask",
     ),
     "d128_m64_window": (
@@ -187,7 +187,7 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             "--optdim",
             "64,128,192",
             "--filter",
-            "*qr_tdm_sched*",
+            "*qr_tdm_sched*|*qr_tdm_asm*",
             "-m",
             "generic",
             "--output_dir",
@@ -425,7 +425,7 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             "--optdim",
             "128",
             "--filter",
-            "*bf16_batch_b128x256*o1_hc4_qr_tdm_sched*nbias_mask_lse*",
+            "*bf16_batch_b128x256*o1_hc4_qr_tdm_asm*nbias_mask_lse*",
             "-m",
             "simplified",
             "--output_dir",

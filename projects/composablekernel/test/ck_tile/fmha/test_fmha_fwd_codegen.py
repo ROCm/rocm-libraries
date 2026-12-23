@@ -104,7 +104,7 @@ def _generate(receipt, optdim_list=None):
 
 
 def _is_family_kernel(kernel):
-    return kernel.F_pipeline.tag == _D192_PIPELINE
+    return kernel.F_pipeline.tag in (_D192_PIPELINE, "qr_tdm_asm")
 
 
 # These stubs provide types and unique launch IDs only. All selection predicates,
@@ -170,7 +170,7 @@ inline int get_max_cluster_size() {
     return 16;
 }
 template <bool> struct SimplifiedGenericAttentionMask {};
-enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
+enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_ASM, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
 enum class BlockAttentionQuantScaleEnum { NO_SCALE, PERTENSOR, BLOCKSCALE, KV_BLOCKSCALE, MX, PERHEAD };
 }
@@ -565,7 +565,7 @@ class TestGfx125D192Codegen(unittest.TestCase):
             "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
             "_b128x128x32x128x32x128_r4x1x1_r4x1x1_",
         )
-        d128_m128_hc4_source = d128_m128_source.replace("_o1_", "_o2_hc4_")
+        d128_m128_hc4_source = d128_m128_source.replace("_o1_qr_tdm_sched_", "_o2_hc4_qr_tdm_asm_")
         d128_m64_source = d128_m256_source.replace("_batch_", "_group_").replace(
             "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
             "_b64x128x32x128x32x128_r4x1x1_r4x1x1_",
@@ -1388,7 +1388,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
 
     def test_fp16_scheduled_dispatch_for_d128_and_d192(self):
-        dispatch, kernels = self.compile(kernel_filter="*qr_tdm_sched*")
+        dispatch, kernels = self.compile(
+            kernel_filter="*qr_tdm_sched*|*qr_tdm_asm*"
+        )
         self.assertEqual(
             {(k.F_dtype, k.F_hdim, k.F_tile.F_bn0) for k in kernels},
             {
@@ -1415,7 +1417,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         bm0=64 if (hdim == 128 and group) else 128,
                         bn0=short_bn0,
                         head_cluster=4 if (hdim == 128 and not group) else 1,
-                        pipeline="qr_tdm_sched",
+                        pipeline=(
+                            "qr_tdm_asm" if (hdim == 128 and not group) else "qr_tdm_sched"
+                        ),
                         mask="s_no",
                         lse="f",
                         sink="f",
@@ -1565,7 +1569,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     selected = dispatch.expected_id(
                         mode=mode,
                         hdim=128,
-                        pipeline="qr_tdm_sched",
+                        pipeline="qr_tdm_sched" if use_m64 else "qr_tdm_asm",
                         bm0=64 if use_m64 else 128,
                         bn0=128,
                         head_cluster=1 if use_m64 else 4,
@@ -1590,7 +1594,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             sched = dispatch.expected_id(
                 mode=mode,
                 hdim=128,
-                pipeline="qr_tdm_sched",
+                pipeline="qr_tdm_sched" if group else "qr_tdm_asm",
                 bm0=64 if group else 128,
                 bn0=128,
                 head_cluster=1 if group else 4,
@@ -1683,7 +1687,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         # GFX125_D128_SCHED_M64_CONSTRAINT: group mode takes M64xN128 when the M128 grid
         # (2 sequences x 8 heads x Q tiles) is below the CU count, or equals it with
         # max_seqlen_q >= 2048 and no sliding window. Batch mode has no M64 tile.
-        dispatch, _ = self.compile(kernel_filter="*qr_tdm_sched*")
+        dispatch, _ = self.compile(kernel_filter="*qr_tdm_sched*|*qr_tdm_asm*")
         for dtype in ("bf16", "fp16"):
             for max_q, cus, window, bm0 in (
                 (1920, 256, -1, 64),
@@ -1701,7 +1705,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         dtype=dtype,
                         mode="group",
                         hdim=128,
-                        pipeline="qr_tdm_sched",
+                        pipeline="qr_tdm_asm" if bm0 == 128 else "qr_tdm_sched",
                         bm0=bm0,
                         bn0=128,
                         head_cluster=4 if bm0 == 128 else 1,
@@ -1778,7 +1782,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 dtype=dtype,
                 mode="batch",
                 hdim=128,
-                pipeline="qr_tdm_sched",
+                pipeline="qr_tdm_asm",
                 bm0=128,
                 bn0=128,
                 head_cluster=4,
@@ -2385,7 +2389,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def check_sched_filter(self, dtype, receipt, count, dimensions):
         _, kernels = get_fwd_blobs(
-            ["gfx1250"], f"*{dtype}*_qr_tdm_sched_*", receipt, dimensions, "simplified"
+            ["gfx1250"],
+            f"*{dtype}*_qr_tdm_sched_*|*{dtype}*_qr_tdm_asm_*",
+            receipt,
+            dimensions,
+            "simplified",
         )
         selected_dims = (
             {64, 128, 192}
@@ -2437,8 +2445,14 @@ class TestGfx125V128Codegen(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                kernel.F_pipeline.tag == "qr_tdm_sched"
-                and fnmatch(kernel.name, f"*{dtype}*_qr_tdm_sched_*")
+                (
+                    kernel.F_pipeline.tag == "qr_tdm_asm"
+                    and fnmatch(kernel.name, f"*{dtype}*_qr_tdm_asm_*")
+                )
+                or (
+                    kernel.F_pipeline.tag == "qr_tdm_sched"
+                    and fnmatch(kernel.name, f"*{dtype}*_qr_tdm_sched_*")
+                )
                 for kernel in kernels
             )
         )
@@ -3125,9 +3139,15 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def check_d128_emission(self, dtype, receipt, count):
         pool, kernels = get_fwd_blobs(
-            ["gfx1250"], f"*d128_{dtype}*_qr_tdm_sched_*", receipt, [128], "simplified"
+            ["gfx1250"],
+            f"*d128_{dtype}*_qr_tdm_sched_*|*d128_{dtype}*_qr_tdm_asm_*",
+            receipt,
+            [128],
+            "simplified",
         )
-        family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+        family = [
+            k for k in kernels if k.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm")
+        ]
         m64 = _check_sched_m64_twins(self, family)
         m128n256 = [
             k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
@@ -3169,8 +3189,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 if (kernel.F_tile.F_bm0 == 128 and kernel.F_tile.F_bn0 == 128)
                 else (1,),
             )
-            self.assertIn("BlockFmhaPipelineQRKSVSTdmSched", kernel.render())
-            self.assertIn("QRKSVS_TDM_SCHED", kernel.render())
+            if kernel.F_pipeline.tag == "qr_tdm_asm":
+                self.assertIn("BlockFmhaPipelineQRKSVSTdmAsm", kernel.render())
+                self.assertIn("QRKSVS_TDM_ASM", kernel.render())
+            else:
+                self.assertIn("BlockFmhaPipelineQRKSVSTdmSched", kernel.render())
+                self.assertIn("QRKSVS_TDM_SCHED", kernel.render())
         api = pool.render("test")
         self.assertIn("a.hdim_q == 128", api)
         self.assertIn("a.max_seqlen_q >= 128", api)
@@ -3182,7 +3206,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 ["gfx1250"], f"*{dtype}*", 600, [128, 192], "simplified"
             )
             kernels.extend(selected)
-        family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+        family = [
+            k for k in kernels if k.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm")
+        ]
         m64 = _check_sched_m64_twins(self, family)
         m128n256 = [
             k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
@@ -3202,8 +3228,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertEqual(
             len(family) - len(m64) - len(m128n256) - len(m128n128_o2), 56
         )
-        rule = KernelComponentFactoryGfx125.get_rules()[-1]
+        sched_rule = KernelComponentFactoryGfx125.get_rules()[-2]
+        asm_rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
+            rule = asm_rule if kernel.F_pipeline.tag == "qr_tdm_asm" else sched_rule
             with self.subTest(shape=kernel.F_hdim, name=kernel.filename):
                 expected = (
                     "t" if kernel.F_hdim == 128 or kernel.F_mode == "group" else "f"
@@ -3278,7 +3306,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         asm_m128n128_hc4 = next(
             k
             for k in kernels
-            if k.F_pipeline.tag == "qr_tdm_sched"
+            if k.F_pipeline.tag == "qr_tdm_asm"
             and k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 128
             and k.F_tile.F_head_cluster == 4
@@ -3286,12 +3314,13 @@ class TestGfx125V128Codegen(unittest.TestCase):
         asm_hc4 = next(
             k
             for k in kernels
-            if k.F_pipeline.tag == "qr_tdm_sched"
+            if k.F_pipeline.tag == "qr_tdm_asm"
             and k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 256
         )
         legacy = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm")
-        rule = KernelComponentFactoryGfx125.get_rules()[-1]
+        rule = KernelComponentFactoryGfx125.get_rules()[-2]
+        asm_rule = KernelComponentFactoryGfx125.get_rules()[-1]
         problem = ProblemContext(dtype="bf16", mode="batch", hdim=128, hdim_v=128)
         context = KernelContext(
             tile=candidate.F_tile, pipeline=candidate.F_pipeline, mask_impl="simplified"
@@ -3301,15 +3330,15 @@ class TestGfx125V128Codegen(unittest.TestCase):
         asm_ctx = KernelContext(
             tile=asm_hc4.F_tile, pipeline=asm_hc4.F_pipeline, mask_impl="simplified"
         )
-        self.assertTrue(rule(problem, asm_ctx))
-        self.assertTrue(rule(replace(problem, dtype="fp16"), asm_ctx))
+        self.assertTrue(asm_rule(problem, asm_ctx))
+        self.assertTrue(asm_rule(replace(problem, dtype="fp16"), asm_ctx))
         asm_n128_ctx = KernelContext(
             tile=asm_m128n128_hc4.F_tile,
             pipeline=asm_m128n128_hc4.F_pipeline,
             mask_impl="simplified",
         )
-        self.assertTrue(rule(problem, asm_n128_ctx))
-        self.assertTrue(rule(replace(problem, dtype="fp16"), asm_n128_ctx))
+        self.assertTrue(asm_rule(problem, asm_n128_ctx))
+        self.assertTrue(asm_rule(replace(problem, dtype="fp16"), asm_n128_ctx))
         self.assertFalse(rule(problem, replace(context, tile=legacy.F_tile)))
         self.assertFalse(rule(problem, replace(context, pipeline=legacy.F_pipeline)))
         for changes in (dict(dtype="fp32"), dict(hdim=192), dict(hdim_v=192)):
@@ -3325,9 +3354,16 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for tile in inventory[(hdim, 128)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
-                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN256, M128xN128_o2_hc4, M128xN128_o2, M128xN128_o1 (M256xN128 retired);
-                # D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
-                self.assertEqual(len(tiles), 7 if hdim == 128 else 5)
+                # D128 qr_tdm_sched: M64xN256, M64xN128, M128xN128_o1 (4 ASM tiles live in qr_tdm_asm);
+                # D192 qr_tdm_sched: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
+                self.assertEqual(len(tiles), 3 if hdim == 128 else 5)
+                if hdim == 128:
+                    asm_tiles = [
+                        tile
+                        for tile in inventory[(hdim, 128)]
+                        if tile.F_pipeline_tag == "qr_tdm_asm"
+                    ]
+                    self.assertEqual(len(asm_tiles), 4)
                 for tile in tiles:
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
@@ -3862,7 +3898,11 @@ int main() {
 
     def test_batch_sched_only_dispatch(self):
         pool, kernels = get_fwd_blobs(
-            ["gfx1250"], "*d128_bf16*_qr_tdm_sched_*", 600, [128], "simplified"
+            ["gfx1250"],
+            "*d128_bf16*_qr_tdm_sched_*|*d128_bf16*_qr_tdm_asm_*",
+            600,
+            [128],
+            "simplified",
         )
         dispatch = _CompiledDispatcher(self, pool, kernels)
         for mask, lse in ((0, 0), (0, 1), (1, 0), (1, 1)):
@@ -3874,7 +3914,7 @@ int main() {
                 sink="f",
             )
             candidate = dispatch.expected_id(
-                pipeline="qr_tdm_sched",
+                pipeline="qr_tdm_asm" if not mask else "qr_tdm_sched",
                 bm0=128,
                 bn0=128,
                 head_cluster=4 if not mask else 1,
@@ -3885,7 +3925,7 @@ int main() {
             self.assertEqual(dispatch.run(**args), [candidate])
             if not mask:
                 m128n256_candidate = dispatch.expected_id(
-                    pipeline="qr_tdm_sched",
+                    pipeline="qr_tdm_asm",
                     bm0=128,
                     bn0=256,
                     head_cluster=4,
@@ -3970,7 +4010,7 @@ int main() {
         family_ids = {
             value
             for kernel, value in dispatch.kernel_ids
-            if kernel.F_pipeline.tag == "qr_tdm_sched"
+            if kernel.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm")
         }
         fallback_ids = {
             value
@@ -3990,7 +4030,11 @@ int main() {
                         # Group-mode D128: 2 x 8 heads x 1 Q tile, far below 256 CUs -> M64.
                         candidate = dispatch.expected_id(
                             hdim=dim,
-                            pipeline="qr_tdm_sched",
+                            pipeline=(
+                                "qr_tdm_asm"
+                                if dim == 128 and not group and mask == 0
+                                else "qr_tdm_sched"
+                            ),
                             bm0=64 if dim == 128 and group else 128,
                             bn0=64 if dim == 192 else 128,
                             head_cluster=(
@@ -4072,7 +4116,11 @@ int main() {
                             blocks < 256 or (blocks == 256 and size >= 2048)
                         )
                         candidate = dispatch.expected_id(
-                            pipeline="qr_tdm_sched",
+                            pipeline=(
+                                "qr_tdm_asm"
+                                if not m64 and mask == 0
+                                else "qr_tdm_sched"
+                            ),
                             bm0=64 if m64 else 128,
                             bn0=128,
                             head_cluster=4 if not m64 and mask == 0 else 1,
@@ -4102,7 +4150,7 @@ int main() {
             candidate = dispatch.expected_id(
                 mode=mode,
                 hdim=128,
-                pipeline="qr_tdm_sched",
+                pipeline="qr_tdm_sched" if group else "qr_tdm_asm",
                 bm0=64 if group else 128,
                 bn0=128,
                 head_cluster=1 if group else 4,
@@ -4152,7 +4200,8 @@ int main() {
             self,
             pool,
             kernels,
-            filter_fn=lambda trait: trait.pipeline_tag != "qr_tdm_sched",
+            filter_fn=lambda trait: trait.pipeline_tag
+            not in ("qr_tdm_sched", "qr_tdm_asm"),
         )
         for mode, group in (("batch", 0), ("group", 1)):
             fallback = dispatch.expected_id(
@@ -4218,7 +4267,7 @@ int main() {
         sched_ids = {
             index
             for k, index in dispatch.kernel_ids
-            if k.F_pipeline.tag == "qr_tdm_sched"
+            if k.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm")
         }
         square = dict(seqlen_q=532, seqlen_k=532)
         causal = dict(mask=1, window_size_left=-1, window_size_right=0)

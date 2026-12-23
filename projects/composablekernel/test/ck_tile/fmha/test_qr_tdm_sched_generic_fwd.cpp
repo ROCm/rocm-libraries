@@ -497,9 +497,8 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M128N256AsmSampledReference)
         ASSERT_NE(selected_kernel.find(expected_mode_tag), std::string::npos) << selected_kernel;
         ASSERT_NE(selected_kernel.find("_b128x256x32x128x32x128_r4x1x1_"), std::string::npos)
             << selected_kernel;
-        ASSERT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                           ? "_o1_hc4_qr_tdm_sched_"
-                                           : "_o1_qr_tdm_sched_"),
+        ASSERT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2 ? "_o1_hc4_qr_tdm_asm_"
+                                                                            : "_o1_qr_tdm_asm_"),
                   std::string::npos)
             << selected_kernel;
         ASSERT_NE(selected_kernel.find(mask == mask_enum::no_mask ? "_nmask_" : "_mc_"),

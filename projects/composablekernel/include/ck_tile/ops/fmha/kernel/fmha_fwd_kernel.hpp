@@ -308,10 +308,12 @@ struct FmhaFwdKernel
 
     static constexpr bool kUseAsyncCopy = FmhaPipeline::Policy::AsyncCopy;
     static constexpr bool kUseTrLoad    = detail::is_using_trload_v<FmhaPipeline>;
+    static constexpr bool kIsTdmSchedOrAsm =
+        kPipelineName == "qr_tdm_sched" || kPipelineName == "qr_tdm_asm";
     static constexpr bool kIsTdmSchedD128 =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 128;
+        kIsTdmSchedOrAsm && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 128;
     static constexpr bool kIsTdmSchedV128 =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kN1 == 128;
+        kIsTdmSchedOrAsm && FmhaPipeline::BlockFmhaShape::kN1 == 128;
     static constexpr bool kUseAsyncLdsOStore =
         kIsTdmSchedV128 && kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
     // Eligible batch- and group-mode qr_tdm_sched tiles fit two co-resident workgroups in the
@@ -321,12 +323,12 @@ struct FmhaFwdKernel
     // Read-first D64 M128xN64 is also excluded because its short-K launches lose more in mapping
     // prologue instructions than they gain in L2 reuse (measured 2026-11-28).
     static constexpr bool kSupportsGroupWgpL2 =
-        kHasMask && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
+        kHasMask && kIsTdmSchedOrAsm && !kHasDropout && !kMergeNumHeadGroupsSeqLenQ &&
+        kHeadCluster == 1 &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
     static constexpr bool kSupportsM256StreamOrder =
-        kPipelineName == "qr_tdm_sched" &&
+        kIsTdmSchedOrAsm &&
         ((FmhaPipeline::kM0 == 256 && FmhaPipeline::kN0 == 128) ||
          (FmhaPipeline::kM0 == 128 && FmhaPipeline::kN0 == 256)) &&
         FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128 && !kHasDropout &&
@@ -340,11 +342,10 @@ struct FmhaFwdKernel
     static constexpr bool kSupportsGroupKvHeadSwizzle =
         kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
-        !detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> &&
         (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
-        kHeadCluster == 1 && !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> &&
+        kHeadCluster == 1 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
          (FmhaPipeline::kQKHeaddim == 192 &&
           (FmhaPipeline::kN0 == 64 || FmhaPipeline::kN0 == 96))) &&
@@ -2034,7 +2035,7 @@ struct FmhaFwdKernel
 #endif
         }
 
-        if constexpr(kPipelineName == "qr_tdm_sched")
+        if constexpr(kIsTdmSchedOrAsm)
         {
             if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
             {
@@ -3687,8 +3688,8 @@ struct FmhaFwdKernel
                 FmhaPipeline::kM0 > 64 && FmhaPipeline::BlockFmhaShape::kQKHeaddim < 256;
             // The scheduled pipelines take the fixed LDS arena path for every tile:
             // qr_tdm_fp8_sched one-wavefront decode tiles and qr_tdm_sched M64 tiles included.
-            constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
-                                             kPipelineName == "qr_tdm_sched";
+            constexpr bool kPrefillLdsPath =
+                PrefillCase || kPipelineName == "qr_tdm_fp8_sched" || kIsTdmSchedOrAsm;
             // divide problem
             const auto [tile_m_base, tile_n, nhead, batch] = GetTileIndex(kargs);
             const index_t i_tile_m_base                    = tile_m_base;

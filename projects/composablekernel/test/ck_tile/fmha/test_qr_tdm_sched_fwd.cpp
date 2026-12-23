@@ -1721,14 +1721,16 @@ std::string ExpectedKernel(const ForwardCase& c,
         (c.mask == mask_enum::no_mask ||
          ((c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
           c.window_size_right == 0));
-    const int eff_max_q = max_seqlen_q > 0 ? max_seqlen_q : seqlen_q;
     const bool sched_d128_m128_n128_hc4 =
         sched_d128_m128_n128_asm && valid_gqa &&
         ((gqa_ratio % 4 == 0 && max_cluster >= 4) ||
-         (gqa_ratio % 2 == 0 && max_cluster >= 2 &&
-          (c.mask == mask_enum::no_mask || (eff_max_q > 0 && eff_max_q <= 2048))) ||
+         (gqa_ratio % 2 == 0 && max_cluster >= 2 && c.mask == mask_enum::no_mask) ||
          (!group && c.mask == mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
-          seqlen_q > 0 && seqlen_k > 0 && max_cluster >= 4 && ((seqlen_q + 127) / 128) % 4 == 0));
+          seqlen_q > 0 && seqlen_k > 0 && max_cluster >= 4 && ((seqlen_q + 127) / 128) % 4 == 0)) &&
+        !(!group && c.mask != mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
+          ((c.window_size_left < 0 && c.window_size_right == 0 && seqlen_q == seqlen_k &&
+            cus >= 256 && static_cast<long long>(m128_blocks) == 2LL * cus) ||
+           (seqlen_q > 128 && static_cast<long long>(batch) * c.query_heads > 512)));
     const int m      = !c.scheduled ? 64 : sched_m64 ? 64 : 128;
     const int eff_n  = sched_d128_m128_n256 ? 256 : n;
     const int warps  = 4;
@@ -1739,13 +1741,14 @@ std::string ExpectedKernel(const ForwardCase& c,
                        std::to_string(warps) + "x1x1_w16x16x32_w16x16x32";
     if(use_scheduled)
     {
-        const int occupancy    = c.dimension == 64 ? (eff_n == 256 ? 2 : 3)
-                                 : (eff_n == 64 || eff_n == 96 || sched_d128_m128_n128_asm) ? 2
-                                                                                            : 1;
-        const int head_cluster = (sched_d128_m128_n256_hc4 || sched_d128_m128_n128_hc4) ? 4 : 1;
+        const int occupancy      = c.dimension == 64 ? (eff_n == 256 ? 2 : 3)
+                                   : (eff_n == 64 || eff_n == 96 || sched_d128_m128_n128_asm) ? 2
+                                                                                              : 1;
+        const int head_cluster   = (sched_d128_m128_n256_hc4 || sched_d128_m128_n128_hc4) ? 4 : 1;
+        const bool is_qr_tdm_asm = sched_d128_m128_n256 || sched_d128_m128_n128_asm;
         name += "_o" + std::to_string(occupancy) +
                 (head_cluster > 1 ? ("_hc" + std::to_string(head_cluster)) : "") +
-                "_qr_tdm_sched_vr_";
+                (is_qr_tdm_asm ? "_qr_tdm_asm_vr_" : "_qr_tdm_sched_vr_");
         if(c.dimension == 64)
         {
             const bool cumulative_k = c.pointers == SequencePointers::BatchCumulative ||
@@ -2531,13 +2534,13 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                 {
                     using Prob = typename ck_tile::test::
                         Model<128, true, true, false, Data, 128, 128, 128>::Problem;
-                    using PolicyHc4 = ck_tile::FmhaTdmSchedPolicyFor<Prob, 4, 2>;
+                    using PolicyHc4 = ck_tile::FmhaTdmAsmPolicyFor<Prob, 4>;
                     using KernelHc4 = ck_tile::FmhaFwdKernel<
-                        ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob, PolicyHc4>,
+                        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Prob, PolicyHc4>,
                         Epilogue>;
-                    using PolicyHc1 = ck_tile::FmhaTdmSchedPolicyFor<Prob, 1, 2>;
+                    using PolicyHc1 = ck_tile::FmhaTdmAsmPolicyFor<Prob, 1>;
                     using KernelHc1 = ck_tile::FmhaFwdKernel<
-                        ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob, PolicyHc1>,
+                        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Prob, PolicyHc1>,
                         Epilogue>;
                     if(ck_tile::get_max_cluster_size() >= 2)
                     {
@@ -2594,8 +2597,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     << selected_kernel;
                 const char* expected_occ_tag_256cu =
                     sc.dimension == 128
-                        ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_sched_"
-                                                                : "_o2_qr_tdm_sched_")
+                        ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_asm_"
+                                                                : "_o2_qr_tdm_asm_")
                         : (sc.dimension == 64
                                ? (is_m64_n256 ? "_o2_qr_tdm_sched_" : "_o3_qr_tdm_sched_")
                                : "_o2_qr_tdm_sched_");
@@ -2704,8 +2707,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                 << selected_kernel;
             const char* expected_occ_tag_96cu =
                 sc.dimension == 128
-                    ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_sched_"
-                                                            : "_o2_qr_tdm_sched_")
+                    ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_asm_"
+                                                            : "_o2_qr_tdm_asm_")
                     : (sc.dimension == 64 ? "_o3_qr_tdm_sched_" : "_o2_qr_tdm_sched_");
             EXPECT_NE(selected_kernel.find(expected_occ_tag_96cu), std::string::npos)
                 << selected_kernel;
@@ -3714,8 +3717,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmDenseDispatchAndRingLoops)
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
             EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                               ? "_o1_hc4_qr_tdm_sched_"
-                                               : "_o1_qr_tdm_sched_"),
+                                               ? "_o1_hc4_qr_tdm_asm_"
+                                               : "_o1_qr_tdm_asm_"),
                       std::string::npos)
                 << selected_kernel;
 
@@ -3834,9 +3837,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmDenseDispatchAndRingLoops)
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                           ? "_o1_hc4_qr_tdm_sched_"
-                                           : "_o1_qr_tdm_sched_"),
+        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2 ? "_o1_hc4_qr_tdm_asm_"
+                                                                            : "_o1_qr_tdm_asm_"),
                   std::string::npos)
             << selected_kernel;
 
@@ -3963,9 +3965,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmDenseDispatchAndRingLoops)
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                           ? "_o1_hc4_qr_tdm_sched_"
-                                           : "_o1_qr_tdm_sched_"),
+        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2 ? "_o1_hc4_qr_tdm_asm_"
+                                                                            : "_o1_qr_tdm_asm_"),
                   std::string::npos)
             << selected_kernel;
         EXPECT_NE(selected_kernel.find("_nmask_"), std::string::npos) << selected_kernel;
@@ -4103,8 +4104,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmMaskedCausalAndSwaDispatch)
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
             EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                               ? "_o1_hc4_qr_tdm_sched_"
-                                               : "_o1_qr_tdm_sched_"),
+                                               ? "_o1_hc4_qr_tdm_asm_"
+                                               : "_o1_qr_tdm_asm_"),
                       std::string::npos)
                 << selected_kernel;
             EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
@@ -4209,9 +4210,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmMaskedCausalAndSwaDispatch)
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
-        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                           ? "_o1_hc4_qr_tdm_sched_"
-                                           : "_o1_qr_tdm_sched_"),
+        EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2 ? "_o1_hc4_qr_tdm_asm_"
+                                                                            : "_o1_qr_tdm_asm_"),
                   std::string::npos)
             << selected_kernel;
         EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
@@ -4336,8 +4336,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M128N256AsmMaskedCausalAndSwaDispatch)
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
             EXPECT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
-                                               ? "_o1_hc4_qr_tdm_sched_"
-                                               : "_o1_qr_tdm_sched_"),
+                                               ? "_o1_hc4_qr_tdm_asm_"
+                                               : "_o1_qr_tdm_asm_"),
                       std::string::npos)
                 << selected_kernel;
             EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
@@ -4548,7 +4548,9 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
             EXPECT_EQ(current_dev, orig_dev) << "timed=" << timed;
             EXPECT_EQ(hipGetLastError(), hipSuccess) << "timed=" << timed;
             ASSERT_EQ(hipStreamSynchronize(guard.stream_ptr), hipSuccess);
-            EXPECT_NE(selected_kernel.find("_qr_tdm_sched_"), std::string::npos) << selected_kernel;
+            EXPECT_TRUE(selected_kernel.find("_qr_tdm_asm_") != std::string::npos ||
+                        selected_kernel.find("_qr_tdm_sched_") != std::string::npos)
+                << selected_kernel;
 
             std::vector<Data> o_host(layout.elements, ck_tile::type_convert<Data>(nan));
             ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
@@ -4627,32 +4629,28 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
 
     using ProbBatchN256 =
         typename ck_tile::test::Model<128, false, false, false, Data, 256, 128, 128>::Problem;
-    using KernelBatchN256 =
-        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
-                                   ProbBatchN256,
-                                   ck_tile::FmhaTdmSchedPolicyFor<ProbBatchN256, 4, 1>>,
-                               Epilogue>;
+    using KernelBatchN256 = ck_tile::FmhaFwdKernel<
+        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<ProbBatchN256,
+                                               ck_tile::FmhaTdmAsmPolicyFor<ProbBatchN256, 4>>,
+        Epilogue>;
     using ProbGroupN256 =
         typename ck_tile::test::Model<128, true, false, false, Data, 256, 128, 128>::Problem;
-    using KernelGroupN256 =
-        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
-                                   ProbGroupN256,
-                                   ck_tile::FmhaTdmSchedPolicyFor<ProbGroupN256, 4, 1>>,
-                               Epilogue>;
+    using KernelGroupN256 = ck_tile::FmhaFwdKernel<
+        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<ProbGroupN256,
+                                               ck_tile::FmhaTdmAsmPolicyFor<ProbGroupN256, 4>>,
+        Epilogue>;
     using ProbBatchN128 =
         typename ck_tile::test::Model<128, false, false, false, Data, 128, 128, 128>::Problem;
-    using KernelBatchN128 =
-        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
-                                   ProbBatchN128,
-                                   ck_tile::FmhaTdmSchedPolicyFor<ProbBatchN128, 4, 2>>,
-                               Epilogue>;
+    using KernelBatchN128 = ck_tile::FmhaFwdKernel<
+        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<ProbBatchN128,
+                                               ck_tile::FmhaTdmAsmPolicyFor<ProbBatchN128, 4>>,
+        Epilogue>;
     using ProbGroupN128 =
         typename ck_tile::test::Model<128, true, false, false, Data, 128, 128, 128>::Problem;
-    using KernelGroupN128 =
-        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<
-                                   ProbGroupN128,
-                                   ck_tile::FmhaTdmSchedPolicyFor<ProbGroupN128, 4, 2>>,
-                               Epilogue>;
+    using KernelGroupN128 = ck_tile::FmhaFwdKernel<
+        ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<ProbGroupN128,
+                                               ck_tile::FmhaTdmAsmPolicyFor<ProbGroupN128, 4>>,
+        Epilogue>;
 
     for(int mc : {2, 3})
     {

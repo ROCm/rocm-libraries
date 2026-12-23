@@ -6350,7 +6350,7 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     ASSERT_EQ(hipGetLastError(), hipSuccess) << c.label;
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << c.label;
 
-    EXPECT_NE(selected_kernel.find("_qr_tdm_sched_"), std::string::npos)
+    EXPECT_NE(selected_kernel.find("_qr_tdm_asm_"), std::string::npos)
         << c.label << ": " << selected_kernel;
     const bool expect_hc4_effective = c.expect_hc4 && (ck_tile::get_max_cluster_size() >= 4);
     const char* expected_tile =
@@ -6359,7 +6359,7 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
         << c.label << ": " << selected_kernel;
     if(expect_hc4_effective)
     {
-        EXPECT_NE(selected_kernel.find("_hc4_qr_tdm_sched_"), std::string::npos)
+        EXPECT_NE(selected_kernel.find("_hc4_qr_tdm_asm_"), std::string::npos)
             << c.label << ": " << selected_kernel;
     }
     else
@@ -6899,7 +6899,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              false,
              true,
              "b128x128"},
-            {"GqaR2Causal2KHc2Upgrade",
+            {"GqaR2Causal2KHc1Fallback",
              false,
              4,
              2,
@@ -6909,7 +6909,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              -1,
              0,
              true,
-             true,
+             false,
              true,
              "b128x128"},
             {"FallbackGqaR2Causal4K",

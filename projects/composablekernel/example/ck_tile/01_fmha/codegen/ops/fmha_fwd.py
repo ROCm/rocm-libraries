@@ -415,6 +415,7 @@ class FmhaFwdApiTrait:
             "qr_async_trload_v3",
             "qr_tdm",
             "qr_tdm_sched",
+            "qr_tdm_asm",
             "qr_tdm_fp8_sched",
             "qr_tdm_pingpong",
         ]:
@@ -487,6 +488,7 @@ class FmhaFwdApiTrait:
             "qr_async_trload",
             "qr_async_trload_v3",
             "qr_tdm_sched",
+            "qr_tdm_asm",
             "qr_tdm_fp8_sched",
         ]:
             if self.skpad == "t":
@@ -518,6 +520,7 @@ class FmhaFwdApiTrait:
             "qr_async_trload",
             "qr_async_trload_v3",
             "qr_tdm_sched",
+            "qr_tdm_asm",
             "qr_tdm_fp8_sched",
         ]:
             bk0submax = K0_MAX_SUBMAX_MAP[self.bk0max]
@@ -550,6 +553,7 @@ class FmhaFwdApiTrait:
             "qr_async_trload",
             "qr_async_trload_v3",
             "qr_tdm_sched",
+            "qr_tdm_asm",
             "qr_tdm_fp8_sched",
         ]:
             # FP8 sched tiles may have hdim_v below hdim_q (D192/V128), so check V's own width.
@@ -808,7 +812,8 @@ class FmhaFwdApiPool:
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
                         key=lambda trait: (
-                            trait.pipeline_tag not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
+                            trait.pipeline_tag
+                            not in ("qr_tdm_asm", "qr_tdm_sched", "qr_tdm_fp8_sched"),
                             trait.pipeline_tag == "qr_tdm_sched"
                             and not trait.has_tile_constraint,
                         ),
@@ -1009,7 +1014,7 @@ class FmhaFwdKernel:
             "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
             f'                  "{self.F_pipeline.tag} codegen occupancy must match '
             'policy tuning");\n'
-            if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_fp8_sched")
+            if self.F_pipeline.tag in ("qr_tdm_asm", "qr_tdm_sched", "qr_tdm_fp8_sched")
             else ""
         )
         if hc > 1:
@@ -1087,26 +1092,24 @@ class FmhaFwdKernel:
             # Virtual sink: none in qr_tdm_sched, F_sink in qr_tdm_fp8_sched; API checks sink_ptr.
             F_pipeline_extra_args=(
                 (
-                    f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}, {self.F_tile.F_occupancy}>, false"
-                    if (
-                        hc == 1
-                        and self.F_hdim == 128
-                        and self.F_tile.F_bm0 == 128
-                        and self.F_tile.F_bn0 == 128
-                        and self.F_tile.F_occupancy == 2
-                    )
-                    else (
+                    f", ck_tile::FmhaTdmAsmPolicyFor<fmha_pipeline_problem, {hc}>"
+                    if hc > 1
+                    else ", ck_tile::FmhaTdmAsmPolicyFor<fmha_pipeline_problem>"
+                )
+                if self.F_pipeline.tag == "qr_tdm_asm"
+                else (
+                    (
                         f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}>, false"
                         if hc > 1
                         else ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
                     )
-                )
-                if self.F_pipeline.tag == "qr_tdm_sched"
-                else (
-                    ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
-                    + BOOL_MAP[self.F_pipeline.F_sink]
-                    if self.F_pipeline.tag == "qr_tdm_fp8_sched"
-                    else ""
+                    if self.F_pipeline.tag == "qr_tdm_sched"
+                    else (
+                        ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
+                        + BOOL_MAP[self.F_pipeline.F_sink]
+                        if self.F_pipeline.tag == "qr_tdm_fp8_sched"
+                        else ""
+                    )
                 )
             ),
             F_kernel=self._get_cpp_kernel_class_name(self.F_pipeline.tag),
@@ -1177,8 +1180,12 @@ class FmhaFwdKernel:
 
     def _pipeline_constraint(self) -> CppConstraint:
         constraint = self.F_pipeline.F_constraint
-        if self.F_pipeline.tag == "qr_tdm_sched":
-            if int(self.F_hdim) == 64 and self.F_tile.F_bn0 in (128, 256):
+        if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm"):
+            if (
+                self.F_pipeline.tag == "qr_tdm_sched"
+                and int(self.F_hdim) == 64
+                and self.F_tile.F_bn0 in (128, 256)
+            ):
                 constraint = constraint & GFX125_D64_N128_CONSTRAINT
                 if self.F_pipeline.F_mask == "causal":
                     constraint = constraint & GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT
@@ -2409,7 +2416,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     _DT_MXFP8 = ("mxfp8", "mxfp8bf16")
 
     # Pipelines whose tiles carry F_pipeline_tag (see check_tile_owner).
-    _PIPELINES_WITH_OWN_TILES = ("qr_tdm_pingpong",)
+    _PIPELINES_WITH_OWN_TILES = ("qr_tdm_pingpong", "qr_tdm_asm")
 
     # Define scheduled tiles and their default runtime constraints once.
     # Codegen inventory and pipeline compatibility share these entries.
@@ -2435,36 +2442,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             ),
         ),
         (128, 128): (
-            FmhaFwdTileSize(
-                128, 256, 32, 128, 32, 128,
-                4, 1, 1, 4, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                1,
-                F_constraint=GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT,
-                F_head_cluster=4,
-            ),
-            FmhaFwdTileSize(
-                128, 256, 32, 128, 32, 128,
-                4, 1, 1, 4, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                1,
-                F_constraint=GFX125_D128_SCHED_M128_N256_CONSTRAINT,
-            ),
-            FmhaFwdTileSize(
-                128, 128, 32, 128, 32, 128,
-                4, 1, 1, 4, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                2,
-                F_constraint=GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT,
-                F_head_cluster=4,
-            ),
-            FmhaFwdTileSize(
-                128, 128, 32, 128, 32, 128,
-                4, 1, 1, 4, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                2,
-                F_constraint=GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT,
-            ),
             FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
             FmhaFwdTileSize(
                 64, 256, 32, 128, 32, 128,
@@ -2562,6 +2539,47 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     @classmethod
     def supported_dtypes(cls) -> Tuple[str]:
         return cls._DT_FP16_BF16 + cls._DT_FP8_FP8BF16 + cls._DT_MXFP8
+
+
+    # Dedicated gfx125 hybrid inline-ASM tiles (qr_tdm_asm, BF16/FP16 D128).
+    _QR_TDM_ASM_TILES = {
+        (128, 128): (
+            FmhaFwdTileSize(
+                128, 256, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT,
+                F_pipeline_tag="qr_tdm_asm",
+                F_head_cluster=4,
+            ),
+            FmhaFwdTileSize(
+                128, 256, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M128_N256_CONSTRAINT,
+                F_pipeline_tag="qr_tdm_asm",
+            ),
+            FmhaFwdTileSize(
+                128, 128, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT,
+                F_pipeline_tag="qr_tdm_asm",
+                F_head_cluster=4,
+            ),
+            FmhaFwdTileSize(
+                128, 128, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT,
+                F_pipeline_tag="qr_tdm_asm",
+            ),
+        ),
+    }
 
     @classmethod
     def is_tile_supported_by_qr_tdm_sched(
@@ -2842,23 +2860,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 return False
 
 
-            if (
-                problem_ctx.hdim == 128
-                and kernel_ctx.tile.F_bm0 == 128
-                and (
-                    kernel_ctx.tile.F_bn0 == 256
-                    or (
-                        kernel_ctx.tile.F_bn0 == 128
-                        and kernel_ctx.tile.F_occupancy == 2
-                    )
-                )
-            ):
-                # M128xN256 occ=1 and M128xN128 occ=2 (hc4 & hc1, BF16 & FP16) hybrid inline-ASM
-                # kernels serve Dense and top-left/bottom-right Causal/SWA (no unreachable
-                # generic-window mg).
-                if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
-                    return False
-
             # Group lengths live in device memory, so dispatch cannot prove all
             # Q/K lengths are tile aligned. Batch D128 keeps its measured padded
             # specialization; batch D192 uses its current unpadded specialization.
@@ -2869,6 +2870,28 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 kernel_ctx.pipeline.F_vlayout == "row"
                 and kernel_ctx.pipeline.F_spad == required_seq_pad
                 and kernel_ctx.pipeline.F_skpad == required_seq_pad
+                and kernel_ctx.pipeline.F_dpad == "t"
+                and kernel_ctx.pipeline.F_dvpad == "t"
+            )
+
+        def check_qr_tdm_asm_codegen_compatibility(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            if kernel_ctx.pipeline.tag != "qr_tdm_asm":
+                return True
+            if (
+                problem_ctx.dtype not in cls._DT_FP16_BF16
+                or (problem_ctx.hdim, problem_ctx.hdim_v) not in cls._QR_TDM_ASM_TILES
+            ):
+                return False
+            # Hybrid inline-ASM kernels serve Dense and top-left/bottom-right Causal/SWA
+            # (no unreachable generic-window mg) with padded Q/K/D/Dv specialization.
+            if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
+                return False
+            return (
+                kernel_ctx.pipeline.F_vlayout == "row"
+                and kernel_ctx.pipeline.F_spad == "t"
+                and kernel_ctx.pipeline.F_skpad == "t"
                 and kernel_ctx.pipeline.F_dpad == "t"
                 and kernel_ctx.pipeline.F_dvpad == "t"
             )
@@ -2948,6 +2971,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 check_qr_tdm_fp8_sched_codegen_compatibility,
                 check_qr_tdm_fp8_q64_blockscale_only,
                 check_qr_tdm_sched_codegen_compatibility,
+                check_qr_tdm_asm_codegen_compatibility,
             ]
         )
         return rules
@@ -3009,6 +3033,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 #   D128: 64x256, 64x128, 128x256 (occ=1 ASM), 128x128 (occ=2 ASM), then 128x128 (occ=1 C++ fallback)
                 #   D192: 64x128, 64x64, 128x128, 128x96, then 128x64
                 result[(64, 64)].sort(key=lambda tile: tile.F_bm0)
+                result[(128, 128)].extend(
+                    copy.deepcopy(cls._QR_TDM_ASM_TILES[(128, 128)])
+                )
                 result[(128, 128)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(128, 128)])
                 )
@@ -3148,6 +3175,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                         )
                     pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=mask_sched_constraint))  # fmt: skip
                     pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=mask_sched_constraint))  # fmt: skip
+                    if (hdim, hdim_v) in cls._QR_TDM_ASM_TILES:
+                        pipelines.append(FmhaFwdPipeline("qr_tdm_asm", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=mask_sched_constraint))  # fmt: skip
 
         elif dtype in cls._DT_FP8_FP8BF16:
             # Neither LSE nor dropout is supported. Alibi is held back: its near-one-hot P leaves a
