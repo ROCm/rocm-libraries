@@ -27,8 +27,7 @@ void testSmallEdgeBlock() {
     require(compare(d, expected, {}).passed(), "Blocked backend result mismatch.");
 
     fillTensor(d, untouchedValue);
-    roc::hostnumerics::detail::bindIndices(problem, problem.d.shape(), std::set<size_t>({0}),
-                                           LastDimensionFastest{});
+    problem.selection = {problem.d.shape(), std::set<size_t>({0}), LastDimensionFastest{}};
     const GemmTestRunInfo selected = referenceGemm(problem, GemmBackend::Blocked);
     require(selected.outputElementsWritten == 1 && selected.outputElementsCovered == 4,
             "Selected blocked GEMM reported the wrong write or coverage count.");
@@ -39,8 +38,7 @@ void testSmallEdgeBlock() {
             "Blocked backend partial output selection mismatch.");
 
     fillTensor(d, untouchedValue);
-    roc::hostnumerics::detail::bindIndices(problem, problem.d.shape(), std::set<size_t>({}),
-                                           LastDimensionFastest{});
+    problem.selection = {problem.d.shape(), std::set<size_t>({}), LastDimensionFastest{}};
     const GemmTestRunInfo empty = referenceGemm(problem, GemmBackend::Blocked);
     require(empty.outputElementsWritten == 0 && empty.outputElementsCovered == 0,
             "Empty blocked output selection reported output work.");
@@ -66,8 +64,7 @@ void testExplicitSelectionBlockPlan() {
 
     GemmTestCase blockedProblem =
         makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
-    roc::hostnumerics::detail::bindIndices(blockedProblem, blockedProblem.d.shape(), selection,
-                                           selectionOrder);
+    blockedProblem.selection = {blockedProblem.d.shape(), selection, selectionOrder};
     const GemmTestRunInfo run =
         runAndCheck(blockedProblem, blockedOutput, "Explicit blocked selection result mismatch.");
     require(run.outputElementsWritten == 4 && run.outputElementsCovered == 4,
@@ -88,8 +85,7 @@ void testStridedSelectionBlockPlan() {
 
     GemmTestCase blockedProblem =
         makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
-    roc::hostnumerics::detail::bindIndices(blockedProblem, blockedProblem.d.shape(), selection,
-                                           selectionOrder);
+    blockedProblem.selection = {blockedProblem.d.shape(), selection, selectionOrder};
     const GemmTestRunInfo run =
         runAndCheck(blockedProblem, blockedOutput, "Strided blocked selection result mismatch.");
     require(run.outputElementsWritten == 6 && run.outputElementsCovered == 6,
@@ -132,8 +128,7 @@ void testBlockScaledSelectionBlockPlan() {
         std::span<const float>(scaleB));
     blockedProblem.blockScaleA = MatmulBlockScale{blockScaleA, 8};
     blockedProblem.blockScaleB = MatmulBlockScale{blockScaleB, 8};
-    roc::hostnumerics::detail::bindIndices(blockedProblem, blockedProblem.d.shape(), selection,
-                                           selectionOrder);
+    blockedProblem.selection = {blockedProblem.d.shape(), selection, selectionOrder};
 
     const GemmTestRunInfo run = runAndCheck(blockedProblem, blockedOutput,
                                             "Block-scaled blocked selection result mismatch.");

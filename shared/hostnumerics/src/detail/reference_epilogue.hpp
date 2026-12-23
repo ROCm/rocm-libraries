@@ -14,6 +14,7 @@
 
 #include <roc/hostnumerics/epilogue.hpp>
 
+#include "index_selection.hpp"
 #include "layout_analysis.hpp"
 #include "reference_common.hpp"
 #include "threading.hpp"
@@ -77,37 +78,23 @@ Accumulator activationGradientFactor(Activation activation, Accumulator value,
     throw std::runtime_error("Unsupported epilogue activation.");
 }
 
-struct EpiloguePlan {
-    size_t selectedElements = 0;
-};
-
 struct EpilogueInvocation : EpilogueOptions {
     EpilogueInvocation(Tensor inputTensor, EpilogueOutputs outputTensors,
-                       const EpilogueOptions& options)
+                       const EpilogueOptions& options, IndexSelection indices)
         : EpilogueOptions(options),
+          selection(std::move(indices)),
           input(std::move(inputTensor)),
           output(std::move(outputTensors.output)),
           rawOutput(std::move(outputTensors.rawOutput)),
           auxiliaryOutput(std::move(outputTensors.auxiliaryOutput)),
-          amax(std::move(outputTensors.amax)),
-          outputType(output.type()),
-          rawOutputType(rawOutput ? std::optional(rawOutput->type()) : std::nullopt),
-          auxiliaryOutputType(auxiliaryOutput ? std::optional(auxiliaryOutput->type())
-                                              : std::nullopt),
-          amaxType(amax ? std::optional(amax->type()) : std::nullopt) {}
+          amax(std::move(outputTensors.amax)) {}
 
-    size_t indicesCount = 0;
-    std::vector<size_t> indicesOrder;
-    std::function<size_t(size_t)> indexAt;
+    IndexSelection selection;
     Tensor input;
     Tensor output;
     std::optional<Tensor> rawOutput;
     std::optional<Tensor> auxiliaryOutput;
     std::optional<Tensor> amax;
-    ScalarType outputType;
-    std::optional<ScalarType> rawOutputType;
-    std::optional<ScalarType> auxiliaryOutputType;
-    std::optional<ScalarType> amaxType;
 };
 
 inline void validateEpilogueValueType(ScalarType type, const char* name) {
@@ -144,14 +131,14 @@ inline void validateEpilogueScalars(const EpilogueOptions& problem) {
     (void)runtimeActivation<Accumulator>(problem.activation);
 }
 
-inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem) {
+inline void validateEpilogueInvocation(const EpilogueInvocation& problem) {
     requireRank(problem.input.shape(), 2, "Reference epilogue", "input");
     validateEpilogueValueType(problem.input.type(), "input");
-    validateEpilogueValueType(problem.outputType, "output");
-    if (problem.rawOutputType) validateEpilogueValueType(*problem.rawOutputType, "raw output");
-    if (problem.auxiliaryOutputType)
-        validateEpilogueValueType(*problem.auxiliaryOutputType, "auxiliary output");
-    if (problem.amaxType) validateEpilogueValueType(*problem.amaxType, "AMax output");
+    validateEpilogueValueType(problem.output.type(), "output");
+    if (problem.rawOutput) validateEpilogueValueType(problem.rawOutput->type(), "raw output");
+    if (problem.auxiliaryOutput)
+        validateEpilogueValueType(problem.auxiliaryOutput->type(), "auxiliary output");
+    if (problem.amax) validateEpilogueValueType(problem.amax->type(), "AMax output");
 
     if (problem.computeType != ScalarType::Float16 && problem.computeType != ScalarType::BFloat16 &&
         problem.computeType != ScalarType::Float32 && problem.computeType != ScalarType::Float64 &&
@@ -162,12 +149,12 @@ inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem
             "Reference epilogue supports F16, BF16, F32, F64, I32, C64, and C128 compute types.");
     const bool complexCompute = isComplexScalarType(problem.computeType);
     if (complexCompute != isComplexScalarType(problem.input.type()) ||
-        complexCompute != isComplexScalarType(problem.outputType))
+        complexCompute != isComplexScalarType(problem.output.type()))
         throw std::runtime_error("Reference epilogue input/output complexity mismatch.");
     if (complexCompute && (!std::holds_alternative<IdentityActivation>(problem.activation) ||
                            problem.activationApplication != ActivationApplication::Forward))
         throw std::runtime_error("Complex reference epilogue does not support activation.");
-    if (complexCompute && problem.amaxType)
+    if (complexCompute && problem.amax)
         throw std::runtime_error("Complex reference epilogue does not support AMax.");
     validateEpilogueActivation(problem);
     if (problem.computeType == ScalarType::Int32) {
@@ -226,16 +213,12 @@ inline EpiloguePlan validateEpilogueInvocation(const EpilogueInvocation& problem
         if (complexCompute != isComplexScalarType(factor.type()))
             throw std::runtime_error("Reference epilogue input scale factor complexity mismatch.");
     }
-    (void)validatedIndexOrder(problem.input.shape().rank(), problem.indicesOrder);
-    return {
-        .selectedElements = problem.indicesCount,
-    };
 }
 
 inline void validateEpilogueInvocationStorage(const EpilogueInvocation& request);
 
-inline EpiloguePlan validateEpilogue(const EpilogueInvocation& request) {
-    EpiloguePlan plan = validateEpilogueInvocation(request);
+inline void validateEpilogue(const EpilogueInvocation& request) {
+    validateEpilogueInvocation(request);
     requireRank(request.output.shape(), 2, "Reference epilogue", "output");
     if (request.output.shape() != request.input.shape())
         throw std::runtime_error("Reference epilogue input/output shape mismatch.");
@@ -256,7 +239,6 @@ inline EpiloguePlan validateEpilogue(const EpilogueInvocation& request) {
         throw std::runtime_error("Reference epilogue cannot accumulate an absent AMax output.");
     }
     validateEpilogueInvocationStorage(request);
-    return plan;
 }
 
 inline void validateEpilogueInvocationStorage(const EpilogueInvocation& request) {
@@ -414,7 +396,7 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
         (!problem.rawOutput || hasProvablyIndependentElements(*problem.rawOutput)) &&
         (!problem.auxiliaryOutput || hasProvablyIndependentElements(*problem.auxiliaryOutput));
     constexpr size_t minimumElementsPerThread = 16'384;
-    if ((problem.indicesCount == problem.output.elementCount())) {
+    if (problem.selection.size() == logicalElements) {
         if constexpr (!IsComplex<Accumulator>::value) {
             if (problem.amax) {
                 maximum = transformReduceParallelIndices(
@@ -432,11 +414,11 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
                 [&](size_t logicalIndex) { (void)computeLinearOutput(logicalIndex); });
         }
     } else {
-        const size_t selectedCount = problem.indicesCount;
-        const IndexIteration iteration(problem.output.shape(), problem.indicesOrder);
+        const size_t selectedCount = problem.selection.size();
+        const IndexIteration iteration(problem.output.shape(), problem.selection.order().entries());
         const auto computeSelectedOutput = [&](size_t selectedIndex) {
             std::array<size_t, 2> coordinates{};
-            const size_t index = problem.indexAt(selectedIndex);
+            const size_t index = problem.selection[selectedIndex];
             iteration.coordinates(index, coordinates);
             return computeOutput(coordinates[0], coordinates[1]);
         };

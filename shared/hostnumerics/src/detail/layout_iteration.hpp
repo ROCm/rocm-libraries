@@ -56,15 +56,16 @@ struct OffsetPairRun {
 
 template <typename Function>
 void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& secondLayout,
-                                     std::span<const size_t> indexOrder, size_t first,
-                                     size_t pastLast, Function&& function) {
+                                     const Permutation& indexOrder, size_t first, size_t pastLast,
+                                     Function&& function) {
     if (firstLayout.shape() != secondLayout.shape())
         throw std::runtime_error("Tensor offset traversal shape mismatch.");
     const Shape& shape = firstLayout.shape();
     const size_t total = shape.elementCount();
     if (first > pastLast || pastLast > total)
         throw std::runtime_error("Tensor offset traversal range exceeds shape.");
-    const auto axes = validatedIndexOrder(shape.rank(), indexOrder);
+    validateShapeOrder(indexOrder, shape.rank());
+    const auto axes = indexOrder.entries();
     if (first == pastLast) return;
     if (hasContiguousStrides(firstLayout, axes) && hasContiguousStrides(secondLayout, axes)) {
         const StridedOffsets a{firstLayout.offset(), 1};

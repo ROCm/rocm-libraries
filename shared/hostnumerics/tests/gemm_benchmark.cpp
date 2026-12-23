@@ -169,11 +169,10 @@ void runScalarOracle(const GemmTestCase& problem, const Tensor& destination) {
     const size_t reductions = problem.a.shape()[1];
     const size_t columns = problem.b.shape()[1];
     const Shape outputShape{rows, columns};
-    const auto& indexOrder = problem.indicesOrder;
-    for (size_t ordinal = 0; ordinal < problem.indicesCount; ++ordinal) {
-        const size_t logicalIndex = problem.indexAt(ordinal);
-        const auto coordinates =
-            problem.d.shape().coordinates(logicalIndex, Permutation(indexOrder));
+    const auto& indexOrder = problem.selection.order();
+    for (size_t ordinal = 0; ordinal < problem.selection.size(); ++ordinal) {
+        const size_t logicalIndex = problem.selection[ordinal];
+        const auto coordinates = problem.d.shape().coordinates(logicalIndex, indexOrder);
         const size_t row = coordinates[0];
         const size_t column = coordinates[1];
         Accumulator accumulation = Accumulator(0);
@@ -288,8 +287,7 @@ int main(int argc, char** argv) {
                 MatmulBlockScale{makeBlockScales(options.columns, reductionBlocks, 4), blockSize};
         }
         GemmTestCase request(a, b, output, requestOptions);
-        roc::hostnumerics::detail::bindIndices(request, output.shape(), selection,
-                                               LastDimensionFastest{});
+        request.selection = {output.shape(), selection, LastDimensionFastest{}};
 
         const GemmBackend backend = options.backend;
         GemmTestRunInfo runInfo;
@@ -313,8 +311,7 @@ int main(int argc, char** argv) {
         GemmTestOptions expectedOptions = requestOptions;
 
         GemmTestCase expectedRequest(a, b, expected, expectedOptions);
-        roc::hostnumerics::detail::bindIndices(expectedRequest, expected.shape(),
-                                               validationSelection, LastDimensionFastest{});
+        expectedRequest.selection = {expected.shape(), validationSelection, LastDimensionFastest{}};
         runScalarOracle(expectedRequest, expected);
 
         const std::vector<size_t> validationIndices = validationSelection.indices();

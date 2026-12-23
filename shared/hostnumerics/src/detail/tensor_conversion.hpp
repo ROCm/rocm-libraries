@@ -4,8 +4,8 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <span>
-#include <vector>
 
 #include <roc/hostnumerics/tensor.hpp>
 
@@ -44,7 +44,7 @@ class TensorConversion {
     ScalarConversionOptions m_options;
     CopyRangeFunction m_copyRange = nullptr;
     Traversal m_traversal = Traversal::General;
-    std::vector<size_t> m_indexOrder;
+    std::optional<Permutation> m_indexOrder;
     bool m_sourceFirstDimensionFastest = false;
     size_t m_blockCount = 0;
     size_t m_tileExtent = 0;

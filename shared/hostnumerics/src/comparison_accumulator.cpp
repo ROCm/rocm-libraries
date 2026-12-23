@@ -87,7 +87,7 @@ ScaledMagnitude SquareSum::maximum() const {
 
 ComparisonAccumulator::ComparisonAccumulator(const ComparisonInvocation& options,
                                              const Shape& shape)
-    : m_options(options), m_shape(&shape), m_indexOrder(Permutation(options.indicesOrder)) {
+    : m_options(options), m_shape(&shape), m_indexOrder(options.selection.order()) {
     m_result.allCloseEvaluated = m_options.allClose;
     m_result.frobeniusEvaluated = m_options.relativeFrobeniusTolerance.has_value();
     m_result.ulpEvaluated = m_options.maximumUlpTolerance.has_value();

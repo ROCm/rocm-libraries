@@ -24,16 +24,13 @@ void testParallelSparseSelection() {
     const std::vector<float> b(reductionElements * columns, 1.0f);
     Tensor output = makeOutput(rows, columns, sentinel);
     GemmTestCase problem = makeProblem(a, b, output, rows, reductionElements, columns);
-    roc::hostnumerics::detail::bindIndices(
-        problem, problem.d.shape(),
-        primeIndexRange({.logicalElements = output.elementCount(), .requestedElements = 128}),
-        LastDimensionFastest{});
+    const auto selection =
+        primeIndexRange({.logicalElements = output.elementCount(), .requestedElements = 128});
+    problem.selection = {problem.d.shape(), selection, LastDimensionFastest{}};
 
     const GemmTestRunInfo run = referenceGemm(problem, GemmBackend::Blocked);
 
-    std::vector<size_t> selected(problem.indicesCount);
-    for (size_t ordinal = 0; ordinal < selected.size(); ++ordinal)
-        selected[ordinal] = problem.indexAt(ordinal);
+    const auto selected = selection.indices();
     require(run.outputElementsWritten == selected.size() &&
                 run.outputElementsCovered == selected.size(),
             "Sparse blocked GEMM did not report its directly computed outputs.");

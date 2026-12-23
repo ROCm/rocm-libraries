@@ -8,7 +8,7 @@
 
 #include <roc/hostnumerics/gemm.hpp>
 
-#include "index_iteration.hpp"
+#include "index_selection.hpp"
 
 namespace roc::hostnumerics::detail {
 struct GemmSupportInfo {
@@ -25,27 +25,19 @@ struct GemmSupportInfo {
 // implementations. Epilogue inputs are intentionally absent: callers compose
 // coefficient, addend, bias, activation, and output conversion operations.
 struct GemmInvocation : MatmulOptions {
-    template <typename Indices>
+    template <typename Indices, typename Order>
     GemmInvocation(Tensor aTensor, Tensor bTensor, Tensor dTensor, const MatmulOptions& options,
-                   const Indices& indices, const Permutation& order)
+                   const Indices& indices, const Order& order)
         : MatmulOptions(options),
           a(std::move(aTensor)),
           b(std::move(bTensor)),
-          d(std::move(dTensor)) {
-        bindIndices(*this, d.shape(), indices, order);
-    }
-
-    template <typename Indices>
-    GemmInvocation(Tensor a, Tensor b, Tensor d, const MatmulOptions& options,
-                   const Indices& indices, LastDimensionFastest)
-        : GemmInvocation(a, b, d, options, indices, Permutation::identity(d.shape().rank())) {}
+          d(std::move(dTensor)),
+          selection(d.shape(), indices, order) {}
 
     Tensor a;
     Tensor b;
     Tensor d;
-    size_t indicesCount = 0;
-    std::vector<size_t> indicesOrder;
-    std::function<size_t(size_t)> indexAt;
+    IndexSelection selection;
 };
 
 struct GemmExecutionInfo {

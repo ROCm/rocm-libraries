@@ -49,7 +49,7 @@ GemmSupportInfo checkTransforming(const GemmInvocation& problem) {
     if (problem.blockScaleA || problem.blockScaleB)
         return {.reason =
                     "Transforming BLAS backend cannot preserve block-scale reduction boundaries."};
-    if (!(problem.indicesCount == problem.d.elementCount()))
+    if (problem.selection.size() != problem.d.elementCount())
         return {.reason = "Transforming BLAS backend requires complete output selection."};
 
     const size_t m = problem.a.shape()[0];

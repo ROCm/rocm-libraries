@@ -87,11 +87,10 @@ Tensor expectedFloatResult(const GemmTestCase& problem) {
     const size_t columns = problem.b.shape()[1];
     Tensor expected = makeOutput(rows, columns, untouchedValue);
 
-    const auto& indexOrder = problem.indicesOrder;
-    for (size_t ordinal = 0; ordinal < problem.indicesCount; ++ordinal) {
-        const size_t linearIndex = problem.indexAt(ordinal);
-        const auto coordinates =
-            problem.d.shape().coordinates(linearIndex, Permutation(indexOrder));
+    const auto& indexOrder = problem.selection.order();
+    for (size_t ordinal = 0; ordinal < problem.selection.size(); ++ordinal) {
+        const size_t linearIndex = problem.selection[ordinal];
+        const auto coordinates = problem.d.shape().coordinates(linearIndex, indexOrder);
         const size_t row = coordinates[0];
         const size_t column = coordinates[1];
         float accumulation = 0.0f;

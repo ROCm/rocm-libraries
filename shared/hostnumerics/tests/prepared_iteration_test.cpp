@@ -148,7 +148,7 @@ TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
     const Layout layout(Shape{SIZE_MAX}, {0}, 0);
     size_t calls = 0;
     detail::forEachLayoutOffsetPairRunRange(
-        layout, layout, std::vector<size_t>{0}, SIZE_MAX - 2, SIZE_MAX,
+        layout, layout, Permutation{0}, SIZE_MAX - 2, SIZE_MAX,
         [&](const detail::OffsetPairRun& run) {
             run.forEach([&](size_t index, ptrdiff_t first, ptrdiff_t second) {
                 EXPECT_EQ(index, SIZE_MAX - 2 + calls);
@@ -158,8 +158,8 @@ TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
             });
         });
     EXPECT_EQ(calls, 2);
-    EXPECT_THROW(detail::forEachLayoutOffsetPairRunRange(layout, layout, std::vector<size_t>{1}, 0,
-                                                         0, [](const detail::OffsetPairRun&) {}),
+    EXPECT_THROW(detail::forEachLayoutOffsetPairRunRange(layout, layout, Permutation{}, 0, 0,
+                                                         [](const detail::OffsetPairRun&) {}),
                  std::runtime_error);
 }
 
@@ -226,6 +226,8 @@ TEST(PreparedIteration, ElementwiseSelectionUsesPermutationAndRejectsInvalidEmpt
     };
     check(IndexRange::all(shape.elementCount()));
     check(IndexRange(1, 16, 3));
+    check(std::set<size_t>{});
+    check(std::set<size_t>{5, 6, 7, 8});
     check(std::set<size_t>{1, 7, 19});
     for (const Shape& emptyOrScalar : {Shape{2, 0, 4}, Shape{}}) {
         Tensor tensor(ScalarType::Float32, emptyOrScalar);

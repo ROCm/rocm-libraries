@@ -16,20 +16,17 @@ Tensor binary(detail::BinaryOperation operation, const Tensor& left, const Tenso
     if (layout.shape() != outputShape)
         throw std::runtime_error("Elementwise output layout shape mismatch.");
     Tensor output(outputType, layout);
-    detail::BinaryInvocation invocation{left, right, output, computeType};
-    detail::bindIndices(invocation, outputShape, IndexRange::all(outputShape.elementCount()),
-                        Permutation::identity(outputShape.rank()));
-    detail::runBinary(invocation, operation);
+    detail::runBinary({detail::IndexSelection::all(outputShape), left, right, output, computeType},
+                      operation);
     return output;
 }
 
 template <typename Indices>
 void binaryInto(detail::BinaryOperation operation, const Tensor& left, const Tensor& right,
-                Tensor output, ScalarType computeType, const Indices& indices,
+                const Tensor& output, ScalarType computeType, const Indices& indices,
                 const Permutation& order) {
-    detail::BinaryInvocation invocation{left, right, std::move(output), computeType};
-    detail::bindIndices(invocation, invocation.output.shape(), indices, order);
-    detail::runBinary(invocation, operation);
+    detail::runBinary({{output.shape(), indices, order}, left, right, output, computeType},
+                      operation);
 }
 
 }  // namespace
@@ -42,13 +39,11 @@ Tensor add(const Tensor& left, const Tensor& right, ScalarType outputType, Scala
 
 void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
              const IndexRange& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Add, left, right, std::move(output), computeType, indices,
-               order);
+    binaryInto(detail::BinaryOperation::Add, left, right, output, computeType, indices, order);
 }
 void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
              const std::set<size_t>& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Add, left, right, std::move(output), computeType, indices,
-               order);
+    binaryInto(detail::BinaryOperation::Add, left, right, output, computeType, indices, order);
 }
 
 Tensor subtract(const Tensor& left, const Tensor& right, ScalarType outputType,
@@ -59,13 +54,11 @@ Tensor subtract(const Tensor& left, const Tensor& right, ScalarType outputType,
 
 void subtractInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const IndexRange& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Subtract, left, right, std::move(output), computeType,
-               indices, order);
+    binaryInto(detail::BinaryOperation::Subtract, left, right, output, computeType, indices, order);
 }
 void subtractInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const std::set<size_t>& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Subtract, left, right, std::move(output), computeType,
-               indices, order);
+    binaryInto(detail::BinaryOperation::Subtract, left, right, output, computeType, indices, order);
 }
 
 Tensor multiply(const Tensor& left, const Tensor& right, ScalarType outputType,
@@ -76,13 +69,11 @@ Tensor multiply(const Tensor& left, const Tensor& right, ScalarType outputType,
 
 void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const IndexRange& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Multiply, left, right, std::move(output), computeType,
-               indices, order);
+    binaryInto(detail::BinaryOperation::Multiply, left, right, output, computeType, indices, order);
 }
 void multiplyInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
                   const std::set<size_t>& indices, const Permutation& order) {
-    binaryInto(detail::BinaryOperation::Multiply, left, right, std::move(output), computeType,
-               indices, order);
+    binaryInto(detail::BinaryOperation::Multiply, left, right, output, computeType, indices, order);
 }
 
 Tensor activate(const Tensor& input, ActivationFunction function) {
@@ -98,27 +89,21 @@ Tensor activate(const Tensor& input, ActivationFunction function, ScalarType out
     if (layout.shape() != input.shape())
         throw std::runtime_error("Activation output layout shape mismatch.");
     Tensor output(outputType, layout);
-    detail::ActivationInvocation invocation{input, output, std::move(function), computeType};
-    detail::bindIndices(invocation, output.shape(), IndexRange::all(output.shape().elementCount()),
-                        Permutation::identity(output.shape().rank()));
-    detail::runActivation(invocation);
+    detail::runActivation({detail::IndexSelection::all(input.shape()), input, output,
+                           std::move(function), computeType});
     return output;
 }
 
 void activateInto(const Tensor& input, Tensor output, ActivationFunction function,
                   ScalarType computeType, const IndexRange& range, const Permutation& order) {
-    detail::ActivationInvocation invocation{input, std::move(output), std::move(function),
-                                            computeType};
-    detail::bindIndices(invocation, invocation.output.shape(), range, order);
-    detail::runActivation(invocation);
+    detail::runActivation(
+        {{output.shape(), range, order}, input, output, std::move(function), computeType});
 }
 void activateInto(const Tensor& input, Tensor output, ActivationFunction function,
                   ScalarType computeType, const std::set<size_t>& indices,
                   const Permutation& order) {
-    detail::ActivationInvocation invocation{input, std::move(output), std::move(function),
-                                            computeType};
-    detail::bindIndices(invocation, invocation.output.shape(), indices, order);
-    detail::runActivation(invocation);
+    detail::runActivation(
+        {{output.shape(), indices, order}, input, output, std::move(function), computeType});
 }
 
 }  // namespace roc::hostnumerics

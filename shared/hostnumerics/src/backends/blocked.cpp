@@ -65,13 +65,12 @@ class BlockScaleReader {
     size_t m_freeBlockSize;
 };
 
-SelectedOutputBlockPlan planSelectedOutputBlocks(const GemmInvocation& invocation,
-                                                 const Shape& outputShape) {
+SelectedOutputBlockPlan planSelectedOutputBlocks(const GemmInvocation& invocation) {
     SelectedOutputBlockPlan plan;
     auto& locations = plan.locations;
-    locations.reserve(invocation.indicesCount);
-    forEachBoundCoordinate(
-        outputShape, invocation, [&](size_t, std::span<const size_t> coordinates) {
+    locations.reserve(invocation.selection.size());
+    invocation.selection.forEachCoordinate(
+        invocation.d.shape(), [&](std::span<const size_t> coordinates) {
             const size_t row = coordinates[0];
             const size_t column = coordinates[1];
             locations.push_back({
@@ -117,12 +116,12 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
     const size_t m = problem.a.shape()[0];
     const size_t k = problem.a.shape()[1];
     const size_t n = problem.b.shape()[1];
-    const size_t outputElementsWritten = problem.indicesCount;
+    const size_t outputElementsWritten = problem.selection.size();
     size_t outputElementsCovered = 0;
     std::optional<SelectedOutputBlockPlan> selectedPlan;
-    const bool fullOutput = problem.indicesCount == problem.d.elementCount();
+    const bool fullOutput = outputElementsWritten == problem.d.elementCount();
     if (!fullOutput) {
-        selectedPlan = planSelectedOutputBlocks(problem, problem.d.shape());
+        selectedPlan = planSelectedOutputBlocks(problem);
         for (const PlannedOutputBlock& block : selectedPlan->blocks)
             outputElementsCovered += std::min(outputBlockRows, m - block.rowBase) *
                                      std::min(outputBlockColumns, n - block.columnBase);
