@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""GPU check of the native-NCHW wgrad plans the engine runs (gfx950 only).
+"""GPU check of the native-NCHW wgrad plans the engines run (gfx950, gfx942).
 
 ``tools/nchw_native_harness.py`` proves the engine's C++ plans
 (``ConvNchwNativeWgradGeometry.hpp``) equal to its records step for step. For the
@@ -18,7 +18,9 @@ match a float64 reference. Where a host C++ compiler exists, the C++ half of the
 harness must also give the same record for each case, so the plan checked here is
 the engine's.
 
-Skipped without a gfx950 GPU.
+The device's arch picks the binaries: the labels below are gfx950's, and on a gfx942
+device their gfx942 twins (the same knobs; the plans are arch-independent) run, built
+for gfx942 as its catalog packages them. Skipped without a gfx950 or gfx942 GPU.
 """
 
 import os
@@ -43,15 +45,18 @@ import nchw_native_harness as harness  # noqa: E402
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
 _SRC = _REPO / "dnn-providers" / "hip-kernel-provider" / "src"
-_ARCH = "gfx950"
+#: The archs whose wgrad engines ship native-NCHW packs.
+_ARCHES = ("gfx950", "gfx942")
 
 conv_aot_common.bind_rocke(_ROCKE)
 
 from rocke.runtime.hip_module import get_device_arch  # noqa: E402
 
 _DEVICE = get_device_arch(0)
+_ARCH = _DEVICE if _DEVICE in _ARCHES else "gfx950"
 pytestmark = pytest.mark.skipif(
-    _DEVICE != _ARCH, reason=f"needs a {_ARCH} GPU (found {_DEVICE or 'none'})"
+    _DEVICE not in _ARCHES,
+    reason=f"needs a {' or '.join(_ARCHES)} GPU (found {_DEVICE or 'none'})",
 )
 
 #: One entry of every shipped pack: its harness label ("<instance_id>@split=<the
@@ -324,11 +329,17 @@ def _cpp_records(cases):
     return [line.split("\t")[2] for line in ran.stdout.splitlines()]
 
 
+def _on_device_arch(label):
+    """``label`` (a gfx950 one) for the device's arch."""
+    return label.replace("-gfx950-", f"-{_ARCH}-")
+
+
 @pytest.fixture(scope="module")
 def planned():
     """{case: (label, problem, record)}, the C++ records checked equal when possible."""
     out = {}
     for case, (label, problem) in _CASES.items():
+        label = _on_device_arch(label)
         out[case] = (label, problem, _record(label, problem))
     cpp = _cpp_records([(label, problem) for label, problem, _ in out.values()])
     if cpp is not None:

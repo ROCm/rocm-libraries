@@ -44,6 +44,7 @@ from catalog_fingerprint import (  # noqa: E402
     kdp_files_fingerprint,
 )
 import codegen_fingerprint  # noqa: E402
+from tests.helpers import is_native_nchw_pack  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -577,6 +578,9 @@ class TestShippedGeneratedRankers:
         if not kdps:
             pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {bundle}")
         # The engine's packs are shards of one catalog: the ranker ranks all of them.
+        # The native NCHW packs (make_conv_nchw_native_kdp.py) are not the tool's
+        # catalog, as the configured engines' packs leave them out too.
+        kdps = [kdp for kdp in kdps if not is_native_nchw_pack(kdp)]
         shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
         for arch, trained in tool.TRAINED_CATALOG_SHA256.items():
             assert shipped == trained, (

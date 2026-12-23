@@ -52,17 +52,18 @@ _LABELS = {
     ("gfx942", "fwd"): "gfx942_fwd_labels.txt",
     ("gfx942", "dgrad"): "gfx942_dgrad_labels.txt",
     ("gfx950", "wgrad"): "wgrad_labels.txt",
+    ("gfx942", "wgrad"): "gfx942_wgrad_labels.txt",
 }
 #: The wgrad packs (recipe -> UDD) and the catalogs the label list regenerates: the
 #: depthwise / patch fold pack and the two-stage packs
 #: of the plain, pw:, pwf: and stem: entries, per dtype (--wgrad-two-stage leaves the
 #: listed labels no single-launch split-1 entry).
 _WGRAD_UDD = {
-    "fold": "gfx950_conv_wgrad_aot_nchw_fold.udd.json",
-    "ts": "gfx950_conv_wgrad_aot_nchw_ts.udd.json",
-    "pwts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
-    "pwfts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
-    "stemts": "gfx950_conv_wgrad_aot_nchw_stem_ts.udd.json",
+    "fold": "nchw_fold.udd.json",
+    "ts": "nchw_ts.udd.json",
+    "pwts": "nchw_pw_ts.udd.json",
+    "pwfts": "nchw_pw_ts.udd.json",
+    "stemts": "nchw_stem_ts.udd.json",
 }
 _KDPS = {"fwd": 4, "dgrad": 4, "wgrad": 10}
 
@@ -71,10 +72,11 @@ def _tool_args(arch, direction, bundle):
     """The catalog tool's per-direction arguments (as the bundle's catalogs were made)."""
     if direction != "wgrad":
         return ["--split-c-udd", str(bundle / _SPLIT_UDD[arch, direction])]
+    slug = bundle.name
     args = ["--wgrad-two-stage", "--ordinal-field", "q_tiles"]
-    args += ["--single-udd", str(bundle / "gfx950_conv_wgrad_aot_nchw_single.udd.json")]
+    args += ["--single-udd", str(bundle / f"{slug}_nchw_single.udd.json")]
     for recipe, udd in _WGRAD_UDD.items():
-        args += ["--recipe-udd", f"{recipe}={bundle / udd}"]
+        args += ["--recipe-udd", f"{recipe}={bundle / f'{slug}_{udd}'}"]
     return args
 
 
@@ -154,11 +156,9 @@ def _run(*argv):
     )
 
 
-# Native wgrad is packaged for gfx950 only.
 @pytest.mark.parametrize(
     "arch, direction",
-    [(a, d) for a in ("gfx950", "gfx942") for d in ("fwd", "dgrad")]
-    + [("gfx950", "wgrad")],
+    [(a, d) for a in ("gfx950", "gfx942") for d in ("fwd", "dgrad", "wgrad")],
 )
 def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     arch, direction, compiler, work, capsys

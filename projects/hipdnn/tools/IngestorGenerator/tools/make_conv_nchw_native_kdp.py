@@ -4,7 +4,7 @@
 """Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
 The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` and
-``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by transposing their
+``hipkernel:Gfx942Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by transposing their
 operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
 directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
@@ -49,7 +49,8 @@ other native catalogs use.
         --labels fwd_native_labels.txt --labels extra.txt --mirror
 
 A wgrad run with the shipped catalogs' packs and dispatches
-(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``;
+(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``; gfx942
+likewise with ``gfx942_conv_wgrad_aot``;
 ``--splits`` gives each label's split degrees, ``--default-splits`` the others')::
 
     python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
@@ -444,7 +445,7 @@ def main(argv=None) -> int:
             ):
                 twin = two_stage_twin(identity)
                 twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
-                why = native.nchw_native_label_reason(twin_id)
+                why = native.nchw_native_label_reason(twin_id, arch)
                 if why is not None:
                     raise SystemExit(f"{instance_id}: its two-stage twin {why}")
                 expanded.append((twin_id, recipe, twin, split_degree))

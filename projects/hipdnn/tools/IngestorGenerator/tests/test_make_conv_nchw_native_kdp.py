@@ -532,10 +532,18 @@ def test_a_tag_naming_a_recipe_pack_is_refused(bundle, recipe, capsys):
     assert "multi-launch recipe pack" in capsys.readouterr().err
 
 
-def test_the_wgrad_fixture_reruns_in_place(make_bundle, tmp_path, capsys):
+@pytest.mark.parametrize(
+    "name, fixture",
+    [
+        ("gfx950_conv_wgrad_aot", "wgrad_labels.txt"),
+        ("gfx942_conv_wgrad_aot", "gfx942_wgrad_labels.txt"),
+    ],
+)
+def test_the_wgrad_fixture_reruns_in_place(
+    make_bundle, tmp_path, name, fixture, capsys
+):
     """The shipped wgrad invocation (every recipe pack) re-run on its own output gives
     the same catalogs byte for byte."""
-    name = "gfx950_conv_wgrad_aot"
     bundle = make_bundle(name, tmp_path / "w")
     args = ["--wgrad-two-stage", "--ordinal-field", "q_tiles", "--mirror"]
     args += ["--single-udd", str(bundle / f"{name}_nchw_single.udd.json")]
@@ -547,7 +555,7 @@ def test_the_wgrad_fixture_reruns_in_place(make_bundle, tmp_path, capsys):
         ("stemts", "stem_ts"),
     ):
         args += ["--recipe-udd", f"{pack}={bundle / f'{name}_nchw_{udd}.udd.json'}"]
-    labels = _FIXTURES / "wgrad_labels.txt"
+    labels = _FIXTURES / fixture
     assert run(bundle, labels, *args, direction="wgrad", split=False) == 0
     before = catalogs(bundle)
     assert {f"{name}_nchw_native_{p}_fp16.kdp.json" for p in ("ts", "stemts")} <= set(
@@ -742,21 +750,24 @@ def test_a_foreign_arch_is_refused_before_anything_is_written(tmp_path):
             "dgrad",
             "gfx942_conv_dgrad_aot_nchw_split_c.udd.json",
         ),
+        ("gfx942_conv_wgrad_aot", "wgrad", None),
     ],
 )
 def test_the_gfx942_packs_regenerate_from_their_labels(
     tmp_path, slug, direction, split_udd
 ):
     """The committed packs are what the tool writes for their own labels: gfx942
-    labels, stamped and probed for gfx942."""
+    labels, stamped and probed for gfx942 (wgrad: at their catalogued splits, through
+    the shipped wgrad invocation)."""
     shipped = _DESCRIPTORS / slug
     packs = native_nchw_packs(shipped)
     assert packs
-    labels = sorted(
-        kernel["metadata"]["instance_id"]
+    entries = [
+        kernel["metadata"]
         for pack in packs
         for kernel in json.loads(pack.read_text())["kernelDescriptors"]
-    )
+    ]
+    labels = sorted({metadata["instance_id"] for metadata in entries})
     assert labels
     # The committed descriptors only, as the bundle fixture copies them: without the
     # DVC outputs and their pointers, which the tool would require to be pulled.
@@ -772,9 +783,38 @@ def test_the_gfx942_packs_regenerate_from_their_labels(
         direction,
         "--labels",
         str(tmp_path / "labels.txt"),
-        "--split-c-udd",
-        str(shipped / split_udd),
     ]
+    if direction == "wgrad":
+        # Each label's catalogued splits (a split of a single-stage label becomes its
+        # two-stage twin's: --wgrad-two-stage), keyed by the label without its recipe.
+        splits = {}
+        for metadata in entries:
+            if "split_k" in metadata and metadata["split_k"]:
+                label = metadata["instance_id"].split(":")[-1]
+                splits.setdefault(label, set()).add(metadata["split_k"])
+        (tmp_path / "meta.tsv").write_text(
+            "label\tsplits_seen\n"
+            + "".join(
+                f"{label}\t{ {f'split={s}': 1 for s in sorted(seen)} }\n"
+                for label, seen in sorted(splits.items())
+            )
+        )
+        argv += ["--splits", str(tmp_path / "meta.tsv"), "--wgrad-two-stage"]
+        argv += ["--ordinal-field", "q_tiles"]
+        argv += ["--single-udd", str(shipped / f"{slug}_nchw_single.udd.json")]
+        for pack, udd in (
+            ("fold", "fold"),
+            ("ts", "ts"),
+            ("pwts", "pw_ts"),
+            ("pwfts", "pw_ts"),
+            ("stemts", "stem_ts"),
+        ):
+            argv += [
+                "--recipe-udd",
+                f"{pack}={shipped / f'{slug}_nchw_{udd}.udd.json'}",
+            ]
+    else:
+        argv += ["--split-c-udd", str(shipped / split_udd)]
     assert tool.main(argv) == 0
     # The tool writes the catalogs into the bundle's DVC folder (artifacts/).
     written = bundle / "artifacts"
