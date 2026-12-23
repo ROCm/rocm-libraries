@@ -8,8 +8,11 @@
 hipDNN installation
 *******************
 
-The hipDNN frontend API is distributed as a header-only library. It requires a development ROCm package installation.
-These development packages contain the ``-dev`` prefix.
+The hipDNN frontend API is distributed as a header-only library. It requires a development ROCm package installation (``-dev`` on Debian/Ubuntu, ``-devel`` on RPM-based distributions).
+
+.. note::
+
+  hipDNN is included in **ROCm 10.0 and later**. Because hipDNN is under rapid development, upgrade to the latest ROCm release for the newest operations, engines, and fixes.
 
 Dependencies
 ============
@@ -25,8 +28,8 @@ see :ref:`ROCm Core SDK components <rocm:release-components>`.
      - Version
      - Description
    * - ROCm development installation
-     - ROCm 7.12.0 or later
-     - AMD GPU programming stack
+     - ROCm 10.0 or later
+     - AMD GPU programming stack (latest release recommended)
    * - CMake
      - 3.25.2 or later
      - Build system generator
@@ -35,7 +38,10 @@ see :ref:`ROCm Core SDK components <rocm:release-components>`.
      - Faster build system
    * - C++ Compiler
      - C++17 compatible
-     - hipDNN API supports C++17
+     - AMD Clang (or MSVC on Windows); plugins with device code may require C++20 and AMD Clang
+   * - Python (optional)
+     - 3.12 or later
+     - Required for the Python frontend (Tech Preview)
 
 .. _install-rocm:
 
@@ -86,7 +92,7 @@ additional ROCm libraries and tools, install the ``amdrocm-dnn`` package.
      for a single AMD GPU architecture. Omit this suffix to install for all
      architectures at the cost of disk space.
 
-   For example: ``amdrocm-dnn-dev7.13-gfx950``
+   For example: ``amdrocm-dnn-dev10.2-gfx950``
 
    Use the following command to install the latest DNN development package
    release for supported GPU architectures:
@@ -113,105 +119,111 @@ additional ROCm libraries and tools, install the ``amdrocm-dnn`` package.
 
 .. _install-nightly:
 
-Install a nightly build
-=======================
+Install a nightly build (TheRock wheels)
+========================================
 
-The `TheRock <https://github.com/ROCm/TheRock>`__ build system also publishes
-nightly builds for the ROCm Core SDK and its components, including MIOpen.
-See `Nightly release status
-<https://github.com/ROCm/TheRock#nightly-release-status>`__ for details.
+The `TheRock <https://github.com/ROCm/TheRock>`__ build system publishes nightly ROCm Core SDK Python wheels (and tarballs) for Linux and Windows.
+Select your GPU architecture with the ``device-<arch>`` extra (for example, ``gfx942`` or ``gfx950``):
+
+.. code-block:: bash
+
+   pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel,device-gfx942]"
+   python -m rocm_sdk init
+   python -m rocm_sdk path --root
+
+See `TheRock RELEASES.md <https://github.com/ROCm/TheRock/blob/main/RELEASES.md>`__ for version pinning and architecture availability.
+
+Build from source (superbuild)
+==============================
+
+To build hipDNN together with its provider plugins from the ``rocm-libraries`` repository root, use the checked-in superbuild CMake presets (see `Building.md <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/Building.md>`__ for full standalone and superbuild instructions):
+
+.. code-block:: bash
+
+   cmake --preset hipdnn-providers-all -DROCM_LIBS_ENABLE_ROOT_CTEST=ON
+   cmake --build build
+
+Common superbuild presets:
+
+.. list-table::
+   :widths: 3 7
+   :header-rows: 1
+
+   * - Preset
+     - Components enabled
+   * - ``hipdnn``
+     - hipDNN core only (frontend, backend, SDKs)
+   * - ``hipdnn-providers``
+     - hipDNN core + integration tests + MIOpen and hipBLASLt providers
+   * - ``hipdnn-providers-all``
+     - ``hipdnn-providers`` + HIP Kernel provider
+   * - ``hipdnn-samples``
+     - ``hipdnn-providers`` + sample executables
+   * - ``hipdnn-python``
+     - hipDNN core + Python frontend bindings
+   * - ``hipdnn-dev-all``
+     - All providers, integration tests, samples, and Python bindings
+
+Key CMake feature flags
+-----------------------
+
+ROCm packages ship with FlyDSL kernels and MX GEMM enabled. When building directly from source, pass ``-D<FLAG>=ON`` for options whose CMake source-build default is ``OFF``:
+
+.. list-table::
+   :widths: 4 3 5
+   :header-rows: 1
+
+   * - Flag
+     - Default
+     - Description
+   * - ``HIPDNN_ENABLE_KERNEL_INGESTOR``
+     - ``ON``
+     - Enable the generic kernel ingestor (RFC 0017) used by ``hip-kernel-provider``.
+   * - ``HIPKERNELPROVIDER_ENABLE_FLYDSL``
+     - **ON** in ROCm releases (``OFF`` in source builds)
+     - Enable FlyDSL kernel engines in ``hip-kernel-provider``.
+   * - ``HIPBLASLTPROVIDER_ENABLE_MX_GEMM``
+     - **ON** in ROCm releases (``OFF`` in source builds)
+     - Enable block-scale MX GEMM support in ``hipblaslt-provider``.
+   * - ``HIPDNN_ENABLE_SDPA``
+     - ``OFF`` in source builds
+     - Enable Scaled Dot-Product Attention (SDPA) frontend APIs.
+   * - ``HIPDNN_ENABLE_CUDNN_COMPATIBILITY``
+     - ``OFF`` in source builds
+     - Install cuDNN compatibility shim headers and build its tests/samples.
+
+Windows notes
+-------------
+
+Windows 10 and Windows 11 are supported; **Windows 11 is recommended**.
+Enable Windows long paths and symlinks, install the ROCm SDK via TheRock Python wheels, and add the ROCm ``bin`` directory to ``PATH``.
+When configuring presets that include ``hip-kernel-provider`` on a machine without an AMD GPU (or when targeting a specific architecture), pass ``-DGPU_TARGETS=<arch>`` (for example, ``-DGPU_TARGETS=gfx1103``).
+See the `Windows section of Building.md <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/Building.md#windows>`__ for full setup steps.
 
 Verify hipDNN installation
 ==========================
 
-The hipDNN library ships with executables that can be used to test the hipDNN library and plugins when the GPU hardware is available.
-These executables can be run individually or as a suite using the ``ctest`` driver program. (``ctest`` is installed as part of the CMake package.)
+hipDNN ships unit test executables and GPU sample executables that can be run individually or with ``ctest``.
 
 Run hipDNN unit tests
 ---------------------
 
-A suite of unit test executables are included with hipDNN. These test executables don't require the GPU hardware to run.
-
-Here's an example that demonstrates running these tests using ``ctest``:
+The core unit test suites (covering ``data_sdk``, ``flatbuffers_sdk``, ``plugin_sdk``, ``test_sdk``, ``backend``, ``frontend``, and public API tests) do not require GPU hardware:
 
 .. code-block:: shell-session
 
-   $ ctest --test-dir /opt/rocm/bin/hipdnn
-   Internal ctest changing into directory: /opt/rocm/bin/hipdnn
-   Test project /opt/rocm/bin/hipdnn
-       Start 1: hipdnn_data_sdk_tests
-   1/9 Test #1: hipdnn_data_sdk_tests ...................   Passed    0.26 sec
-       Start 2: hipdnn_flatbuffers_sdk_tests
-   2/9 Test #2: hipdnn_flatbuffers_sdk_tests ............   Passed    0.03 sec
-       Start 3: hipdnn_backend_tests
-   3/9 Test #3: hipdnn_backend_tests ....................   Passed    5.77 sec
-       Start 4: hipdnn_frontend_tests
-   4/9 Test #4: hipdnn_frontend_tests ...................   Passed    0.09 sec
-       Start 5: hipdnn_test_sdk_tests
-   5/9 Test #5: hipdnn_test_sdk_tests ...................   Passed    9.71 sec
-       Start 6: hipdnn_plugin_sdk_tests
-   6/9 Test #6: hipdnn_plugin_sdk_tests .................   Passed    0.03 sec
-       Start 7: hipdnn_public_backend_tests
-   7/9 Test #7: hipdnn_public_backend_tests .............   Passed    0.25 sec
-       Start 8: hipdnn_backend_logging_shutdown_tests
-   8/9 Test #8: hipdnn_backend_logging_shutdown_tests ...   Passed    0.20 sec
-       Start 9: hipdnn_public_frontend_tests
-   9/9 Test #9: hipdnn_public_frontend_tests ............   Passed    1.88 sec
+   $ ctest --test-dir /opt/rocm/bin/hipdnn --output-on-failure
 
-   100% tests passed, 0 tests failed out of 9
-
-Replace ``/opt/rocm`` with your ROCm install folder when running this ``ctest`` command.
-The exact set of tests depends on the hipDNN version and build options.
+Replace ``/opt/rocm`` with your ROCm install folder. The exact set of tests depends on the hipDNN version and build options.
 
 Run hipDNN samples
 ------------------
 
-The sample programs shipped with hipDNN require AMD GPU hardware to execute.
-The samples execute supported tensor operations on GPU hardware using the plugins installed with hipDNN.
-
-This example demonstrates running the entire set of samples using ``ctest``:
+The sample programs require AMD GPU hardware and installed provider plugins. Sample families include ``batchnorm``, ``convolution``, ``sdpa``, ``knobs``, ``autotune``, ``serialization``, ``dynamic`` (runtime-loaded backend), and ``cudnn_shim`` (when built with ``HIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON``):
 
 .. code-block:: shell-session
 
-   $  ctest --test-dir /opt/rocm/bin/hipdnn_samples
-   Internal ctest changing into directory: /opt/rocm/bin/hipdnn_samples
-   Test project /opt/rocm/bin/hipdnn_samples
-         Start  1: hipdnn_sample_conv_fprop
-    1/15 Test  #1: hipdnn_sample_conv_fprop .............................   Passed    5.40 sec
-         Start  2: hipdnn_sample_conv_dgrad
-    2/15 Test  #2: hipdnn_sample_conv_dgrad .............................   Passed    4.79 sec
-         Start  3: hipdnn_sample_conv_wgrad
-    3/15 Test  #3: hipdnn_sample_conv_wgrad .............................   Passed    7.64 sec
-         Start  4: hipdnn_sample_fused_conv_fprop_activ
-    4/15 Test  #4: hipdnn_sample_fused_conv_fprop_activ .................   Passed    5.40 sec
-         Start  5: hipdnn_sample_fused_conv_fprop_bias_activ
-    5/15 Test  #5: hipdnn_sample_fused_conv_fprop_bias_activ ............   Passed    5.79 sec
-         Start  6: hipdnn_sample_conv_fprop_deterministic
-    6/15 Test  #6: hipdnn_sample_conv_fprop_deterministic ...............   Passed    5.10 sec
-         Start  7: hipdnn_sample_bn_inference
-    7/15 Test  #7: hipdnn_sample_bn_inference ...........................   Passed    2.98 sec
-         Start  8: hipdnn_sample_bn_inference_with_variance
-    8/15 Test  #8: hipdnn_sample_bn_inference_with_variance .............   Passed    2.97 sec
-         Start  9: hipdnn_sample_bn_training
-    9/15 Test  #9: hipdnn_sample_bn_training ............................   Passed    3.09 sec
-         Start 10: hipdnn_sample_fused_bn_training_activ
-   10/15 Test #10: hipdnn_sample_fused_bn_training_activ ................   Passed    3.48 sec
-         Start 11: hipdnn_sample_bn_backward
-   11/15 Test #11: hipdnn_sample_bn_backward ............................   Passed    3.31 sec
-         Start 12: hipdnn_sample_fused_bn_inference_activ
-   12/15 Test #12: hipdnn_sample_fused_bn_inference_activ ...............   Passed    3.35 sec
-         Start 13: hipdnn_sample_fused_bn_inference_drelu_bn_backward
-   13/15 Test #13: hipdnn_sample_fused_bn_inference_drelu_bn_backward ...   Passed    2.88 sec
-         Start 14: hipdnn_sample_fused_bn_inference_variance_activ
-   14/15 Test #14: hipdnn_sample_fused_bn_inference_variance_activ ......   Passed    3.34 sec
-         Start 15: hipdnn_sample_serialization_roundtrip
-   15/15 Test #15: hipdnn_sample_serialization_roundtrip ................   Passed    3.09 sec
+   $ ctest --test-dir /opt/rocm/bin/hipdnn_samples --output-on-failure
 
-   100% tests passed, 0 tests failed out of 15
-
-Replace ``/opt/rocm`` with your ROCm install folder when running this ``ctest`` command.
-The exact set of samples depends on the hipDNN version and build options. For example,
-builds with ``HIPDNN_ENABLE_CUDNN_COMPATIBILITY`` also install the ``hipdnn_sample_cudnn_shim_*`` (cuDNN v9 graph API) and
-``hipdnn_sample_cudnn_compatibility_*_v8`` (v0.x builders) samples.
-
-See `hipDNN Samples <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/samples/README.md>`_ for further details on running these sample programs and their operation.
+Replace ``/opt/rocm`` with your ROCm install folder.
+See `hipDNN Samples <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/samples/README.md>`_ for details on running individual samples.

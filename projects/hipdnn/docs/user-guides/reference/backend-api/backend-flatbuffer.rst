@@ -1,4 +1,4 @@
-.. :meta::
+.. meta::
   :description: Learn about the hipDNN backend FlatBuffer data C API.
   :keywords: hipDNN, ROCm, API
 

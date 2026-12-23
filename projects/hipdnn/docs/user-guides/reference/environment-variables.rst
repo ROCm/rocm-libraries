@@ -13,7 +13,7 @@ Learn about the environment variables used by hipDNN for logging, plugins, tests
 Logging configuration
 =====================
 
-hipDNN provides three environment variables to control logging behavior:
+hipDNN provides the following environment variables to control logging behavior:
 
 - ``HIPDNN_LOG_LEVEL``
 - ``HIPDNN_LOG_FILE``
@@ -49,7 +49,8 @@ Here's an example:
 
 .. tip::
 
-  When using the MIOpen legacy plugin, you can use MIOpen-specific environment variables to control the underlying library's logging behavior.
+  When using the MIOpen provider plugin, you can use MIOpen-specific environment variables to control the underlying library's logging behavior.
+  All MIOpen environment variables remain compatible with hipDNN's MIOpen provider plugin; see the `MIOpen Debug and Logging documentation <https://rocm.docs.amd.com/projects/MIOpen/en/develop/how-to/debug-log.html>`_.
 
 ``HIPDNN_LOG_GRAPH_DIR``
 ------------------------
@@ -60,6 +61,27 @@ Specifies a directory where the backend writes the operation graphs it receives.
 
   export HIPDNN_LOG_GRAPH_DIR=/path/to/graphs
 
+
+Execution plan run counts
+-------------------------
+
+With ``HIPDNN_LOG_LEVEL=info``, each successful ``hipdnnBackendExecute`` call writes one log line identifying the execution plan and showing how many times that plan has been submitted:
+
+.. code:: text
+
+  API success: [hipdnnBackendExecute] executionPlan=ExecutionPlanDescriptor: {planId=3, graphId=1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b, workspaceSize=0, engineId=..., engineConfig=0x...}, executionCount=42
+
+- ``planId`` is unique for each execution plan in the process.
+- ``graphId`` is the ID of the graph the plan was finalized from (matching ``graph_<id>.json`` from ``HIPDNN_LOG_GRAPH_DIR``), or ``(none)`` for a plan loaded from a serialized plan.
+- ``executionCount`` starts at ``1`` and increments by ``1`` for each successful submission of that plan (errors do not increment it). Because ``hipdnnBackendExecute`` queues work asynchronously on the stream, it counts submissions rather than completed GPU executions.
+
+Logging configuration APIs
+--------------------------
+
+You can also configure logging programmatically through the frontend C++ API (see :ref:`frontend-logging`):
+
+- ``getGlobalLogLevel(hipdnnSeverity_t& level)`` and ``setGlobalLogLevel(hipdnnSeverity_t level)`` read or override the log level set by ``HIPDNN_LOG_LEVEL``.
+- ``setUserLogCallback(callback, minLevel, mode, userHandle)`` registers, updates, or removes (with ``HIPDNN_SEV_OFF``) user log callbacks in ``LogCallbackMode::ASYNC`` (recommended for production) or ``LogCallbackMode::SYNC`` mode. Callbacks run in parallel with console/file logging and are also subject to the global log level.
 
 .. _plugin-loading-variables:
 
@@ -97,7 +119,7 @@ Path resolution
 
 The ``HIPDNN_PLUGIN_DIR`` paths can be:
 
-- **Relative paths**: Resolved from the backend shared library location (typically ``/opt/rocm/lib`` on Linux, or ``C:\TheRock\bin`` on Windows if ROCm is installed to ``C:\TheROck``).
+- **Relative paths**: Resolved from the backend shared library location (typically ``/opt/rocm/lib`` on Linux, or ``C:\TheRock\bin`` on Windows if ROCm is installed to ``C:\TheRock``).
 
   - For example, if ``HIPDNN_PLUGIN_DIR`` is set to ``./test_plugins``, then hipDNN tries to load all plugins from ``/opt/rocm/lib/./test_plugins``.
 
@@ -165,6 +187,46 @@ Set to ``1``, ``true``, ``on``, ``yes``, ``enable``, or ``enabled`` to disable t
 
 Set to a true value (same values as ``HIPDNN_DISABLE_CACHE``) to disable the exact-match autotune engine cache.
 
+``HIPDNN_INGESTOR_SHORTLIST_LIMIT``
+-----------------------------------
+
+A process-wide cap on how many of the best-ranked candidates the generic kernel ingestor (``GenericPlanBuilder``) considers when building a plan or answering a prediction query.
+Only kernel-ingestor engines consult it; it has no effect on the MIOpen or hipBLASLt providers.
+It is read fresh on every plan build and prediction query.
+
+- Unset: no limit; every candidate left after knob and workspace filtering is eligible (default).
+- ``<n>`` (``n > 0``): keep only the best-ranked ``n`` candidates of the filtered set.
+- ``0``, negative, or non-numeric values: logged as a warning and treated as unset.
+
+.. code:: bash
+
+  export HIPDNN_INGESTOR_SHORTLIST_LIMIT=8
+
+``HIPDNN_APPLICABILITY_MIN_OFFLOAD_VARIANTS``
+---------------------------------------------
+
+Overrides the work threshold (in arch-eligible kernel variants) before ``hip-kernel-provider`` offloads kernel-ingestor engine applicability checks to worker threads.
+Applicability results are identical whether offloaded or run on the calling thread.
+
+- Unset: ``50`` variants (default).
+- ``<n>`` (``n >= 0``): offload when at least two ingestor engines are pending and at least ``n`` variants can be handed off (``0`` offloads whenever two or more engines are pending).
+- Any other value: logged as a warning and treated as unset.
+
+.. code:: bash
+
+  export HIPDNN_APPLICABILITY_MIN_OFFLOAD_VARIANTS=0
+
+Autotune ranking cache (``autotune-rankings/``)
+-----------------------------------------------
+
+The exact-match engine-ranking cache lives under ``$HIPDNN_CACHE_DIR/autotune-rankings/<data_sdk-version>/<combined-key-hex>.jsonl``.
+It persists the engine order measured by ``Graph::autotuneExhaustiveSweep()`` (Python: ``autotune_exhaustive_sweep()``), keyed on the serialized graph and device properties, and is consulted by ``SelectionHeuristic::Config`` unless ``HIPDNN_DISABLE_EXACT_ENGINE_CACHE`` is set.
+
+- **Population**: Written only when an exhaustive sweep covers every applicable engine with one candidate per engine, no knob variants, no engine filters, and sufficient workspace. Partial sweeps still return results without writing a cache record.
+- **Refresh**: Re-tuning with a different measured order appends a new line (last-line-wins); a narrower subset sweep is never allowed to overwrite a full-coverage record.
+- **Lookups**: A cache miss never creates files or holds open handles; any decline falls through to ``HIPDNN_HEUR_CONFIG_PATH`` rules and static ordering.
+- **Cleanup**: Deleting ``autotune-rankings/`` is always safe; hipDNN recreates it on the next write.
+
 .. _backend-library-variables:
 
 Backend library discovery
@@ -211,7 +273,7 @@ Both are read once, at the calling module's first backend call.
   That first call caches the outcome, failure included, and closes the setter before it starts searching.
   After a failed load, ``setBackendLibraryPath_ext()`` returns ``false`` and stores nothing, so trying a different directory requires a new process.
 
-.. _engine-selection-variables:
+.. _ranking-metric-variables:
 
 Engine selection
 ================
@@ -291,3 +353,22 @@ On Linux, in a secure execution environment -- a set-user-ID or set-group-ID pro
 Backend resolution skips module-relative and HIP-runtime locations, but still honors an explicit ``setBackendLibraryPath_ext()`` override before the system loader's hardened search.
 Variables that do not select code, such as the logging variables above, are unaffected.
 Windows has no equivalent execution mode, so these variables are always honored there.
+
+.. _test-configuration-variables:
+
+Test configuration
+==================
+
+``HIPDNN_GLOBAL_TEST_SEED``
+---------------------------
+
+Controls the random number generator seed used across hipDNN tests.
+
+- Unset: uses the default seed ``1``.
+- ``<number>``: uses the specified decimal seed from ``0`` to ``4294967295`` (for example, ``42``).
+- ``RANDOM`` (case-insensitive): generates a random seed using ``std::random_device``.
+- Any other value (empty, signed, whitespace, trailing characters, or out of range): falls back to the default seed ``1``.
+
+.. code:: bash
+
+  export HIPDNN_GLOBAL_TEST_SEED=42

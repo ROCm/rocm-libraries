@@ -9,8 +9,8 @@ import re
 
 from rocm_docs import ROCmDocs
 
-name = "hipDNN (Beta)"
-version_number = "0.1.0"
+name = "hipDNN (Tech Preview)"
+version_number = "Tech Preview"
 
 # for PDF output on Read the Docs
 project = f"{name}"
@@ -21,11 +21,11 @@ release = version_number
 
 external_toc_path = "./sphinx/_toc.yml"
 
-docs_core = ROCmDocs(f"{name} {version_number} documentation")
+docs_core = ROCmDocs(f"{name} documentation")
 docs_core.run_doxygen(doxygen_root="doxygen", doxygen_path="doxygen/xml")
 docs_core.setup()
 
-external_projects_current_project = "hipDNN"
+external_projects_current_project = "hipdnn"
 
 for sphinx_var in ROCmDocs.SPHINX_VARS:
     globals()[sphinx_var] = getattr(docs_core, sphinx_var)
@@ -38,7 +38,7 @@ flavor options: rocm, rocm-docs-home, rocm-blogs, rocm-ds, instinct, ai-develope
 html_theme = "rocm_docs_theme"
 html_theme_options = {
     "flavor": "generic",
-    "header_title": "hipDNN (Beta) 0.1.0",
+    "header_title": "hipDNN (Tech Preview)",
     "header_link": "https://rocm.docs.amd.com/projects/hipdnn/en/latest/",
     "nav_secondary_items": {
         "GitHub": "https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipdnn",

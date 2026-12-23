@@ -10,7 +10,7 @@ hipDNN engine configuration knobs
 
 Engine configuration knobs provide a flexible mechanism for controlling the runtime behavior of hipDNN engines. They let you tune performance, configure algorithmic choices, and adjust memory usage without recompiling code.
 
-There's distinction between ``Knob`` and ``KnobSetting``.
+There is a distinction between ``Knob`` and ``KnobSetting``.
 A ``Knob`` is a description of a specific configuration setting, whereas a ``KnobSetting`` is used to specify the value to set for a specific ``Knob`` when the plan is executed by the specific engine.
 
 This topic is about the engine ``Knob``. See :ref:`set-engine-knobs` for examples using both ``Knob`` and ``KnobSetting``.
@@ -63,8 +63,8 @@ These knobs use the namespace prefix ``<plugin>.*`` or ``<plugin>.<operation>.*`
 
 **Examples**:
 
-- ``miopen.conv.tile_size``: Set the convolution tile size for MIOpen.
-- ``rocblas.gemm.algo``: Select the GEMM algorithm for ROCm BLAS operations.
+- ``hipkernel.sdpa.bwd.accumulator_type``: Real custom knob in :ref:`hip-kernel-provider` controlling the SDPA backward accumulator type.
+- ``<plugin>.<operation>.<parameter>`` (illustrative, for example ``custom_plugin.matmul.block_size``): Plugin-defined tuning parameter.
 
 Naming conventions
 ==================
@@ -78,12 +78,11 @@ Global namespace (reserved). The standard global knobs are:
   global.benchmarking
   global.workspace_size_limit
 
-Plugin-specific namespace:
+Plugin-specific namespace (real and illustrative examples):
 
 .. code::
 
-  miopen.conv.tile_size
-  rocblas.gemm.transpose_algorithm
+  hipkernel.sdpa.bwd.accumulator_type
   custom_plugin.matmul.block_size
 
 .. important::

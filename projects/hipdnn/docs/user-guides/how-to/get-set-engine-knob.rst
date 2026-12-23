@@ -8,7 +8,7 @@
 Get and set engine knob configurations in hipDNN
 ************************************************
 
-hipDNN has a flexible system of engine configuration knobs that lets hipDNN plugin developers expose custom runtime settings for end users can to adjust.
+hipDNN has a flexible system of engine configuration knobs that lets hipDNN plugin developers expose custom runtime settings for end users to adjust.
 
 This topic demonstrates how to query ``Knob`` descriptions and how to use ``KnobSetting`` to set their values.
 
@@ -33,7 +33,7 @@ Use the hipDNN frontend method ``get_knobs_for_engine()`` to retrieve a list of 
   using namespace hipdnn_frontend;
 
   // After building the graph
-  Graph graph;
+  graph::Graph graph;
   // ... setup and build graph ...
 
   // Get available knobs for an engine
@@ -97,17 +97,17 @@ You can set the knob values using ``KnobSetting`` when creating an execution pla
 
   using namespace hipdnn_frontend;
 
-  Graph graph;
+  graph::Graph graph;
   // ... setup and build graph ...
 
   // Create knob settings
   std::vector<KnobSetting> settings;
 
   // Set integer knob
-  settings.emplace_back("global.benchmarking", 1);
+  settings.emplace_back("global.benchmarking", int64_t{1});
 
   // Set int64 knob
-  settings.emplace_back("global.workspace_size_limit", 1024000LL);
+  settings.emplace_back("global.workspace_size_limit", int64_t{1024000});
 
   // Set float knob
   settings.emplace_back("some.float_knob", 0.5);
@@ -125,12 +125,12 @@ You can set the knob values using ``KnobSetting`` when creating an execution pla
   }
 
   // KnobSetting constructor is type-safe
-  KnobSetting intSetting("test.knob", 42);                    // int64_t
+  KnobSetting intSetting("test.knob", int64_t{42});           // int64_t
   KnobSetting floatSetting("test.knob", 3.14);                // double
   KnobSetting stringSetting("test.knob", std::string("val")); // string
 
   // You can also update values later
-  intSetting.setValue(100);
+  intSetting.setValue(int64_t{100});
 
 Use the default knob values
 ===========================
@@ -144,7 +144,7 @@ If you don't specify a knob setting, the engine will use the default value defin
 
   // Option 2: Specify only the knobs you want to customize
   std::vector<KnobSetting> settings;
-  settings.emplace_back("global.benchmarking", 1);  // Only customize this one
+  settings.emplace_back("global.benchmarking", int64_t{1});  // Only customize this one
   auto error = graph.create_execution_plan_ext(engineId, settings);
 
 .. note::
@@ -173,7 +173,7 @@ For production
 
     // Warm-up phase
     std::vector<KnobSetting> warmupSettings;
-    warmupSettings.emplace_back("global.benchmarking", 1);
+    warmupSettings.emplace_back("global.benchmarking", int64_t{1});
     graph.create_execution_plan_ext(engineId, warmupSettings);
 
     // Execute a few times to populate cache

@@ -48,13 +48,13 @@ PROJECT_NAME           = "hipDNN"
 # could be handy for archiving the generated documentation or if some version
 # control system is used.
 
-PROJECT_NUMBER         =
+PROJECT_NUMBER         = "Tech Preview"
 
 # Using the PROJECT_BRIEF tag one can provide an optional one line description
 # for a project that appears at the top of each page and should give viewer a
 # quick idea about the purpose of the project. Keep the description short.
 
-PROJECT_BRIEF          =
+PROJECT_BRIEF          = "AMD ROCm graph-based deep learning library"
 
 # With the PROJECT_LOGO tag one can specify a logo or an icon that is included
 # in the documentation. The maximum height of the logo should not exceed 55
@@ -953,6 +953,7 @@ INPUT                  = ../../../frontend/include \
                          ../../../backend/include \
                          ../../../data_sdk/include \
                          ../../../flatbuffers_sdk/include \
+                         ../../../plugin_sdk/include \
                          ../../../samples
 
 # This tag can be used to specify the character encoding of the source files
@@ -1060,8 +1061,8 @@ RECURSIVE              = YES
 
 EXCLUDE                = ../../../frontend/include/hipdnn_frontend/detail \
                          ../../../frontend/include/hipdnn_frontend/node/detail \
-                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp \
-                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp
+                         ../../../flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json \
+                         ../../../plugin_sdk/include/hipdnn_plugin_sdk/ingestor
 
 # The EXCLUDE_SYMLINKS tag can be used to select whether or not files or
 # directories that are symbolic links (a Unix file system feature) are excluded
@@ -2386,7 +2387,7 @@ ENABLE_PREPROCESSING   = YES
 # The default value is: NO.
 # This tag requires that the tag ENABLE_PREPROCESSING is set to YES.
 
-MACRO_EXPANSION        = NO
+MACRO_EXPANSION        = YES
 
 # If the EXPAND_ONLY_PREDEF and MACRO_EXPANSION tags are both set to YES then
 # the macro expansion is limited to the macros specified with the PREDEFINED and
@@ -2394,7 +2395,7 @@ MACRO_EXPANSION        = NO
 # The default value is: NO.
 # This tag requires that the tag ENABLE_PREPROCESSING is set to YES.
 
-EXPAND_ONLY_PREDEF     = NO
+EXPAND_ONLY_PREDEF     = YES
 
 # If the SEARCH_INCLUDES tag is set to YES, the include files in the
 # INCLUDE_PATH will be searched if a #include is found.
@@ -2427,7 +2428,13 @@ INCLUDE_FILE_PATTERNS  =
 # recursively expanded use the := operator instead of the = operator.
 # This tag requires that the tag ENABLE_PREPROCESSING is set to YES.
 
-PREDEFINED             =
+PREDEFINED             = HIPDNN_ENABLE_SDPA \
+                         HIPDNN_FRONTEND_RUNTIME_LOAD_BACKEND \
+                         HIPDNN_BACKEND_EXPORT= \
+                         HIPDNN_BACKEND_DEPRECATED_EXPORT= \
+                         HIPDNN_HIDDEN= \
+                         HIPDNN_PLUGIN_EXPORT= \
+                         HIPDNN_EXPORT=
 
 # If the MACRO_EXPANSION and EXPAND_ONLY_PREDEF tags are set to YES then this
 # tag can be used to specify a list of macro names that should be expanded. The

@@ -38,46 +38,75 @@ This simplified sample code creates a graph, creates tensors, and adds operation
 
 .. code:: cpp
 
-  // Create a graph
-  Graph graph;
-  graph.set_compute_data_type(DataType_t::FLOAT);
+  #include <hipdnn_data_sdk/utilities/Constants.hpp>
+  #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+  #include <hipdnn_data_sdk/utilities/Workspace.hpp>
+  #include <hipdnn_frontend.hpp>
 
-  // Create tensors
-  auto x = Graph::tensor(/* tensor attributes */);
-  auto scale = Graph::tensor(/* tensor attributes */);
-  auto bias = Graph::tensor(/* tensor attributes */);
+  using namespace hipdnn_frontend;
+  using namespace hipdnn_data_sdk;
+
+  // Create a graph
+  graph::Graph graph;
+  graph.set_io_data_type(DataType::FLOAT)
+      .set_intermediate_data_type(DataType::FLOAT)
+      .set_compute_data_type(DataType::FLOAT);
+
+  // Create input tensors
+  auto x = graph::Graph::tensor(graph::TensorAttributes()
+                                    .set_dim({16, 16, 16, 16})
+                                    .set_stride({4096, 256, 16, 1})
+                                    .set_data_type(DataType::FLOAT));
+  auto scale = graph::Graph::tensor(graph::TensorAttributes()
+                                        .set_dim({1, 16, 1, 1})
+                                        .set_stride({16, 1, 1, 1})
+                                        .set_data_type(DataType::FLOAT));
+  auto bias = graph::Graph::tensor(graph::TensorAttributes()
+                                       .set_dim({1, 16, 1, 1})
+                                       .set_stride({16, 1, 1, 1})
+                                       .set_data_type(DataType::FLOAT));
+  auto epsilon = graph::Graph::tensor(utilities::BATCHNORM_DEFAULT_EPSILON,
+                                      ScalarType::COMPILE_TIME_CONST);
 
   // Add operations
-  auto [y, mean, inv_var, _, _] = graph.batchnorm(x, scale, bias, bn_attributes);
+  graph::BatchnormAttributes bnAttributes;
+  bnAttributes.set_name("bn_training_node").set_epsilon(epsilon);
 
-  // Build (finalize) internal operational graph representation.
+  auto [y, mean, inv_var, next_running_mean, next_running_var]
+      = graph.batchnorm(x, scale, bias, bnAttributes);
+  y->set_output(true);
+  mean->set_output(true).set_data_type(DataType::FLOAT);
+  inv_var->set_output(true).set_data_type(DataType::FLOAT);
+
+  // Validate, build the operation graph, select an engine, and build plans.
+  // (graph.build(handle) runs these five steps together.)
+  graph.validate();
   graph.build_operation_graph(handle);
 
-  // [Optional: apply knob settings]
+  // [Optional: apply engine filters or custom knob settings]
 
   graph.create_execution_plans();
+  graph.check_support();
   graph.build_plans();
 
+  int64_t workspaceSize = 0;
+  graph.get_workspace_size(workspaceSize);
+  utilities::Workspace workspace(static_cast<size_t>(workspaceSize));
+
   // Define memory for each tensor.
-  // The following code to manage host and device memory may need to be customized or
-  // replace with code more appropriate to your environment. The utilities::Tensor
-  // class is provided for assistance. This class ensures sufficient memory is
-  // allocated on the host and GPU for each tensor and uses the MigratableMemory
-  // class to facilitate synchronizing data between host and device.
-  utilities::Tensor<float> xTensor(x->get_dim(), TensorLayout::NCHW);
+  // The utilities::Tensor class ensures sufficient memory is allocated on the
+  // host and GPU and uses MigratableMemory to synchronize data between them.
+  utilities::Tensor<float> xTensor(x->get_dim(), utilities::TensorLayout::NCHW);
   utilities::Tensor<float> scaleTensor(scale->get_dim());
   utilities::Tensor<float> biasTensor(bias->get_dim());
   utilities::Tensor<float> meanTensor(mean->get_dim());
   utilities::Tensor<float> invVarianceTensor(inv_var->get_dim());
-  utilities::Tensor<float> yTensor(y->get_dim(), TensorLayout::NCHW);
+  utilities::Tensor<float> yTensor(y->get_dim(), utilities::TensorLayout::NCHW);
 
-  // [... populate Tensor input data on host ...]
+  // [... populate input tensor data on host ...]
 
-  // Allocate GPU memory for each tensor and pass to the engine via the execute()
-  // function's variantPack parameter. The code below to allocate and manage GPU
-  // memory may need to be customized for your environment or application. The
-  // MigratableMemory::deviceData() function will sync the tensor data in host
-  // memory to GPU memory and return the GPU memory address of the data.
+  // Map tensor UIDs to GPU device pointers in the variant pack.
+  // MigratableMemory::deviceData() syncs host data to the GPU and returns its address.
   std::unordered_map<int64_t, void*> variantPack;
   variantPack[x->get_uid()] = xTensor.memory().deviceData();
   variantPack[scale->get_uid()] = scaleTensor.memory().deviceData();
@@ -87,11 +116,11 @@ This simplified sample code creates a graph, creates tensors, and adds operation
   variantPack[y->get_uid()] = yTensor.memory().deviceData();
 
   // Execute the graph
-  graph.execute(handle, variantPack, workspace);
+  graph.execute(handle, variantPack, workspace.get());
 
-  // Make graph output avaialble on host.
+  // Make graph output available on host.
   yTensor.memory().markDeviceModified();
-  auto yHostPtr = yTensor.memory().hostData();
+  auto* yHostPtr = yTensor.memory().hostData();
   // Results available via yHostPtr[].
 
 This is the basic frontend workflow:
@@ -105,7 +134,14 @@ This is the basic frontend workflow:
 7. Execution plans are built, memory is allocated, tensor data is initialized.
 8. The resulting plan is executed on the GPU hardware.
 
-For complete working examples, see the official `samples on GitHub <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipdnn/samples>`_.
+For complete working examples covering ``batchnorm``, ``convolution``, ``sdpa``, ``knobs``, ``dynamic``, ``autotune``, and ``serialization``, see the official `samples on GitHub <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipdnn/samples>`_.
+
+Next steps:
+
+- :ref:`autotune-and-heuristics` to rank, filter, or benchmark candidate engines.
+- :ref:`set-engine-knobs` to query and apply engine-specific configuration knobs.
+- :ref:`serialize-graphs-plans` to save and restore graphs or compiled execution plans.
+- :ref:`python-frontend` to build and run graphs from Python.
 
 Variant pack
 ------------

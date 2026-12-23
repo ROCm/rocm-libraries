@@ -17,7 +17,10 @@ Topics
 ======
 
 - :ref:`build-execute`
+- :ref:`autotune-and-heuristics`
 - :ref:`set-engine-knobs`
+- :ref:`serialize-graphs-plans`
+- :ref:`python-frontend`
 - :ref:`migrate-cudnn`
 - :ref:`pass-by-value-tensors`
 - :ref:`capture-hipgraph`

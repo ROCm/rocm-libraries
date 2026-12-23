@@ -20,9 +20,9 @@ The public repository for hipDNN is located at `https://github.com/ROCm/rocm-lib
 
 .. note::
 
-  hipDNN is in beta. Running production workloads is not recommended.
+  hipDNN is currently in **Tech Preview**. If you encounter issues or unexpected behavior, please report them on `GitHub Issues <https://github.com/ROCm/rocm-libraries/issues/new/choose>`_.
 
-  hipDNN is only supported on ROCm 7.12 or later.
+  hipDNN is included in **ROCm 10.0 and later**. Because hipDNN is under rapid development, upgrade to the latest ROCm release for the newest operations, engines, and fixes.
 
 .. grid:: 2
   :gutter: 3
@@ -42,6 +42,9 @@ The public repository for hipDNN is located at `https://github.com/ROCm/rocm-lib
 
     * :doc:`Build and execute operation graphs <how-to/build-execute-hipdnn>`
     * :doc:`Get and set engine knob configurations <how-to/get-set-engine-knob>`
+    * :doc:`Autotune and heuristics <how-to/autotune-and-heuristics>`
+    * :doc:`Serialize graphs and compiled plans <how-to/serialize-graphs-plans>`
+    * :doc:`Use the Python frontend <how-to/python-frontend>`
     * :doc:`Migrate a cuDNN project to hipDNN <how-to/migrate-cudnn>`
     * :doc:`Use pass-by-value tensors <how-to/pass-by-value-tensors>`
     * :doc:`Capture hipDNN graphs in a hipGraph <how-to/capture-hipgraph>`
@@ -51,9 +54,9 @@ The public repository for hipDNN is located at `https://github.com/ROCm/rocm-lib
   .. grid-item-card:: Reference
 
     * :doc:`Operation support <reference/plugins>`
+    * :doc:`HIP Kernel Provider <reference/hip-kernel-provider>`
     * :doc:`Environment variables <reference/environment-variables>`
     * :doc:`Glossary <reference/glossary>`
     * :doc:`API reference <reference/api-reference>`
 
-You can find licensing information on the
-`Licensing <https://rocm.docs.amd.com/en/latest/about/license.html>`_ page.
+You can find licensing information on the :doc:`Licensing <license>` page.
