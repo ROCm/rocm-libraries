@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -104,6 +105,17 @@ void dma_lds_at(rocke_ir_builder_t* b, V rsrc, V base, int imm, V voff, V soff);
 
 /* `b.s_setprio(prio); b.s_barrier_bare(); b.sched_barrier(0)`. */
 void bar(rocke_ir_builder_t* b, int prio);
+
+/* _pf_split(b, spec, params, G, nch, tid, compute): pf (cold-robust weight
+ * prefetch): blocks below G run compute, the rest touch the weights' 128-byte
+ * lines (_pf_weights); without pf every block runs compute. */
+void pf_split(rocke_ir_builder_t* b,
+              const rocke_fwd_flex_mfma_spec_t* spec,
+              const rocke_dconv_params_t* P,
+              V G,
+              V nch,
+              V tid,
+              const std::function<void()>& compute);
 
 /* The cs 4 and cs 2 kernels (the spec is valid). */
 rocke_kernel_def_t*

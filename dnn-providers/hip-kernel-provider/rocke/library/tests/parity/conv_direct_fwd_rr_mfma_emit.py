@@ -53,6 +53,14 @@
 # Weight-format helper rows rejected by both engines:
 #  61  gfx942 (no 16-byte LDS DMA)
 #  62  nwk 3
+# The dgrad engine's t8 weight format (the conv's wt8 changes its name only):
+#  63  fp16 3x3 p1, wt8
+#  64  bf16 3x3 p1, K 256, k4w, wt8
+#  65  helper fp16, kw16 4, fw 3, nwk 2, dg, t8
+#  66  helper bf16, kw16 4, fw 3, nwk 2, dg, t8
+#  67  helper fp16, kw16 3, fw 1, nwk 2, dg, t8
+#  68  helper bf16, kw16 2, fw 3, nwk 4, dg, t8
+#  69  helper rejected by both engines: t8 without dg
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_rr_mfma import (
     FwdRrMfmaSpec,
@@ -135,7 +143,30 @@ _REJECT_WFMT = {
 }
 
 
+# rows 63-64: (problem overrides, spec knobs, dtype)
+_CONV_WT8 = (
+    ({}, dict(wt8=True), "fp16"),
+    (dict(K=256), dict(k4w=True, wt8=True), "bf16"),
+)
+# rows 65-69: (kw16, fw, nwk, dg, t8, dtype)
+_WFMT_T8 = (
+    (4, 3, 2, True, True, "fp16"),
+    (4, 3, 2, True, True, "bf16"),
+    (3, 1, 2, True, True, "fp16"),
+    (2, 3, 4, True, True, "bf16"),
+    (4, 3, 2, False, True, "fp16"),
+)
+
+
 def _spec(idx: int):
+    if 63 <= idx < 63 + len(_CONV_WT8):
+        pkw, skw, dtype = _CONV_WT8[idx - 63]
+        return FwdRrMfmaSpec(problem=_p(dtype=dtype, **pkw), **skw), "gfx950"
+    if 65 <= idx < 65 + len(_WFMT_T8):
+        kw16, fw, nwk, dg, t8, dtype = _WFMT_T8[idx - 65]
+        p = _p(dtype=dtype, C=72, K=192, KW=fw)
+        spec = FwdRrWfmtSpec(problem=p, kw16=kw16, fw=fw, nwk=nwk, dg=dg, t8=t8)
+        return spec, "gfx950"
     nc, nw = len(_CONV), len(_WFMT)
     if 0 <= idx < 2 * nc:
         pkw, skw = _CONV[idx % nc]

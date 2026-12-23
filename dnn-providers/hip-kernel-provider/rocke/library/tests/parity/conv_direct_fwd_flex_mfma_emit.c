@@ -326,6 +326,277 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->problem = make_problem("bf16");
         s->xcd = 2;
         return 0;
+    case 43: /* fp16, 3x3 pad 1, onchw */
+        s->problem = make_problem("fp16");
+        s->onchw = true;
+        return 0;
+    case 44: /* bf16, 3x3 pad 1, cs 2, onchw */
+        s->problem = make_problem("bf16");
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        s->onchw = true;
+        return 0;
+    case 45: /* fp16, 3x3 pad 1, rb 1 */
+        s->problem = make_problem("fp16");
+        s->rb = 1;
+        return 0;
+    case 46: /* bf16, 3x3 pad 1, rb 2, bk 128 */
+        s->problem = make_problem("bf16");
+        s->rb = 2;
+        s->bk = 128;
+        return 0;
+    case 47: /* fp16, 3x3 pad 1, rb 3, wt, sw */
+        s->problem = make_problem("fp16");
+        s->rb = 3;
+        s->wt = true;
+        s->sw = true;
+        return 0;
+    case 48: /* bf16, 3x3 pad 1, sw, bk 128, cold_pf 1 */
+        s->problem = make_problem("bf16");
+        s->sw = true;
+        s->bk = 128;
+        s->cold_pf = 1;
+        return 0;
+    case 49: /* fp16, 3x3 pad 1, sw, wt, bk 128, cold_pf 1, xcd */
+        s->problem = make_problem("fp16");
+        s->sw = true;
+        s->wt = true;
+        s->bk = 128;
+        s->cold_pf = 1;
+        s->xcd = 1;
+        return 0;
+    case 50: /* bf16, 3x3 s2 pad 1 dgrad, C = K = 128, ds, wt, bk 128, cold_pf 1 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bk = 128;
+        s->cold_pf = 1;
+        return 0;
+    case 51: /* fp16, 3x3 s2 pad 1 dgrad, C = K = 128, ds, wt, bx 128, bk 128, cold_pf 2 */
+        s->problem = make_problem("fp16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bx = 128;
+        s->bk = 128;
+        s->cold_pf = 2;
+        return 0;
+    case 52: /* fp16, 3x3 pad 1, split_c 2, spx */
+        s->problem = make_problem("fp16");
+        s->split_c = 2;
+        s->spx = true;
+        return 0;
+    case 53: /* bf16, 3x3 pad 1, cs 2, hcw */
+        s->problem = make_problem("bf16");
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        s->hcw = true;
+        return 0;
+    case 54: /* fp16, 3x3 pad 1, pf 1 */
+        s->problem = make_problem("fp16");
+        s->pf = 1;
+        return 0;
+    case 55: /* bf16, 3x3 pad 1, pf 2, split_c 2, bk 128 */
+        s->problem = make_problem("bf16");
+        s->pf = 2;
+        s->split_c = 2;
+        s->bk = 128;
+        return 0;
+    case 56: /* fp16, 3x3 pad 1, pf 3, wt, sw */
+        s->problem = make_problem("fp16");
+        s->pf = 3;
+        s->wt = true;
+        s->sw = true;
+        return 0;
+    case 57: /* bf16, 3x3 pad 1, pf 4, cs 4 */
+        s->problem = make_problem("bf16");
+        s->pf = 4;
+        s->cs = 4;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 58: /* fp16, 3x3 pad 1, pf 5, cs 2 */
+        s->problem = make_problem("fp16");
+        s->pf = 5;
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        return 0;
+    case 59: /* bf16, 3x3 pad 1, pf 6, wt, bk 128 */
+        s->problem = make_problem("bf16");
+        s->pf = 6;
+        s->wt = true;
+        s->bk = 128;
+        return 0;
+    case 60: /* fp16, 3x3 pad 1, bx 192, bk 128 */
+        s->problem = make_problem("fp16");
+        s->bx = 192;
+        s->bk = 128;
+        return 0;
+    case 61: /* bf16, 3x3 pad 1, bx 192, bk 256, xt8 */
+        s->problem = make_problem("bf16");
+        s->bx = 192;
+        s->bk = 256;
+        s->xt8 = true;
+        return 0;
+    case 62: /* fp16, 3x3 pad 1, bx 192, bk 256, split_c 2, sw */
+        s->problem = make_problem("fp16");
+        s->bx = 192;
+        s->bk = 256;
+        s->split_c = 2;
+        s->sw = true;
+        return 0;
+    case 63: /* rejected by both engines: rb 4 */
+        s->problem = make_problem("bf16");
+        s->rb = 4;
+        return 0;
+    case 64: /* rejected by both engines: rb 2 with cs 2 */
+        s->problem = make_problem("bf16");
+        s->rb = 2;
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        return 0;
+    case 65: /* rejected by both engines: onchw with split_c 2 */
+        s->problem = make_problem("bf16");
+        s->onchw = true;
+        s->split_c = 2;
+        return 0;
+    case 66: /* rejected by both engines: cold_pf 2 on sw (ds only) */
+        s->problem = make_problem("bf16");
+        s->cold_pf = 2;
+        s->sw = true;
+        s->bk = 128;
+        return 0;
+    case 67: /* rejected by both engines: spx with split_c 1 */
+        s->problem = make_problem("bf16");
+        s->spx = true;
+        return 0;
+    case 68: /* rejected by both engines: hcw with cs 1 */
+        s->problem = make_problem("bf16");
+        s->hcw = true;
+        return 0;
+    case 69: /* rejected by both engines: pf 7 */
+        s->problem = make_problem("bf16");
+        s->pf = 7;
+        return 0;
+    case 70: /* rejected by both engines: bx 192 with cs 2 */
+        s->problem = make_problem("bf16");
+        s->bx = 192;
+        s->cs = 2;
+        s->bk = 256;
+        return 0;
+    case 71: /* rejected by both engines: spx under ds (ds, wt, split_c 2) */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->split_c = 2;
+        s->spx = true;
+        return 0;
+    case 72: /* rejected by both engines: flat under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 200;
+        s->ds = true;
+        s->bk = 128;
+        s->flat = true;
+        return 0;
+    case 73: /* rejected by both engines: k_tail under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 36;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->bk = 128;
+        s->k_tail = true;
+        return 0;
+    case 74: /* rejected by both engines: cs 2 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->cs = 2;
+        s->bx = 128;
+        return 0;
+    case 75: /* bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, xcd, kmaj, bx 128, bk 128 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->xcd = 1;
+        s->kmaj = true;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 76: /* rejected by both engines: cold_pf INT_MAX under ds (before the LDS sum) */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->cold_pf = 2147483647;
+        return 0;
+    case 77: /* rejected by both engines: pf 1 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->pf = 1;
+        return 0;
+    case 78: /* rejected by both engines: bx 192 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bx = 192;
+        s->bk = 128;
+        return 0;
+    case 79: /* fp16, 3x3 pad 1, C = 200, bx 192, bk 256, c_tail */
+        s->problem = make_problem("fp16");
+        s->problem.cpg = 200;
+        s->bx = 192;
+        s->bk = 256;
+        s->c_tail = true;
+        return 0;
+    case 80: /* bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, bx 128, bk 256, cold_pf 1 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bx = 128;
+        s->bk = 256;
+        s->cold_pf = 1;
+        return 0;
+    case 81: /* fp16, 3x3 pad 1, bx 192, bk 128, sw, wt, cold_pf 1 */
+        s->problem = make_problem("fp16");
+        s->bx = 192;
+        s->bk = 128;
+        s->sw = true;
+        s->wt = true;
+        s->cold_pf = 1;
+        return 0;
     default:
         return -1;
     }

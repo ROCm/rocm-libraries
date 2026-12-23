@@ -363,9 +363,8 @@ Two things to keep in mind when reading its result:
   job alone does not show that they ran.
 
 Math CI also runs the tests in this directory, on a coverage-instrumented build, through
-`tox -e coverage-cpp` (see [Coverage](#coverage)). It is not exactly the same set: that environment
-deselects `test_macro_inline.py::test_prnd_generator`. The lane does not run the TensileLite
-Python suite under `tensilelite/Tests`; for that, see
+`tox -e coverage-cpp` (see [Coverage](#coverage)). It runs the same set, with nothing deselected.
+The lane does not run the TensileLite Python suite under `tensilelite/Tests`; for that, see
 [Where these tests actually run](#where-these-tests-actually-run).
 
 ## Build-Time Validation of Library Logic

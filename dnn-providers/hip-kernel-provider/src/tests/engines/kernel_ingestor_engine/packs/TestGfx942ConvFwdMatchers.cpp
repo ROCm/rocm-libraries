@@ -28,6 +28,7 @@
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 #include "tests/engines/kernel_ingestor_engine/packs/ConvAotShippedCatalog.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/ConvNchwNativeTestSupport.hpp"
 #endif
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdAotTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestCatalog.hpp"
@@ -834,6 +835,14 @@ const shipped::ShippedCatalog& shippedBundle()
 
 const std::string NOT_STAGED = shipped::notStaged("gfx942", GFX942_CONV_FWD_AOT.engineName);
 
+/// A native-NCHW instance (make_conv_nchw_native_kdp.py): its instance_id is a rocKE label,
+/// outside the instance lists the vectors' catalog is built from.
+bool isNativeNchw(const KernelDefinition& kernel)
+{
+    return hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native_test::isNativeNchw(
+        kernel.metadata);
+}
+
 TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     const auto& bundle = shippedBundle();
@@ -867,13 +876,19 @@ TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         const auto fixture = rowFixture(row);
         const auto candidates = manager->unsortedCatalog(fixture.context());
         const auto where = catalog::describe(catalog::toProblem(row.problem)) + " " + row.dtype;
-        EXPECT_EQ(candidates.entries.size(), selected.size()) << where;
         std::set<std::string> names;
         std::set<std::vector<int64_t>> tuples;
+        size_t listed = 0;
         for(const auto& kernel : candidates.entries)
         {
             EXPECT_EQ(std::get<std::string>(kernel->metadata.at("dtype")), row.dtype);
-            names.insert(std::get<std::string>(kernel->metadata.at("instance_id")));
+            // The native-NCHW instances join the NCHW rows' candidates beside the listed
+            // ones; their knob tuples must still be distinct.
+            if(!isNativeNchw(*kernel))
+            {
+                ++listed;
+                names.insert(std::get<std::string>(kernel->metadata.at("instance_id")));
+            }
             std::vector<int64_t> tuple;
             for(const auto& knob : knobs)
             {
@@ -884,6 +899,7 @@ TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
             EXPECT_TRUE(tuples.insert(tuple).second)
                 << kernel->name << " repeats another candidate's knob tuple on " << where;
         }
+        EXPECT_EQ(listed, selected.size()) << where;
         EXPECT_EQ(names, selected) << where;
         graphs += candidates.entries.empty() ? 0 : 1;
     }
@@ -948,6 +964,8 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
         }
         ASSERT_FALSE(expected.empty()) << dtype;
         std::set<Key> prepared;
+        // The native-NCHW instances, by launch count (single / split-C).
+        std::set<bool> nativePrepared;
         for(const auto& row : vectors::servedMatrix())
         {
             if(row.dtype != dtype)
@@ -961,7 +979,9 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
             const auto bound = matchesGraph(GFX942_CONV_FWD_AOT, fixture.context());
             for(const auto* kernel : candidates.entries)
             {
-                if(!bound || !prepared.insert(keyOf(*kernel)).second)
+                if(!bound
+                   || !(isNativeNchw(*kernel) ? nativePrepared.insert(isSplit(*kernel)).second
+                                              : prepared.insert(keyOf(*kernel)).second))
                 {
                     continue;
                 }
@@ -977,7 +997,72 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
             }
         }
         EXPECT_EQ(prepared, expected) << dtype;
+        if(dtype == "fp16")
+        {
+            // The fp16 native-NCHW catalog serves the vectors' NCHW rows.
+            EXPECT_TRUE(nativePrepared.count(false)) << dtype;
+        }
     }
+}
+
+TEST(TestGfx942ConvFwdCatalog, ShippedSplitCNativeKernelsMatchTheSplitCSignatureAndLoad)
+{
+    // The served rows reach only single-launch native kernels, so NCHW graphs of the
+    // shapes the split-C native catalog was tuned on prepare one of its kernels through
+    // the split-C handler: its signature is checked against what hkp_pack recorded and,
+    // with a wave64 gfx942 device, the code object loads.
+    const auto* manager = shippedBundle().manager.get();
+    if(manager == nullptr)
+    {
+        GTEST_SKIP() << NOT_STAGED;
+    }
+    const auto device = currentDeviceProperties();
+    const bool loadable = device.gcnArchName.rfind("gfx942", 0) == 0 && device.warpSize == 64;
+    registerNativeIngestorSymbols();
+    const auto* splitC = DispatchRegistry<Handle>::resolve(std::string(SPLIT_C_DISPATCH));
+    ASSERT_NE(splitC, nullptr);
+    std::vector<ConvShape> shapes;
+    for(const int64_t channels : {64, 128, 256, 512})
+    {
+        for(const int64_t size : {14, 28, 56})
+        {
+            shapes.push_back(denseShape(channels, channels, size, size));
+        }
+    }
+    size_t prepared = 0;
+    for(const auto& shape : shapes)
+    {
+        const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, true, true})),
+                                   loadable ? device : deviceProperties("gfx942"));
+        const auto bound = matchesGraph(GFX942_CONV_FWD_AOT, fixture.context());
+        if(!bound)
+        {
+            continue;
+        }
+        const auto candidates = manager->unsortedCatalog(fixture.context());
+        for(const auto* kernel : candidates.entries)
+        {
+            if(!isNativeNchw(*kernel) || std::get<int64_t>(kernel->metadata.at("split_c")) <= 1)
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name);
+            shipped::expectPreparesOnItsDeviceOnly(
+                *splitC,
+                fixture.context(),
+                *bound,
+                *kernel,
+                loadable,
+                {"is packaged with arguments", "convolution contract", "tensor bindings"});
+            ++prepared;
+            break;
+        }
+        if(prepared > 0)
+        {
+            break;
+        }
+    }
+    EXPECT_GT(prepared, 0U) << "no NCHW graph offered a split-C native kernel";
 }
 #endif
 

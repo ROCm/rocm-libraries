@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -26,6 +27,7 @@
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
@@ -36,10 +38,16 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -62,12 +70,19 @@
 /// write the plan's record tables into the caller's workspace (isTableUpload), and the
 /// NCHW transposes of ConvNchwTranspose.hpp: an operand the graph holds packed NCHW (W as
 /// KCYX) runs through an NHWC copy in the workspace.
+///
+/// For NCHW graphs the gfx950 and gfx942 engines also offer rocKE's native-NCHW dgrad kernels
+/// (ConvNchwNativeDgradGeometry.hpp; layout NCHW, kernel_family 2, direct_variant "none",
+/// the rocKE label as instance_id): they read dY and write dX as the graph holds them and
+/// stage only the filter per call.
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
 using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace dgrad = conv_dgrad_aot;
+namespace native = conv_nchw_native;
+namespace direct_label = conv_direct_label;
 
 namespace
 {
@@ -91,6 +106,10 @@ struct Engine
 {
     const dgrad::Target& target;
     std::string_view name;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW dX as a
+    /// 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -100,10 +119,26 @@ struct Engine
     std::string_view dxToken;
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
+    /// The pack of two-launch native-NCHW kernels (make_conv_nchw_native_kdp.py): split-C
+    /// ("conv", "reduce"). Empty: the engine ships no native kernel (its single-launch ones
+    /// dispatch through dispatchSymbol).
+    std::string_view nativeSplitCDispatchSymbol;
+    /// The packs of multi-launch flex kernels (make_conv_flex_kdp.py): ("transpose",
+    /// "conv") and ("conv", "reduce"). Empty: the engine ships no flex kernel. `= {}` lets
+    /// engines without them leave the fields out (-Wmissing-field-initializers).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view flexRtcDispatchSymbol = {};
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view flexSplitCDispatchSymbol = {};
+    /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
+    /// "wfmt" and "conv". Empty: the engine ships none.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view labelRrDispatchSymbol = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel:Gfx950ConvDgradAot",
+                               true,
                                "hipkernel.gfx950_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx950_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx950_conv_dgrad_aot.score",
@@ -112,9 +147,14 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "gfx950_conv_dgrad.w.uid",
                                "gfx950_conv_dgrad.dx.uid",
                                "_gfx950_conv_dgrad.problem",
-                               &gfx950ConvDgradAotKpackModuleCache};
+                               &gfx950ConvDgradAotKpackModuleCache,
+                               "hipkernel.gfx950_conv_dgrad_aot.nchw_split_c_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.flex_rtc_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch"};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
+                               true,
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx942_conv_dgrad_aot.score",
@@ -123,9 +163,11 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "gfx942_conv_dgrad.w.uid",
                                "gfx942_conv_dgrad.dx.uid",
                                "_gfx942_conv_dgrad.problem",
-                               &gfx942ConvDgradAotKpackModuleCache};
+                               &gfx942ConvDgradAotKpackModuleCache,
+                               "hipkernel.gfx942_conv_dgrad_aot.nchw_split_c_dispatch"};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
+                                false,
                                 "hipkernel.gfx1250_conv_dgrad_aot.graph_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.kernel_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.score",
@@ -134,7 +176,8 @@ constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "gfx1250_conv_dgrad.w.uid",
                                 "gfx1250_conv_dgrad.dx.uid",
                                 "_gfx1250_conv_dgrad.problem",
-                                &gfx1250ConvDgradAotKpackModuleCache};
+                                &gfx1250ConvDgradAotKpackModuleCache,
+                                ""};
 constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 
 struct Binding
@@ -184,8 +227,8 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* w = (*tensors)[1];
     const auto* dx = (*tensors)[2];
     const auto dyLayout = packedLayout(dy);
-    const auto wLayout = packedLayout(w);
-    const auto dxLayout = packedLayout(dx);
+    auto wLayout = packedLayout(w);
+    auto dxLayout = packedLayout(dx);
     if(!dyLayout || !wLayout || !dxLayout)
     {
         return std::nullopt;
@@ -195,21 +238,54 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* dyDims = dy->dims();
     // hipDNN carries no groups attribute: a filter holding C / groups channels encodes it.
     // The layout checks above already made every extent positive.
-    const auto channelsPerGroup = wDims->Get(1);
+    auto channelsPerGroup = wDims->Get(1);
     if(dxDims->Get(1) % channelsPerGroup != 0)
     {
         return std::nullopt;
     }
     const auto groups = dxDims->Get(1) / channelsPerGroup;
+    // A filter covering the whole unpadded dX is a 1x1 conv on C * Hi * Wi channels (a view
+    // of the same bytes, no copy).
+    int64_t channels = dxDims->Get(1);
+    int64_t hi = dxDims->Get(2);
+    int64_t wi = dxDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    const auto view
+        = engine.fullWindowView
+              ? conv_aot::fullWindowView(channels,
+                                         hi,
+                                         wi,
+                                         channelsPerGroup,
+                                         fy,
+                                         fx,
+                                         attributes.pre_padding()->Get(0),
+                                         attributes.pre_padding()->Get(1),
+                                         attributes.dilation()->Get(0),
+                                         attributes.dilation()->Get(1),
+                                         conv_aot::hasPackedStrides(dx, conv_aot::Layout::NCHW),
+                                         conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                         false)
+              : std::nullopt;
+    if(view)
+    {
+        channels = view->channels;
+        channelsPerGroup = view->channelsPerGroup;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        wLayout = dxLayout = conv_aot::Layout::NHWC;
+    }
     const dgrad::Problem problem{dxDims->Get(0),
-                                 dxDims->Get(1),
+                                 channels,
                                  wDims->Get(0),
-                                 dxDims->Get(2),
-                                 dxDims->Get(3),
-                                 wDims->Get(2),
-                                 wDims->Get(3),
-                                 attributes.stride()->Get(0),
-                                 attributes.stride()->Get(1),
+                                 hi,
+                                 wi,
+                                 fy,
+                                 fx,
+                                 strideH,
+                                 strideW,
                                  attributes.pre_padding()->Get(0),
                                  attributes.pre_padding()->Get(1),
                                  attributes.dilation()->Get(0),
@@ -308,6 +384,40 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
     if(kernel.source.kind != KernelSourceKind::KPACK)
     {
         return std::nullopt;
+    }
+    // A label-carried implicit-GEMM instance launches exactly as its base
+    // (conv_aot::isLabelCarried), which must be an implicit-GEMM instance.
+    if(conv_aot::isLabelCarried(kernel, conv_aot::DGRAD_LABEL_PREFIX))
+    {
+        const auto base = conv_aot::labelCarriedBase(kernel);
+        auto instance
+            = base ? dgrad::parseAotInstance(KernelMetadata{*base}, target) : std::nullopt;
+        if(!instance || instance->family != dgrad::KernelFamily::IMPLICIT_GEMM)
+        {
+            return std::nullopt;
+        }
+        return instance;
+    }
+    const KernelMetadata metadata{kernel};
+    // An ordinal-tagged direct instance (convolution_direct_label.py): the engine's own
+    // spec of a direct identity whose enrolled knob tuple another instance takes, told
+    // apart by a catalog ordinal (>= 1) in block_q, which its variant does not read. It
+    // is that spec with block_q 0.
+    if(const auto ordinal = metadata.intField("block_q");
+       ordinal && *ordinal >= 1
+       && metadata.intField("kernel_family")
+              == std::optional<int64_t>(static_cast<int64_t>(dgrad::KernelFamily::DIRECT)))
+    {
+        const auto* variantName = metadata.stringField("direct_variant");
+        const auto variant
+            = variantName == nullptr ? std::nullopt : dgrad::parseDirectVariant(*variantName);
+        // A variant that reads block_q states its own value there: decoded as is below.
+        if(variant && !dgrad::directVariantUses(*variant, "block_q"))
+        {
+            auto base = kernel;
+            base.metadata["block_q"] = int64_t{0};
+            return dgrad::parseAotInstance(KernelMetadata{base}, target);
+        }
     }
     return dgrad::parseAotInstance(KernelMetadata{kernel}, target);
 }
@@ -445,17 +555,187 @@ std::optional<KernelDefinition> findTableUpload(const KernelDefinition& kernel)
     return tableUploadRegistry().find(TableUploadKey{archiveOf(kernel), kernel.dispatchId});
 }
 
-/// What an engine reads of one kernel on every graph, decoded from its metadata once: its dtype and its instance (nullopt for metadata no reviewed launch
-/// contract describes).
+/// Whether @p kernel describes a flex instance (make_conv_flex_kdp.py): layout NCHW and
+/// kernel_family conv_flex::KERNEL_FAMILY.
+bool isFlexKernel(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    return layout != nullptr && *layout == "NCHW"
+           && metadata.intField("kernel_family")
+                  == std::optional<int64_t>(conv_flex::KERNEL_FAMILY);
+}
+
+/// The flex instance @p kernel describes on @p target: gfx950, prebuilt code for every
+/// launch, wave size 64, and an instance_id that is a dgrad flex label (direct_dgrad_flex_mfma,
+/// or a forward one for the stride-1 dgrad) in the kernel's dtype.
+std::optional<conv_flex::Instance> flexInstance(const KernelDefinition& kernel,
+                                                const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    if(target.arch != "gfx950" || !prebuilt
+       || metadata.intField("wave_size") != std::optional<int64_t>(conv_flex::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = conv_flex::parseInstance(*label);
+    if(!instance || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping flex kernel " << *label);
+        return std::nullopt;
+    }
+    return instance;
+}
+
+/// Whether @p kernel describes a generic label instance (make_conv_direct_label_kdp.py):
+/// layout NHWC and kernel_family direct_label::KERNEL_FAMILY.
+bool isDirectLabelKernel(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    return layout != nullptr && *layout == "NHWC"
+           && metadata.intField("kernel_family")
+                  == std::optional<int64_t>(direct_label::KERNEL_FAMILY);
+}
+
+/// The generic label instance @p kernel describes on @p target: gfx950, a single prebuilt
+/// launch, wave size 64, and an instance_id that is the rocKE label of a dgrad family
+/// ConvDirectLabelGeometry.hpp launches, in the kernel's dtype.
+std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition& kernel,
+                                                          const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    if(target.arch != "gfx950" || !prebuilt
+       || metadata.intField("wave_size") != std::optional<int64_t>(direct_label::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = direct_label::parseInstance(*label);
+    if(!instance
+       || (instance->family != direct_label::Family::PP_DGRAD
+           && instance->family != direct_label::Family::WIN_DGRAD
+           && instance->family != direct_label::Family::SMALLC_DGRAD
+           && instance->family != direct_label::Family::RR
+           && instance->family != direct_label::Family::TAP1D
+           && instance->family != direct_label::Family::PP_FWD)
+       || instance->label.dtype != *dtype
+       || (instance->family == direct_label::Family::RR) == kernel.sources.empty())
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping label kernel " << *label);
+        return std::nullopt;
+    }
+    return instance;
+}
+
+/// Whether @p kernel describes a native-NCHW instance (make_conv_nchw_native_kdp.py):
+/// layout NCHW, kernel_family 2 and direct_variant "none" (the NCHW transposes and the
+/// MFMA weight transforms, also kernel_family 2, name a variant of their own).
+bool isNativeNchwKernel(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    const auto* variant = metadata.stringField("direct_variant");
+    return layout != nullptr && *layout == "NCHW" && variant != nullptr && *variant == "none"
+           && metadata.intField("kernel_family") == std::optional<int64_t>(native::KERNEL_FAMILY);
+}
+
+/// The native-NCHW instance @p kernel describes on @p target: gfx950 or gfx942, prebuilt code for
+/// every launch, wave size 64, and an instance_id that is a native dgrad instance this
+/// pack launches (ConvNchwNativeDgradGeometry.hpp), built for @p target, in the kernel's
+/// dtype.
+std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kernel,
+                                                    const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    if(!native::servesArch(target.arch) || !prebuilt
+       || metadata.intField("wave_size") != std::optional<int64_t>(native::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = native::parseDgradInstance(*label);
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != target.arch)
+    {
+        HIPDNN_PLUGIN_LOG_WARN(
+            "ConvDgradAot: skipping native NCHW kernel "
+            << *label << ": "
+            << (!instance
+                    ? std::string("its label does not parse (an unknown knob or a malformed field)")
+                    : "its label names dtype " + instance->label.dtype + " / arch "
+                          + instance->label.arch + ", the kernel " + *dtype + " / "
+                          + std::string(target.arch)));
+        return std::nullopt;
+    }
+    return instance;
+}
+
+/// What an engine reads of one kernel on every graph, decoded from its metadata once: its
+/// dtype and its instance (nullopt for metadata no reviewed launch contract describes), or
+/// its native-NCHW, flex or generic label instance.
 struct AotPrepared
 {
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
+    std::optional<native::DgradInstance> native = std::nullopt;
+    /// A flex kernel with onchw (the stride-1 dgrad as a forward over dY): it stores dX
+    /// NCHW, so it runs on the graph's dX in place of an NHWC copy (1; 0 otherwise).
+    int64_t outNchw = 0;
+    std::optional<conv_flex::Instance> flex = std::nullopt;
+    std::optional<direct_label::Instance> label = std::nullopt;
 };
 
 AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& target)
 {
     const auto* dtype = KernelMetadata{kernel}.stringField("dtype");
+    if(isNativeNchwKernel(kernel))
+    {
+        return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                           std::nullopt,
+                           nativeInstance(kernel, target)};
+    }
+    if(isFlexKernel(kernel))
+    {
+        auto flex = flexInstance(kernel, target);
+        // onchw: a forward flex kernel (the stride-1 dgrad over dY) that stores dX NCHW
+        const int64_t outNchw = flex && flex->onchw && !flex->ds ? 1 : 0;
+        return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                           std::nullopt,
+                           std::nullopt,
+                           outNchw,
+                           std::move(flex)};
+    }
+    if(isDirectLabelKernel(kernel))
+    {
+        return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                           std::nullopt,
+                           std::nullopt,
+                           0,
+                           std::nullopt,
+                           directLabelInstance(kernel, target)};
+    }
     return AotPrepared{dtype == nullptr ? std::string() : *dtype, aotInstance(kernel, target)};
 }
 
@@ -470,6 +750,11 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
     try
     {
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel, E.target));
+        if(prepared->native || prepared->flex || prepared->label || isFlexKernel(kernel)
+           || isDirectLabelKernel(kernel))
+        {
+            return prepared;
+        }
         const auto& instance = prepared->instance;
         if(instance && instance->direct && dgrad::isHelperVariant(instance->direct->variant)
            && (prepared->dtype == "fp16" || prepared->dtype == "bf16"))
@@ -508,16 +793,36 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
 }
 
 /// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan)
+/// A kernel that stores dX NCHW (@p dxInPlace) writes the graph's dX, so dX gets no copy.
+/// @p flipFilter: W's copy is the filter of the forward problem over dY (flipped taps,
+/// channels swapped), made by the merged prep launch, for a forward flex kernel without wt.
+/// @p flipFromNhwc: with @p flipFilter, the graph's filter is NHWC (KYXC), the one operand
+/// an NHWC graph stages.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched,
+                             const dgrad::Plan& plan,
+                             bool dxInPlace,
+                             bool flipFilter = false,
+                             bool flipFromNhwc = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     return conv_nchw::stage(
         plan.workspaceBytes(),
         {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
-         conv_nchw::Operand{
-             matched.layouts[1], true, p.k, p.c / p.groups, p.y * p.x, g.tensorBytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.n, p.c, p.hi * p.wi, g.tensorBytes[2]}});
+         conv_nchw::Operand{matched.layouts[1],
+                            true,
+                            p.k,
+                            p.c / p.groups,
+                            p.y * p.x,
+                            g.tensorBytes[1],
+                            flipFilter,
+                            flipFromNhwc},
+         conv_nchw::Operand{dxInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
+                            false,
+                            p.n,
+                            p.c,
+                            p.hi * p.wi,
+                            g.tensorBytes[2]}});
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -526,6 +831,228 @@ struct StagedPlan
     dgrad::Plan plan;
     conv_nchw::Staging staging;
 };
+
+/// The plan of flex @p instance on @p matched (conv_flex::dgradPlan): one launch of the
+/// kernel itself over dY, W (KYXC) and dX, all NHWC, so the engine's NCHW transposes
+/// stage them as for its own kernels (NHWC graphs: their own tensors).
+std::optional<dgrad::Plan>
+    flexPlan(const MatchedProblem& matched, const conv_flex::Instance& instance, bool prepFlip)
+{
+    const auto& p = matched.problem;
+    const auto problem = native::problemOf(p);
+    const auto launch = conv_flex::dgradPlan(instance, problem, prepFlip);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    dgrad::Plan plan;
+    plan.launched = p;
+    plan.geometry = matched.geometry;
+    // Workspace: the transposed filter at 0, the split-C slabs after it (256-aligned).
+    auto weights = dgrad::Buffer::W;
+    int64_t end = 0;
+    if(launch->transposeGrid)
+    {
+        plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->transposeBytes});
+        end = launch->transposeBytes;
+        plan.steps.push_back(
+            dgrad::makeStep(dgrad::PlanKernel::FLEX_TRANSPOSE,
+                            dgrad::Abi::TRANSFORM_RTC,
+                            *launch->transposeGrid,
+                            launch->transposeBlock,
+                            {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                            {launch->transposeArgs[0], launch->transposeArgs[1]}));
+        weights = dgrad::Buffer::WS_T;
+    }
+    const auto convAbi
+        = launch->abi == conv_flex::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD;
+    if(launch->reduceGrid)
+    {
+        const auto offset = (end + 255) / 256 * 256;
+        plan.workspaces.push_back({dgrad::Buffer::WS_SPLIT, offset, launch->workspaceBytes});
+        plan.steps.push_back(dgrad::makeStep(
+            dgrad::PlanKernel::SELF,
+            convAbi,
+            launch->grid,
+            launch->block,
+            {dgrad::Buffer::DY, weights, dgrad::Buffer::WS_SPLIT},
+            std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+        plan.steps.push_back(dgrad::makeStep(
+            dgrad::PlanKernel::FLEX_REDUCE,
+            dgrad::Abi::DIRECT_FWD,
+            *launch->reduceGrid,
+            conv_flex::SPLIT_REDUCE_THREADS,
+            {dgrad::Buffer::WS_SPLIT, dgrad::Buffer::W, dgrad::Buffer::DX},
+            std::vector<int32_t>(launch->reduceKernargs.begin(), launch->reduceKernargs.end())));
+        return plan;
+    }
+    plan.steps.push_back(
+        dgrad::makeStep(dgrad::PlanKernel::SELF,
+                        convAbi,
+                        launch->grid,
+                        launch->block,
+                        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
+                        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+    return plan;
+}
+
+/// An rr label kernel on a batch whose dY or dX passes its i32 tensor bound
+/// (direct_label::OOB_BASE): the weight format once, then one conv launch per
+/// batch slice, each over its images as a problem of its own through views of dY and dX
+/// (the images are independent, so the slices compute exactly what one launch would).
+std::optional<dgrad::Plan> rrBatchSplitPlan(const MatchedProblem& matched,
+                                            const direct_label::Instance& instance,
+                                            const native::Problem& problem)
+{
+    const auto& g = matched.geometry;
+    const auto perImage = std::max(g.dyImageBytes, g.dxImageBytes);
+    if(problem.n < 2 || perImage <= 0 || perImage > direct_label::OOB_BASE
+       || perImage * problem.n <= direct_label::OOB_BASE)
+    {
+        return std::nullopt;
+    }
+    const auto slices
+        = (problem.n + direct_label::OOB_BASE / perImage - 1) / (direct_label::OOB_BASE / perImage);
+    const auto perSlice = (problem.n + slices - 1) / slices;
+    dgrad::Plan plan;
+    plan.launched = matched.problem;
+    plan.geometry = g;
+    std::optional<direct_label::Plan> first;
+    for(int64_t n0 = 0; n0 < problem.n; n0 += perSlice)
+    {
+        auto sub = problem;
+        sub.n = std::min(perSlice, problem.n - n0);
+        const auto launch = direct_label::dgradPlan(instance, sub);
+        if(!launch || !launch->wfmtGrid
+           || (first
+               && (*first->wfmtGrid != *launch->wfmtGrid || first->wfmtArgs != launch->wfmtArgs
+                   || first->workspaceBytes != launch->workspaceBytes)))
+        {
+            return std::nullopt;
+        }
+        if(!first)
+        {
+            first = launch;
+            plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
+            plan.steps.push_back(
+                dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                                dgrad::Abi::TRANSFORM_RTC,
+                                *launch->wfmtGrid,
+                                launch->wfmtBlock,
+                                {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                                {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+        }
+        const auto abi = launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD
+                                                                 : dgrad::Abi::DIRECT_FWD;
+        auto step = dgrad::makeStep(
+            dgrad::PlanKernel::SELF,
+            abi,
+            launch->grid,
+            launch->block,
+            {dgrad::Buffer::DY, dgrad::Buffer::WS_T, dgrad::Buffer::DX},
+            std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end()));
+        step.views = {dgrad::View{n0 * g.dyImageBytes, sub.n * g.dyImageBytes},
+                      std::nullopt,
+                      dgrad::View{n0 * g.dxImageBytes, sub.n * g.dxImageBytes}};
+        plan.steps.push_back(std::move(step));
+    }
+    return plan;
+}
+
+/// The plan of generic label @p instance on @p matched (direct_label::dgradPlan): one
+/// launch (pp: forward ABI over the transposed problem; windowed: the dgrad ABI), dY in,
+/// the dgrad's own filter, dX out, all
+/// NHWC, so the engine's NCHW transposes stage an NCHW graph's operands as for its own
+/// kernels.
+std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
+                                           const direct_label::Instance& instance)
+{
+    const auto& p = matched.problem;
+    const auto problem = native::problemOf(p);
+    const auto launch = direct_label::dgradPlan(instance, problem);
+    if(!launch)
+    {
+        return instance.family == direct_label::Family::RR
+                   ? rrBatchSplitPlan(matched, instance, problem)
+                   : std::nullopt;
+    }
+    dgrad::Plan plan;
+    plan.launched = p;
+    plan.geometry = matched.geometry;
+    auto weights = dgrad::Buffer::W;
+    if(launch->wfmtGrid)
+    {
+        // rr: the weight format (the "wfmt" launch, marked TRANSPOSE_RTC: a label kernel
+        // loads it from its own sources, not as a helper) reads the dgrad's own filter
+        // into the formatted weights at workspace offset 0, which the conv reads.
+        plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
+        plan.steps.push_back(
+            dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                            dgrad::Abi::TRANSFORM_RTC,
+                            *launch->wfmtGrid,
+                            launch->wfmtBlock,
+                            {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                            {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+        weights = dgrad::Buffer::WS_T;
+    }
+    plan.steps.push_back(dgrad::makeStep(
+        dgrad::PlanKernel::SELF,
+        launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD,
+        launch->grid,
+        launch->block,
+        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
+        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+    return plan;
+}
+
+/// The launches of a flex kernel's `sources` (make_conv_flex_kdp.py): none for a single
+/// launch, else transpose (no wt), conv and reduce (split-C).
+constexpr const char* FLEX_TRANSPOSE_LAUNCH = "transpose";
+constexpr const char* FLEX_CONV_LAUNCH = "conv";
+constexpr const char* FLEX_REDUCE_LAUNCH = "reduce";
+
+std::set<std::string> flexLaunchNames(const dgrad::Plan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
+        {
+            names.insert(FLEX_TRANSPOSE_LAUNCH);
+        }
+        else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
+        {
+            names.insert(FLEX_REDUCE_LAUNCH);
+        }
+    }
+    if(!names.empty())
+    {
+        names.insert(FLEX_CONV_LAUNCH);
+    }
+    return names;
+}
+
+/// Whether @p E registers a handler that dispatches a flex kernel of @p launches: the
+/// engine's own (a single launch), flexRtcDispatchHandler (transpose, conv) or
+/// flexSplitCDispatchHandler (conv, reduce). A split-C kernel without wt (transpose, conv,
+/// reduce) has none.
+template <const Engine& E>
+bool flexLaunchesHandled(const std::set<std::string>& launches)
+{
+    if(launches.empty())
+    {
+        return true;
+    }
+    if(launches == std::set<std::string>{FLEX_TRANSPOSE_LAUNCH, FLEX_CONV_LAUNCH})
+    {
+        return !E.flexRtcDispatchSymbol.empty();
+    }
+    if(launches == std::set<std::string>{FLEX_CONV_LAUNCH, FLEX_REDUCE_LAUNCH})
+    {
+        return !E.flexSplitCDispatchSymbol.empty();
+    }
+    return false;
+}
 
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
@@ -537,24 +1064,89 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
-    if(prepared.dtype != dtypeName(matched.dtype) || !prepared.instance)
+    if(prepared.dtype != dtypeName(matched.dtype)
+       || (!prepared.instance && !prepared.flex && !prepared.label))
     {
         return std::nullopt;
     }
-    auto plan = dgrad::instancePlan(matched.problem, *prepared.instance);
+    // A forward flex kernel without wt in a single-launch pack (no transpose launch of its
+    // own) reads the filter the merged prep launch flips for it: NCHW dY and W, groups 1.
+    // A forward tap1d label kernel (the 1-D stride-1 dgrad as the forward over dY) reads
+    // the same prep-flipped filter.
+    const bool prepFlip
+        = (prepared.flex && !prepared.flex->ds && !prepared.flex->wt && kernel.sources.empty())
+          || (prepared.label
+              && (prepared.label->family == direct_label::Family::TAP1D
+                  || prepared.label->family == direct_label::Family::PP_FWD));
+    // On an NHWC graph the same filter copy is made from KYXC (one prep launch).
+    const bool flipNhwc = prepFlip && matched.layouts[0] == conv_aot::Layout::NHWC
+                          && matched.layouts[1] == conv_aot::Layout::NHWC
+                          && matched.layouts[2] == conv_aot::Layout::NHWC;
+    // The pp forward label serves NHWC graphs only (NCHW graphs keep their candidate set).
+    if(prepared.label && prepared.label->family == direct_label::Family::PP_FWD && !flipNhwc)
+    {
+        return std::nullopt;
+    }
+    if(prepFlip
+       && ((!flipNhwc
+            && (matched.layouts[0] != conv_aot::Layout::NCHW
+                || matched.layouts[1] != conv_aot::Layout::NCHW))
+           || matched.problem.groups != 1
+           || !conv_nchw::flipFilterServed(E.name, archiveOf(kernel))))
+    {
+        return std::nullopt;
+    }
+    auto plan = [&] {
+        if(prepared.flex)
+        {
+            return flexPlan(matched, *prepared.flex, prepFlip);
+        }
+        if(prepared.label)
+        {
+            return directLabelPlan(matched, *prepared.label);
+        }
+        return dgrad::instancePlan(matched.problem, *prepared.instance);
+    }();
     if(!plan)
     {
         return std::nullopt;
     }
+    // A flex kernel packages exactly its plan's launches (`sources`, none for a single
+    // launch): a kernel whose pack disagrees with its plan (say a prep-flip label packed
+    // split-C, which plans as a filter transpose, conv and fold) has no handler that
+    // launches it, so the engine does not offer it; nor a kernel whose launches no handler
+    // of the engine dispatches (transpose, conv and reduce: a split-C kernel without wt).
+    if(prepared.flex)
+    {
+        std::set<std::string> packaged;
+        for(const auto& launch : kernel.sources)
+        {
+            packaged.insert(launch.first);
+        }
+        if(flexLaunchNames(*plan) != packaged || !flexLaunchesHandled<E>(packaged))
+        {
+            return std::nullopt;
+        }
+    }
     for(const auto& step : plan->steps)
     {
-        if(step.kernel != dgrad::PlanKernel::SELF
+        if(!prepared.flex && !prepared.label && step.kernel != dgrad::PlanKernel::SELF
            && !findHelper(kernel, prepared.dtype, *prepared.instance->direct, step.kernel))
         {
             return std::nullopt;
         }
     }
-    auto staging = stagingOf(matched, *plan);
+    // A flex kernel that stores dX NCHW (onchw) writes the graph's dX in place.
+    const auto outNchw = prepared.outNchw;
+    if(prepared.flex && prepared.flex->onchw
+       && (outNchw == 0 || prepared.flex->splitC != 1
+           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
+           || matched.problem.strideW != 1))
+    {
+        // an NCHW-store flex kernel serves an NCHW dX only (its plan is the forward over dY)
+        return std::nullopt;
+    }
+    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, flipNhwc);
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
     // candidate kernel.
     if(!staging.operands.empty() && !conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
@@ -564,13 +1156,104 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     return StagedPlan{std::move(*plan), std::move(staging)};
 }
 
+// ---------------------------------------------------------------------------------------
+// Native NCHW: the plan (ConvNchwNativeDgradGeometry.hpp)
+// ---------------------------------------------------------------------------------------
+
+/// A native-NCHW instance's plan on a graph, its filter staging, and the staging's
+/// transpose (W KCYX into the per-group [cpg*KH*KW][kpg] matrices) as the engine's NCHW
+/// transposes run it.
+struct NativeStagedPlan
+{
+    native::DgradPlan plan;
+    native::WeightStaging weights;
+    conv_nchw::Staging staging;
+};
+
+/// The launches of a native kernel's `sources` (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
+/// none for a single launch, conv and reduce for split-C.
+constexpr const char* NATIVE_CONV_LAUNCH = "conv";
+constexpr const char* NATIVE_REDUCE_LAUNCH = "reduce";
+
+std::set<std::string> nativeLaunchNames(const native::DgradPlan& plan)
+{
+    if(plan.reduce)
+    {
+        return {NATIVE_CONV_LAUNCH, NATIVE_REDUCE_LAUNCH};
+    }
+    return {};
+}
+
+/// The launches @p kernel packages in `sources` (none for a single-launch kernel).
+std::set<std::string> packagedLaunchNames(const KernelDefinition& kernel)
+{
+    std::set<std::string> names;
+    for(const auto& launch : kernel.sources)
+    {
+        names.insert(launch.first);
+    }
+    return names;
+}
+
+/// The plan of native-NCHW @p kernel on @p matched: dY, W and dX all packed NCHW (KCYX),
+/// the kernel's dtype, rocKE's plan (native::dgradPlan) and a transpose in the engine for
+/// the filter staging.
+template <const Engine& E>
+std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
+                                                 const KernelDefinition& kernel)
+{
+    AotPrepared scratch;
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || native::nhwcIsAlsoNchw(channels, pixels);
+    };
+    if(!prepared.native || prepared.dtype != dtypeName(matched.dtype)
+       || !readsNchw(0, p.k, g.ho * g.wo) || !readsNchw(1, p.c / p.groups, p.y * p.x)
+       || !readsNchw(2, p.c, p.hi * p.wi))
+    {
+        return std::nullopt;
+    }
+    const auto problem = native::problemOf(p);
+    auto plan = native::dgradPlan(*prepared.native, problem);
+    // The plan's launches must be the ones the kernel packages: a split-C plan runs its
+    // conv and reduce `sources`, a single-launch plan its kernel_source. Declined here, at
+    // match, so no handler reaches prepare with a kernel it cannot launch.
+    if(!plan || nativeLaunchNames(*plan) != packagedLaunchNames(kernel))
+    {
+        return std::nullopt;
+    }
+    NativeStagedPlan staged{std::move(*plan), {}, {}};
+    staged.weights = native::dgradWeightStaging(staged.plan, problem);
+    const auto& weights = staged.weights;
+    if(weights.transpose)
+    {
+        staged.staging.operands.push_back(
+            {1,
+             true,
+             conv_nchw::Transpose{weights.batch, weights.rows, weights.cols},
+             weights.transposeOffset,
+             weights.transposeBytes});
+    }
+    staged.staging.workspaceBytes = weights.workspaceBytes;
+    if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staged.staging))
+    {
+        return std::nullopt;
+    }
+    return staged;
+}
+
 template <const Engine& E>
 bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound(E, context, bound);
-    return matched && aotKernelPlan<E>(*matched, kernel).has_value();
+    return matched
+           && (aotKernelPlan<E>(*matched, kernel).has_value()
+               || nativeKernelPlan<E>(*matched, kernel).has_value());
 }
 
 template <const Engine& E>
@@ -587,12 +1270,27 @@ double
     const auto plan = aotKernelPlan<E>(*matched, kernel);
     if(!plan)
     {
-        return -1.0;
+        // Native NCHW: unranked here, like the fwd engine's (the trained ranker orders the
+        // catalog); above a refusal but below every implicit-GEMM and direct plan (scores
+        // >= 0), so without the ranker an all-NCHW graph that a transposed plan also
+        // serves runs the transposed plan. The natives all tie here, so ranking them first
+        // would pick an arbitrary one.
+        return nativeKernelPlan<E>(*matched, kernel) ? -0.25 : -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance,
-                            plan->plan,
-                            context.deviceProperties.multiProcessorCount);
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    if(prepared.flex)
+    {
+        // Flex: unranked here (the trained ranker orders the catalog).
+        return -0.25;
+    }
+    if(!prepared.instance)
+    {
+        // A generic label kernel: unranked here (the trained ranker orders the catalog).
+        return -0.5;
+    }
+    return dgrad::planScore(
+        *prepared.instance, plan->plan, context.deviceProperties.multiProcessorCount);
 }
 
 /// @p message prefixed with @p engine's name.
@@ -809,6 +1507,25 @@ public:
     {
         return _transposes;
     }
+    /// The inputs' transposes, the dX zero fill and the table as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
+    /// A flex split-C plan's fold and dX's transpose as one launch, when fused (the plan's
+    /// last step, the fold, is then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
 
 private:
     Binding _binding;
@@ -821,6 +1538,8 @@ private:
     bool _zeroDx;
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -831,13 +1550,351 @@ std::atomic<int64_t>& implicitLaunchCount()
     return s_count;
 }
 
+/// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
+constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
+constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
+
+// ---------------------------------------------------------------------------------------
+// Native NCHW: prepare and launch
+// ---------------------------------------------------------------------------------------
+
+IngestorKernelCode loadNativeLaunch(const compilation::KpackKernelLoader& loader,
+                                    const MatchContext& context,
+                                    const KernelDefinition& kernel,
+                                    const std::vector<KernelArgument>& signature,
+                                    const native::Launch& launch)
+{
+    auto code = buildIngestorKernelCode(loader, context, kernel, signature);
+    code.setBlockSize(static_cast<unsigned int>(launch.block), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(launch.grid[0]),
+                     static_cast<unsigned int>(launch.grid[1]),
+                     static_cast<unsigned int>(launch.grid[2]));
+    // Every native kernel uses statically allocated LDS only.
+    code.setSharedMemBytes(0);
+    return code;
+}
+
+/// A native-NCHW kernel ready to launch: its plan and filter staging, its conv launch, the
+/// second launch of a two-launch kernel (the split-C fold) and the filter's transpose.
+class PreparedNativeDgrad : public PreparedDispatch
+{
+public:
+    PreparedNativeDgrad(Binding binding,
+                        NativeStagedPlan staged,
+                        IngestorKernelCode conv,
+                        std::optional<IngestorKernelCode> second,
+                        std::vector<conv_nchw::PreparedTranspose> transposes)
+        : _binding(binding)
+        , _staged(std::move(staged))
+        , _conv(std::move(conv))
+        , _second(std::move(second))
+        , _transposes(std::move(transposes))
+    {
+    }
+
+    const Binding& binding() const
+    {
+        return _binding;
+    }
+    const native::DgradPlan& plan() const
+    {
+        return _staged.plan;
+    }
+    const native::WeightStaging& weights() const
+    {
+        return _staged.weights;
+    }
+    const IngestorKernelCode& conv() const
+    {
+        return _conv;
+    }
+    const std::optional<IngestorKernelCode>& second() const
+    {
+        return _second;
+    }
+    const std::vector<conv_nchw::PreparedTranspose>& transposes() const
+    {
+        return _transposes;
+    }
+
+private:
+    Binding _binding;
+    NativeStagedPlan _staged;
+    // Holds every program/module and kernel view; owns no MatchContext data.
+    IngestorKernelCode _conv;
+    std::optional<IngestorKernelCode> _second;
+    std::vector<conv_nchw::PreparedTranspose> _transposes;
+};
+
+/// Whether @p kernel decoded as a native-NCHW instance of engine E.
+template <const Engine& E>
+bool isNativeKernel(const KernelDefinition& kernel)
+{
+    AotPrepared scratch;
+    return preparedOf<E>(kernel, scratch).native.has_value();
+}
+
+/// prepare() of a native-NCHW kernel, through a handler declaring @p launchNames: the plan
+/// must launch exactly those (a split-C kernel only through its own pack's
+/// handler, a single-launch one only through the engine's main dispatch).
+template <const Engine& E>
+std::unique_ptr<PreparedDispatch> prepareNative(const compilation::KpackKernelLoader& loader,
+                                                const MatchContext& context,
+                                                const BoundTokens& bound,
+                                                const KernelDefinition& kernel,
+                                                const std::set<std::string>& launchNames)
+{
+    const auto matched = matchProblem(E, context);
+    auto staged = matched ? nativeKernelPlan<E>(*matched, kernel) : std::nullopt;
+    if(!staged || nativeLaunchNames(staged->plan) != launchNames)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            engineMessage(
+                E,
+                "graph or packaged native NCHW kernel does not satisfy the convolution contract"));
+    }
+    requireBindings(E, bound, matched->binding);
+    const auto& directFwd = stepSignature(dgrad::Abi::DIRECT_FWD);
+    const auto& plan = staged->plan;
+    auto conv = loadNativeLaunch(
+        loader,
+        context,
+        launchNames.empty() ? kernel : launchKernelDefinition(kernel, NATIVE_CONV_LAUNCH),
+        directFwd,
+        plan.conv);
+    std::optional<IngestorKernelCode> second;
+    if(plan.reduce)
+    {
+        second = loadNativeLaunch(loader,
+                                  context,
+                                  launchKernelDefinition(kernel, NATIVE_REDUCE_LAUNCH),
+                                  directFwd,
+                                  *plan.reduce);
+    }
+    auto transposes
+        = conv_nchw::prepareTransposes(loader, context, E.name, archiveOf(kernel), staged->staging);
+    return std::make_unique<PreparedNativeDgrad>(matched->binding,
+                                                 std::move(*staged),
+                                                 std::move(conv),
+                                                 std::move(second),
+                                                 std::move(transposes));
+}
+
+/// One launch of a native kernel under the forward direct ABI: A*, B*, D*, the three byte
+/// counts as i32, then the 14 direct kernargs.
+void launchNativeDirect(compilation::IRunnableKernel& kernel,
+                        hipStream_t stream,
+                        std::array<void*, 3> pointers,
+                        const std::array<int64_t, 3>& bytes,
+                        const native::DirectKernargs& args)
+{
+    std::array<int32_t, 3> sizes{static_cast<int32_t>(bytes[0]),
+                                 static_cast<int32_t>(bytes[1]),
+                                 static_cast<int32_t>(bytes[2])};
+    std::array<void*, 6 + std::tuple_size_v<native::DirectKernargs>> params{};
+    for(size_t i = 0; i < 3; ++i)
+    {
+        params[i] = static_cast<void*>(&pointers[i]);
+        params[3 + i] = &sizes[i];
+    }
+    for(size_t i = 0; i < args.size(); ++i)
+    {
+        params[6 + i] = const_cast<int32_t*>(&args[i]);
+    }
+    kernel.launchWithParams(stream, params.data());
+}
+
+/// A native-NCHW kernel on the graph's NCHW tensors (@p tensors: dY, W, dX), all on
+/// @p stream: the filter staged into the workspace (the CYXK transpose, then for a K-padded
+/// binary a zero-filled copy padded along K), the conv launch (into the split-C partial
+/// sums when it has a fold), then the fold into dX.
+template <const Engine& E>
+void launchNative(const PreparedNativeDgrad& prepared,
+                  hipStream_t stream,
+                  const std::array<void*, 3>& tensors,
+                  void* workspace)
+{
+    const auto& plan = prepared.plan();
+    const auto& weights = prepared.weights();
+    if(!dgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(tensors[0]),
+                                         reinterpret_cast<uintptr_t>(tensors[1]),
+                                         reinterpret_cast<uintptr_t>(tensors[2])},
+                                        plan.graphBytes))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            engineMessage(E,
+                          "requires nonoverlapping gradient, filter, and input-gradient "
+                          "storage"));
+    }
+    if(weights.workspaceBytes > 0
+       && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            engineMessage(E, "native NCHW requires a workspace aligned to 16 bytes"));
+    }
+    // The filter staging and the split-C partial sums write the workspace before the
+    // conv reads dY and W, so a workspace over any graph tensor is refused.
+    if(!conv_aot::workspaceOverlapsNoTensor({reinterpret_cast<uintptr_t>(tensors[0]),
+                                             reinterpret_cast<uintptr_t>(tensors[1]),
+                                             reinterpret_cast<uintptr_t>(tensors[2])},
+                                            plan.graphBytes,
+                                            reinterpret_cast<uintptr_t>(workspace),
+                                            weights.workspaceBytes))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            engineMessage(E,
+                          "requires a workspace that overlaps no gradient, filter, or "
+                          "input-gradient tensor"));
+    }
+    auto* bytes = static_cast<char*>(workspace);
+    void* filter = weights.staged ? bytes + weights.kernelOffset : tensors[1];
+    // W KCYX into its per-group [cpg*KH*KW][kpg] transpose, ahead of every launch.
+    conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
+    if(weights.pad)
+    {
+        // [G * cpg * KH * KW] rows of kpg channels into rows of the padded width; the pad
+        // stays zero.
+        const void* source = weights.transpose ? bytes + weights.transposeOffset : tensors[1];
+        const auto rowBytes = static_cast<size_t>(native::ELEMENT_BYTES * weights.rows);
+        const auto paddedRowBytes = static_cast<size_t>(
+            native::ELEMENT_BYTES
+            * ((weights.rows + plan.weightKAlign - 1) / plan.weightKAlign * plan.weightKAlign));
+        checkHip(hipMemsetAsync(filter, 0, static_cast<size_t>(plan.weightBytes), stream),
+                 "native NCHW filter zero fill");
+        checkHip(hipMemcpy2DAsync(filter,
+                                  paddedRowBytes,
+                                  source,
+                                  rowBytes,
+                                  rowBytes,
+                                  static_cast<size_t>(weights.batch * weights.cols),
+                                  hipMemcpyDeviceToDevice,
+                                  stream),
+                 "native NCHW padded filter copy");
+    }
+    // The conv's own output: dX, or the split-C slab at the workspace start.
+    void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
+    launchNativeDirect(prepared.conv().kernelForStream(stream),
+                       stream,
+                       {tensors[0], filter, convOut},
+                       plan.convBytes,
+                       plan.convArgs);
+    if(plan.reduce)
+    {
+        launchNativeDirect(prepared.second()->kernelForStream(stream),
+                           stream,
+                           {bytes, filter, tensors[2]},
+                           plan.reduceBytes,
+                           plan.reduceArgs);
+    }
+}
+
+/// launch() of a native-NCHW kernel: the graph's buffers (non-null, 16-byte aligned, as
+/// for every kernel of the engine), then launchNative on the handle's stream.
+template <const Engine& E>
+void launchNativeDispatch(const Handle& handle,
+                          const PreparedNativeDgrad& prepared,
+                          const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                          uint32_t numDeviceBuffers,
+                          void* workspace)
+{
+    if(deviceBuffers == nullptr)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                                       engineMessage(E, "requires device buffers"));
+    }
+    const auto& binding = prepared.binding();
+    const std::array<void*, 3> tensors{
+        hipdnn_plugin_sdk::findDeviceBuffer(binding.dy, deviceBuffers, numDeviceBuffers).ptr,
+        hipdnn_plugin_sdk::findDeviceBuffer(binding.w, deviceBuffers, numDeviceBuffers).ptr,
+        hipdnn_plugin_sdk::findDeviceBuffer(binding.dx, deviceBuffers, numDeviceBuffers).ptr};
+    for(const auto* ptr : tensors)
+    {
+        if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % 16 != 0)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E, "requires non-null device pointers aligned to 16 bytes"));
+        }
+    }
+    launchNative<E>(prepared, handle.getStream(), tensors, workspace);
+}
+
+/// The handler of the engine's two-launch native pack (split-C): every kernel of
+/// such a pack declares exactly @c launchNames.
+template <const Engine& E>
+class NativeDgradDispatchHandler : public IKernelDispatchHandler<Handle>
+{
+public:
+    NativeDgradDispatchHandler(const compilation::KpackKernelLoader& loader,
+                               std::set<std::string> launchNames)
+        : _loader(loader)
+        , _launchNames(std::move(launchNames))
+    {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return _launchNames;
+    }
+
+    size_t workspaceBytes(const MatchContext& context,
+                          const BoundTokens& /*bound*/,
+                          const KernelDefinition& kernel) const override
+    {
+        const auto matched = matchProblem(E, context);
+        const auto staged = matched ? nativeKernelPlan<E>(*matched, kernel) : std::nullopt;
+        // Refused together with prepare: this handler launches only plans of its launches.
+        return staged && nativeLaunchNames(staged->plan) == _launchNames
+                   ? static_cast<size_t>(staged->staging.workspaceBytes)
+                   : 0;
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens& bound,
+                                              const KernelDefinition& kernel) const override
+    {
+        return prepareNative<E>(_loader, context, bound, kernel, _launchNames);
+    }
+
+    void launch(const Handle& handle,
+                const PreparedDispatch& prepared,
+                const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                uint32_t numDeviceBuffers,
+                void* workspace) const override
+    {
+        launchNativeDispatch<E>(handle,
+                                dynamic_cast<const PreparedNativeDgrad&>(prepared),
+                                deviceBuffers,
+                                numDeviceBuffers,
+                                workspace);
+    }
+
+private:
+    const compilation::KpackKernelLoader& _loader;
+    std::set<std::string> _launchNames;
+};
+
 template <const Engine& E>
 class ConvDgradDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
-    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader)
+    /// @p launchNames: the launches every kernel of a pack this handler dispatches declares
+    /// (empty for single-launch packs; "wfmt" and "conv" for the rr label packs; the flex
+    /// packs' plan launches).
+    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader,
+                                      std::set<std::string> launchNames = {})
         : _loader(loader)
+        , _launchNames(std::move(launchNames))
     {
+    }
+
+    std::set<std::string> launchNames() const override
+    {
+        return _launchNames;
     }
 
     /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
@@ -849,6 +1906,15 @@ public:
                           const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
+        if(matched && isNativeKernel<E>(kernel))
+        {
+            // A single-launch native-NCHW kernel: its filter staging (a split-C one runs
+            // through its own pack's handler only; prepare refuses it here).
+            const auto staged = nativeKernelPlan<E>(*matched, kernel);
+            return staged && nativeLaunchNames(staged->plan).empty()
+                       ? static_cast<size_t>(staged->staging.workspaceBytes)
+                       : 0;
+        }
         const auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
         return plan ? static_cast<size_t>(plan->staging.workspaceBytes) : 0;
     }
@@ -857,6 +1923,11 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
+        if(isNativeKernel<E>(kernel))
+        {
+            // A single-launch native-NCHW kernel (its pack's dispatch is the engine's).
+            return prepareNative<E>(_loader, context, bound, kernel, {});
+        }
         const auto matched = matchProblem(E, context);
         auto staged = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
         if(!staged)
@@ -870,6 +1941,26 @@ public:
         auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf<E>(kernel, scratch);
+        // A flex kernel launches through the handler of exactly its plan's launches, a
+        // two-launch label kernel (rr) through the handler of its "wfmt" and "conv"
+        // launches, every other kernel through the single-launch handler.
+        const bool rrLabel = prepared.label && !kernel.sources.empty();
+        bool launchesMismatch = !_launchNames.empty();
+        if(prepared.flex)
+        {
+            launchesMismatch = flexLaunchNames(*plan) != _launchNames;
+        }
+        else if(rrLabel)
+        {
+            launchesMismatch
+                = _launchNames != std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH};
+        }
+        if(launchesMismatch)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E, "kernel dispatched by a handler of other launches"));
+        }
         // Read before the loop below moves each step (and its table) away.
         auto tables = tableChunks(*plan);
         std::optional<IngestorKernelCode> tableUpload;
@@ -891,6 +1982,34 @@ public:
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
+            if(prepared.flex)
+            {
+                // A flex plan's own launches: `sources` of a multi-launch pack.
+                const char* name = FLEX_CONV_LAUNCH;
+                if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
+                {
+                    name = FLEX_TRANSPOSE_LAUNCH;
+                }
+                else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
+                {
+                    name = FLEX_REDUCE_LAUNCH;
+                }
+                const auto definition = _launchNames.empty() ? KernelDefinition(kernel)
+                                                             : launchKernelDefinition(kernel, name);
+                steps.push_back({loadKernel(_loader, context, definition, step), std::move(step)});
+                continue;
+            }
+            if(prepared.label && !kernel.sources.empty())
+            {
+                // A two-launch label kernel (rr): both launches come from its own sources.
+                const auto* launchName = step.kernel == dgrad::PlanKernel::SELF
+                                             ? LABEL_RR_CONV_LAUNCH
+                                             : LABEL_RR_WFMT_LAUNCH;
+                steps.push_back(
+                    {loadKernel(_loader, context, launchKernelDefinition(kernel, launchName), step),
+                     std::move(step)});
+                continue;
+            }
             if(step.kernel == dgrad::PlanKernel::SELF)
             {
                 steps.push_back({loadKernel(_loader, context, kernel, step), std::move(step)});
@@ -908,15 +2027,71 @@ public:
         }
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, E.name, archiveOf(kernel), staged->staging);
-        return std::make_unique<PreparedConvDgrad>(matched->binding,
-                                                   matched->geometry.tensorBytes,
-                                                   std::move(steps),
-                                                   std::move(plan->workspaces),
-                                                   std::move(tableUpload),
-                                                   std::move(tables),
-                                                   plan->zeroDx,
-                                                   std::move(staged->staging),
-                                                   std::move(transposes));
+        // The input transposes, the dX zero fill and a one-chunk table as one launch; a
+        // longer table keeps its own launches.
+        std::vector<int32_t> tableWords;
+        if(tables.size() == 1 && tables.front().offset == 0)
+        {
+            const auto& chunk = tables.front();
+            tableWords.assign(chunk.chunk.words, chunk.chunk.words + chunk.words);
+        }
+        const int64_t zeroBytes = plan->zeroDx ? matched->geometry.tensorBytes[2] : 0;
+        auto prep = conv_nchw::preparePrep(
+            _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, tableWords);
+        if(!prep && !tableWords.empty())
+        {
+            prep = conv_nchw::preparePrep(
+                _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, {});
+        }
+        // A flex split-C plan on a staged dX: its fold of the slabs, the cast and dX's
+        // transpose as one launch.
+        std::optional<conv_nchw::PreparedTail> tail;
+        if(prepared.flex && !steps.empty()
+           && steps.back().step.kernel == dgrad::PlanKernel::FLEX_REDUCE
+           && steps.back().step.buffers[0] == dgrad::Buffer::WS_SPLIT
+           && steps.back().step.buffers[2] == dgrad::Buffer::DX && !steps.back().step.views[0]
+           && !steps.back().step.views[2])
+        {
+            const dgrad::Workspace* split = nullptr;
+            for(const auto& entry : plan->workspaces)
+            {
+                if(entry.name == dgrad::Buffer::WS_SPLIT)
+                {
+                    split = &entry;
+                }
+            }
+            const auto source = split == nullptr
+                                    ? std::nullopt
+                                    : conv_nchw::splitFoldTailSource(
+                                          staged->staging, split->bytes, prepared.dtype == "bf16");
+            if(source)
+            {
+                tail = conv_nchw::prepareTail(
+                    _loader, context, E.name, archiveOf(kernel), staged->staging, *source);
+            }
+        }
+        // A flipped filter copy has no launch of its own: the merged prep makes it.
+        const bool flipStaged = std::any_of(staged->staging.operands.begin(),
+                                            staged->staging.operands.end(),
+                                            [](const auto& operand) { return operand.flip; });
+        if(flipStaged && !prep)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E, "the flipped filter copy needs the merged prep launch"));
+        }
+        auto dgradPrepared = std::make_unique<PreparedConvDgrad>(matched->binding,
+                                                                 matched->geometry.tensorBytes,
+                                                                 std::move(steps),
+                                                                 std::move(plan->workspaces),
+                                                                 std::move(tableUpload),
+                                                                 std::move(tables),
+                                                                 plan->zeroDx,
+                                                                 std::move(staged->staging),
+                                                                 std::move(transposes));
+        dgradPrepared->setPrep(std::move(prep));
+        dgradPrepared->setTail(std::move(tail));
+        return dgradPrepared;
     }
 
     void launch(const Handle& handle,
@@ -925,6 +2100,12 @@ public:
                 uint32_t numDeviceBuffers,
                 void* workspace) const override
     {
+        if(const auto* nativePrepared = dynamic_cast<const PreparedNativeDgrad*>(&prepared))
+        {
+            launchNativeDispatch<E>(
+                handle, *nativePrepared, deviceBuffers, numDeviceBuffers, workspace);
+            return;
+        }
         const auto& dgradPrepared = dynamic_cast<const PreparedConvDgrad&>(prepared);
         if(deviceBuffers == nullptr)
         {
@@ -1010,9 +2191,26 @@ public:
         };
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
-        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
-        conv_nchw::launchInputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
-        if(dgradPrepared.zeroDx())
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them; with
+        // the dX zero fill and the table in the same launch where they merged.
+        const auto& merged = dgradPrepared.prep();
+        const bool zeroMerged = merged && merged->plan.zeroTask >= 0;
+        const bool tableMerged = merged && merged->plan.tableTask >= 0;
+        if(merged)
+        {
+            conv_nchw::launchPrep(*merged,
+                                  stream,
+                                  tensors,
+                                  workspace,
+                                  zeroMerged ? operands[2] : nullptr,
+                                  tableMerged ? region(dgrad::Buffer::SUB_GEMM).first : nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(
+                dgradPrepared.transposes(), stream, tensors, workspace);
+        }
+        if(dgradPrepared.zeroDx() && !zeroMerged)
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
             // filter misses a residue): _dx_fully_written.
@@ -1024,7 +2222,11 @@ public:
         // which the launch copies, so nothing here waits on the host and a graph captured
         // from this launch holds no reference to host memory.
         char* tables = nullptr;
-        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty())
+        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty() && tableMerged)
+        {
+            tables = region(dgrad::Buffer::SUB_GEMM).first;
+        }
+        else if(!chunks.empty())
         {
             tables = region(dgrad::Buffer::SUB_GEMM).first;
             const auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);
@@ -1037,8 +2239,12 @@ public:
                 upload.launchWithParams(stream, params.data());
             }
         }
-        for(const auto& [code, step] : dgradPrepared.steps())
+        const auto& tail = dgradPrepared.tail();
+        const auto& allSteps = dgradPrepared.steps();
+        const size_t launchedSteps = allSteps.size() - (tail ? 1 : 0);
+        for(size_t stepIndex = 0; stepIndex < launchedSteps; ++stepIndex)
         {
+            const auto& [code, step] = allSteps[stepIndex];
             // The step's record table, uploaded above.
             void* table = step.abi == dgrad::Abi::IMPLICIT ? tables + step.tableOffset : nullptr;
             // The operands, each through the step's view of it where it has one.
@@ -1094,34 +2300,126 @@ public:
                 implicitLaunchCount().fetch_add(1, std::memory_order_relaxed);
             }
         }
+        if(tail)
+        {
+            // The split-C fold and cast, stored straight into the NCHW dX.
+            conv_nchw::launchTail(*tail, stream, region(dgrad::Buffer::WS_SPLIT).first, tensors);
+            return;
+        }
         // An NCHW dX out of its NHWC copy, after the last step wrote it.
         conv_nchw::launchOutputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
     }
 
 private:
     const compilation::KpackKernelLoader& _loader;
+    std::set<std::string> _launchNames;
 };
 
+/// The engine's kpack loader, shared by its dispatch handlers.
 template <const Engine& E>
-const ConvDgradDispatchHandler<E>& dispatchHandler()
+const compilation::KpackKernelLoader& kpackLoader()
 {
     // The registries retain non-owning pointers; both dependencies live for the process,
     // including across provider handle destruction and recreation.
     static const compilation::KpackKernelLoader s_loader(E.moduleCache());
-    static const ConvDgradDispatchHandler<E> s_handler(s_loader);
+    return s_loader;
+}
+
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& dispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(kpackLoader<E>());
+    return s_handler;
+}
+
+/// The flex packs' handlers (Engine::flexRtcDispatchSymbol, flexSplitCDispatchSymbol): a
+/// flex dgrad kernel without wt (its filter transpose, then the conv) and a split-C flex
+/// kernel (the conv, then the fold).
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& flexRtcDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(kpackLoader<E>(),
+                                                       {FLEX_TRANSPOSE_LAUNCH, FLEX_CONV_LAUNCH});
+    return s_handler;
+}
+
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& flexSplitCDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(kpackLoader<E>(),
+                                                       {FLEX_CONV_LAUNCH, FLEX_REDUCE_LAUNCH});
+    return s_handler;
+}
+
+/// The rr label packs' handler (Engine::labelRrDispatchSymbol): the weight format, then
+/// the conv, both from the kernel's own sources.
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& labelRrDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(
+        kpackLoader<E>(), {LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH});
+    return s_handler;
+}
+
+/// The candidate filter: on the gfx950 engine, the cold-dominance refusal
+/// (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems; every other serving
+/// instance is a candidate and the ranker chooses.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    std::vector<bool> keep(candidates.size(), true);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(const auto matched = matchedFromBound(E, context, bound))
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
+    }
+    return keep;
+}
+
+template <const Engine& E>
+const NativeDgradDispatchHandler<E>& nativeSplitCDispatchHandler()
+{
+    static const NativeDgradDispatchHandler<E> s_handler(
+        kpackLoader<E>(), {NATIVE_CONV_LAUNCH, NATIVE_REDUCE_LAUNCH});
     return s_handler;
 }
 
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
-    // No CandidateFilterFn: the catalog is small, so every serving instance is a
-    // candidate and the ranker chooses.
     scope.add(std::string(E.graphMatcherSymbol), &graphMatches<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotKernelMatches<E>);
+    scope.add(std::string(E.kernelMatcherSymbol), &aotCandidateFilter<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotPrepare<E>);
     scope.add(std::string(E.scoreSymbol), &aotScore<E>);
     scope.add(std::string(E.dispatchSymbol), &dispatchHandler<E>());
+    if(!E.nativeSplitCDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.nativeSplitCDispatchSymbol), &nativeSplitCDispatchHandler<E>());
+    }
+    if(!E.flexRtcDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.flexRtcDispatchSymbol), &flexRtcDispatchHandler<E>());
+    }
+    if(!E.flexSplitCDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.flexSplitCDispatchSymbol), &flexSplitCDispatchHandler<E>());
+    }
+    if(!E.labelRrDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.labelRrDispatchSymbol), &labelRrDispatchHandler<E>());
+    }
 }
 
 } // namespace
