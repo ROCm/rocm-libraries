@@ -136,16 +136,17 @@ std::vector<hipconv::ConvKernelHandle> HipConvPlugin::GetValidConfigs(
 {
     // Each call ranks every config, so guess a capacity instead of asking for the count first.
     std::vector<hipconv::ConvKernelHandle> kernels(std::min<std::size_t>(max_ranked, 256));
-    std::size_t count = 0;
-    const auto fill   = [&] {
+    const auto fill = [&] {
+        std::size_t count = 0;
         Check(get_valid_configs(
             &device, &par, nullptr, max_ranked, kernels.data(), kernels.size(), &count));
+        return count;
     };
-    fill();
+    auto count = fill();
     if(count > kernels.size())
     {
         kernels.resize(count);
-        fill();
+        count = fill();
     }
     kernels.resize(std::min(count, kernels.size()));
     return kernels;
