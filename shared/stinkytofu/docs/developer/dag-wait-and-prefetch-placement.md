@@ -25,6 +25,10 @@ belongs with, so the rules below place it explicitly.
      first.
    - With a lead set, prefetches have their own ready queue; they are not fillers and never
      count against the filler quota.
+   - A prefetch behind an EXEC mask (tensilelite `PrefetchGL2PadGuard`) reaches the scheduler as
+     an `ExecMaskGroup` and follows the same rules (`isPrefetchNode`). The group includes the
+     `s_cmp` that computes the mask: left outside, its SCC stays live until the prefetch issues,
+     and an open SCC chain holds back the stage barrier and the tensor_load behind it.
    - `PrefetchLeadCycles` gives the multi-stage lead in cycles instead (see "Lead from the
      prefetch chunks" below). It becomes `ceil(cycles / c) - 2` windows, at least 8, where `c` is
      the latency of the block's first WMMA after its operand-format override (8 for

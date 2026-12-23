@@ -40,9 +40,9 @@ inline bool isSaluHazardConsumer(const StinkyInstruction& inst) {
     return isGlobalMemLoad(inst) || isTensorOp(inst);
 }
 
-// VALU vgpr -> VMEM address consumer (global_read / MUBUF / FLAT / global_prefetch).
+// VALU vgpr -> VMEM address consumer (global_read / MUBUF / FLAT / global_prefetch, masked or not).
 inline bool isVmemAddrHazardConsumer(const StinkyInstruction& inst) {
-    return isBufferMemLoad(inst) || isGlobalPrefetch(inst);
+    return isBufferMemLoad(inst) || isPrefetchNode(inst);
 }
 
 inline constexpr HazardRule kCdna5HazardRules[] = {

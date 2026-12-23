@@ -80,6 +80,33 @@ class ExecMaskGroupingTest : public ::testing::Test {
         inst->addSrcReg(StinkyRegister(-1));
         return inst;
     }
+
+    // s_cmp_eq_u32 s<srcSgpr>, 0
+    StinkyInstruction* createSCmp(int srcSgpr) {
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_cmp_eq_u32, arch));
+        inst->addDestReg(StinkyRegister::getSCCRegister());
+        inst->addSrcReg(StinkyRegister("s", srcSgpr, 1));
+        inst->addSrcReg(StinkyRegister(0));
+        return inst;
+    }
+
+    // s_cselect_b32 exec_lo, -1, 0
+    StinkyInstruction* createExecSelect() {
+        AsmIRBuilder builder(*bb, arch);
+        StinkyInstruction* inst = builder.create(getMCIDByUOp(GFX::s_cselect_b32, arch));
+        inst->addDestReg(StinkyRegister::getEXECRegister(32));
+        inst->addSrcReg(StinkyRegister(-1));
+        inst->addSrcReg(StinkyRegister(0));
+        inst->addSrcReg(StinkyRegister::getSCCRegister());
+        return inst;
+    }
+
+    static bool hasScc(const std::vector<StinkyRegister>& regs) {
+        for (const StinkyRegister& r : regs)
+            if (r.isRegister() && r.reg.type == RegType::SCC) return true;
+        return false;
+    }
 };
 
 TEST_F(ExecMaskGroupingTest, CollapseAndExpand_RoundTripsSpanExactly) {
@@ -155,6 +182,48 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_ChildSccWriteIsAnImplicit
         EXPECT_TRUE(isImplicitDest(d, *group));
     }
     EXPECT_TRUE(sawScc);
+
+    expandExecMaskedGroups(*bb);
+}
+
+// s_cmp; s_cselect exec: the compare belongs to the span, so its SCC is not live outside the group.
+TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_TakesTheMaskCompareAlong) {
+    AsmIRBuilder builder(*bb, arch);
+    StinkyInstruction* before = createVAddInBlock(bb, arch, 40, 41, 42);
+    StinkyInstruction* cmp = createSCmp(/*srcSgpr=*/10);
+    StinkyInstruction* narrow = createExecSelect();
+    StinkyInstruction* masked = createVAddInBlock(bb, arch, 0, 1, 2);
+    StinkyInstruction* reset = createExecReset();
+    const std::vector<StinkyInstruction*> original = {before, cmp, narrow, masked, reset};
+
+    collapseExecMaskedRegions(*bb, builder, /*wavefrontSize=*/32);
+
+    ASSERT_EQ(countStinkyInstructions(*bb), 2);
+    StinkyInstruction* group = collectInstructions(*bb)[1];
+    ASSERT_TRUE(isExecMaskGroup(*group));
+    EXPECT_EQ(group->getModifier<ExecGroupData>()->children,
+              (std::vector<StinkyInstruction*>{cmp, narrow, masked, reset}));
+    EXPECT_FALSE(hasScc(group->getSrcRegs()));  // the read is satisfied inside
+    EXPECT_TRUE(hasScc(group->getDestRegs()));  // but SCC is clobbered
+
+    expandExecMaskedGroups(*bb);
+    EXPECT_EQ(collectInstructions(*bb), original);
+}
+
+// Without its compare right in front, the span still reads an SCC from outside.
+TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_LeavesADistantCompareOutside) {
+    AsmIRBuilder builder(*bb, arch);
+    StinkyInstruction* cmp = createSCmp(/*srcSgpr=*/10);
+    createVAddInBlock(bb, arch, 40, 41, 42);
+    createExecSelect();
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    createExecReset();
+
+    collapseExecMaskedRegions(*bb, builder, /*wavefrontSize=*/32);
+
+    ASSERT_EQ(countStinkyInstructions(*bb), 3);
+    EXPECT_EQ(collectInstructions(*bb)[0], cmp);
+    EXPECT_TRUE(hasScc(collectInstructions(*bb)[2]->getSrcRegs()));
 
     expandExecMaskedGroups(*bb);
 }
