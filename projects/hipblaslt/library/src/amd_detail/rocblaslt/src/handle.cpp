@@ -55,6 +55,10 @@ namespace
     {
         if(err == hipSuccess)
             return;
+        // The failed call also left err as the thread's last HIP error. Clear it: a caller that
+        // checks hipGetLastError after its next launch (PyTorch does) would otherwise fail there,
+        // even after it has released memory and retried successfully.
+        static_cast<void>(hipGetLastError());
         log_best_effort([&] { log_error("hipblasLtCreate", what, hipGetErrorName(err)); });
         throw get_rocblaslt_status_for_hip_status(err);
     }
