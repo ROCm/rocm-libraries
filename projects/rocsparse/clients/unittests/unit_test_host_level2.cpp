@@ -257,29 +257,32 @@ namespace
     UT_OVL_GEBSRMV(rocsparse_float_complex, c)
     UT_OVL_GEBSRMV(rocsparse_double_complex, z)
 
-#define UT_OVL_HYBMV(T, PFX)                                                              \
-    inline rocsparse_status ut_hybmv(rocsparse_handle          h,                         \
-                                     rocsparse_operation       trans,                     \
-                                     const T*                  alpha,                     \
-                                     const rocsparse_mat_descr descr,                     \
-                                     const rocsparse_hyb_mat   hyb,                       \
-                                     const T*                  x,                         \
-                                     const T*                  beta,                      \
-                                     T*                        y)                         \
-    {                                                                                     \
-        return rocsparse_##PFX##hybmv(h, trans, alpha, descr, hyb, x, beta, y);           \
-    }                                                                                     \
-    inline rocsparse_status ut_csr2hyb(rocsparse_handle          h,                       \
-                                       rocsparse_int             m,                       \
-                                       rocsparse_int             n,                       \
-                                       const rocsparse_mat_descr descr,                   \
-                                       const T*                  val,                     \
-                                       const rocsparse_int*      row_ptr,                 \
-                                       const rocsparse_int*      col_ind,                 \
-                                       rocsparse_hyb_mat         hyb)                     \
-    {                                                                                     \
-        return rocsparse_##PFX##csr2hyb(                                                  \
-            h, m, n, descr, val, row_ptr, col_ind, hyb, 0, rocsparse_hyb_partition_auto); \
+#define UT_OVL_HYBMV(T, PFX)                                                         \
+    inline rocsparse_status ut_hybmv(rocsparse_handle          h,                    \
+                                     rocsparse_operation       trans,                \
+                                     const T*                  alpha,                \
+                                     const rocsparse_mat_descr descr,                \
+                                     const rocsparse_hyb_mat   hyb,                  \
+                                     const T*                  x,                    \
+                                     const T*                  beta,                 \
+                                     T*                        y)                    \
+    {                                                                                \
+        return rocsparse_##PFX##hybmv(h, trans, alpha, descr, hyb, x, beta, y);      \
+    }                                                                                \
+    inline rocsparse_status ut_csr2hyb(rocsparse_handle          h,                  \
+                                       rocsparse_int             m,                  \
+                                       rocsparse_int             n,                  \
+                                       const rocsparse_mat_descr descr,              \
+                                       const T*                  val,                \
+                                       const rocsparse_int*      row_ptr,            \
+                                       const rocsparse_int*      col_ind,            \
+                                       rocsparse_hyb_mat         hyb,                \
+                                       rocsparse_int             user_ell_width = 0, \
+                                       rocsparse_hyb_partition   partition           \
+                                       = rocsparse_hyb_partition_auto)               \
+    {                                                                                \
+        return rocsparse_##PFX##csr2hyb(                                             \
+            h, m, n, descr, val, row_ptr, col_ind, hyb, user_ell_width, partition);  \
     }
     UT_OVL_HYBMV(float, s)
     UT_OVL_HYBMV(double, d)
@@ -1291,6 +1294,12 @@ namespace
     template <typename T>
     void run_mv_quickreturn_null_scalars(rocsparse_handle handle)
     {
+        const char* precision = std::is_same<T, float>{}                     ? "precision s"
+                                : std::is_same<T, double>{}                  ? "precision d"
+                                : std::is_same<T, rocsparse_float_complex>{} ? "precision c"
+                                                                             : "precision z";
+        SCOPED_TRACE(precision);
+
         const rocsparse_int m     = 3;
         const T             alpha = scalar<T>(2), beta = scalar<T>(3);
 
@@ -1305,7 +1314,9 @@ namespace
 
         // Runs `call(beta, y)` with each pointer null in turn, then a valid control that
         // has to scale y = 1 by beta = 3.
-        auto check = [&](auto&& call) {
+        auto check = [&](const char* routine, auto&& call) {
+            SCOPED_TRACE(routine);
+
             device_vector<T> y{std::vector<T>(m, scalar<T>(1))};
             ASSERT_TRUE(y.ptr);
 
@@ -1324,7 +1335,7 @@ namespace
         };
 
         // ellmv: ell_width == 0.
-        check([&](const T* b, T* y) {
+        check("ellmv", [&](const T* b, T* y) {
             return ut_ellmv(handle,
                             rocsparse_operation_none,
                             m,
@@ -1340,7 +1351,7 @@ namespace
         });
 
         // bsrmv: nnzb == 0.
-        check([&](const T* b, T* y) {
+        check("bsrmv", [&](const T* b, T* y) {
             return ut_bsrmv(handle,
                             rocsparse_direction_row,
                             rocsparse_operation_none,
@@ -1361,7 +1372,7 @@ namespace
 
         // gebsrmv: nnzb == 0 (the quick return needs mb == 0 or nb == 0 here, so use
         // an empty column space with a non-empty y).
-        check([&](const T* b, T* y) {
+        check("gebsrmv", [&](const T* b, T* y) {
             return ut_gebsrmv(handle,
                               rocsparse_direction_row,
                               rocsparse_operation_none,
@@ -1380,13 +1391,24 @@ namespace
                               y);
         });
 
-        // hybmv: hyb matrix built from an empty CSR matrix.
+        // hybmv: hyb matrix built from an empty CSR matrix. The user partition with width 0
+        // keeps both the ELL and the COO part empty. The automatic partition would give an ELL
+        // width of 1, so hybmv would multiply by padding instead of taking the quick return.
         rocsparse_hyb_mat hyb = nullptr;
         ASSERT_EQ(rocsparse_create_hyb_mat(&hyb), rocsparse_status_success);
-        ASSERT_EQ(ut_csr2hyb(handle, m, m, descr, dummy_val, empty_ptr, dummy_ind, hyb),
+        ASSERT_EQ(ut_csr2hyb(handle,
+                             m,
+                             m,
+                             descr,
+                             dummy_val,
+                             empty_ptr,
+                             dummy_ind,
+                             hyb,
+                             0,
+                             rocsparse_hyb_partition_user),
                   rocsparse_status_success);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        check([&](const T* b, T* y) {
+        check("hybmv", [&](const T* b, T* y) {
             return ut_hybmv(handle, rocsparse_operation_none, &alpha, descr, hyb, x, b, y);
         });
 

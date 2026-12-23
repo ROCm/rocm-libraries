@@ -2041,6 +2041,16 @@ namespace
                                  C,
                                  ldc),
                       rocsparse_status_not_implemented);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        // None of the calls after the scale loop may touch C: it still holds 2 * beta = 6.
+        std::vector<T> hC_final(size_t(ldc) * n);
+        ASSERT_EQ(hipMemcpy(hC_final.data(), C, sizeof(T) * hC_final.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        for(size_t i = 0; i < hC_final.size(); ++i)
+        {
+            EXPECT_TRUE(hC_final[i] == scalar<T>(6)) << "C[" << i << "] was modified";
+        }
 
         EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
     }
