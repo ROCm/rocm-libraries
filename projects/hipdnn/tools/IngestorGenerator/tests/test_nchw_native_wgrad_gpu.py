@@ -24,6 +24,7 @@ for gfx942 as its catalog packages them. Skipped without a gfx950 or gfx942 GPU.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -335,24 +336,43 @@ def _on_device_arch(label):
 
 
 def _refusal(label):
-    """Why the catalog tool refuses ``label`` on its arch (e.g. a gfx950 window
-    past gfx942's 64 KiB of LDS), or None."""
+    """Why the catalog tool refuses ``label`` on its arch, or None."""
     from builders.common.convolution_nchw_native import nchw_native_label_reason
 
     return nchw_native_label_reason(label.partition("@split=")[0], _ARCH)
+
+
+#: The tail of an LDS-budget refusal (rocKE's validator, through the catalog tool).
+_LDS_BUDGET = re.compile(r"LDS \d+ B exceeds \d+ B$")
+
+
+def _lds_only_on_gfx950(why):
+    """Whether refusal ``why`` of a case on the device's arch is its LDS budget
+    alone (a gfx950 window past gfx942's 64 KiB), as rocKE's
+    ``_lds_only_on_gfx950`` skips: any other refusal is a regression the test
+    reports, not a skip."""
+    return _ARCH != "gfx950" and bool(_LDS_BUDGET.search(why))
+
+
+class _Refused(str):
+    """A refusal of a case's label that is not its LDS budget: the test fails."""
+
+    def __new__(cls, label, why):
+        return super().__new__(cls, f"{label} refused on {_ARCH}: {why}")
 
 
 @pytest.fixture(scope="module")
 def planned():
     """{case: (label, problem, record)} of the cases whose label packages on the
     device's arch (else {case: reason}), the C++ records checked equal when
-    possible."""
+    possible. A case refused for anything but its LDS budget off gfx950 maps to
+    a :class:`_Refused` its test fails on."""
     out, refused = {}, {}
     for case, (label, problem) in _CASES.items():
         label = _on_device_arch(label)
         why = _refusal(label)
         if why:
-            refused[case] = why
+            refused[case] = why if _lds_only_on_gfx950(why) else _Refused(label, why)
             continue
         out[case] = (label, problem, _record(label, problem))
     cpp = _cpp_records([(label, problem) for label, problem, _ in out.values()])
@@ -364,6 +384,8 @@ def planned():
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_plan_of_every_pack_computes_dw(case, planned):
+    if isinstance(planned[case], _Refused):
+        pytest.fail(f"{case}: {planned[case]}")
     if isinstance(planned[case], str):
         pytest.skip(f"{case} does not package on {_ARCH}: {planned[case]}")
     label, problem, record = planned[case]
