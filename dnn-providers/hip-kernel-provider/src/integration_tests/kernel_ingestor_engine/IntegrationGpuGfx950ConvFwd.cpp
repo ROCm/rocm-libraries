@@ -3,8 +3,18 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -397,6 +407,525 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOve
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
 }
 
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv();
+}
+
+// ---- hipkernel:Gfx950ConvFwdAot: the native NCHW kernels, each pinned ----
+//
+// shippedCatalog reads only the <prefix>_<dtype>_*.kdp.json shards, so the suites above
+// never load the native catalogs (<prefix>_nchw_native[_tag][_split_c]_<dtype>.kdp.json),
+// and their NCHW graphs never select a native kernel. This suite reads the whole bundle
+// (conv_aot_common::readShippedCatalog: the same KMD/UED knob encoding), pins each
+// native kernel of the dtype on every graph below whose baked geometry it has (every
+// operand NCHW), and runs each plan the engine builds: it must select the pinned kernel
+// and match the CPU reference with Y poisoned. That runs the engine's native launch path
+// (launchNative): the KRSC filter transpose, the c_mask zero-fill and padded copy, and the
+// split-C pass into the workspace followed by the reduce with the plan's reduce kernargs.
+
+namespace
+{
+
+struct NativeFwdGraph
+{
+    std::string name;
+    ConvProblem problem;
+};
+
+// The graphs of the native suite (every operand NCHW): dense 3x3 (also a width tail, a
+// large C for split-C and a K = 3 for smallk), C % 8 != 0 for c_mask (3x3, 4x4 and the 7x7
+// stride-2 stem; no 1x1 c_mask kernel ships), grouped (also with a channel tail), stride 2,
+// pointwise, a 5x5 channel tail, the 1-D row and column filters, dilation, depthwise and the
+// strided 1-D patch row.
+// clang-format off
+const std::vector<NativeFwdGraph>& nativeFwdGraphs()
+{
+    static const std::vector<NativeFwdGraph> s_graphs{
+        {"Dense3x3", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C256Hw28", {2, 256, 256, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3K3", {2, 64, 3, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C12", {2, 12, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C3", {2, 3, 32, 16, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask7x7Stride2C3", {2, 3, 64, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1}},
+        {"Grouped3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}},
+        {"Grouped3x3G2C24", {2, 48, 48, 16, 30, 3, 3, 1, 1, 1, 1, 1, 1, 2}},
+        {"Strided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}},
+        {"Strided3x3Pad0", {2, 64, 64, 29, 29, 3, 3, 2, 2, 0, 0, 1, 1, 1}},
+        {"Valid3x3", {2, 64, 64, 18, 34, 3, 3, 1, 1, 0, 0, 1, 1, 1}},
+        {"Pointwise", {2, 64, 128, 16, 16, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseWidthTail", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}},
+        {"Patch2x2Stride2", {2, 64, 64, 16, 32, 2, 2, 2, 2, 0, 0, 1, 1, 1}},
+        {"Dense5x5C40WidthTail", {2, 40, 64, 16, 30, 5, 5, 1, 1, 2, 2, 1, 1, 1}},
+        {"Dense4x4", {2, 12, 64, 16, 16, 4, 4, 1, 1, 2, 2, 1, 1, 1}},
+        {"Row1x7", {2, 64, 64, 8, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}},
+        {"Column7x1WidthTail", {2, 64, 64, 64, 12, 7, 1, 1, 1, 3, 0, 1, 1, 1}},
+        {"Row1x11Dilated3", {2, 64, 64, 4, 96, 1, 11, 1, 1, 0, 15, 1, 3, 1}},
+        {"Dilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}},
+        {"Depthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}},
+        {"Depthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}},
+        {"Depthwise5x5", {2, 64, 64, 28, 28, 5, 5, 1, 1, 2, 2, 1, 1, 64}},
+        {"Depthwise5x5Stride2", {2, 64, 64, 28, 28, 5, 5, 2, 2, 2, 2, 1, 1, 64}},
+        {"Depthwise1x31", {2, 64, 64, 4, 128, 1, 31, 1, 1, 0, 15, 1, 1, 64}},
+        {"PatchRow1x16Stride8", {2, 64, 64, 1, 256, 1, 16, 8, 8, 0, 4, 1, 1, 1}},
+    };
+    return s_graphs;
+}
+// clang-format on
+
+/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
+/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
+/// over a long reduction keep the fp32 summation-order difference between the device
+/// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
+/// terms), so a fixed 0.001 fails on the data rather than on the kernel.
+float absoluteTolerance(const ConvProblem& p)
+{
+    const int64_t channelsPerGroup = p.c / p.groups;
+    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
+    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
+}
+
+/// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
+/// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
+/// in baked geometry share every knob, so pinning one on a graph it cannot serve would
+/// select its sibling.
+bool bakesGeometryOf(const conv_aot_common::CatalogKernel& kernel, const ConvProblem& p)
+{
+    const auto cpg = p.c / p.groups;
+    const auto kpg = p.k / p.groups;
+    return kernel.filterH == p.y && kernel.filterW == p.x && kernel.strideH == p.strideH
+           && kernel.strideW == p.strideW && kernel.padH == p.padH && kernel.padW == p.padW
+           && kernel.dilationH == p.dilationH && kernel.dilationW == p.dilationW
+           && (kernel.cpg == 0 || kernel.cpg == cpg) && (kernel.kpg == 0 || kernel.kpg == kpg);
+}
+
+} // namespace
+
+class IntegrationGpuGfx950ConvFwdAotNative : public IntegrationGpuConvFwdAotBase
+{
+protected:
+    IntegrationGpuGfx950ConvFwdAotNative()
+        : IntegrationGpuConvFwdAotBase(GFX950_TARGET)
+    {
+    }
+
+    /// The whole shipped bundle, native catalogs included, read once.
+    static const conv_aot_common::ShippedCatalog& bundle()
+    {
+        static const auto s_catalog
+            = conv_aot_common::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
+        return s_catalog;
+    }
+};
+
+// A native NCHW kernel that stages its filter in the workspace (a KRSC transpose or a
+// c_mask padded copy), pinned on an all-NCHW dense 3x3 graph: a missing workspace, one 8
+// bytes off alignment (launchNative's own error text) and one over X are refused before
+// any kernel runs; the aligned workspace then serves the graph.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const ConvProblem problem{2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::shared_ptr<Graph> graph;
+    std::string pinned;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype != conv_aot_common::dtypeToken(variant.dtype)
+           || kernel.family != conv_aot_common::HELPER_FAMILY || kernel.variant != "none"
+           || kernel.name.find("_nchw_native_") == std::string::npos
+           || !bakesGeometryOf(kernel, problem))
+        {
+            continue;
+        }
+        recorder.clearLogs();
+        graph = buildGraph(variant.dtype, problem, {true, true, true});
+        auto knobs = kernel.knobs;
+        knobs.push_back(disableBenchmarkingKnob());
+        if(tryBuild(*graph, knobs).empty() && conv_aot_common::selectedKernel(recorder) == kernel.id
+           && _workspaceSize > 0)
+        {
+            pinned = kernel.name;
+            break;
+        }
+    }
+    ASSERT_FALSE(pinned.empty()) << "no native NCHW kernel stages its filter on this graph";
+    SCOPED_TRACE(pinned);
+    auto [serialized, serializationError] = graph->to_binary();
+    ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    auto buffers = gpu.toDeviceVariantPack();
+
+    const std::string unaligned = "native NCHW requires a workspace aligned to 16 bytes";
+    const auto missing = graph->execute(_handle, buffers, nullptr);
+    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+    void* workspace = nullptr;
+    ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+    const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+    const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+    EXPECT_NE(misaligned.err_msg.find(unaligned), std::string::npos) << misaligned.err_msg;
+    // A workspace over X: the filter staging would write it before the conv reads it.
+    const auto overlapping = graph->execute(_handle, buffers, buffers.at(1));
+    EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over X";
+    EXPECT_NE(overlapping.err_msg.find(
+                  "requires a workspace that overlaps no input, filter, or output tensor"),
+              std::string::npos)
+        << overlapping.err_msg;
+    // The refusals launched nothing; the aligned workspace still serves the graph.
+    const auto served = graph->execute(_handle, buffers, workspace);
+    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+}
+
+// Every native NCHW kernel of the dtype whose baked geometry a graph of nativeFwdGraphs()
+// has is pinned there; each plan the engine builds must select it and match the reference.
+// Every graph must be served by at least one native kernel. The engine judges the channel
+// and spatial rules, so a kernel it declines for a graph is not a failure.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> natives;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.family == conv_aot_common::HELPER_FAMILY
+           && kernel.variant == "none" && kernel.name.find("_nchw_native_") != std::string::npos)
+        {
+            natives.push_back(&kernel);
+        }
+    }
+    ASSERT_FALSE(natives.empty()) << "no native NCHW kernel in the shipped forward bundle";
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::set<std::string> covered;
+    size_t executions = 0;
+    size_t splitCExecutions = 0;
+    unsigned int seed = 601;
+    for(const auto& graphCase : nativeFwdGraphs())
+    {
+        SCOPED_TRACE(graphCase.name);
+        size_t served = 0;
+        for(const auto* kernel : natives)
+        {
+            if(!bakesGeometryOf(*kernel, graphCase.problem))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name);
+            recorder.clearLogs();
+            const auto graph = buildGraph(variant.dtype, graphCase.problem, {true, true, true});
+            auto knobs = kernel->knobs;
+            knobs.push_back(disableBenchmarkingKnob());
+            const auto error = tryBuild(*graph, knobs);
+            if(!error.empty())
+            {
+                EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
+                    << error << "\n"
+                    << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            if(conv_aot_common::selectedKernel(recorder) != kernel->id)
+            {
+                ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
+                              << "' selected: " << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            // executeAndVerifyStorage fills Y with a sentinel before the launch.
+            executeAndVerifyStorage(
+                *graph, variant.dtype, seed++, absoluteTolerance(graphCase.problem));
+            ++served;
+            const auto splitC
+                = std::find_if(kernel->knobs.begin(), kernel->knobs.end(), [](const auto& knob) {
+                      return knob.knobId() == "split_c";
+                  });
+            const auto* splits
+                = splitC == kernel->knobs.end() ? nullptr : std::get_if<int64_t>(&splitC->value());
+            if(splits != nullptr && *splits > 1)
+            {
+                ++splitCExecutions;
+            }
+            ++executions;
+            covered.insert(kernel->id);
+        }
+        EXPECT_GT(served, 0U) << "no native NCHW kernel served " << graphCase.name;
+        std::cout << "[ conv fwd ] " << variant.name << " " << graphCase.name << ": " << served
+                  << " native NCHW kernel(s) served\n";
+    }
+    // The split-C pass into the workspace and its reduce ran at least once.
+    EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
+    // A declined kernel is skipped, so a new engine refusal would only show as fewer
+    // kernels run: the native forward kernels of a dtype these graphs ran when last raised
+    // (281 of 436).
+    constexpr size_t MINIMUM_KERNELS_RUN = 281;
+    EXPECT_GE(covered.size(), MINIMUM_KERNELS_RUN)
+        << "fewer native NCHW kernels ran than the graphs covered before";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
+              << natives.size() << " native NCHW kernels ran, " << executions
+              << " pinned executions (" << splitCExecutions
+              << " split-C) checked against the CPU reference\n";
+}
+
+namespace
+{
+
+// The rungs packGraphOf climbs for a kernel the engine declines: channels (each side,
+// ungrouped) and the input's extent. 64 serves most; split-C needs 64 channels per slab,
+// the rr kernels an even (128, 256) or odd (192) count of 64-channel chunks, and the rr
+// chunk kernels at least 256 channels over 16384 output pixels, at a width its 8-column
+// slots pad less than a 32-column tile. The split-K kernels launch at degree 4 to 32 and
+// the engine refuses a degree that leaves a trailing K slice empty ((degree - 1) * ks >=
+// K_gemm, ks = ceilDiv(K_gemm, tile_k * degree) * tile_k): 224 channels under the runtime
+// 3x3 filter (K_gemm 2016) leave every slice non-empty at each of them for tile_k 64.
+constexpr std::array<std::pair<int64_t, int64_t>, 6> PACK_GRAPH_RUNGS{
+    {{64, 16}, {256, 16}, {128, 16}, {192, 16}, {256, 100}, {224, 16}}};
+
+/// The graph a pack-carried kernel's baked capability names at @p rung of PACK_GRAPH_RUNGS:
+/// its filter, stride, padding and dilation (a runtime 0 filter is 3x3 p1, a runtime stride
+/// or dilation 1), the rung's channels each side (grouped 4 ways at baked per-group
+/// channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
+ConvProblem packGraphOf(const conv_aot_common::CatalogKernel& kernel, size_t rung)
+{
+    const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
+    const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
+    ConvProblem problem;
+    problem.n = 2;
+    problem.hi = extent;
+    problem.wi = extent;
+    problem.y = kernel.filterH > 0 ? kernel.filterH : 3;
+    problem.x = kernel.filterW > 0 ? kernel.filterW : 3;
+    problem.padH = kernel.filterH > 0 ? kernel.padH : 1;
+    problem.padW = kernel.filterW > 0 ? kernel.padW : 1;
+    problem.strideH = or1(kernel.strideH);
+    problem.strideW = or1(kernel.strideW);
+    problem.dilationH = or1(kernel.dilationH);
+    problem.dilationW = or1(kernel.dilationW);
+    problem.c = channels;
+    problem.k = channels;
+    problem.groups = 1;
+    if(kernel.cpg > 0 || kernel.kpg > 0)
+    {
+        const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
+        const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
+        problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+        problem.c = cpg * problem.groups;
+        problem.k = kpg * problem.groups;
+    }
+    return problem;
+}
+
+std::vector<int64_t> problemKey(const ConvProblem& p)
+{
+    return {p.n,
+            p.c,
+            p.k,
+            p.hi,
+            p.wi,
+            p.y,
+            p.x,
+            p.strideH,
+            p.strideW,
+            p.padH,
+            p.padW,
+            p.dilationH,
+            p.dilationW,
+            p.groups};
+}
+
+} // namespace
+
+// Every pack-carried (non-helper) kernel of the dtype, which the catalog and native suites
+// leave out, pinned on the graph its baked capability names (packGraphOf), with every
+// operand in its own layout and, where the engine declines that, in the other; a kernel
+// declined on both climbs to the next rung. Each plan the engine builds must select the
+// kernel (or a sibling with every knob equal) and match the CPU reference with Y poisoned.
+// Coverage is the pinned kernel's own: a run that a sibling served counts for no pack,
+// launch shape or family (it would otherwise hide a pack whose own kernels never serve).
+// The engine judges the channel and spatial rules, so a declined kernel is not a failure;
+// but every pack and every launch shape must run at least once, each multi-launch family
+// (the split-C and split-K reduces, the rr weight format) with operands in both layouts --
+// on NCHW the engine stages them and folds into the NCHW Y, on NHWC it does neither, so
+// a multi-launch kernel that ran in one layout is also pinned in the other until its
+// family has -- and at least as many distinct kernels as last raised, so a new engine
+// refusal that drops shipped kernels fails.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> pending;
+    std::set<std::string> packs;
+    std::set<std::string> shapes;
+    // A multi-launch family: its kernel_family and named launches, and the operand layout
+    // it ran with.
+    const auto familyKey = [](const conv_aot_common::CatalogKernel& kernel, bool nchw) {
+        return std::to_string(kernel.family) + " " + kernel.launches
+               + (nchw ? " on NCHW" : " on NHWC");
+    };
+    std::set<std::string> families;
+    for(const auto& kernel : catalog.kernels)
+    {
+        // The NCHW prep, tail and transpose packs (direct_variant nchw_transpose) are the
+        // helpers other plans launch, not plans of their own.
+        if(kernel.pack && kernel.dtype == dtype && kernel.family != conv_aot_common::HELPER_FAMILY
+           && kernel.variant != "nchw_transpose")
+        {
+            pending.push_back(&kernel);
+            packs.insert(kernel.packName);
+            shapes.insert(kernel.launches);
+            if(!kernel.launches.empty())
+            {
+                families.insert(familyKey(kernel, true));
+                families.insert(familyKey(kernel, false));
+            }
+        }
+    }
+    ASSERT_FALSE(packs.empty()) << "no pack-carried kernel in the shipped forward bundle";
+    const auto candidates = pending.size();
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::set<std::string> covered;
+    std::map<std::string, size_t> perPack;
+    std::set<std::string> ranShapes;
+    std::set<std::string> ranFamilies;
+    std::set<std::string> bySibling;
+    size_t executions = 0;
+    unsigned int seed = 801;
+    for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
+    {
+        std::set<const conv_aot_common::CatalogKernel*> served;
+        for(const auto* kernel : pending)
+        {
+            const auto problem = packGraphOf(*kernel, rung);
+            // A graph this rung does not change declined the kernel already.
+            if(rung > 0 && problemKey(problem) == problemKey(packGraphOf(*kernel, rung - 1)))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name + " rung " + std::to_string(rung));
+            const bool own = kernel->layout == "NCHW";
+            bool ran = false;
+            for(const bool nchw : {own, !own})
+            {
+                // A kernel that ran goes on to the other layout only while its multi-launch
+                // family has not run there.
+                if(ran
+                   && (kernel->launches.empty() || ranFamilies.count(familyKey(*kernel, nchw)) > 0))
+                {
+                    break;
+                }
+                recorder.clearLogs();
+                const auto graph = buildGraph(variant.dtype, problem, {nchw, nchw, nchw});
+                auto knobs = kernel->knobs;
+                knobs.push_back(disableBenchmarkingKnob());
+                const auto error = tryBuild(*graph, knobs);
+                if(!error.empty())
+                {
+                    EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
+                        << error << "\n"
+                        << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                served.insert(kernel);
+                // Kernels that differ only in what no knob names share every knob; the
+                // engine may serve the pin with a sibling.
+                const auto* selected = catalog.find(conv_aot_common::selectedKernel(recorder));
+                const auto sameKnobs = [&] {
+                    return std::equal(selected->knobs.begin(),
+                                      selected->knobs.end(),
+                                      kernel->knobs.begin(),
+                                      kernel->knobs.end(),
+                                      [](const auto& lhs, const auto& rhs) {
+                                          return lhs.knobId() == rhs.knobId()
+                                                 && lhs.value() == rhs.value();
+                                      });
+                };
+                if(selected == nullptr || !sameKnobs())
+                {
+                    ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
+                                  << "' selected: " << recorder.getRecordedLogsAsString();
+                    break;
+                }
+                SCOPED_TRACE(selected->name + (nchw ? " on NCHW operands" : " on NHWC operands"));
+                // executeAndVerifyStorage fills Y with a sentinel before the launch.
+                executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
+                ++executions;
+                ran = true;
+                if(selected->id != kernel->id)
+                {
+                    bySibling.insert(kernel->name);
+                    continue;
+                }
+                if(covered.insert(kernel->id).second)
+                {
+                    ++perPack[kernel->packName];
+                }
+                ranShapes.insert(kernel->launches);
+                if(!kernel->launches.empty())
+                {
+                    ranFamilies.insert(familyKey(*kernel, nchw));
+                }
+            }
+        }
+        pending.erase(std::remove_if(pending.begin(),
+                                     pending.end(),
+                                     [&](const auto* kernel) { return served.count(kernel) > 0; }),
+                      pending.end());
+    }
+    for(const auto& pack : packs)
+    {
+        EXPECT_GT(perPack[pack], 0U) << "no kernel of the " << pack << " pack ran";
+        std::cout << "[ conv fwd ] " << variant.name << " pack " << pack << ": " << perPack[pack]
+                  << " kernel(s) ran\n";
+    }
+    for(const auto& shape : shapes)
+    {
+        EXPECT_EQ(ranShapes.count(shape), 1U)
+            << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+    }
+    for(const auto& family : families)
+    {
+        EXPECT_EQ(ranFamilies.count(family), 1U)
+            << "no kernel of the multi-launch family (kernel_family, launches) " << family
+            << " operands ran";
+    }
+    // The pack kernels of a dtype their own graphs ran when last set: 285 of 348 fp16,
+    // 278 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
+    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran;
+    // the 224-channel rung brought back the degree 16 / 32 split-K kernels (15 per dtype)
+    // the empty-slice refusal had left without a graph, and 7 fp16 / 5 bf16 more.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 285 : 278;
+    EXPECT_GE(covered.size(), minimumKernelsRun)
+        << "fewer pack kernels ran than their graphs covered before";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
+              << " pack kernels ran, " << bySibling.size() << " pin(s) served by a sibling, "
+              << executions << " pinned executions checked against the CPU reference\n";
+}
+
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
 
 #ifdef HKP_TEST_GFX950_CONV_FWD_AOT
@@ -407,6 +936,11 @@ INSTANTIATE_TEST_SUITE_P(AotCatalog,
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
                          IntegrationGpuGfx950ConvFwdAotNchw,
                          ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(AotInstances,
+                         IntegrationGpuGfx950ConvFwdAotNative,
+                         ::testing::Values(Variant{"Fp16", DataType::HALF, 0},
+                                           Variant{"Bf16", DataType::BFLOAT16, 0}),
                          [](const auto& info) { return info.param.name; });
 #endif
 

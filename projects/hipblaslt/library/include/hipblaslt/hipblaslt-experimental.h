@@ -70,7 +70,7 @@
  *  the mark is raised to match. It never goes down.
  *  tools/scripts/check_experimental_api.py enforces this.
  */
-#define HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER 19
+#define HIPBLASLT_EXPERIMENTAL_ENUM_HIGH_WATER 20
 
 #ifdef __cplusplus
 extern "C" {

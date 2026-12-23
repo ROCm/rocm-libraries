@@ -191,8 +191,7 @@
       "Linux: the CI-recorded seconds of each entry scaled by its test count, which grew with the gfx1250 conv engines and the SDPA merge (an estimate, not a measurement; replace it from the first CI run of these tests)": [
         "rocke_differential_golden_canonical",
         "rocke_differential_golden_ll",
-        "rocke_hip_source_identity",
-        "rocke_library_attention_bwd_gpu_pytest"
+        "rocke_hip_source_identity"
       ],
       "CI run 49574498092, head 0da845f8384, 2026-12-15": [
         "rocke_library_conv_pytest"
@@ -200,6 +199,10 @@
       "Linux gfx94X hipkernelprovider shards 1-4 of CI run 49801564920 (jobs 153528752395, 153528752453, 153528752310, 153528752313), head f6c8d242252, 2026-12-16": [
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
+      ],
+      "Linux gfx942 run of a standalone install of the branch in the ROCm 7.2 PyTorch image, 2026-12-14: the four standard shards of one run of the attention backward GPU entries with pytest --durations=0 --durations-min=0": [
+        "rocke_library_attention_bwd_debug_gpu_pytest",
+        "rocke_library_attention_bwd_gpu_pytest"
       ]
     },
     "seconds": {
@@ -276,7 +279,8 @@
       "rocke_library_attention_bias_gpu_pytest": 4.74,
       "rocke_library_attention_builds_pytest": 20.47,
       "rocke_library_attention_bwd_cpu_pytest": 110.19,
-      "rocke_library_attention_bwd_gpu_pytest": 45.74,
+      "rocke_library_attention_bwd_debug_gpu_pytest": 24.05,
+      "rocke_library_attention_bwd_gpu_pytest": 61.38,
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
@@ -461,6 +465,13 @@
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm22]": 2.62,
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm23]": 2.58,
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm24]": 2.71
+      },
+      "rocke_library_attention_bwd_gpu_pytest": {
+        "test_attention_bwd_dispatch_numeric.py::test_general_cases[bwd_lse_bf16_br_odd_lengths]": 1.06,
+        "test_attention_bwd_mutations.py::test_interior_tiles_keep_the_dead_row_select[bwd_dtype_bf16_d128_causal_tl-default]": 1.03,
+        "test_attention_bwd_numeric.py::test_table_case[bwd_layout_strided_bshd_fp16_causal_tl-default]": 1.37,
+        "test_attention_bwd_numeric.py::test_worklist_agrees[bwd_kern_thd_skew_gqa4_br_fp16_d64-edge-default]": 1.22,
+        "test_attention_bwd_numeric.py::test_worklist_agrees[bwd_kern_thd_skew_gqa4_br_fp16_d64-storage_bound-default]": 1.31
       },
       "rocke_library_attention_bwd_hipdnn_pytest": {
         "test_attention_bwd_hipdnn_catalog.py::test_distinct_binaries[gfx950]": 2.09
@@ -924,7 +935,8 @@
       "rocke_library_attention_bias_gpu_pytest": 270,
       "rocke_library_attention_builds_pytest": 132,
       "rocke_library_attention_bwd_cpu_pytest": 5725,
-      "rocke_library_attention_bwd_gpu_pytest": 439,
+      "rocke_library_attention_bwd_debug_gpu_pytest": 39,
+      "rocke_library_attention_bwd_gpu_pytest": 466,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
       "rocke_library_attention_cpu_pytest": 6397,
@@ -965,6 +977,7 @@
       "rocke_hip_source_identity",
       "rocke_library_attention_bias_gpu_pytest",
       "rocke_library_attention_bwd_cpu_pytest",
+      "rocke_library_attention_bwd_debug_gpu_pytest",
       "rocke_library_attention_bwd_gpu_pytest",
       "rocke_library_attention_bwd_hipdnn_pytest",
       "rocke_library_attention_cpu_pytest",

@@ -384,6 +384,7 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["prefetch_addr"]
         del fields["prefetch_global_regs"]  # the register-prefetch K loop, off
         del fields["ws_replicas"]
+        del fields["ws_store"]  # two-stage per-split plain stores, off
         del fields["uniform_k_decode"]  # dgrad's flag, likewise hash-neutral
         del fields["patch"]  # dgrad's patch store, likewise
         del fields["dtl"]  # the patch GEMM's two-stage DMA loop, off
@@ -393,7 +394,8 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["split_k_cluster"]  # cluster split-K forward, off
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
         legacy = hashlib.sha1(
-            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode(),
+            usedforsecurity=False,
         ).hexdigest()
         self.assertEqual(ident.stable_hash(), legacy)
 

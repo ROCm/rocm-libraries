@@ -126,6 +126,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
     DIRECT_NCHW_DW_DGRAD,
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_FWD,
@@ -705,7 +706,11 @@ def plan_for(
     spec, why = direct_spec_for_problem(
         variant, problem, knobs, arch, identity.wave_size
     )
-    if spec is None and variant in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD):
+    if spec is None and variant in (
+        DIRECT_NCHW_FWD,
+        DIRECT_NCHW_DGRAD,
+        DIRECT_NCHW_DGRAD_FPROP,
+    ):
         # A batch whose tensors reach the masked-access offset runs as one
         # launch per group of images with the same binary.
         chunks = nchw_batch_chunks(variant, problem, knobs, arch, identity.wave_size)
@@ -718,10 +723,19 @@ def plan_for(
     if spec is None:
         return None, why
 
-    if identity.direction == "direct_fwd" and getattr(spec, "split_c", 1) > 1:
+    # The dgrad through the native-NCHW forward: the forward ABI over the
+    # transposed problem (spec.problem), dY in, dX out.
+    fprop = variant == DIRECT_NCHW_DGRAD_FPROP
+    if (identity.direction == "direct_fwd" or fprop) and getattr(
+        spec, "split_c", 1
+    ) > 1:
         # Split-C: the conv pass writes fp32 partial sums into a workspace,
         # and the reduction folds them into y. Both take the forward ABI.
         from kernels.common.conv_args import ConvArgs
+
+        src, dst = ("dy", "dx") if fprop else ("x", "y")
+        if fprop:
+            problem = spec.problem
 
         reduce_id = _split_reduce_identity(
             identity.arch,
@@ -734,13 +748,13 @@ def plan_for(
         if entry is None:
             return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
         fold_problem = problem
-        if variant == DIRECT_NCHW_FWD:
+        if variant in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD_FPROP):
             # The slab is a flat fp32 array, so the fold runs over one
             # "pixel" per output element rather than the conv's own extents.
             fold_problem = spec.fold_problem()
         reduce_spec = make_spec(_SPLIT_REDUCE, fold_problem, {"split_c": spec.split_c})
         conv = _conv_step(
-            identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "ws_split")
+            identity, hsaco_path, meta, spec, problem, "fwd", (src, "w", "ws_split")
         )
         if variant == DIRECT_NCHW_FWD:
             spec.check_split_c_workspace(problem, spec.workspace_bytes)
@@ -750,7 +764,7 @@ def plan_for(
             signature=conv.signature,
             grid=reduce_spec.grid(fold_problem),
             block=(reduce_spec.threads, 1, 1),
-            buffers=("ws_split", "w", "y"),
+            buffers=("ws_split", "w", dst),
             conv_args=ConvArgs.from_problem(fold_problem, direction="fwd"),
         )
         return (
@@ -1165,8 +1179,10 @@ def _nchw_batch_split_plan(
             )
             views = ((n0 * in_img, n * in_img), None, (n0 * out_img, n * out_img))
         else:
+            # The dgrad through the forward: kernargs of the transposed chunk.
+            kp = spec.problem if identity.algorithm == DIRECT_NCHW_DGRAD_FPROP else sub
             step = _conv_step(
-                identity, hsaco_path, meta, spec, sub, "fwd", ("dy", "w", "dx")
+                identity, hsaco_path, meta, spec, kp, "fwd", ("dy", "w", "dx")
             )
             views = ((n0 * out_img, n * out_img), None, (n0 * in_img, n * in_img))
         steps.append(replace(step, views=views))

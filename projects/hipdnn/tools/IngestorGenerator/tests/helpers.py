@@ -5,6 +5,7 @@
 readers for the descriptor trees the generator writes."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -210,3 +211,52 @@ def home_and_satellite(generator, tmp_path, same_tree=False):
         satellite_resolution=resolution,
         satellite_written=written,
     )
+
+
+#: What names a native NCHW pack (make_conv_nchw_native_kdp.py) among a bundle's KDPs.
+NATIVE_NCHW_MARK = "_nchw_native"
+
+
+def is_native_nchw_pack(path: Path) -> bool:
+    """Whether ``path`` is a native NCHW pack rather than an AOT catalog shard."""
+    return NATIVE_NCHW_MARK in Path(path).name
+
+
+def native_nchw_packs(folder: Path) -> list:
+    """The native NCHW packs of the bundle ``folder``. They are DVC content: only its
+    ``artifacts/`` counts, and the test is skipped when DVC has not fetched it."""
+    artifacts = Path(folder) / "artifacts"
+    kdps = sorted(artifacts.glob("*.kdp.json"))
+    if not kdps:
+        pytest.skip(f"KDPs not fetched: dvc pull -r ingestor {folder}/artifacts.dvc")
+    return [path for path in kdps if is_native_nchw_pack(path)]
+
+
+#: What names a hand-made pack of a conv AOT bundle among its KDPs: the direct, label,
+#: implicit-GEMM and flex packs written by tools/make_conv_direct_kdp.py,
+#: make_conv_direct_label_kdp.py, make_conv_implicit_label_kdp.py and
+#: make_conv_flex_kdp.py, ``<slug>_<kind>_<dtype>.kdp.json``. Their kernels are not
+#: catalog instances (nor what a trained ranker saw), so catalog checks leave them out.
+HAND_MADE_PACK = re.compile(
+    r"_(?P<kind>fx|fx_split|ig|ig_sk|label|label_rr|(?:nchw|nhwc)_flex(?:_[a-z_]+)?)"
+    r"_(?:fp16|bf16)\.kdp\.json$"
+)
+
+
+def hand_made_pack_kind(path: Path):
+    """The kind (``fx_split``, ``nchw_flex_rtc`` ...) of the hand-made pack ``path``,
+    or None when it is not one."""
+    match = HAND_MADE_PACK.search(Path(path).name)
+    return match["kind"] if match else None
+
+
+def is_hand_made_pack(path: Path) -> bool:
+    """Whether ``path`` is a hand-made pack rather than an AOT catalog shard."""
+    return hand_made_pack_kind(path) is not None
+
+
+def hand_made_packs(folder: Path) -> list:
+    """The hand-made packs of the bundle ``folder``. They are DVC content: only its
+    ``artifacts/`` counts (a test checks that none is committed beside it)."""
+    artifacts = Path(folder) / "artifacts"
+    return sorted(p for p in artifacts.glob("*.kdp.json") if is_hand_made_pack(p))

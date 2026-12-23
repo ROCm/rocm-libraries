@@ -31,16 +31,15 @@ import pytest
 
 from kernels.common import _attention_bwd_paged as paged
 
-from ._attention_bwd_harness import DEVICE_ARCHS
 from ._attention_bwd_unified_harness import ARCH, run_unified_case
+from .sdpa.bwd_cases import CDNA_ARCHS
 from .sdpa.bwd_unified_cases import get_unified_case
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.exhaustive,
     pytest.mark.skipif(
-        ARCH not in DEVICE_ARCHS,
-        reason=f"needs gfx942/gfx950/gfx1151/gfx1201; device is {ARCH}",
+        ARCH not in CDNA_ARCHS,
+        reason=f"the canaries ran on gfx942/gfx950 only; device is {ARCH}",
     ),
 ]
 

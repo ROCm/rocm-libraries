@@ -137,11 +137,33 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
 - Solver and kernel changes: applicability and numerical-correctness coverage per the fixtures in
   `test/gtest/unit_conv_solver*.hpp`; datatype and architecture coverage versus what the change affects;
   independent references and datatype-appropriate tolerances.
-- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`, `Smoke`/`Standard`/`Full`/`Perf`/`Unit`
-  prefixes), tier placement and added runtime against the tier budget, device eligibility, skips that hide
-  untested devices.
-- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name, assertion).
-  Mark each `must-have` or `nice-to-have`.
+- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`;
+  `Quick*`/`Standard*`/`Comprehensive*`/`Full*` instantiation prefixes), effective tier after
+  `test_categories.yaml` exclusions, added runtime against the tier budget, device eligibility,
+  and skips that hide untested devices.
+- Classify every test the PR adds or moves under a `Quick*` prefix, including variants such as
+  `QuickNhwc`. A clearly fast, bounded, host-only `CPU_*` unit test that uses no device and
+  compiles no kernel may pass quietly when its added cases preserve the unsharded five-minute
+  quick-tier budget. Surface a **Test-tier question** for every GPU test, device-using or
+  kernel-compiling test, multi-case sweep, unbounded or unmeasured addition, or addition that
+  threatens that budget. Ask whether it belongs in minimal fast feedback rather than
+  `Standard` (ordinary PR regression), `Comprehensive` (nightly breadth), or `Full`
+  (expensive/exhaustive). Base the recommendation on test class, selected case count, runtime,
+  and the projected tier total; do not infer cost from diff size.
+- Decide whether the change needs more than the standard PR tests. Report exactly one test-scope
+  recommendation: `N/A`, `standard sufficient`, `run comprehensive before merge`, `run full
+  before merge`, or `nightly comprehensive is acceptable`. Use `N/A` for docs/tooling-only or
+  other changes to which gtest tiers do not apply, and name the relevant non-gtest check.
+  Comprehensive is pre-merge evidence when changed behavior is covered only there or the change
+  broadly affects shapes, data types, layouts, selection/defaults, or test filtering. Full is
+  pre-merge evidence only when the affected behavior is full-only, exhaustive/release-critical,
+  or category logic could drop full cases. Waiting for nightly is reasonable only when standard
+  directly exercises the changed path and comprehensive adds low-risk breadth; say that a
+  post-merge nightly cannot gate the PR and name the residual risk. For a required pre-merge run,
+  include every affected GPU family and check the pinned workflow before suggesting labels or
+  dispatch, because the available PR-tier override is not constant.
+- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name,
+  assertion). Mark each `must-have` or `nice-to-have`.
 - For GPU-sensitive changes, distinguish affected GPU families from families that actually ran the
   relevant tests. Cite run evidence; builds, skips, and unknown execution do not count as runtime
   coverage. Name the missing coverage without launching extra runs.
@@ -194,6 +216,10 @@ real code. For each finding it answers, with a reason:
 - It also lists **blind spots**: issues the lanes should have caught. It does not re-argue Confirmed
   findings beyond one line.
 
+`Test scope` and supported Test-tier questions are review outputs, not findings. The devil's-advocate
+pass checks their evidence and recommendation and carries them forward; it does not classify them as
+Confirmed, Overstated, Wrong or Out of scope.
+
 ## Step 4 - Optional reproduction (bounded)
 
 Run only if the user supplied a GPU host or container (`verify:` argument or in conversation). Never
@@ -233,7 +259,16 @@ finding per two lines:
 
 `✅` Confirmed, `⚠️` Overstated, `❌` Wrong or out of scope (add the reason in parentheses). A Confirmed
 finding that did not reproduce is flagged explicitly. A `Blind spots` section follows only if there are
-any. End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
+any.
+
+Before closing, print `Test scope: <recommendation>; GPUs: <families|N/A> - <reason>`, including
+whether the run must happen before merge or may wait for nightly. Use `N/A` for both fields when
+gtest tiers do not apply. If a gated `Quick*` case lacks a supported placement rationale in the PR
+body or an existing open review thread, add a `Test-tier questions` section with the test, evidence,
+and recommended tier. These are review questions, not defects, unless the selected tier misses
+required coverage or exceeds its budget.
+
+End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
 
 Always keep `path:line` plain (not wrapped in a link) so editors and terminals can open it locally.
 In PR mode, append a separate GitHub link right after `path:line` (local report and draft headers
@@ -259,14 +294,21 @@ Before drafting, curate in the same pass; no additional agent or ledger:
   distinct consequences and relevant evidence, and pick the best diff anchor.
 - For PRs, read existing review threads and skip a duplicate ask already covered by
   an open thread. Cite the thread URL in the local report. If thread data is unavailable,
-  say so rather than implying that duplicates were checked.
+  say so rather than implying that duplicates were checked. A Test-tier question is
+  unresolved only when neither the PR body nor an open thread gives a supported rationale
+  for the placement.
 - Judge whether a comment is worth posting separately from the finding's severity.
   Use `P1` for must-fix-before-merge, `P2` for actionable improvements worth requesting,
   `Optional` for discretionary improvements, and `Nit` for small polish. Keep low-value
   items in the report only; default to not drafting nits. Briefly explain why a
   supported finding was left out, especially a blocker or major finding.
-- In PR mode, anchor an inline draft on a head-side diff line that causes or exposes the
-  issue. If none exists, surface the finding in the report or as a general draft; don't
+- Draft an unresolved Test-tier question as `P2` by default; use `P1` only when evidence
+  shows the quick-tier budget or required PR coverage is already at risk. Anchor it inline
+  on the added or retiered `Quick*` instantiation line when that line is in the diff. If no
+  changed line exposes the placement, group it with other unanchored tier questions in the
+  single top-level summary rather than creating multiple general comments.
+- In PR mode, anchor any other inline draft on a head-side diff line that causes or exposes
+  the issue. If none exists, surface the finding in the report or as a general draft; don't
   invent an anchor. Each draft states the consequence and one concrete ask.
 
 If the user wants separate curation and verification for a PR, offer
