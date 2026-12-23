@@ -156,6 +156,7 @@ TEST_F(TestHeuristicPluginResourceManager, ConcurrentFirstPolicyInfosQueriesAgre
         const auto pm = std::make_shared<HeuristicPluginManager>();
         const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
 
+        std::atomic<int> ready{0};
         std::atomic<bool> start{false};
         std::vector<std::vector<HeuristicPolicyInfo>> results(THREAD_COUNT);
         std::vector<std::thread> threads;
@@ -163,12 +164,17 @@ TEST_F(TestHeuristicPluginResourceManager, ConcurrentFirstPolicyInfosQueriesAgre
         for(int i = 0; i < THREAD_COUNT; ++i)
         {
             threads.emplace_back([&, i]() {
+                ready.fetch_add(1, std::memory_order_acq_rel);
                 while(!start.load(std::memory_order_acquire))
                 {
                     std::this_thread::yield();
                 }
                 results[static_cast<size_t>(i)] = rm->getHeuristicPolicyInfos();
             });
+        }
+        while(ready.load(std::memory_order_acquire) < THREAD_COUNT)
+        {
+            std::this_thread::yield();
         }
         start.store(true, std::memory_order_release);
         for(auto& thread : threads)
