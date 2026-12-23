@@ -11,7 +11,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <tuple>
+#include <utility>
 
 #include <roc/hostnumerics/detail/layout_offset.hpp>
 #include <roc/hostnumerics/layout.hpp>
@@ -52,12 +52,10 @@ struct OffsetRun {
 
     template <typename Function>
     void forEach(Function&& function) const {
-        std::apply(
-            [&](const auto&... strides) {
-                for (size_t i = 0; i < count; ++i)
-                    function(firstIndex + i * indexStride, strides[i]...);
-            },
-            offsets);
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            for (size_t i = 0; i < count; ++i)
+                function(firstIndex + i * indexStride, offsets[I][i]...);
+        }(std::make_index_sequence<N>{});
     }
 };
 
