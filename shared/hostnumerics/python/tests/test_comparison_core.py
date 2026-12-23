@@ -6,6 +6,36 @@ from _hostnumerics_test_support import *  # noqa: F403
 
 
 class ComparisonCoreTests(unittest.TestCase):  # noqa: F405
+    def test_strided_selection_crosses_reversed_padded_rows(self):
+        storage = np.arange(42, dtype=np.float32)
+        values = storage.reshape(3, 14)[:, 12::-2]
+        observed = hv.Tensor.from_storage(
+            hv.ScalarType.Float32,
+            hv.Layout(hv.Shape(values.shape), [14, -2], 12),
+            storage,
+        )
+        reference = values.copy()
+        reference.flat[[1, 7, 8, 10, 19]] += 1
+        expected = hv.copy_from_numpy(reference, layout="compact")
+        selected = hv.IndexRange(1, values.size, 3)
+        order = hv.LastDimensionFastest()
+        options = hv.ComparisonOptions()
+        for detailed in (False, True):
+            options.compute_elementwise_statistics = detailed
+            options.compute_frobenius = detailed
+            options.max_reported_mismatches = 4 if detailed else 0
+            report = hv.compare(observed, expected, options, selected, order)
+            self.assertEqual(report.compared, 7)
+            self.assertEqual(report.mismatches, 4)
+
+        self.assertEqual(report.frobenius_difference, 2)
+        self.assertEqual([m.index for m in report.reported_mismatches], [1, 7, 10, 19])
+        for mismatch in report.reported_mismatches:
+            row, col = divmod(mismatch.index, 7)
+            self.assertEqual(mismatch.coordinates, [row, col])
+            self.assertEqual(mismatch.observed_offset, 14 * row + 12 - 2 * col)
+            self.assertEqual(mismatch.expected_offset, mismatch.index)
+
     def test_comparison_of_gapped_numpy_tensor(self):
         storage = np.asarray(
             [

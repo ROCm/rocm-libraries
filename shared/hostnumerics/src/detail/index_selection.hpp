@@ -5,7 +5,6 @@
 
 #include <cassert>
 #include <cstddef>
-#include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -51,21 +50,18 @@ class IndexSelection {
     }
 
     size_t size() const {
-        if (const auto* range = std::get_if<IndexRange>(&m_indices)) return range->count();
+        if (const auto* range = asRange()) return range->count();
         return std::get<std::vector<size_t>>(m_indices).size();
     }
 
     size_t operator[](size_t ordinal) const {
         assert(ordinal < size());
-        if (const auto* range = std::get_if<IndexRange>(&m_indices))
-            return range->start() + ordinal * range->stride();
+        if (const auto* range = asRange()) return range->start() + ordinal * range->stride();
         return std::get<std::vector<size_t>>(m_indices)[ordinal];
     }
 
-    std::optional<size_t> contiguousStart() const {
-        const auto* range = std::get_if<IndexRange>(&m_indices);
-        if (range && range->stride() == 1) return range->start();
-        return std::nullopt;
+    const IndexRange* asRange() const noexcept {
+        return std::get_if<IndexRange>(&m_indices);
     }
 
     template <CoordinateVisitor Function>

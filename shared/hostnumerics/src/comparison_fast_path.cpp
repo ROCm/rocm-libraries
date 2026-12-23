@@ -123,24 +123,24 @@ bool encodedValuesAreIdentical(const Tensor& observed, const Tensor& expected,
 size_t countMismatches(const Tensor& observed, const Tensor& expected,
                        const ComparisonInvocation& options, MismatchCount mode,
                        const std::function<size_t(const OffsetPairRun&)>& countRun) {
-    const auto countRange = [&](size_t first, size_t last) {
-        size_t mismatches = 0;
-        forEachLayoutOffsetPairRunRange(
-            observed.layout(), expected.layout(), options.selection.order(), first, last,
-            [&](const OffsetPairRun& run) { mismatches += countRun(run); });
-        return mismatches;
-    };
-    const auto start = options.selection.contiguousStart();
+    const auto* range = options.selection.asRange();
     const size_t total = options.selection.size();
-    if (start && total != 0) {
+    if (range && total != 0) {
+        const auto countRange = [&](size_t first, size_t last) {
+            const size_t stop = last == total ? range->stop() : options.selection[last];
+            const IndexRange block(options.selection[first], stop, range->stride());
+            size_t mismatches = 0;
+            forEachOffsetPairRun(observed.layout(), expected.layout(), options.selection.order(),
+                                 block,
+                                 [&](const OffsetPairRun& run) { mismatches += countRun(run); });
+            return mismatches;
+        };
         constexpr size_t minimumElementsPerThread = 500'000;
         const size_t partitions = operationThreadCount(total, minimumElementsPerThread);
         const size_t mismatches = transformReduceParallelIndices(
             partitions, total, true, minimumElementsPerThread, size_t{0},
             [&](size_t partition) {
                 auto [first, last] = evenlyPartitionedRange(total, partitions, partition);
-                first += *start;
-                last += *start;
                 if (mode == MismatchCount::All) return countRange(first, last);
                 // Test a block at a time so the inner count can still be vectorized.
                 constexpr size_t blockSize = 4096;

@@ -62,9 +62,9 @@ ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
         partitionCount, selectedCount, true, minimumElementsPerThread, [&](size_t partition) {
             const auto [firstSelected, pastLastSelected] =
                 detail::evenlyPartitionedRange(selectedCount, partitionCount, partition);
-            detail::forEachLayoutOffsetPairRunRange(
-                observed.layout(), expected.layout(), options.selection.order(), firstSelected,
-                pastLastSelected,
+            detail::forEachOffsetPairRun(
+                observed.layout(), expected.layout(), options.selection.order(),
+                IndexRange(firstSelected, pastLastSelected, 1),
                 [&](const detail::OffsetPairRun& run) { accumulate(partials[partition], run); });
         });
 
