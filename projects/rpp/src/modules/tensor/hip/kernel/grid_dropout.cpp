@@ -22,6 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "box_fill_ops.hpp"
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_copy.hpp"
 #include "rpp_hip_stage.hpp"

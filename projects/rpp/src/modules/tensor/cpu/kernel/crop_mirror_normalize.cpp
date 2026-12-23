@@ -23,7 +23,9 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
+#include "roi_copy_ops.hpp"
 #include "rpp_cpu_copy.hpp"
+#include "rpp_normalize_ops.hpp"
 
 template <typename S, typename D>
 RppStatus crop_mirror_normalize_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,

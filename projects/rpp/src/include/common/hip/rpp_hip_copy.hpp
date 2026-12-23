@@ -39,57 +39,12 @@ SOFTWARE.
 
 #include "handle.hpp"
 #include "rpp_copy_ops.hpp"
+#include "rpp_hip_fill.hpp"
 #include "rpp_hip_load_store.hpp"
 #include "rpp_hip_pixel_io.hpp"
 #include "rpp_hip_schedule.hpp"
 
 namespace rpp {
-
-// The fills of an image that touch one block's output tile, gathered in order by the whole block,
-// so that each thread looks only at those. When more than kFills touch the tile, count is larger
-// than kFills and the threads look at every fill of the image instead.
-template <typename D>
-struct BlockFills {
-    static constexpr int kFills = 64, kWaves = 16;
-    FillRect<D> list[kFills];
-    int count;
-    int waveKept[kWaves];
-};
-struct NoBlockFills {};
-
-// Gathers the fills of m that touch output columns [tx, tx + tw) of rows [ty, ty + th) into out.
-// Every thread of the block must call it.
-template <typename D, typename Image>
-__device__ void gather_block_fills(const Image& m, int tx, int ty, int tw, int th,
-                                   BlockFills<D>& out) {
-    const int threads = hipBlockDim_x * hipBlockDim_y;
-    const int tid = hipThreadIdx_y * hipBlockDim_x + hipThreadIdx_x;
-    const int lane = __lane_id(), wave = tid / warpSize,
-              waves = (threads + warpSize - 1) / warpSize;
-    const int total = m.fill_count();
-    if (tid == 0) out.count = 0;
-    __syncthreads();
-    for (int base = 0; base < total; base += threads) {
-        FillRect<D> f{};
-        bool keep = false;
-        if (base + tid < total) {
-            f = m.fill(base + tid);
-            keep = f.w > 0 && f.x < tx + tw && tx < f.x + f.w && f.y < ty + th && ty < f.y + f.h;
-        }
-        // A kept fill's place is the count so far, the waves before its own, and the lanes before
-        // it in its wave, which keeps the fills in order.
-        const unsigned long long kept = __ballot(keep);
-        if (lane == 0) out.waveKept[wave] = __popcll(kept);
-        __syncthreads();
-        int at = out.count + __popcll(kept & ((1ull << lane) - 1));
-        for (int w = 0; w < wave; w++) at += out.waveKept[w];
-        if (keep && at < BlockFills<D>::kFills) out.list[at] = f;
-        __syncthreads();
-        if (tid == 0)
-            for (int w = 0; w < waves; w++) out.count += out.waveKept[w];
-        __syncthreads();
-    }
-}
 
 // One thread writes 8 output pixels of row y of image b, all C channels. When one span covers all
 // 8 they are moved with vector loads and stores (and reversed for a mirrored span); otherwise each
@@ -148,26 +103,6 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
         return p;
     };
 
-    // Calls set(px, c, value) for each channel of each of the 8 pixels a fill covers, fills in
-    // order.
-    auto overlay = [&](auto&& set) {
-        if constexpr (kFills) {
-            const bool listed = fills.count <= BlockFills<D>::kFills;
-            const int count = listed ? fills.count : m.fill_count();
-            for (int k = 0; k < count; k++) {
-                const FillRect<D> f = listed ? fills.list[k] : m.fill(k);
-                if (y < f.y || y >= f.y + f.h || x0 + 8 <= f.x || x0 >= f.x + f.w) continue;
-                const D* p = f.p ? f.p + (y - f.y) * f.rowStep : nullptr;
-#pragma unroll
-                for (int px = 0; px < 8; px++) {
-                    const int i = x0 + px - f.x;
-                    if (i < 0 || i >= f.w) continue;
-                    for (int c = 0; c < C; c++) set(px, c, p ? p[i * f.step + c] : f.color[c]);
-                }
-            }
-        }
-    };
-
     using Value = decltype(makeValue(0));
     if constexpr (std::is_same_v<S, D> && IdentityValue<Value>::value && SrcPkd == DstPkd) {
         // Pixel px, channel c of the block is e[at(px, c)].
@@ -199,7 +134,7 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
                 covered |= 1 << px;
             }
         }
-        overlay([&](int px, int c, D x) {
+        overlay_fills<C>(m, fills, x0, y, [&](int px, int c, D x) {
             e[at(px, c)] = x;
             covered |= 1 << px;
         });
@@ -253,7 +188,7 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
         for (int i = 0; i < 8; i++)
             v[c].f1[i] = static_cast<float>(from_working1<D, !NoClamp<Value>::value>(
                 value(v[c].f1[i] + PixelTraits<S>::kOffset, c)));
-    overlay([&](int px, int c, D x) {
+    overlay_fills<C>(m, fills, x0, y, [&](int px, int c, D x) {
         v[c].f1[px] = static_cast<float>(x);
         covered |= 1 << px;
     });

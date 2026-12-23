@@ -23,6 +23,7 @@ SOFTWARE.
 */
 
 #include "hip_tensor_executors.hpp"
+#include "random_erase_ops.hpp"
 #include "rpp_hip_copy.hpp"
 #include "rpp_hip_stage.hpp"
 

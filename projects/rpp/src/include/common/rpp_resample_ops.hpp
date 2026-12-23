@@ -33,7 +33,7 @@ SOFTWARE.
 #ifndef RPP_RESAMPLE_OPS_HPP
 #define RPP_RESAMPLE_OPS_HPP
 
-#include "rpp_copy_ops.hpp"  // NormalizeValue
+#include "rpp_normalize_ops.hpp"
 #include "rpp_sampler_ops.hpp"
 
 #if RPP_BACKEND_HIP

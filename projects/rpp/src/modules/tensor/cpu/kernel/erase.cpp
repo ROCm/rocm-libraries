@@ -24,6 +24,7 @@ SOFTWARE.
 
 #include <algorithm>
 
+#include "box_fill_ops.hpp"
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_copy.hpp"
 

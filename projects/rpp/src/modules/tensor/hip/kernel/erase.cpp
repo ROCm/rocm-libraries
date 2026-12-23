@@ -25,6 +25,7 @@ SOFTWARE.
 #include <algorithm>
 #include <vector>
 
+#include "box_fill_ops.hpp"
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_copy.hpp"
 #include "rpp_hip_stage.hpp"

@@ -39,6 +39,7 @@ SOFTWARE.
 #include <vector>
 
 #include "rpp_copy_ops.hpp"
+#include "rpp_cpu_fill.hpp"
 #include "rpp_cpu_float_rows.hpp"
 
 namespace rpp {
@@ -210,33 +211,6 @@ void copy_span_host(const Value& value, const S* srcRow, PlaneSteps ss, D* dstRo
         run(std::true_type{});
     else
         run(std::false_type{});
-}
-
-// Writes row j of fill f into the output row dstRow.
-template <typename D>
-void fill_row_host(D* dstRow, PlaneSteps ds, int channels, const FillRect<D>& f, int j) {
-    D* dst = dstRow + f.x * ds.w;
-    const bool interleaved = static_cast<int>(ds.w) == channels && (channels == 1 || ds.c == 1);
-    if (f.p) {
-        const D* p = f.p + j * f.rowStep;
-        if (interleaved && f.step == channels) {
-            std::memcpy(dst, p, sizeof(D) * f.w * channels);
-        } else {
-            for (int c = 0; c < channels; c++)
-                for (int i = 0; i < f.w; i++) dst[i * ds.w + c * ds.c] = p[i * f.step + c];
-        }
-    } else if (interleaved && channels == 3) {
-        // Fixed-size copies of a 16-pixel pattern, which the compiler turns into vector stores.
-        constexpr int kPx = 16;
-        D pattern[3 * kPx];
-        for (int i = 0; i < kPx; i++)
-            for (int c = 0; c < 3; c++) pattern[3 * i + c] = f.color[c];
-        int i = 0;
-        for (; i + kPx <= f.w; i += kPx) std::memcpy(dst + 3 * i, pattern, sizeof pattern);
-        std::memcpy(dst + 3 * i, pattern, sizeof(D) * 3 * (f.w - i));
-    } else {
-        for (int c = 0; c < channels; c++) std::fill_n(dst + c * ds.c, f.w, f.color[c]);
-    }
 }
 
 // Writes the window of makeMap(b) for every image b of the batch at its dst origin, each channel

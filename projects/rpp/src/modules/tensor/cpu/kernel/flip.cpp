@@ -23,6 +23,7 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
+#include "roi_copy_ops.hpp"
 #include "rpp_cpu_copy.hpp"
 
 template <typename T>
