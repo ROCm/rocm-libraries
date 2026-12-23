@@ -98,13 +98,14 @@ def run_direct_nchw_wgrad(
     split: int = 1,
     poison: bool = False,
     art=None,
+    num_xcds: int = 8,
 ):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``.
 
     ``poison`` fills dW with NaN instead of zero (plain-store epilogue only:
     an element the kernel misses then fails the check). ``art``: launch this
     already-compiled binary (built for another shape) instead of compiling
-    ``spec``.
+    ``spec``. ``num_xcds``: the XCD count the block remap assumes.
     """
     from rocke import compile_kernel
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
@@ -143,6 +144,7 @@ def run_direct_nchw_wgrad(
             dY_dev.nbytes,
             X_dev.nbytes,
             split,
+            num_xcds,
         ),
         config=LaunchConfig(
             grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
@@ -658,6 +660,23 @@ class TestDirectNchwWgrad(unittest.TestCase):
                 self.skipTest(why)
             ok, rel = run_direct_nchw_wgrad(GPU_ARCH, spec, split, poison=poison)
             self.assertTrue(ok, f"{spec.kernel_name()} split{split}: rel_err={rel:.3e}")
+
+    def test_any_xcd_count_computes_dw(self):
+        """The ``num_xcds`` kernarg only permutes the blocks: a count other
+        than the device's (one XCD, the 228-CU gfx942 part's six, a count
+        above the grid) still visits every tile once, atomic splits
+        included."""
+        p = _problem(2, 64, 64, 32, 32)
+        spec = DirectNchwWgradSpec(
+            problem=p, tile_m=32, tile_c=32, waves_m=1, waves_c=1
+        )
+        for xcds in (1, 6, 64):
+            for split in (1, 3):
+                with self.subTest(num_xcds=xcds, split=split):
+                    ok, rel = run_direct_nchw_wgrad(
+                        GPU_ARCH, spec, split, num_xcds=xcds
+                    )
+                    self.assertTrue(ok, f"num_xcds={xcds} split{split}: {rel:.3e}")
 
     def test_fp16_3x3_shapes(self):
         """Default knobs over stride, batch, channel counts and image size."""

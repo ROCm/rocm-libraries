@@ -52,7 +52,6 @@ constexpr int kAtom = 16; /* mfma 16x16x32 */
 constexpr int kAk = 32; /* reduction depth of one MFMA */
 constexpr int kRun = 8; /* 16-bit elements in one dwordx4 */
 constexpr int kWave = 64;
-constexpr int kXcds = 8; /* gfx950 / gfx942 XCDs per device */
 constexpr int kDyPad = 8; /* dY row stride pad: conflict-free ds_read_b128 */
 /* Widest halo (columns per side) the multi-run halo staging takes. */
 constexpr int kMaxHalo = 64;
@@ -715,6 +714,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V nwt_s = rocke_b_param(b, "nwt_shift", rocke_i32(), NULL);
     V nht_m = rocke_b_param(b, "nht_magic", rocke_i32(), NULL);
     V nht_s = rocke_b_param(b, "nht_shift", rocke_i32(), NULL);
+    /* The device's XCD count, for the block remap. */
+    V num_xcds = rocke_b_param(b, "num_xcds", rocke_i32(), NULL);
     /* Image strides span every group; C / K below are per group (grouped). */
     V C_img = C, K_img = K;
     V n_groups = NULL;
@@ -786,10 +787,10 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         V n_xy = e.mul(GX, GY);
         V lin = rocke_b_block_id_x(b);
         V n_blocks = e.mul(split, n_xy);
-        V xcd = e.mod(lin, e.ci(kXcds));
-        V pos = e.div(lin, e.ci(kXcds));
-        V per_x = e.div(n_blocks, e.ci(kXcds));
-        V rem = e.mod(n_blocks, e.ci(kXcds));
+        V xcd = e.mod(lin, num_xcds);
+        V pos = e.div(lin, num_xcds);
+        V per_x = e.div(n_blocks, num_xcds);
+        V rem = e.mod(n_blocks, num_xcds);
         V lin1 = e.mul(xcd, per_x);
         V lin2 = e.smin(xcd, rem);
         V lin3 = e.add(lin1, lin2);

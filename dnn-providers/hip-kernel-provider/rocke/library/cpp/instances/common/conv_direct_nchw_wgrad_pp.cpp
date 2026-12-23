@@ -47,7 +47,6 @@ constexpr int kVec = 8; /* 16-bit elements per 16-byte chunk */
 /* PP_MAX_DEPTH: the largest pp_depth (rows in flight). */
 constexpr int kPpMaxDepth = 8;
 constexpr int kWave = 64;
-constexpr int kXcds = 8;
 constexpr int kAk = 32; /* MFMA reduction depth */
 /* v_perm_b32 selector: result = src1[31:16] | src0[15:0] << 16. */
 constexpr int kSelShift16 = 0x05040302;
@@ -690,6 +689,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b,
     {
         rocke_b_param(b, n, rocke_i32(), NULL);
     }
+    V num_xcds = rocke_b_param(b, "num_xcds", rocke_i32(), NULL);
     c.Ho = Ho;
     c.Wo = Wo;
     c.W = W;
@@ -716,10 +716,10 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b,
     V n_ch = e.mul(n_c_tiles, n_k_tiles);
     V lin = rocke_b_block_id_x(b);
     V n_blocks = e.mul(n_ch, split);
-    V xcd = e.modi(lin, kXcds);
-    V pos = e.divi(lin, kXcds);
-    V per = e.divi(n_blocks, kXcds);
-    V rem = e.modi(n_blocks, kXcds);
+    V xcd = e.mod(lin, num_xcds);
+    V pos = e.div(lin, num_xcds);
+    V per = e.div(n_blocks, num_xcds);
+    V rem = e.mod(n_blocks, num_xcds);
     {
         V l_1 = e.mul(xcd, per);
         V l_2 = e.smin(xcd, rem);

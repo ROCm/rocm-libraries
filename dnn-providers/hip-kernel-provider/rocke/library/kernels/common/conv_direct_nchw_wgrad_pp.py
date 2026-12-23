@@ -67,7 +67,6 @@ _VEC = 8  # 16-bit elements per 16-byte chunk
 #: Largest ``pp_depth`` (rows in flight); deeper rings outgrow LDS anyway.
 PP_MAX_DEPTH = 8
 _WAVE = 64
-_XCDS = 8
 _AK = 32  # MFMA reduction depth
 
 
@@ -275,6 +274,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     )
     for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift"):
         b.param(n, I32)
+    num_xcds = b.param("num_xcds", I32)
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
@@ -295,10 +295,10 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     n_ch = b.mul(n_c_tiles, n_k_tiles)
     lin = b.block_id_x()
     n_blocks = b.mul(n_ch, split)
-    xcd = b.mod(lin, ci(_XCDS))
-    pos = b.div(lin, ci(_XCDS))
-    per = b.div(n_blocks, ci(_XCDS))
-    rem = b.mod(n_blocks, ci(_XCDS))
+    xcd = b.mod(lin, num_xcds)
+    pos = b.div(lin, num_xcds)
+    per = b.div(n_blocks, num_xcds)
+    rem = b.mod(n_blocks, num_xcds)
     lin = b.add(b.add(b.mul(xcd, per), b.smin(xcd, rem)), pos)
     ch_tile = b.mod(lin, n_ch)
     z = b.div(lin, n_ch)

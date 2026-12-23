@@ -152,8 +152,9 @@ _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
 _RUN = 8  # 16-bit elements in one dwordx4
 _WAVE = 64
-# gfx950 / gfx942 XCDs per device (block ids are dealt round-robin over them).
-_XCDS = 8
+# The ``num_xcds`` kernarg a host passes when it does not know the device's
+# XCD count: the 8 of gfx950 and the 304-CU gfx942 part.
+DEFAULT_NUM_XCDS = 8
 _DY_PAD = 8  # dY row stride = tile_h*tile_w + 8: conflict-free ds_read_b128
 # Widest halo (columns per side) the multi-run halo staging takes.
 _MAX_HALO = 64
@@ -713,6 +714,7 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
         .scalar("nwt_shift", "i32")
         .scalar("nht_magic", "i32")
         .scalar("nht_shift", "i32")
+        .scalar("num_xcds", "i32")
     )
     if spec.grouped:
         # Grouped binaries only: C / K are the totals, this the group count.
@@ -749,28 +751,29 @@ class _IntOps:
         return min(a, b)
 
 
-def xcd_remap(ops, lin, n_blocks):
+def xcd_remap(ops, lin, n_blocks, xcds):
     """The logical block id of dispatch id ``lin`` in an ``n_blocks`` grid.
 
-    Dispatch deals block ids round-robin over the :data:`_XCDS` XCDs; XCD
-    ``x`` gets ``n_blocks // XCDS`` ids plus one of the ``n_blocks % XCDS``
-    tail ids when ``x`` is below the tail, and the remap hands it the
-    contiguous logical run that starts after the runs of XCDs ``0..x-1``.
+    Dispatch deals block ids round-robin over the device's ``xcds`` XCDs
+    (the ``num_xcds`` kernarg); XCD ``x`` gets ``n_blocks // xcds`` ids plus
+    one of the ``n_blocks % xcds`` tail ids when ``x`` is below the tail, and
+    the remap hands it the contiguous logical run that starts after the runs
+    of XCDs ``0..x-1``.
     Those runs tile ``[0, n_blocks)`` exactly for any ``n_blocks``, tail
     included: a bijection, so no tile is skipped or accumulated twice.
 
     ``ops`` is the kernel's ``IRBuilder`` (the emitted IR) or :class:`_IntOps`
     (the same arithmetic on host ints, which the tests enumerate)."""
-    xcd = ops.mod(lin, ops.const_i32(_XCDS))
-    pos = ops.div(lin, ops.const_i32(_XCDS))
-    per_x = ops.div(n_blocks, ops.const_i32(_XCDS))
-    rem = ops.mod(n_blocks, ops.const_i32(_XCDS))
+    xcd = ops.mod(lin, xcds)
+    pos = ops.div(lin, xcds)
+    per_x = ops.div(n_blocks, xcds)
+    rem = ops.mod(n_blocks, xcds)
     return ops.add(ops.add(ops.mul(xcd, per_x), ops.smin(xcd, rem)), pos)
 
 
-def xcd_remap_host(lin: int, n_blocks: int) -> int:
+def xcd_remap_host(lin: int, n_blocks: int, xcds: int = DEFAULT_NUM_XCDS) -> int:
     """:func:`xcd_remap` on host ints."""
-    return xcd_remap(_IntOps, lin, n_blocks)
+    return xcd_remap(_IntOps, lin, n_blocks, xcds)
 
 
 def check_direct_nchw_wgrad_launch(
@@ -821,15 +824,19 @@ def direct_nchw_wgrad_launch_values(
     dY_bytes: int,
     X_bytes: int,
     split: int,
+    num_xcds: int = DEFAULT_NUM_XCDS,
 ) -> dict:
     """The launch values of a binary built from ``spec``, after
     :func:`check_direct_nchw_wgrad_launch`; ``spec.problem`` supplies the
-    runtime extents.
+    runtime extents and ``num_xcds`` is the device's XCD count (the block
+    remap's; any count >= 1 is correct, the device's keeps a slice on one L2).
 
     The spatial-tile decode divides by the tile counts along ``Wo`` and
     ``Ho`` once per tile; their magic-division pairs come from the host.
     """
     check_direct_nchw_wgrad_launch(spec, dY_bytes, X_bytes, split)
+    if isinstance(num_xcds, bool) or not isinstance(num_xcds, int) or num_xcds < 1:
+        raise ValueError(f"num_xcds {num_xcds!r} must be an int >= 1")
     p = spec.problem
     nht, nwt = spec.n_tiles_hw()
     nwt_m, nwt_s = calculate_magic_numbers(nwt)
@@ -853,6 +860,7 @@ def direct_nchw_wgrad_launch_values(
         "nwt_shift": nwt_s,
         "nht_magic": nht_m - (1 << 32) if nht_m >= 1 << 31 else nht_m,
         "nht_shift": nht_s,
+        "num_xcds": int(num_xcds),
     }
     if spec.grouped:
         out["groups"] = int(p.groups)
@@ -926,6 +934,8 @@ def build_direct_conv_nchw_wgrad(
     nwt_m, nwt_s, nht_m, nht_s = (
         b.param(n, I32) for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift")
     )
+    # The device's XCD count, for the block remap (xcd_remap).
+    num_xcds = b.param("num_xcds", I32)
     # Image strides span every group; C / K below are per group (grouped).
     C_img, K_img = C, K
     if GR:
@@ -979,7 +989,7 @@ def build_direct_conv_nchw_wgrad(
         n_xy = b.mul(GX, GY)
         lin = b.block_id_x()
         n_blocks = b.mul(split, n_xy)
-        lin = xcd_remap(b, lin, n_blocks)
+        lin = xcd_remap(b, lin, n_blocks, num_xcds)
         bx = b.mod(lin, GX)
         rest = b.div(lin, GX)
         by = b.mod(rest, GY)
@@ -1802,6 +1812,7 @@ def build_direct_conv_nchw_wgrad(
 
 
 __all__ = [
+    "DEFAULT_NUM_XCDS",
     "DirectNchwWgradSpec",
     "conflict_free_pads",
     "kstep_group_pos",
