@@ -39,6 +39,25 @@ using nchw::Transpose;
 
 const std::vector<int64_t> ALL_WIDTHS{1, 2, 4, 8};
 
+// The "-onchw<v>-" token of an implicit-GEMM label names the NCHW store width: 1, 2, 4 or 8
+// delimited by dashes; anything else (no token, no digits, a width outside the set, no closing
+// dash) is no NCHW-output label.
+TEST(TestConvNchwTranspose, LabelOutNchwReadsTheStoreWidthToken)
+{
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw-x"), 0);
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16"), 0);
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw" + std::to_string(width) + "-wave64"),
+                  width);
+    }
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw3-wave64"), 0);
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw16-wave64"), 0);
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw1000000000000-wave64"), 0);
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw4"), 0);
+    EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-onchw4x-wave64"), 0);
+}
+
 TEST(TestConvNchwTranspose, AnInputIsTransposedToNhwcAndAnOutputBackToItsOwnLayout)
 {
     // [N, C, H*W] -> [N, H*W, C] for an input; the reverse for an output.

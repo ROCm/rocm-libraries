@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -86,9 +87,16 @@ def kernel_key(desc):
     return md.get("instance_id"), int(md.get("split_c", 1) or 1)
 
 
-def bundle_kernels(bundle: Path, tag: str = "ig"):
+#: A --tag: lower-case letters and digits only (same as make_conv_nchw_native_kdp.TAG_PATTERN;
+#: it is part of a file name, and "sk" would name the split-K pack).
+TAG_PATTERN = re.compile(r"[a-z0-9]+")
+
+
+def bundle_kernels(bundle: Path, own=()):
+    """The kernels of the bundle's KDPs except those of the packs this run writes
+    (``own``: their exact file names)."""
     for f in sorted(bundle.rglob("*.kdp.json")):
-        if f"_{tag}_" in f.name:
+        if f.name in own:
             continue
         for k in json.loads(f.read_text()).get("kernelDescriptors", []):
             yield k
@@ -159,6 +167,12 @@ def main(argv=None) -> int:
 
     d = a.direction
     bundle = Path(a.bundle)
+    if not TAG_PATTERN.fullmatch(a.tag) or a.tag == "sk":
+        ap.error(f"--tag {a.tag!r} must be lower-case letters and digits (not 'sk')")
+    if d == "wgrad" and a.ordinal_base:
+        ap.error(
+            "--ordinal-base does not apply to --direction wgrad (it has no block_q)"
+        )
     try:
         entries = read_labels(a.labels)
     except ValueError as exc:
@@ -182,12 +196,6 @@ def main(argv=None) -> int:
     bindings = head["provenance"]["specialization_contract"]["consumers"][0]["bindings"]
     if d != "wgrad" and "block_q" not in bindings:
         sys.exit(f"{d}: the KDP contract binds no block_q")
-    shipped = {k["metadata"].get("instance_id") for k in bundle_kernels(bundle, a.tag)}
-    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
-    his_tuples = {
-        tuple(k["metadata"].get(n) for n in ued) for k in bundle_kernels(bundle, a.tag)
-    }
-
     dtype = None
     for label, _ in entries:
         try:
@@ -203,6 +211,11 @@ def main(argv=None) -> int:
     sk_path = _native.pack_path(
         bundle, f"{bundle.name}_{a.tag}_sk_{dtype}.kdp.json", a.out_dir
     )
+    own = {path.name, sk_path.name}
+    others = list(bundle_kernels(bundle, own))
+    shipped = {k["metadata"].get("instance_id") for k in others}
+    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
+    his_tuples = {tuple(k["metadata"].get(n) for n in ued) for k in others}
     kept = _native.Kept(
         [path, sk_path], "block_q", renumber=a.renumber or d == "wgrad", key=kernel_key
     )
@@ -210,9 +223,7 @@ def main(argv=None) -> int:
     if d != "wgrad":
         # Another pack's tagged instance (a label, fx or flex pack) may share the rest of
         # the knob tuple: take an ordinal past every one the bundle uses.
-        used |= {
-            k["metadata"].get("block_q") or 0 for k in bundle_kernels(bundle, a.tag)
-        } | {a.ordinal_base}
+        used |= {k["metadata"].get("block_q") or 0 for k in others} | {a.ordinal_base}
 
     kernels, split_kernels, dropped = [], [], []
     for label, degree in entries:

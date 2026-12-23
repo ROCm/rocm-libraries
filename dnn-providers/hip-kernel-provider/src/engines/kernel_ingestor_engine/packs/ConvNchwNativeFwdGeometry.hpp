@@ -253,8 +253,9 @@ struct SubsamplePlan
     int64_t xsBytes = 0;
 };
 
-/// The kernarg names of direct_nchw_subsample2 after X, Xs and Z
+/// The pointer names of direct_nchw_subsample2 and its kernarg names after them
 /// (subsample_signature in conv_direct_nchw_phase.py).
+constexpr std::array<std::string_view, 3> SUBSAMPLE_POINTER_NAMES{"X", "Xs", "Z"};
 constexpr std::array<std::string_view, 10> SUBSAMPLE_KERNARG_NAMES{
     "n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo"};
 /// SubsampleSpec: 256 threads, 8 elements each.
@@ -442,14 +443,14 @@ inline bool launchFits(const Launch& launch)
 
 } // namespace detail
 
-/// The plan of @p instance on @p problem, or nullopt where rocKE's plan_for refuses the
+/// The plan of @p instance on @p problem (directFwdPlan, or pwFwdPlan for a pw: label).
+inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem& p);
+
+/// The plan of the label's own kernel (fwdPlan without a recipe) on @p problem, or nullopt where rocKE's plan_for refuses the
 /// binary (and where its launch would leave the i32 ABI or the hardware grid). Also
 /// nullopt where plan_for would run the binary in batch chunks (nchw_batch_chunks, a
 /// batch past the masked-access offset): the engine has no chunked native plan, and its
 /// transposed NHWC plans serve such a graph instead.
-inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem& p);
-
-/// The plan of the label's own kernel on @p p (fwdPlan without a recipe).
 inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const Problem& p)
 {
     using namespace detail;

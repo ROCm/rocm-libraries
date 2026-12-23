@@ -1159,6 +1159,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nchw_tails.py"
     "test_conv_direct_nchw_patch.py"
     "test_conv_direct_nchw_kcyx.py::TestKcyxGpu"
+    "test_conv_direct_nchw_stem_pw_gpu.py"
     "test_direct_dw_fwd_wmma.py::TestDwFwdWmmaGpu"
     "test_direct_fwd_gstream_wmma.py::TestFwdGstreamGpu"
     "test_direct_fwd_tapouter_wmma.py::TestTapOuterGpu"

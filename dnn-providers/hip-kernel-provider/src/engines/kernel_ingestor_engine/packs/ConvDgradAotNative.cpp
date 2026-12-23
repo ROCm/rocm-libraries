@@ -137,7 +137,7 @@ struct Engine
     /// The pack of native-NCHW dpw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
     /// "conv" and "scatter". Empty: the engine ships none.
     // NOLINTNEXTLINE(readability-redundant-member-init)
-    std::string_view nativePwDispatchSymbol = {};
+    std::string_view nativeDpwDispatchSymbol = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
@@ -2487,7 +2487,7 @@ const NativeDgradDispatchHandler<E>& nativeSplitCDispatchHandler()
 }
 
 template <const Engine& E>
-const NativeDgradDispatchHandler<E>& nativePwDispatchHandler()
+const NativeDgradDispatchHandler<E>& nativeDpwDispatchHandler()
 {
     static const NativeDgradDispatchHandler<E> s_handler(
         kpackLoader<E>(), {NATIVE_CONV_LAUNCH, NATIVE_SCATTER_LAUNCH});
@@ -2519,9 +2519,9 @@ void registerSymbols(SymbolScope<Handle>& scope)
     {
         scope.add(std::string(E.labelRrDispatchSymbol), &labelRrDispatchHandler<E>());
     }
-    if(!E.nativePwDispatchSymbol.empty())
+    if(!E.nativeDpwDispatchSymbol.empty())
     {
-        scope.add(std::string(E.nativePwDispatchSymbol), &nativePwDispatchHandler<E>());
+        scope.add(std::string(E.nativeDpwDispatchSymbol), &nativeDpwDispatchHandler<E>());
     }
 }
 

@@ -221,8 +221,7 @@ constexpr std::array<std::string_view, 17> DIRECT_WGRAD_KERNARG_NAMES_NATIVE{"A_
 constexpr std::array<std::string_view, 2> FOLD_POINTER_NAMES{"A", "D"};
 constexpr std::array<std::string_view, 4> FOLD_KERNARG_NAMES_NATIVE{
     "A_bytes", "D_bytes", "parts", "channels"};
-constexpr std::array<std::string_view, 3> SUBSAMPLE_POINTER_NAMES{"X", "Xs", "Z"};
-// SUBSAMPLE_KERNARG_NAMES, SUBSAMPLE_THREADS and SUBSAMPLE_ELEMENTS (direct_nchw_subsample2,
+// SUBSAMPLE_POINTER_NAMES, SUBSAMPLE_KERNARG_NAMES, SUBSAMPLE_THREADS and SUBSAMPLE_ELEMENTS (direct_nchw_subsample2,
 // shared with the forward pw: recipe) live in ConvNchwNativeFwdGeometry.hpp.
 constexpr std::array<std::string_view, 3> PHASE_SPLIT_POINTER_NAMES{"X", "Xp", "Z"};
 constexpr std::array<std::string_view, 4> PHASE_SPLIT_KERNARG_NAMES{"n16", "H", "W", "z8"};
