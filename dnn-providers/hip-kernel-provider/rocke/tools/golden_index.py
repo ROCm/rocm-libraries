@@ -298,6 +298,9 @@ GOLDENS: tuple[Golden, ...] = (
         "test_mla_prefill_gfx942_golden.py",
     ),
     _library_test_golden(
+        "mla_decode", "mla_decode_ir_sha256.json", "test_mla_decode_golden.py"
+    ),
+    _library_test_golden(
         "dsa_topk", "dsa_topk_ir_sha256.json", "test_dsa_topk_golden.py"
     ),
     # One generator records the shared and concrete native host contracts.

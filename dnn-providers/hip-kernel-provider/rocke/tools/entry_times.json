@@ -148,7 +148,6 @@
         "rocke_hip_source_identity",
         "rocke_library_attention_dense_bias_gpu_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
-        "rocke_library_mla_pytest",
         "rocke_native_golden_ll",
         "rocke_optimization_barrier_hip_pair",
         "rocke_pytest_instances_dispatch",
@@ -179,6 +178,9 @@
       "Linux gfx942 run of a standalone install of the branch in the ROCm 7.2 PyTorch image, 2026-12-14: the four standard shards of one run of the attention backward GPU entries with pytest --durations=0 --durations-min=0": [
         "rocke_library_attention_bwd_debug_gpu_pytest",
         "rocke_library_attention_bwd_gpu_pytest"
+      ],
+      "Local CPU host run of the installed entry (ctest -V, 4 workers, a build that also makes the C++ engine modules), 2026-12-23; not a CI log, re-record from CI": [
+        "rocke_library_mla_pytest"
       ]
     },
     "seconds": {
@@ -270,7 +272,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 9.17,
       "rocke_library_gpu_pytest": 506.6,
       "rocke_library_host_pytest": 5.8,
-      "rocke_library_mla_pytest": 12.92,
+      "rocke_library_mla_pytest": 27.8,
       "rocke_library_sdpa_pytest": 31.53,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
@@ -927,7 +929,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 112,
       "rocke_library_gpu_pytest": 3901,
       "rocke_library_host_pytest": 62,
-      "rocke_library_mla_pytest": 280,
+      "rocke_library_mla_pytest": 664,
       "rocke_library_sdpa_pytest": 5620,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,

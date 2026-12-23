@@ -22,7 +22,9 @@ versus the Python engine across every kernel family (see
 None of the gaps below are on the *valid-config emission path*, which is why the
 gate is fully green, with one exception: the gfx942 dense prefill kernel (§7, its
 additive bias included, §5) has a Python-only builder that *is* reachable from a
-valid config — see §7 for why the gate stays green anyway. They
+valid config — see §7 for why the gate stays green anyway. The MLA decode
+builders (§10) are Python-only and reachable from a valid config too; their
+lowered IR is gated by the golden and the C++ lowerer parity test. They
 fall into three kinds:
 
 1. **Faithful rejection mirrors** — a `ROCKE_ERR_NOTIMPL` (or a reject-message)
@@ -442,6 +444,66 @@ and the `isinstance` assertion in `_spec`. The last two are defensive, reached
 only by a caller that bypasses the check in front of them.
 The loop-headroom bound on `seqlen_k` and `k` must stay in
 `validate_runtime_dims`, because only that function sees the launched dims.
+
+---
+
+## 10. MLA decode (gfx942, gfx950) — Python-only kernel builders, spec, plan and dispatch
+
+**Subsystem:** `library/kernels/mla/_mla_decode_common.py`,
+`library/kernels/mla/mla_decode_merge.py`, `library/kernels/mla/mla_decode_gfx942.py`,
+`library/kernels/mla/mla_decode_gfx950.py`, `library/dispatch/mla/decode.py`,
+`library/builders/mla/mla_decode_runner.py`
+
+The bf16 weight-absorbed MLA decode family (main kernels, merge kernel,
+`MlaDecodeSpec`, the host plan and the decode dispatch candidates) has **no C++
+twin**; it is built and selected in Python only, following the MLA prefill
+family (§6).
+
+**What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
+against the Python lowerer runs on every decode golden case at every
+`GOLDEN_FLAVORS` flavor under `ROCKE_CPP_STRICT=1`
+(`library/tests/test_attention_ir_cpp_parity.py::test_mla_decode_ir_cpp_python_byte_identity`).
+The Python IR is pinned by the decode golden through `check_golden`
+(`library/tests/test_mla_decode_golden.py`). The shared route arithmetic is
+checked against its Python model on a device
+(`library/tests/test_mla_decode_common_numeric.py`), and the whole launch
+(plan, main kernel, merge) against the fp32 numpy reference
+(`library/tests/test_mla_decode_runner_numeric.py`).
+
+**What unblocks a C++ twin:** a decision to restore per-family C++ builder
+mirrors; until then, keep emission changes gated by the two tests above.
+
+**Numeric limits of the shipped specs:** the decode plan runs the main kernels with a
+lazy-rescale threshold `lazy_tau` (`dispatch.mla.decode.ARCH_LAZY_TAU`): 32 on gfx942 for
+both head counts, 16 on gfx950 at H = 64 and 32 at H = 128. The running maximum is only
+re-based when it grows by more than 2^tau (log2 domain), so the unnormalised probabilities
+are accumulated with up to 2^tau of headroom in fp32, times the tokens of a split (up to
+2^15 here). That assumes the value rows stay below about 1e24 in magnitude at tau 32 (about
+1e29 at tau 16) so the fp32 sums stay in range; typical bf16 activations are far inside it.
+Inputs outside that range need `lazy_tau = 0` (the spec default; the spec admits at most
+64). Every launch that merges stores bf16 partials (`partial_dtype`): one more bf16
+rounding (relative 2^-9) of each split's normalised output, below the rounding of the bf16
+output itself; a spec with `partial_dtype="f32"` stores exact partials.
+
+**Admission contracts:**
+
+- Dispatch admits `num_heads` of 64 and 128 only, the counts with a verified GPU layout;
+  the kernels' specs are generic multiples of 16, and a caller that builds one by hand
+  owns its verification.
+- A decode request carries `num_kv_blocks` (the pool's row count) but no row stride, so
+  request-level admission assumes dense 576-element rows. The real pool extent (gfx942
+  addresses it with 32-bit buffer offsets) is checked by `dispatch.mla.decode.check_launch`,
+  which the runner applies and any other launcher must apply with the real row stride, the
+  `sm_scale` and the row count.
+- The gfx942 layout with 32 heads per wave (the plan's choice for H = 128 with many rows)
+  pins its accumulator in AGPRs, which needs a backend that honours `agpr_alloc` (LLVM 22
+  or newer): the arch builder refuses it with an older loaded compiler, so every compile
+  path (the runner, the dispatch candidate's `build`) refuses. Admission itself does not
+  depend on the compiler.
+- The gfx950 builder refuses the layouts that spill registers to scratch.
+- The shape files under `benchmarks/<arch>/attention/decode/` load through
+  `benchmarks/common/mla_shapes.py` (`load_mla_shapes`); the repository has no timing
+  runner for them yet.
 
 ---
 

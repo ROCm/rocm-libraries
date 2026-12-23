@@ -31,7 +31,7 @@ from rocke.dispatch.core import (
     make_kernel_id,
 )
 
-from . import gfx942
+from . import decode, gfx942
 from .common import (
     FAMILY,
     MLA_ABI_VERSION,
@@ -41,13 +41,14 @@ from .common import (
     _request_errors,
     num_q_blocks_for,
 )
+from .decode import MlaDecodePlan, mla_decode_plan
 
 _FAMILY = FAMILY
 
 MLA_REGISTRY = CandidateRegistry(
     _FAMILY, dim_vocabulary=MLA_DIM_VOCABULARY, require_build=True
 )
-for _module in (gfx942,):
+for _module in (gfx942, decode):
     _module.register(MLA_REGISTRY)
 
 
@@ -57,7 +58,7 @@ def mla_candidates() -> Tuple[KernelCandidate, ...]:
 
 def _kernel_id(req: MLARequest, candidate: KernelCandidate, spec: Any) -> KernelId:
     # ``req.op`` rather than a literal: this family already anticipates a
-    # second op (decode-absorb), and a hard-coded "mla_prefill_fwd" would give
+    # second op (decode, ``op="mla_decode_fwd"``), and a hard-coded "mla_prefill_fwd" would give
     # two different ops the same selection key.
     return make_kernel_id(req, candidate, spec, op=req.op)
 
@@ -133,9 +134,11 @@ __all__ = [
     "MLA_FEATURES",
     "MLA_REGISTRY",
     "MLARequest",
+    "MlaDecodePlan",
     "dispatch_mla",
     "dispatch_mla_all",
     "mla_candidates",
+    "mla_decode_plan",
     "mla_sweep_space",
     "num_q_blocks_for",
     "registered_mla_combos",

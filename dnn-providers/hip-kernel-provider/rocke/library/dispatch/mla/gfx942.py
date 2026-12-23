@@ -46,6 +46,7 @@ from .common import (
     _request_errors,
     _selector_matches,
     num_q_blocks_for,
+    resolve_num_cus,
 )
 
 
@@ -99,17 +100,7 @@ def _resolve_num_cus(req: MLARequest) -> int:
     device -- but only when the build box is the requested arch, so a
     cross-compile never bakes another part's count into the kernel.
     """
-    n = int(req.num_cus)
-    if n > 0:
-        return n
-    try:
-        from rocke.runtime.hip_module import get_device_arch, get_device_num_cus
-
-        if (get_device_arch() or "").split(":")[0] == req.arch.split(":")[0]:
-            return int(get_device_num_cus() or 0)
-    except Exception:
-        pass
-    return 0
+    return resolve_num_cus(req.arch, req.num_cus)
 
 
 def _num_xcds(num_cus: int) -> int:

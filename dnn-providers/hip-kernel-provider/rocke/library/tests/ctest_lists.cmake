@@ -768,18 +768,28 @@ rocke_library_pytest_entry(rocke_library_dsa_pytest
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library MLA CPU tests (no GPU required): kernel lowering/admission, dispatch
-# wiring, the IR golden, the fp32 oracle, the benchmark shape loader, the
+# wiring (prefill and decode), the decode plan and shared module, the IR goldens, the
+# fp32 oracles, the benchmark shape loader, the
 # shared read-ahead helper, and the compile-test skip policy. The prefill
 # occupancy / agpr_acc guards compile through comgr and read the code object
 # with llvm-objdump, so the entry also takes the compiler environment; with it
 # they fail rather than skip, and the skip-policy tests check that they do. Same
 # PYTHONPATH contract as the conv entry above; the staged library tree carries
 # kernels/mla, dispatch/mla, builders/mla, benchmarks/common/mla_shapes.py and
-# tests/golden/mla_prefill_gfx942_ir_sha256.json.
+# tests/golden/mla_prefill_gfx942_ir_sha256.json, mla_decode_ir_sha256.json.
 set(_ROCKE_LIBRARY_MLA_TESTS
     "test_mla_prefill_gfx942.py"
     "dispatch/mla/test_mla_prefill_gfx942_wiring.py"
     "test_mla_prefill_gfx942_golden.py"
+    "test_mla_decode_common.py"
+    "test_mla_decode_gfx942.py"
+    "test_mla_decode_merge.py"
+    "test_mla_decode_streamk.py"
+    "test_mla_decode_golden.py"
+    "dispatch/mla/test_mla_decode_dispatch.py"
+    "dispatch/mla/test_mla_decode_split_rule.py"
+    "dispatch/mla/test_mla_decode_route_rule.py"
+    "test_mla_decode_gfx950.py"
     "test_mla_reference.py"
     "test_mla_benchmark_shapes.py"
     "test_read_ahead.py"
@@ -924,7 +934,7 @@ endif()
 # C++ paths:
 #
 #   test_attention_ir_cpp_parity.py and test_gdn_decode_ir_cpp_parity.py lower
-#   the attention, lightning-indexer, MLA prefill and GDN/KDA decode kernels
+#   the attention, lightning-indexer, MLA prefill, MLA decode and GDN/KDA decode kernels
 #   with both engines and compare the LLVM IR byte for byte. Their C++ side is
 #   the shared engine (librocke, through rocke.core.native_engine), which a
 #   Linux provider build installs beside the rocke package, so they run in CI.
@@ -1158,6 +1168,12 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_kda_chunkwise_gfx950_numeric.py"
     "test_kda_gdn_gfx950_numeric.py"
     "test_mla_prefill_gfx942_numeric.py"
+    "test_mla_decode_gfx942_numeric.py"
+    "test_mla_decode_common_numeric.py"
+    "test_mla_decode_merge_numeric.py"
+    "test_mla_decode_streamk_numeric.py"
+    "test_mla_decode_runner_numeric.py"
+    "test_mla_decode_gfx950_numeric.py"
     "test_wmma_fmha_fwd_v2_numeric.py"
     "test_wmma_fmha_fwd_v2_features.py"
     "test_wmma_fmha_decode_numeric.py"

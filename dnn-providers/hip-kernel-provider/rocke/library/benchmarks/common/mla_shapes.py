@@ -17,7 +17,9 @@ expands per head. A single ``head_size`` cannot describe that, which is exactly
 why the note says a new shape type is the concrete change.
 
 Placed in ``benchmarks/common/`` rather than beside the prefill driver because
-the decode shape file has the same schema and will want the same loader.
+the decode shape files (``mla_decode_absorbed_shapes.json``: the absorbed-query
+decode shapes, latent widths in ``mla_geometry``) have the same schema and read
+through the same loader.
 """
 
 from __future__ import annotations
@@ -109,8 +111,13 @@ class MLAShape:
         causal: bool = True,
         num_kv_blocks: int | None = None,
         absorbed_query: bool = False,
+        op: str = "mla_prefill_fwd",
+        num_cus: int = 0,
     ):
         """Build the dispatcher request for this shape.
+
+        ``op`` names the operator (``"mla_decode_fwd"`` for the decode shapes) and
+        ``num_cus`` the device CU count (0: the live device's).
 
         ``num_kv_blocks`` is the paged KV pool size (``c_kv.shape[0]``); a
         caller holding the tensors passes it, otherwise it defaults to the
@@ -140,6 +147,8 @@ class MLAShape:
                 self.num_kv_blocks if num_kv_blocks is None else int(num_kv_blocks)
             ),
             absorbed_query=absorbed_query,
+            op=op,
+            num_cus=num_cus,
         )
 
 

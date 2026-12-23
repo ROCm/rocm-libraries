@@ -162,6 +162,7 @@ be smaller than 2 GiB.
 | tiled 3D `kv_layout="strided"` | ✅ | ✅ | ❌ | non-paged Sq=1, fp16/bf16 D64/128/256, aligned unit-D KV views; existing tiled segment/reduce pipeline |
 | tiled 2D/3D `use_attn_bias=True` | ❌ | ✅ | ❌ | f32 additive bias only, added as `bias * log2e` to the log2-domain score; every gfx950 tiled geometry except the non-transposed wide32 2D path (see `dispatch.attention.gfx950_unified._variant_features`) |
 | `mla_prefill_fwd` | ✅ | ❌ | ❌ | bf16 only; paged compressed KV, `W_UK` absorbed into the query and `W_UV` applied in the epilogue (the latent KV is never expanded). Takes an already projected, RoPE-rotated query. Lives in `library/kernels/mla/`, dispatched by the separate `dispatch.mla` registry (not `dispatch.attention`). gfx950 is a later phase. |
+| `mla_decode_fwd` | ✅ | ✅ | ❌ | bf16 only; weight-absorbed decode: the absorbed query (`[B, H, 576]`, one token per sequence), a latent KV of 576 columns (512 nope + 64 rope) gathered by `kv_indices` at page size 1, output 512 wide plus the natural-log LSE; H = 64 or 128. Two routes, chosen by the dispatch plan: split-KV with a merge kernel, and a persistent stream-K walk with a merge for rows that cross workgroups. bf16 partials, a lazy rescale threshold, and non-temporal KV loads for large pools on gfx942. Lives in `library/kernels/mla/`, dispatched by the `dispatch.mla` registry (op `mla_decode_fwd`). |
 
 ---
 

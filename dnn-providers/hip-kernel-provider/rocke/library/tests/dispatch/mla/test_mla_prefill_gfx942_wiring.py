@@ -153,13 +153,19 @@ class TestArchGating(unittest.TestCase):
                 self.assertIn(arch, why)
 
     def test_for_arch_serves_it_only_to_gfx942(self):
-        self.assertEqual(
-            [c.name for c in MLA_REGISTRY.for_arch("gfx942")],
-            [_NAME, _AGPR_NAME, _ROW16_NAME],
-        )
+        # The decode candidates (``mla_decode_fwd_*``, gfx942 and gfx950) share
+        # the registry; this is about the prefill ones.
+        def prefill(arch):
+            return [
+                c.name
+                for c in MLA_REGISTRY.for_arch(arch)
+                if c.name.startswith("mla_prefill")
+            ]
+
+        self.assertEqual(prefill("gfx942"), [_NAME, _AGPR_NAME, _ROW16_NAME])
         for arch in ("gfx950", "gfx1250"):
             with self.subTest(arch=arch):
-                self.assertEqual(MLA_REGISTRY.for_arch(arch), ())
+                self.assertEqual(prefill(arch), [])
 
     def test_no_candidate_admits_an_architecture_it_did_not_declare(self):
         for c in mla_candidates():

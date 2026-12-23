@@ -328,6 +328,59 @@ def test_mla_prefill_ir_cpp_python_byte_identity():
         pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
 
 
+def test_mla_decode_ir_cpp_python_byte_identity():
+    """Every MLA decode golden case (merge and main kernels), at every golden
+    flavor, lowers to identical IR through both engines. The decode family is
+    Python-only; the family-agnostic C++ lowerer must lower its serialized IR
+    byte-identically. Same outcome classification as the tests above."""
+    import pytest
+
+    try:
+        from rocke.core.backend import BackendCoverageGap, BackendError
+        from rocke.core.ir_golden import GOLDEN_FLAVORS
+        from rocke.helpers.compile import _lower_llvm_via_backend
+    except ImportError as e:  # pragma: no cover
+        pytest.skip(f"backend lowering unavailable: {e}")
+    import test_mla_decode_golden as decode
+
+    prev = os.environ.get("ROCKE_CPP_STRICT")
+    os.environ["ROCKE_CPP_STRICT"] = "1"
+    mism = []
+    gaps = []
+    compared = 0
+    try:
+        for flavor in GOLDEN_FLAVORS:
+            with decode._flavor_env(flavor):
+                for cid, (arch, build) in decode._cases().items():
+                    kernel = build()
+                    py = _lower_llvm_via_backend(
+                        kernel, arch=arch, backend="python", spec=None
+                    )
+                    try:
+                        cpp = _lower_llvm_via_backend(
+                            kernel, arch=arch, backend="cpp", spec=None
+                        )
+                    except BackendCoverageGap:
+                        gaps.append(f"{flavor}/{cid}")
+                        continue
+                    except BackendError as e:
+                        skip_without_cpp_engine(
+                            e, f"C++ engine not importable: {str(e)[:200]}"
+                        )
+                    compared += 1
+                    if py != cpp:
+                        mism.append(f"{flavor}/{cid}")
+    finally:
+        if prev is None:
+            os.environ.pop("ROCKE_CPP_STRICT", None)
+        else:
+            os.environ["ROCKE_CPP_STRICT"] = prev
+    assert not mism, "MLA decode cpp/python IR byte-mismatch:\n  " + "\n  ".join(mism)
+    assert compared, "no MLA decode case was compared"
+    if gaps:
+        pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
+
+
 def test_dsa_topk_ir_cpp_python_byte_identity():
     """Every DSA top-k golden case, at every golden flavor, lowers to identical
     IR through both engines. Same outcome classification as the tests above."""

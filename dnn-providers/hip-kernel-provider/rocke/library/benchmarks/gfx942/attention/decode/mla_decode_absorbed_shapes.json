@@ -1,0 +1,188 @@
+{
+ "_comment": "Absorbed-query MLA decode shapes for gfx942 (kernels/mla/mla_decode_gfx942.py, both routes: the plan picks): latent 512 + rope 64, one KV head, page size 1, seqlen_q=1. Same schema as the prefill shape files, read by benchmarks/common/mla_shapes.py (load_mla_shapes); MLAShape.to_request(op='mla_decode_fwd', absorbed_query=True) is the dispatch request. A specification of the shapes to time; it carries no measured numbers.",
+ "mla_geometry": {
+  "qk_nope_dim": 512,
+  "qk_rope_dim": 64,
+  "v_head_dim": 512,
+  "kv_lora_rank": 512,
+  "num_kv_heads": 1
+ },
+ "models": [
+  {
+   "model": "mla-absorbed-decode",
+   "block_size": 1,
+   "dtype": "bf16",
+   "regime": "decode",
+   "shapes": [
+    {
+     "label": "h128_b1_kv512",
+     "num_query_heads": 128,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h128_b1_kv2048",
+     "num_query_heads": 128,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h128_b1_kv8192",
+     "num_query_heads": 128,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h128_b1_kv32768",
+     "num_query_heads": 128,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    },
+    {
+     "label": "h128_b8_kv512",
+     "num_query_heads": 128,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h128_b8_kv2048",
+     "num_query_heads": 128,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h128_b8_kv8192",
+     "num_query_heads": 128,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h128_b8_kv32768",
+     "num_query_heads": 128,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    },
+    {
+     "label": "h128_b32_kv512",
+     "num_query_heads": 128,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h128_b32_kv2048",
+     "num_query_heads": 128,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h128_b32_kv8192",
+     "num_query_heads": 128,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h128_b32_kv32768",
+     "num_query_heads": 128,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    },
+    {
+     "label": "h64_b1_kv512",
+     "num_query_heads": 64,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h64_b1_kv2048",
+     "num_query_heads": 64,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h64_b1_kv8192",
+     "num_query_heads": 64,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h64_b1_kv32768",
+     "num_query_heads": 64,
+     "batch": 1,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    },
+    {
+     "label": "h64_b8_kv512",
+     "num_query_heads": 64,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h64_b8_kv2048",
+     "num_query_heads": 64,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h64_b8_kv8192",
+     "num_query_heads": 64,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h64_b8_kv32768",
+     "num_query_heads": 64,
+     "batch": 8,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    },
+    {
+     "label": "h64_b32_kv512",
+     "num_query_heads": 64,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 512
+    },
+    {
+     "label": "h64_b32_kv2048",
+     "num_query_heads": 64,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 2048
+    },
+    {
+     "label": "h64_b32_kv8192",
+     "num_query_heads": 64,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 8192
+    },
+    {
+     "label": "h64_b32_kv32768",
+     "num_query_heads": 64,
+     "batch": 32,
+     "seqlen_q": 1,
+     "seqlen_k": 32768
+    }
+   ]
+  }
+ ]
+}
