@@ -228,7 +228,8 @@ RppStatus rppt_log(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr
                    RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::LogSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::LogSpec>(views, handle.GetBatchSize(),
+                                                    srcGenericDescPtr, dstGenericDescPtr));
     return rpp::dispatch_dtypes<rpp::LogSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
@@ -253,7 +254,8 @@ RppStatus rppt_log1p(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppP
                      RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::Log1pSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::Log1pSpec>(views, handle.GetBatchSize(),
+                                                    srcGenericDescPtr, dstGenericDescPtr));
     return rpp::dispatch_dtypes<rpp::Log1pSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);

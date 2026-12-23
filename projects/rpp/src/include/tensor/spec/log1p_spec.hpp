@@ -25,12 +25,16 @@ SOFTWARE.
 #ifndef RPP_LOG1P_SPEC_HPP
 #define RPP_LOG1P_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "nd_check.hpp"
 
 namespace rpp {
 
 struct Log1pSpec {
     static constexpr auto supported = configs(config(src(DTypes{I16}), dst(DTypes{F32})));
+
+    static RppStatus check(const DescView*, RpptGenericDescPtr src, RpptGenericDescPtr dst) {
+        return nd_unary_check(src, dst);
+    }
 };
 
 }  // namespace rpp

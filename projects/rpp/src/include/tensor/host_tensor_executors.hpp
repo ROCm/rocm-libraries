@@ -43,21 +43,10 @@ RppStatus arithmetic_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
 
 // -------------------- log_generic --------------------
 
-RppStatus log_generic_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                  Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                  Rpp32u* roiTensor, rpp::Handle& handle);
-
-RppStatus log_generic_host_tensor(Rpp8s* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                  Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                  Rpp32u* roiTensor, rpp::Handle& handle);
-
-RppStatus log_generic_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                  Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                  Rpp32u* roiTensor, rpp::Handle& handle);
-
-RppStatus log_generic_host_tensor(Rpp16f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                  Rpp16f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                  Rpp32u* roiTensor, rpp::Handle& handle);
+template <typename T, typename D>
+RppStatus log_generic_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, D* dstPtr,
+                                  RpptGenericDescPtr dstGenericDescPtr, Rpp32u* roiTensor,
+                                  rpp::Handle& handle);
 
 // -------------------- log1p --------------------
 
