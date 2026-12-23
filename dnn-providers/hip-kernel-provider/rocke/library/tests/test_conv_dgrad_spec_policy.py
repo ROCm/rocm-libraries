@@ -435,6 +435,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
         fields = dataclasses.asdict(off)
         for name in (
             "ws_replicas",
+            "ws_store",
             "prefetch_addr",
             "prefetch_global_regs",
             "patch",
