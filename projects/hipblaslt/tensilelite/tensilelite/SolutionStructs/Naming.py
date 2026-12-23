@@ -370,10 +370,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("A2APeerGroups")
 
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
-    if state.get("LDSSegmentBRotate", 0):
-      requiredParametersTemp.add("LDSSegmentBRotate")
-    else:
-      requiredParametersTemp.discard("LDSSegmentBRotate")
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state.get(_rotateKey, 0):
+        requiredParametersTemp.add(_rotateKey)
+      else:
+        requiredParametersTemp.discard(_rotateKey)
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:
@@ -404,8 +405,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.discard(_scalar)
 
     # Same rule for the split, whose scalar is the BOOL that only an equal 0/1 pair can spell;
-    # an equal pair of any other factor has no scalar spelling and keeps the pair.
-    _sa, _sb = int(state.get("TDMSplitA", 0) or 0), int(state.get("TDMSplitB", 0) or 0)
+    # an equal pair of any other factor has no scalar spelling and keeps the pair.  An unresolved
+    # -1 (the LoopModelAutoSelect default) splits nothing, so it spells like 0.
+    _sa = max(0, int(state.get("TDMSplitA", 0) or 0))
+    _sb = max(0, int(state.get("TDMSplitB", 0) or 0))
     if _sa == _sb and _sa in (0, 1):
       requiredParametersTemp.add("TDMSplit")
       requiredParametersTemp.discard("TDMSplitA")
@@ -420,6 +423,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.add(_registerParam)
       else:
         requiredParametersTemp.discard(_registerParam)
+
+    # The search writes what it picked into the solution, so the switch names nothing.
+    requiredParametersTemp.discard("LoopModelAutoSelect")
 
     # Same rule for the LoopModel knobs: UseLoopModel=False is every shipped kernel, and the
     # traversal order only exists on that path, so neither is named off it.

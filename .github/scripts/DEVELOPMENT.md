@@ -44,12 +44,16 @@ from the standard library plus the packages above.
 │   ├── ci_utils.py                     ← retry, path matching, GITHUB_OUTPUT helpers
 │   ├── config_loader.py                ← loads/validates repos-config.json
 │   ├── github_cli_client.py            ← GitHub REST API wrapper (reads GH_TOKEN)
+│   ├── mirror_git.py                   ← shared clone, stage, commit, and push operations
+│   ├── mirror_state.py                 ← durable per-destination state branch
 │   ├── repo_config_model.py            ← Pydantic model for repos-config.json entries
+│   ├── verified_mirror.py              ← tree observation and cursor transitions
 │   │
 │   ├── # Mirror sync (monorepo → sub-repos)
 │   ├── pr_detect_changed_subtrees.py   ← changed subtrees + destination matrix
 │   ├── pr_merge_sync_patches.py        ← generate patch + push one destination
 │   ├── pr_merge_sync_push_range.py     ← plan and run ordered destination queues
+│   ├── pr_merge_sync_reconcile.py      ← bootstrap, retry, or explicitly repair state
 │   │
 │   ├── # TheRock / multi-arch CI
 │   ├── component_ci.py                 ← per-component CI trigger flags
@@ -66,9 +70,13 @@ from the standard library plus the packages above.
 │   ├── get_changed_projects.py         ← git-diff → validated changed project list
 │   │
 │   └── tests/
+│       ├── test_github_cli_client.py
+│       ├── test_mirror_state.py
 │       ├── test_pr_detect_changed_subtrees.py
 │       ├── test_pr_merge_sync_patches.py
-│       └── test_pr_merge_sync_push_range.py
+│       ├── test_pr_merge_sync_push_range.py
+│       ├── test_pr_merge_sync_reconcile.py
+│       └── test_verified_mirror.py
 │
 ├── repos-config.json                   ← subtree → sub-repo mapping (read by config_loader)
 └── requirements.txt                    ← pydantic, pytest, requests
@@ -82,8 +90,9 @@ from the standard library plus the packages above.
 
 | Workflow file | Script(s) invoked |
 |---|---|
-| `pr-merge-sync-patches.yml` | `pr_merge_sync_push_range.py`, `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
-| `pr-merge-sync-patches-manual.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py` |
+| `pr-merge-sync-patches.yml` | `pr_merge_sync_push_range.py`, `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py`, `mirror_git.py`, `mirror_state.py`, `verified_mirror.py` |
+| `pr-merge-sync-patches-manual.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py`, `mirror_git.py` |
+| `pr-merge-sync-reconcile.yml` | `pr_merge_sync_reconcile.py`, `pr_merge_sync_push_range.py`, `mirror_git.py`, `mirror_state.py`, `verified_mirror.py` |
 | `component-ci.yml` | `component_ci.py` |
 | `hipdnn-superbuild-ci.yml` | `check_wheel_freshness.py` |
 | `labeler.yml` / `pr-org-label.yml` | `apply-labels.py`, `collect-labels.py`, `pr_category_label.py` |
@@ -111,9 +120,9 @@ pytest tests/test_pr_merge_sync_patches.py -v
 Each test file puts `.github/scripts/` on `sys.path` itself, so `pytest .`
 works locally without any extra setup.
 
-On pull-request and push events, the `pre-commit` workflow runs the three mirror
+On pull-request and push events, the `pre-commit` workflow runs the seven mirror
 test modules whenever a change touches the mirror scripts, their tests,
-repository configuration, dependencies, either mirror workflow, or
+repository configuration, dependencies, any mirror workflow, or
 `pre-commit.yml` itself. Run the same scoped suite locally before pushing so
 failures do not wait for CI.
 
@@ -188,9 +197,17 @@ artifact, then recovers each queue from that manifest and the completed worker
 results. A missing, unreadable, failed, or cancelled worker retains its planned
 start; only one explicitly successful worker advances to the planned tip.
 Matrix jobs use short display names, run under destination-specific concurrency,
-and synchronize commits oldest-first. A failed destination retries its own range
-without delaying or moving another destination's checkpoint. The first matrix
-run bootstraps from the nearest successful legacy workflow job.
+and synchronize commits oldest-first. Destinations with
+`verify_tree_parity: true` read their cursor from a dedicated
+`rocm-libraries-mirror-state` branch after bootstrap. The worker advances that
+cursor only after the destination root tree equals the authoritative source
+subtree tree. Before a verified state exists, the planner emits an explicit
+bootstrap worker using the destination's legacy checkpoint; it catches up any
+pending source work, proves exact parity, and writes the first durable cursor.
+A blocked or unreadable verified state emits a failing destination worker rather
+than silently disappearing from a green workflow. `fail-fast: false` allows
+legacy mirrors to continue. Scheduled or manual reconciliation retries blocked
+state from its previous verified cursor.
 `pr_detect_changed_subtrees.py` rejects an unmerged manual-rerun input before
 it emits the one-worker-per-destination matrix. A merged pull request with no
 auto-push destination remains a valid empty plan. The manual workflow uses the
@@ -200,8 +217,8 @@ publication cannot race and one failed manual target cannot cancel another.
 The planner supports one-commit squash merges into `develop`. It requires each
 first-parent source commit to map exactly to one merged pull request and rejects
 multi-commit rebase merges rather than skipping or guessing their identity. If
-repository settings permit rebase merges, affected destinations fail closed;
-AICK-3692 tracks disabling that merge strategy or implementing explicit support.
+repository settings permit rebase merges, affected destinations fail closed.
+Repository policy must disable that merge strategy or add explicit support.
 
 Automatic and manual workers intentionally share a destination concurrency
 group to prevent simultaneous publication. GitHub may replace a pending worker
@@ -211,11 +228,12 @@ run remains visibly cancelled and can be rerun; a running worker is not cancelle
 
 ### Blast radius
 
-The mirror tooling is shared infrastructure, not CK-specific code.
-`repos-config.json` currently enables automatic subtree pushes for 22
-destinations. Source-message, validation, patch, and publication changes apply
-to every enabled destination touched by a source pull request; this tooling does
-not implicitly enable or disable any target.
+The mirror tooling remains generic shared infrastructure. Configuration enables
+automatic subtree pushes for 22 destinations, but currently opts only
+`projects/composablekernel` into durable tree verification. Other destinations
+retain their legacy queues and can adopt verified state after their owners
+coordinate repair and establish an exact baseline. CK state or reconciliation
+failure never suppresses another destination's plan.
 
 Manual reruns also discover every affected auto-push destination. Their matrix
 workers are independent and capped at 20 concurrent jobs, so destinations that
@@ -265,6 +283,13 @@ python .github/scripts/pr_merge_sync_push_range.py \
   --before <push-before-sha> \
   --after <push-after-sha> \
   --dry-run --debug
+
+# Inspect CK bootstrap, reconciliation, or an explicit repair without writing
+python .github/scripts/pr_merge_sync_reconcile.py \
+  --repo ROCm/rocm-libraries \
+  --subtree projects/composablekernel \
+  --source-tip <develop-sha> \
+  --dry-run --debug
 ```
 
 Use an already-merged PR or pushed range. The commits must be available in the
@@ -291,6 +316,30 @@ git format-patch -1 "$MERGE_SHA" --relative=projects/mylib \
 git clone /tmp/test-subrepo.git /tmp/test-apply
 git -C /tmp/test-apply apply /tmp/mylib.patch
 ```
+
+#### Verified CK reconciliation
+
+`pr-merge-sync-reconcile.yml` runs daily for configured verified destinations.
+An authorized manual dispatch can select one destination, but the workflow never
+exposes authoritative tree repair. The CLI retains an explicit `--repair-tree`
+plus `--repair-reason` path for a CK-approved operator credential; do not wire it
+to Actions until a protected environment requires CK-owner approval. Bootstrap
+records a healthy cursor only from exact tree equality; a mismatch without a
+prior cursor requires that controlled repair path.
+
+State is stored at `.rocm-libraries/mirror-state.json` on the destination's
+parentless `rocm-libraries-mirror-state` branch; the branch contains only state
+history, not a copy of destination source. Before rollout, the destination owner
+must protect this branch from force-push and deletion and restrict writes to the
+mirroring App and designated administrators. State reads independently prove
+that the stored source cursor, source tree, mirror commit, and mirror tree still
+match before trusting the cursor.
+
+A target push precedes parity verification, and parity verification precedes the
+state write. If the state write fails, the old cursor remains authoritative and
+exact provenance makes the retry idempotent. State-branch pushes may trigger
+repository workflows whose branch filters include all branches; destination
+owners should exclude the state branch from product builds.
 
 #### Manual workflow re-trigger (nearest thing to a staging run)
 
