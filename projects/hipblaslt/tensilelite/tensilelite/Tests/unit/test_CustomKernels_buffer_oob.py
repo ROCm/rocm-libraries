@@ -226,11 +226,13 @@ _VOP1_MOV_LITERAL_MASK, _VOP1_MOV_LITERAL = 0xFE01FFFF, 0x7E0002FF
 
 @functools.lru_cache(maxsize=None)
 def generator_buffer_oob():
+    from tensilelite.Common.Constants import BUFFER_OOB
+
     spec = importlib.util.find_spec("tensilelite.KernelWriterAssembly")
     source = pathlib.Path(spec.origin).read_text(encoding="utf-8")
-    match = re.search(r'ValueSet\(\s*"BufferOOB"\s*,\s*(0x[0-9a-fA-F]+|\d+)', source)
+    match = re.search(r'ValueSet\(\s*"BufferOOB"\s*,\s*BUFFER_OOB\b', source)
     assert match, "KernelWriterAssembly.py no longer emits BufferOOB through ValueSet"
-    return int(match.group(1), 0)
+    return BUFFER_OOB
 
 
 def _encoded_words(text):

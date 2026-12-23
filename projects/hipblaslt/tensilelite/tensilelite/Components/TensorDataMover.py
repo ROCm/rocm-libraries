@@ -1,4 +1,4 @@
-from ..Component import TensorDataMover
+from ..Component import Component, TensorDataMover
 from ..Common.DataType import DataType
 from ..Common import INDEX_CHARS
 from .TDMFuse import tdmWaveComponents
@@ -52,6 +52,10 @@ class TensorDataMoverLoad(TensorDataMover):
         Emitted as a branch to keep the GSUC==0 case free of the division.
         """
         mod = Module("TDM GSU iter offset")
+        start = Component.GSU.find(writer).splitStartSgpr(writer, kernel)
+        if start is not None:
+            mod.add(SMovB32(sgpr(dstSgpr), sgpr(start), "gsuIterOffset = GSU split start"))
+            return mod
         gsucLabel    = Label(writer.labels.getNameInc(f"TDM_GSUC_{tc}"), "")
         gsucLabelEnd = Label(writer.labels.getNameInc(f"TDM_GSUC_{tc}_End"), "")
         mod.add(SAndB32(sgpr(dstSgpr), sgpr("GSU"), hex(0x8000), "SCC = (GSUC == 1) ?"))

@@ -32,6 +32,7 @@ from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
 from ..Common.Utilities import isSubtileSwizzledTensor
 from ..Common.DebugInstrMask import keepInstrComment
+from ..Common.Constants import BUFFER_OOB
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
 from .WorkAssignment import QueuePartition, StaticPartition, \
@@ -661,18 +662,8 @@ class StreamK(TileProcessingStrategy):
             return 1
         return kernel["MatrixInstM"] if tc == "A" else kernel["MatrixInstN"]
 
-    def shiftSrd(self, writer, srdIdx) -> Module:
-      module = Module("shiftSrd")
-      if writer.states.version[:2] == (12, 5):
-        with writer.allocTmpSgpr(1, tag="shiftSrd_tmpSgprRes") as stmpRes:
-          module.addComment("Shift num records for gfx125x")
-          module.add(SAndB32(sgpr(stmpRes.idx), sgpr(srdIdx+2), 0x7F))
-          module.add(SLShiftLeftB32(sgpr(stmpRes.idx), 25, sgpr(stmpRes.idx)))
-          module.add(SAndB32(sgpr(srdIdx+1), sgpr(srdIdx+1), 0x1FFFFFF))
-          module.add(SOrB32(sgpr(srdIdx+1), sgpr(srdIdx+1), sgpr(stmpRes.idx)))
-          module.add(SLShiftRightB32(sgpr(srdIdx+2), 7, sgpr(srdIdx+2)))
-
-      return module
+    def shiftSrd(self, writer, srdIdx, numRecords=None) -> Module:
+      return writer.shiftSrdByIdx(srdIdx, numRecords=numRecords)
 
 
     def _skv(self, writer, name):
@@ -1912,7 +1903,7 @@ class StreamK(TileProcessingStrategy):
         module.add(SMovB64(dst=sgpr("SrdWS", 2), src=sgpr("AddressWS", 2)))
         module.add(SMovB32(dst=sgpr("SrdWS+2"), src="BufferOOB"))
         module.add(SMovB32(dst=sgpr("SrdWS+3"), src="Srd127_96"))
-        module.add(writer.shiftSrd("WS"))
+        module.add(writer.shiftSrd("WS", numRecords=BUFFER_OOB))
 
         tmpLocal = None
         if tmpSgpr == None:
@@ -2346,7 +2337,7 @@ class StreamK(TileProcessingStrategy):
         module.add(SMovB64(dst=sgpr(tmpSgprBuffer, 2), src=sgpr("AddressFlags", 2)))
         module.add(SMovB32(dst=sgpr(tmpSgprBuffer+2), src="BufferOOB"))
         module.add(SMovB32(dst=sgpr(tmpSgprBuffer+3), src="Srd127_96"))
-        module.add(self.shiftSrd(writer, tmpSgprBuffer))
+        module.add(self.shiftSrd(writer, tmpSgprBuffer, numRecords=BUFFER_OOB))
         module.add(memOrder.preVolatileVmem(writer, comment="drain xnacks before volatile VMEM store"))
         laneCount = writer.states.laneSGPRCount
         with writer.allocTmpSgpr(laneCount, alignment=laneCount,
@@ -2389,7 +2380,7 @@ class StreamK(TileProcessingStrategy):
         module.add(SMovB64(dst=sgpr(tmpSgprBuffer, 2), src=sgpr("AddressFlags", 2)))
         module.add(SMovB32(dst=sgpr(tmpSgprBuffer+2), src="BufferOOB"))
         module.add(SMovB32(dst=sgpr(tmpSgprBuffer+3), src="Srd127_96"))
-        module.add(self.shiftSrd(writer, tmpSgprBuffer))
+        module.add(self.shiftSrd(writer, tmpSgprBuffer, numRecords=BUFFER_OOB))
         module.add(memOrder.preVolatileVmem(writer, comment="drain xnacks before volatile VMEM load"))
         module.add(BufferLoadB32(dst=dst, vaddr=vgpr(tmpVgprOff), saddr=sgpr(tmpSgprBuffer, 4), soffset=soffset,
                                  mubuf=memOrder.flagBufferMubuf(),

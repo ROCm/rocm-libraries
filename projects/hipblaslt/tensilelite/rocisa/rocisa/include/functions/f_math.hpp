@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 
 namespace {
@@ -1047,4 +1048,166 @@ namespace rocisa
         }
         return module;
     }
+
+    ///////////////////////////////////////
+    // Prologue math, one function for every target. Where isStinkyTofuTarget() holds, the
+    // short sequence comes from stinkytofu/codegen/ScalarMath.hpp; elsewhere it is the
+    // sequence the kernel writers emit today. StinkyTofu checks the generation-time
+    // conditions for every target; the aliasing rules below cover both sequences.
+    ///////////////////////////////////////
+
+    // True when the current kernel's ISA (rocIsa::setKernel) has a StinkyTofu pipeline.
+    bool isStinkyTofuTarget();
+
+    // q = ceil(n / divisor); UInt31: n <= 2^32 - divisor. tmpSgprRes: 1 SGPR, not q; when
+    // divisor is not a power of two 2 SGPRs, neither q nor n. q must not be n. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticCeilDivideUInt31(const std::shared_ptr<RegisterContainer>& qReg,
+                                     const std::shared_ptr<RegisterContainer>& nReg,
+                                     int                                       divisor,
+                                     const ContinuousRegister&                 tmpSgprRes);
+
+    // q = n / divisor and, with doRemainder, r = n % divisor; UInt32: exact for every n.
+    // Old targets keep today's scalarStaticDivideAndRemainder (exact below its magic's limit,
+    // divisor < 2^31). tmpSgprRes: 2 SGPRs, neither q nor n; with doRemainder q must not be n
+    // and r must not be q. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticDivideUInt32(const std::shared_ptr<RegisterContainer>& qReg,
+                                 const std::shared_ptr<RegisterContainer>& rReg,
+                                 const std::shared_ptr<RegisterContainer>& nReg,
+                                 uint32_t                                  divisor,
+                                 const ContinuousRegister&                 tmpSgprRes,
+                                 bool                                      doRemainder);
+
+    // q = ceil(n / divisor); UInt32 as scalarStaticDivideUInt32. Old targets keep today's
+    // divide into q and r, then + (r > 0), nested as calculateWG has it: add with appendModule.
+    // r and tmpSgprRes (2 SGPRs) must not hold q or n; q must not be n. Clobbers SCC, r and
+    // tmpSgprRes.
+    std::shared_ptr<Module>
+        scalarStaticCeilDivideUInt32(const std::shared_ptr<RegisterContainer>& qReg,
+                                     const std::shared_ptr<RegisterContainer>& nReg,
+                                     uint32_t                                  divisor,
+                                     const std::shared_ptr<RegisterContainer>& rReg,
+                                     const ContinuousRegister&                 tmpSgprRes);
+
+    // SCC = (wg + 1) * macroTile > size; UInt31: wg < nwg = ceil(size / macroTile) and
+    // size <= 2^32 - macroTile. tmpSgprRes: 2 SGPRs, 4 when macroTile is not a power of
+    // two; none of them may be wg, nwg or size. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticIsEdgeTileUInt31(const ContinuousRegister&                 tmpSgprRes,
+                                     const std::shared_ptr<RegisterContainer>& wgReg,
+                                     const std::shared_ptr<RegisterContainer>& nwgReg,
+                                     const std::shared_ptr<RegisterContainer>& sizeReg,
+                                     int                                       macroTile);
+
+    // As scalarStaticIsEdgeTileUInt31 with wg * macroTile already in wgTimesMtReg.
+    std::shared_ptr<Module> scalarStaticIsEdgeTileFromOffsetUInt31(
+        const ContinuousRegister&                 tmpSgprRes,
+        const std::shared_ptr<RegisterContainer>& wgTimesMtReg,
+        const std::shared_ptr<RegisterContainer>& wgReg,
+        const std::shared_ptr<RegisterContainer>& nwgReg,
+        const std::shared_ptr<RegisterContainer>& sizeReg,
+        int                                       macroTile);
+
+    // SCC = (wg + 1) * macroTile > size; UInt32: exact for every 32-bit size and wg <
+    // ceil(size / macroTile). Old targets keep KernelWriterAssembly.checkIsEdge's test, exact
+    // when nwg = ceil(size / macroTile): rem = size % macroTile ; wg >= nwg-1 ? rem : 0
+    // (lastWgComment on that compare) ; remCompare, the caller's SCC = rem > 0 with rem in
+    // tmpSgprRes.idx; macroTile < 2^31. tmpSgprRes: 2 SGPRs, 4 when macroTile is not a power
+    // of two; none of them may be wg, nwg or size. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticIsEdgeTileUInt32(const ContinuousRegister&                 tmpSgprRes,
+                                     const std::shared_ptr<RegisterContainer>& wgReg,
+                                     const std::shared_ptr<RegisterContainer>& nwgReg,
+                                     const std::shared_ptr<RegisterContainer>& sizeReg,
+                                     uint32_t                                  macroTile,
+                                     const std::string&                        lastWgComment,
+                                     const std::shared_ptr<Module>&            remCompare);
+
+    // dst = q*g + min(g, r): first item of group g when q = N / G, r = N % G. Exact mod
+    // 2^32. dst may be q, not r or g; tmp must not be q, r, g or dst. Clobbers SCC.
+    std::shared_ptr<Module> scalarEvenSplitStart(const std::shared_ptr<RegisterContainer>& dstReg,
+                                                 const std::shared_ptr<RegisterContainer>& qReg,
+                                                 const std::shared_ptr<RegisterContainer>& rReg,
+                                                 const std::shared_ptr<RegisterContainer>& gReg,
+                                                 const std::shared_ptr<RegisterContainer>& tmpReg);
+
+    // dst = q + (g < r): item count of group g. Exact mod 2^32. tmp must not be q, r or g.
+    // comment: old targets' comment on tmp = q + 1. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
+                             const std::shared_ptr<RegisterContainer>& qReg,
+                             const std::shared_ptr<RegisterContainer>& rReg,
+                             const std::shared_ptr<RegisterContainer>& gReg,
+                             const std::shared_ptr<RegisterContainer>& tmpReg,
+                             const std::string&                        comment = "tmp<-numIterMyWg+1");
+
+    // dst = w*stride + ((w*stride) / padBlock)*padSize + constOffset, for w*stride < 2^32; no
+    // padding when padBlock or padSize is 0. tmp must not be dst. A padBlock that is not a
+    // power of two needs divideTmpSgprRes (2 SGPRs, neither dst nor tmp); old targets keep
+    // today's magic divide there. comment: old targets' comment on w * stride. Clobbers SCC.
+    std::shared_ptr<Module> scalarStaticPaddedOffset(
+        const std::shared_ptr<RegisterContainer>& dstReg,
+        const std::shared_ptr<RegisterContainer>& wReg,
+        int                                       stride,
+        int                                       padBlock,
+        int                                       padSize,
+        int                                       constOffset,
+        const std::shared_ptr<RegisterContainer>& tmpReg,
+        const std::string&                        comment,
+        const std::optional<ContinuousRegister>&  divideTmpSgprRes = std::nullopt);
+
+    // VGPR dst = (src / divisor) * multiplier, which `today` (the call site's own sequence)
+    // computes on every target. Where StinkyTofu runs and multiplier == divisor, a power of
+    // two, this is src & ~(divisor - 1), one v_and_b32; otherwise `today` is returned.
+    std::shared_ptr<Module> vectorStaticAlignDown(const std::shared_ptr<RegisterContainer>& dstReg,
+                                                  const std::shared_ptr<RegisterContainer>& srcReg,
+                                                  int                            divisor,
+                                                  int                            multiplier,
+                                                  const std::shared_ptr<Module>& today);
+
+    // dst = src >> 16, the high half of a packed pair. Old targets keep today's
+    // s_and_b32 dst, src, 0xffff0000 (with comment) ; s_lshr_b32 dst, dst, 0x10. dst may be
+    // src. Clobbers SCC.
+    std::shared_ptr<Module> scalarHigh16(const std::shared_ptr<RegisterContainer>& dstReg,
+                                         const std::shared_ptr<RegisterContainer>& srcReg,
+                                         const std::string&                        comment = "");
+
+    // dst = n % divisor, divisor a power of two; UInt32: exact for every n. Old targets keep
+    // today's n - ((n >> k) << k), the comment on the subtract. dst must not be n. Clobbers
+    // SCC.
+    std::shared_ptr<Module>
+        scalarStaticRemainderUInt32(const std::shared_ptr<RegisterContainer>& dstReg,
+                                    const std::shared_ptr<RegisterContainer>& nReg,
+                                    uint32_t                                  divisor,
+                                    const std::string&                        comment = "");
+
+    // dst = n / groups + (g < n % groups): items of group g when n items are dealt round
+    // robin over `groups` groups, a power of two. Exact for every n and g. Old targets keep
+    // the per-queue count of DynamicWorkQueue's fetch, the comment on the remainder. dst
+    // must not be n or g; tmp must not be dst, n or g. Clobbers SCC and tmp.
+    std::shared_ptr<Module>
+        scalarStaticEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
+                                   const std::shared_ptr<RegisterContainer>& nReg,
+                                   const std::shared_ptr<RegisterContainer>& gReg,
+                                   uint32_t                                  groups,
+                                   const std::shared_ptr<RegisterContainer>& tmpReg,
+                                   const std::string&                        comment = "");
+
+    // Queue select of a dynamic work-queue fetch over `queues` round-robin queues, a power of
+    // two; workgroup rank fetches from queue q = rank % queues. The caller's `select` sets
+    // address = base + q * stride and bound = the wrap bound of q's counter (its items + its
+    // workgroups - 1), the atomic fetches a count c from the returned address into bound, and
+    // the caller's `item` makes bound the item c * queues + q. Returns (select, address, item).
+    // Where StinkyTofu runs with one queue, q is 0 for every rank: returns StinkyTofu's
+    // bound = total + grid - 1, base and an empty item; q, address and the counts are not set.
+    std::tuple<std::shared_ptr<Module>, std::shared_ptr<RegisterContainer>, std::shared_ptr<Module>>
+        scalarStaticQueueSelect(const std::shared_ptr<Module>&            select,
+                                const std::shared_ptr<RegisterContainer>& addressReg,
+                                const std::shared_ptr<Module>&            item,
+                                const std::shared_ptr<RegisterContainer>& baseReg,
+                                const std::shared_ptr<RegisterContainer>& boundReg,
+                                const std::shared_ptr<RegisterContainer>& totalReg,
+                                const std::shared_ptr<RegisterContainer>& gridReg,
+                                uint32_t                                  queues);
 } // namespace rocisa

@@ -17,9 +17,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from rocisa.container import sgpr
 from rocisa.enum import RegisterType
 from rocisa.register import RegisterPool
-from tensilelite.Components.TileDecode import udiv32
+from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32WithReciprocal
 from tensilelite.Components.TileProcessingStrategy import DataParallel
 from tensilelite.Components.WorkGroupMappingAlgos import DefaultWGM
 
@@ -93,6 +94,55 @@ def test_udiv32_emits_the_modelled_sequence():
     assert lines[10] == "s_mul_hi_u32 s[sgprWorkGroup2], s10, s12"
     assert lines[-3:] == ["s_sub_u32 s13, s12, s11", "s_cselect_b32 s12, s12, s13",
                           "s_subb_u32 s[sgprWorkGroup2], s[sgprWorkGroup2], -1"]
+
+
+# udiv32 text before it was split into udiv32Reciprocal + udiv32WithReciprocal (b0a963ee1f0).
+_UDIV32_TEXT = [
+    "v_cvt_f32_u32 {v0}, {d} // {tag}f32(d)",
+    "v_rcp_iflag_f32 {v0}, {v0} // {tag}1/d",
+    "v_mov_b32 {v1}, 0x4f7ffffe // 2^32 - 512",
+    "v_mul_f32 {v0}, {v1}, {v0} // {tag}2^32/d estimate",
+    "v_cvt_u32_f32 {v0}, {v0} // {tag}z = u32(2^32/d)",
+    "s_sub_u32 {q}, 0, {d} // {tag}-d",
+    "v_readfirstlane_b32 {r}, {v0} // {tag}z",
+    "s_mul_i32 {q}, {q}, {r} // {tag}-d*z",
+    "s_mul_hi_u32 {q}, {r}, {q} // {tag}mulhi(z, -d*z)",
+    "s_add_u32 {r}, {r}, {q} // {tag}z += mulhi(z, -d*z)",
+    "s_mul_hi_u32 {q}, {n}, {r} // {tag}q = mulhi(n, z)",
+    "s_mul_i32 {r}, {q}, {d} // {tag}q*d",
+    "s_sub_u32 {r}, {n}, {r} // {tag}r = n - q*d",
+] + [
+    "s_sub_u32 {t}, {r}, {d} // {tag}r - d, SCC = r < d",
+    "s_cselect_b32 {r}, {r}, {t} // {tag}r >= d: r -= d",
+    "s_subb_u32 {q}, {q}, -1 // {tag}r >= d: q += 1",
+] * 2
+
+
+@pytest.mark.parametrize("args", [
+    ("WorkGroup2", 62, 60, 61, 3, "WorkGroup1", "TileID // nWG0*nWG1"),
+    ("WorkGroup1", "WorkGroup0", 62, "NumWorkGroups0", 3, 60, "TileID // nWG0"),
+    ("WorkGroup2", 12, 10, 11, 40, 13, ""),
+    ("Q", "R", "N", "D", 0, "T", "registers"),
+])
+def test_udiv32_text_is_unchanged_by_the_split(args):
+    """udiv32 = udiv32Reciprocal + udiv32WithReciprocal emits the pre-split text with comments."""
+    q, r, n, d, v, t, comment = args
+    regs = [sgpr(a) if comment == "registers" else a for a in (q, r, n, d, t)]
+    text = str(udiv32(*regs[:4], v, regs[4], comment=comment))
+    names = dict(zip("qrndt", (str(sgpr(a)) for a in (q, r, n, d, t))),
+                 v0="v%d" % v, v1="v%d" % (v + 1), tag=(comment + ": ") if comment else "")
+    assert [" ".join(line.split()) for line in text.splitlines()] == [
+        line.format(**names) for line in _UDIV32_TEXT]
+
+
+def test_udiv32_split_aliasing_is_checked():
+    with pytest.raises(AssertionError):
+        udiv32Reciprocal(10, 10, 0, 11)  # z is d
+    with pytest.raises(AssertionError):
+        udiv32WithReciprocal(12, 13, 10, 11, 12, 14)  # z is q
+    with pytest.raises(AssertionError):
+        udiv32WithReciprocal(12, 13, 10, 11, "Z", 13)  # r is sTmp
+    udiv32WithReciprocal(12, 13, 10, 11, 13, 14)  # z may be r
 
 
 class _Writer:

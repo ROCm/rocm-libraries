@@ -971,6 +971,10 @@ def build_kernel(cfg, with_prefetch=False):
     # per-iteration increment. ----
     body = Module("body")
     if cfg.gsu_on:
+        from tensilelite.Components.GSU import GSUOn
+        if GSUOn().splitStartSgpr(w, kernel):
+            # production's graWorkGroup leaves the split start there for calculateGSUIterOffset
+            body.add(GSUOn().splitStart(w, kernel))
         with w.allocTmpSgpr(3, tag="gl2_gsu") as tmpSgprRes:
             gsu_iter_sgpr = tmpSgprRes.idx
             body.add(comp.calculateGSUIterOffset(

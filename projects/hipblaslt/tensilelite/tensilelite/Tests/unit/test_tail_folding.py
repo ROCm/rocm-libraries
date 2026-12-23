@@ -373,10 +373,12 @@ def test_fold_gsu(tmp_path, gsu):
     _check_borrow_pairs(asm)
     for tag in (CEIL,
                 "// TailFolding: split start = start k-tile * DU, in the K dim field",
-                "// TailFolding: numIterL = ceil(SizesSum / DepthU(128))",
-                "// TailFolding: numIter = ceil(SizesSum / DepthU(128))",
                 "// TailFolding: last K index from the split start"):
         assert tag in asm, tag
+    # the sites copy the one GSU split start (GSUOn.splitStart), which divides the folded count by GSU
+    split = re.findall(r"^s_addc_u32 (s\d+), \1, 0 +// ceil\(n / 128\)$.*?^label_GSUSplitStart_End:", asm, re.M | re.S)
+    assert len(split) == 1 and asm.count("label_GSUSplitStart_End:") == 1
+    assert re.search(r"^s_mul_hi_u32 s\d+, %s, s\d+ +// numIter / GSU: q = mulhi\(n, z\)" % split[0], asm, re.M)
     assert "label_TailLoopBeginL" not in asm
     # the fold is added to the k-tile count before GSU distributes it
     assert asm.index(CEIL) < asm.index("tensor_load_to_lds")
@@ -949,7 +951,7 @@ def test_fold_mx(tmp_path, dtype, side):
 
 @pytest.mark.parametrize("dtype,du,unit", [
     ("F4", 256, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x17 +// TailFolding: split start = start k-tile \* 128, in the K dim field"),
-    ("F6", 256, r"^s_mul_i32 s\d+, s\d+, 192 +// TailFolding: start k-tile \* 192, the K dim units per k-tile"),
+    ("F6", 256, r"^s_mul_i32 s\d+, (?:s\d+|s\[sgprGSUSumIdx\+1\]), 192 +// TailFolding: start k-tile \* 192, the K dim units per k-tile"),
     ("F4", 128, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x16 +// TailFolding: split start = start k-tile \* 64, in the K dim field")])
 def test_fold_mx_gsu_split_start(tmp_path, dtype, du, unit):
     # GSU (cluster, no StaggerU): each split's data K dim starts S * (DU/2 bytes for F4, DU*3/4 for F6) short, its
@@ -961,12 +963,14 @@ def test_fold_mx_gsu_split_start(tmp_path, dtype, du, unit):
     # the data and scale split starts are applied once after the paired inits, from one GSU offset, and skip on
     # r = K & (DU-1) == 0 (not the scale's DU/MXBlock)
     assert len(re.findall(r"^s_and_b32 s\d+, s\[sgprSizesSum\+0\], %u +// TailFolding: r = K & \(DU-1\)" % (du - 1), asm, re.M)) == 1
-    assert len(re.findall(r"^label_TDM_GSUC_TF:", asm, re.M)) == 1
+    # one GSU split start for the kernel (GSUOn.splitStart), copied by the split and the offsets
+    assert len(re.findall(r"^label_GSUSplitStart_End:", asm, re.M)) == 1 and "label_TDM_GSUC" not in asm
     assert "split start = start k-tile * DU, in the K dim field" not in asm   # the element step of 1+-byte types
     whats = [w for _, w in _SCALE_FIELD.findall(asm)]
     assert whats.count("split start") == 1 and whats.count("step") == _scale_steps(asm) > 0
     g = du // 128
-    shift = re.findall(r"^s_lshl_b32 s\d+, s\d+, (0x\w+) +// TailFolding: \* DU/MatrixInstK\((\d+)\) scale K groups", asm, re.M)
+    # the start k-tile register, or the GSU split start it copies
+    shift = re.findall(r"^s_lshl_b32 s\d+, (?:s\d+|s\[sgprGSUSumIdx\+1\]), (0x\w+) +// TailFolding: \* DU/MatrixInstK\((\d+)\) scale K groups", asm, re.M)
     if g > 1:
         assert shift and all(int(sh, 16) == g.bit_length() - 1 and int(n) == g for sh, n in shift)
     else:
