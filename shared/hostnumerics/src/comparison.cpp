@@ -34,13 +34,13 @@ using AccumulateRun =
 ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
                                 const detail::ComparisonInvocation& options,
                                 const AccumulateRun& accumulate) {
-    const size_t selectedCount = options.indicesCount;
+    const size_t selectedCount = options.selection.size();
     constexpr size_t minimumElementsPerThread = 500'000;
     // Keep norm accumulation serial so its rounding order is independent of the OpenMP runtime.
     // Complete selections can be partitioned into ordered logical ranges without materializing
     // indices; sparse selections retain their existing traversal.
     const int threadCount =
-        options.indicesCount == observed.elementCount() && !options.computeFrobenius
+        selectedCount == observed.elementCount() && !options.computeFrobenius
             ? detail::operationThreadCount(selectedCount, minimumElementsPerThread)
             : 1;
 
@@ -63,7 +63,7 @@ ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
             const auto [firstSelected, pastLastSelected] =
                 detail::evenlyPartitionedRange(selectedCount, partitionCount, partition);
             detail::forEachLayoutOffsetPairRunRange(
-                observed.layout(), expected.layout(), options.indicesOrder, firstSelected,
+                observed.layout(), expected.layout(), options.selection.order(), firstSelected,
                 pastLastSelected,
                 [&](const detail::OffsetPairRun& run) { accumulate(partials[partition], run); });
         });
@@ -224,7 +224,7 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
         !options.reportMatchingElements) {
         ComparisonReport result;
         result.allCloseEvaluated = true;
-        result.compared = options.indicesCount;
+        result.compared = options.selection.size();
         result.mismatches = detail::countAllCloseMismatches(observed, expected, options,
                                                             detail::MismatchCount::All);
         result.allClosePassed = result.mismatches == 0;

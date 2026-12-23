@@ -12,9 +12,9 @@ template <typename Indices>
 static void epilogueInto(const Tensor& input, EpilogueOutputs outputs,
                          const EpilogueOptions& options, const Indices& indices,
                          const Permutation& order) {
-    detail::EpilogueInvocation invocation(input, std::move(outputs), options);
-    detail::bindIndices(invocation, input.shape(), indices, order);
-    (void)detail::validateEpilogue(invocation);
+    const detail::EpilogueInvocation invocation(input, std::move(outputs), options,
+                                                {input.shape(), indices, order});
+    detail::validateEpilogue(invocation);
     switch (options.computeType) {
         case ScalarType::Float16:
         case ScalarType::BFloat16:

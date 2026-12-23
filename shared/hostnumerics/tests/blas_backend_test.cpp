@@ -87,8 +87,7 @@ void testPartialIndices() {
         Tensor::copyNativeStorage<float>(Layout(Shape{2, 3}, {1, 2}, 0), std::span<const float>(a)),
         Tensor::copyNativeStorage<float>(Layout(Shape{3, 2}, {1, 3}, 0), std::span<const float>(b)),
         d, ScalarType::Float32);
-    roc::hostnumerics::detail::bindIndices(problem, problem.d.shape(), std::set<size_t>({0, 3}),
-                                           LastDimensionFastest{});
+    problem.selection = {problem.d.shape(), std::set<size_t>({0, 3}), LastDimensionFastest{}};
 
     const GemmSupportInfo support = queryGemmSupportWithBlasBackend(problem, GemmBackend::Blas);
     require(!support.supported &&

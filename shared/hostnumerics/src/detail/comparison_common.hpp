@@ -8,17 +8,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include <roc/hostnumerics/comparison.hpp>
 
+#include "index_selection.hpp"
 #include "layout_iteration.hpp"
 
 namespace roc::hostnumerics {
@@ -32,13 +31,8 @@ struct ComparisonInvocation : ComparisonOptions {
     template <typename Indices>
     ComparisonInvocation(const ComparisonOptions& options, const Shape& shape,
                          const Indices& indices, const Permutation& order)
-        : ComparisonOptions(options) {
-        bindIndices(*this, shape, indices, order);
-    }
-    size_t indicesCount = 0;
-    std::vector<size_t> indicesOrder;
-    std::function<size_t(size_t)> indexAt;
-    std::optional<size_t> firstContiguousIndex;
+        : ComparisonOptions(options), selection(shape, indices, order) {}
+    IndexSelection selection;
 };
 
 void validateComparisonOptions(const ComparisonOptions& options);
@@ -227,16 +221,16 @@ void forEachSelectedRun(const Layout& observedLayout, const Layout& expectedLayo
     if (observedLayout.shape() != expectedLayout.shape())
         throw std::runtime_error("Comparison offset traversal shape mismatch.");
     const Shape& shape = observedLayout.shape();
-    const size_t count = invocation.indicesCount;
+    const size_t count = invocation.selection.size();
     if (count == 0) return;
-    if (invocation.firstContiguousIndex) {
-        const size_t first = *invocation.firstContiguousIndex;
-        forEachLayoutOffsetPairRunRange(observedLayout, expectedLayout, invocation.indicesOrder,
-                                        first, first + count, std::forward<Function>(function));
+    if (const auto start = invocation.selection.contiguousStart()) {
+        forEachLayoutOffsetPairRunRange(observedLayout, expectedLayout,
+                                        invocation.selection.order(), *start, *start + count,
+                                        std::forward<Function>(function));
         return;
     }
-    forEachBoundCoordinate(
-        shape, invocation, [&](size_t index, std::span<const size_t> coordinates) {
+    invocation.selection.forEachCoordinate(
+        shape, [&](size_t index, std::span<const size_t> coordinates) {
             function(OffsetPairRun{index,
                                    {preparedElementOffset(observedLayout, coordinates), 0},
                                    {preparedElementOffset(expectedLayout, coordinates), 0},

@@ -5,13 +5,14 @@
 
 #include <complex>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 #include <roc/hostnumerics/tensor_operations.hpp>
 
+#include "index_selection.hpp"
 #include "reference_common.hpp"
 
 namespace roc::hostnumerics::detail {
@@ -22,34 +23,20 @@ enum class BinaryOperation {
 };
 
 struct BinaryInvocation {
+    IndexSelection selection;
     const Tensor& left;
     const Tensor& right;
-    Tensor output;
+    const Tensor& output;
     ScalarType computeType;
-    size_t indicesCount = 0;
-    std::vector<size_t> indicesOrder;
-    std::function<size_t(size_t)> indexAt;
-    std::optional<size_t> firstContiguousIndex;
 };
 
 struct ActivationInvocation {
+    IndexSelection selection;
     const Tensor& input;
-    Tensor output;
+    const Tensor& output;
     ActivationFunction function;
     ScalarType computeType;
-    size_t indicesCount = 0;
-    std::vector<size_t> indicesOrder;
-    std::function<size_t(size_t)> indexAt;
-    std::optional<size_t> firstContiguousIndex;
 };
-
-template <typename Invocation, typename Function>
-void forEachSelectedCoordinate(const Shape& shape, const Invocation& invocation,
-                               Function&& function) {
-    forEachBoundCoordinate(shape, invocation, [&](size_t, std::span<const size_t> coordinates) {
-        function(coordinates);
-    });
-}
 
 inline Shape binaryOutputShape(const Tensor& left, const Tensor& right) {
     return broadcastShapes(left.shape(), right.shape());
@@ -82,8 +69,8 @@ void binaryTyped(const BinaryInvocation& invocation, BinaryOperation operation) 
     const RuntimeQuantizer<Accumulator> quantize(
         QuantizeResult ? std::optional<ScalarType>(invocation.computeType) : std::nullopt);
 
-    forEachSelectedCoordinate(
-        invocation.output.shape(), invocation, [&](std::span<const size_t> coordinates) {
+    invocation.selection.forEachCoordinate(
+        invocation.output.shape(), [&](std::span<const size_t> coordinates) {
             const Accumulator leftValue = leftReader(coordinates);
             const Accumulator rightValue = rightReader(coordinates);
             const Accumulator value = [&] {
@@ -171,8 +158,8 @@ void activationTyped(const ActivationInvocation& invocation) {
     const RuntimeActivation<Accumulator> function =
         runtimeActivation<Accumulator>(invocation.function);
 
-    forEachSelectedCoordinate(
-        invocation.output.shape(), invocation, [&](std::span<const size_t> coordinates) {
+    invocation.selection.forEachCoordinate(
+        invocation.output.shape(), [&](std::span<const size_t> coordinates) {
             output.store(coordinates,
                          quantize(applyActivation(function.kind, input(coordinates),
                                                   function.parameter0, function.parameter1)));

@@ -158,7 +158,7 @@ CopyConvertedRangeFunction copyConvertedRangeFunction(ScalarType sourceType,
         });
 }
 
-std::vector<size_t> preferredTraversalOrder(const Layout& source, const Layout& destination) {
+Permutation preferredTraversalOrder(const Layout& source, const Layout& destination) {
     std::vector<size_t> axes = detail::ascendingIndexOrder(source.shape().rank());
     std::stable_sort(axes.begin(), axes.end(), [&](size_t left, size_t right) {
         const auto a = detail::strideMagnitude(source.strides()[left]);
@@ -167,7 +167,7 @@ std::vector<size_t> preferredTraversalOrder(const Layout& source, const Layout& 
         return detail::strideMagnitude(destination.strides()[left]) >
                detail::strideMagnitude(destination.strides()[right]);
     });
-    return axes;
+    return Permutation(std::move(axes));
 }
 }  // namespace
 
@@ -305,7 +305,7 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     const size_t count = std::min(conversionBlockElements, elementCount() - first);
     const size_t pastLast = first + count;
     detail::forEachLayoutOffsetPairRunRange(
-        m_source.layout(), m_destination.layout(), m_indexOrder, first, pastLast,
+        m_source.layout(), m_destination.layout(), *m_indexOrder, first, pastLast,
         [&](const detail::OffsetPairRun& run) {
             m_copyRange(sourceStorage, run.first.base, run.first.stride, destinationStorage,
                         run.second.base, run.second.stride, run.count, m_options);
