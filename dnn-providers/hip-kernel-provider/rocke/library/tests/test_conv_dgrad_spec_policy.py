@@ -450,7 +450,8 @@ class TestTapOuterKIdentity(unittest.TestCase):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]
         legacy = hashlib.sha1(
-            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode(),
+            usedforsecurity=False,
         ).hexdigest()
         self.assertEqual(off.stable_hash(), legacy)
         on = _identity(tap_outer_k=True)
