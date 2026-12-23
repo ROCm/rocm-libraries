@@ -168,6 +168,19 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
         ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
+        /* fp8 K/V away from the D128 bf16 point rows 73/77/78 all sit on: D64
+         * changes the loader's chunk count and brings the K group pad in under
+         * fp8, fp16 changes the dtype the dequant packs into. */
+        ROW(111, b->head_size = 64; s->kv_storage_dtype = "fp8e4m3");
+        ROW(112, b->dtype = "fp16"; s->kv_storage_dtype = "fp8e4m3");
+        /* Rows 73/77/78/111/112 all take the default block_m=256, so every fp8
+         * row above deals its tile across 512 threads. The thread count sets
+         * the loader's per-thread chunk count, so the multi-chunk loop (and the
+         * packed-K column term under it) was built by no config in either
+         * engine. These are the 256-thread deal: D64 is 2 chunks per thread
+         * with the K group pad on, D128 is 4. */
+        ROW(113, b->head_size = 64; b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
+        ROW(114, b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
     default:
         return -1;
     }

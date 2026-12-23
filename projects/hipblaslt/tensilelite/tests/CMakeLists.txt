@@ -19,15 +19,15 @@ endforeach()
 target_sources(tensilelite-tests
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/HostMiscCoverage_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/HipSolutionAdapterCoverage_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceDataInitCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HostMisc_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HipSolutionAdapter_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceDataInit_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/AlmostEqual_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/BenchmarkTimer_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/CachingLibrary_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSelectionLibrary_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionProblemCoverage_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSolutionCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionProblem_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSolution_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientProblemFactorySplit_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientReporters_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientTimingMonitor_test.cpp"
@@ -312,6 +312,9 @@ enable_testing()
 if(TARGET tensilelite-client)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/TensileLiteIdentityTests.cmake")
     hipblaslt_add_tensilelite_identity_tests()
+    # The TensileLiteClient.* tests run the client binary, so building tensilelite-tests
+    # builds it too and `cmake --build --target tensilelite-tests` is enough to run ctest.
+    add_dependencies(tensilelite-tests tensilelite-client)
 endif()
 
 #################################################
@@ -320,6 +323,8 @@ endif()
 
 set(CPU_GEMM_TEST_NAMES "")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPUGemmTests.cmake")
+# The CPU GEMM tests run cpu-gemm-driver; same reason as the client dependency above.
+add_dependencies(tensilelite-tests cpu-gemm-driver)
 
 # Default test sizes. Non-tile-aligned to stress remainder handling.
 # f32, f64, and f16/bf16 use different sizes to increase coverage diversity.

@@ -463,8 +463,8 @@ TEST_F(ContractionCkModeLimitTest, TooManyMModesIsNotSupportedByPlan)
     expectPlanNotSupported();
 }
 
-// The complex kernels read C with D's strides, so a C laid out differently from D is refused.
-TEST_F(ContractionCkModeLimitTest, ComplexCWithOtherLayoutIsNotSupportedByPlan)
+// The complex kernels read C with its own strides, so a C laid out differently from D is planned.
+TEST_F(ContractionCkModeLimitTest, ComplexCWithOtherLayoutIsPlanned)
 {
     auto A = operand({'m', 'k'}, {4, 3}, HIPTENSOR_C_32F);
     auto B = operand({'k', 'n'}, {3, 5}, HIPTENSOR_C_32F);
@@ -474,7 +474,7 @@ TEST_F(ContractionCkModeLimitTest, ComplexCWithOtherLayoutIsNotSupportedByPlan)
     auto status = createContraction(A, B, &C, D, HIPTENSOR_COMPUTE_DESC_C32F);
     SKIP_ON_ARCH_MISMATCH(status);
     ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
-    expectPlanNotSupported();
+    expectPlanCreated();
 }
 
 // A C with D's layout, though its modes are listed in another order, is accepted.

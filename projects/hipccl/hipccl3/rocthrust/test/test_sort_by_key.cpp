@@ -19,6 +19,8 @@
 #include <thrust/iterator/retag.h>
 #include <thrust/sort.h>
 
+#include <functional>
+
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
 #include "test_utils.hpp"
@@ -117,6 +119,36 @@ TYPED_TEST(SortByKeyPrimitiveTests, TestSortAscendingKeyValue)
 
       thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), _THRUST_STD::less<T>());
       thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), _THRUST_STD::less<T>());
+
+      ASSERT_EQ(h_keys, d_keys);
+      ASSERT_EQ(h_values, d_values);
+    }
+  }
+}
+
+// ::std comparators are distinct from the _THRUST_STD ones when libhipcxx is
+// used, and must still be dispatched to radix sort correctly.
+TEST(SortByKeyTests, TestSortAscendingKeyValueStdLess)
+{
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  for (auto size : get_sizes())
+  {
+    SCOPED_TRACE(testing::Message() << "with size= " << size);
+
+    for (auto seed : get_seeds())
+    {
+      SCOPED_TRACE(testing::Message() << "with seed= " << seed);
+
+      thrust::host_vector<int> h_keys =
+        get_random_data<int>(size, get_default_limits<int>::min(), get_default_limits<int>::max(), seed);
+      thrust::device_vector<int> d_keys = h_keys;
+
+      thrust::host_vector<int> h_values   = h_keys;
+      thrust::device_vector<int> d_values = d_keys;
+
+      thrust::sort_by_key(h_keys.begin(), h_keys.end(), h_values.begin(), ::std::less<>());
+      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), ::std::less<>());
 
       ASSERT_EQ(h_keys, d_keys);
       ASSERT_EQ(h_values, d_values);

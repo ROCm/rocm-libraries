@@ -10,6 +10,9 @@ extern const hipconv::ConvAlgorithm explicit_gemm_algo;
 extern const hipconv::ConvAlgorithm grouped_@HIPCONV_ARCH_NAME@;
 extern const hipconv::ConvAlgorithm depthwise_@HIPCONV_ARCH_NAME@;
 extern const hipconv::ConvAlgorithm direct_@HIPCONV_ARCH_NAME@;
+extern const hipconv::ConvAlgorithm stream_@HIPCONV_ARCH_NAME@;
+extern const hipconv::ConvAlgorithm fast_@HIPCONV_ARCH_NAME@;
+extern const hipconv::ArchRates rates_@HIPCONV_ARCH_NAME@;
 
 const hipconv::ArchAlgorithm algos_@HIPCONV_ARCH_NAME@[] = {
 #ifdef HIPCONV_ENABLE_EXPLICIT_GEMM
@@ -18,5 +21,7 @@ const hipconv::ArchAlgorithm algos_@HIPCONV_ARCH_NAME@[] = {
     { hipconv::Algorithm::Grouped, &grouped_@HIPCONV_ARCH_NAME@ },
     { hipconv::Algorithm::Depthwise, &depthwise_@HIPCONV_ARCH_NAME@ },
     { hipconv::Algorithm::Direct, &direct_@HIPCONV_ARCH_NAME@ },
+    { hipconv::Algorithm::Stream, &stream_@HIPCONV_ARCH_NAME@ },
+    { hipconv::Algorithm::Fast, &fast_@HIPCONV_ARCH_NAME@ },
 };
 // clang-format on

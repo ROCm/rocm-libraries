@@ -137,7 +137,18 @@ the pinned spec does not change. The binding (`bind_dense_attention_torch`) hand
 tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`, which
 launches the layouts `admit_dense_launch_strides` accepts and raises `ValueError` with
 the decline reason for any other. A request with `use_attn_bias=True` needs packed
-Q, K, V and O.
+Q, K, V and O, and so does one with `use_fp8=True`.
+
+On the dense kernels `use_fp8=True` selects an e4m3 K/V cache, not FP8 Q/O, in
+the target's own dialect: OCP E4M3FN on gfx950, E4M3FNUZ on the gfx9_mfma
+family (gfx942), because the `cvt_pk_f32_fp8` family decodes its operand per
+the target's native encoding. `fp8_fnuz` declares which one the caller
+quantised to, so a gfx942 fp8 caller must pass `fp8_fnuz=True` and a gfx950 one
+must leave it false. A declaration that disagrees with the target is refused
+rather than decoded with the wrong exponent bias. The refusal set the fp8 dense
+bodies share is listed once in
+[SUPPORT_MATRIX.md](../../../platform/python/rocke/instances/SUPPORT_MATRIX.md).
+RDNA WMMA is OCP-only and is covered in its own section below.
 
 ## Tuning knob space
 
@@ -526,7 +537,11 @@ The request describes layout (`dense`, `ragged`, or `paged`, power-of-two
 pages) and score features (`use_softcap`, `use_sinks`, `use_alibi`,
 `use_qq_bias`, legacy `sliding_window`, optional `window_right`, or explicit
 `window_left`) before selection; both kernels serve all of them, in any
-combination. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O.
+combination. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O, and
+these kernels serve that dialect only: a request that also sets `fp8_fnuz` is
+refused, because FNUZ is not representable here (`_wmma_request_refusal`). The
+gfx9 dense rule is different and is stated under
+[Two registries](#two-registries) rather than here.
 FP16/BF16 Q/O and head widths that are multiples of 8 up to 256 (Q/K and V/O
 widths may differ) are supported. Legacy `sliding_window` remains the left
 width; `window_right` supplies an optional runtime right bound, while
