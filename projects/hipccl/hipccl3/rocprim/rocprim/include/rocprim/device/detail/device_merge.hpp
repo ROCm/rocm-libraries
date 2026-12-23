@@ -44,17 +44,18 @@ namespace detail
 {
 
 ROCPRIM_DEVICE ROCPRIM_INLINE
-range_t<> compute_range(const unsigned int id,
-                        const unsigned int size1,
-                        const unsigned int size2,
-                        const unsigned int spacing,
-                        const unsigned int p1,
-                        const unsigned int p2)
+range_t<size_t> compute_range(const unsigned int id,
+                              const size_t       size1,
+                              const size_t       size2,
+                              const unsigned int spacing,
+                              const size_t       p1,
+                              const size_t       p2)
 {
-    unsigned int diag1 = id * spacing;
-    unsigned int diag2 = min(size1 + size2, diag1 + spacing);
+    // Global offsets may exceed 2^32 for large inputs, so they are computed in 64 bits.
+    const size_t diag1 = static_cast<size_t>(id) * spacing;
+    const size_t diag2 = min(size1 + size2, diag1 + spacing);
 
-    return range_t<>{p1, p2, diag1 - p1, diag2 - p2};
+    return range_t<size_t>{p1, p2, diag1 - p1, diag2 - p2};
 }
 
 template<class IndexIterator,
@@ -73,22 +74,19 @@ void partition_kernel_impl(IndexIterator      indices,
     const unsigned int flat_id         = ::rocprim::detail::block_thread_id<0>();
     const unsigned int flat_block_id   = ::rocprim::detail::block_id<0>();
     const unsigned int flat_block_size = ::rocprim::detail::block_size<0>();
-    const unsigned int input_size      = input1_size + input2_size;
+    const size_t       input_size      = input1_size + input2_size;
     const unsigned int id              = flat_block_id * flat_block_size + flat_id;
-    const unsigned int partition_id    = id * spacing;
-    const unsigned int partitions      = (input_size + spacing - 1) / spacing;
+    const size_t       partitions      = ceiling_div(input_size, spacing);
 
     if(id > partitions)
     {
         return;
     }
 
-    size_t diag = min(static_cast<size_t>(partition_id), input1_size + input2_size);
+    const size_t diag = min(static_cast<size_t>(id) * spacing, input_size);
 
-    unsigned int begin
+    indices[id]
         = merge_path(keys_input1, keys_input2, input1_size, input2_size, diag, compare_function);
-
-    indices[id] = begin;
 }
 
 template<unsigned int BlockSize,
@@ -133,18 +131,22 @@ void merge_keys(unsigned int       flat_id,
                 KeysInputIterator2 keys_input2,
                 KeyType (&key_inputs)[ItemsPerThread],
                 unsigned int (&index)[ItemsPerThread],
-                KeyType*       keys_shared,
-                range_t<>      range,
-                BinaryFunction compare_function)
+                KeyType*        keys_shared,
+                range_t<size_t> range,
+                BinaryFunction  compare_function)
 {
+    // The counts of a single tile always fit in 32 bits.
+    const unsigned int count1 = static_cast<unsigned int>(range.count1());
+    const unsigned int count2 = static_cast<unsigned int>(range.count2());
+
     load<BlockSize, ItemsPerThread>(flat_id,
                                     keys_input1 + range.begin1,
                                     keys_input2 + range.begin2,
                                     keys_shared,
-                                    range.count1(),
-                                    range.count2());
+                                    count1,
+                                    count2);
 
-    range_t<> range_local{0, range.count1(), range.count1(), (range.count1() + range.count2())};
+    range_t<> range_local{0, count1, count1, count1 + count2};
 
     unsigned int diag      = ItemsPerThread * flat_id;
     unsigned int partition = merge_path(keys_shared + range_local.begin1,
@@ -306,19 +308,26 @@ struct merge_kernel_impl_
             = input_storage.get_unsafe_array();
         unsigned int index[items_per_thread];
 
-        const unsigned int flat_id             = ::rocprim::detail::block_thread_id<0>();
-        const unsigned int flat_block_id       = ::rocprim::detail::block_id<0>();
-        const unsigned int block_offset        = flat_block_id * items_per_block;
-        const unsigned int count               = input1_size + input2_size;
-        const unsigned int valid_in_last_block = count - block_offset;
-        const bool         is_incomplete_block = valid_in_last_block < items_per_block;
+        const unsigned int flat_id       = ::rocprim::detail::block_thread_id<0>();
+        const unsigned int flat_block_id = ::rocprim::flat_block_id();
+        const size_t       count         = input1_size + input2_size;
+        const unsigned int partitions
+            = static_cast<unsigned int>(ceiling_div(count, items_per_block));
 
-        const unsigned int partitions = (count + items_per_block - 1) / items_per_block;
+        // The grid may be 2-dimensional for large inputs and contain more blocks than needed.
+        if(flat_block_id >= partitions)
+        {
+            return;
+        }
 
-        const unsigned int p1 = indices[rocprim::min(flat_block_id, partitions)];
-        const unsigned int p2 = indices[rocprim::min(flat_block_id + 1, partitions)];
+        const size_t block_offset        = static_cast<size_t>(flat_block_id) * items_per_block;
+        const size_t valid_in_last_block = count - block_offset;
+        const bool   is_incomplete_block = valid_in_last_block < items_per_block;
 
-        range_t<> range
+        const size_t p1 = indices[flat_block_id];
+        const size_t p2 = indices[flat_block_id + 1];
+
+        range_t<size_t> range
             = compute_range(flat_block_id, input1_size, input2_size, items_per_block, p1, p2);
 
         merge_keys<block_size>(flat_id,
@@ -336,7 +345,7 @@ struct merge_kernel_impl_
         {
             keys_store_type().store(keys_output + block_offset,
                                     input,
-                                    valid_in_last_block,
+                                    static_cast<unsigned int>(valid_in_last_block),
                                     storage.keys_store);
         }
         else
