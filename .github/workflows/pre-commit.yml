@@ -38,6 +38,7 @@ jobs:
           # the projects touched by the diff instead of the full ~9 GB tree.
           filter: blob:none
           sparse-checkout: .github
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -82,7 +83,7 @@ jobs:
         env:
           CHANGED_FILES_FILE: ${{ steps.prep.outputs.changed_files_file }}
         run: |
-          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range)|repo_config_model)\.py|scripts/tests/test_pr_(detect_changed_subtrees|merge_sync_(patches|push_range))\.py|workflows/(pre-commit|pr-merge-sync-patches(-manual)?)\.yml)$'
+          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|mirror_git|mirror_state|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range|reconcile)|repo_config_model|verified_mirror)\.py|scripts/tests/test_(github_cli_client|mirror_state|verified_mirror|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range|reconcile))\.py|workflows/(pre-commit|pr-merge-sync-(patches(-manual)?|reconcile))\.yml)$'
           if grep -qE "$mirror_pattern" "$CHANGED_FILES_FILE"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -102,9 +103,13 @@ jobs:
         run: |
           git sparse-checkout add .github/scripts
           python -m pytest \
+            .github/scripts/tests/test_github_cli_client.py \
+            .github/scripts/tests/test_mirror_state.py \
             .github/scripts/tests/test_pr_detect_changed_subtrees.py \
             .github/scripts/tests/test_pr_merge_sync_patches.py \
             .github/scripts/tests/test_pr_merge_sync_push_range.py \
+            .github/scripts/tests/test_pr_merge_sync_reconcile.py \
+            .github/scripts/tests/test_verified_mirror.py \
             -q
 
       # To install optional deps for a project:

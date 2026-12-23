@@ -48,7 +48,7 @@ equivalents. See the TheRock page above for what each label does.
 | `ci:smoke` | `test_filter:quick` | rocFFT and hipFFT run `--smoketest` at the `quick` level. |
 | `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
 | (none) | `ci:no-host-asan` | Skips `therock-multi-arch-ci-asan.yml` on a pull request. Without it, every pull request runs that workflow, which builds the changed projects with host-only ASAN (not GPU kernels) for gfx90a. gfx90a tests run on every such pull request. Any `ci:gfx<family>` label builds that family without testing it. Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. |
-| (none) | `ci:asan` | Full ASAN, instrumenting host and device code (the `asan` build variant). It runs in the nightly and in a manual dispatch of `therock-multi-arch-ci-asan.yml` with `build_variant=asan`. On a pull request, use `ci:host-asan` instead. |
+| (none) | `ci:asan` | Full ASAN, instrumenting host and device code (the `asan` build variant). It runs in the nightly and in a manual dispatch of `therock-multi-arch-ci-asan.yml` with `build_variant=asan`. Pull requests run host-ASAN instead. |
 
 A pull request that changes a library runs the `standard` test level, and the
 nightly run uses `comprehensive`. Not every project has a `test:<project>`

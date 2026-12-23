@@ -3,7 +3,7 @@
 
 # Multi-Arch CI ASAN for rocm-libraries
 #
-# Presubmit and on-demand host-asan builds, run through TheRock's
+# Presubmit and on-demand ASAN builds, run through TheRock's
 # multi_arch_ci_asan.yml. A pull request runs host-asan unless it carries the
 # `ci:no-host-asan` label. It builds host-asan for gfx90a and tests it, with no
 # `ci:gfx90a` label needed (linux_test_amdgpu_families, ROCm/TheRock#10683). A
@@ -68,15 +68,14 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    # Keep this ref and `ref:` below on the same TheRock commit. The commit must
-    # include ROCm/TheRock#10835 (explicit empty pull_request_opt_in_label).
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@122ec544798f8c45957da445b53c6b7c6e9491fd # 2026-12-18
+    # Keep this ref and `ref:` below on the same TheRock commit.
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@aa242fc2daef324a9c45dcc1dc9d84177367ad07 # 2026-12-23
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # Must be a quoted string.
       run_rocm_tests: "true"
-      # Pull requests run unless they carry ci:no-host-asan. An explicit empty
-      # opt-in disables the opt-in check; omitting it would fall back to ci:asan.
+      # Pull requests run unless they carry ci:no-host-asan. Keep the explicit
+      # empty opt-in: omitting the input would require ci:asan.
       pull_request_opt_in_label: ""
       pull_request_opt_out_label: "ci:no-host-asan"
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
@@ -89,7 +88,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (github.event_name == 'workflow_dispatch' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 122ec544798f8c45957da445b53c6b7c6e9491fd # 2026-12-18
+      ref: aa242fc2daef324a9c45dcc1dc9d84177367ad07 # 2026-12-23
       # Lets TheRock find the changed files and skip docs-only changes.
       external_repo: >-
         {

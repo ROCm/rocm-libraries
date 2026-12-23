@@ -83,9 +83,9 @@ The installed package exports `roc::hostnumerics-core`, `roc::hostnumerics`
 and `roc::hostnumerics-amd-gpu-layout`. Core is a static library containing the
 generic reshape/permutation API. It also exposes the scalar and logical layout
 headers. The operations target is a static library that provides scalar ULP
-comparison, MX operand allocation, storage guard checks, and two-of-four
-metadata encoding. It links Core transitively. The targets have these
-responsibilities:
+comparison, MX operand allocation, block dequantization, storage guard checks,
+and two-of-four metadata encoding. It links Core transitively. The targets have
+these responsibilities:
 
 | Target | Responsibility |
 | --- | --- |
@@ -104,13 +104,14 @@ The Python package installs under the prefix's library directory in
 `python<major>.<minor>/site-packages`. Add that directory to `PYTHONPATH` to
 import the installed module with the Python interpreter used for the build.
 
-## Layout copy threading
+## Threading
 
 Rearranging copies can use OpenMP when there are enough elements for at least
-two chunks of 4096. A call from an active OpenMP parallel region runs on the
-calling thread. The result is independent of the number of threads.
+two chunks of 4096. Block dequantization uses the same threshold and assigns
+whole blocks to workers. A call from an active OpenMP parallel region runs on
+the calling thread. The result is independent of the number of threads.
 
-By default, the copy requests at most eight threads, even when a caller raises
+By default, these operations request at most eight threads, even when a caller raises
 the runtime maximum with `omp_set_num_threads`. Set `OMP_NUM_THREADS` before
 starting the process to use the runtime maximum without that cap. OpenMP may
 still supply fewer threads than requested.
