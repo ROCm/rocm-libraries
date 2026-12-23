@@ -598,14 +598,43 @@ TEST(host_matrix_coo, write_and_read_matrix_market_files)
     });
 }
 
-TEST(host_matrix_coo, matrix_market_rejects_invalid_coordinates_before_replacing_the_matrix)
+namespace
 {
-    const std::string file = temp_file("mtx");
-    const Csr<double> ref  = banded_with_gaps<double>(12);
-    auto              A = make_matrix(Backend::Host, Format{rocalution::COO, 1}, *ref.host_csr());
-    ASSERT_NE(A, nullptr);
+    template <typename T>
+    bool read_matrix_market(BaseMatrix<T>& A, const char* data)
+    {
+        const std::string file = temp_file("mtx");
+        std::ofstream     out(file);
+        out << "%%MatrixMarket matrix coordinate " << data;
+        out.close();
+        EXPECT_TRUE(out);
 
-    for(const char* data : {"real general\n2 3 2\n1 1 1\n0 2 1\n",
+        const bool read = out && A.ReadFileMTX(file);
+        std::remove(file.c_str());
+        return read;
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_rejects_invalid_data_before_replacing_the_matrix)
+{
+    const Csr<double> ref = banded_with_gaps<double>(12);
+    for(const char* data : {"real general\n2 2 -1\n",
+                            "real general\n-3 -3 0\n",
+                            "real general\n-3 2 0\n",
+                            "real general\n2 -3 0\n",
+                            "real general\n0 3 1\n1 1 1\n",
+                            "real general\n2147483648 5 0\n",
+                            "real general\n2 2147483648 0\n",
+                            "real general\n4294967298 4294967299 1\n2 3 7\n",
+                            "real general\n2 3 9223372036854775808\n",
+                            "real general\n2 3 9223372036854775807\n",
+                            "real symmetric\n2 2 -4611686018427387905\n",
+                            "real general\n2+3 0\n",
+                            "real general\n2 3 0.5\n",
+                            "real general\n2 3\n1 1 0\n",
+                            "real general\n2 3 1\n1 1\n",
+                            "complex general\n2 3 1\n1 1 1\n",
+                            "real general\n2 3 2\n1 1 1\n0 2 1\n",
                             "real general\n2 3 1\n3 1 1\n",
                             "real general\n2 3 1\n1 4 1\n",
                             "integer general\n2 3 1\n1 0 1\n",
@@ -621,36 +650,38 @@ TEST(host_matrix_coo, matrix_market_rejects_invalid_coordinates_before_replacing
                             "complex hermitian\n3 2 1\n3 1 1 0\n"})
     {
         SCOPED_TRACE(data);
-        std::ofstream out(file);
-        out << "%%MatrixMarket matrix coordinate " << data;
-        out.close();
-        ASSERT_TRUE(out);
-
-        const bool read = A->ReadFileMTX(file);
-        std::remove(file.c_str());
-        ASSERT_FALSE(read);
+        auto A = make_matrix(Backend::Host, Format{rocalution::COO, 1}, *ref.host_csr());
+        ASSERT_IN_LOOP(A != nullptr);
+        ASSERT_IN_LOOP(!read_matrix_market(*A, data));
         expect_csr_eq(*host_csr_of(*A), ref, false);
     }
 }
 
+TEST(host_matrix_coo, matrix_market_preserves_empty_dimensions)
+{
+    rocalution::HostMatrixCOO<double> A(descriptor());
+    ASSERT_TRUE(read_matrix_market(A, "real general\n% empty rows\n\n +0\t03 0\r\n"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 3);
+    EXPECT_EQ(A.GetNnz(), 0);
+
+    ASSERT_TRUE(read_matrix_market(A, "real symmetric\n0 0 0"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 0);
+    EXPECT_EQ(A.GetNnz(), 0);
+}
+
 TEST(host_matrix_coo, matrix_market_accepts_both_ends_of_rectangular_dimensions)
 {
-    const std::string file = temp_file("mtx");
     for(const char* data : {"real general\n2 3 2\n1 1 1.0\n2 3 1.0\n",
                             "integer general\n2 3 2\n1 1 1\n2 3 1\n",
                             "complex general\n2 3 2\n1 1 1 0\n2 3 1 0\n",
+                            // Preserve +, leading zeros and whitespace accepted by fscanf("%d").
                             "pattern general\n2 3 2\n  +1\t1\r\n02 3"})
     {
         SCOPED_TRACE(data);
-        std::ofstream out(file);
-        out << "%%MatrixMarket matrix coordinate " << data;
-        out.close();
-        ASSERT_TRUE(out);
-
         rocalution::HostMatrixCOO<double> A(descriptor());
-        const bool                        read = A.ReadFileMTX(file);
-        std::remove(file.c_str());
-        ASSERT_TRUE(read);
+        ASSERT_IN_LOOP(read_matrix_market(A, data));
         Csr<double> ref(2, 3);
         ref.add(0, 1);
         ref.end_row();

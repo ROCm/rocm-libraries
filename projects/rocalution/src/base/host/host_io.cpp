@@ -28,6 +28,7 @@
 #include "../../utils/rocsparseio.h"
 #include "rocalution/version.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cinttypes>
 #include <complex>
@@ -36,7 +37,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <locale>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -133,6 +136,39 @@ namespace rocalution
         return ValueType(real, imag);
     }
 
+    static bool mm_read_sizes(FILE* fin, int& nrow, int& ncol, int64_t& nnz)
+    {
+        char line[1025];
+        bool in_comment = false;
+        while(fgets(line, sizeof(line), fin))
+        {
+            const char* first = line + strspn(line, " \t\r\n\v\f");
+            if(in_comment || *first == '%')
+            {
+                in_comment = strchr(line, '\n') == NULL;
+                continue;
+            }
+            if(*first == '\0')
+            {
+                continue;
+            }
+
+            // Never parse a truncated size token or borrow a size from the first entry.
+            if(strchr(line, '\n') == NULL && !feof(fin))
+            {
+                return false;
+            }
+
+            // Unlike scanf, integer extraction fails if the destination type overflows.
+            std::istringstream sizes(first);
+            sizes.imbue(std::locale::classic());
+            return (sizes >> nrow) && std::isspace(sizes.peek()) && (sizes >> ncol)
+                   && std::isspace(sizes.peek()) && (sizes >> nnz) && (sizes >> std::ws).eof()
+                   && nrow >= 0 && ncol >= 0 && nnz >= 0;
+        }
+        return false;
+    }
+
     // Matrix Market indices are one-based. Check each digit before the next
     // multiply so even an arbitrarily long token cannot overflow the accumulator.
     static bool mm_read_index(FILE* fin, int dimension, int& index)
@@ -178,26 +214,12 @@ namespace rocalution
                             int**       col,
                             ValueType** val)
     {
-        char line[1025];
-
-        // Skip banner and comments
-        do
+        // Each COO array must fit in a single addressable object.
+        constexpr int64_t max_nnz = PTRDIFF_MAX / std::max(sizeof(int), sizeof(ValueType));
+        if(!mm_read_sizes(fin, nrow, ncol, nnz) || nnz > max_nnz
+           || (nnz > 0 && (nrow == 0 || ncol == 0)))
         {
-            // Check for EOF
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
-        } while(line[0] == '%');
-
-        // Read m, n, nnz
-        while(sscanf(line, "%d %d %" SCNd64, &nrow, &ncol, &nnz) != 3)
-        {
-            // Check for EOF and loop until line with 3 integer entries found
-            if(!fgets(line, 1025, fin))
-            {
-                return false;
-            }
+            return false;
         }
 
         // Mirroring an entry must leave both indices in bounds.
@@ -249,17 +271,20 @@ namespace rocalution
         // Expand symmetric matrix
         if(expand)
         {
-            // Count diagonal entries
-            int ndiag = 0;
+            int64_t mirrored = 0;
             for(int64_t i = 0; i < nnz; ++i)
             {
-                if((*row)[i] == (*col)[i])
+                if((*row)[i] != (*col)[i])
                 {
-                    ++ndiag;
+                    ++mirrored;
                 }
             }
 
-            int64_t tot_nnz = (nnz - ndiag) * 2 + ndiag;
+            if(mirrored > max_nnz - nnz)
+            {
+                return false;
+            }
+            const int64_t tot_nnz = nnz + mirrored;
 
             // Allocate memory
             int*       sym_row = *row;
@@ -339,19 +364,9 @@ namespace rocalution
 
         if(!mm_read_coordinate(file.get(), banner, nrow, ncol, nnz, row, col, val))
         {
-            // The reader can reject the matrix before allocating the COO arrays.
-            if(*row != nullptr)
-            {
-                free_host(row);
-            }
-            if(*col != nullptr)
-            {
-                free_host(col);
-            }
-            if(*val != nullptr)
-            {
-                free_host(val);
-            }
+            free_host(row);
+            free_host(col);
+            free_host(val);
             LOG_INFO("ReadFileMTX: invalid matrix data");
             return false;
         }

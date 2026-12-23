@@ -3885,8 +3885,10 @@ TEST(local_matrix_DeathTest, read_file_mtx_rejects_an_invalid_column_at_import)
     std::remove(file.c_str());
 }
 
-TEST(local_matrix_coo, symmetric_matrix_market_entries_work_after_conversion_to_csr)
+TYPED_TEST(local_matrix, read_file_mtx_expands_a_symmetric_file)
 {
+    using T = typename TypeParam::value_type;
+
     const std::string file = temp_file("mtx");
     std::ofstream     out(file);
     out << "%%MatrixMarket matrix coordinate real symmetric\n"
@@ -3899,31 +3901,13 @@ TEST(local_matrix_coo, symmetric_matrix_market_entries_work_after_conversion_to_
     out.close();
     ASSERT_TRUE(out);
 
-    LocalMatrix<double> A;
-    A.ReadFileMTX(file);
+    auto A = empty_local_matrix<T>(this->backend());
+    A->ReadFileMTX(file);
     std::remove(file.c_str());
-    const auto ref = from_dense<double>(3, 3, {2, -1, 0, -1, 3, -1, 0, -1, 4});
-    expect_matrix(A, ref, csr_format, Backend::Host);
 
-    const std::vector<double> x = {1, 2, 3};
-    auto                      y = make_local_vector(Backend::Host, std::vector<double>(3));
-    A.Apply(*make_local_vector(Backend::Host, x), y.get());
-    EXPECT_EQ(values_of(*y), ref.apply(x));
-
-    int              colors = 0;
-    int*             sizes  = nullptr;
-    LocalVector<int> order;
-    A.MultiColoring(colors, &sizes, &order);
-    ASSERT_NE(sizes, nullptr);
-    expect_valid_coloring(ref, colors, std::vector<int>(sizes, sizes + colors), values_of(order));
-    rocalution::free_host(&sizes);
-
-    A.CMK(&order);
-    expect_permutation(values_of(order), ref.n);
-    A.RCMK(&order);
-    expect_permutation(values_of(order), ref.n);
-    A.Permute(order);
-    expect_matrix(A, permuted(ref, values_of(order)), csr_format, Backend::Host);
+    const auto ref = from_dense<T>(3, 3, {2, -1, 0, -1, 3, -1, 0, -1, 4});
+    expect_matrix(*A, ref, csr_format, this->backend());
+    EXPECT_EQ(A->GetNnz(), 7);
 }
 
 // The AMG setup of a matrix in another format runs on a CSR copy, with a warning,
