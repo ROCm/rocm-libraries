@@ -120,6 +120,48 @@ bool encodedValuesAreIdentical(const Tensor& observed, const Tensor& expected,
     return true;
 }
 
+size_t countMismatches(const Tensor& observed, const Tensor& expected,
+                       const ComparisonInvocation& options, MismatchCount mode,
+                       const std::function<size_t(const OffsetPairRun&)>& countRun) {
+    const auto countRange = [&](size_t first, size_t last) {
+        size_t mismatches = 0;
+        forEachLayoutOffsetPairRunRange(
+            observed.layout(), expected.layout(), options.indicesOrder, first, last,
+            [&](const OffsetPairRun& run) { mismatches += countRun(run); });
+        return mismatches;
+    };
+    if (options.firstContiguousIndex && options.indicesCount != 0) {
+        constexpr size_t minimumElementsPerThread = 500'000;
+        const size_t total = options.indicesCount;
+        const size_t partitions = operationThreadCount(total, minimumElementsPerThread);
+        const size_t mismatches = transformReduceParallelIndices(
+            partitions, total, true, minimumElementsPerThread, size_t{0},
+            [&](size_t partition) {
+                auto [first, last] = evenlyPartitionedRange(total, partitions, partition);
+                first += *options.firstContiguousIndex;
+                last += *options.firstContiguousIndex;
+                if (mode == MismatchCount::All) return countRange(first, last);
+                // Test a block at a time so the inner count can still be vectorized.
+                constexpr size_t blockSize = 4096;
+                while (first < last) {
+                    const size_t end = first + std::min(blockSize, last - first);
+                    if (countRange(first, end) != 0) return size_t{1};
+                    first = end;
+                }
+                return size_t{0};
+            },
+            std::plus<>{});
+        return mode == MismatchCount::Any ? size_t(mismatches != 0) : mismatches;
+    }
+    size_t mismatches = 0;
+    forEachSelectedRun(observed.layout(), expected.layout(), options,
+                       [&](const OffsetPairRun& run) {
+                           if (mode == MismatchCount::All || mismatches == 0)
+                               mismatches += countRun(run);
+                       });
+    return mismatches;
+}
+
 template <typename Tag>
 size_t countTypedMismatches(const Tensor& observed, const Tensor& expected,
                             const ComparisonInvocation& options, MismatchCount mode) {
@@ -141,45 +183,11 @@ size_t countTypedMismatches(const Tensor& observed, const Tensor& expected,
                                  loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
             }
         };
-        const auto countRange = [&](size_t first, size_t last) {
+        return countMismatches(observed, expected, options, mode, [&](const OffsetPairRun& run) {
             size_t mismatches = 0;
-            forEachLayoutOffsetPairRange(
-                observed.layout(), expected.layout(), options.indicesOrder, first, last,
-                [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                    mismatches += !closeAt(observedOffset, expectedOffset);
-                });
+            run.forEach([&](size_t, ptrdiff_t a, ptrdiff_t b) { mismatches += !closeAt(a, b); });
             return mismatches;
-        };
-        if (options.firstContiguousIndex && options.indicesCount != 0) {
-            constexpr size_t minimumElementsPerThread = 500'000;
-            const size_t total = options.indicesCount;
-            const size_t partitions = operationThreadCount(total, minimumElementsPerThread);
-            const size_t mismatches = transformReduceParallelIndices(
-                partitions, total, true, minimumElementsPerThread, size_t{0},
-                [&](size_t partition) {
-                    auto [first, last] = evenlyPartitionedRange(total, partitions, partition);
-                    first += *options.firstContiguousIndex;
-                    last += *options.firstContiguousIndex;
-                    if (mode == MismatchCount::All) return countRange(first, last);
-                    // Test a block at a time so the inner count can still be vectorized.
-                    constexpr size_t blockSize = 4096;
-                    while (first < last) {
-                        const size_t end = first + std::min(blockSize, last - first);
-                        if (countRange(first, end) != 0) return size_t{1};
-                        first = end;
-                    }
-                    return size_t{0};
-                },
-                std::plus<>{});
-            return mode == MismatchCount::Any ? size_t(mismatches != 0) : mismatches;
-        }
-        size_t mismatches = 0;
-        forEachSelectedOffsetPair(observed.layout(), expected.layout(), options,
-                                  [&](size_t, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                                      if (mode == MismatchCount::All || mismatches == 0)
-                                          mismatches += !closeAt(observedOffset, expectedOffset);
-                                  });
-        return mismatches;
+        });
     };
 
     if (!options.equalNaNs && zeroElementwiseTolerance(options))

@@ -306,10 +306,9 @@ void detail::TensorConversion::copyBlock(size_t block) const {
     const size_t pastLast = first + count;
     detail::forEachLayoutOffsetPairRunRange(
         m_source.layout(), m_destination.layout(), m_indexOrder, first, pastLast,
-        [&](size_t, ptrdiff_t sourceOffset, ptrdiff_t sourceStride, ptrdiff_t destinationOffset,
-            ptrdiff_t destinationStride, size_t count) {
-            m_copyRange(sourceStorage, sourceOffset, sourceStride, destinationStorage,
-                        destinationOffset, destinationStride, count, m_options);
+        [&](const detail::OffsetPairRun& run) {
+            m_copyRange(sourceStorage, run.first.base, run.first.stride, destinationStorage,
+                        run.second.base, run.second.stride, run.count, m_options);
         });
 }
 

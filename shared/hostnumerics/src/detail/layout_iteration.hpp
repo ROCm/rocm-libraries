@@ -42,6 +42,18 @@ inline bool isContiguousLastDimensionFastest(const Layout& layout) {
     return hasContiguousStrides(layout, std::views::iota(size_t{0}, layout.shape().rank()));
 }
 
+struct OffsetPairRun {
+    size_t firstIndex;
+    StridedOffsets first;
+    StridedOffsets second;
+    size_t count;
+
+    template <typename Function>
+    void forEach(Function&& function) const {
+        for (size_t i = 0; i < count; ++i) function(firstIndex + i, first[i], second[i]);
+    }
+};
+
 template <typename Function>
 void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& secondLayout,
                                      std::span<const size_t> indexOrder, size_t first,
@@ -54,9 +66,10 @@ void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& se
         throw std::runtime_error("Tensor offset traversal range exceeds shape.");
     const auto axes = validatedIndexOrder(shape.rank(), indexOrder);
     if (first == pastLast) return;
-    if (shape.rank() == 0) {
-        function(0, firstLayout.offset(), ptrdiff_t{0}, secondLayout.offset(), ptrdiff_t{0},
-                 size_t{1});
+    if (hasContiguousStrides(firstLayout, axes) && hasContiguousStrides(secondLayout, axes)) {
+        const StridedOffsets a{firstLayout.offset(), 1};
+        const StridedOffsets b{secondLayout.offset(), 1};
+        function(OffsetPairRun{first, {a[first], 1}, {b[first], 1}, pastLast - first});
         return;
     }
 
@@ -82,38 +95,13 @@ void forEachLayoutOffsetPairRunRange(const Layout& firstLayout, const Layout& se
         }
 
         const size_t count = std::min(innerSize - firstInner, pastLast - first);
-        function(
-            first,
-            static_cast<ptrdiff_t>(
-                firstBase + static_cast<Unsigned>(firstInner) *
-                                static_cast<Unsigned>(firstLayout.strides()[innerDimension])),
-            firstLayout.strides()[innerDimension],
-            static_cast<ptrdiff_t>(
-                secondBase + static_cast<Unsigned>(firstInner) *
-                                 static_cast<Unsigned>(secondLayout.strides()[innerDimension])),
-            secondLayout.strides()[innerDimension], count);
+        const StridedOffsets a{static_cast<ptrdiff_t>(firstBase),
+                               firstLayout.strides()[innerDimension]};
+        const StridedOffsets b{static_cast<ptrdiff_t>(secondBase),
+                               secondLayout.strides()[innerDimension]};
+        function(OffsetPairRun{first, {a[firstInner], a.stride}, {b[firstInner], b.stride}, count});
         first += count;
     }
 }
 
-template <typename Function>
-void forEachLayoutOffsetPairRange(const Layout& firstLayout, const Layout& secondLayout,
-                                  std::span<const size_t> indexOrder, size_t first, size_t pastLast,
-                                  Function&& function) {
-    forEachLayoutOffsetPairRunRange(
-        firstLayout, secondLayout, indexOrder, first, pastLast,
-        [&](size_t logicalIndex, ptrdiff_t firstOffset, ptrdiff_t firstStride,
-            ptrdiff_t secondOffset, ptrdiff_t secondStride, size_t count) {
-            for (size_t index = 0; index < count; ++index) {
-                using Unsigned = std::make_unsigned_t<ptrdiff_t>;
-                function(logicalIndex + index,
-                         static_cast<ptrdiff_t>(static_cast<Unsigned>(firstOffset) +
-                                                static_cast<Unsigned>(index) *
-                                                    static_cast<Unsigned>(firstStride)),
-                         static_cast<ptrdiff_t>(static_cast<Unsigned>(secondOffset) +
-                                                static_cast<Unsigned>(index) *
-                                                    static_cast<Unsigned>(secondStride)));
-            }
-        });
-}
 }  // namespace roc::hostnumerics::detail

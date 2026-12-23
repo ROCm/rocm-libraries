@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <optional>
@@ -26,10 +27,13 @@
 
 namespace roc::hostnumerics {
 namespace {
-template <typename Observe>
-ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expected,
-                                      const detail::ComparisonInvocation& options,
-                                      Observe&& observe) {
+// Dispatch once per strided run. Scheduling and coordinate traversal are independent of the codec.
+using AccumulateRun =
+    std::function<void(detail::ComparisonAccumulator&, const detail::OffsetPairRun&)>;
+
+ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
+                                const detail::ComparisonInvocation& options,
+                                const AccumulateRun& accumulate) {
     const size_t selectedCount = options.indicesCount;
     constexpr size_t minimumElementsPerThread = 500'000;
     // Keep norm accumulation serial so its rounding order is independent of the OpenMP runtime.
@@ -42,11 +46,9 @@ ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expe
 
     if (threadCount <= 1) {
         detail::ComparisonAccumulator accumulator(options, observed.shape());
-        detail::forEachSelectedOffsetPair(
+        detail::forEachSelectedRun(
             observed.layout(), expected.layout(), options,
-            [&](size_t logicalIndex, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                observe(accumulator, logicalIndex, observedOffset, expectedOffset);
-            });
+            [&](const detail::OffsetPairRun& run) { accumulate(accumulator, run); });
         return accumulator.finish();
     }
 
@@ -60,18 +62,29 @@ ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expe
         partitionCount, selectedCount, true, minimumElementsPerThread, [&](size_t partition) {
             const auto [firstSelected, pastLastSelected] =
                 detail::evenlyPartitionedRange(selectedCount, partitionCount, partition);
-            detail::forEachLayoutOffsetPairRange(
+            detail::forEachLayoutOffsetPairRunRange(
                 observed.layout(), expected.layout(), options.indicesOrder, firstSelected,
                 pastLastSelected,
-                [&](size_t logicalIndex, ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                    observe(partials[partition], logicalIndex, observedOffset, expectedOffset);
-                });
+                [&](const detail::OffsetPairRun& run) { accumulate(partials[partition], run); });
         });
 
     detail::ComparisonAccumulator accumulator(options, observed.shape());
     for (auto& partial : partials) accumulator.merge(std::move(partial));
     return accumulator.finish();
 }
+
+template <typename Observe>
+ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expected,
+                                      const detail::ComparisonInvocation& options,
+                                      Observe&& observe) {
+    return accumulateRuns(
+        observed, expected, options,
+        [&](detail::ComparisonAccumulator& accumulator, const detail::OffsetPairRun& run) {
+            run.forEach(
+                [&](size_t index, ptrdiff_t a, ptrdiff_t b) { observe(accumulator, index, a, b); });
+        });
+}
+
 template <typename IntegerTag>
 ComparisonReport compareIntegerAndFloating(const Tensor& observed, const Tensor& expected,
                                            const detail::ComparisonInvocation& options,
@@ -240,14 +253,12 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
         return visitScalarType(observed.type(), [&]<typename Tag>() {
             if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::FloatingPoint) {
                 if (detail::frobeniusOnlyComparison(options))
-                    return accumulateComparison(
-                        observed, expected, options,
-                        [&](detail::ComparisonAccumulator& accumulator, size_t,
-                            ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                            accumulator.observeNorm(
-                                detail::loadComparisonScalar<Tag>(observedStorage, observedOffset),
-                                detail::loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
-                        });
+                    return accumulateRuns(observed, expected, options,
+                                          [&](detail::ComparisonAccumulator& accumulator,
+                                              const detail::OffsetPairRun& run) {
+                                              accumulator.observeNorms<Tag>(run, observedStorage,
+                                                                            expectedStorage);
+                                          });
             }
             return accumulateComparison(
                 observed, expected, options,
