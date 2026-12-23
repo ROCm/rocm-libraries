@@ -145,9 +145,10 @@ namespace hiptensor
 
         // Number of operand copies for operands of `bytes` per call (each aligned to
         // kFlushAlignBytes): --flush_batch_count, or --flush_memory_size over `bytes` rounded
-        // up, capped to the copies that fit in nine tenths of the free device memory (with a
-        // warning). 1 when cache flushing is off.
-        size_t flushCopyCount(std::vector<size_t> const& bytes);
+        // up, capped to the copies that fit in nine tenths of the free device memory left after
+        // `reserveBytes` (with a warning). 1 when cache flushing is off. `reserveBytes` keeps
+        // room for what the calls allocate themselves, as complex contractions do.
+        size_t flushCopyCount(std::vector<size_t> const& bytes, size_t reserveBytes = 0);
 
         // flushCopyCount() for the given options and free device memory (0: unknown, no cap)
         size_t flushCopyCount(std::vector<size_t> const& bytes,
