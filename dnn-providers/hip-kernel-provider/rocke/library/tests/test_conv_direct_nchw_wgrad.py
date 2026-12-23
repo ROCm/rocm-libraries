@@ -105,7 +105,9 @@ def run_direct_nchw_wgrad(
     ``poison`` fills dW with NaN instead of zero (plain-store epilogue only:
     an element the kernel misses then fails the check). ``art``: launch this
     already-compiled binary (built for another shape) instead of compiling
-    ``spec``. ``num_xcds``: the XCD count the block remap assumes.
+    ``spec``. ``num_xcds``: the XCD count the block remap assumes. A
+    ``two_stage`` spec adds into a zeroed fp32 dW (its workspace); the check
+    reads that.
     """
     from rocke import compile_kernel
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
@@ -124,12 +126,13 @@ def run_direct_nchw_wgrad(
         p, storage.decode(X, p.dtype), storage.decode(dY, p.dtype)
     )
     dW_shape = (p.total_k, p.cpg, p.KH, p.KW)
+    dW_dtype = "fp32" if spec.two_stage else p.dtype
     # The atomic epilogue accumulates into zero; the store one overwrites.
-    dW_init = poisoned(dW_shape, p.dtype, 0xFF if poison else 0x00)
+    dW_init = poisoned(dW_shape, dW_dtype, 0xFF if poison else 0x00)
 
     dY_dev = DeviceArray(dY, p.dtype)
     X_dev = DeviceArray(X, p.dtype)
-    dW_dev = DeviceArray(dW_init, p.dtype)
+    dW_dev = DeviceArray(dW_init, dW_dtype)
     launcher = KernelLauncher(
         hsaco=art.hsaco,
         kernel_name=art.kernel_name,
@@ -150,7 +153,7 @@ def run_direct_nchw_wgrad(
             grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
         ),
     )
-    rel = peak_error(dW_dev.read(), ref, p.dtype)
+    rel = peak_error(dW_dev.read(), ref, dW_dtype)
     return rel < _TOL[p.dtype], rel
 
 
@@ -651,6 +654,11 @@ class TestDirectNchwWgradHost(unittest.TestCase):
         self.assertTrue(ok)
 
 
+#: A ``pp`` spec both archs build at every depth (run-time row blocking; a
+#: 32x32 tile on 1x2 waves keeps the depth-5 ring in gfx942's 64 KiB).
+_PP = dict(pp=True, tile_h=0, tile_m=32, tile_c=32, waves_m=1, waves_c=2)
+
+
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
@@ -677,6 +685,44 @@ class TestDirectNchwWgrad(unittest.TestCase):
                         GPU_ARCH, spec, split, num_xcds=xcds
                     )
                     self.assertTrue(ok, f"num_xcds={xcds} split{split}: {rel:.3e}")
+
+    def test_pp_any_xcd_count_computes_dw(self):
+        """The ``pp`` kernel's remap is the same ``xcd_remap``: one XCD and six
+        still visit every (channel tile, split) block once."""
+        spec = DirectNchwWgradSpec(problem=_problem(2, 64, 64, 32, 32), **_PP)
+        for xcds in (1, 6):
+            for split in (1, 3):
+                with self.subTest(num_xcds=xcds, split=split):
+                    ok, rel = run_direct_nchw_wgrad(
+                        GPU_ARCH, spec, split, num_xcds=xcds
+                    )
+                    self.assertTrue(ok, f"num_xcds={xcds} split{split}: {rel:.3e}")
+
+    def test_fp16_pp(self):
+        """The row-pipelined ``pp`` kernel (3x3 s1 p1) on device: rows in flight
+        2 and 5, the ping-pong on and off, the 64-column strip, a W that leaves
+        a partial strip and C / K that leave partial channel tiles (masked in
+        the kernel), and the fp32 two-stage accumulator."""
+        shapes = (
+            (2, 64, 64, 32, 32),
+            # W 40: a partial 32-column strip; C 48, K 40: partial channel tiles.
+            (2, 48, 40, 13, 40),
+            # W 72 over 64-column strips; C 24 below one channel tile.
+            (1, 24, 96, 9, 72),
+        )
+        for shape in shapes:
+            p = _problem(*shape)
+            for depth in (2, 5):
+                for pong in (True, False):
+                    spec = DirectNchwWgradSpec(
+                        problem=p, pp_depth=depth, pp_pong=pong, **_PP
+                    )
+                    self._check(spec, split=3)
+            for kw in (dict(tile_w=64), dict(two_stage=True)):
+                self._check(DirectNchwWgradSpec(problem=p, **{**_PP, **kw}), split=2)
+        # The default 64x64 tile: gfx950 only at depth 5 (LDS).
+        p = _problem(2, 64, 64, 16, 64)
+        self._check(DirectNchwWgradSpec(problem=p, pp=True, tile_h=0, pp_depth=5), 1)
 
     def test_fp16_3x3_shapes(self):
         """Default knobs over stride, batch, channel counts and image size."""
