@@ -380,14 +380,18 @@ private:
             const DepthPixel px =
                 depth_pixel(kp, Geom{}, bunnies::pin_sgpr(tile.x0) + tab_pixel, base0);
             // A pixel past rows gets a d0 that fails every depth test.
-            d0                             = px.live ? px.d0 : INT_MIN / 2;
-            h0                             = px.h0;
-            w0                             = px.w0;
-            base                           = px.base;
-            entry_at(0, T::N, dst_col)     = d0;
-            entry_at(0, T::N + 1, dst_col) = h0;
-            entry_at(0, T::N + 2, dst_col) = w0;
-            entry_at(0, T::N + 3, dst_col) = base;
+            d0   = px.live ? px.d0 : INT_MIN / 2;
+            h0   = px.h0;
+            w0   = px.w0;
+            base = px.base;
+            // Both tab_parts decode the same pixel; part 1 reads part 0's stores after a barrier.
+            if(tab_part == 0)
+            {
+                entry_at(0, T::N, dst_col)     = d0;
+                entry_at(0, T::N + 1, dst_col) = h0;
+                entry_at(0, T::N + 2, dst_col) = w0;
+                entry_at(0, T::N + 3, dst_col) = base;
+            }
         }
         else
         {
@@ -441,6 +445,8 @@ private:
             int tap           = tr & 0xff;
             int row           = tr >> 8;
             int local         = 0;
+            // Read before the loops: in the ?: arm, the load would run under an exec-masked branch.
+            const int chans = kp.c;
             for(int lr = 0; lr < nr; ++lr)
             {
                 for(int ls = 0; ls < nc; ++ls, ++local)
@@ -450,14 +456,15 @@ private:
                         const int dd = d0 + tap * dp.dd;
                         const int hh = h0 + row * kp.dh;
                         const int ww = w0 + s * kp.dw;
+                        // && would put each test's dp or kp load under an exec-masked branch.
                         const bool in_im =
-                            live && static_cast<unsigned>(dd) < static_cast<unsigned>(dp.d) &&
-                            static_cast<unsigned>(hh) < static_cast<unsigned>(kp.h) &&
-                            static_cast<unsigned>(ww) < static_cast<unsigned>(kp.w);
+                            live & (static_cast<unsigned>(dd) < static_cast<unsigned>(dp.d)) &
+                            (static_cast<unsigned>(hh) < static_cast<unsigned>(kp.h)) &
+                            (static_cast<unsigned>(ww) < static_cast<unsigned>(kp.w));
                         entry_at(buf, local, dst_col) =
                             in_im
-                                ? (base +
-                                   ((tap * dp.dd * kp.h + row * kp.dh) * kp.w + s * kp.dw) * kp.c) *
+                                ? (base + ((tap * dp.dd * kp.h + row * kp.dh) * kp.w + s * kp.dw) *
+                                              chans) *
                                       T::elem_bytes
                                 : NULL_OFFSET;
                     }
@@ -507,6 +514,8 @@ private:
         }
         else
         {
+            // Read before the loops: in the ?: arm, the load would run under an exec-masked branch.
+            const int chans = kp.c;
             for(int lr = 0; lr < nr; ++lr)
                 for(int ls = 0; ls < nc; ++ls, ++local)
                     if((local & 1) == tab_part)
@@ -515,11 +524,12 @@ private:
                         const int s  = s0 + ls;
                         const int hh = h0 + r * kp.dh;
                         const int ww = w0 + s * kp.dw;
+                        // && would put each test's kp load under an exec-masked branch.
                         const bool in_im =
-                            live_row && static_cast<unsigned>(hh) < static_cast<unsigned>(kp.h) &&
-                            static_cast<unsigned>(ww) < static_cast<unsigned>(kp.w);
+                            live_row & (static_cast<unsigned>(hh) < static_cast<unsigned>(kp.h)) &
+                            (static_cast<unsigned>(ww) < static_cast<unsigned>(kp.w));
                         entry_at(buf, local, dst_col) =
-                            in_im ? (base + (r * kp.dh * kp.w + s * kp.dw) * kp.c) * T::elem_bytes
+                            in_im ? (base + (r * kp.dh * kp.w + s * kp.dw) * chans) * T::elem_bytes
                                   : NULL_OFFSET;
                     }
         }

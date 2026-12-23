@@ -35,6 +35,8 @@ struct WgradTensorPars
 {
     int filter_end;
     int chans; // one group's channel count, dW's contiguous extent and the tile's channel bound
+    int positions = 0; // filter positions per filter, kd * kh * kw
+    int position0 = 0; // the cell's first position, tap_d * kh * kw
 };
 
 // One wave's staging tile holds a filter position's K × C block, channels contiguous as in dW.
@@ -127,7 +129,9 @@ __device__ void run_epilogue(int wave,
     // Wait for the main loop's trailing prefetch, so that the next cell can reuse the row buffers.
     arch::s_wait_vmcnt<0>();
 
-    const int krs_stride = cfg.kh * cfg.kw * pars.chans;
+    // A conv2d config computes its positions at compile time from cfg.
+    const int krs_stride = (cfg.conv3d ? pars.positions : cfg.kh * cfg.kw) * pars.chans;
+    const int position0  = cfg.conv3d ? pars.position0 : 0;
 
     const int drain_c  = 4 * (lane % lanes_per_row);
     const int drain_k  = lane / lanes_per_row;
@@ -149,7 +153,7 @@ __device__ void run_epilogue(int wave,
 
             partition_barrier<cfg>();
 
-            dw_t* dst = wgrad + (r * cfg.kw + s) * pars.chans + chan;
+            dw_t* dst = wgrad + (position0 + r * cfg.kw + s) * pars.chans + chan;
 
             // The partitions together store each dW element of the tile once.
             for(int k0 = item * rows_per_round; k0 < Layout::rows;

@@ -35,6 +35,12 @@ struct TdmDesc
         d1.pad_amount   = pad_amount;
     }
 
+    // Sets tensor_dim0 only: a store of a shorter row leaves the rest of the tile unwritten.
+    __device__ __forceinline__ void set_dim0(unsigned tensor_dim0)
+    {
+        d1.set_tensor_dim0(tensor_dim0);
+    }
+
     // Pin the outer-dim extents so load() need not re-pack them: they live in split 16-bit halves
     // of d1, so a caller whose extents are loop-invariant leaves d1 wholly constant by setting them
     // here instead of through the four-argument load().
@@ -82,37 +88,42 @@ struct TdmDesc
         d0.lds_addr = lds_offset_bytes;
     }
 
+    // CachePolicy is an arch_mi400::make_cache_flags value applied to every load and store below.
+
     // The issue alone, against whatever arm() and the extent setters last left behind.
+    template <int CachePolicy = arch_mi400::default_cache_policy()>
     __device__ __forceinline__ void fire_load()
     {
-        arch_mi400::tensor_load_to_lds(d0, d1, d2, d3, d4);
+        arch_mi400::tensor_load_to_lds<CachePolicy>(d0, d1, d2, d3, d4);
     }
 
     // Issue a load against the extents already in the descriptor.
+    template <int CachePolicy = arch_mi400::default_cache_policy()>
     __device__ __forceinline__ void load(unsigned long long global_addr_bytes,
                                          unsigned lds_offset_bytes)
     {
         arm(global_addr_bytes, lds_offset_bytes);
-        fire_load();
+        fire_load<CachePolicy>();
     }
 
+    template <int CachePolicy = arch_mi400::default_cache_policy()>
     __device__ __forceinline__ void load(unsigned long long global_addr_bytes,
                                          unsigned lds_offset_bytes,
                                          unsigned tensor_dim1,
                                          unsigned tile_dim1)
     {
         set_dim1(tensor_dim1, tile_dim1);
-        load(global_addr_bytes, lds_offset_bytes);
+        load<CachePolicy>(global_addr_bytes, lds_offset_bytes);
     }
 
     // LDS -> global against the same descriptor set. A tile reaching past an extent is clipped
     // rather than zero-filled, which is what lets an output tile skip its per-lane predicate.
+    template <int CachePolicy = arch_mi400::default_cache_policy(), bool Flush = true>
     __device__ __forceinline__ void store(unsigned long long global_addr_bytes,
                                           unsigned lds_offset_bytes)
     {
-        d0.set_global_addr(static_cast<uintptr_t>(global_addr_bytes));
-        d0.lds_addr = lds_offset_bytes;
-        arch_mi400::tensor_store_from_lds(d0, d1, d2, d3, d4);
+        arm(global_addr_bytes, lds_offset_bytes);
+        arch_mi400::tensor_store_from_lds<CachePolicy, Flush>(d0, d1, d2, d3, d4);
     }
 };
 

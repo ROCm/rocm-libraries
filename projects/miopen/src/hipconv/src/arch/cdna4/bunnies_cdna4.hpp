@@ -1,9 +1,11 @@
 #pragma once
 
 #include "bunnies.hpp"
+#include "bunnies_cdna4_info.hpp"
 #include "detail.h"
 
 #include <bit>
+#include <cstddef>
 #include <type_traits>
 
 namespace bunnies
@@ -11,16 +13,8 @@ namespace bunnies
 
 struct arch_cdna4
 {
-    static constexpr int wave_size = 64;
-
-    // Products summed exactly within one f16xf16->f32 MFMA before it rounds.
-    //
-    // A lane's whole operand, so the cross-lane reduction is what rounds and one instruction costs
-    // K/block - 1 roundings rather than K - 1. Measured on gfx950, identical for fp16 and bf16
-    // operands; see docs/algorithms/details/direct/direct-wgrad-tolerance.md. The ISA documents
-    // neither this nor its uniformity across operand types, so other MFMA families (fp8, fp64) and
-    // other arches need their own measurement rather than inheriting this one.
-    static constexpr int mfma_f16_f16_f32_exact_block = 8;
+    static constexpr int wave_size         = cdna4_info::wave_size;
+    static constexpr std::size_t lds_bytes = cdna4_info::lds_bytes;
 
     using buffer_t = __amdgpu_buffer_rsrc_t;
 
@@ -71,6 +65,37 @@ struct arch_cdna4
         map(std::array<int, 2> const& x) -> std::array<int, 2>
         {
             return {x[0] / 16 * 8 ^ x[1], x[0] % 16};
+        }
+    };
+    // The mfma_f32_32x32x16 operand layout (CDNA4 ISA 7.5.1).
+    // Lane L holds row (A) or column (B) L % 32, at depths 8 × (L / 32) to 8 × (L / 32) + 7.
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) struct map_fun<Fmt, 32, 16, use::A>
+    {
+        __device__ __host__ static constexpr auto
+        map(std::array<int, 2> const& x) -> std::array<int, 2>
+        {
+            return {x[0] % 32, x[0] / 32 * 8 ^ x[1]};
+        }
+    };
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) struct map_fun<Fmt, 16, 32, use::B>
+    {
+        __device__ __host__ static constexpr auto
+        map(std::array<int, 2> const& x) -> std::array<int, 2>
+        {
+            return {x[0] / 32 * 8 ^ x[1], x[0] % 32};
+        }
+    };
+    // The 32 × 32 accumulator layout.
+    // Item v of lane L is row 8 × (v / 4) + 4 × (L / 32) + v % 4, column L % 32.
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt> || Fmt == fpfmt::e8m23) struct map_fun<Fmt, 32, 32, use::Acc>
+    {
+        __device__ __host__ static constexpr auto
+        map(std::array<int, 2> const& x) -> std::array<int, 2>
+        {
+            return {x[1] / 4 * 8 ^ x[0] / 32 * 4 ^ x[1] % 4, x[0] % 32};
         }
     };
     // smfmac_16x16x64 B (CDNA4 ISA 7.5.1.3): two stacked 32-deep halves, each laid out
@@ -140,6 +165,31 @@ struct arch_cdna4
         }
     };
 
+    // A 16-bit 32 × 32 accumulator laid out for 16-byte stores of 8-row runs.
+    //
+    // Item v of lane L is row 8 × (2 × (L / 16 % 2) + L / 32) + v % 8, column
+    // 16 × (v / 8) + L % 16. Where rows are the unit-stride dimension, a 16-byte store per run
+    // writes 64 contiguous bytes of each of 16 columns.
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) struct acc32_row_runs : private matrix<Fmt, 32, 32, use::Acc>
+    {
+        using base = matrix<Fmt, 32, 32, use::Acc>;
+
+        using base::cols;
+        using base::data;
+        using base::fmt;
+        using base::num_items;
+        using base::rows;
+        using typename base::arch;
+        using typename base::base_storage_t;
+
+        __device__ __host__ static constexpr auto
+        map(std::array<int, 2> const& x) -> std::array<int, 2>
+        {
+            return {8 * (x[0] / 16 % 2 * 2 + x[0] / 32) + x[1] % 8, 16 * (x[1] / 8) + x[0] % 16};
+        }
+    };
+
     template <int Rows, int Cols, use Use, int Batch>
     struct matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use, Batch>
     {
@@ -151,9 +201,13 @@ struct arch_cdna4
         static constexpr int batch     = Batch;
         static constexpr int num_items = Rows * Cols * Batch / wave_size;
 
-        using storage_t = storage_type_t<fpfmt::e8m7, num_items>;
-        storage_t big;
-        storage_t small;
+        // The two bf16 planes, x ~ big + small, each a regular e8m7 matrix of this shape: the
+        // views bunnies::plane<0> / plane<1> hand out, and what load_tile / the MFMAs consume.
+        static constexpr int num_planes = 2;
+        using plane_matrix              = matrix<fpfmt::e8m7, Rows, Cols, Use, Batch>;
+        using storage_t                 = typename plane_matrix::storage_t;
+        static_assert(plane_matrix::num_items == num_items);
+        std::array<plane_matrix, num_planes> planes;
     };
 
     // A structured-sparse operand: compressed values plus their sparsity index.
@@ -161,7 +215,8 @@ struct arch_cdna4
     // Storage is the dense compressed matrix (K scaled by the compression ratio), while
     // rows/cols advertise the logical shape. `idx` follows the smfmac Src2 encoding: one
     // nibble per group, holding the 2-bit in-group position of each of its live slots.
-    // The 1:4 staging form keeps that nibble spacing, so the cast to 2:4 copies it as is.
+    // The 1:4 staging form keeps that nibble spacing, so the cast to 2:4 copies it as is (the
+    // tf32 split cast shifts it up one field instead; see matrix_cast).
     template <fpfmt Fmt, int Rows, int Cols, use Use, sparsity Sprs>
     struct sparse_matrix
         : private matrix<Fmt, Rows, Cols * live_per_group(Sprs) / sparsity_group_size(Sprs), Use>
@@ -239,9 +294,13 @@ struct arch_cdna4
         static constexpr use use_            = Use;
         static constexpr int num_items       = Rows * compressed_cols / wave_size;
 
-        using storage_t = storage_type_t<fpfmt::e8m7, num_items>;
-        storage_t big;
-        storage_t small;
+        // The two bf16 planes of the compressed values, each a regular dense e8m7 matrix; the
+        // index stays here, shared by both.
+        static constexpr int num_planes = 2;
+        using plane_matrix              = matrix<fpfmt::e8m7, Rows, compressed_cols, Use>;
+        using storage_t                 = typename plane_matrix::storage_t;
+        static_assert(plane_matrix::num_items == num_items);
+        std::array<plane_matrix, num_planes> planes;
         uint32_t idx;
     };
 
@@ -271,29 +330,26 @@ struct arch_cdna4
     matrix_cast(sparse_matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use, sparsity::n2of4>& dest,
                 sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n2of4> const& src)
     {
-        dest.big   = packed_convert<bf16_t>(src.data);
-        dest.small = packed_convert<bf16_t>(src.data - packed_convert<fp32_t>(dest.big));
-        dest.idx   = src.idx;
+        const auto pair     = fp32xN_to_bf16_pair(src.data);
+        plane<0>(dest).data = pair.big;
+        plane<1>(dest).data = pair.small;
+        dest.idx            = src.idx;
     }
 
     // The tf32 form of the 1:4 -> 2:4 spread above, straight to the split the MFMA takes so the
-    // intermediate fp32 2:4 operand never occupies registers. Keeps CDNA4's even-slot placement
-    // and verbatim index.
+    // intermediate fp32 2:4 operand never occupies registers. Unlike the spread above, the live
+    // value takes the odd slot, the high half of each dword, which is the layout
+    // fp32xN_to_bf16_pair_hi produces. Its position moves up to the odd slot's field of the
+    // nibble, and the zero padding slot takes position 0.
     template <int Rows, int Cols, use Use>
     inline __device__ static void
     matrix_cast(sparse_matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use, sparsity::n2of4>& dest,
                 sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n1of4> const& src)
     {
-        using src_t = sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n1of4>;
-        static_for<src_t::num_items>([&]<int item>() {
-            const fp32_t v           = src.data[item];
-            const bf16_t big         = static_cast<bf16_t>(v);
-            dest.big[2 * item]       = big;
-            dest.big[2 * item + 1]   = bf16_t(0);
-            dest.small[2 * item]     = static_cast<bf16_t>(v - static_cast<fp32_t>(big));
-            dest.small[2 * item + 1] = bf16_t(0);
-        });
-        dest.idx = src.idx;
+        const auto pair     = fp32xN_to_bf16_pair_hi(src.data);
+        plane<0>(dest).data = pair.big;
+        plane<1>(dest).data = pair.small;
+        dest.idx            = src.idx << 2;
     }
 
     // Every format except tf32 computes on its storage fragment, so a kernel that splits `data`
@@ -314,14 +370,77 @@ struct arch_cdna4
         dest.data = packed_convert<base_storage_type_t<Fmt>>(src.data);
     }
 
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) inline __device__
+        static void matrix_cast(matrix<Fmt, 32, 32, use::Acc>& dest,
+                                matrix<fpfmt::e8m23, 32, 32, use::Acc> const& src)
+    {
+        dest.data = packed_convert<base_storage_type_t<Fmt>>(src.data);
+    }
+
+    // Narrows, then permutes lanes into acc32_row_runs' layout.
+    //
+    // permlane32_swap exchanges dwords (0, 2), (1, 3), (4, 6) and (5, 7) between lanes 0-31 and
+    // 32-63, and permlane16_swap dwords i and 4 + i between adjacent 16-lane groups.
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) inline __device__
+        static void matrix_cast(acc32_row_runs<Fmt>& dest,
+                                matrix<fpfmt::e8m23, 32, 32, use::Acc> const& src)
+    {
+        matrix<Fmt, 32, 32, use::Acc> narrow;
+        matrix_cast(narrow, src);
+        auto w = std::bit_cast<std::array<uint32_t, 8>>(narrow.data);
+#pragma unroll
+        for(int i = 0; i < 2; ++i)
+        {
+            const auto lo = __builtin_amdgcn_permlane32_swap(w[i], w[2 + i], false, false);
+            w[i]          = lo[0];
+            w[2 + i]      = lo[1];
+            const auto hi = __builtin_amdgcn_permlane32_swap(w[4 + i], w[6 + i], false, false);
+            w[4 + i]      = hi[0];
+            w[6 + i]      = hi[1];
+        }
+#pragma unroll
+        for(int i = 0; i < 4; ++i)
+        {
+            const auto x = __builtin_amdgcn_permlane16_swap(w[i], w[4 + i], false, false);
+            w[i]         = x[0];
+            w[4 + i]     = x[1];
+        }
+        dest.data = std::bit_cast<decltype(dest.data)>(w);
+    }
+
+    // Converts two mfma_f32_32x32x16 A operands, a 32 × 32 tile, into two mfma_f32_16x16x32 A
+    // operands, the tile's 16-row halves, by exchanging lanes.
+    template <fpfmt Fmt>
+    requires(is_16bit<Fmt>) inline __device__
+        static void matrix_cast(reg_tile<matrix<Fmt, 16, 32, use::A>, 2, 1>& dest,
+                                reg_tile<matrix<Fmt, 32, 16, use::A>, 1, 2> const& src)
+    {
+        auto x = std::bit_cast<std::array<uint32_t, 4>>(src.block(0, 0).data);
+        auto y = std::bit_cast<std::array<uint32_t, 4>>(src.block(0, 1).data);
+#pragma unroll
+        for(int i = 0; i < 4; ++i)
+        {
+            const auto h = __builtin_amdgcn_permlane32_swap(x[i], y[i], false, false);
+            const auto q = __builtin_amdgcn_permlane16_swap(h[0], h[1], false, false);
+            x[i]         = q[0];
+            y[i]         = q[1];
+        }
+        using storage         = decltype(dest.block(0, 0).data);
+        dest.block(0, 0).data = std::bit_cast<storage>(x);
+        dest.block(1, 0).data = std::bit_cast<storage>(y);
+    }
+
     // Shape-agnostic, so 16x32 A, 32x16 B and smfmac's 64x16 B share one definition.
     template <int Rows, int Cols, use Use>
     inline __device__ static void
     matrix_cast(matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use>& dest,
                 matrix<fpfmt::e8m10, Rows, Cols, Use> const& src)
     {
-        dest.big   = packed_convert<bf16_t>(src.data);
-        dest.small = packed_convert<bf16_t>(src.data - packed_convert<fp32_t>(dest.big));
+        const auto pair     = fp32xN_to_bf16_pair(src.data);
+        plane<0>(dest).data = pair.big;
+        plane<1>(dest).data = pair.small;
     }
 
     template <uint32_t flags = 0>
@@ -341,14 +460,31 @@ struct arch_cdna4
         {
             d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(a.data, b.data, c.data, 0, 0, 0);
         }
+        __device__ static void wmma(matrix<fpfmt::e8m23, 32, 32, use::Acc>& d,
+                                    matrix<fpfmt::e5m10, 32, 16, use::A>& a,
+                                    matrix<fpfmt::e5m10, 16, 32, use::B>& b,
+                                    matrix<fpfmt::e8m23, 32, 32, use::Acc>& c)
+        {
+            d.data = __builtin_amdgcn_mfma_f32_32x32x16_f16(a.data, b.data, c.data, 0, 0, 0);
+        }
+        __device__ static void wmma(matrix<fpfmt::e8m23, 32, 32, use::Acc>& d,
+                                    matrix<fpfmt::e8m7, 32, 16, use::A>& a,
+                                    matrix<fpfmt::e8m7, 16, 32, use::B>& b,
+                                    matrix<fpfmt::e8m23, 32, 32, use::Acc>& c)
+        {
+            d.data = __builtin_amdgcn_mfma_f32_32x32x16_bf16(a.data, b.data, c.data, 0, 0, 0);
+        }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e8m10_e8m7x2split, 16, 32, use::A>& a,
                                     matrix<fpfmt::e8m10_e8m7x2split, 32, 16, use::B>& b,
                                     matrix<fpfmt::e8m23, 16, 16, use::Acc>& c)
         {
-            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(a.big, b.big, c.data, 0, 0, 0);
-            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(a.small, b.big, d.data, 0, 0, 0);
-            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(a.big, b.small, d.data, 0, 0, 0);
+            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(
+                plane<0>(a).data, plane<0>(b).data, c.data, 0, 0, 0);
+            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(
+                plane<1>(a).data, plane<0>(b).data, d.data, 0, 0, 0);
+            d.data = __builtin_amdgcn_mfma_f32_16x16x32_bf16(
+                plane<0>(a).data, plane<1>(b).data, d.data, 0, 0, 0);
         }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e8m10, 16, 32, use::A>& a,
@@ -400,12 +536,27 @@ struct arch_cdna4
                                     matrix<fpfmt::e8m10_e8m7x2split, 4, 4, use::B, 16>& b,
                                     matrix<fpfmt::e8m23, 4, 4, use::Acc, 16>& c)
         {
-            d.data = __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(
-                std::bit_cast<int16x4>(a.small), std::bit_cast<int16x4>(b.big), c.data, 0, 0, 0);
-            d.data = __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(
-                std::bit_cast<int16x4>(a.big), std::bit_cast<int16x4>(b.small), d.data, 0, 0, 0);
-            d.data = __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(
-                std::bit_cast<int16x4>(a.big), std::bit_cast<int16x4>(b.big), d.data, 0, 0, 0);
+            d.data =
+                __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(std::bit_cast<int16x4>(plane<1>(a).data),
+                                                       std::bit_cast<int16x4>(plane<0>(b).data),
+                                                       c.data,
+                                                       0,
+                                                       0,
+                                                       0);
+            d.data =
+                __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(std::bit_cast<int16x4>(plane<0>(a).data),
+                                                       std::bit_cast<int16x4>(plane<1>(b).data),
+                                                       d.data,
+                                                       0,
+                                                       0,
+                                                       0);
+            d.data =
+                __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(std::bit_cast<int16x4>(plane<0>(a).data),
+                                                       std::bit_cast<int16x4>(plane<0>(b).data),
+                                                       d.data,
+                                                       0,
+                                                       0,
+                                                       0);
         }
     };
 
@@ -442,9 +593,12 @@ struct arch_cdna4
         {
             const int idx = static_cast<int>(a.idx);
 
-            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(a.big, b.big, c.data, idx, 0, 0);
-            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(a.small, b.big, d.data, idx, 0, 0);
-            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(a.big, b.small, d.data, idx, 0, 0);
+            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(
+                plane<0>(a).data, plane<0>(b).data, c.data, idx, 0, 0);
+            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(
+                plane<1>(a).data, plane<0>(b).data, d.data, idx, 0, 0);
+            d.data = __builtin_amdgcn_smfmac_f32_16x16x64_bf16(
+                plane<0>(a).data, plane<1>(b).data, d.data, idx, 0, 0);
         }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     sparse_matrix<fpfmt::e8m10, 16, 64, use::A, sparsity::n2of4>& a,
@@ -469,29 +623,29 @@ struct arch_cdna4
                                                  data_format);
     }
 
+    // The buffer instructions treat both offsets as unsigned 32-bit values, and a buffer spans up
+    // to 4 GiB, so the offsets are unsigned here and every caller computes them modulo 2^32. The
+    // builtins take an int: since C++20 the conversion is defined modulo 2^32, so the cast below
+    // hands the hardware the same bits under a different name.
     template <int BytesPerLane>
     struct buffer_load_lds
     {
-        __device__ static void load(buffer_t buffer, void* lds_ptr, int v_offset, int s_offset)
+        __device__ static void
+        load(buffer_t buffer, void* lds_ptr, uint32_t v_offset, uint32_t s_offset)
         {
+            const int v = static_cast<int>(v_offset);
+            const int s = static_cast<int>(s_offset);
             if constexpr(BytesPerLane == 16)
             {
-                // Guarded here, not at the calling kernel: the literal size is checked
-                // when this template is defined, so `if constexpr` does not hide it.
-#ifdef __gfx950__
-                __builtin_amdgcn_raw_ptr_buffer_load_lds(
-                    buffer, lds_ptr, 16, v_offset, s_offset, 0, 0);
-#endif
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(buffer, lds_ptr, 16, v, s, 0, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
-                __builtin_amdgcn_raw_ptr_buffer_load_lds(
-                    buffer, lds_ptr, 4, v_offset, s_offset, 0, 0);
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(buffer, lds_ptr, 4, v, s, 0, 0);
             }
             else if constexpr(BytesPerLane == 2)
             {
-                __builtin_amdgcn_raw_ptr_buffer_load_lds(
-                    buffer, lds_ptr, 2, v_offset, s_offset, 0, 0);
+                __builtin_amdgcn_raw_ptr_buffer_load_lds(buffer, lds_ptr, 2, v, s, 0, 0);
             }
             else
             {
@@ -501,55 +655,81 @@ struct arch_cdna4
     };
 
     // Issues buffer_load_lds untracked by the compiler's wait-count insertion; the caller's vmcnt
-    // waits must cover it before LDS reads of the destination.
+    // waits, or async_mark and s_wait_asyncmark, must cover it before LDS reads of the destination.
+    //
+    // Unsigned offsets, as in buffer_load_lds.
     template <int BytesPerLane>
     struct buffer_load_async_lds
     {
         static_assert(BytesPerLane == 16, "BytesPerLane must be 16");
 
-        __device__ static void load(buffer_t buffer, void* lds_ptr, int v_offset, int s_offset)
+        __device__ static void
+        load(buffer_t buffer, void* lds_ptr, uint32_t v_offset, uint32_t s_offset)
         {
-#ifdef __gfx950__
-            __builtin_amdgcn_raw_ptr_buffer_load_async_lds(
-                buffer, lds_ptr, 16, v_offset, s_offset, 0, 0);
-#endif
+            const int v = static_cast<int>(v_offset);
+            const int s = static_cast<int>(s_offset);
+            __builtin_amdgcn_raw_ptr_buffer_load_async_lds(buffer, lds_ptr, 16, v, s, 0, 0);
         }
     };
 
-    template <int BytesPerLane>
+    // Issues a buffer_load_dword ... lds with EXEC = 0, which writes no LDS and counts in vmcnt.
+    //
+    // Measured on gfx950. A wave with fewer loads than the others issues it to match their count.
+    //
+    // The compiler's wait-count insertion does not count it, so the compiler's own vmcnt waits are
+    // stricter than needed but never too weak. The asm omits a memory clobber so that the compiler
+    // can schedule memory operations across it.
+    __device__ static void buffer_load_lds_nothing(buffer_t buffer)
+    {
+        uint64_t exec;
+        asm volatile("s_mov_b64 %0, exec\n\t"
+                     "s_mov_b64 exec, 0\n\t"
+                     "buffer_load_dword %1, %2, 0 offen lds\n\t"
+                     "s_mov_b64 exec, %0"
+                     : "=&s"(exec)
+                     : "v"(0), "s"(buffer));
+    }
+
+    // Aux is the instruction's cache-policy bits (2: nontemporal).
+    //
+    // Unsigned offsets, as in buffer_load_lds.
+    template <int BytesPerLane, int Aux = 0>
     struct buffer_store
     {
-        __device__ static void store(buffer_t buffer, void* src, int v_offset, int s_offset)
+        __device__ static void
+        store(buffer_t buffer, void* src, uint32_t v_offset, uint32_t s_offset)
         {
+            const int v = static_cast<int>(v_offset);
+            const int s = static_cast<int>(s_offset);
             if constexpr(BytesPerLane == 16)
             {
                 __builtin_amdgcn_raw_buffer_store_b128(
-                    *static_cast<uint32x4*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint32x4*>(src), buffer, v, s, Aux);
             }
             else if constexpr(BytesPerLane == 12)
             {
                 __builtin_amdgcn_raw_buffer_store_b96(
-                    *static_cast<uint32x3*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint32x3*>(src), buffer, v, s, Aux);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 __builtin_amdgcn_raw_buffer_store_b64(
-                    *static_cast<uint32x2*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint32x2*>(src), buffer, v, s, Aux);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 __builtin_amdgcn_raw_buffer_store_b32(
-                    *static_cast<uint32_t*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint32_t*>(src), buffer, v, s, Aux);
             }
             else if constexpr(BytesPerLane == 2)
             {
                 __builtin_amdgcn_raw_buffer_store_b16(
-                    *static_cast<uint16_t*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint16_t*>(src), buffer, v, s, Aux);
             }
             else if constexpr(BytesPerLane == 1)
             {
                 __builtin_amdgcn_raw_buffer_store_b8(
-                    *static_cast<uint8_t*>(src), buffer, v_offset, s_offset, 0);
+                    *static_cast<uint8_t*>(src), buffer, v, s, Aux);
             }
             else
             {
@@ -562,40 +742,44 @@ struct arch_cdna4
     // width, writing the result into `dest`.
     //
     // Buffer addressing gives free hardware bounds checking (OOB lanes read 0).
+    //
+    // Unsigned offsets, as in buffer_load_lds.
     template <int BytesPerLane>
     struct buffer_load
     {
-        __device__ static void load(buffer_t buffer, void* dest, int v_offset, int s_offset)
+        __device__ static void
+        load(buffer_t buffer, void* dest, uint32_t v_offset, uint32_t s_offset)
         {
+            const int v = static_cast<int>(v_offset);
+            const int s = static_cast<int>(s_offset);
             if constexpr(BytesPerLane == 16)
             {
                 *static_cast<uint32x4*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b128(buffer, v_offset, s_offset, 0);
+                    __builtin_amdgcn_raw_buffer_load_b128(buffer, v, s, 0);
             }
             else if constexpr(BytesPerLane == 12)
             {
                 *static_cast<uint32x3*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b96(buffer, v_offset, s_offset, 0);
+                    __builtin_amdgcn_raw_buffer_load_b96(buffer, v, s, 0);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 *static_cast<uint32x2*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b64(buffer, v_offset, s_offset, 0);
+                    __builtin_amdgcn_raw_buffer_load_b64(buffer, v, s, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 *static_cast<uint32_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b32(buffer, v_offset, s_offset, 0);
+                    __builtin_amdgcn_raw_buffer_load_b32(buffer, v, s, 0);
             }
             else if constexpr(BytesPerLane == 2)
             {
                 *static_cast<uint16_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b16(buffer, v_offset, s_offset, 0);
+                    __builtin_amdgcn_raw_buffer_load_b16(buffer, v, s, 0);
             }
             else if constexpr(BytesPerLane == 1)
             {
-                *static_cast<uint8_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b8(buffer, v_offset, s_offset, 0);
+                *static_cast<uint8_t*>(dest) = __builtin_amdgcn_raw_buffer_load_b8(buffer, v, s, 0);
             }
             else
             {
@@ -696,9 +880,9 @@ struct arch_cdna4
     using global_store_b96  = global_store<12>;
     using global_store_b128 = global_store<16>;
 
-    static constexpr uint16_t max_vmcnt   = 63;
-    static constexpr uint16_t max_lgkmcnt = 15;
-    static constexpr uint16_t max_expcnt  = 7;
+    static constexpr uint16_t max_vmcnt   = cdna4_info::max_vmcnt;
+    static constexpr uint16_t max_lgkmcnt = cdna4_info::max_lgkmcnt;
+    static constexpr uint16_t max_expcnt  = cdna4_info::max_expcnt;
     // Pack a waitcnt SIMM16 from separate vm/lgkm/exp counts.
     //
     // SIMM16[3:0] = vmcount low bits, [6:4] = export/mem-write count,
@@ -726,6 +910,28 @@ struct arch_cdna4
     __device__ static void s_wait_expcnt()
     {
         __builtin_amdgcn_s_waitcnt(makecnt(max_vmcnt, max_lgkmcnt, Cnt));
+    }
+    // Closes the group of asynchronous loads issued since the previous async_mark.
+    // With HIPCONV_ASYNCMARK_STAGES, stage mask 0 names every stage, so all loads share one
+    // sequence as with the original signature.
+    __device__ static void async_mark()
+    {
+#ifdef HIPCONV_ASYNCMARK_STAGES
+        __builtin_amdgcn_asyncmark(0);
+#else
+        __builtin_amdgcn_asyncmark();
+#endif
+    }
+    // Waits until at most N groups of asynchronous loads are outstanding.
+    // The compiler derives the vmcnt from the instructions issued since each async_mark.
+    template <int N>
+    __device__ static void s_wait_asyncmark()
+    {
+#ifdef HIPCONV_ASYNCMARK_STAGES
+        __builtin_amdgcn_wait_asyncmark(N, 0);
+#else
+        __builtin_amdgcn_wait_asyncmark(N);
+#endif
     }
 };
 
