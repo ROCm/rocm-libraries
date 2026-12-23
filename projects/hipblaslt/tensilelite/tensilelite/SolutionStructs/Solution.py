@@ -109,6 +109,7 @@ from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from ..GirContract import girFrameSupports
+from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.LocalReadPrefetch import localReadPrefetchRejections
 from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, \
@@ -2529,8 +2530,6 @@ class Solution(collections.abc.Mapping):
             if stackReason:
               reject(state, printRejectionReason, stackReason)
               return
-            # Lazy import for the same reason as validateSubtileGRKPartition:
-            # Components/Subtile at module scope deadlocks the package load.
             from ..Components.Subtile.Kernel import abB4Tlu1Name
             state[f"_ABTilePair{tc}"] = abB4Tlu1Name(stack)
           else:
@@ -5139,7 +5138,6 @@ class Solution(collections.abc.Mapping):
     # it reads derived parameters (_ABTilePair*, PackedC1IndicesX,
     # CompactLoopStore, enableTDM*).
     if state.get("UseSubtileImpl"):
-      # Lazy import: Components/Subtile at module scope deadlocks the package load.
       from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemeRefusal
       for _dim in (0, 1):
         _refusal = oddScaleSchemeRefusal(state, _dim) if isOddScaleDim(state, _dim) else None
@@ -6200,7 +6198,6 @@ class Solution(collections.abc.Mapping):
         # partitions to have a distinct next partition
         # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__): without
         # the check the solution validates and then asserts out of code-gen.
-        # Lazy import: Components/Subtile at module scope deadlocks the package load.
         from ..Components.Subtile.LogicalScheduler import dualPeriodPartitionSizes
         from ..Components.Subtile.SubtileGeometry import MXScaleLRGeometry
         from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, scaleLocalReadTiles
@@ -9775,8 +9772,6 @@ class Solution(collections.abc.Mapping):
     # sized by the subtile layout itself.
     if (state.get("UseSubtileImpl") and state["ProblemType"]["DataTypeA"].is6bitFloat()
         and state["ProblemType"]["DataTypeB"].is6bitFloat()):
-      # Lazy import: Components/Subtile imports back into SolutionStructs.
-      from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
       ldsSize = subtileLdsNumBytes(state, isaInfoMap[isa].archCaps)
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""

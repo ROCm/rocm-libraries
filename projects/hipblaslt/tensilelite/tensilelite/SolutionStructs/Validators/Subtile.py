@@ -175,8 +175,6 @@ def validateSubtileGRKPartition(state, printRejectionReason):
     return True
   if tuple(state["ISA"]) != (9, 5, 0):
     return True
-  # Lazy import: Components/Subtile pulls the Components package and would
-  # deadlock at module-load time if imported from Solution.py's top level.
   from ...Components.Subtile.Kernel import selectABGeometry, TileInfo
   for tc in ("A", "B"):
     tileInfo = TileInfo(selectABGeometry(state, tc), tc, None, state)

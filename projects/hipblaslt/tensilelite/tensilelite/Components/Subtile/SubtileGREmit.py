@@ -52,8 +52,8 @@ from math import ceil, log, log2, prod
 from rocisa.code import Label
 from rocisa.functions import vectorMultiplyBpe
 from ...Common import INDEX_CHARS
-from ...SolutionStructs.Utilities import isSubtileIterateMode as _isSubtileIterateMode
-from ...Common.Utilities import isMxf4SubtilePath, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
+from ...Common.Utilities import isMxf4SubtilePath, isSubtileIterateMode as _isSubtileIterateMode, \
+    SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
 from ...Common.DataType import DataType
 
 
