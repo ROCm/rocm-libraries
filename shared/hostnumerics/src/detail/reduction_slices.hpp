@@ -16,6 +16,21 @@
 #include "layout_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
+// Project the input onto the axes that survive, one slice origin per output.
+// Empty slices have no valid input addresses, so give them all offset zero.
+inline Layout reductionOrigins(const Layout& input, auto isReduced) {
+    const Shape& shape = input.shape();
+    const bool empty = shape.elementCount() == 0;
+    std::vector<size_t> dimensions;
+    std::vector<ptrdiff_t> strides;
+    for (size_t i = 0; i < shape.rank(); ++i) {
+        if (isReduced(i)) continue;
+        dimensions.push_back(shape[i]);
+        strides.push_back(empty ? 0 : input.strides()[i]);
+    }
+    return Layout(Shape(std::move(dimensions)), std::move(strides), empty ? 0 : input.offset());
+}
+
 // A slice fixes the unreduced coordinates. Its terms follow the selected axes
 // in the caller's order, varying the last one fastest.
 class ReductionPlan {
@@ -30,18 +45,8 @@ class ReductionPlan {
             if (reduced[axis]) throw std::runtime_error("Reduction axes must be unique.");
             reduced[axis] = true;
         }
-        std::vector<size_t> dimensions;
-        std::vector<ptrdiff_t> strides;
-        const bool empty = input.elementCount() == 0;
-        for (size_t i = 0; i < shape.rank(); ++i) {
-            if (reduced[i]) continue;
-            dimensions.push_back(shape[i]);
-            strides.push_back(empty ? 0 : input.layout().strides()[i]);
-        }
-        // Empty slices have outputs but no valid input addresses to visit.
-        m_origins = Layout(Shape(std::move(dimensions)), std::move(strides),
-                           empty ? 0 : input.layout().offset());
-        if (empty) return;
+        m_origins = reductionOrigins(input.layout(), [&](size_t axis) { return reduced[axis]; });
+        if (input.elementCount() == 0) return;
 
         m_inner = innerRun(std::array{&input.layout()}, m_axes);
         m_runCount = input.elementCount() / outputShape().elementCount() / m_inner.count;
