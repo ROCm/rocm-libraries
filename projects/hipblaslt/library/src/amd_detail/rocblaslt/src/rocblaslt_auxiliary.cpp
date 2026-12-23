@@ -1989,17 +1989,21 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
             switch(matmulAttr)
             {
             case ROCBLASLT_MATMUL_DESC_TRANSA:
-                if(sizeof(int32_t) <= sizeInBytes)
-                    memcpy(&matmulDesc->op_A, buf, sizeof(int32_t));
-                else
-                {
-                    log_error(__func__, "invalid buf size", sizeInBytes);
-                    return rocblaslt_status_invalid_value;
-                }
-                break;
             case ROCBLASLT_MATMUL_DESC_TRANSB:
                 if(sizeof(int32_t) <= sizeInBytes)
-                    memcpy(&matmulDesc->op_B, buf, sizeof(int32_t));
+                {
+                    int32_t op;
+                    memcpy(&op, buf, sizeof(op));
+                    // HIPBLASLT_OPERATION_INVALID stays settable; the matmul refuses it.
+                    if(op != HIPBLASLT_OPERATION_INVALID && !isHipblasOperation(op))
+                    {
+                        log_error(__func__, "not a hipblasOperation_t", op);
+                        return rocblaslt_status_invalid_value;
+                    }
+                    (matmulAttr == ROCBLASLT_MATMUL_DESC_TRANSA ? matmulDesc->op_A
+                                                                : matmulDesc->op_B)
+                        = static_cast<hipblasOperation_t>(op);
+                }
                 else
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);

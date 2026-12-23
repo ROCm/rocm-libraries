@@ -164,6 +164,11 @@ inline rocblaslt_status
     return rocblaslt_status_continue;
 }
 
+inline bool isHipblasOperation(int32_t op)
+{
+    return op == HIPBLAS_OP_N || op == HIPBLAS_OP_T || op == HIPBLAS_OP_C;
+}
+
 inline bool isScaleAlphaVecPointerMode(rocblaslt_pointer_mode pointermode)
 {
     return pointermode == rocblaslt_pointer_mode_alpha_device_vector_beta_host
@@ -619,6 +624,8 @@ inline rocblaslt_status validateMatmulArgs(int64_t                       m,
 
     if(opA == HIPBLASLT_OPERATION_INVALID || opB == HIPBLASLT_OPERATION_INVALID)
         status = rocblaslt_status_not_implemented;
+    else if(!isHipblasOperation(opA) || !isHipblasOperation(opB))
+        status = rocblaslt_status_invalid_value;
 
     if(status != rocblaslt_status_continue)
     {
@@ -979,6 +986,73 @@ inline rocblaslt_status rocblaslt_matmul_valid_args(const rocblaslt_matmul_desc 
                                             batch_offset_d,
                                             matmul_descr->pointermode,
                                             matmul_descr->scale_type);
+
+    // m and n come from D and k from op(A); op(A), op(B) and C must agree with them.
+    if(matmul_status == rocblaslt_status_continue || matmul_status == rocblaslt_status_success)
+    {
+        const int64_t rows_op_a = (opA == HIPBLAS_OP_N) ? num_rows_a : num_cols_a;
+        const int64_t rows_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->m : matB->n);
+        const int64_t cols_op_b = static_cast<int64_t>(opB == HIPBLAS_OP_N ? matB->n : matB->m);
+        const int64_t rows_c    = static_cast<int64_t>(matC->m);
+        const int64_t cols_c    = static_cast<int64_t>(matC->n);
+        if(rows_op_a != m || rows_op_b != k || cols_op_b != n || rows_c != m || cols_c != n)
+        {
+            log_error(__func__,
+                      "matrix layouts do not form a GEMM: op(A) must be m x k, op(B) k x n, "
+                      "and C and D m x n",
+                      "m",
+                      m,
+                      "n",
+                      n,
+                      "k",
+                      k,
+                      "rows_op_a",
+                      rows_op_a,
+                      "rows_op_b",
+                      rows_op_b,
+                      "cols_op_b",
+                      cols_op_b,
+                      "rows_c",
+                      rows_c,
+                      "cols_c",
+                      cols_c);
+            matmul_status = rocblaslt_status_invalid_size;
+        }
+    }
+
+    // A column-major leading dimension below the rows overlaps the columns. An input may use 0
+    // to read every column from the same storage; D is written, so it may not.
+    auto ldOverlaps = [](rocblaslt_matrix_layout mat, bool input) {
+        if(mat->order != HIPBLASLT_ORDER_COL || mat->n <= 1 || mat->m == 0)
+            return false;
+        if(input && mat->ld == 0)
+            return false;
+        return mat->ld < static_cast<int64_t>(mat->m);
+    };
+    if((matmul_status == rocblaslt_status_continue || matmul_status == rocblaslt_status_success)
+       && (ldOverlaps(matA, true) || ldOverlaps(matB, true) || ldOverlaps(matC, true)
+           || ldOverlaps(matD, false)))
+    {
+        log_error(__func__,
+                  "a leading dimension is below the rows of its matrix",
+                  "rows_a",
+                  matA->m,
+                  "lda",
+                  matA->ld,
+                  "rows_b",
+                  matB->m,
+                  "ldb",
+                  matB->ld,
+                  "rows_c",
+                  matC->m,
+                  "ldc",
+                  matC->ld,
+                  "rows_d",
+                  matD->m,
+                  "ldd",
+                  matD->ld);
+        matmul_status = rocblaslt_status_invalid_size;
+    }
 
     const void* alphaVecPtr
         = isScaleAlphaVecPointerMode(matmul_descr->pointermode) ? alpha : nullptr;

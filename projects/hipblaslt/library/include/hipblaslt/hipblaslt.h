@@ -266,6 +266,11 @@ typedef enum {
    * A matmul with a leading dimension of 2^32 elements or more is refused; see
    * ``hipblasLtMatrixLayoutAttribute_t``.
    * A matmul with a negative leading dimension returns ``HIPBLAS_STATUS_INVALID_VALUE``.
+   * With ``HIPBLASLT_ORDER_COL``, so does a matmul whose leading dimension is below the rows, with
+   * two exceptions: a matrix with one column, which does not use its leading dimension, and a
+   * leading dimension of 0 for A, B, or C, which reads every column from the same storage (a
+   * broadcast). With ``HIPBLASLT_BATCH_MODE_GROUPED``, a leading dimension of 0 means the rows
+   * instead.
    *
    * ``int64_t``
    */
@@ -412,8 +417,8 @@ typedef enum {
  *  \brief Specifies the attributes that define the specifics of the matrix multiply operation.
  */
 typedef enum {
-  HIPBLASLT_MATMUL_DESC_TRANSA = 0,                     /**<Specifies the type of transformation operation that should be performed on matrix A. Default value is ``HIPBLAS_OP_N`` (for example, non-transpose operation). See ``hipblasOperation_t``. Data type: ``int32_t``. */
-  HIPBLASLT_MATMUL_DESC_TRANSB = 1,                     /**<Specifies the type of transformation operation that should be performed on matrix B. Default value is ``HIPBLAS_OP_N`` (for example, non-transpose operation). See ``hipblasOperation_t``. Data type: ``int32_t``. */
+  HIPBLASLT_MATMUL_DESC_TRANSA = 0,                     /**<Specifies the type of transformation operation that should be performed on matrix A. Default value is ``HIPBLAS_OP_N`` (for example, non-transpose operation). See ``hipblasOperation_t``. ``hipblasLtMatmulDescSetAttribute`` returns ``HIPBLAS_STATUS_INVALID_VALUE`` for a value that is not a ``hipblasOperation_t`` or ``HIPBLASLT_OPERATION_INVALID``. Data type: ``int32_t``. */
+  HIPBLASLT_MATMUL_DESC_TRANSB = 1,                     /**<Specifies the type of transformation operation that should be performed on matrix B. Default value is ``HIPBLAS_OP_N`` (for example, non-transpose operation). See ``hipblasOperation_t``. ``hipblasLtMatmulDescSetAttribute`` returns ``HIPBLAS_STATUS_INVALID_VALUE`` for a value that is not a ``hipblasOperation_t`` or ``HIPBLASLT_OPERATION_INVALID``. Data type: ``int32_t``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE = 2,                   /**<Epilogue function. See ``hipblasLtEpilogue_t``. Default value is ``HIPBLASLT_EPILOGUE_DEFAULT``. Data type: ``uint32_t``. */
   HIPBLASLT_MATMUL_DESC_BIAS_POINTER = 3,               /**<Bias or bias gradient vector pointer in the device memory. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE = 4,             /**<Type of the bias vector in the device memory. Can be set the same as the D matrix type or Scale type. Bias case: see ``HIPBLASLT_EPILOGUE_BIAS``. Data type: ``int32_t`` based on ``hipDataType``. */
