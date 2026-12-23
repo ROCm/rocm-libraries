@@ -40,6 +40,10 @@
 #include <cstdlib>
 #include <new>
 
+// Startup warning about XNACK / GPU target / address sanitizer combinations
+// that don't fit together; called at the top of main().
+#include "../xnack_config_check.hpp"
+
 namespace
 {
 // Publishing a pointer keeps the optimizer from eliding the allocation that
@@ -56,6 +60,8 @@ T* publish(T* p)
 
 int main()
 {
+  rocthrust_test::warn_on_xnack_config_mismatch();
+
   try
   {
     // operator new(0) must succeed and return a valid, non-null pointer.
