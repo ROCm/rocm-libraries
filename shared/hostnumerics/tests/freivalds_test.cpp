@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cmath>
+#include <vector>
 
 #include <roc/hostnumerics/freivalds.hpp>
 #include <roc/hostnumerics/generation.hpp>
@@ -446,6 +447,46 @@ TEST(Freivalds, ObservationCompletenessAndExceptionBudgets) {
     observation.rowSums.storeFrom({0}, freivaldsModulus, truncateAndWrap);
     EXPECT_EQ(plan.check(observation, std::numeric_limits<size_t>::max(), {}).status,
               VerificationStatus::Incomplete);
+}
+
+TEST(Freivalds, ReportsRoundedMismatchesInObservationOrder) {
+    // The last term takes each dot to +/-257 or +/-259. These BF16 ties round in
+    // opposite directions. The projections omit all of them.
+    constexpr size_t m = 16, n = 16, k = 65;
+    Tensor signs(ScalarType::Int8, Shape{m, 1});
+    for (size_t i = 0; i < m; ++i) signs.storeFrom({i, 0}, i % 2 ? -1 : 1, truncateAndWrap);
+    std::vector<float> values(k * n, 4.0f);
+    for (size_t j = 0; j < n; ++j) values[(k - 1) * n + j] = j % 2 ? 3.0f : 1.0f;
+    FreivaldsLimits limits;
+    limits.maxReportedIndices = 2;
+    const auto plan = requirePlan(prepareFreivalds(
+        signs.broadcastTo(Shape{m, k}), Tensor::copyNativeValues<float>(Shape{k, n}, values),
+        MatmulOptions{ScalarType::Float32}, EpilogueOptions{ScalarType::Float32},
+        ScalarType::BFloat16, 10553, limits));
+    FreivaldsObservation observation;
+    observation.requestIdentity = plan.requestIdentity();
+    observation.checkedElements = m * n;
+    observation.rowSums = Tensor(ScalarType::UInt64, Shape{m});
+    observation.columnSums = Tensor(ScalarType::UInt64, Shape{n});
+    auto& exceptions = observation.exceptions;
+    for (size_t j = n; j-- > 0;)
+        for (size_t i = 0; i < m; ++i)
+            exceptions.push_back({i, j, (i % 2 ? -1 : 1) * (j % 2 ? 260.0 : 256.0)});
+
+    const auto correct = plan.check(observation, m * n, {});
+    EXPECT_EQ(correct.status, VerificationStatus::Passed);
+    EXPECT_EQ(correct.recomputedElements, m * n);
+    exceptions.front().storedValue = 0;
+    exceptions[m * n / 2].storedValue = 0;
+    exceptions.back().storedValue = 0;
+    const auto corrupt = plan.check(observation, m * n, {});
+    EXPECT_EQ(corrupt.status, VerificationStatus::Mismatch);
+    EXPECT_EQ(corrupt.badElementCount, 3);
+    EXPECT_EQ(corrupt.badRowCount, 0);
+    EXPECT_EQ(corrupt.badColumnCount, 0);
+    ASSERT_EQ(corrupt.badElements.size(), 2);
+    EXPECT_EQ(corrupt.badElements[0].column, n - 1);
+    EXPECT_EQ(corrupt.badElements[1].column, n / 2 - 1);
 }
 
 TEST(Freivalds, RejectsInexactNonlinearAndOverBudgetProblems) {
