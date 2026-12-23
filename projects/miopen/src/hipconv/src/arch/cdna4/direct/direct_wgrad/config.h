@@ -88,20 +88,12 @@ struct Config
 
     // Whether the entry runs a 1×N layer as N×1 over its H/W-exchanged view.
     //
-    // A 1×N filter is the same bytes as the N×1 one, so only the loaders' strides change. The
-    // entry also runs a one-column N×1 layer as given. See
+    // A 1×N filter is the same bytes as the N×1 one, so only the loaders' strides change. See
     // docs/algorithms/details/direct/direct-wgrad-exchange-hw.md.
     //
     // Declared last because the mangling drops a trailing false member, so entries without the
     // exchange keep their symbol names.
     bool exchange_hw = false;
-
-    // Whether the entry runs a conv3d as Kd conv2d slices, one per filter-depth slice.
-    //
-    // A conv3d entry has its own kernels, so that no conv2d kernel carries the depth arithmetic.
-    // Declared last, so that every conv2d entry keeps its symbol name. See
-    // docs/algorithms/details/direct/direct-wgrad-conv3d.md.
-    bool conv3d = false;
 
     constexpr bool is_tf32() const { return elem_bytes == 4; }
 

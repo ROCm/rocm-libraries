@@ -4694,8 +4694,8 @@ struct PerformanceConfigConvHipConv : PerfConfig
     // db. Not serialized.
     mutable int index = -1;
 
-    // Kernel resolved by IsValid() or HeuristicInit(), a hipconv::ConvKernelHandle of the device's
-    // plugin, held as void* to keep hipconv types out of this header. Not serialized.
+    // Kernel resolved by IsValid() or HeuristicInit(), a hipconv::ConvKernelHandle held as void*
+    // to keep hipconv types out of this header. Not serialized.
     mutable void* kernel = nullptr;
 
     PerformanceConfigConvHipConv() = default;
@@ -4716,9 +4716,9 @@ struct PerformanceConfigConvHipConv : PerfConfig
     bool operator==(const PerformanceConfigConvHipConv& other) const;
 
 private:
-    // `target` points to the solver's HipConvTarget (conv_hipconv.cpp): the device's hipconv
-    // plugin and hipconv::Device.
-    void InitFromDevice(const void* target, const miopen::conv::ProblemDescription&);
+    // `device` points to a hipconv::Device, passed as const void* to keep hipconv types out of
+    // this header.
+    void InitFromDevice(const void* device, const miopen::conv::ProblemDescription&);
 
     // Config list length, set by IsValid() for SetNextValue(), which has no device to query.
     //

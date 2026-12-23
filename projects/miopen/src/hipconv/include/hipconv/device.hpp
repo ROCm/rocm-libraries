@@ -29,10 +29,6 @@ struct Device
     // Compute units of the device, or of its partition: MIOpen's GetMaxComputeUnits(),
     // hipDeviceProp_t::multiProcessorCount.
     int cu_count;
-    // HIP ordinal of the device, or -1 to plan without one. With -1, the cost of a
-    // hipBLASLt-backed configuration omits the grid and block of the kernel hipBLASLt selects, and
-    // hipconv ranks gfx950 configurations less accurately than with the ordinal set.
-    int ordinal = -1;
 };
 
 } // namespace hipconv

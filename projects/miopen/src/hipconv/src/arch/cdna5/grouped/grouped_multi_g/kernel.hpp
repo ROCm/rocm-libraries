@@ -18,14 +18,6 @@
 //   * G=4  -> GPW=4 (two groups share each 8-wide K sub-block; element masking).
 // Output: each lane stores its 8 contiguous out channels (g_base*G+lane_k_blk*8
 // .. +8); for G=4 that spans two groups, split into two gated 4-wide stores.
-// The one-tile kernel gives a wave one WMMA tile. Two constexpr controls widen it.
-//   * G<=16, fused:    4 tiles, one TDM for all of them, MMA each tile, then one refill
-//   * G<=16, pertile:  4 tiles, one TDM per tile, refill-before-MMA on each (B, refill, MMA)
-//   * G=32, fused:     2 tiles, all-tile order (every B, one refill, every MMA)
-//   * otherwise:       TILES==1. That is the one-tile kernel body, and it is what
-//                      pertile and the 32c all-tile order reduce to when the loop runs once.
-// A wide wave owns WAVE_GROUPS = GPW * TILES consecutive groups. Every tile has its
-// own weight fragments and accumulators.
 // Partial-group tails (group count not a multiple of GPW) are masked: absent
 // groups get a zero weight fragment, their accumulator rows are never stored,
 // and the staged input channel extent is clamped so it never reads past C_total.
@@ -62,14 +54,10 @@
 
 #include "config.hpp"
 #include "config_desc.h"
-#include "direction_view.h"
 #include "grouped_conv_kernel.h"
-#include "launch_cost.h"
-#include "layer_work.h"
 #include "types.h"
 #include "mathutil.h"
 #include "launch_params.h"
-#include "wmma_flops.h"
 #include "hipconv/conv_params.hpp"
 #include "detail.h"
 #include "grid_limits.h"
@@ -86,7 +74,6 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <type_traits>
 
 namespace hipconv::cdna5
@@ -100,7 +87,7 @@ using bunnies::TdmDesc;
 // A WGP is 4 SIMDs. Splits 3 and 6 use 3 waves/SIMD. Split 2 uses 2, 3, or 4.
 // Splits 4 and 8 use 2 or 4, so a workgroup takes 1, 2, or 4 SIMDs
 // (waves_per_wg / waves_per_simd) and the WGP holds 4, 2, or 1 of them.
-constexpr int kWgpSimds = bunnies::mi400_info::simds_per_wgp;
+constexpr int kWgpSimds = 4;
 
 template <Config cfg>
 constexpr void check_occupancy()
@@ -146,7 +133,7 @@ constexpr int workgroups_per_wgp()
 // only (1, 4), and this is what makes that cell run at 2 waves.
 constexpr int capped_g32_waves(bool tf32, int group_size, int waves_per_wg, int waves_per_simd)
 {
-    if(tf32 && group_size >= 32 && waves_per_simd > 2)
+    if(tf32 && group_size == 32 && waves_per_simd > 2)
     {
         constexpr int waves = 2;
         const int simds     = waves_per_wg / waves;
@@ -154,64 +141,6 @@ constexpr int capped_g32_waves(bool tf32, int group_size, int waves_per_wg, int 
             return waves;
     }
     return waves_per_simd;
-}
-
-// Groups one wave owns: GPW per tile times the tile count. A 64-channel group is split into two
-// 32-channel output blocks, and a wave owns one block of one group: its two tiles are the two
-// 32-channel input blocks, summed into that output block. The scheduling unit is then a (group,
-// output block) pair, and a wave owns one of them, whatever the tile count.
-constexpr int wave_groups_for(int group_size, int tiles)
-{
-    if(group_size == 64)
-        return 1;
-    const int gpw = group_size <= 16 ? 16 / group_size : 1;
-    return gpw * tiles;
-}
-
-// Scheduling units of a layer: groups, or (group, output block) pairs at 64 channels per group.
-// A one-tile wave at 64 channels owns one input block of that pair, so there are twice as many.
-constexpr int units_for(int group_size, int groups, int tiles = 2)
-{
-    if(group_size == 64)
-        return (tiles == 1 ? 4 : 2) * groups;
-    return groups;
-}
-
-// Named barriers of a paired group-size-64 workgroup, two per wave pair, ids 1 to N. A kernel has
-// one array. The ROCm 10.2 nightly 10.2.0a20261008 (clang 7667f52d) lowers element i of the array
-// to id 16 * i + 1, which is right only for element 0 (the hardware has 16 named barriers), while
-// ROCm 10.3 lowers it to i + 1. The array therefore only reserves the barriers and the ids are
-// issued directly: m0 is the id for join, and (members << 16) | id for init and signal, as ROCm
-// 10.3 encodes the array.
-template <int N>
-__device__ __amdgpu_named_workgroup_barrier_t (&pair_barriers())[N]
-{
-    __shared__ __amdgpu_named_workgroup_barrier_t bars[N];
-    return bars;
-}
-
-template <int N>
-__device__ void init_pair_barriers(unsigned members)
-{
-    __builtin_amdgcn_s_barrier_init(&pair_barriers<N>()[0], members);
-#pragma unroll
-    for(int id = 2; id <= N; ++id)
-        asm volatile("s_barrier_init m0" ::"{m0}"((members << 16) | id) : "memory");
-}
-
-__device__ inline void named_barrier_signal_id(unsigned id, unsigned members)
-{
-    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
-    asm volatile("s_barrier_signal m0" ::"{m0}"((members << 16) | id) : "memory");
-}
-
-// Join, arrive, then block: a wave that joins after the generation completes never wakes.
-__device__ inline void named_barrier_arrive_and_wait_id(unsigned id, unsigned members)
-{
-    asm volatile("s_barrier_join m0" ::"{m0}"(id) : "memory");
-    named_barrier_signal_id(id, members);
-    __builtin_amdgcn_s_barrier_wait(1);
-    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
 }
 
 template <Config cfg, hipconv::DataType DT>
@@ -227,121 +156,6 @@ __device__ __forceinline__ void zero_storage_hi(Matrix& m)
     static_assert(bunnies::storage_vector_length<Matrix::fmt, Matrix::num_items> % 2 == 0,
                   "zero_storage_hi needs an even-length operand");
     m.data.hi = 0;
-}
-
-// Waits until at most ROWS TDM operations of this wave are outstanding. A row issues one TDM load
-// for all tiles only in the fused order. In the per-tile order it issues one per tile, and the
-// two-tile G = 32 kernel issues two, so ROWS = PF - 1 waits for (PF - 1) * (tiles - 1) more loads
-// than the slot being consumed needs. Scaling the count by the loads per row, as the depthwise
-// Toeplitz kernel does, gave a geometric-mean speedup of 0.98x on the multi-tile configurations,
-// so the count stays PF - 1.
-template <int ROWS>
-__device__ __forceinline__ void s_wait_tensorcnt()
-{
-    __builtin_amdgcn_s_wait_tensorcnt(ROWS);
-}
-
-// Waits until at most `later` TDM operations of this wave are outstanding, `later` being
-// wave-uniform. TDM operations of one wave complete in issue order, so with `later` the number of
-// loads issued after an output store this waits for that store alone, not for the input rows
-// still in flight. The instruction takes an immediate, so a count above MAXN waits for MAXN
-// operations, which is stricter and never earlier.
-template <int MAXN>
-__device__ __forceinline__ void s_wait_tensorcnt_at_most(int later)
-{
-    static_assert(MAXN >= 1 && MAXN <= 4, "at most 4 loads between an output store and its wait");
-    switch(later < MAXN ? later : MAXN)
-    {
-    case 0:
-        __builtin_amdgcn_s_wait_tensorcnt(0);
-        break;
-    case 1:
-        __builtin_amdgcn_s_wait_tensorcnt(1);
-        break;
-    case 2:
-        __builtin_amdgcn_s_wait_tensorcnt(2);
-        break;
-    case 3:
-        __builtin_amdgcn_s_wait_tensorcnt(3);
-        break;
-    default:
-        __builtin_amdgcn_s_wait_tensorcnt(4);
-        break;
-    }
-}
-
-// LDS bytes of one ring slot: `block_w` columns of `col_padded_bytes`, rounded up to 16 B so the
-// uint4 zeroing in zero_lds_slot covers it exactly and slots stay 16 B aligned.
-constexpr int ring_slot_bytes(int block_w, int col_padded_bytes)
-{
-    return divup(block_w * col_padded_bytes, 16) * 16;
-}
-
-// Zeroes one ring slot of SLOT_BYTES with the wave's lanes, then drains the LDS writes.
-// s_wait_tensorcnt does not order these against a TDM into the same slot.
-template <int SLOT_BYTES>
-__device__ __forceinline__ void zero_lds_slot(unsigned char* slot, int lane)
-{
-    auto* slot_u4           = reinterpret_cast<uint4*>(slot);
-    constexpr int SLOT_VECS = SLOT_BYTES / (int)sizeof(uint4);
-#pragma unroll
-    for(int i = lane; i < SLOT_VECS; i += WAVE_SIZE)
-        slot_u4[i] = uint4{0, 0, 0, 0};
-    llvm_amdgcn_s_wait_dscnt(0);
-}
-
-// Waits for the last output store alone; the input loads issued after it stay outstanding.
-template <int TILES>
-__device__ __forceinline__ void wait_output_store(bool& store_pending, int loads_since_store)
-{
-    if(store_pending)
-    {
-        s_wait_tensorcnt_at_most<TILES>(loads_since_store);
-        store_pending = false;
-    }
-}
-
-// Stores the wave's (Q, channel) rectangle for output row p_out from LDS with one TDM operation.
-// The LDS image is (Q, channel) with channel innermost, matching one output row, and each wave
-// stores its own rectangle. Returns without a store past the image or outside the output.
-template <int STRIDE, int OUT_Q, int PIXEL_BYTES, typename OutT>
-__device__ __forceinline__ void issue_output_store(TdmDesc& out_tdm,
-                                                   bool& store_pending,
-                                                   int& loads_since_store,
-                                                   OutT* out,
-                                                   unsigned out_lds_offset,
-                                                   int p_out,
-                                                   int q_base,
-                                                   int n,
-                                                   int ho,
-                                                   int wo,
-                                                   int out_ch,
-                                                   int out_c_start)
-{
-    const int p_row   = (STRIDE == 2) ? (p_out / 2) : p_out;
-    const int q_start = (STRIDE == 2) ? (q_base / 2) : q_base;
-    if(q_start >= wo)
-        return;
-    if(p_row < 0 || p_row >= ho)
-        return;
-    const int q_count = min(OUT_Q, wo - q_start);
-    if(out_c_start >= out_ch)
-        return;
-    out_tdm.set_dim1((unsigned)q_count, (unsigned)OUT_Q);
-    const size_t elem_off = ((size_t)n * ho + p_row) * (size_t)wo * (size_t)out_ch +
-                            (size_t)q_start * (size_t)out_ch + (size_t)out_c_start;
-    // Non-temporal where the wave's tiles cover at least 128 B of each pixel.
-    //
-    // A regular store of part of a 256 B line makes GL2 read the line from memory. On MI455X B0
-    // a non-temporal store of 32 B per pixel is slower than a regular one. A partial last block
-    // of output channels takes the policy of a full block. Choosing the policy at run time from
-    // the bytes stored added SGPR spills.
-    using arch              = bunnies::arch_mi400;
-    constexpr arch::th hint = PIXEL_BYTES >= 128 ? arch::th::NT : arch::th::RT;
-    constexpr int policy    = arch::make_cache_flags<arch::scope::WGP, hint>();
-    out_tdm.store<policy>(reinterpret_cast<uintptr_t>(out + elem_off), out_lds_offset);
-    store_pending     = true;
-    loads_since_store = 0;
 }
 
 // Without an explicit bound HIP assumes maxThreadsPerBlock=1024 and caps the
@@ -401,14 +215,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     //   G=16 -> GPW=1 (one group fills M[0..15] and both K sub-blocks),
     //   G=8  -> GPW=2 (g0 -> M/K[0..7],  g1 -> M/K[8..15]),
     //   G=4  -> GPW=4 (two groups share each 8-wide K sub-block).
-    constexpr int GPW = 16 / G;  // groups packed per WMMA tile (block-diagonal weight)
+    constexpr int GPW = 16 / G;  // groups packed per wave (block-diagonal weight)
     constexpr int CIN = GPW * G; // 16: staged channels = WMMA M/K footprint
-    // A multi-tile all-tile wave uses one wide TDM, MMAs every tile, then refills.
-    // `pertile` instead uses refill-before-MMA on each tile. TILES==1 is the one-tile body.
-    constexpr int TILES       = cfg.tiles;
-    constexpr bool fused      = TILES > 1 && !cfg.pertile;
-    constexpr int WAVE_GROUPS = wave_groups_for(G, TILES);
-    static_assert(WAVE_GROUPS == GPW * TILES, "wave groups = GPW per tile x TILES");
 
     constexpr int Q_TILE   = 16; // stride-1 input columns processed per tile
     constexpr int KH       = cfg.kh;
@@ -449,13 +257,12 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     constexpr int PER_COL_PADDED_BYTES = PER_COL_DATA_BYTES + (PAD_IN_COL ? 16 : 0); // 32, tf32 80
     // Round the ring slot up to 16B so the uint4 zero_slot covers it exactly and
     // slots stay 16B-aligned (both 32B and tf32's 80B columns are 16B multiples).
-    constexpr int PER_SLOT_BYTES = ring_slot_bytes(BLOCK_W, PER_COL_PADDED_BYTES);
+    constexpr int PER_SLOT_BYTES = divup(BLOCK_W * PER_COL_PADDED_BYTES, 16) * 16;
     constexpr int PF             = cfg.prefetch_depth;
-    constexpr int PER_TILE_BYTES = PF * PER_SLOT_BYTES;    // tile footprint across all slots
-    constexpr int PER_WAVE_BYTES = TILES * PER_TILE_BYTES; // slot-major ring for all tiles
+    constexpr int PER_WAVE_BYTES = PF * PER_SLOT_BYTES; // PF-deep ring buffer
     static_assert(PF >= 2, "need at least double buffering");
     static_assert((PER_SLOT_BYTES & 0xF) == 0, "slot must be 16B-aligned");
-    // H_SPLIT waves own one wave group set together and split its virtual rows.
+    // H_SPLIT waves own one packed group together and split its virtual rows.
     check_occupancy<cfg>();
     constexpr int H_SPLIT = cfg.h_split;
     static_assert(H_SPLIT == 1 || H_SPLIT == 2 || H_SPLIT == 3 || H_SPLIT == 4 || H_SPLIT == 6 ||
@@ -467,22 +274,22 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
 
     constexpr int waves_per_wg = cfg.waves_per_wg;
     const int q_tiles          = divup(wo, OUTPUT_BLOCK_Q);
-    // H_SPLIT == 1: one wave owns WAVE_GROUPS groups and the whole virtual H.
-    // Otherwise one job is (group slot of WAVE_GROUPS groups, H chunk).
+    // H_SPLIT == 1: one wave owns GPW groups and the whole virtual H, same
+    // grid as before the split. Otherwise one job is (group slot, H chunk).
     int group_blocks;
     if constexpr(H_SPLIT == 1)
-        group_blocks = divup(groups, waves_per_wg * WAVE_GROUPS);
+        group_blocks = divup(groups, waves_per_wg * GPW);
     else
-        group_blocks = divup(divup(groups, WAVE_GROUPS) * H_SPLIT, waves_per_wg);
+        group_blocks = divup(divup(groups, GPW) * H_SPLIT, waves_per_wg);
     const int q_tile      = blockIdx.x;
     const int group_block = blockIdx.y;
     const int n           = blockIdx.z;
     if(q_tile >= q_tiles || group_block >= group_blocks || n >= N)
         return;
 
-    // g_wave = first of this wave's WAVE_GROUPS consecutive groups. A group is
-    // present only if its index < groups (partial counts leave a tail).
-    int g_wave;
+    // g_base = first of this wave's GPW consecutive groups. The 2nd group is
+    // present only if g_base+1 < groups (odd group counts leave a tail).
+    int g_base;
     bool wave_active;
     // Split bounds are unused at H_SPLIT == 1; that path iterates hi_eff.
     [[maybe_unused]] int h_chunk      = 0;
@@ -492,30 +299,20 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     [[maybe_unused]] bool owns_h_tail = true;
     if constexpr(H_SPLIT == 1)
     {
-        g_wave      = (group_block * waves_per_wg + wave) * WAVE_GROUPS;
-        wave_active = g_wave < groups;
+        g_base      = (group_block * waves_per_wg + wave) * GPW;
+        wave_active = g_base < groups;
     }
     else
     {
         // One wave owns one chunk. When the workgroup is exactly H_SPLIT waves,
-        // wave i is chunk i of this group slot and the other waves own the rest.
-        const int group_slots = divup(groups, WAVE_GROUPS);
+        // wave i is chunk i of this group and the other waves own the rest.
+        const int group_slots = divup(groups, GPW);
         const int h_jobs      = group_slots * H_SPLIT;
         const int slot        = group_block * waves_per_wg + wave;
         const int group_slot  = (slot < h_jobs) ? slot / H_SPLIT : group_slots;
         h_chunk               = (slot < h_jobs) ? slot % H_SPLIT : 0;
-        g_wave                = group_slot * WAVE_GROUPS;
-        wave_active           = slot < h_jobs && g_wave < groups;
-    }
-    // Tile T starts at group g_bases[T]. Active tiles are a prefix, since the
-    // groups are consecutive; an absent tile loads, computes, and stores nothing.
-    int g_bases[TILES];
-    bool tile_active[TILES];
-#pragma unroll
-    for(int t = 0; t < TILES; ++t)
-    {
-        g_bases[t]     = g_wave + t * GPW;
-        tile_active[t] = wave_active && g_bases[t] < groups;
+        g_base                = group_slot * GPW;
+        wave_active           = slot < h_jobs && g_base < groups;
     }
     const int q_base = q_tile * Q_TILE; // stride-1 input-column base of the tile
     const int out_ch = groups * G;
@@ -527,9 +324,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     const int hi_eff = (DILATION > 1) ? (hi - 1) * DILATION + 1 : hi;
     if constexpr(H_SPLIT != 1)
     {
-        // Equal split of the virtual rows, so the final chunk, which also stores the bottom
-        // output rows, always ends the image. Warm up KH-1 rows so the sliding window is
-        // complete at y_lo; those warmup rows are not stored.
+        // Equal split of the virtual rows. Warm up KH-1 rows so the sliding
+        // window is complete at y_lo; those warmup rows are not stored.
         y_lo        = (h_chunk * hi_eff) / H_SPLIT;
         y_hi        = ((h_chunk + 1) * hi_eff) / H_SPLIT;
         y_origin    = max(0, y_lo - (KH - 1));
@@ -562,44 +358,22 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // what G=4 dgrad asks of LDS, which is where the 4-byte elements hurt most.
     constexpr bool PAD_WEI_CIN    = (!is_fprop_kernel && G == 4 && DT != hipconv::DataType::tf32);
     constexpr int WEI_STAGE_ELEMS = PAD_WEI_CIN ? 2 * WEI_ELEMS : WEI_ELEMS;
-    // G=16 dgrad loads W^T from global and get_launch_params reserves no weight
-    // LDS for it. A nonzero slab here would push the output image past the
-    // allocation.
-    constexpr int WEI_BYTES =
-        (!is_fprop_kernel && G < 16) ? WEI_STAGE_ELEMS * (int)sizeof(ElemT) : 0;
+    constexpr int WEI_BYTES       = is_fprop_kernel ? 0 : WEI_STAGE_ELEMS * (int)sizeof(ElemT);
     // The off-diagonal zero slot past all waves' weight slabs. get_launch_params
     // reserves 16B for it: one tr16 b128 read at 2-byte elements, four scalar
     // reads at tf32's 4-byte ones.
     constexpr int ZERO_SLOT_ELEMS = 16 / (int)sizeof(ElemT);
 
     extern __shared__ __align__(16) unsigned char smem[];
-    // LDS-byte offset of the start of this wave's input ring, relative to the
-    // workgroup smem base. TDM's `lds_addr` is workgroup-relative. Slots are
-    // outermost and every slot holds all TILES' channel blocks.
-    unsigned char* wave_smem             = smem + wave * PER_WAVE_BYTES;
+    unsigned char* wave_smem = smem + wave * PER_WAVE_BYTES;
+    // LDS-byte offset of the start of this wave's input tile area, relative
+    // to the workgroup smem base. TDM's `lds_addr` is workgroup-relative.
     const unsigned wave_lds_offset_bytes = wave * PER_WAVE_BYTES;
-    // Weight LDS sits after all waves' input rings; WAVE_GROUPS slabs per wave,
-    // GPW per tile. slab (T, gp) = wave*WAVE_GROUPS*WEI_BYTES + (T*GPW+gp)*WEI_BYTES.
-    const unsigned wei_lds_offset_bytes = (unsigned)(waves_per_wg * PER_WAVE_BYTES) +
-                                          (unsigned)wave * (unsigned)(WAVE_GROUPS * WEI_BYTES);
+    // Weight LDS sits after all waves' input rings; GPW slabs per wave (one per
+    // packed group). slab gp = wave*GPW*WEI_BYTES + gp*WEI_BYTES.
+    const unsigned wei_lds_offset_bytes =
+        (unsigned)(waves_per_wg * PER_WAVE_BYTES) + (unsigned)wave * (unsigned)(GPW * WEI_BYTES);
     unsigned char* wei_smem = smem + wei_lds_offset_bytes;
-    // Output image past the input rings and weight slabs. Each wave owns
-    // [Q][tile][channel] and stores that rectangle itself.
-    constexpr int OUT_Q           = STRIDE == 2 ? Q_TILE / 2 : Q_TILE;
-    constexpr int OUT_CH_PER_TILE = 16;
-    constexpr int OUT_CHANS       = TILES * OUT_CH_PER_TILE;
-    constexpr int OUT_PIXEL_BYTES = OUT_CHANS * int(sizeof(ElemT));
-    constexpr int OUT_STAGE_BYTES = OUT_Q * OUT_CHANS * (int)sizeof(ElemT);
-    constexpr int ZERO_SLOT_BYTES = (!is_fprop_kernel && (G == 4 || G == 8)) ? 16 : 0;
-    const unsigned out_region     = (unsigned)(waves_per_wg * PER_WAVE_BYTES) +
-                                (unsigned)(waves_per_wg * WAVE_GROUPS * WEI_BYTES) +
-                                (unsigned)ZERO_SLOT_BYTES;
-    const unsigned out_lds_offset = out_region + (unsigned)wave * (unsigned)OUT_STAGE_BYTES;
-    ElemT* out_lds                = reinterpret_cast<ElemT*>(smem + out_lds_offset);
-    bool store_pending            = false;
-    // Input loads issued since the last output store. The wait for that store counts them,
-    // since they complete after it. Wave-uniform, so it stays in an SGPR.
-    [[maybe_unused]] int loads_since_store = 0;
 
     const int C_total = groups * G; // total channels along NHWC C axis
 
@@ -660,7 +434,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
         {
             ElemT* const wz =
                 reinterpret_cast<ElemT*>(smem + (unsigned)(waves_per_wg * PER_WAVE_BYTES));
-            const int wtotal = waves_per_wg * WAVE_GROUPS * WEI_STAGE_ELEMS + ZERO_SLOT_ELEMS;
+            const int wtotal = waves_per_wg * GPW * WEI_STAGE_ELEMS + ZERO_SLOT_ELEMS;
             for(int i = threadIdx.x; i < wtotal; i += blockDim.x)
                 wz[i] = ElemT(0);
             __syncthreads();
@@ -668,8 +442,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
         if(wave_active)
         {
             // Stage each present group's contiguous weight slab into its own LDS
-            // region (slab T*GPW+gp). Absent groups are skipped at the tail
-            // (g_wave+gp >= groups). PAD_WEI_CIN enables hardware c_in padding
+            // region (slab gp). The 2nd group is skipped at the odd-count tail
+            // (g_base+gp >= groups). PAD_WEI_CIN enables hardware c_in padding
             // 4->8; it only ever holds at G=4 with 2-byte elements, where a
             // G-element run is 2 dwords (pad_interval=0, pad_amount=1 -> +2 dwords
             // every 2). tf32 is excluded upstream, so these stay literals.
@@ -681,13 +455,12 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                          /*pad_enable=*/PAD_WEI_CIN,
                          /*pad_interval=*/0u,
                          /*pad_amount=*/1u);
-            // Slabs are consecutive groups, so slab index gp spans every tile.
 #pragma unroll
-            for(int gp = 0; gp < WAVE_GROUPS; ++gp)
+            for(int gp = 0; gp < GPW; ++gp)
             {
-                if(g_wave + gp >= groups)
+                if(g_base + gp >= groups)
                     break;
-                const size_t wbase = static_cast<size_t>(g_wave + gp) * G * KH * KW * G;
+                const size_t wbase = static_cast<size_t>(g_base + gp) * G * KH * KW * G;
                 wei_tdm.load(reinterpret_cast<uintptr_t>(wei + wbase),
                              wei_lds_offset_bytes + (unsigned)(gp * WEI_BYTES),
                              1u,
@@ -707,27 +480,24 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // Per-row A operands as reg_tiles so the per-row accumulation maps to bn::mma
     // (like the wgrad kernel): wmatA[R] holds the WNPACK tap-pair K-blocks,
     // wmatA_tail[R] the lone odd-KW K_lo block.
-    // One independent weight set per tile: [tile][R].
-    bn::reg_tile<MatA, 1, (WNPACK > 0 ? WNPACK : 1)> wmatA[TILES][KH]          = {};
-    bn::reg_tile<MatA, 1, 1> wmatA_tail[TILES][KH]                             = {};
-    bn::reg_tile<MatACompute, 1, (WNPACK > 0 ? WNPACK : 1)> wmatA_c[TILES][KH] = {};
-    bn::reg_tile<MatACompute, 1, 1> wmatA_tail_c[TILES][KH]                    = {};
+    bn::reg_tile<MatA, 1, (WNPACK > 0 ? WNPACK : 1)> wmatA[KH]          = {};
+    bn::reg_tile<MatA, 1, 1> wmatA_tail[KH]                             = {};
+    bn::reg_tile<MatACompute, 1, (WNPACK > 0 ? WNPACK : 1)> wmatA_c[KH] = {};
+    bn::reg_tile<MatACompute, 1, 1> wmatA_tail_c[KH]                    = {};
 
     // fprop and dgrad differ only in the weight operand's source layout, so each
     // direction gets its own builder lambda; `if constexpr` below selects one and
-    // discards the other at compile time. Both build tile TILE's operands from
-    // its GPW groups starting at g_bases[TILE].
-    auto build_fprop_weights = [&]<int TILE>() {
-        const int g_base = g_bases[TILE];
+    // discards the other at compile time.
+    auto build_fprop_weights = [&] {
         // Fprop reads the contiguous global weight slab W[g, k_out, r, s, c_in]
         // (c_in innermost), so the A operand (M=k_out, K=c_in) needs no transpose
         // - each lane's K values are a contiguous c_in run. The operand is block-
         // diagonal (group gm's k_out rows pair only with gm's c_in), so drive it
         // with load_sparse: one widest-possible global load per non-zero round
         // (b128 for G>=8, b64 for G=4); off-diagonal rounds keep the pre-zeroed
-        //         register. This mirrors the dgrad G=16 reg-tile build, but with a plain
+        // register. This mirrors the dgrad G=16 reg-tile build, but with a plain
         // (non-transpose) load since fprop's c_in is already coalesced.
-        if(!tile_active[TILE])
+        if(!wave_active)
             return;
         // coord = (row=M=k_out 0..15, col=K=c_in 0..31). K=32 packs two conv taps:
         // col<16 -> tap rs_lo (K_lo), col>=16 -> tap rs_hi (K_hi). Within the
@@ -741,9 +511,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
         // for that silently falls back to a 1-byte packed_type. Capping splits
         // the run into two 4-element rounds instead, still inside one group.
         constexpr int WLOAD_BYTES = RUN * sizeof(ElemT) < 16 ? RUN * sizeof(ElemT) : 16;
-        // The base is the tile's first group, so the int offsets below span only its GPW groups.
-        auto* const wbase =
-            const_cast<ElemT*>(wei) + static_cast<size_t>(g_base) * (size_t)(G * KSTRIDE);
+        auto* const wbase         = const_cast<ElemT*>(wei);
         // load_sparse iterates the reg-tile's col blocks (nb) itself, so one call
         // fills all WNPACK tap-pair blocks of wmatA[R]: nb selects the tap pair
         // (rs_lo=rs0+2*nb, rs_hi=rs0+2*nb+1), col<16 -> K_lo tap, col>=16 -> K_hi.
@@ -751,9 +519,9 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
             return [=](int, int nb, int row, int col) {
                 const int rs_lo = rs0 + 2 * nb;
                 const int rs_hi = rs0 + 2 * nb + 1;
-                const int gm    = row / G;
+                const int group = g_base + row / G;
                 const int rs    = (col < 16) ? rs_lo : rs_hi;
-                return gm * (G * KSTRIDE) + (row % G) * KSTRIDE + rs * G + (col % 16) % G;
+                return group * (G * KSTRIDE) + (row % G) * KSTRIDE + rs * G + (col % 16) % G;
             };
         };
         auto nz = [=](int, int, int row, int col) {
@@ -763,27 +531,23 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
             if constexpr(WNPACK > 0)
             {
                 bn::load_sparse<arch::global_load<WLOAD_BYTES>>(
-                    wmatA[TILE][R], wbase, offset_map(R * KW), nz);
-                bn::tile_cast(wmatA_c[TILE][R], wmatA[TILE][R]);
+                    wmatA[R], wbase, offset_map(R * KW), nz);
+                bn::tile_cast(wmatA_c[R], wmatA[R]);
             }
             if constexpr(KW & 1)
             {
                 // Lone trailing tap fills only K_lo (col<16); K_hi stays zero.
                 const int rs_t = R * KW + (KW - 1);
                 bn::load_sparse<arch::global_load<WLOAD_BYTES>>(
-                    wmatA_tail[TILE][R],
-                    wbase,
-                    offset_map(rs_t),
-                    [=](int mb, int nb, int row, int col) {
+                    wmatA_tail[R], wbase, offset_map(rs_t), [=](int mb, int nb, int row, int col) {
                     return (col < 16) && nz(mb, nb, row, col);
                 });
-                bn::tile_cast(wmatA_tail_c[TILE][R], wmatA_tail[TILE][R]);
+                bn::tile_cast(wmatA_tail_c[R], wmatA_tail[R]);
             }
         });
     };
 
-    auto build_dgrad_weights = [&]<int TILE>() {
-        const int g_base = g_bases[TILE];
+    auto build_dgrad_weights = [&] {
         if constexpr(G >= 4)
         {
             // === dgrad transposed weight A-operand: W^T (M=c_in, K=k_out) ======
@@ -824,11 +588,11 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                     if constexpr(WNPACK > 0)
                     {
                         bn::load_tile<LoadInst>(
-                            wmatA[TILE][R], base, [&](int mb, int nb, int row, int col) {
+                            wmatA[R], base, [&](int mb, int nb, int row, int col) {
                             return make_off(slab_tap(R, 2 * nb),
                                             slab_tap(R, 2 * nb + 1))(mb, nb, row, col);
                         });
-                        bn::tile_cast(wmatA_c[TILE][R], wmatA[TILE][R]);
+                        bn::tile_cast(wmatA_c[R], wmatA[R]);
                     }
                     if constexpr(KW & 1)
                     {
@@ -837,9 +601,9 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                         // masked off the load instead -- tr16 is a wave-collective
                         // shuffle, and skipping lanes corrupts it.
                         const int rs_t = slab_tap(R, KW - 1);
-                        bn::load_tile<LoadInst>(wmatA_tail[TILE][R], base, make_off(rs_t, rs_t));
-                        zero_storage_hi(wmatA_tail[TILE][R].blocks[0]);
-                        bn::tile_cast(wmatA_tail_c[TILE][R], wmatA_tail[TILE][R]);
+                        bn::load_tile<LoadInst>(wmatA_tail[R], base, make_off(rs_t, rs_t));
+                        zero_storage_hi(wmatA_tail[R].blocks[0]);
+                        bn::tile_cast(wmatA_tail_c[R], wmatA_tail[R]);
                     }
                 });
             };
@@ -849,8 +613,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                 // GPW=1: global hardware transpose-on-load, no LDS staging. coord
                 // (row=c_in, col=k_out_packed) -> k_out*(KH*KW*G) + rs*G + c_in in
                 // the group's global slab.
-                const int group = g_base; // one group per tile
-                if(tile_active[TILE])
+                const int group = g_base; // one group per wave
+                if(wave_active && group < groups)
                 {
                     ElemT* const wbase =
                         const_cast<ElemT*>(wei) + static_cast<size_t>(group) * WEI_ELEMS;
@@ -875,16 +639,12 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                 // absent-group coords are routed to a zeroed 16B slot just past all
                 // waves' weight slabs (get_launch_params reserves it), so the
                 // gathered source tile is already block-diagonal. Diagonal: slab
-                // gm=row/G at k_out=(col&15)%G, c_in=row%G, in tile TILE's slabs.
-                ElemT* const wbase   = reinterpret_cast<ElemT*>(wei_smem);
-                const int ZERO_OFF   = (cfg.waves_per_wg - wave) * WAVE_GROUPS * WEI_ELEMS;
-                constexpr int T_SLAB = TILE * GPW * WEI_ELEMS;
-                if constexpr(TILE == 0)
-                {
-                    if(threadIdx.x < ZERO_SLOT_ELEMS)
-                        wbase[ZERO_OFF + threadIdx.x] = ElemT(0);
-                    __syncthreads();
-                }
+                // gm=row/G at k_out=(col&15)%G, c_in=row%G.
+                ElemT* const wbase = reinterpret_cast<ElemT*>(wei_smem);
+                const int ZERO_OFF = (cfg.waves_per_wg - wave) * GPW * WEI_ELEMS;
+                if(threadIdx.x < ZERO_SLOT_ELEMS)
+                    wbase[ZERO_OFF + threadIdx.x] = ElemT(0);
+                __syncthreads();
                 using WLoad = std::
                     conditional_t<is_tf32, arch::ds_load<sizeof(ElemT)>, arch::ds_load_tr16_b128>;
                 emit_taps.template operator()<WLoad>(wbase, [=](int rs_lo, int rs_hi) {
@@ -894,8 +654,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                         if(gm != cb || (g_base + gm) >= groups)
                             return ZERO_OFF;
                         const int rs = (col < 16) ? rs_lo : rs_hi;
-                        return T_SLAB + gm * WEI_ELEMS + ((col & 15) % G) * KSTRIDE + rs * G +
-                               (row % G);
+                        return gm * WEI_ELEMS + ((col & 15) % G) * KSTRIDE + rs * G + (row % G);
                     };
                 });
             }
@@ -912,9 +671,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                 //      ([real4,zero4] -> rows 0-3), odd groups read start-4 picking
                 //      up the previous group's zero pad ([zero4,real4] -> rows 4-7).
                 // Padded strides: k_out stride = KH*KW*8, tap (rs) stride = 8.
-                ElemT* const wbase   = reinterpret_cast<ElemT*>(wei_smem);
-                const int ZERO_OFF   = (cfg.waves_per_wg - wave) * WAVE_GROUPS * WEI_STAGE_ELEMS;
-                constexpr int T_SLAB = TILE * GPW * WEI_STAGE_ELEMS;
+                ElemT* const wbase = reinterpret_cast<ElemT*>(wei_smem);
+                const int ZERO_OFF = (cfg.waves_per_wg - wave) * GPW * WEI_STAGE_ELEMS;
                 if constexpr(is_tf32)
                 {
                     // A scalar gather addresses one element, so neither of the two
@@ -929,8 +687,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                             if(row / G != cg || (g_base + cg) >= groups)
                                 return ZERO_OFF; // off-diagonal / absent -> zeroed slot
                             const int rs = (col < 16) ? rs_lo : rs_hi;
-                            return T_SLAB + cg * WEI_ELEMS + (kk % G) * KSTRIDE + rs * G +
-                                   (row % G);
+                            return cg * WEI_ELEMS + (kk % G) * KSTRIDE + rs * G + (row % G);
                         };
                     });
                 }
@@ -947,8 +704,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                                 return ZERO_OFF; // off-pair / absent -> zeroed slot
                             const int rs     = (col < 16) ? rs_lo : rs_hi;
                             const int parity = (cg & 1) ? -4 : 0; // odd group: read back 4
-                            return T_SLAB + cg * WEI_STAGE_ELEMS + (kk % G) * PKSTRIDE + rs * 8 +
-                                   parity;
+                            return cg * WEI_STAGE_ELEMS + (kk % G) * PKSTRIDE + rs * 8 + parity;
                         };
                     });
                 }
@@ -956,12 +712,10 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
         }
     };
 
-    static_for<TILES>([&]<int T>() {
-        if constexpr(is_fprop_kernel)
-            build_fprop_weights.template operator()<T>();
-        else
-            build_dgrad_weights.template operator()<T>();
-    });
+    if constexpr(is_fprop_kernel)
+        build_fprop_weights();
+    else
+        build_dgrad_weights();
 
     // ================ Input row loader (LDS double buffer, TDM) =============
     // Per (g, y) row, we want a 2D tile of (col, c_in) where col runs
@@ -981,25 +735,25 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // before consuming the LDS data.
     // Slot is 720B = 45 uint4. Each lane stores ceil(45/32) = 2 uint4 to
     // cover the slot; the tail lanes mask the last entry.
-    // Fused packs every tile into one TDM image (slot-major). Per-tile and pertile give
-    // each tile its own ring; TILES==1 is the single ring.
-    auto ring_offset = [&](int tile, unsigned slot) -> unsigned {
-        if constexpr(fused)
-            return slot * TILES * PER_SLOT_BYTES + tile * PER_SLOT_BYTES;
-        else
-            return tile * PER_TILE_BYTES + slot * PER_SLOT_BYTES;
-    };
-    auto zero_slot = [&](int tile, unsigned slot) {
-        zero_lds_slot<PER_SLOT_BYTES>(wave_smem + ring_offset(tile, slot), lane);
+    auto zero_slot = [&](unsigned slot) {
+        auto* slot_u4           = reinterpret_cast<uint4*>(wave_smem + slot * PER_SLOT_BYTES);
+        constexpr int SLOT_VECS = PER_SLOT_BYTES / (int)sizeof(uint4);
+#pragma unroll
+        for(int i = lane; i < SLOT_VECS; i += WAVE_SIZE)
+            slot_u4[i] = uint4{0, 0, 0, 0};
+        // s_wait_tensorcnt does not order these against a TDM into the same slot.
+        llvm_amdgcn_s_wait_dscnt(0);
     };
 
-    // Fused: one TDM fetches all TILES channel blocks. For each spatial column,
-    // tile 0's CIN channels precede tile 1's. Per-tile and pertile fetch one tile.
-    constexpr int TDM_CIN    = fused ? TILES * CIN : CIN;
-    const int tdm_chan_avail = C_total - g_wave * G;
-    const unsigned tdm_chan_ext =
-        wave_active ? (tdm_chan_avail < TDM_CIN ? (unsigned)tdm_chan_avail : (unsigned)TDM_CIN)
-                    : 0u;
+    // Hoisted input TDM descriptor: static fields set once, only
+    // global_addr / lds_addr / tensor_dim1 / tile_dim1 patched per load.
+    // Stage CIN=16 channels (2 groups) per col into the PER_COL_PADDED_BYTES
+    // layout (identical to the 16c input path). The global channel extent is clamped
+    // so the odd-count tail (only g0 present) never reads past C_total; the
+    // absent g1 half is then left unread in LDS, which is harmless because g1's
+    // weight fragment is zero (its accumulator rows are never stored).
+    const int chan_avail_i      = C_total - g_base * G; // >= G when wave_active
+    const unsigned tdm_chan_ext = (chan_avail_i < CIN) ? (unsigned)chan_avail_i : (unsigned)CIN;
     TdmDesc in_tdm;
     // 2 bytes: 32B/col contiguous, c_hi already 16B-aligned -> b128, no pad.
     // 4 bytes: a 16B tail pad takes the column off the 64B half-period that
@@ -1011,18 +765,11 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // tail still lands on the same column stride.
     in_tdm.init(/*data_size_bytes=*/(unsigned)sizeof(ElemT),
                 /*tensor_dim0=*/tdm_chan_ext,
-                /*tile_dim0=*/(unsigned)TDM_CIN,
+                /*tile_dim0=*/(unsigned)CIN,
                 /*row_stride_elems=*/(unsigned long long)C_total,
                 /*pad_enable=*/PAD_IN_COL,
                 /*pad_interval=*/PAD_IN_COL ? 3u : 0u, // 2^(3+1)=16 DWORDs=64B (whole col)
                 /*pad_amount=*/PAD_IN_COL ? 3u : 0u);  // (3+1)=4 DWORDs=16B tail pad
-    TdmDesc out_tdm;
-    const int out_c_start = g_wave * G;
-    const int out_c_count = max(0, min(OUT_CHANS, out_ch - out_c_start));
-    out_tdm.init((unsigned)sizeof(ElemT),
-                 (unsigned)out_c_count,
-                 (unsigned)OUT_CHANS,
-                 (unsigned long long)out_ch);
 
     // W-axis clamp + base address are loop-invariant across the row loop
     // (they depend only on the W geometry, not on y). Hoist them so the
@@ -1037,46 +784,31 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     const int row_clamp_hi        = max(0, row_valid_hi_global - wi);
     const int row_tile_w          = BLOCK_W - row_clamp_lo - row_clamp_hi;
     const int row_valid_start     = row_valid_lo_global + row_clamp_lo;
-    // Invariant spatial base. Fused starts at tile zero and spans every tile.
-    // Per-tile and pertile start at the tile's own first channel.
-    const size_t row_spatial_elems =
-        (size_t)n * hi * wi * (size_t)C_total + (size_t)row_valid_start * (size_t)C_total;
+    // Invariant element base (everything except the per-row y*wi*C_total term).
+    const size_t row_base_elems = (size_t)n * hi * wi * (size_t)C_total +
+                                  (size_t)row_valid_start * (size_t)C_total +
+                                  (size_t)g_base * (size_t)G;
+    const unsigned long long row_base_bytes =
+        reinterpret_cast<uintptr_t>(in) + row_base_elems * sizeof(ElemT);
     const unsigned long long row_stride_bytes =
         (unsigned long long)wi * (unsigned long long)C_total * sizeof(ElemT);
-    // Fused columns pack TILES channel blocks, so the clamp steps that stride.
-    const unsigned row_lds_clamp_off =
-        (unsigned)row_clamp_lo * (fused ? TILES : 1) * PER_COL_PADDED_BYTES;
-    auto load_input_tile = [&]<bool CheckBounds>(int y, unsigned slot, int tile) {
+    // Per-col LDS stride is PER_COL_PADDED_BYTES (32B, tf32 80B with its tail pad);
+    // the clamp shift uses that stride, not raw G*sizeof.
+    const unsigned row_lds_clamp_off = (unsigned)row_clamp_lo * PER_COL_PADDED_BYTES;
+    auto load_input_row              = [&]<bool CheckBounds>(int y, unsigned slot) {
         if constexpr(CheckBounds)
         {
-            if(y < 0 || y >= hi || row_tile_w <= 0)
+            if(!wave_active || y < 0 || y >= hi || row_tile_w <= 0)
                 return;
         }
-        const int group0 = fused ? g_wave : g_bases[tile];
-        if constexpr(!fused)
-        {
-            const int avail = C_total - group0 * G;
-            const unsigned ext =
-                (avail > 0) ? (avail < TDM_CIN ? (unsigned)avail : (unsigned)TDM_CIN) : 0u;
-            in_tdm.d1.set_tensor_dim0(tile_active[tile] ? ext : 0u);
-        }
-        const size_t row_base_elems                = row_spatial_elems + (size_t)group0 * (size_t)G;
-        const unsigned long long global_addr_bytes = reinterpret_cast<uintptr_t>(in) +
-                                                     row_base_elems * sizeof(ElemT) +
-                                                     (unsigned long long)y * row_stride_bytes;
+
+        const unsigned long long global_addr_bytes =
+            row_base_bytes + (unsigned long long)y * row_stride_bytes;
         const unsigned lds_offset_bytes =
-            wave_lds_offset_bytes + ring_offset(fused ? 0 : tile, slot) + row_lds_clamp_off;
-        const unsigned width = (fused || tile_active[tile]) ? (unsigned)row_tile_w : 0u;
-        in_tdm.load(global_addr_bytes, lds_offset_bytes, width, (unsigned)row_tile_w);
-        if constexpr(cfg.lds_store)
-            ++loads_since_store;
-    };
-    auto load_input_row = [&]<bool CheckBounds>(int y, unsigned slot) {
-        if constexpr(fused)
-            load_input_tile.template operator()<CheckBounds>(y, slot, 0);
-        else
-            static_for<TILES>(
-                [&]<int T>() { load_input_tile.template operator()<CheckBounds>(y, slot, T); });
+            wave_lds_offset_bytes + slot * PER_SLOT_BYTES + row_lds_clamp_off;
+
+        in_tdm.load(
+            global_addr_bytes, lds_offset_bytes, (unsigned)row_tile_w, (unsigned)row_tile_w);
     };
     // Per-KW-tap LDS column index + "real" flag for this lane's output Q.
     // dilation=1: tap s reads LDS col (m_row + s), always real.
@@ -1128,23 +860,18 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     constexpr int HALF_ELEMS = CIN / 2;                                   // g1 half: +8
     constexpr int NPACK_IN   = KW / 2;                                    // full tap pairs
 
-    // Fused packs every tile into one column: tile T's channels begin after T
-    // single-tile columns. Per-tile and pertile read that tile's own ring, so the
-    // column stride is one tile. TILES==1 makes the two addresses the same.
-    constexpr int COL_SPAN = fused ? TILES : 1;
-    auto b_off             = [&](int tile, int p, int k) {
-        const int tap      = 2 * p + k / 16;
-        const int tile_off = fused ? tile * COL_ELEMS : 0;
-        return b_frag_col[tap] * (COL_SPAN * COL_ELEMS) + tile_off + (k / 8 % 2) * HALF_ELEMS +
-               k % 8;
+    // K-row k -> element offset for tap pair P (K_lo=tap 2P, K_hi=tap 2P+1).
+    auto b_off = [&](int p, int k) {
+        const int tap = 2 * p + k / 16;
+        return b_frag_col[tap] * COL_ELEMS + (k / 8 % 2) * HALF_ELEMS + k % 8;
     };
 
     // All full tap-pairs as K=32 B operands, built in one tiled load.
-    auto build_b_pairs = [&](int tile, unsigned slot) {
+    auto build_b_pairs = [&](unsigned slot) {
         bn::reg_tile<MatB, (NPACK_IN > 0 ? NPACK_IN : 1), 1> o{};
-        auto* base = reinterpret_cast<ElemT*>(wave_smem + ring_offset(fused ? 0 : tile, slot));
+        auto* base = reinterpret_cast<ElemT*>(wave_smem + slot * PER_SLOT_BYTES);
         bn::load_sparse<arch::ds_load_b128>(o, base, [&](int p, int, int k, int) {
-            return b_off(tile, p, k);
+            return b_off(p, k);
         }, [&](int p, int, int k, int) { return b_frag_real[2 * p + k / 16]; });
         bn::reg_tile<MatBCompute, (NPACK_IN > 0 ? NPACK_IN : 1), 1> oc;
         bn::tile_cast(oc, o);
@@ -1152,22 +879,21 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     };
 
     // Lone trailing tap (odd KW): fill K_lo only (k<16), leave K_hi zeroed.
-    auto build_b_tail = [&](int tile, unsigned slot) {
+    auto build_b_tail = [&](unsigned slot) {
         bn::reg_tile<MatB, 1, 1> o{};
-        auto* base = reinterpret_cast<ElemT*>(wave_smem + ring_offset(fused ? 0 : tile, slot));
+        auto* base = reinterpret_cast<ElemT*>(wave_smem + slot * PER_SLOT_BYTES);
         bn::load_sparse<arch::ds_load_b128>(o, base, [&](int, int, int k, int) {
-            const int tile_off = fused ? tile * COL_ELEMS : 0;
-            return b_frag_col[KW - 1] * (COL_SPAN * COL_ELEMS) + tile_off +
-                   (k / 8 % 2) * HALF_ELEMS + k % 8;
+            return b_frag_col[KW - 1] * COL_ELEMS + (k / 8 % 2) * HALF_ELEMS + k % 8;
         }, [&](int, int, int k, int) { return (k < 16) && b_frag_real[KW - 1]; });
-        return o;
+        bn::reg_tile<MatBCompute, 1, 1> oc;
+        bn::tile_cast(oc, o);
+        return oc;
     };
 
     // Per-lane accumulator. acc[r] is the output row that's currently being
     // accumulated for input rows y in [r .. r + KH - 1] sliding window. Held as
-    // 1x1 reg_tiles so the per-row weight contraction maps to bn::mma. One
-    // independent window per tile: acc[tile][r].
-    bn::reg_tile<MatAcc, 1, 1> acc[TILES][KH] = {};
+    // 1x1 reg_tiles so the per-row weight contraction maps to bn::mma.
+    bn::reg_tile<MatAcc, 1, 1> acc[KH] = {};
 
     // ================ Output write-back =====================================
     // Transposed WMMA D distribution (out^T):
@@ -1190,63 +916,41 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // on its own group existing (handles the partial-group tail).
     constexpr int STORE_W = (G >= 8) ? 8 : G; // channels per contiguous store
     constexpr int N_SUB   = 8 / STORE_W;      // 1 (G>=8) / 2 (G=4)
-    // Output store through wait_output_store and issue_output_store, shared with the G=32 kernel.
-    auto await_output_store = [&]() { wait_output_store<TILES>(store_pending, loads_since_store); };
-    auto fire_output_store  = [&](int p_out) {
-        if constexpr(!cfg.lds_store)
-            return;
-        issue_output_store<STRIDE, OUT_Q, OUT_PIXEL_BYTES>(out_tdm,
-                                                           store_pending,
-                                                           loads_since_store,
-                                                           out,
-                                                           out_lds_offset,
-                                                           p_out,
-                                                           q_base,
-                                                           n,
-                                                           ho,
-                                                           wo,
-                                                           out_ch,
-                                                           out_c_start);
-    };
-    auto flush_output = [&](int tile, int p_out, MatAcc& acc_slot) {
-        if(!tile_active[tile])
+    auto flush_output     = [&](int p_out, MatAcc& acc_slot) {
+        if(!wave_active)
         {
             acc_slot = {};
             return;
         }
-        const int q_local = lane_n_or_m;
-        const int q_s1    = q_base + q_local;
-        int q_col;
+        const int q_local = lane_n_or_m; // lane%16 -> stride-1 Q within the tile
+        // stride=2: the tile holds stride-1 positions; keep only even ones and
+        // map (row, col) from stride-1 space to the subsampled output grid.
+        const int q_s1 = q_base + q_local;
+        int q_pos;
         bool col_ok;
         if constexpr(STRIDE == 2)
         {
-            q_col  = q_local / 2;
-            col_ok = (q_s1 % 2 == 0) && (q_base / 2 + q_col < wo);
+            q_pos  = q_s1 / 2;
+            col_ok = (q_s1 % 2 == 0) && (q_pos < wo);
         }
         else
         {
-            q_col  = q_local;
-            col_ok = (q_s1 < wo);
+            q_pos  = q_s1;
+            col_ok = (q_pos < wo);
         }
+        const int p_row = (STRIDE == 2) ? (p_out / 2) : p_out;
         if(col_ok)
         {
+            const size_t row_off = ((size_t)n * ho + p_row) * wo * out_ch;
+            ElemT* row_dst       = out + row_off + (size_t)q_pos * out_ch;
 #pragma unroll
             for(int s = 0; s < N_SUB; ++s)
             {
                 const int chan_in_packed = lane_k_blk * 8 + s * STORE_W;
-                const int grp            = g_bases[tile] + chan_in_packed / G;
+                const int grp            = g_base + chan_in_packed / G;
                 if(grp >= groups)
-                    continue;
-                ElemT* dst =
-                    out_lds + (size_t)q_col * OUT_CHANS + tile * OUT_CH_PER_TILE + chan_in_packed;
-                if constexpr(!cfg.lds_store)
-                {
-                    const int p_row = (STRIDE == 2) ? (p_out / 2) : p_out;
-                    const int q_pos = (STRIDE == 2) ? (q_base / 2 + q_col) : q_s1;
-                    dst             = out + ((size_t)n * ho + p_row) * (size_t)wo * (size_t)out_ch +
-                          (size_t)q_pos * (size_t)out_ch + (size_t)out_c_start +
-                          tile * OUT_CH_PER_TILE + chan_in_packed;
-                }
+                    continue; // partial-group tail: skip absent group's channels
+                ElemT* dst = row_dst + (size_t)(g_base * G + chan_in_packed);
                 if constexpr(STORE_W == 8)
                 {
                     DataVec packed;
@@ -1257,6 +961,8 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                 }
                 else
                 {
+                    // STORE_W==4 (G=4): pack 4 elems into one store, b64 at
+                    // 2-byte elements and b128 at tf32's 4-byte ones.
                     DataVec4 packed;
 #pragma unroll
                     for(int i = 0; i < 4; ++i)
@@ -1285,15 +991,9 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                 do_flush = (p_out >= 0) && (p_out < ho);
         }
         if(do_flush)
-            await_output_store();
-        static_for<TILES>([&]<int T>() {
-            if(do_flush)
-                flush_output(T, p_out, acc[T][P_FLUSH].blocks[0]);
-            else
-                acc[T][P_FLUSH] = {};
-        });
-        if(do_flush)
-            fire_output_store(p_out);
+            flush_output(p_out, acc[P_FLUSH].blocks[0]);
+        else
+            acc[P_FLUSH] = {};
     };
 
     // K-packing: a 16c group only fills K_lo (16 of the 32 K) of the WMMA;
@@ -1310,61 +1010,22 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // pairing is tap-correct for both directions: K_lo couples input col S
     // with the weight tap the per-S loop used (`wfrag(S)`), K_hi col S+1 with
     // `wfrag(S+1)`; their dot products sum in one MMA = the two taps.
-    using BPairs   = bn::reg_tile<MatBCompute, (NPACK_IN > 0 ? NPACK_IN : 1), 1>;
-    using BTail    = bn::reg_tile<MatBCompute, 1, 1>;
-    using BTailRaw = bn::reg_tile<MatB, 1, 1>;
-    using ATailRaw = bn::reg_tile<MatA, 1, 1>;
-    using ATail    = bn::reg_tile<MatACompute, 1, 1>;
-
-    auto mma_pairs = [&]<int Y_LOCAL, int TILE>(BPairs& b_pairs) {
+    using BPairs = bn::reg_tile<MatBCompute, (NPACK_IN > 0 ? NPACK_IN : 1), 1>;
+    using BTail  = bn::reg_tile<MatBCompute, 1, 1>;
+    auto mma_row = [&]<int Y_LOCAL>(BPairs& b_pairs, BTail& b_tail) {
         static_for<KH>([&]<int R>() {
             constexpr int p_idx = (Y_LOCAL - R + KH) % KH;
-            // bn::mma contracts wmatA_c[TILE][R]'s WNPACK K-blocks against b_pairs'
-            // WNPACK row-blocks into acc[TILE][p_idx] (d===c accumulates across K).
+            // bn::mma contracts wmatA_c[R]'s WNPACK K-blocks against b_pairs'
+            // WNPACK row-blocks into acc[p_idx] (d===c accumulates across K).
             if constexpr(NPACK_IN > 0)
-                bn::mma(acc[TILE][p_idx], wmatA_c[TILE][R], b_pairs, acc[TILE][p_idx]);
-        });
-    };
-
-    // Per-tile and pertile refill the tile just read, then MMA. fused MMAs every tile
-    // first and refills once. TILES==1 takes the first arm, which is the one-tile kernel.
-    auto issue_row =
-        [&]<int Y_LOCAL, bool CheckBounds>(unsigned row_slot, int y_next, bool refill) {
-        static_for<TILES>([&]<int T>() {
-            if(!tile_active[T])
-                return;
-            BPairs b_pairs = {};
-            BTail b_tail   = {};
-            if constexpr(NPACK_IN > 0)
-                b_pairs = build_b_pairs(T, row_slot);
+                bn::mma(acc[p_idx], wmatA_c[R], b_pairs, acc[p_idx]);
             if constexpr(KW & 1)
-                bn::tile_cast(b_tail, build_b_tail(T, row_slot));
-            llvm_amdgcn_s_wait_dscnt(0);
-            if constexpr(!fused)
-            {
-                if(refill)
-                    load_input_tile.template operator()<CheckBounds>(
-                        y_next / DILATION, row_slot, T);
-            }
-            mma_pairs.template operator()<Y_LOCAL, T>(b_pairs);
-            if constexpr(KW & 1)
-            {
-                static_for<KH>([&]<int R>() {
-                    constexpr int p_idx = (Y_LOCAL - R + KH) % KH;
-                    bn::mma(acc[T][p_idx], wmatA_tail_c[T][R], b_tail, acc[T][p_idx]);
-                });
-            }
+                bn::mma(acc[p_idx], wmatA_tail_c[R], b_tail, acc[p_idx]);
         });
-        if constexpr(fused)
-        {
-            if(refill)
-                load_input_row.template operator()<CheckBounds>(y_next / DILATION, row_slot);
-        }
     };
 
     // The TDM never writes the halo columns and their range is y-invariant.
-    static_for<TILES>(
-        [&]<int T>() { static_for<PF>([&]<int S>() { zero_slot(T, (unsigned)S); }); });
+    static_for<PF>([&]<int S>() { zero_slot((unsigned)S); });
 
     // ================ Streaming KH-row prefetch loop =======================
     // No wave active: nothing to do.
@@ -1375,7 +1036,7 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // No real rows: zero the accumulator and flush the output.
     else if(row_tile_w <= 0)
     {
-        static_for<TILES>([&]<int T>() { zero_slot(T, 0); });
+        zero_slot(0);
 
         // Tail: bottom-edge blocks where the refill can run past hi.
         if constexpr(H_SPLIT == 1)
@@ -1408,15 +1069,11 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
     // dil2 dgrad). Prime: load real row I into slot I. Consume slot
     // (y / DILATION) % PF; refill that same slot with real row
     // (y + PF * DILATION) / DILATION == y/DILATION + PF (PF real rows ahead).
-    // fused refills once after every tile's MMA. Per-tile and pertile refill the tile
-    // just read, before its MMA; TILES==1 is the one-tile kernel.
-    // Steady: a full KH*DILATION virtual block plus the in-flight real refill
-    // stay in-bounds, so wait(PF-1) and TDM are unguarded. Tail keeps
-    // y>=hi_eff / y_next bounds and wait(0) near the bottom edge.
-    //
-    // A real row uses one TDM for all TILES in the fused order and one per tile in the
-    // per-tile order (see s_wait_tensorcnt for what that does to the wait count). A tile's
-    // LDS operands live only for that tile's MMA, reducing their aggregate VGPR lifetime.
+    // Load B from LDS, then issue the refill (same slot), then MMA — so TDM
+    // does not race the ds_loads. Steady: a full KH*DILATION virtual block plus
+    // the in-flight real refill stay in-bounds, so wait(PF-1) and TDM are
+    // unguarded. Tail keeps y>=hi_eff / y_next bounds and wait(0) near the
+    // bottom edge.
     else
     {
         if constexpr(H_SPLIT == 1)
@@ -1445,10 +1102,20 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                     {
                         const unsigned row_slot = (unsigned)((y / DILATION) % PF);
 
-                        s_wait_tensorcnt<PF - 1>();
+                        __builtin_amdgcn_s_wait_tensorcnt(PF - 1);
+
+                        BPairs b_pairs{};
+                        if constexpr(NPACK_IN > 0)
+                            b_pairs = build_b_pairs(row_slot);
+                        BTail b_tail{};
+                        if constexpr(KW & 1)
+                            b_tail = build_b_tail(row_slot);
 
                         const int y_next = y + PF * DILATION;
-                        issue_row.template operator()<Y_LOCAL, false>(row_slot, y_next, true);
+                        llvm_amdgcn_s_wait_dscnt(0);
+                        load_input_row.template operator()<false>(y_next / DILATION, row_slot);
+
+                        mma_row.template operator()<Y_LOCAL>(b_pairs, b_tail);
                     }
 
                     conditional_flush_row.template operator()<Y_LOCAL>(y);
@@ -1473,13 +1140,25 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
                         if constexpr(H_SPLIT != 1)
                             prefetch_in_range = prefetch_in_range && y + (PF - 1) * DILATION < y_hi;
                         if(prefetch_in_range)
-                            s_wait_tensorcnt<PF - 1>();
+                            __builtin_amdgcn_s_wait_tensorcnt(PF - 1);
                         else
                             __builtin_amdgcn_s_wait_tensorcnt(0);
 
-                        const int y_next  = y + PF * DILATION;
-                        const bool refill = y_next < y_hi && (y_next / DILATION) < hi;
-                        issue_row.template operator()<Y_LOCAL, true>(row_slot, y_next, refill);
+                        BPairs b_pairs{};
+                        if constexpr(NPACK_IN > 0)
+                            b_pairs = build_b_pairs(row_slot);
+                        BTail b_tail{};
+                        if constexpr(KW & 1)
+                            b_tail = build_b_tail(row_slot);
+
+                        const int y_next = y + PF * DILATION;
+                        if(y_next < y_hi && (y_next / DILATION) < hi)
+                        {
+                            llvm_amdgcn_s_wait_dscnt(0);
+                            load_input_row.template operator()<true>(y_next / DILATION, row_slot);
+                        }
+
+                        mma_row.template operator()<Y_LOCAL>(b_pairs, b_tail);
                     }
 
                     conditional_flush_row.template operator()<Y_LOCAL>(y);
@@ -1512,14 +1191,9 @@ __device__ void conv2d_grouped_multi_g_nhwc_cdna5_impl(const ::ToType<DT>* __res
             int p_idx = rel % KH;
             if(p_idx < 0)
                 p_idx += KH;
-            dispatch<KH>(p_idx, [&]<int P>() {
-                await_output_store();
-                static_for<TILES>([&]<int T>() { flush_output(T, p_out, acc[T][P].blocks[0]); });
-                fire_output_store(p_out);
-            });
+            dispatch<KH>(p_idx, [&]<int P>() { flush_output(p_out, acc[P].blocks[0]); });
         }
     }
-    await_output_store();
 }
 
 template <Config cfg, hipconv::DataType DT>
@@ -1541,17 +1215,22 @@ __launch_bounds__(
                                                        int py,
                                                        int px)
 {
-    conv2d_grouped_multi_g_nhwc_cdna5_impl<cfg, DT>(
-        in, wei, alpha, beta, out, N, groups, hi, wi, ho, wo, py, px);
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_bf16))
+    {
+        conv2d_grouped_multi_g_nhwc_cdna5_impl<cfg, DT>(
+            in, wei, alpha, beta, out, N, groups, hi, wi, ho, wo, py, px);
+    }
 }
 
 
 // ============================================================================
 // G=32 regime. A 32-channel group fills the WMMA's K=32 (all c_in in one tap,
-// so no KW tap-pairing). NMT=2 covers both 16-row M-tiles of its 32 k_out. The
-// weight is a single full group (no block-diagonal packing). Input is staged
-// with CIN=32 (64B data + 16B TDM pad = 80B/col). Each tile loads its two M-tiles
-// of weights from global once, before the row loop, and keeps them in registers.
+// so no KW tap-pairing) but needs TWO M-tiles to cover its 32 k_out. The weight
+// is a single full group (no block-diagonal packing). Input is staged with
+// CIN=32 (64B data + 16B TDM pad = 80B/col); weights are gathered once into
+// registers (not staged to LDS) and reused across the streamed input rows.
 //   * fprop: A=weight (M=k_out, K=c_in), B=input (N=Q, K=c_in)
 //   * dgrad: A=weight^T (M=c_in, K=k_out), B=dY (N=Q, K=k_out)
 // Each lane's full K=32 operand splits as elem[0..7]=K_lo, elem[8..15]=K_hi;
@@ -1597,30 +1276,10 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     static_assert(H_SPLIT == 1 || H_SPLIT == 2 || H_SPLIT == 3 || H_SPLIT == 4 || H_SPLIT == 6 ||
                       H_SPLIT == 8 || H_SPLIT == 12 || H_SPLIT == 16,
                   "H split must be 1, 2, 3, 4, 6, 8, 12, or 16");
-    // K64: a 64-channel group is a 2x2 grid of 32x32 blocks. The wave owns one 32-channel output
-    // block of one group (OUT_BLK) and its two tiles are the two 32-channel input blocks, so a
-    // tile is a 32x32 block of the filter. Both tiles' accumulators land in the same output
-    // block and are summed when it is stored. Everything else is the two-tile G=32 kernel.
-    // PAIRED (one tile): two adjacent waves share the output block, one input block each. At
-    // every stored row the even wave hands its partial sums to the odd wave through LDS, under
-    // two named barriers, and the odd wave adds them and stores the block.
-    constexpr bool K64 = cfg.group_size == 64;
-    constexpr int G    = 32; // channels of one block: a whole group, or half of a 64-channel one
-    static_assert(cfg.group_size == 32 || K64, "this kernel handles G==32 and G==64");
-    constexpr int GRP = cfg.group_size; // channels per group
-    constexpr int CIN = 32;             // staged channels = one block
-    constexpr int NMT = 2;              // both 16-row M-tiles of the 32 k_out
-    // A two-tile wave owns two groups and runs the all-tile row below. Otherwise TILES==1,
-    // and that same row (one B, one refill, one MMA) is the one-tile kernel. pertile
-    // is not a G=32 control.
-    constexpr int TILES       = cfg.tiles;
-    constexpr int WAVE_GROUPS = wave_groups_for(cfg.group_size, TILES);
-    constexpr bool PAIRED     = K64 && TILES == 1;
-    static_assert(K64 ? (TILES == 1 || TILES == 2) && WAVE_GROUPS == 1 : WAVE_GROUPS == TILES,
-                  "G=32: one group per tile; G=64: one or two tiles per block");
-    static_assert(!PAIRED || cfg.waves_per_wg % 2 == 0, "paired waves share a workgroup");
-    static_assert(!PAIRED || DT == hipconv::DataType::tf32, "paired waves are tf32 only");
-    static_assert(!PAIRED || (cfg.stride == 1 && cfg.dilation == 1), "paired waves are stride 1");
+    constexpr int G = cfg.group_size; // 32
+    static_assert(G == 32, "this kernel handles G==32");
+    constexpr int CIN = 32; // staged channels = one group
+    constexpr int NMT = 2;  // M-tiles: 32 k_out / 16 WMMA rows
 
     constexpr int Q_TILE         = 16;
     constexpr int KH             = cfg.kh;
@@ -1645,10 +1304,9 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     // but pays 4x the DS instrs; the padded-b128 trade wins on this kernel.)
     constexpr int PER_COL_DATA_BYTES   = CIN * (int)sizeof(ElemT); // 64, tf32 128
     constexpr int PER_COL_PADDED_BYTES = PER_COL_DATA_BYTES + 16;  // 80: 64B data + 16B tail pad
-    constexpr int PER_SLOT_BYTES       = ring_slot_bytes(BLOCK_W, PER_COL_PADDED_BYTES);
+    constexpr int PER_SLOT_BYTES       = divup(BLOCK_W * PER_COL_PADDED_BYTES, 16) * 16;
     constexpr int PF                   = cfg.prefetch_depth;
-    constexpr int PER_TILE_BYTES       = PF * PER_SLOT_BYTES;    // tile footprint across all slots
-    constexpr int PER_WAVE_BYTES       = TILES * PER_TILE_BYTES; // slot-major ring for all tiles
+    constexpr int PER_WAVE_BYTES       = PF * PER_SLOT_BYTES;
     static_assert(PF >= 2, "need at least double buffering");
     static_assert((PER_SLOT_BYTES & 0xF) == 0, "slot must be 16B-aligned");
 
@@ -1657,23 +1315,20 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
 
     constexpr int waves_per_wg = cfg.waves_per_wg;
     const int q_tiles          = divup(wo, OUTPUT_BLOCK_Q);
-    // H_SPLIT == 1: one wave owns WAVE_GROUPS groups and the whole virtual H.
-    // Otherwise one job is (group slot of WAVE_GROUPS groups, H chunk).
-    // At G=64 the scheduling unit is a (group, output block) pair: 2 * groups of them, or
-    // 4 * groups (group, output block, input block) units when paired.
-    const int units = units_for(cfg.group_size, groups, TILES);
+    // H_SPLIT == 1: one wave owns one group and the whole virtual H. Otherwise
+    // one job is (group, H chunk).
     int group_blocks;
     if constexpr(H_SPLIT == 1)
-        group_blocks = divup(units, waves_per_wg * WAVE_GROUPS);
+        group_blocks = divup(groups, waves_per_wg);
     else
-        group_blocks = divup(divup(units, WAVE_GROUPS) * H_SPLIT, waves_per_wg);
+        group_blocks = divup(groups * H_SPLIT, waves_per_wg);
     const int q_tile      = blockIdx.x;
     const int group_block = blockIdx.y;
     const int n           = blockIdx.z;
     if(q_tile >= q_tiles || group_block >= group_blocks || n >= N)
         return;
 
-    int g_wave;
+    int g;
     bool wave_active;
     // Split bounds are unused at H_SPLIT == 1; that path iterates hi_eff.
     [[maybe_unused]] int h_chunk      = 0;
@@ -1683,57 +1338,28 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     [[maybe_unused]] bool owns_h_tail = true;
     if constexpr(H_SPLIT == 1)
     {
-        g_wave      = (group_block * waves_per_wg + wave) * WAVE_GROUPS;
-        wave_active = g_wave < units;
-    }
-    else if constexpr(PAIRED)
-    {
-        // Both waves of a pair take the same H chunk.
-        const int pairs     = units / 2;
-        const int h_jobs    = pairs * H_SPLIT;
-        const int pair_slot = (group_block * waves_per_wg + wave) >> 1;
-        const int pair      = (pair_slot < h_jobs) ? pair_slot / H_SPLIT : pairs;
-        h_chunk             = (pair_slot < h_jobs) ? pair_slot % H_SPLIT : 0;
-        g_wave              = pair * 2 + (wave & 1);
-        wave_active         = pair_slot < h_jobs;
+        g           = group_block * waves_per_wg + wave;
+        wave_active = g < groups;
     }
     else
     {
-        const int group_slots = divup(units, WAVE_GROUPS);
-        const int h_jobs      = group_slots * H_SPLIT;
-        const int slot        = group_block * waves_per_wg + wave;
-        const int group_slot  = (slot < h_jobs) ? slot / H_SPLIT : group_slots;
-        h_chunk               = (slot < h_jobs) ? slot % H_SPLIT : 0;
-        g_wave                = group_slot * WAVE_GROUPS;
-        wave_active           = slot < h_jobs && g_wave < units;
-    }
-    // Tile T reads channel block g_tiles[T] of the layer, in units of 32 channels. At G=32 that
-    // is group g_wave + T, and the active tiles are a prefix. At G=64 g_wave is a (group, output
-    // block) pair: the tiles are the two input blocks of the group, both active, and OUT_BLK
-    // is the 32-channel output block they sum into. A paired wave's one tile is input block
-    // g_wave & 1, and only the odd wave stores.
-    int g_tiles[TILES];
-    bool tile_active[TILES];
-    const int out_unit       = PAIRED ? g_wave >> 1 : g_wave;
-    const int out_blk        = K64 ? (out_unit & 1) : 0;
-    const bool pair_odd      = PAIRED && (wave & 1);
-    const bool stores_output = !PAIRED || pair_odd;
-    auto in_blk_of           = [&](int t) { return PAIRED ? (g_wave & 1) : t; };
-#pragma unroll
-    for(int t = 0; t < TILES; ++t)
-    {
-        g_tiles[t]     = K64 ? (out_unit >> 1) * 2 + in_blk_of(t) : g_wave + t;
-        tile_active[t] = wave_active && (K64 || g_tiles[t] < groups);
+        // One wave owns one chunk. When the workgroup is exactly H_SPLIT waves,
+        // wave i is chunk i of this group and the other waves own the rest.
+        const int h_jobs     = groups * H_SPLIT;
+        const int slot       = group_block * waves_per_wg + wave;
+        const int group_slot = (slot < h_jobs) ? slot / H_SPLIT : groups;
+        h_chunk              = (slot < h_jobs) ? slot % H_SPLIT : 0;
+        g                    = group_slot;
+        wave_active          = slot < h_jobs && g < groups;
     }
     const int q_base = q_tile * Q_TILE;
-    const int out_ch = groups * GRP;
+    const int out_ch = groups * G;
 
     const int hi_eff = (DILATION > 1) ? (hi - 1) * DILATION + 1 : hi;
     if constexpr(H_SPLIT != 1)
     {
-        // Equal split of the virtual rows, so the final chunk, which also stores the bottom
-        // output rows, always ends the image. Warm up KH-1 rows so the sliding window is
-        // complete at y_lo; those warmup rows are not stored.
+        // Equal split of the virtual rows. Warm up KH-1 rows so the sliding
+        // window is complete at y_lo; those warmup rows are not stored.
         y_lo        = (h_chunk * hi_eff) / H_SPLIT;
         y_hi        = ((h_chunk + 1) * hi_eff) / H_SPLIT;
         y_origin    = max(0, y_lo - (KH - 1));
@@ -1748,71 +1374,45 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
 
     constexpr bool is_fprop_kernel = (cfg.direction != hipconv::Direction::Dgrad);
 
-    // Each tile owns an input ring. Weights stay in global; each tile gathers its
-    // M-tile operands once, before the row loop, and keeps them in registers.
+    // LDS layout: just the per-wave input ring. The group's weight tensor is
+    // *not* staged to LDS: it is loop-invariant across all input rows, so each
+    // wave gathers its A operands once into registers (see wfrag below) reading
+    // straight from global. Dropping the 18 KiB/wave weight slab frees the LDS
+    // that previously capped G=32 at waves_per_wg<=2, letting the latency-bound
+    // kernel run at full occupancy to hide the input-load latency.
     constexpr int WEI_ELEMS = G * KH * KW * G; // 9216, per-group weight count
     extern __shared__ __align__(16) unsigned char smem[];
     unsigned char* wave_smem             = smem + wave * PER_WAVE_BYTES;
     const unsigned wave_lds_offset_bytes = wave * PER_WAVE_BYTES;
-    // Output image past the input rings. Each wave owns [Q][tile][channel]
-    // and stores that rectangle itself.
-    constexpr int OUT_Q           = STRIDE == 2 ? Q_TILE / 2 : Q_TILE;
-    constexpr int OUT_CH_PER_TILE = NMT * 16;
-    // The G=64 tiles sum into one output block, so only one block is staged.
-    constexpr int OUT_TILES       = K64 ? 1 : TILES;
-    constexpr int OUT_CHANS       = OUT_TILES * OUT_CH_PER_TILE;
-    constexpr int OUT_PIXEL_BYTES = OUT_CHANS * int(sizeof(ElemT));
-    // The staged image pads each pixel by 16 B, which puts the 16 lanes of a b128 phase at distinct
-    // 16 B offsets modulo the 256 B bank period; at a 128 B pitch lanes l and l + 2 share banks.
-    // The TDM store reads the rows at the pitch and clips them to the output channels.
-    constexpr int OUT_PITCH_BYTES = OUT_PIXEL_BYTES + 16;
-    constexpr int OUT_PITCH_ELEMS = OUT_PITCH_BYTES / int(sizeof(ElemT));
-    constexpr int OUT_STAGE_BYTES = OUT_Q * OUT_PITCH_BYTES;
-    const unsigned out_region     = (unsigned)(waves_per_wg * PER_WAVE_BYTES);
-    const unsigned out_lds_offset = out_region + (unsigned)wave * (unsigned)OUT_STAGE_BYTES;
-    ElemT* out_lds                = reinterpret_cast<ElemT*>(smem + out_lds_offset);
-    // Paired: one fp32 image of the NMT accumulators per pair, past the output images, 8 floats
-    // per lane and M-tile. Per M-tile the image holds every lane's low four floats, then every
-    // lane's high four, so each b128 access reads consecutive bytes across lanes; a 32 B lane
-    // stride puts lanes 0 and 8 of a phase in the same banks.
-    constexpr int XCHG_BYTES   = NMT * 32 * 8 * (int)sizeof(float);
-    const unsigned xchg_region = out_region + (cfg.lds_store ? waves_per_wg * OUT_STAGE_BYTES : 0);
-    [[maybe_unused]] float* xchg =
-        reinterpret_cast<float*>(smem + xchg_region + (wave >> 1) * XCHG_BYTES);
-    bool store_pending = false;
-    // Input loads issued since the last output store; the wait for that store counts them.
-    [[maybe_unused]] int loads_since_store = 0;
+    const ElemT* wei_grp                 = wei + (size_t)g * WEI_ELEMS; // this wave's group weights
 
-    const int C_total = groups * GRP;
+    const int C_total = groups * G;
 
     const int lane_n_or_m = lane & 15; // M-row (k_out fprop / c_in dgrad), within an M-tile
     const int lane_k_blk  = lane >> 4; // 0/1: selects low 8-channel K offset
 
-    auto zero_slot = [&](int tile, unsigned slot) {
-        zero_lds_slot<PER_SLOT_BYTES>(wave_smem + tile * PER_TILE_BYTES + slot * PER_SLOT_BYTES,
-                                      lane);
+    auto zero_slot = [&](unsigned slot) {
+        auto* slot_u4           = reinterpret_cast<uint4*>(wave_smem + slot * PER_SLOT_BYTES);
+        constexpr int SLOT_VECS = PER_SLOT_BYTES / (int)sizeof(uint4);
+#pragma unroll
+        for(int i = lane; i < SLOT_VECS; i += WAVE_SIZE)
+            slot_u4[i] = uint4{0, 0, 0, 0};
+        // s_wait_tensorcnt does not order these against a TDM into the same slot.
+        llvm_amdgcn_s_wait_dscnt(0);
     };
 
-    // One TDM per tile writes that tile's own ring.
     TdmDesc in_tdm;
     in_tdm.init(/*data_size_bytes=*/(unsigned)sizeof(ElemT),
-                /*tensor_dim0=*/(unsigned)CIN,
+                /*tensor_dim0=*/(unsigned)CIN, // whole group always present
                 /*tile_dim0=*/(unsigned)CIN,
                 /*row_stride_elems=*/(unsigned long long)C_total,
                 /*pad_enable=*/true,
-                // Padding is on at both element widths here, so the trigger has to be
-                // the whole column and cannot be a constant: 16 DWORDs at 2-byte
+                // Padding is on at both element widths here, so the trigger has to
+                // be the whole column and cannot be a constant: 16 DWORDs at 2-byte
                 // elements, 32 at tf32's 4-byte ones. Hardcoding 3 fires twice per
                 // tf32 column, a silently wrong stride rather than an error.
                 /*pad_interval=*/(unsigned)bn::ilog2(PER_COL_DATA_BYTES / 4) - 1u,
                 /*pad_amount=*/3u); // (3+1)=4 DWORDs=16B tail pad (segs stay 16B-aligned)
-    TdmDesc out_tdm;
-    const int out_c_start = out_unit * G;
-    const int out_c_count = max(0, min(OUT_CHANS, out_ch - out_c_start));
-    out_tdm.init((unsigned)sizeof(ElemT),
-                 (unsigned)out_c_count,
-                 (unsigned)OUT_PITCH_ELEMS,
-                 (unsigned long long)out_ch);
 
     const int row_valid_lo_global = compact_base;
     const int row_valid_hi_global = compact_base + BLOCK_W;
@@ -1820,28 +1420,23 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     const int row_clamp_hi        = max(0, row_valid_hi_global - wi);
     const int row_tile_w          = BLOCK_W - row_clamp_lo - row_clamp_hi;
     const int row_valid_start     = row_valid_lo_global + row_clamp_lo;
+    const size_t row_spatial      = (size_t)n * hi * wi * (size_t)C_total +
+                               (size_t)row_valid_start * (size_t)C_total + (size_t)g * (size_t)G;
+    const unsigned long long row_base_bytes =
+        reinterpret_cast<uintptr_t>(in) + row_spatial * sizeof(ElemT);
     const unsigned long long row_stride_bytes =
         (unsigned long long)wi * (unsigned long long)C_total * sizeof(ElemT);
-    auto load_input_row_tile = [&](int y, unsigned slot, int tile) {
-        const size_t row_spatial = (size_t)n * hi * wi * (size_t)C_total +
-                                   (size_t)row_valid_start * (size_t)C_total +
-                                   (size_t)g_tiles[tile] * (size_t)G;
-        const unsigned long long global_addr_bytes = reinterpret_cast<uintptr_t>(in) +
-                                                     row_spatial * sizeof(ElemT) +
-                                                     (unsigned long long)y * row_stride_bytes;
-        const unsigned lds_offset_bytes = wave_lds_offset_bytes + tile * PER_TILE_BYTES +
-                                          slot * PER_SLOT_BYTES +
-                                          (unsigned)row_clamp_lo * PER_COL_PADDED_BYTES;
-        in_tdm.load(global_addr_bytes,
-                    lds_offset_bytes,
-                    tile_active[tile] ? (unsigned)row_tile_w : 0u,
-                    (unsigned)row_tile_w);
-        if constexpr(cfg.lds_store)
-            ++loads_since_store;
+    const unsigned row_lds_clamp_off = (unsigned)row_clamp_lo * PER_COL_PADDED_BYTES;
+    auto load_input_row              = [&](int y, unsigned slot) {
+        const unsigned long long global_addr_bytes =
+            row_base_bytes + (unsigned long long)y * row_stride_bytes;
+        const unsigned lds_offset_bytes =
+            wave_lds_offset_bytes + slot * PER_SLOT_BYTES + row_lds_clamp_off;
+
+        in_tdm.load(
+            global_addr_bytes, lds_offset_bytes, (unsigned)row_tile_w, (unsigned)row_tile_w);
     };
-    auto load_input_row = [&](int y, unsigned slot) {
-        static_for<TILES>([&]<int T>() { load_input_row_tile(y, slot, T); });
-    };
+
     int a_frag_col[KW];
     bool a_frag_real[KW];
     {
@@ -1872,10 +1467,9 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     // at tf32's 4-byte ones; load_sparse's nz map drops non-real (dilated) taps,
     // leaving the pre-zeroed register.
     constexpr int COL_ELEMS = PER_COL_PADDED_BYTES / (int)sizeof(ElemT); // 40, tf32 36
-    auto load_b_operand     = [&](int tile, int s, unsigned slot) -> MatBCompute {
+    auto load_b_operand     = [&](int s, unsigned slot) -> MatBCompute {
         bn::reg_tile<MatB, 1, 1> o{};
-        auto* base =
-            reinterpret_cast<ElemT*>(wave_smem + tile * PER_TILE_BYTES + slot * PER_SLOT_BYTES);
+        auto* base = reinterpret_cast<ElemT*>(wave_smem + slot * PER_SLOT_BYTES);
         bn::load_sparse<arch::ds_load_b128>(o, base, [&](int, int, int k, int) {
             return a_frag_col[s] * COL_ELEMS + k;
         }, [&](int, int, int, int) { return a_frag_real[s]; });
@@ -1883,44 +1477,50 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
         bn::tile_cast(oc, o);
         return oc.blocks[0];
     };
-    // Weight A operand for M-tile mt, tap rs, read from this tile's global
-    // group slab. fprop: M=k_out=mt*16+row, K=c_in. dgrad: M=c_in, K=k_out.
-    auto load_wei_operand = [&](int tile, int mt, int rs) -> MatACompute {
-        if(!tile_active[tile])
+
+    // Weight A operand for M-tile mt, tap rs. fprop: M=k_out=mt*16+lane_n_or_m,
+    // K=c_in (contiguous gather). dgrad: M=c_in=mt*16+lane_n_or_m, K=k_out
+    // (strided by KH*KW*G). K_lo = low 8 K-values of this lane_k_blk, K_hi = +16.
+    auto wei_operand = [&](int mt, int rs) -> MatACompute {
+        if(!wave_active)
             return MatACompute{};
-        // The group's filter is [k_out][KH*KW][c_in] with GRP channels on each side. A tile is
-        // a G x G block of it: at G=32 the whole group, at G=64 the block of output block
-        // out_blk and input block `tile` (fprop), or input block `tile` and output block out_blk
-        // (dgrad), which are the same block of the filter, and its channel offset is that of
-        // the 32 channels of the block that are contiguous in memory.
-        constexpr int KSTRIDE = KH * KW * GRP;
-        const ElemT* wblock;
-        if constexpr(K64)
-        {
-            const int group = out_unit >> 1;
-            const int k_blk = is_fprop_kernel ? out_blk : in_blk_of(tile);
-            const int c_blk = is_fprop_kernel ? in_blk_of(tile) : out_blk;
-            wblock          = wei + ((size_t)group * GRP + (size_t)k_blk * G) * KSTRIDE + c_blk * G;
-        }
-        else
-        {
-            wblock = wei + (size_t)g_tiles[tile] * WEI_ELEMS;
-        }
-        auto* wbase = const_cast<ElemT*>(wblock);
+        // MatA element (row=M, col=K, K=32): K = k_out*16-tap*16 ^ lane_k_blk*8 ^
+        // channel decomposes to a single integer in [0,32) == col, so both layouts
+        // collapse to one offset expression. Driven by bn::load_tile.
+        constexpr int KSTRIDE = KH * KW * G;
+        auto* wbase           = const_cast<ElemT*>(wei_grp);
         bn::reg_tile<MatA, 1, 1> rt;
         if constexpr(is_fprop_kernel)
         {
+            // M=k_out=mt*16+row, K=c_in=col (contiguous c_in -> 2x b128, and the
+            // G=32 strides keep every K_lo/K_hi block 16B-aligned).
             bn::load_tile<arch::global_load<16>>(rt, wbase, [=](int, int, int row, int col) {
-                return (mt * 16 + row) * KSTRIDE + rs * GRP + col;
+                return (mt * 16 + row) * KSTRIDE + rs * G + col;
             });
         }
         else
         {
+            // M=c_in=mt*16+row, K=k_out=col. Weights are stored W[k_out][rs][c_in]
+            // (c_in innermost) = the column-major source of W^T, so a hardware
+            // transpose-on-load (global_load_tr16_b128) yields the (c_in x k_out)
+            // operand directly -- coalesced 16B/lane reads instead of the old
+            // per-element b16 strided gather (stride KSTRIDE). Single group (GPW=1,
+            // not block-diagonal), so it reads straight from global like the
+            // multi-g G=16 dgrad path; here K=32 is k_out (one tap rs), so col is
+            // the full k_out index (no tap-select). The offset map is unchanged:
+            // tr16's lane map + MatA::map handle the transpose, make_off just gives
+            // the natural address of element (c_in=mt*16+row, k_out=col).
+            //
+            // tf32 falls back to the per-element gather that tr16 replaced: the
+            // instruction shuffles 16-bit lanes and has no 32-bit form. Both load
+            // maps read the same address expression, since it already names a
+            // single element -- tr16 evaluates it at the transpose source, the
+            // scalar load at the operand's own (row, col).
             using WLoad = std::conditional_t<is_tf32,
                                              arch::global_load<sizeof(ElemT)>,
                                              arch::global_load_tr16_b128>;
             bn::load_tile<WLoad>(rt, wbase, [=](int, int, int row, int col) {
-                return col * KSTRIDE + rs * GRP + (mt * 16 + row);
+                return col * KSTRIDE + rs * G + (mt * 16 + row);
             });
         }
         bn::reg_tile<MatACompute, 1, 1> rtc;
@@ -1928,127 +1528,50 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
         return rtc.blocks[0];
     };
 
-    // Weights are invariant across the input rows. Build both M-tiles up front
-    // and reuse them through the row stream.
-    MatACompute wfrag[TILES][NMT][KH * KW];
-    static_for<TILES>([&]<int T>() {
-        static_for<NMT>([&]<int MT>() {
-            static_for<KH * KW>([&]<int RS>() { wfrag[T][MT][RS] = load_wei_operand(T, MT, RS); });
-        });
-    });
-
-    // acc[tile][mt][r]: sliding-window output-row accumulator per tile and
-    // M-tile. 1x1 reg_tiles so the per-row tap contraction maps to bn::mma.
-    bn::reg_tile<MatAcc, 1, 1> acc[TILES][NMT][KH] = {};
-
-    // G=64: adds tile 1's partial sums for window slot P and M-tile mt into tile 0's, which is
-    // the whole output block. The two accumulators have the same layout, lane for lane.
-    auto fold_input_blocks = [&]<int P>(int mt) {
-        acc[0][mt][P].blocks[0].data += acc[1][mt][P].blocks[0].data;
-    };
-
-    // Paired barriers: XCHG_FREE (0) lets the even wave write the exchange image, XCHG_DATA (1)
-    // hands it to the odd wave. Each has two members, and a wave joins only the one it waits on;
-    // the other wave's signal is the second count.
-    constexpr int XCHG_FREE = 0;
-    constexpr int XCHG_DATA = 1;
-    auto xchg_id            = [&](int which) { return (unsigned)(1 + (wave >> 1) * 2 + which); };
-    auto xchg_signal        = [&](int which) {
-        if constexpr(PAIRED)
-            named_barrier_signal_id(xchg_id(which), 2);
-    };
-    auto xchg_wait = [&](int which) {
-        if constexpr(PAIRED)
-            named_barrier_arrive_and_wait_id(xchg_id(which), 2);
-    };
-    // Paired: the even wave's partial sums for window slot P move into the odd wave's.
-    auto exchange_partials = [&]<int P>() {
-        if constexpr(PAIRED)
-        {
-            if(!pair_odd)
-            {
-                xchg_wait(XCHG_FREE);
+    // Weights are invariant across all input rows, so build every (mt, rs) A
+    // operand once up front instead of re-gathering on each row. The dgrad
+    // gather is a per-element strided scalar load, so re-running it per row
+    // dominated the address math; hoisting it amortizes that over the row loop.
+    MatACompute wfrag[NMT][KH * KW];
 #pragma unroll
-                for(int mt = 0; mt < NMT; ++mt)
-                {
-                    float* img       = xchg + mt * 32 * 8;
-                    const fp32x8_t v = acc[0][mt][P].blocks[0].data;
-
-                    *reinterpret_cast<fp32x4_t*>(img + lane * 4)       = v.lo;
-                    *reinterpret_cast<fp32x4_t*>(img + 128 + lane * 4) = v.hi;
-                    acc[0][mt][P]                                      = {};
-                }
-                xchg_signal(XCHG_DATA);
-            }
-            else
-            {
-                xchg_wait(XCHG_DATA);
+    for(int mt = 0; mt < NMT; ++mt)
+    {
 #pragma unroll
-                for(int mt = 0; mt < NMT; ++mt)
-                {
-                    const float* img = xchg + mt * 32 * 8;
-                    auto& data       = acc[0][mt][P].blocks[0].data;
-                    data.lo += *reinterpret_cast<const fp32x4_t*>(img + lane * 4);
-                    data.hi += *reinterpret_cast<const fp32x4_t*>(img + 128 + lane * 4);
-                }
-                xchg_signal(XCHG_FREE);
-            }
-        }
-    };
+        for(int rs = 0; rs < KH * KW; ++rs)
+            wfrag[mt][rs] = wei_operand(mt, rs);
+    }
 
-    // Output store through wait_output_store and issue_output_store, shared with the G<=16 kernel.
-    auto await_output_store = [&]() { wait_output_store<TILES>(store_pending, loads_since_store); };
-    auto fire_output_store  = [&](int p_out) {
-        if constexpr(!cfg.lds_store)
-            return;
-        if(!stores_output)
-            return;
-        issue_output_store<STRIDE, OUT_Q, OUT_PIXEL_BYTES>(out_tdm,
-                                                           store_pending,
-                                                           loads_since_store,
-                                                           out,
-                                                           out_lds_offset,
-                                                           p_out,
-                                                           q_base,
-                                                           n,
-                                                           ho,
-                                                           wo,
-                                                           out_ch,
-                                                           out_c_start);
-    };
-    auto flush_output = [&](int tile, int p_out, int mt, MatAcc& acc_slot) {
-        if(!tile_active[tile] || !stores_output)
-        {
-            acc_slot = {};
-            return;
-        }
+    // acc[mt][r]: sliding-window output-row accumulator per M-tile. 1x1 reg_tiles
+    // so the per-row tap contraction maps to bn::mma.
+    bn::reg_tile<MatAcc, 1, 1> acc[NMT][KH] = {};
+
+    auto flush_output = [&](int p_out, int mt, MatAcc& acc_slot) {
+        // if(!wave_active)
+        // {
+        //     acc_slot = {};
+        //     return;
+        // }
         const int q_local = lane_n_or_m;
         const int q_s1    = q_base + q_local;
-        int q_col;
+        int q_pos;
         bool col_ok;
         if constexpr(STRIDE == 2)
         {
-            q_col  = q_local / 2;
-            col_ok = (q_s1 % 2 == 0) && (q_base / 2 + q_col < wo);
+            q_pos  = q_s1 / 2;
+            col_ok = (q_s1 % 2 == 0) && (q_pos < wo);
         }
         else
         {
-            q_col  = q_local;
-            col_ok = (q_s1 < wo);
+            q_pos  = q_s1;
+            col_ok = (q_pos < wo);
         }
+        const int p_row = (STRIDE == 2) ? (p_out / 2) : p_out;
         if(col_ok)
         {
-            const int chan_in_tile = mt * 16 + lane_k_blk * 8;
-            ElemT* dst =
-                out_lds + (size_t)q_col * OUT_PITCH_ELEMS + tile * OUT_CH_PER_TILE + chan_in_tile;
-            if constexpr(!cfg.lds_store)
-            {
-                const int p_row = (STRIDE == 2) ? (p_out / 2) : p_out;
-                const int q_pos = (STRIDE == 2) ? (q_base / 2 + q_col) : q_s1;
-                dst             = out + ((size_t)n * ho + p_row) * (size_t)wo * (size_t)out_ch +
-                      (size_t)q_pos * (size_t)out_ch + (size_t)out_c_start +
-                      tile * OUT_CH_PER_TILE + chan_in_tile;
-            }
+            const size_t row_off = ((size_t)n * ho + p_row) * wo * out_ch;
+            // out channel = g*32 + (k_out = mt*16 + lane_k_blk*8 + j)
+            ElemT* dst = out + row_off + (size_t)q_pos * out_ch + (size_t)g * G +
+                         (size_t)(mt * 16 + lane_k_blk * 8);
             DataVec packed;
 #pragma unroll
             for(int j = 0; j < 8; ++j)
@@ -2075,42 +1598,24 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
                 do_flush = (p_out >= 0) && (p_out < ho);
         }
         if(do_flush)
-            exchange_partials.template operator()<P_FLUSH>();
-        if(do_flush)
-            await_output_store();
-        static_for<TILES>([&]<int T>() {
-            if(do_flush)
-            {
+        {
 #pragma unroll
-                for(int mt = 0; mt < NMT; ++mt)
-                {
-                    // G=64: the two input blocks' partial sums are one output block. It is
-                    // stored once, from tile 0, and tile 1 is zeroed for the next row.
-                    if constexpr(K64 && T != 0)
-                        acc[T][mt][P_FLUSH] = {};
-                    else
-                    {
-                        if constexpr(K64 && TILES == 2)
-                            fold_input_blocks.template operator()<P_FLUSH>(mt);
-                        flush_output(T, p_out, mt, acc[T][mt][P_FLUSH].blocks[0]);
-                    }
-                }
-            }
-            else
+            for(int mt = 0; mt < NMT; ++mt)
             {
-#pragma unroll
-                for(int mt = 0; mt < NMT; ++mt)
-                {
-                    acc[T][mt][P_FLUSH] = {};
-                }
+                flush_output(p_out, mt, acc[mt][P_FLUSH].blocks[0]);
             }
-        });
-        if(do_flush)
-            fire_output_store(p_out);
+        }
+        else
+        {
+#pragma unroll
+            for(int mt = 0; mt < NMT; ++mt)
+            {
+                acc[mt][P_FLUSH] = {};
+            }
+        }
     };
 
-    auto mma_row = [&]<int Y_LOCAL, int TILE>(MatACompute(&wfrag)[NMT][KH * KW],
-                                              bn::reg_tile<MatBCompute, KW, 1>& bop) {
+    auto mma_row = [&]<int Y_LOCAL>(bn::reg_tile<MatBCompute, KW, 1>& bop) {
         static_for<KH>([&]<int R>() {
             constexpr int p_idx = (Y_LOCAL - R + KH) % KH;
 #pragma unroll
@@ -2118,33 +1623,20 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
             {
                 // Gather this (R, mt)'s KW tap A-operands into a tile so the
                 // tap contraction over S maps to bn::mma (like the wgrad
-                // kernel): acc += sum_S wfrag[TILE][mt][rs(R,S)] * bop[S].
+                // kernel): acc += sum_S wfrag[mt][rs(R,S)] * bop[S].
                 bn::reg_tile<MatACompute, 1, KW> wtile;
                 static_for<KW>([&]<int S>() {
                     constexpr int rs =
                         is_fprop_kernel ? (R * KW + S) : ((KH - 1 - R) * KW + (KW - 1 - S));
                     wtile.block(0, S) = wfrag[mt][rs];
                 });
-                bn::mma(acc[TILE][mt][p_idx], wtile, bop, acc[TILE][mt][p_idx]);
+                bn::mma(acc[mt][p_idx], wtile, bop, acc[mt][p_idx]);
             }
         });
     };
 
     // The TDM never writes the halo columns and their range is y-invariant.
-    static_for<TILES>(
-        [&]<int T>() { static_for<PF>([&]<int S>() { zero_slot(T, (unsigned)S); }); });
-
-    // Paired: arm the barriers before any wave can signal or leave. A pair is active or idle as a
-    // whole. The odd wave frees the exchange image once up front, so the even wave waits before
-    // every write, and once more at the end for the last release.
-    if constexpr(PAIRED)
-    {
-        if(wave == 0)
-            init_pair_barriers<waves_per_wg>(2);
-        __syncthreads();
-        if(wave_active && pair_odd)
-            xchg_signal(XCHG_FREE);
-    }
+    static_for<PF>([&]<int S>() { zero_slot((unsigned)S); });
 
     // No wave active: nothing to do.
     if(!wave_active)
@@ -2154,7 +1646,7 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     // No real rows: zero the accumulator and flush the output.
     else if(row_tile_w <= 0)
     {
-        static_for<TILES>([&]<int T>() { zero_slot(T, 0); });
+        zero_slot(0);
 
         // Tail: bottom-edge blocks where the refill can run past hi.
         if constexpr(H_SPLIT == 1)
@@ -2168,6 +1660,7 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
                 int y = y_base + Y_LOCAL;
                 if(y >= y_hi)
                     return;
+
                 conditional_flush_row.template operator()<Y_LOCAL>(y);
             });
         }
@@ -2186,14 +1679,9 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
     // dil2 dgrad). Prime: load real row I into slot I. Consume slot
     // (y / DILATION) % PF; refill that same slot with real row
     // (y + PF * DILATION) / DILATION == y/DILATION + PF (PF real rows ahead).
-    // Read and consume each tile before reading the next, then issue the refill
-    // after every tile has consumed the slot. Steady: a full KH*DILATION
-    // virtual block plus the in-flight real refill stay in-bounds, so
-    // wait(PF-1) and TDM are unguarded. Tail keeps y>=hi_eff / y_next bounds
-    // and wait(0) near the bottom edge.
-    //
-    // Each real row loads every tile's B, refills, then MMAs every tile. With
-    // fused, TILES is 2. Without it, TILES is 1 and this is the one-tile kernel.
+    // Steady: a full KH*DILATION virtual block plus the in-flight real refill
+    // stay in-bounds, so wait(PF-1) and TDM are unguarded. Tail keeps y>=hi_eff
+    // / y_next bounds and wait(0) near the bottom edge.
     else
     {
         if constexpr(H_SPLIT == 1)
@@ -2222,26 +1710,19 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
 
                     if constexpr((D_MUL * KH + Y_LOCAL) % DILATION == 0)
                     {
+                        bn::reg_tile<MatBCompute, KW, 1> bop;
                         const unsigned row_slot = (unsigned)((y / DILATION) % PF);
 
-                        s_wait_tensorcnt<PF - 1>();
+                        __builtin_amdgcn_s_wait_tensorcnt(PF - 1);
 
-                        const int y_next                            = y + PF * DILATION;
-                        bn::reg_tile<MatBCompute, KW, 1> bop[TILES] = {};
-                        static_for<TILES>([&]<int T>() {
-                            if(!tile_active[T])
-                                return;
-                            static_for<KW>([&]<int S>() {
-                                bop[T].block(S, 0) = load_b_operand(T, S, row_slot);
-                            });
-                        });
-                        // Every B read completes before any tile overwrites this slot.
+                        static_for<KW>(
+                            [&]<int S>() { bop.block(S, 0) = load_b_operand(S, row_slot); });
+
+                        const int y_next = y + PF * DILATION;
                         llvm_amdgcn_s_wait_dscnt(0);
                         load_input_row(y_next / DILATION, row_slot);
-                        static_for<TILES>([&]<int T>() {
-                            if(tile_active[T])
-                                mma_row.template operator()<Y_LOCAL, T>(wfrag[T], bop[T]);
-                        });
+
+                        mma_row.template operator()<Y_LOCAL>(bop);
                     }
 
                     conditional_flush_row.template operator()<Y_LOCAL>(y);
@@ -2260,33 +1741,28 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
 
                     if constexpr((D_MUL * KH + Y_LOCAL) % DILATION == 0)
                     {
+                        bn::reg_tile<MatBCompute, KW, 1> bop;
                         const unsigned row_slot = (unsigned)((y / DILATION) % PF);
 
                         bool prefetch_in_range = (y / DILATION) + PF - 1 < hi;
                         if constexpr(H_SPLIT != 1)
                             prefetch_in_range = prefetch_in_range && y + (PF - 1) * DILATION < y_hi;
                         if(prefetch_in_range)
-                            s_wait_tensorcnt<PF - 1>();
+                            __builtin_amdgcn_s_wait_tensorcnt(PF - 1);
                         else
                             __builtin_amdgcn_s_wait_tensorcnt(0);
 
-                        const int y_next  = y + PF * DILATION;
-                        const bool refill = y_next < y_hi && (y_next / DILATION) < hi;
-                        bn::reg_tile<MatBCompute, KW, 1> bop[TILES] = {};
-                        static_for<TILES>([&]<int T>() {
-                            if(!tile_active[T])
-                                return;
-                            static_for<KW>([&]<int S>() {
-                                bop[T].block(S, 0) = load_b_operand(T, S, row_slot);
-                            });
-                        });
-                        llvm_amdgcn_s_wait_dscnt(0);
-                        if(refill)
+                        static_for<KW>(
+                            [&]<int S>() { bop.block(S, 0) = load_b_operand(S, row_slot); });
+
+                        const int y_next = y + PF * DILATION;
+                        if(y_next < y_hi && (y_next / DILATION) < hi)
+                        {
+                            llvm_amdgcn_s_wait_dscnt(0);
                             load_input_row(y_next / DILATION, row_slot);
-                        static_for<TILES>([&]<int T>() {
-                            if(tile_active[T])
-                                mma_row.template operator()<Y_LOCAL, T>(wfrag[T], bop[T]);
-                        });
+                        }
+
+                        mma_row.template operator()<Y_LOCAL>(bop);
                     }
 
                     conditional_flush_row.template operator()<Y_LOCAL>(y);
@@ -2320,33 +1796,12 @@ __device__ void conv2d_grouped_g32_nhwc_cdna5_impl(const ::ToType<DT>* __restric
             if(p_idx < 0)
                 p_idx += KH;
             dispatch<KH>(p_idx, [&]<int P>() {
-                exchange_partials.template operator()<P>();
-                await_output_store();
-                static_for<TILES>([&]<int T>() {
 #pragma unroll
-                    for(int mt = 0; mt < NMT; ++mt)
-                    {
-                        // G=64: one output block, stored from tile 0 after the fold.
-                        if constexpr(K64 && T != 0)
-                            acc[T][mt][P] = {};
-                        else
-                        {
-                            if constexpr(K64 && TILES == 2)
-                                fold_input_blocks.template operator()<P>(mt);
-                            flush_output(T, p_out, mt, acc[T][mt][P].blocks[0]);
-                        }
-                    }
-                });
-                fire_output_store(p_out);
+                for(int mt = 0; mt < NMT; ++mt)
+                    flush_output(p_out, mt, acc[mt][P].blocks[0]);
             });
         }
     }
-    if constexpr(PAIRED)
-    {
-        if(!pair_odd)
-            xchg_wait(XCHG_FREE);
-    }
-    await_output_store();
 }
 
 template <Config cfg, hipconv::DataType DT>
@@ -2367,107 +1822,13 @@ __global__
         int py,
         int px)
 {
-    conv2d_grouped_g32_nhwc_cdna5_impl<cfg, DT>(
-        in, wei, alpha, beta, out, N, groups, hi, wi, ho, wo, py, px);
-}
-
-// Cells that are not compiled or valid: those whose kernel spills VGPRs to scratch, and the fused
-// four-tile cells.
-//
-// The spill count is a pure function of (dtype, group size, tiles, waves/SIMD) and, for tf32 G=32
-// one tile, of the workgroup width: pertile, h_split, prefetch depth and direction do not change
-// it. Every such cell measured 0.26x-0.85x the speed of the best non-spilling cell of its layer,
-// and no auto-config reaches one. The spill pattern was read from the gfx1250 code object
-// (.vgpr_spill_count), so recheck it after a compiler change; grouped_multi_g_spill_check fails if
-// a compiled cell spills.
-//   fp16/bf16: 4 tiles at 4 waves/SIMD; G=32 two tiles at 3 or 4 waves/SIMD.
-//   tf32: 4 tiles at 2 or more waves/SIMD; G<=16 two tiles at 4; G=32 two
-//         tiles at 2 or more; G=32 one tile at 3 waves/SIMD with a 3-wave
-//         team (waves_per_wg 3, 6, 12) or at 4 with waves_per_wg 16.
-//
-// Fused four-tile cells (tiles 4, not pertile) are dropped outright. They trail the per-tile
-// four-tile cell by 13-32% on every layer swept and no auto-config reaches one. Most of them
-// also spill. Which ones spill depends on group size, depth and split, so no narrower rule
-// describes them.
-constexpr bool spills_by_construction(const Config& cfg, hipconv::DataType dt)
-{
-    const bool tf32 = dt == hipconv::DataType::tf32;
-    const bool g32  = cfg.group_size >= 32; // group size 64 runs the G=32 kernel
-    const int w     = cfg.waves_per_simd;
-    if(cfg.tiles == 4)
-        return !cfg.pertile || (tf32 ? w >= 2 : w == 4);
-    if(cfg.tiles == 2)
-        return g32 ? w >= (tf32 ? 2 : 3) : (tf32 && w == 4);
-    if(tf32 && g32)
-        return (w == 3 && cfg.waves_per_wg % 3 == 0) || (w == 4 && cfg.waves_per_wg == 16);
-    return false;
-}
-
-// Whether a cell is compiled and offered for dt. The paired group-size-64 kernel (one tile) is
-// tf32 only: in fp16 it ran at 0.87x the two-tile cells.
-constexpr bool builds_for(const Config& cfg, hipconv::DataType dt)
-{
-    if(cfg.group_size == 64 && cfg.tiles == 1 && dt != hipconv::DataType::tf32)
-        return false;
-    return !spills_by_construction(cfg, dt);
-}
-
-// Calls f.template operator()<DT>() with the data type DT that cfg runs on par, if cfg is built for
-// it.
-template <Config cfg, class F>
-void dispatch_type(const ConvParams& par, F&& f)
-{
-    if(par.input_type == DataType::bf16)
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_bf16))
     {
-        if constexpr(builds_for(cfg, DataType::bf16))
-            f.template operator()<DataType::bf16>();
+        conv2d_grouped_g32_nhwc_cdna5_impl<cfg, DT>(
+            in, wei, alpha, beta, out, N, groups, hi, wi, ho, wo, py, px);
     }
-    else if(par.input_type == DataType::tf32)
-    {
-        if constexpr(builds_for(cfg, DataType::tf32))
-            f.template operator()<DataType::tf32>();
-    }
-    else if constexpr(builds_for(cfg, DataType::fp16))
-        f.template operator()<DataType::fp16>();
-}
-
-// G=32 and G=64 use the dedicated full-K / two-M-tile kernel; G in {4,8,16} use the GPW-packing
-// kernel.
-template <Config cfg, DataType DT>
-auto conv_kernel()
-{
-    if constexpr(cfg.group_size >= 32)
-        return &conv2d_grouped_g32_nhwc_cdna5<cfg, DT>;
-    else
-        return &conv2d_grouped_multi_g_nhwc_cdna5<cfg, DT>;
-}
-
-template <Config cfg>
-KernelHandles kernel_handles(const Device&, const ConvParams& par)
-{
-    KernelHandles handles;
-    dispatch_type<cfg>(
-        par, [&]<DataType DT>() { handles.main = kernel_handle(conv_kernel<cfg, DT>()); });
-    return handles;
-}
-
-// Input rows the waves of one (column tile, image, group slot) walk, summed over the H chunks.
-//
-// hi_eff counts the rows of the dilated input, the zero rows between real ones included. Chunk c
-// walks [y_origin, y_hi) of them, KH - 1 rows before its own share to fill its window, and issues
-// a row at every DILATION-th of them from y_origin.
-inline double walked_rows(int hi, int dilation, int h_split, int kh)
-{
-    const int64_t hi_eff = dilation > 1 ? int64_t{hi - 1} * dilation + 1 : hi;
-    double rows          = 0;
-    for(int c = 0; c < h_split; ++c)
-    {
-        const int64_t y_lo     = c * hi_eff / h_split;
-        const int64_t y_hi     = (c + 1) * hi_eff / h_split;
-        const int64_t y_origin = std::max<int64_t>(0, y_lo - (kh - 1));
-        rows += static_cast<double>(divup(y_hi - y_origin, int64_t{dilation}));
-    }
-    return rows;
 }
 
 template <Config cfg>
@@ -2480,11 +1841,18 @@ void launch_impl(const LaunchParams& lp,
                  void* /*workspace*/,
                  hipStream_t stream)
 {
-    dispatch_type<cfg>(par, [&]<DataType DT>() {
+    auto typed_launch = [&]<DataType DT>() {
         using dtype = ToType<DT>;
         auto view   = SizeView<cfg.direction>(par);
         static_assert(cfg.dilation == 1 || cfg.dilation == 2, "Dilation must be 1 or 2");
-        const auto kfn = conv_kernel<cfg, DT>();
+        // G=32 uses the dedicated full-K / two-M-tile kernel; G in {4,8,16} use
+        // the GPW-packing kernel.
+        auto kfn = [] {
+            if constexpr(cfg.group_size == 32)
+                return &conv2d_grouped_g32_nhwc_cdna5<cfg, DT>;
+            else
+                return &conv2d_grouped_multi_g_nhwc_cdna5<cfg, DT>;
+        }();
         kfn<<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
             static_cast<const dtype*>(in),
             static_cast<const dtype*>(wei),
@@ -2499,7 +1867,14 @@ void launch_impl(const LaunchParams& lp,
             view.q(),
             view.pad_h(),
             view.pad_w());
-    });
+    };
+
+    if(par.input_type == DataType::bf16)
+        typed_launch.template operator()<DataType::bf16>();
+    else if(par.input_type == DataType::tf32)
+        typed_launch.template operator()<DataType::tf32>();
+    else
+        typed_launch.template operator()<DataType::fp16>();
 }
 
 class Grouped_MultiG_ConvKernel : public GroupedConvKernel
@@ -2541,10 +1916,7 @@ public:
         if(par.k != par.c)
             return false;
         const int cpg = par.channels_per_group();
-        if(cpg != 4 && cpg != 8 && cpg != 16 && cpg != 32 && cpg != 64)
-            return false;
-        // Group size 64 runs only the stride-1 path.
-        if(cpg == 64 && (par.stride_h != 1 || par.stride_w != 1))
+        if(cpg != 4 && cpg != 8 && cpg != 16 && cpg != 32)
             return false;
         if(par.c % cpg != 0)
             return false;
@@ -2554,16 +1926,14 @@ public:
             return false;
         if(par.pad_h > par.kh - 1 || par.pad_w > par.kw - 1)
             return false;
-        // Activation offsets are 64-bit. Weight loads index from a per-group base formed in
-        // size_t, so their int offsets span only a few groups and the weights have no limit.
-        //
-        // The kernel computes (h_chunk + 1) * hi_eff in int, with h_chunk < 16 and
-        // hi_eff < 2 * rows, so rows <= 2^26 keeps the product under 2^31. W, Q <= 2^30 keeps
-        // get_launch_params's int column tile count, divup(Q, 16 / stride) in fprop and
-        // divup(W, 16) in dgrad, from overflowing; grid_fits checks the resulting grid and
-        // bounds W and Q more tightly.
-        const int rows = par.direction == Direction::Fprop ? par.h : par.p;
-        return rows <= (1 << 26) && par.w <= (1 << 30) && par.q <= (1 << 30);
+        ConvSize sz(par);
+        if(sz.input_bytes() > INT32_MAX)
+            return false;
+        if(par.direction == Direction::Fprop && sz.output_bytes() > INT32_MAX)
+            return false;
+        if(par.direction == Direction::Dgrad && sz.output_grad_bytes() > INT32_MAX)
+            return false;
+        return true;
     }
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
@@ -2573,21 +1943,6 @@ public:
         // Exact group size for this kernel instance (is_applicable accepts any
         // size the TU serves; this pins it to the instance's group_size).
         if(par.channels_per_group() != cfg_.group_size)
-            return false;
-        if(cfg_.tiles != 1 && cfg_.tiles != 2 && cfg_.tiles != 4)
-            return false;
-        if(cfg_.group_size >= 32 && cfg_.tiles == 4)
-            return false;
-        // Group size 64 is two tiles, one per input block, or one tile in a pair of waves.
-        if(cfg_.group_size == 64 && cfg_.tiles == 1 && cfg_.waves_per_wg % 2 != 0)
-            return false;
-        if(!builds_for(cfg_, par.input_type))
-            return false;
-        if(cfg_.group_size == 64 && par.input_type == DataType::tf32 && !tf32_g64_pays(dev, par))
-            return false;
-        // `pertile` is the G<=16 multi-tile refill-before-MMA order. G=32 has only the
-        // all-tile row body, and a one-tile pertile cell would duplicate the one-tile kernel.
-        if((cfg_.group_size >= 32 || cfg_.tiles == 1) && cfg_.pertile)
             return false;
         // Dgrad of stride=N fprop appears as kernel stride=1 dilation=N (inverse mapping).
         // This kernel supports cfg_.dilation ∈ {1, 2} (i.e. fprop stride ∈ {1, 2}).
@@ -2621,10 +1976,9 @@ public:
            cfg_.waves_per_simd != 4)
             return false;
         // Splits 3, 6, 8, 12, and 16 put every H chunk of one group in the
-        // same workgroup; G=32 splits H the same way, one group per wave.
-        // Split 3 is 3 waves because 3 per SIMD leaves no room for a 4th.
-        // Splits 2 and 4 keep a 4-wave workgroup. Split 1 has configurations
-        // with 4-wave and with 8-wave workgroups.
+        // same workgroup. Split 3 is 3 waves because 3 per SIMD leaves no
+        // room for a 4th. Other splits keep a 4-wave workgroup. G=32 splits
+        // H the same way, one group per wave.
         const bool team_wg = cfg_.h_split == 3 || cfg_.h_split == 6 || cfg_.h_split == 8 ||
                              cfg_.h_split == 12 || cfg_.h_split == 16;
         if(team_wg)
@@ -2639,7 +1993,7 @@ public:
         // down onto a compiled split. Split 1 always qualifies.
         if(!split_tall_enough(par, cfg_.h_split))
             return false;
-        // wave_groups_for(group_size) groups per wave (GPW per tile x tiles);
+        // GPW=16/group_size groups packed per wave (one group/wave for G=32);
         // odd/partial group counts are handled by a masked tail, so no
         // divisibility requirement. Reject configs whose dynamic LDS would exceed
         // what one workgroup may allocate; only the tf32 waves_per_wg=8 entries
@@ -2648,6 +2002,28 @@ public:
         if(launch.dynamic_shared_bytes > kMaxDynamicLds)
             return false;
         return grid_fits(launch);
+    }
+
+    // Stride-1 fprop compiles every legal (h_split, waves_per_simd). The
+    // preferred (split, waves) scores above the rest so auto-pick takes it.
+    // The plain fallback is split 1 at 4 waves, except tf32 group size 32,
+    // which falls back to 2 waves: 3 and 4 spill there. A tie keeps table order.
+    float get_weighted_throughput_index(const Device& dev, const ConvParams& par) const override
+    {
+        const bool tf32 = par.input_type == DataType::tf32;
+        const auto pref = preferred_split(dev, par);
+        const int pf    = preferred_prefetch(par);
+        if(cfg_.h_split == pref.h_split && cfg_.waves_per_simd == pref.waves_per_simd &&
+           cfg_.prefetch_depth == pf)
+            return 1.f;
+        // Same split at another depth stays above the plain fallback, so a
+        // rejected override still runs the variant depth.
+        if(cfg_.h_split == pref.h_split && cfg_.waves_per_simd == pref.waves_per_simd)
+            return 0.75f;
+        const int plain = (tf32 && par.channels_per_group() == 32) ? 2 : 4;
+        if(cfg_.h_split == 1 && cfg_.waves_per_simd == plain && cfg_.prefetch_depth == pf)
+            return 0.5f;
+        return 0.25f;
     }
 
     LaunchParams get_launch_params(const Device& /*dev*/, const ConvParams& par) const override
@@ -2669,11 +2045,8 @@ public:
         // the same two constants (PER_COL_DATA_BYTES / PER_COL_PADDED_BYTES), so
         // these must track them exactly -- an over-estimate only wastes LDS, but it
         // narrows the config table for no reason.
-        // Each wave runs `tiles` WMMA tiles, each with its own input ring and
-        // (dgrad G<16) its own GPW weight slabs.
-        const int tiles           = cfg_.tiles;
-        const int groups_per_wave = groups_per_wave_for(G, cfg_.tiles);
         int per_col_padded_bytes;
+        int groups_per_wave;
         int wei_bytes;
         if(G <= 16)
         {
@@ -2683,6 +2056,7 @@ public:
             // no padding at all. tf32's 64B column would be half the 128B bank
             // period, so it takes the same 16B tail pad the G=32 branch uses.
             const int GPW        = 16 / G;
+            groups_per_wave      = GPW;
             per_col_padded_bytes = GPW * G * elem_bytes; // 32B at fp16, 64B at tf32
             if(elem_bytes == 4)
                 per_col_padded_bytes += 16; // tf32: 64B -> 80B
@@ -2695,90 +2069,36 @@ public:
             // straight from global), so it needs no weight LDS. G=4 doubles the
             // slab (c_in padded 4->8) to enable the ds_load_tr16_b128 build; tf32
             // has no transpose load, gathers scalars and so stages unpadded.
-            // Per tile; the total below scales it by `tiles`.
             wei_bytes = (is_dgrad && G < 16) ? GPW * G * cfg_.kh * cfg_.kw * G * elem_bytes : 0;
             if(is_dgrad && G == 4 && par.input_type != DataType::tf32)
                 wei_bytes *= 2; // padded c_in 4->8
         }
         else
         {
-            // G=32: one group per tile, CIN=32 staged channels, plus one 16B tail
-            // pad per column to break up the b128 bank conflict. The pad is a fixed
-            // 4 dwords whatever the element size, so tf32 goes 128B -> 144B, not
-            // 160. Weights are gathered from global, so this branch reserves no
-            // weight LDS.
+            // G=32: one group/wave, CIN=32 staged channels, plus one 16B tail pad
+            // per column to break up the b128 bank conflict. The pad is a fixed 4
+            // dwords whatever the element size, so tf32 goes 128B -> 144B, not 160.
+            // Weights are gathered straight from global into registers (no LDS
+            // weight slab), so only the input ring uses dynamic LDS.
+            groups_per_wave      = 1;
             per_col_padded_bytes = 32 * elem_bytes + 16; // 64B -> 80B, tf32 128B -> 144B
             wei_bytes            = 0;
         }
         const int per_slot_bytes = divup(BLOCK_W * per_col_padded_bytes, 16) * 16;
         const int prefetch       = cfg_.prefetch_depth;
-        const int per_tile_bytes = prefetch * per_slot_bytes;
+        const int per_wave_bytes = prefetch * per_slot_bytes;
 
-        const int group_blocks = group_blocks_for(
-            units_for(G, par.groups, tiles), groups_per_wave, cfg_.h_split, cfg_.waves_per_wg);
+        const int group_blocks =
+            group_blocks_for(par.groups, groups_per_wave, cfg_.h_split, cfg_.waves_per_wg);
         launch.block_size           = dim3(cfg_.block_size(), 1, 1);
         launch.grid                 = dim3(q_tiles, group_blocks, par.n);
-        launch.dynamic_shared_bytes = cfg_.waves_per_wg * tiles * (per_tile_bytes + wei_bytes);
+        launch.dynamic_shared_bytes = cfg_.waves_per_wg * (per_wave_bytes + wei_bytes);
         // G=8/G=4 dgrad's transpose-load weight build routes off-diagonal reads to
         // a zeroed 16B slot placed just past all waves' weight slabs (see the
         // ds_load_tr16_b128 path); reserve it.
         if(is_dgrad && (G == 8 || G == 4))
             launch.dynamic_shared_bytes += 16;
-        // One output image per wave: OUT_Q columns of the wave's tiles' channels.
-        if(cfg_.lds_store)
-        {
-            const int out_q = cfg_.stride == 2 ? 8 : 16;
-            // Group size 64 stores one summed block per wave, whatever its tile count.
-            const int out_chans = G == 64 ? 32 : (G <= 16 ? 16 : 32) * tiles;
-            // The G=32 kernel pads each pixel by 16 B (OUT_PITCH_BYTES); the G<=16 kernel does not.
-            const int pixel_bytes = out_chans * elem_bytes + (G >= 32 ? 16 : 0);
-            launch.dynamic_shared_bytes += cfg_.waves_per_wg * out_q * pixel_bytes;
-        }
-        // Paired group size 64: one fp32 image of two 16x16 accumulators per wave pair.
-        if(G == 64 && tiles == 1)
-            launch.dynamic_shared_bytes += cfg_.waves_per_wg / 2 * 2 * 16 * 16 * 4;
         return launch;
-    }
-
-    // One pass; docs/algorithms/details/grouped/grouped-multi-g-launch-cost.md.
-    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
-    {
-        const LaunchParams lp = get_launch_params(dev, par);
-        const DirectionView v = direction_view(par);
-        const int G           = cfg_.group_size;
-        const int dil         = cfg_.dilation;
-        const int block_w     = divup(16 + cfg_.kw - 1, dil);
-        double live_cols      = 0;
-        double cols           = 0;
-        for(unsigned t = 0; t < lp.grid.x; ++t)
-        {
-            const int w = overlap(ceil_div(static_cast<int>(t) * 16 - v.pad_w, dil), block_w, v.w);
-            live_cols += w > 0;
-            cols += w;
-        }
-        const double rows         = walked_rows(v.h, dil, cfg_.h_split, cfg_.kh);
-        const double tiles        = G <= 16 ? divup(par.groups, 16 / G)
-                                            : static_cast<double>(par.groups) * (G / 32) * (G / 32);
-        const double row_wmmas    = G <= 16 ? cfg_.kh * divup(cfg_.kw, 2) : 2 * cfg_.kh * cfg_.kw;
-        const double row_channels = G <= 16 ? static_cast<double>(par.groups) * G : 32 * tiles;
-        // G = 16 dgrad loads the odd-KW tap into both K halves of its operand.
-        const int weight_taps     = cfg_.direction == Direction::Dgrad && G == 16
-                                        ? cfg_.kh * (cfg_.kw + cfg_.kw % 2)
-                                        : cfg_.kh * cfg_.kw;
-        const double weight_elems = static_cast<double>(par.groups) * G * G * weight_taps;
-        const double elem         = static_cast<double>(sizeof_data_type(par.input_type));
-
-        PassCost conv     = conv_pass(lp, launched_kernels(dev, par).main, dev.cu_count);
-        conv.matrix_flops = wmmas_per_product(par.input_type == DataType::tf32) * par.n *
-                            live_cols * tiles * rows * row_wmmas * WMMA_16X16X32.flops;
-        conv.matrix_cycles = wmma_cycles(conv.matrix_flops, WMMA_16X16X32);
-        conv.bytes_read    = elem * par.n *
-                          (rows * cols * row_channels +
-                           static_cast<double>(lp.grid.x) * cfg_.h_split * weight_elems);
-        conv.bytes_written = result_bytes(par);
-        LaunchCost cost;
-        cost.add(conv);
-        return cost;
     }
 
     KVDescriptor config_descriptor() const override { return config_fields(cfg_); }
@@ -2787,6 +2107,28 @@ protected:
     int group_channels() const override { return cfg_.group_size; }
 
 private:
+    struct SplitChoice
+    {
+        int h_split;
+        int waves_per_simd;
+    };
+
+    // 3, 6, and 12 are 3 waves/SIMD. The others take 4.
+    static int waves_for_split(int split)
+    {
+        if(split == 3 || split == 6 || split == 12)
+            return 3;
+        return 4;
+    }
+
+    // Team splits are the workgroup. The others keep 4 waves.
+    static int waves_per_wg_for(int split)
+    {
+        if(split == 3 || split == 6 || split == 8 || split == 12 || split == 16)
+            return split;
+        return 4;
+    }
+
     // Width the kernel writes: dX for dgrad, Y for fprop. Same choice as
     // get_launch_params.
     static int output_width(Direction direction, const ConvParams& par)
@@ -2802,10 +2144,9 @@ private:
         return divup(out_w, Q_TILE / stride);
     }
 
-    // Groups one wave owns, the kernels' WAVE_GROUPS: GPW per tile x tiles.
-    static int groups_per_wave_for(int group_size, int tiles)
+    static int groups_per_wave_for(int group_size)
     {
-        return wave_groups_for(group_size, tiles);
+        return group_size <= 16 ? 16 / group_size : 1;
     }
 
     static int group_blocks_for(int groups, int groups_per_wave, int h_split, int waves_per_wg)
@@ -2815,46 +2156,26 @@ private:
         return divup(divup(groups, groups_per_wave) * h_split, waves_per_wg);
     }
 
-    static long long gpu_simds(const Device& dev)
+    // Workgroups of one compiled split. The kernel stride is cfg.stride:
+    // the layer stride for fprop, the layer dilation for dgrad.
+    static long long split_workgroups(const ConvParams& par, int split)
     {
-        // rocminfo reports two CUs per WGP. 4 SIMDs per WGP.
-        return static_cast<long long>(dev.cu_count) / 2 * kWgpSimds;
+        const int cpg             = par.channels_per_group();
+        const int groups_per_wave = groups_per_wave_for(cpg);
+        const int waves           = waves_per_wg_for(split);
+        const int stride       = par.direction == Direction::Dgrad ? par.dilation_w : par.stride_w;
+        const int q_tiles      = q_tiles_for(output_width(par.direction, par), stride);
+        const int group_blocks = group_blocks_for(par.groups, groups_per_wave, split, waves);
+        return static_cast<long long>(q_tiles) * group_blocks * par.n;
     }
 
-    // tf32 group size 64 runs paired waves where they beat the direct kernel; the rest keep it.
-    // One pass of the grid costs about the same at any fill, so the paired kernel needs a grid
-    // that fills enough of the GPU, and more of it the fewer rows a wave walks. Over 649 layers
-    // (n1-n128, h7-h256, g2-g32, 512 SIMDs) the rule below picks within 3% of the faster kernel
-    // in all but 8 dgrad layers that tie to 0.001 ms; a 32-row, full-GPU gate missed 366 of the
-    // 1298 directions. From 25 rows the paired kernel wins above half the GPU (1.03-2.32x) and
-    // not at half or below (0.21-1.02x). Rows 17 to 24 need the whole GPU (1.11-2.22x against
-    // 0.66-1.05x below), and h14 and h16 more than that (1.26-1.87x against 0.70-1.05x). Rows 9
-    // to 13 win dgrad at any fill (1.00-2.46x) and fprop past the whole GPU (1.35-2.16x against
-    // 0.76-0.95x). At 8 rows or fewer the direct kernel's 8x8 tile wins fprop (0.62-1.00x) and
-    // dgrad past two GPUs (0.73-0.83x); dgrad wins below that (1.11-1.43x). The fill is that of
-    // the paired launch, split 1: four waves per group, one workgroup of four waves on two SIMDs
-    // per group.
-    static bool tf32_g64_pays(const Device& dev, const ConvParams& par)
+    // SIMDs that split occupies at the given waves/SIMD. Team workgroups cover
+    // more than one SIMD.
+    static long long split_simds(const ConvParams& par, int split, int waves_per_simd)
     {
-        constexpr int waves = 4;
-        const long long workgroups =
-            static_cast<long long>(q_tiles_for(output_width(par.direction, par), 1)) *
-            group_blocks_for(units_for(64, par.groups, 1), 1, 1, waves) * par.n;
-        const long long fill  = workgroups * simds_per_workgroup(waves, 2);
-        const long long simds = gpu_simds(dev);
-        const int rows        = split_input_rows(par);
-        const bool dgrad      = par.direction == Direction::Dgrad;
-        if(rows <= 8)
-            return dgrad && fill <= 2 * simds;
-        if(rows <= 13)
-            return dgrad || fill > simds;
-        if(rows <= 16)
-            return fill > simds;
-        if(rows <= 24)
-            return fill >= simds;
-        return 2 * fill > simds;
+        return split_workgroups(par, split) *
+               simds_per_workgroup(waves_per_wg_for(split), waves_per_simd);
     }
-
 
     // Rows the kernel divides: fprop walks H, dgrad walks the forward output
     // height. Dilation stretches that into the virtual row count.
@@ -2897,6 +2218,213 @@ private:
     static bool split_tall_enough(const ConvParams& par, int split)
     {
         return split <= max_split_for(par);
+    }
+
+    // fp16 walks the 4-wave splits 1, 2, 4, 8, 16. A launch that already
+    // covers the GPU keeps that pass count and takes the tallest of those
+    // splits, which shortens the chunk without adding a pass. A launch
+    // smaller than the GPU takes the smallest of those splits that covers,
+    // or the tallest legal one when none covers. 2 waves and the 3-wave
+    // team splits (3, 6, 12) lose to that choice by more than 1% once the
+    // layer is large enough to time. One exception: group size 8 or 16 at
+    // split 1, when the launch is an exact multiple of the GPU and at least
+    // two passes, is faster at 3 waves (about 2% on n256 h88 w111). A
+    // partial pass at those group sizes stays at 4 waves.
+    //
+    // tf32 reuses the fp16 cover with the sweep's corrections.
+    // Group size 32 spills at 3 and 4 waves (83-167 VGPRs, 0.3-0.6x), so the
+    // split is chosen at 2 waves: the smallest covering split when split 1
+    // does not fill the GPU, otherwise split 1. h80 c128 g4 covers at split 2.
+    // A launch under one GPU keeps the underfill cover, except split 2 steps from
+    // 4 waves to 3: on the h80 c128 shapes 3 waves ties 4, and on group size
+    // 16 it is the faster of the two. A launch that already covers the GPU
+    // stays at split 1. Ranking splits by pass fill would step those to split 3, and
+    // that cell is 11-18% slower. 4 waves, with two exceptions. An exact
+    // multiple of the GPU on a tall map (at least 128 rows) uses 2 waves:
+    // h162 is that case and 2 waves is faster, while h80 c1024 is the same
+    // 6 passes over 80 rows and 4 waves is 6% faster there. A partial pass
+    // at group size 16 uses 3 waves: w322 c128 g8 fprop is 1% faster than
+    // 4 waves, and the same map at group size 8 is faster at 4.
+    static SplitChoice preferred_tf32_split(const Device& dev, const ConvParams& par)
+    {
+        const long long num_simds = static_cast<long long>(dev.cu_count) / 2 * kWgpSimds;
+        if(par.channels_per_group() == 32)
+            return preferred_tf32_g32(par, num_simds);
+        const long long base = split_simds(par, 1, waves_for_split(1));
+        if(base < num_simds)
+        {
+            const SplitChoice cover = preferred_underfill(par, num_simds);
+            if(cover.h_split == 2 && cover.waves_per_simd == 4)
+                return {2, 3};
+            return cover;
+        }
+        const int rows = split_input_rows(par);
+        if(num_simds > 0 && base % num_simds == 0 && rows >= 128)
+            return {1, 2};
+        // A partial pass at group size 16 is faster at 3 waves. w322 c128 g8
+        // fprop is 1% ahead of 4 waves there; the same map at group size 8
+        // stays at 4 waves, where 4 is ahead.
+        if(par.channels_per_group() == 16 && (num_simds <= 0 || base % num_simds != 0))
+            return {1, 3};
+        return {1, 4};
+    }
+
+    // Group size 32 at 2 waves. Splits 3 and 6 are 3 waves, which spill, so
+    // the cover walks 1, 2, 4, 8.
+    static SplitChoice preferred_tf32_g32(const ConvParams& par, long long num_simds)
+    {
+        constexpr int splits[] = {1, 2, 4, 8};
+        constexpr int waves    = 2;
+        const long long base   = split_simds(par, 1, waves);
+        if(base < num_simds)
+        {
+            for(int split : splits)
+            {
+                if(!split_tall_enough(par, split))
+                    continue;
+                if(split_simds(par, split, waves) >= num_simds)
+                    return {split, waves};
+            }
+            for(int i = static_cast<int>(std::size(splits)) - 1; i >= 0; --i)
+            {
+                if(split_tall_enough(par, splits[i]))
+                    return {splits[i], waves};
+            }
+        }
+        return {1, waves};
+    }
+
+    // Stride-1 fprop and dgrad, and stride-2 fprop, run at 3. Dilation-2 dgrad
+    // (a stride-2 layer) runs at 2. Two stride-1 dgrad shapes leave 3:
+    // n64_h162_w92_c512_k512_kh3_kw3_g32 at 2, and
+    // n64_h182_w322_c128_k128_kh3_kw3_g16 at 4. tf32 keeps 3 on the h162
+    // shape: at 2 waves, depth 2 is about 2% slower than depth 3.
+    static int preferred_prefetch(const ConvParams& par)
+    {
+        const bool dil2_dgrad = par.direction == Direction::Dgrad && par.stride_h == 2 &&
+                                par.stride_w == 2 && par.dilation_h == 1 && par.dilation_w == 1;
+        if(dil2_dgrad)
+            return 2;
+        if(par.input_type != DataType::tf32 && par.direction == Direction::Dgrad && par.h == 162 &&
+           par.w == 92 && par.groups == 32 && par.channels_per_group() == 16)
+            return 2;
+        if(par.direction == Direction::Dgrad && par.h == 182 && par.w == 322 && par.groups == 16 &&
+           par.channels_per_group() == 8)
+            return 4;
+        return 3;
+    }
+
+    // Full 16-wide output tiles that do not fill the GPU at split 1. 2 waves,
+    // one compiled step past the first 2-wave split that covers: the h64
+    // c512 g32 batch sweep ties there, n1/n2/n4/n8 -> 8-2, 8-2, 4-2, 2-2.
+    // The step stops at the tallest legal split, so n1 stays at 8-2.
+    static SplitChoice preferred_two_wave_cover(const ConvParams& par, long long num_simds)
+    {
+        constexpr int splits[] = {1, 2, 4, 8};
+        constexpr int waves    = 2;
+        int cover              = 0;
+        for(int split : splits)
+        {
+            if(!split_tall_enough(par, split))
+                continue;
+            if(split_simds(par, split, waves) >= num_simds)
+            {
+                cover = split;
+                break;
+            }
+        }
+        if(cover == 0)
+        {
+            for(int i = static_cast<int>(std::size(splits)) - 1; i >= 0; --i)
+            {
+                if(split_tall_enough(par, splits[i]))
+                    return {splits[i], waves};
+            }
+            return {1, waves};
+        }
+        for(int split : splits)
+        {
+            if(split > cover && split_tall_enough(par, split))
+                return {split, waves};
+        }
+        return {cover, waves};
+    }
+
+    // Launch smaller than the GPU. Full 16-wide tiles take the 2-wave cover.
+    // A partial tile takes the smallest split that covers at 4 waves (3 for
+    // splits 3 and 6).
+    static SplitChoice preferred_underfill(const ConvParams& par, long long num_simds)
+    {
+        constexpr int splits[] = {1, 2, 3, 4, 6, 8, 12, 16};
+        constexpr int tile     = 16;
+        if(output_width(par.direction, par) % tile == 0)
+            return preferred_two_wave_cover(par, num_simds);
+        for(int split : splits)
+        {
+            if(!split_tall_enough(par, split))
+                continue;
+            if(split_simds(par, split, waves_for_split(split)) >= num_simds)
+                return {split, waves_for_split(split)};
+        }
+        for(int i = static_cast<int>(std::size(splits)) - 1; i >= 0; --i)
+        {
+            if(split_tall_enough(par, splits[i]))
+                return {splits[i], waves_for_split(splits[i])};
+        }
+        return {1, 4};
+    }
+
+    static SplitChoice preferred_split(const Device& dev, const ConvParams& par)
+    {
+        const bool stride1 =
+            par.stride_h == 1 && par.stride_w == 1 && par.dilation_h == 1 && par.dilation_w == 1;
+        const bool tf32 = par.input_type == DataType::tf32;
+        if((par.direction != Direction::Fprop && par.direction != Direction::Dgrad) || !stride1)
+            return {1, tf32 ? 2 : 4};
+        if(tf32)
+            return preferred_tf32_split(dev, par);
+        return preferred_fp16_split(dev, par);
+    }
+
+    // 4-wave splits only. See the comment above preferred_tf32_split.
+    static SplitChoice preferred_fp16_split(const Device& dev, const ConvParams& par)
+    {
+        constexpr int splits[] = {1, 2, 4, 8, 16};
+        // rocminfo reports two CUs per WGP. 4 SIMDs per WGP.
+        const long long num_simds = static_cast<long long>(dev.cu_count) / 2 * kWgpSimds;
+        constexpr int waves       = 4;
+        const long long base      = split_simds(par, 1, waves);
+        auto passes_of            = [num_simds](long long count) {
+            return num_simds > 0 ? (count + num_simds - 1) / num_simds : 0;
+        };
+        int chosen = 1;
+        if(base >= num_simds)
+        {
+            const long long pass0 = passes_of(base);
+            for(int split : splits)
+            {
+                if(!split_tall_enough(par, split))
+                    continue;
+                if(passes_of(split_simds(par, split, waves)) == pass0)
+                    chosen = split;
+            }
+        }
+        else
+        {
+            for(int split : splits)
+            {
+                if(!split_tall_enough(par, split))
+                    continue;
+                chosen = split;
+                if(split_simds(par, split, waves) >= num_simds)
+                    break;
+            }
+        }
+        const int cpg = par.channels_per_group();
+        if(chosen == 1 && (cpg == 8 || cpg == 16) && num_simds > 0 && base >= num_simds * 2 &&
+           base % num_simds == 0)
+            return {1, 3};
+        return {chosen, waves};
     }
 
     const Config& cfg_;

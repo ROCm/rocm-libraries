@@ -543,7 +543,8 @@ constexpr Config configs[] = {
     //
     // Same tile as the K128 entry of each filter, split 4 ways over K(16) instead of
     // K(32). It supports output == 64, the one count where halving block_k costs nothing:
-    // the K128 tile runs a single block there anyway and pads.
+    // the K128 tile runs a single block there anyway and just pads. Above
+    // wide_k128_min_output the shared threshold in relative_throughput_conv2d ranks K128 first.
     {
         .waves_k    = 4,
         .wave_k16   = 1,
@@ -914,7 +915,8 @@ constexpr Config configs[] = {
     //
     // The one-wide filter has no W halo (block_w == block_q), so its input tile is
     // strictly smaller than 3x3's and wave_p=8 is safe. num_load_steps = kw*2 = 2.
-    // K128
+    // The specialist comparisons in relative_throughput_conv2d (unfold, K256) gate on kw == kh, so
+    // a 3x1 config falls through to the generic divisible family with no ties. K128
     {
         .wave_k16 = 4,
         .wave_p   = 8,
@@ -943,7 +945,10 @@ constexpr Config configs[] = {
     // gate and input_loader/output_writer). Motivating case: an NFHWC 3D tensor folded
     // to NF(HW)C and convolved with the 3-tap F axis, where one image is > 10 GiB. The
     // size gate makes these valid only on shapes whose per-image span overflows int32, so
-    // they never shadow the baseline tiles. The K256 tiles need no large_tensor variant.
+    // they never shadow the baseline tiles. The K256 tiles need no large_tensor variant:
+    // relative_throughput_conv2d exempts large_tensor from the K256 comparison, so these rank first
+    // on
+    // the shape even when the K256 overcompute comparison would otherwise prefer K256.
     // K128
     {
         .wave_k16     = 4,
@@ -984,8 +989,9 @@ constexpr Config configs[] = {
     },
     // 3x1 K256 arbitrary-K fallback (k_divisible=false).
     //
-    // Without this padded tile, a K not a multiple of 256 would have no K256 configuration
-    // (the divisible K256 sibling takes only % 256 == 0).
+    // When the K256 selection ranks first, a K not a multiple of 256 would have no
+    // K256 configuration without this padded tile (the divisible K256 sibling takes only
+    // % 256 == 0).
     {
         .waves_k     = 4,
         .wave_k16    = 4,
@@ -1037,7 +1043,8 @@ constexpr Config configs[] = {
     },
     // 3x1
     //
-    // Covers K=32, which had no 3x1 tile.
+    // The 3x1 K256 arbitrary-K sibling covers only the counts the K256 selection
+    // ranks first, which at a wide output map it never does, so K=32 had no tile.
     {
         .wave_k16    = 4,
         .wave_p      = 8,
@@ -1204,7 +1211,7 @@ constexpr Config configs[] = {
 
     // 3x3 dgrad batch-unfold K256 (K64/wave): mirrors the fprop K256 unfold for dgrad.
     //
-    // The deeper-K sibling of the K128 unfold above, for din % 256 == 0.
+    // The deeper-K sibling of the K128 unfold above; ranks first on din % 256 == 0.
     // Before it existed the K128 unfold ceded those counts and no tile supported the W<=8
     // dgrad window.
     {
@@ -1690,7 +1697,9 @@ constexpr Config configs[] = {
     // Appended, not interleaved: the autoshard assigns config i to shard
     // i % num_shards, so appending leaves every 2D config's shard where it was.
     //
-    // There is no 3D unfold tile: an unfold tile packs consecutive images along its columns,
+    // relative_throughput_conv3d ranks these separately from the 2D family. Every tile its
+    // comparisons favour must exist here, or nothing ranks first on the shape. It has
+    // no unfold comparison: an unfold tile packs consecutive images along its columns,
     // which under the depth fold are depth planes needing different tap offsets.
 
     // 3x3x3 K128: P(16) x Q(32) x K(128). Supports the c384/k384 VAE layers.
@@ -2276,7 +2285,7 @@ constexpr Config configs[] = {
     // output corners, and split-K over K128 (divisible output) and K64 (divisible or arbitrary
     // output), each for fprop and dgrad. Each (tap, C(64)) step stages one input plane, so the
     // doubled LDS tile is the 2D one, block_h 16 x block_w 18 = 288.
-    // See docs/algorithms/direct/direct-3d.md.
+    // relative_throughput_conv3d_tf32 ranks these. See docs/algorithms/direct/direct-3d.md.
 
     // 3x3x3 tf32 K128: P(14) x Q(16) x K(128).
     {

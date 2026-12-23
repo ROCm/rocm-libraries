@@ -33,10 +33,6 @@
 #include "grid_limits.h"
 #include "hip_util.h"
 #include "hipconv/conv_params.hpp"
-#include "direction_view.h"
-#include "launch_cost.h"
-#include "layer_work.h"
-#include "wmma_flops.h"
 
 #include <algorithm>
 #include <string>
@@ -59,8 +55,17 @@ namespace depthwise_1d_toeplitz
 {
 
 using namespace hipconv;
-using bunnies::lds_barrier;
 using bunnies::TdmDesc;
+
+// s_barrier orders execution only, so the release/acquire pair is what forces s_wait_dscnt on
+// both sides. Scoped to LDS: every cross-wave hand-off here is in LDS, and a "workgroup" fence
+// would also retire global stores, putting the output drain on the barrier's critical path.
+__device__ __forceinline__ void lds_barrier()
+{
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+}
 
 // Coalesced load of a contiguous N-element run, widest first. Typed at the element's own
 // alignment, so unlike load_sparse<global_load<N>> it is legal at an odd element offset; CDNA
@@ -92,22 +97,6 @@ __device__ inline void load_contiguous(T* dst, const T* src)
     }
 }
 
-// Sparse (16×64) and dense (16×32) WMMA passes per filter row; "Sparse and dense passes" in
-// docs/algorithms/toeplitz/depthwise-1d-toeplitz-cdna5.md.
-struct WmmaPasses
-{
-    int sparse;
-    int dense;
-};
-constexpr WmmaPasses wmma_passes(int kh, int kw)
-{
-    const int need        = kw + 1;
-    const int npass       = divup(need, 8);
-    const bool dense_tail = need <= 4 || kh == 9;
-    const int dense       = dense_tail ? (8 * npass - need) / 4 : 0;
-    return {npass - dense, dense};
-}
-
 // is_valid_config enforces the arch bound. A block near it leaves one workgroup per CU, so the
 // ladders still have to earn the space they take.
 constexpr size_t kMaxSharedBytes = bunnies::arch_mi400::lds_bytes;
@@ -124,7 +113,6 @@ struct TileGeometry
     int per_seg_bytes;
     int per_slot_bytes;
     int ring_bytes;
-    int zero_off;
     bool staged;
     int stage_pitch;
     int stage_cols;
@@ -142,17 +130,15 @@ constexpr TileGeometry tile_geometry(const Config& c, int elem_bytes)
 {
     TileGeometry g{};
     // Stride-1 virtual span, compacted by the dgrad upsample.
-    g.seg_w             = divup(c.w_sub() + (c.kw - 1), c.dilation);
-    g.wg_ch             = GROUP_SIZE * c.waves_per_wg;
-    const int col_bytes = g.wg_ch * elem_bytes;
-    // The column pad puts consecutive lanes of a B-operand load an odd multiple of 16 B apart; see
-    // "LDS geometry" in docs/algorithms/toeplitz/depthwise-1d-toeplitz-cdna5.md.
-    const int pad_bytes = (c.dilation == 1) ? 8 : ((col_bytes / 16) % 2 == 1 ? 0 : 16);
-    g.col_pad_elems     = pad_bytes / elem_bytes;
-    g.per_col_elems     = g.wg_ch + g.col_pad_elems;
-    g.per_seg_bytes     = g.seg_w * g.per_col_elems * elem_bytes;
-    g.per_slot_bytes    = c.w_fold * g.per_seg_bytes;
-    g.ring_bytes        = c.prefetch_depth * g.per_slot_bytes;
+    g.seg_w = divup(c.w_sub() + (c.kw - 1), c.dilation);
+    // A ring column spans every wave's channel group. At 8 waves that is 128 B == the LDS bank
+    // period, so pad it.
+    g.wg_ch          = GROUP_SIZE * c.waves_per_wg;
+    g.col_pad_elems  = (c.waves_per_wg > 1) ? (16 / elem_bytes) : 0;
+    g.per_col_elems  = g.wg_ch + g.col_pad_elems;
+    g.per_seg_bytes  = g.seg_w * g.per_col_elems * elem_bytes;
+    g.per_slot_bytes = c.w_fold * g.per_seg_bytes;
+    g.ring_bytes     = c.prefetch_depth * g.per_slot_bytes;
 
     // A lane owns one channel group (16 B at 2 B/element, 32 B at 4) striding by C, so storing from
     // the accumulator dirties a line per lane; via LDS the waves emit one contiguous run instead.
@@ -164,12 +150,8 @@ constexpr TileGeometry tile_geometry(const Config& c, int elem_bytes)
     g.tdm_out    = g.staged && c.w_fold == 1;
     g.stage_cols = c.w_sub() / c.stride;
     g.stage_one  = g.staged ? ((g.tdm_out ? g.stage_cols : WAVE_SIZE) * g.stage_pitch) : 0;
-    // Under the dgrad upsample a dead B column reads one zeroed 16 B line past the ring, so the
-    // operand load needs no per-lane branch.
-    g.zero_off         = g.ring_bytes;
-    const int ring_end = g.ring_bytes + (c.dilation > 1 ? 16 : 0);
     // The ring is a whole number of padded columns; align before handing the engine an address.
-    g.stage_off = g.staged ? ((ring_end + 255) & ~255) : ring_end;
+    g.stage_off = g.staged ? ((g.ring_bytes + 255) & ~255) : g.ring_bytes;
     // Rows per drain: consecutive output rows are one 3D tile, so a group costs 1 barrier, not kh.
     constexpr int kOutGroupMax = 3;
     g.out_group                = g.tdm_out ? (c.kh < kOutGroupMax ? c.kh : kOutGroupMax) : 1;
@@ -199,6 +181,17 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
     // h_fold: images one workgroup streams back to back; runtime, since it is shape-dependent.
     int hf)
 {
+    // Discard the body on a GPU this architecture does not serve; see docs/architecture-guards.md.
+    if(!(__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_store_from_lds) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_wait_tensorcnt) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_f16) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_bf16) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_swmmac_f32_16x16x64_f16) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_swmmac_f32_16x16x64_bf16) &&
+         __builtin_amdgcn_is_invocable(__builtin_amdgcn_ballot_w32)))
+        return;
+
     using ElemT  = ::ToType<DT>;
     namespace bn = bunnies;
     using arch   = bn::arch_mi400;
@@ -239,8 +232,6 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
     constexpr int NDP         = !CAN_SPARSE ? NPASS : (DENSE_TAIL ? (8 * NPASS - NEED) / 4 : 0);
     constexpr int NSP         = NPASS - NDP;
     static_assert(8 * NSP + 4 * NDP >= NEED, "passes must cover every input position");
-    static_assert(wmma_passes(KH, KW).sparse == NSP && wmma_passes(KH, KW).dense == NDP,
-                  "wmma_passes must equal NSP and NDP");
     // Sparse pass i owns positions [8i, 8i+8), dense pass j the tail at 8*NSP + 4j.
     constexpr int dense_base = 8 * NSP;
     // Weights are staged 1:4 (one tap per group of 4) and cast to the 2:4 form swmmac takes; for
@@ -520,23 +511,22 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
     // disjoint from the DMA's writes, so waves split it unfenced; the first ring_sync publishes it.
     auto zero_ring_halo = [&]() {
         constexpr int COL_BYTES = PER_COL_ELEMS * (int)sizeof(ElemT);
-        using ZeroVec           = bn::packed_type<(COL_BYTES % 16 == 0) ? 16 : 8>;
-        static_assert(COL_BYTES % (int)sizeof(ZeroVec) == 0,
-                      "column stride must be a whole number of zeroing vectors");
-        constexpr int COL_VECS = COL_BYTES / (int)sizeof(ZeroVec);
+        static_assert(COL_BYTES % (int)sizeof(uint4) == 0,
+                      "column stride must be 16B-aligned to zero whole columns as uint4");
+        constexpr int COL_VECS = COL_BYTES / (int)sizeof(uint4);
         constexpr int N_SEGS   = PF * F;
         // A single run [0, n_cols) now that the engine owns the right halo; a tile wholly outside
         // the image gets no column written at all, so widen the run to the whole segment.
         const int n_cols = (row_tile_w > 0) ? min(row_clamp_lo, BLOCK_W) : BLOCK_W;
         const int total  = N_SEGS * n_cols * COL_VECS;
-        auto* ring_v     = reinterpret_cast<ZeroVec*>(ring_smem);
+        auto* ring_u4    = reinterpret_cast<uint4*>(ring_smem);
         for(int i = wave * WAVE_SIZE + lane; i < total; i += waves_per_wg * WAVE_SIZE)
         {
             const int col_i = i / COL_VECS;
             const int col   = col_i % n_cols;
             const int seg_i = col_i / n_cols;
             const int byte  = seg_i * PER_SEG_BYTES + col * COL_BYTES;
-            ring_v[byte / (int)sizeof(ZeroVec) + (i % COL_VECS)] = ZeroVec{};
+            ring_u4[byte / (int)sizeof(uint4) + (i % COL_VECS)] = uint4{0, 0, 0, 0};
         }
     };
 
@@ -611,51 +601,26 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
         // first channel (0 unless a round covers only part of the group, as under tf32).
         return (seg * BLOCK_W + lds_col) * PER_COL_ELEMS + wave * GROUP_SIZE + K % GROUP_SIZE;
     };
-    // Under UPS > 1 column validity is per lane at run time, so a guarded load splits exec around
-    // every ds_load and the tile merges through PHIs that cost a register copy per item. Every lane
-    // loads instead, a dead column from the zero line; with no PHI left the cast can unroll.
-    constexpr bool B_BRANCHLESS = (UPS > 1);
-    // How the tf32 B cast recovers f32(big). Readback halves the conversions but keeps about 14
-    // more VGPRs live through the cast. Only at kh=7 does that hurt: dilation 1 with several waves
-    // and w_fold > 1, and dilation 2 with one or two waves, go from at most 256 to 258-270 VGPRs,
-    // so they lose an occupancy step and pay s_set_vgpr_msb in the loop. Only these take
-    // reconvert. The four-wave dilation-2 kernel stays above 256 either way, and every other
-    // configuration runs as fast or faster with readback.
-    constexpr bool B_OVERFLOWS =
-        KH == 7 && ((UPS == 1 && waves_per_wg > 1 && F > 1) || (UPS == 2 && waves_per_wg <= 2));
-    constexpr auto B_SPLIT =
-        (is_tf32 && B_OVERFLOWS) ? bf16_split_mode::reconvert : bf16_split_mode::readback;
-
     auto build_B = [&](unsigned slot) -> BTile {
         auto* base = reinterpret_cast<ElemT*>(ring_smem + slot * PER_SLOT_BYTES);
-        // The zero line, relative to this slot.
-        const int zero_rel = (GEO.zero_off - (int)(slot * PER_SLOT_BYTES)) / (int)sizeof(ElemT);
-        auto col_off       = [=](int pos_base, int K, int nn) {
-            const int off = b_col_off(pos_base, K, nn);
-            return (B_BRANCHLESS && off < 0) ? zero_rel : off;
-        };
-        auto col_live = [=](int pos_base, int K, int nn) {
-            return B_BRANCHLESS || b_col_off(pos_base, K, nn) >= 0;
-        };
         BTile b; // every block is written by the cast below, so the zero-init sits on the load
         if constexpr(NSP > 0)
         {
-            bn::reg_tile<sMatB, 1, NSP> o{}; // zero-init: at UPS == 1 invalid columns stay 0
+            bn::reg_tile<sMatB, 1, NSP> o{}; // zero-init: invalid columns stay 0
             bn::load_sparse<BColLoad>(o, base, [=](int, int SP, int K, int nn) {
-                return col_off(8 * SP, K, nn);
-            }, [=](int, int SP, int K, int nn) { return col_live(8 * SP, K, nn); });
-            // Only kh=11 has two sparse passes (NSP=2), so only there does the cast loop run
-            // more than once. Rolled, it indexes the tf32 split tiles at run time and they land
-            // in scratch.
-            bn::tile_cast<true, B_SPLIT>(b.s, o);
+                return b_col_off(8 * SP, K, nn);
+            }, [=](int, int SP, int K, int nn) { return b_col_off(8 * SP, K, nn) >= 0; });
+            bn::tile_cast(b.s, o);
         }
         if constexpr(NDP > 0)
         {
             bn::reg_tile<MatB, 1, NDP> o{};
             bn::load_sparse<BColLoad>(o, base, [=](int, int DP, int K, int nn) {
-                return col_off(dense_base + 4 * DP, K, nn);
-            }, [=](int, int DP, int K, int nn) { return col_live(dense_base + 4 * DP, K, nn); });
-            bn::tile_cast<true, B_SPLIT>(b.d, o);
+                return b_col_off(dense_base + 4 * DP, K, nn);
+            }, [=](int, int DP, int K, int nn) {
+                return b_col_off(dense_base + 4 * DP, K, nn) >= 0;
+            });
+            bn::tile_cast(b.d, o);
         }
         return b;
     };
@@ -744,13 +709,11 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
             // just a shorter tile.
             out_tdm.set_tile_dim2((unsigned)stage_row);
             out_tdm.set_dim2((unsigned)stage_row);
-            // Store non-temporal; see
-            // docs/algorithms/details/toeplitz/depthwise-1d-toeplitz-cdna5-output-lines.md.
-            out_tdm.store<arch::make_cache_flags<arch::scope::WGP, arch::th::NT>()>(
-                (unsigned long long)reinterpret_cast<uintptr_t>(
-                    out + out_tile_base + img_out_off + out_col_off_elems +
-                    (size_t)stage_p_first * out_row_elems),
-                (unsigned)(STAGE_OFF + stage_grp * OUT_GROUP * STAGE_ONE) + out_col_off_lds);
+            out_tdm.store((unsigned long long)reinterpret_cast<uintptr_t>(
+                              out + out_tile_base + img_out_off + out_col_off_elems +
+                              (size_t)stage_p_first * out_row_elems),
+                          (unsigned)(STAGE_OFF + stage_grp * OUT_GROUP * STAGE_ONE) +
+                              out_col_off_lds);
         }
         stage_row = 0;
         static_assert((STAGE_GROUPS & (STAGE_GROUPS - 1)) == 0, "group index wraps by mask");
@@ -945,8 +908,6 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_depthwise_1d_toeplitz
             if(tdm_wave)
             {
                 static_for<PF>([&]<int S>() { zero_slot((unsigned)S); });
-                if(lane == 0)
-                    *reinterpret_cast<uint4*>(smem + GEO.zero_off) = uint4{0, 0, 0, 0};
                 // Drain the zeroing before the engine overwrites it; a fence is elided at one wave.
                 llvm_amdgcn_s_wait_dscnt(0);
             }
@@ -1086,30 +1047,6 @@ inline int h_fold_for(const Config& cfg, const ConvParams& par, int cu_count)
     return (int)std::min({base_wgs / unit, (long long)by_rows, (long long)H_FOLD_MAX});
 }
 
-// Calls f.template operator()<DT>() with the data type DT that cfg runs on par.
-//
-// elem_bytes picks the dtype family, so a 4-byte config compiles only tf32 and a 2-byte one only
-// the halves; is_valid_config pairs the width with par.input_type.
-template <Config cfg, class F>
-decltype(auto) dispatch_type(const ConvParams& par, F&& f)
-{
-    if constexpr(cfg.elem_bytes == 4)
-        return f.template operator()<DataType::tf32>();
-    else if(par.input_type == DataType::bf16)
-        return f.template operator()<DataType::bf16>();
-    else
-        return f.template operator()<DataType::fp16>();
-}
-
-template <Config cfg>
-KernelHandles kernel_handles(const Device&, const ConvParams& par)
-{
-    return dispatch_type<cfg>(par, []<DataType DT>() {
-        return KernelHandles{.main =
-                                 kernel_handle(conv2d_depthwise_1d_toeplitz_nhwc_cdna5<cfg, DT>)};
-    });
-}
-
 template <Config cfg>
 void launch_impl(const LaunchParams& lp,
                  const Device& dev,
@@ -1140,7 +1077,16 @@ void launch_impl(const LaunchParams& lp,
             view.pad_w(),
             h_fold_for(cfg, par, dev.cu_count));
     };
-    dispatch_type<cfg>(par, typed_launch);
+    // elem_bytes picks the dtype family, so a 4-byte config compiles only tf32 and a 2-byte one
+    // only the halves; is_valid_config pairs the width with par.input_type.
+    if constexpr(cfg.elem_bytes == 4)
+    {
+        typed_launch.template operator()<DataType::tf32>();
+    }
+    else if(par.input_type == DataType::bf16)
+        typed_launch.template operator()<DataType::bf16>();
+    else
+        typed_launch.template operator()<DataType::fp16>();
 }
 
 class Depthwise_1D_Toeplitz_ConvKernel : public DepthwiseConvKernel
@@ -1152,9 +1098,7 @@ public:
     {
     }
 
-    static constexpr std::string_view FAMILY = "depthwise_1d_toeplitz";
-
-    std::string_view name() const override { return FAMILY; }
+    std::string_view name() const override { return "depthwise_1d_toeplitz"; }
 
     KVDescriptor config_descriptor() const override { return ConfigMatcher(cfg_); }
 
@@ -1286,78 +1230,6 @@ public:
 
     LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
     {
-        const GridPlan g = grid_plan(dev, par);
-        LaunchParams launch;
-        launch.block_size           = dim3(cfg_.block_size(), 1, 1);
-        launch.grid                 = dim3(grid_extent(g.grid_x),
-                           g.ch_blocks,
-                           grid_extent(int64_t(g.blocks_n_fold) * g.num_h_chunks));
-        launch.dynamic_shared_bytes = shared_bytes(par);
-        return launch;
-    }
-
-    // One conv kernel; docs/algorithms/details/toeplitz/toeplitz-cdna5-launch-cost.md.
-    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
-    {
-        const GridPlan g      = grid_plan(dev, par);
-        const DirectionView v = direction_view(par);
-        const int ups         = cfg_.dilation;
-        const int elem        = cfg_.elem_bytes;
-
-        // Real rows streamed per image, summed over the chunks: a chunk past the first re-streams
-        // the kh-row block before it. The dgrad upsample runs one chunk over the real rows only.
-        const double rows = ups > 1 ? v.h : v.h + static_cast<double>(g.num_h_chunks - 1) * cfg_.kh;
-
-        // Input columns a row load reads, summed over the q tiles.
-        const int seg_w = tile_geometry(cfg_, elem).seg_w;
-        double cols     = 0;
-        for(int t = 0; t < g.q_tiles; ++t)
-        {
-            const int first = ceil_div(t * cfg_.w_sub() - v.pad_w, ups);
-            cols += overlap(first, seg_w, v.w);
-        }
-
-        const WmmaPasses passes = wmma_passes(cfg_.kh, cfg_.kw);
-        const double row_instrs =
-            wmmas_per_product(elem == 4) * cfg_.waves_per_wg * cfg_.kh *
-            (static_cast<double>(g.q_tiles) * g.ch_blocks * g.n_groups * rows);
-        const double sparse_flops = row_instrs * passes.sparse * SWMMAC_16X16X64.flops;
-        const double dense_flops  = row_instrs * passes.dense * WMMA_16X16X32.flops;
-
-        const double input_reads = cols * static_cast<double>(par.n) * rows * par.c * elem;
-        // Four lanes of a wave load each of its channels' kh × kw filter, once per workgroup that
-        // does not exit at once.
-        const double weight_reads = 4.0 * par.c * cfg_.kh * cfg_.kw * elem *
-                                    (static_cast<double>(g.q_tiles) * g.g_slots * g.num_h_chunks);
-
-        PassCost conv =
-            conv_pass(get_launch_params(dev, par), launched_kernels(dev, par).main, dev.cu_count);
-        conv.matrix_flops = sparse_flops + dense_flops;
-        conv.matrix_cycles =
-            wmma_cycles(sparse_flops, SWMMAC_16X16X64) + wmma_cycles(dense_flops, WMMA_16X16X32);
-        conv.bytes_read    = input_reads + weight_reads;
-        conv.bytes_written = result_bytes(par);
-        LaunchCost cost;
-        cost.add(conv);
-        return cost;
-    }
-
-private:
-    // The launch's tiling: (q tile, n fold slot) in x, channel blocks in y, and (group super-block,
-    // row chunk) in z. Workgroups past q_tiles or g_slots exit at once.
-    struct GridPlan
-    {
-        int q_tiles;
-        int ch_blocks;
-        int n_groups;
-        int g_slots;
-        int blocks_n_fold;
-        int num_h_chunks;
-        int64_t grid_x;
-    };
-
-    GridPlan grid_plan(const Device& dev, const ConvParams& par) const
-    {
         const int stride         = cfg_.stride;
         const int ups            = cfg_.dilation;
         const int F              = cfg_.w_fold;
@@ -1401,17 +1273,16 @@ private:
             }
         }
 
-        // Put the channel blocks that write parts of the same output lines on one XCC; see
-        // docs/algorithms/details/toeplitz/depthwise-1d-toeplitz-cdna5-output-lines.md.
-        constexpr int kXccs   = 8;
-        const int64_t base_x  = int64_t(q_tiles) * eff_n_fold;
-        const bool split_line = ch_blocks > 1 && cfg_.block_c() * cfg_.elem_bytes < 256;
-        const int64_t grid_x =
-            (split_line && base_x >= 64) ? (base_x + kXccs - 1) / kXccs * kXccs : base_x;
-
-        return {q_tiles, ch_blocks, n_groups, g_slots, blocks_n_fold, num_h_chunks, grid_x};
+        LaunchParams launch;
+        launch.block_size           = dim3(cfg_.block_size(), 1, 1);
+        launch.grid                 = dim3(grid_extent(int64_t(q_tiles) * eff_n_fold),
+                           ch_blocks,
+                           grid_extent(int64_t(blocks_n_fold) * num_h_chunks));
+        launch.dynamic_shared_bytes = shared_bytes(par);
+        return launch;
     }
 
+private:
     const Config& cfg_;
 };
 

@@ -33,21 +33,17 @@
 // counts (G<=16) leave a tail whose absent groups fail the < groups guard, and
 // whose staged channels are TDM zero-filled past C_total.
 //
-// Scope: Direction::Wgrad, stride 1, dilation 1, KH=KW=3, fp16/bf16/tf32 in; dW
-// fp32, or for fp16 and bf16 the input's type. tf32 is stored as fp32 and
-// multiplied as a bf16 (big, small) pair, so its delta is fp32 too and every
-// staged byte count doubles.
+// Scope: Direction::Wgrad, stride 1, dilation 1, KH=KW=3, fp16/bf16/tf32 in,
+// fp32 dW. tf32 is stored as fp32 and multiplied as a bf16 (big, small) pair, so
+// its delta is fp32 too and every staged byte count doubles.
 
 #include "config.hpp"
 #include "config_desc.h"
 #include "grouped/reduction.hpp"
 #include "grouped_conv_kernel.h"
-#include "launch_cost.h"
-#include "layer_work.h"
 #include "types.h"
 #include "mathutil.h"
 #include "launch_params.h"
-#include "wmma_flops.h"
 #include "hipconv/conv_params.hpp"
 #include "detail.h"
 #include "grid_limits.h"
@@ -85,15 +81,10 @@ constexpr int ntile_of(int g)
     return (g + TILE - 1) / TILE;
 }
 
-// OutT is float, or for a lone partition the operands' 16-bit type, rounded once at the store.
-template <Config cfg,
-          hipconv::DataType DT,
-          bool NEEDS_ATOMIC,
-          bool PARTITIONED = false,
-          typename OutT    = float>
+template <Config cfg, hipconv::DataType DT, bool NEEDS_ATOMIC, bool PARTITIONED = false>
 __device__ void conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl(const ::ToType<DT>* __restrict__ input,
                                                              const ::ToType<DT>* __restrict__ delta,
-                                                             OutT* __restrict__ wgrad,
+                                                             float* __restrict__ wgrad,
                                                              int N,
                                                              int groups,
                                                              int hi,
@@ -104,8 +95,6 @@ __device__ void conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl(const ::ToType<DT>*
                                                              int px)
 {
     (void)N; // batch is indexed via blockIdx.z; kept for interface consistency.
-    static_assert(std::is_same_v<OutT, float> || (!NEEDS_ATOMIC && !PARTITIONED),
-                  "atomics and partials sum in fp32");
 
     using ElemT = ::ToType<DT>;
 
@@ -360,7 +349,7 @@ __device__ void conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl(const ::ToType<DT>*
         return;                              // tail: this lane's k_out group does not exist
     const int k_glob = delta_chan_base + mn; // global output channel (dW row)
 
-    OutT* out_ptr = wgrad;
+    float* out_ptr = wgrad;
     if constexpr(PARTITIONED)
     {
         const unsigned long long dW_total =
@@ -384,21 +373,17 @@ __device__ void conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl(const ::ToType<DT>*
                 if constexpr(NEEDS_ATOMIC)
                     bn::cascade_atomic_add_f32(out_ptr + base, acc.block(S, R).data[j]);
                 else
-                    out_ptr[base] = static_cast<OutT>(acc.block(S, R).data[j]);
+                    out_ptr[base] = acc.block(S, R).data[j];
             });
         });
     });
 }
 
-template <Config cfg,
-          hipconv::DataType DT,
-          bool NEEDS_ATOMIC,
-          bool PARTITIONED = false,
-          typename OutT    = float>
+template <Config cfg, hipconv::DataType DT, bool NEEDS_ATOMIC, bool PARTITIONED = false>
 __global__ __launch_bounds__(cfg.block_size()) void conv2d_grouped_multi_g_wgrad_nhwc_cdna5(
     const ::ToType<DT>* __restrict__ input,
     const ::ToType<DT>* __restrict__ delta,
-    OutT* __restrict__ wgrad,
+    float* __restrict__ wgrad,
     int N,
     int groups,
     int hi,
@@ -408,118 +393,13 @@ __global__ __launch_bounds__(cfg.block_size()) void conv2d_grouped_multi_g_wgrad
     int py,
     int px)
 {
-    conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl<cfg, DT, NEEDS_ATOMIC, PARTITIONED, OutT>(
-        input, delta, wgrad, N, groups, hi, wi, ho, wo, py, px);
-}
-
-// Columns of dY one workgroup stages: two 16-column halves of the WMMA K.
-constexpr int Q_TILE_COLS = 32;
-
-// (Q tile, image) partitions of a launch: grid.y × grid.z of get_launch_params.
-inline unsigned partition_count(const ConvParams& par)
-{
-    return static_cast<unsigned>(divup(par.q, Q_TILE_COLS)) * static_cast<unsigned>(par.n);
-}
-
-inline size_t dw_element_count(const ConvParams& par)
-{
-    return static_cast<size_t>(par.k) * par.kh * par.kw * par.channels_per_group();
-}
-
-constexpr int reduce_threads = 256;
-
-inline unsigned reduce_blocks(size_t dw_total)
-{
-    return static_cast<unsigned>(divup(dw_total, size_t{reduce_threads}));
-}
-
-// How the partitions of a launch write dW.
-//
-// A single partition stores dW. Otherwise each partition adds into a cleared fp32 sum atomically,
-// or with split_k stores its fp32 partial to the workspace. A reduction sums the partials, or
-// rounds the atomic sum of a 16-bit dW, which the workspace holds.
-enum class DwWrite
-{
-    store,
-    atomic,
-    partials
-};
-
-inline DwWrite dw_write(const Config& cfg, unsigned partitions)
-{
-    if(partitions <= 1)
-        return DwWrite::store;
-    return cfg.split_k ? DwWrite::partials : DwWrite::atomic;
-}
-
-inline bool narrow_dw(const ConvParams& par)
-{
-    return par.weight_grad_type != DataType::fp32;
-}
-
-inline bool reduces(DwWrite write, const ConvParams& par)
-{
-    return write == DwWrite::partials || (write == DwWrite::atomic && narrow_dw(par));
-}
-
-// Calls f.template operator()<DT, Write, DwT>() with the data type DT that cfg runs on par, the
-// dW write of a launch of `partitions` partitions, and DwT, the element type of dW.
-template <Config cfg, class F>
-void dispatch_kernel(const ConvParams& par, unsigned partitions, F&& f)
-{
-    auto written = [&]<DataType DT, DwWrite Write>() {
-        if constexpr(DT == DataType::tf32)
-            f.template operator()<DT, Write, float>();
-        else if(narrow_dw(par))
-            f.template operator()<DT, Write, ToType<DT>>();
-        else
-            f.template operator()<DT, Write, float>();
-    };
-    auto typed = [&]<DataType DT>() {
-        switch(dw_write(cfg, partitions))
-        {
-        case DwWrite::store:
-            written.template operator()<DT, DwWrite::store>();
-            break;
-        case DwWrite::atomic:
-            written.template operator()<DT, DwWrite::atomic>();
-            break;
-        case DwWrite::partials:
-            written.template operator()<DT, DwWrite::partials>();
-            break;
-        }
-    };
-    if(par.input_type == DataType::bf16)
-        typed.template operator()<DataType::bf16>();
-    else if(par.input_type == DataType::tf32)
-        typed.template operator()<DataType::tf32>();
-    else
-        typed.template operator()<DataType::fp16>();
-}
-
-// The conv kernel of a launch: a single partition stores dW in its own type, the others write fp32.
-template <Config cfg, DataType DT, DwWrite Write, typename DwT>
-constexpr auto conv_kernel()
-{
-    using OutT = std::conditional_t<Write == DwWrite::store, DwT, float>;
-    return conv2d_grouped_multi_g_wgrad_nhwc_cdna5<cfg,
-                                                   DT,
-                                                   Write == DwWrite::atomic,
-                                                   Write == DwWrite::partials,
-                                                   OutT>;
-}
-
-template <Config cfg>
-KernelHandles kernel_handles(const Device&, const ConvParams& par)
-{
-    KernelHandles handles;
-    dispatch_kernel<cfg>(
-        par, partition_count(par), [&]<DataType DT, DwWrite Write, typename DwT>() {
-        handles.main = kernel_handle(conv_kernel<cfg, DT, Write, DwT>());
-        if(reduces(Write, par))
-            handles.reduce = kernel_handle(conv2d_grouped_multi_g_wgrad_reduce_cdna5<DwT>);
-    });
-    return handles;
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_wmma_f32_16x16x32_bf16))
+    {
+        conv2d_grouped_multi_g_wgrad_nhwc_cdna5_impl<cfg, DT, NEEDS_ATOMIC, PARTITIONED>(
+            input, delta, wgrad, N, groups, hi, wi, ho, wo, py, px);
+    }
 }
 
 template <Config cfg>
@@ -532,106 +412,60 @@ void launch_impl(const LaunchParams& lp,
                  void* workspace,
                  hipStream_t stream)
 {
-    const unsigned partitions = lp.grid.y * lp.grid.z;
-    const size_t dW_total     = dw_element_count(par);
+    const unsigned num_partitions = lp.grid.y * lp.grid.z;
+    const size_t dW_total         = (size_t)par.k * par.kh * par.kw * par.channels_per_group();
+    const bool multi_contrib      = (num_partitions > 1);
+    const bool use_splitk         = multi_contrib && cfg.split_k;
 
-    dispatch_kernel<cfg>(par, partitions, [&]<DataType DT, DwWrite Write, typename DwT>() {
-        using dtype  = ToType<DT>;
-        using OutT   = std::conditional_t<Write == DwWrite::store, DwT, float>;
-        const bool r = reduces(Write, par);
-        // A reduction reads the workspace; a 16-bit dW is summed there and rounded once.
-        OutT* dst = static_cast<OutT*>(r ? workspace : out);
-        if constexpr(Write == DwWrite::atomic)
-            HIP_CHECK(hipMemsetAsync(dst, 0, sizeof(float) * dW_total, stream));
-        conv_kernel<cfg,
-                    DT,
-                    Write,
-                    DwT>()<<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
-            static_cast<const dtype*>(in),
-            static_cast<const dtype*>(wei),
-            dst,
-            par.n,
-            par.groups,
-            par.h,
-            par.w,
-            par.p,
-            par.q,
-            par.pad_h,
-            par.pad_w);
-        if(r)
-            conv2d_grouped_multi_g_wgrad_reduce_cdna5<DwT>
-                <<<reduce_blocks(dW_total), reduce_threads, 0, stream>>>(
-                    static_cast<DwT*>(out),
-                    static_cast<const float*>(workspace),
-                    Write == DwWrite::partials ? (int)partitions : 1,
-                    (unsigned long long)dW_total);
-    });
-}
+    auto main_launch = [&]<DataType DT, bool NA, bool PART>(float* dst) {
+        using dtype = ToType<DT>;
+        conv2d_grouped_multi_g_wgrad_nhwc_cdna5<cfg, DT, NA, PART>
+            <<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
+                static_cast<const dtype*>(in),
+                static_cast<const dtype*>(wei),
+                dst,
+                par.n,
+                par.groups,
+                par.h,
+                par.w,
+                par.p,
+                par.q,
+                par.pad_h,
+                par.pad_w);
+    };
+    auto dispatch = [&]<DataType DT>() {
+        if(use_splitk)
+        {
+            float* partials = static_cast<float*>(workspace);
+            main_launch.template operator()<DT, /*NEEDS_ATOMIC=*/false, /*PARTITIONED=*/true>(
+                partials);
 
-// The passes of a launch of `lp` (see launch_impl).
-//
-// A memset of the fp32 sum where the partitions add into it, the conv, and the reduction of
-// split_k's partials or of a 16-bit dW's sum;
-// docs/algorithms/details/grouped/grouped-multi-g-launch-cost.md.
-inline LaunchCost launch_cost(const Config& cfg,
-                              const LaunchParams& lp,
-                              const ConvParams& par,
-                              const KernelHandles& kernels,
-                              int cu_count)
-{
-    const unsigned partitions = lp.grid.y * lp.grid.z;
-    const DwWrite write       = dw_write(cfg, partitions);
-    const double dw_bytes     = static_cast<double>(dw_element_count(par)) * sizeof(float);
-    const double elem         = static_cast<double>(sizeof_data_type(par.input_type));
-    const double waves = static_cast<double>(lp.grid.x) * cfg.waves_per_wg * lp.grid.y * lp.grid.z;
-
-    double in_cols = 0;
-    double dy_cols = 0;
-    for(unsigned t = 0; t < lp.grid.y; ++t)
-    {
-        const int q0 = static_cast<int>(t) * Q_TILE_COLS;
-        in_cols += overlap(q0 - par.pad_w, Q_TILE_COLS + cfg.kw - 1, par.w);
-        dy_cols += overlap(q0, Q_TILE_COLS, par.q);
-    }
-    const double dy_rows  = overlap(par.pad_h - (cfg.kh - 1), par.h + cfg.kh - 1, par.p);
-    const double channels = static_cast<double>(par.c) * ntile_of(cfg.group_size);
-
-    LaunchCost cost;
-    if(write == DwWrite::atomic)
-        cost.add({.kind = "memset", .bytes_written = dw_bytes});
-    PassCost conv     = conv_pass(lp, kernels.main, cu_count);
-    conv.matrix_flops = wmmas_per_product(par.input_type == DataType::tf32) * waves * par.h *
-                        cfg.kh * cfg.kw * WMMA_16X16X32.flops;
-    conv.matrix_cycles = wmma_cycles(conv.matrix_flops, WMMA_16X16X32);
-    conv.bytes_read    = elem * par.n * channels * (par.h * in_cols + dy_rows * dy_cols);
-    switch(write)
-    {
-    case DwWrite::store:
-        conv.bytes_written = result_bytes(par);
-        break;
-    case DwWrite::atomic:
-        conv.atomic_bytes = partitions * dw_bytes;
-        break;
-    case DwWrite::partials:
-        conv.bytes_written = partitions * dw_bytes;
-        break;
-    }
-    cost.add(conv);
-    if(reduces(write, par))
-    {
-        const unsigned parts  = write == DwWrite::partials ? partitions : 1;
-        const unsigned blocks = reduce_blocks(dw_element_count(par));
-        cost.add(
-            {.kind           = write == DwWrite::partials ? "reduce" : "round",
-             .grid           = blocks,
-             .block          = reduce_threads,
-             .tasks          = blocks,
-             .waves_per_simd = resident_waves(kernels.reduce, blocks, reduce_threads, 0, cu_count),
-             .other_flops    = (parts - 1.0) * static_cast<double>(dw_element_count(par)),
-             .bytes_read     = parts * dw_bytes,
-             .bytes_written  = result_bytes(par)});
-    }
-    return cost;
+            constexpr int RBLK   = 256;
+            const unsigned rgrid = (unsigned)((dW_total + RBLK - 1) / RBLK);
+            conv2d_grouped_multi_g_wgrad_reduce_cdna5<<<rgrid, RBLK, 0, stream>>>(
+                static_cast<float*>(out),
+                partials,
+                (int)num_partitions,
+                (unsigned long long)dW_total);
+        }
+        else if(multi_contrib)
+        {
+            HIP_CHECK(hipMemsetAsync(out, 0, sizeof(float) * dW_total, stream));
+            main_launch.template operator()<DT, /*NEEDS_ATOMIC=*/true, /*PARTITIONED=*/false>(
+                static_cast<float*>(out));
+        }
+        else
+        {
+            main_launch.template operator()<DT, /*NEEDS_ATOMIC=*/false, /*PARTITIONED=*/false>(
+                static_cast<float*>(out));
+        }
+    };
+    if(par.input_type == DataType::bf16)
+        dispatch.template operator()<DataType::bf16>();
+    else if(par.input_type == DataType::tf32)
+        dispatch.template operator()<DataType::tf32>();
+    else
+        dispatch.template operator()<DataType::fp16>();
 }
 
 class Grouped_Multi_G_WgradConvKernel : public GroupedWgradConvKernel
@@ -664,9 +498,7 @@ public:
             return false;
         if(par.order != TensorOrder::NHWC)
             return false;
-        // dW is fp32, or for fp16 and bf16 the input's type, summed in fp32 and rounded once.
-        const bool narrow_dw = ok_fp16bf16 && par.weight_grad_type == par.input_type;
-        if(par.weight_grad_type != DataType::fp32 && !narrow_dw)
+        if(par.weight_grad_type != DataType::fp32)
             return false;
         if(par.kh != 3 || par.kw != 3)
             return false;
@@ -683,14 +515,12 @@ public:
             return false;
         if(par.pad_h > par.kh - 1 || par.pad_w > par.kw - 1)
             return false;
-        // X and dY are addressed in 64 bits; is_valid_config bounds the 32-bit dW offset.
-        //
-        // H stays at or below 2^30 because the row loop runs in int. Q <= 2^30 keeps
-        // get_launch_params's int divup(q, 32) from overflowing; grid_fits checks the resulting
-        // grid and bounds Q more tightly. One TDM tile of X spans 34 columns of C and stays
-        // under 2 GiB.
-        const int64_t x_tile_bytes = int64_t(34) * par.c * sizeof_data_type(par.input_type);
-        return par.h <= (1 << 30) && par.q <= (1 << 30) && x_tile_bytes <= INT32_MAX;
+        ConvSize sz(par);
+        if(sz.input_bytes() > INT32_MAX)
+            return false;
+        if(sz.output_grad_bytes() > INT32_MAX)
+            return false;
+        return true;
     }
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
@@ -701,25 +531,26 @@ public:
         // handle any group count, so no waves divisibility requirement.
         if(par.channels_per_group() != cfg_.group_size)
             return false;
-        // The kernel stores dW at a 32-bit offset, and the reduction launched for split_k or a
-        // 16-bit dW has one work item per dW element, rounded up to a multiple of 256, in x.
+        // The kernel stores dW at a 32-bit offset, and split_k's reduction launches one work item
+        // per dW element, rounded up to 256, in x.
         const uint64_t dw_elems = uint64_t(par.k) * par.kh * par.kw * par.channels_per_group();
-        const bool reduces      = cfg_.split_k || par.weight_grad_type != DataType::fp32;
-        if(dw_elems > (reduces ? UINT32_MAX - 255 : UINT32_MAX))
+        if(dw_elems > (cfg_.split_k ? UINT32_MAX - 255 : UINT32_MAX))
             return false;
         const LaunchParams launch = get_launch_params(dev, par);
         return launch.dynamic_shared_bytes <= kMaxDynamicLds && grid_fits(launch);
     }
 
-    // split_k keeps one fp32 partial a partition; the atomic path sums a 16-bit dW in an fp32
-    // buffer.
     size_t get_workspace_size(const Device& /*dev*/, const ConvParams& par) const override
     {
-        const unsigned partitions = partition_count(par);
-        const DwWrite write       = dw_write(cfg_, partitions);
-        if(write == DwWrite::partials)
-            return size_t{partitions} * dw_element_count(par) * sizeof(float);
-        return reduces(write, par) ? dw_element_count(par) * sizeof(float) : 0;
+        if(!cfg_.split_k)
+            return 0;
+        constexpr int DEL_COLS   = 32; // K=32 packing: 2 half-tiles per workgroup
+        const int q_tiles        = divup(par.q, DEL_COLS);
+        const int num_partitions = q_tiles * par.n;
+        if(num_partitions <= 1)
+            return 0;
+        const size_t dW_total = (size_t)par.k * par.kh * par.kw * par.channels_per_group();
+        return (size_t)num_partitions * dW_total * sizeof(float);
     }
 
     // Without split_k, launch_impl adds every partition into dW atomically; with it, a second
@@ -728,12 +559,6 @@ public:
     {
         const LaunchParams lp = get_launch_params(dev, par);
         return cfg_.split_k || lp.grid.y * lp.grid.z <= 1;
-    }
-
-    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
-    {
-        return launch_cost(
-            cfg_, get_launch_params(dev, par), par, launched_kernels(dev, par), dev.cu_count);
     }
 
     LaunchParams get_launch_params(const Device& /*dev*/, const ConvParams& par) const override
@@ -770,9 +595,6 @@ public:
 protected:
     // Unused (is_applicable is overridden above), but the base class requires it.
     int group_channels() const override { return cfg_.group_size; }
-    // One WMMA a row into each tap's accumulator; the (q tile, image) partitions then add into dW,
-    // by atomics or the split-K reduce, in sequence either way.
-    int mfmas_per_row() const override { return 1; }
 
 private:
     const Config& cfg_;
