@@ -1,0 +1,38 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# storeRemap stages each batch of the result in main-loop buffer 0 with ds_stores, and the other
+# waves read it back. Every batch needs a WAR fence before its stores, although no tensor copy runs
+# between two of them. The stores of one batch are one wave's DS instructions, which complete in
+# order: no wait stands between them, and the batch's RAW fence waits for them all.
+#
+# CHECK-LABEL: @gir_store_remap_lds_writes
+# CHECK: "st.ds_load_b32"(v0,
+# CHECK: "st.s_wait_dscnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_store_b32"(v1,
+# CHECK-NOT: "st.s_wait_dscnt"
+# CHECK: "st.ds_store_b32"(v2,
+# CHECK: "st.s_wait_dscnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b32"(v3,
+# CHECK: "st.s_wait_dscnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_store_b32"(v4,
+# CHECK-NOT: "st.s_wait_dscnt"
+# CHECK: "st.ds_store_b32"(v5,
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=2 entry=0
+}
+
+st.func @gir_store_remap_lds_writes() {
+^entry:
+  v20 = "st.ds_load_b32"(v0) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 0, anchor = 0, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.ds_store_b32"(v1, v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0 } }
+  "st.ds_store_b32"(v2, v11) { mod.ds = { na = 1, offset = 64, gds = false }, mod.gir_action = { action = 2, anchor = 2, kind = ds, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0 } }
+  v21 = "st.ds_load_b32"(v3) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 3, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.ds_store_b32"(v4, v12) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 4, anchor = 4, kind = ds, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0 } }
+  "st.ds_store_b32"(v5, v13) { mod.ds = { na = 1, offset = 64, gds = false }, mod.gir_action = { action = 5, anchor = 5, kind = ds, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0 } }
+}

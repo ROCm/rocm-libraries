@@ -487,8 +487,8 @@ have no common fixpoint.
 
 The final plan rejects a marker owning a tensor RAW without a tensor wait, and
 one owning an LDS RAW without a dscnt wait. It also checks that two pure WAR
-barriers with no intervening tensor issue were not left
-mergeable.
+barriers with no LDS write between them (a tensor fill, or a DS store such as
+storeRemap's) were not left mergeable.
 
 ### Phase 3c — the discharge
 
@@ -624,7 +624,9 @@ else for (const GirHazardFenceOwner& owner : plan.byHazard[h].owners)
     addPotential(owner.anchor, owner.anchorNode.frame, owner.producerToAnchorGap);
 ```
 
-A same-wave hazard anchors on its consumer. A cross-agent hazard anchors on the
+A same-wave WAW between two DS stores gets no wait: one wave's DS instructions
+complete in the order they issue, and the scheduler edge fixes that order. Any
+other same-wave hazard anchors on its consumer. A cross-agent hazard anchors on the
 barrier that discharges it, resolved **by position** through `lastBarrierBefore`
 rather than by any fence-to-hazard table, so a barrier StinkyTofu placed itself
 anchors exactly like one it inherited. A cross-agent hazard with no barrier is a
