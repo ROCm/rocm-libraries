@@ -12,6 +12,12 @@ class ImportTests(unittest.TestCase):
 
     def test_public_exports(self):
         self.assertLessEqual(
-            {"__version__", "Tensor", "copy_from_numpy", "matmul"},
+            {
+                "__version__",
+                "Tensor",
+                "copy_from_numpy",
+                "scalar_component_type",
+                "matmul",
+            },
             set(hostnumerics.__all__),
         )
