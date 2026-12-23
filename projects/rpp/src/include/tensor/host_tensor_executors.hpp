@@ -834,18 +834,13 @@ RppStatus flip_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDes
                            Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
-RppStatus flip_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                 Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                 Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                                 Rpp32u* depthTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                 RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus flip_voxel_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp8u* dstPtr,
-                                 RpptGenericDescPtr dstGenericDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, Rpp32u* depthTensor,
-                                 RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus flip_voxel_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
+                                 RpptGenericDescPtr dstGenericDescPtr,
+                                 const Rpp32u* horizontalTensor, const Rpp32u* verticalTensor,
+                                 const Rpp32u* depthTensor, const RpptROI3D* roiGenericPtrSrc,
+                                 RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- remap --------------------
 

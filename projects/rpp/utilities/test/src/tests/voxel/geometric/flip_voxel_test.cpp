@@ -107,24 +107,19 @@ class FlipVoxelTest : public SkipListTest<VoxelWithParams<FlipVoxelParams>> {};
 
 TEST_P(FlipVoxelTest, Correctness) {
     const auto& p = GetParam();
-    // Skipped rather than failed: this case segfaults the whole test binary.
-    if (p.cfg.backend == RPP_HOST_BACKEND && p.cfg.dtype == DType::U8 && p.op.horizontal &&
-        p.cfg.roi == Roi::Partial)
-        GTEST_SKIP() << "HOST U8 flip_voxel reads past the start of the buffer and segfaults on a "
-                        "horizontal flip with a partial ROI";
-
-    dispatch_dtype<DType::U8, DType::F32>(
+    dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
         p.cfg.dtype, [&](auto tag) { run_flip_voxel<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// u8 -> u8 and f32 -> f32 are the op's only documented conversions.
+// The op moves values without converting them: each type maps to itself.
 INSTANTIATE_TEST_SUITE_P(
     Voxel_Geometric, FlipVoxelTest,
     ::testing::ValuesIn(voxel_with_params<FlipVoxelParams>(
-        make_voxel_configs({DType::U8, DType::F32},
-                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC3},
+        make_voxel_configs({DType::U8, DType::F16, DType::F32, DType::I8},
+                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC1,
+                            VoxelLayout::NDHWC3},
                            {Roi::Full, Roi::Partial}, {Roi3D::XYZWHD, Roi3D::LTFRBB},
-                           {presets::kDefaultVolume, presets::kTailVolume}),
+                           {presets::kDefaultVolume, presets::kTailVolume, presets::kSingleVolume}),
         {FlipVoxelParams{0, 0, 0}, FlipVoxelParams{1, 0, 0}, FlipVoxelParams{0, 1, 0},
          FlipVoxelParams{0, 0, 1}, FlipVoxelParams{1, 1, 0}, FlipVoxelParams{1, 0, 1},
          FlipVoxelParams{0, 1, 1}, FlipVoxelParams{1, 1, 1}})),

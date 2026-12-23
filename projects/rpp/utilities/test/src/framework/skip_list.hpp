@@ -134,19 +134,6 @@ inline constexpr const char* kSkipList[] = {
     "Voxel_Effects/GaussianNoiseVoxelNegativeTest.Negative/*_F32toF32_NCDHW1_FullRoi_XYZWHD_*",
     "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_FullRoi_LTFRBB_*",
     "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_2x3x10x19",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_LTFRBB_*",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h1_v0_d0",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h0_v1_d0",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h0_v0_d1",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h1_v1_d0",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h1_v0_d1",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h0_v1_d1",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_FullRoi_XYZWHD_2x3x10x19_h1_v1_d1",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_2x3x10x19_h0_v0_*",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_*_h1_v0_*",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_*_v1_*",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HOST_*_PartialRoi_*_h0_*_d1",
-    "Voxel_Geometric/FlipVoxelTest.Correctness/HOST_F32toF32_*_PartialRoi_*_h1_*_d1",
 };
 
 // GTest filter glob: '*' matches any run of characters, '?' matches one.

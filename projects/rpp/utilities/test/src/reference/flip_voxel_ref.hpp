@@ -51,8 +51,7 @@ Expression
 
 Per-type form
   A pure permutation of source elements. No arithmetic is performed, so there
-  is no rounding or clamping and every type is bit-exact (the op is documented
-  f32 -> f32 and u8 -> u8 only).
+  is no rounding or clamping and every type is bit-exact.
 */
 template <typename T>
 void flip_voxel_reference(const T* src, T* dst, const RpptGenericDesc& desc, const RpptROI3D* roi,

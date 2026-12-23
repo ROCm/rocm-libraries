@@ -402,24 +402,21 @@ RppStatus rppt_flip_voxel(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr,
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::FlipVoxelSpec>(views, handle.GetBatchSize()));
+    if (!horizontalTensor || !verticalTensor || !depthTensor) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtypes<rpp::FlipVoxelSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                const Rpp32u channels = srcGenericDescPtr->layout == RpptLayout::NCDHW
-                                            ? srcGenericDescPtr->dims[1]
-                                            : srcGenericDescPtr->dims[4];
-                return flip_voxel_host_tensor(
-                    src, srcGenericDescPtr, dst, dstGenericDescPtr, horizontalTensor,
-                    verticalTensor, depthTensor, roiGenericPtrSrc, roiType,
-                    get_layout_params(srcGenericDescPtr->layout, channels), handle);
+                return flip_voxel_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                              horizontalTensor, verticalTensor, depthTensor,
+                                              roiGenericPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_flip_voxel_tensor(
                     rpp::hip_ptr(src), srcGenericDescPtr, rpp::hip_ptr(dst), dstGenericDescPtr,
-                    roiGenericPtrSrc, horizontalTensor, verticalTensor, depthTensor, roiType,
+                    horizontalTensor, verticalTensor, depthTensor, roiGenericPtrSrc, roiType,
                     handle));
             });
     });

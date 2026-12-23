@@ -648,8 +648,8 @@ RppStatus hip_exec_flip_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
 template <typename T>
 RppStatus hip_exec_flip_voxel_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr, T* dstPtr,
                                      RpptGenericDescPtr dstGenericDescPtr,
-                                     RpptROI3DPtr roiGenericPtrSrc, Rpp32u* horizontalTensor,
-                                     Rpp32u* verticalTensor, Rpp32u* depthTensor,
+                                     const Rpp32u* horizontalTensor, const Rpp32u* verticalTensor,
+                                     const Rpp32u* depthTensor, const RpptROI3D* roiGenericPtrSrc,
                                      RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- remap --------------------

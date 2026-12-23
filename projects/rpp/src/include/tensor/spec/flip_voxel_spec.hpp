@@ -30,14 +30,9 @@ SOFTWARE.
 namespace rpp {
 
 struct FlipVoxelSpec {
-    static constexpr auto supported =
-        configs(config(src(DTypes{U8, F32}, Layouts{NCDHW, NDHWC}, NumDims{5}),
-                       dst(kSameDType, Layouts{NCDHW, NDHWC}, NumDims{5})));
-
-    static RppStatus check(const DescView* d) {
-        if (d[0].layout != d[1].layout) return RPP_ERROR_INVALID_ARGUMENTS;
-        return RPP_SUCCESS;
-    }
+    static constexpr auto supported = configs(
+        config(src(DTypes{U8, F16, F32, I8}, Layouts{NCDHW, NDHWC}, Channels{1, 3}, NumDims{5}),
+               dst(kSameDType, kSameLayout, kSameChannels, kSameNumDims)));
 };
 
 }  // namespace rpp

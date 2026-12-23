@@ -415,17 +415,16 @@ RppStatus rppt_crop_and_patch(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr sr
 
 /*! \brief Flip voxel augmentation on HIP/HOST backend
  * \details The flip voxel augmentation performs a mask-controlled horizontal/vertical/depth flip on
- * a generic 4D tensor. <br> Support added for f32 -> f32 and u8 -> u8 dataypes.
- * \image html input150x150x4.gif "Sample Input"
- * \image html geometric_augmentations_flip_150x150x4.gif "Sample Output"
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory
- * (for HOST backend) \param [in] srcGenericDescPtr source tensor descriptor (Restrictions - numDims
- * = 5, offsetInBytes
- * >= 0, dataType = U8/F32, layout = NCDHW/NDHWC, c = 1/3)
+ * a generic 4D tensor. <br> Support added for u8 -> u8, f16 -> f16, f32 -> f32 and i8 -> i8
+ * dataypes. \image html input150x150x4.gif "Sample Input" \image html
+ * geometric_augmentations_flip_150x150x4.gif "Sample Output" \param [in] srcPtr source tensor in
+ * HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in] srcGenericDescPtr
+ * source tensor descriptor (Restrictions - numDims = 5, offsetInBytes
+ * >= 0, dataType = U8/F16/F32/I8, layout = NCDHW/NDHWC, c = 1/3)
  * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST
  * backend)
  * \param [in] dstGenericDescPtr destination tensor descriptor (Restrictions - numDims = 5,
- * offsetInBytes >= 0, dataType = U8/F32, layout = NCDHW/NDHWC, c = 1/3)
+ * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCDHW/NDHWC, c = 1/3)
  * \param [in] horizontalTensor horizontal flag values to set horizontal flip on/off (1D tensor in
  * pinned / HIP memory (for HIP backend) or HOST memory (for HOST backend), of size batchSize, with
  * horizontalTensor[i] = 0/1)
