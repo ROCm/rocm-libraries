@@ -53,12 +53,26 @@ inline int depth_tap_capacity(const ConvParams& par)
 }
 
 // Whether output plane od reads an input plane through depth tap i, and which (u).
-__device__ __forceinline__ bool depth_tap_input(int od, int i, const DepthParams& dp, int& u)
+__host__ __device__ __forceinline__ bool
+depth_tap_input(int od, int i, const DepthParams& dp, int& u)
 {
     const int v = od * dp.stride - dp.pad + i * dp.dilation;
     // Scalar division is slow and ups is almost always 1 or 2.
     u = dp.ups == 1 ? v : dp.ups == 2 ? v >> 1 : v / dp.ups;
     return i < dp.kd && v >= 0 && u * dp.ups == v && u < dp.d_in;
+}
+
+// Live depth taps summed over the output planes of one image.
+inline int live_depth_taps(const DepthParams& dp)
+{
+    int taps = 0;
+    for(int od = 0; od < dp.d_out; ++od)
+        for(int i = 0; i < dp.kd; ++i)
+        {
+            int u;
+            taps += depth_tap_input(od, i, dp, u);
+        }
+    return taps;
 }
 
 // The depth taps that reach one output plane, live ones packed to the front.
@@ -133,7 +147,7 @@ struct WgradDepthBlock
     bool live       = true;
 };
 
-__device__ __forceinline__ WgradDepthBlock wgrad_depth_block(int z, const DepthParams& dp)
+__host__ __device__ __forceinline__ WgradDepthBlock wgrad_depth_block(int z, const DepthParams& dp)
 {
     if(dp.kd == 1 && dp.d_in == 1 && dp.d_out == 1 && dp.pad == 0)
         return {0, z, z, true};
