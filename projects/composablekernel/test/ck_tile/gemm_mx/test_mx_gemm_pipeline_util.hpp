@@ -130,6 +130,7 @@ inline void fill_pk_fp4_uniform(ck_tile::pk_fp4_t* ptr,
 enum struct MxGemmPipelineType
 {
     CompTDMV1,
+    CompTDMV1CShuffle, // comp_tdm_v1 with the CShuffle epilogue (D tensors)
     CompTDMV2,
     CompTDMV3,         // comp_tdm_v3 with the TDM epilogue
     CompTDMV3CShuffle, // comp_tdm_v3 with the CShuffle epilogue (split-K)
@@ -148,6 +149,12 @@ struct MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV1, Problem>
     using pipeline      = ck_tile::GemmPipelineAgBgCrCompTDMV1<Problem>;
 
     static constexpr auto GetName() { return "GemmPipelineAgBgCrCompTDMV1"; }
+};
+
+template <typename Problem>
+struct MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV1CShuffle, Problem>
+    : MxGemmPipelineTypeSelector<MxGemmPipelineType::CompTDMV1, Problem>
+{
 };
 
 template <typename Problem>
@@ -213,6 +220,12 @@ template <typename Problem>
 struct MxGemmEpilogueTypeSelector<MxGemmPipelineType::CompTDMV1, Problem, false>
 {
     using epilogue = ck_tile::TdmEpilogue<Problem>;
+};
+
+template <typename Problem>
+struct MxGemmEpilogueTypeSelector<MxGemmPipelineType::CompTDMV1CShuffle, Problem, false>
+{
+    using epilogue = ck_tile::CShuffleEpilogue<Problem>;
 };
 
 template <typename Problem>
@@ -309,8 +322,15 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     using AComputeDataType = ADataType;
     using BComputeDataType = BDataType;
 
-    using DsLayout   = ck_tile::tuple<>;
-    using DsDataType = ck_tile::tuple<>;
+    // Slot 19 (std::true_type): a D tensor of C's type and layout, which the epilogue adds to
+    // A * B (element_wise::Add). Slots 16 to 18 must then be given.
+    static constexpr bool WithD =
+        ck_tile::tuple_element_or_default_t<Tuple, 19, std::false_type>::value;
+    static constexpr ck_tile::index_t NumDTensor = WithD ? 1 : 0;
+    using DsLayout   = std::conditional_t<WithD, ck_tile::tuple<CLayout>, ck_tile::tuple<>>;
+    using DsDataType = std::conditional_t<WithD, ck_tile::tuple<CDataType>, ck_tile::tuple<>>;
+    using CDElementwise =
+        std::conditional_t<WithD, ck_tile::element_wise::Add, ck_tile::element_wise::PassThrough>;
 
     static constexpr bool Persistent = false;
     static constexpr bool ClusterLaunch =
@@ -334,7 +354,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     // With CheckOnly, returns IsSupportedArgument without launching, so the args may hold null
     // pointers. Otherwise launches, throwing if the kernel rejects the args, and returns true.
     template <bool PadM, bool PadN, bool PadK, bool Preshuffle, bool CheckOnly = false>
-    bool invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, 0>& args,
+    bool invoke_mx_gemm(const ck_tile::MxGemmHostArgs<1, 1, NumDTensor>& args,
                         const ck_tile::stream_config& s)
     {
         // if cluster launch is enabled, set cluster dim to 2x2x1
@@ -426,7 +446,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                                              CDataType,
                                              DsLayout,
                                              CLayout,
-                                             ck_tile::element_wise::PassThrough,
+                                             CDElementwise,
                                              TilePartitioner::MPerBlock,
                                              TilePartitioner::NPerBlock,
                                              M_Warp,
@@ -445,7 +465,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                 CDataType,
                 DsLayout,
                 CLayout,
-                ck_tile::element_wise::PassThrough,
+                CDElementwise,
                 TilePartitioner::MPerBlock,
                 TilePartitioner::NPerBlock,
                 M_Warp,
@@ -461,9 +481,10 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                 DoubleSmemBuffer,   /*DoubleSmemBuffer*/
                 AComputeDataType,   /*AComputeDataType_*/
                 BComputeDataType,   /*BComputeDataType_*/
-                // comp_tdm_v3's C tile is not in the packed MX
-                // iteration order (its block GEMM does not pack)
-                !preshuffle && PipelineType != MxGemmPipelineType::CompTDMV3CShuffle>>;
+                // comp_tdm_v1's and comp_tdm_v3's C tiles are not in the packed MX
+                // iteration order (the TDM epilogue does not read TilesPacked)
+                !preshuffle && PipelineType != MxGemmPipelineType::CompTDMV1CShuffle &&
+                    PipelineType != MxGemmPipelineType::CompTDMV3CShuffle>>;
 
         using GemmEpilogue = typename MxGemmEpilogueTypeSelector<PipelineType,
                                                                  GemmEpilogueProblem,
@@ -537,6 +558,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
                                                 std::is_same_v<AScaleDataType, ck_tile::e8m0_t> &&
                                                 std::is_same_v<BScaleDataType, ck_tile::e8m0_t>;
         if constexpr(PipelineType == MxGemmPipelineType::CompTDMV1 ||
+                     PipelineType == MxGemmPipelineType::CompTDMV1CShuffle ||
                      PipelineType == MxGemmPipelineType::CompTDMV2 ||
                      PipelineType == MxGemmPipelineType::CompTDMV3 ||
                      PipelineType == MxGemmPipelineType::CompTDMV3CShuffle)
@@ -548,8 +570,9 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             }
         }
         // for TDM it's used tdm_epilogue which don't support split-k (comp_tdm_v3 with the
-        // CShuffle epilogue does)
+        // CShuffle epilogue does; comp_tdm_v1's loads are not clipped to a split's K range)
         if constexpr(PipelineType == MxGemmPipelineType::CompTDMV1 ||
+                     PipelineType == MxGemmPipelineType::CompTDMV1CShuffle ||
                      PipelineType == MxGemmPipelineType::CompTDMV2 ||
                      PipelineType == MxGemmPipelineType::CompTDMV3 ||
                      std::is_same_v<ALayout, ck_tile::tensor_layout::gemm::ColumnMajor> ||
@@ -563,6 +586,19 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             // Otherwise, use k_batch = 1 and 2
             k_batches_ = {1, 2};
         }
+        // The epilogue would add D to every split's partial result.
+        if constexpr(WithD)
+        {
+            k_batches_ = {1};
+        }
+    }
+
+    // D has C's layout, so its strides are C's.
+    static std::array<ck_tile::index_t, NumDTensor> ds_strides(const ck_tile::index_t stride_C)
+    {
+        std::array<ck_tile::index_t, NumDTensor> strides{};
+        strides.fill(stride_C);
+        return strides;
     }
 
     template <bool PadM       = MxGemmPipelineDefaultParams<PipelineType>::PadM,
@@ -604,20 +640,20 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         const index_t stride_B = get_default_stride(K, N, 0, is_row_major(BLayout{}));
         const index_t stride_C = get_default_stride(M, N, 0, is_row_major(CLayout{}));
 
-        const MxGemmHostArgs<1, 1, 0> args({nullptr},
-                                           {nullptr},
-                                           {nullptr},
-                                           {nullptr},
-                                           {},
-                                           nullptr,
-                                           kbatch,
-                                           M,
-                                           N,
-                                           K,
-                                           {stride_A},
-                                           {stride_B},
-                                           {},
-                                           stride_C);
+        const MxGemmHostArgs<1, 1, NumDTensor> args({nullptr},
+                                                    {nullptr},
+                                                    {nullptr},
+                                                    {nullptr},
+                                                    std::array<const void*, NumDTensor>{},
+                                                    nullptr,
+                                                    kbatch,
+                                                    M,
+                                                    N,
+                                                    K,
+                                                    {stride_A},
+                                                    {stride_B},
+                                                    ds_strides(stride_C),
+                                                    stride_C);
         return invoke_mx_gemm<PadM, PadN, PadK, Preshuffle, true>(args,
                                                                   stream_config{nullptr, false});
     }
@@ -656,6 +692,15 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             host_tensor_descriptor(K, N, stride_B, is_row_major(BLayout{})));
         HostTensor<CDataType> c_m_n_dev_result(
             host_tensor_descriptor(M, N, stride_C, is_row_major(CLayout{})));
+        // D (with WithD): integers, exact in fp16 and bf16, large enough that a D read from
+        // another tile's rows exceeds the tolerance. One unused element otherwise.
+        HostTensor<CDataType> d_m_n(
+            WithD ? host_tensor_descriptor(M, N, stride_C, is_row_major(CLayout{}))
+                  : host_tensor_descriptor(1, 1, 1, is_row_major(CLayout{})));
+        if constexpr(WithD)
+        {
+            FillUniformDistributionIntegerValue<CDataType>{-100, 100, 11945}(d_m_n);
+        }
 
         // Create host tensors for scale_a and scale_b
         // scale_a: (scale_padded_M, num_scale_k) row-major
@@ -837,6 +882,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         // Allocate device memory
         DeviceMem a_m_k_dev_buf(a_m_k.get_element_space_size_in_bytes());
         DeviceMem c_m_n_dev_buf(c_m_n_dev_result.get_element_space_size_in_bytes());
+        DeviceMem d_m_n_dev_buf(d_m_n.get_element_space_size_in_bytes());
         DeviceMem scale_a_dev_buf(scale_a_shuffled.get_element_space_size_in_bytes());
         DeviceMem scale_b_dev_buf(scale_b_shuffled.get_element_space_size_in_bytes());
 
@@ -844,6 +890,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         a_m_k_dev_buf.ToDevice(a_m_k.data());
         c_m_n_dev_buf.SetZero();
         c_m_n_dev_result.SetZero();
+        d_m_n_dev_buf.ToDevice(d_m_n.data());
         scale_a_dev_buf.ToDevice(scale_a_shuffled.data());
         scale_b_dev_buf.ToDevice(scale_b_shuffled.data());
 
@@ -870,12 +917,17 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
         b_k_n_dev_buf.ToDevice(b_host_for_dev.data());
 
         // Create MxGemmHostArgs
-        ck_tile::MxGemmHostArgs<1, 1, 0> args(
+        std::array<const void*, NumDTensor> ds_ptr{};
+        if constexpr(WithD)
+        {
+            ds_ptr[0] = d_m_n_dev_buf.GetDeviceBuffer();
+        }
+        ck_tile::MxGemmHostArgs<1, 1, NumDTensor> args(
             {static_cast<const void*>(a_m_k_dev_buf.GetDeviceBuffer())},
             {static_cast<const void*>(scale_a_dev_buf.GetDeviceBuffer())},
             {static_cast<const void*>(b_k_n_dev_buf.GetDeviceBuffer())},
             {static_cast<const void*>(scale_b_dev_buf.GetDeviceBuffer())},
-            {},
+            ds_ptr,
             c_m_n_dev_buf.GetDeviceBuffer(),
             kbatch,
             M,
@@ -883,7 +935,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             K,
             {stride_A},
             {stride_B},
-            {},
+            ds_strides(stride_C),
             stride_C);
 
         invoke_mx_gemm<PadM, PadN, PadK, Preshuffle>(args, stream_config{nullptr, false});
@@ -923,17 +975,43 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
             host_tensor_descriptor(M, N, stride_C, is_row_major(CLayout{})));
         c_m_n_host_ref.SetZero();
 
-        reference_mx_gemm<ADataType,
-                          BDataType,
-                          AScaleDataType,
-                          BScaleDataType,
-                          AccDataType,
-                          CDataType>(
-            a_m_k, b_k_n, c_m_n_host_ref, scale_a_ref, scale_b_ref, ScaleBlockSize);
+        if constexpr(WithD)
+        {
+            // The epilogue adds D to the accumulator and rounds the sum once.
+            HostTensor<AccDataType> acc_m_n(
+                host_tensor_descriptor(M, N, stride_C, is_row_major(CLayout{})));
+            acc_m_n.SetZero();
+            reference_mx_gemm<ADataType,
+                              BDataType,
+                              AScaleDataType,
+                              BScaleDataType,
+                              AccDataType,
+                              AccDataType>(
+                a_m_k, b_k_n, acc_m_n, scale_a_ref, scale_b_ref, ScaleBlockSize);
+            for(int m = 0; m < M; ++m)
+            {
+                for(int n = 0; n < N; ++n)
+                {
+                    c_m_n_host_ref(m, n) = type_convert<CDataType>(
+                        acc_m_n(m, n) + type_convert<AccDataType>(d_m_n(m, n)));
+                }
+            }
+        }
+        else
+        {
+            reference_mx_gemm<ADataType,
+                              BDataType,
+                              AScaleDataType,
+                              BScaleDataType,
+                              AccDataType,
+                              CDataType>(
+                a_m_k, b_k_n, c_m_n_host_ref, scale_a_ref, scale_b_ref, ScaleBlockSize);
+        }
 
         const auto rtol_atol = [&] {
             if constexpr(use_derived_mx_tolerance())
             {
+                static_assert(!WithD, "the derived MX tolerance does not cover D");
                 const double s_max =
                     mx_test::mx_sum_abs_max(a_m_k, b_k_n, scale_a_ref, scale_b_ref, ScaleBlockSize);
                 // A zero S_max means a zero reference and a zero tolerance, which an untouched
@@ -970,6 +1048,7 @@ class TestCkTileMxGemmPipeline : public ::testing::Test
     template <bool PadN = false>
     void RunAllGpu(const int M, const int N, const int K, const int kbatch = 1)
     {
+        static_assert(!WithD, "RunAllGpu has no D tensor");
         if constexpr(!Derived::check_data_type())
             return;
 

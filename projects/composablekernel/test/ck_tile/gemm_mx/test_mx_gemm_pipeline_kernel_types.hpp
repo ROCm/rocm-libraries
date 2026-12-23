@@ -16,6 +16,8 @@ using Row = ck_tile::tensor_layout::gemm::RowMajor;
 using Col = ck_tile::tensor_layout::gemm::ColumnMajor;
 
 using CompTDMV1 = ck_tile::integral_constant<MxGemmPipelineType, MxGemmPipelineType::CompTDMV1>;
+using CompTDMV1CShuffle =
+    ck_tile::integral_constant<MxGemmPipelineType, MxGemmPipelineType::CompTDMV1CShuffle>;
 using CompTDMV2 = ck_tile::integral_constant<MxGemmPipelineType, MxGemmPipelineType::CompTDMV2>;
 using CompTDMV3 = ck_tile::integral_constant<MxGemmPipelineType, MxGemmPipelineType::CompTDMV3>;
 using CompTDMV3CShuffle =
@@ -118,6 +120,20 @@ using KernelTypesMxGemmTdmV3 = ::testing::Types<
     std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,        I64,         I64,          I128,       I16,        I16,        CompTDMV3CShuffle,  I32>,
     std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,       I256,        I256,          I256,       I32,        I32,        CompTDMV3,          I32, std::false_type, ClusterDisable, Warps4x4>,
     std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,       I256,        I256,          I256,       I32,        I32,        CompTDMV3,          I32, std::false_type, ClusterEnable,  Warps4x4>
+>;
+
+// A D tensor of C's type and layout (slot 19) that the CShuffle epilogue adds to A * B. With
+// row-major A and C, MxGemmKernel shifts the A, D and C base pointers to each M tile; with
+// column-major A (and row-major B, the layout of a grouped wgrad), it does not. fp32 C is the
+// accumulation of a wgrad into fp32 main gradients. The 16x16 rows use the non-cluster 16x16
+// scale32 E8M0 path, which also runs on asic revision 0; the 32x32 rows are skipped there.
+using KernelTypesMxGemmTdmDs = ::testing::Types<
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,        I64,         I64,          I128,       I16,        I16,        CompTDMV3CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>,
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,        I64,         I64,          I128,       I16,        I16,        CompTDMV1CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>,
+    std::tuple<    Col,     Row,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,        I64,         I64,          I128,       I16,        I16,        CompTDMV1CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>,
+    std::tuple<    Col,     Row,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F32,        I64,         I64,          I128,       I16,        I16,        CompTDMV1CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>,
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,      BF16,        I64,         I64,          I128,       I32,        I32,        CompTDMV1CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>,
+    std::tuple<    Col,     Row,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F32,        I64,         I64,          I128,       I32,        I32,        CompTDMV1CShuffle,  I32, std::false_type, ClusterDisable, Warps2x2, std::true_type>
 >;
 
 // FP6 (E2M3) on the TDM pipelines, one row per C type and pipeline. All rows use the one
