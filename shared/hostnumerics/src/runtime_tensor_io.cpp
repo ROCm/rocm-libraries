@@ -25,6 +25,17 @@ RuntimeStoreFunction<Accumulator> runtimeStoreFunction(ScalarType type) {
     });
 }
 
+template <typename Accumulator>
+auto RuntimeQuantizer<Accumulator>::roundFunction(ScalarType type) -> Round {
+    // The encoded value is already a complete scalar code, including for packed formats.
+    return visitScalarType(type, []<typename Tag>() -> Round {
+        return [](Accumulator value) {
+            const auto code = encodeCheckedScalarCode<Tag>(value, operationStoreOptions(Tag::type));
+            return decodeScalarCode<Tag, Accumulator>(code, operationLoadOptions());
+        };
+    });
+}
+
 template RuntimeLoadFunction<float> runtimeLoadFunction(ScalarType);
 template RuntimeLoadFunction<double> runtimeLoadFunction(ScalarType);
 template RuntimeLoadFunction<std::complex<float>> runtimeLoadFunction(ScalarType);
@@ -39,4 +50,10 @@ template RuntimeStoreFunction<std::complex<float>> runtimeStoreFunction(ScalarTy
 template RuntimeStoreFunction<std::complex<double>> runtimeStoreFunction(ScalarType);
 template RuntimeStoreFunction<int32_t> runtimeStoreFunction(ScalarType);
 template RuntimeStoreFunction<uint64_t> runtimeStoreFunction(ScalarType);
+
+template class RuntimeQuantizer<float>;
+template class RuntimeQuantizer<double>;
+template class RuntimeQuantizer<std::complex<float>>;
+template class RuntimeQuantizer<std::complex<double>>;
+template class RuntimeQuantizer<int32_t>;
 }  // namespace roc::hostnumerics::detail

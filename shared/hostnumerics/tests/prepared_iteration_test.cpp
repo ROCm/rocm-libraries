@@ -26,13 +26,15 @@ TEST(PreparedIteration, ScalarCodecsAgreeWithCheckedAccessForEveryType) {
         Tensor checked(type, layout), prepared(type, layout);
         const detail::RuntimeTensorWriter<double> writer(prepared);
         const detail::RuntimeTensorReader<double> reader(prepared);
+        const detail::RuntimeQuantizer<double> quantize(type);
         for (size_t row = 0; row < 2; ++row)
             for (size_t column = 0; column < 3; ++column) {
-                const double number = static_cast<double>(row + column);
+                const double number = static_cast<double>(row + column) * 1.125;
                 checked.storeFrom({row, column}, number, truncateAndWrap);
                 writer.store({row, column}, number);
-                EXPECT_EQ(reader({row, column}),
-                          checked.loadAs<double>({row, column}, truncateAndWrap));
+                const auto expected = checked.loadAs<double>({row, column}, truncateAndWrap);
+                EXPECT_EQ(reader({row, column}), expected);
+                EXPECT_EQ(quantize(number), expected);
             }
         EXPECT_TRUE(std::equal(checked.rawEncodedBackingStorage().begin(),
                                checked.rawEncodedBackingStorage().end(),
