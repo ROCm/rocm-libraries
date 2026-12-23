@@ -134,7 +134,7 @@ void testTensorConversions() {
                 int4.loadAs<int32_t>({4}, truncateAndWrap) == 7,
             "Int4 packed codec mismatch.");
 
-    // The second and fourth Float6 elements cross byte boundaries.
+    // The second and third Float6 elements cross byte boundaries.
     Tensor float6(ScalarType::Float6E3M2, Shape{4});
     float6.storeFrom({0}, -6.0f, truncateAndWrap);
     float6.storeFrom({1}, -1.0f, truncateAndWrap);
@@ -146,6 +146,13 @@ void testTensorConversions() {
                 float6.loadAs<float>({2}, truncateAndWrap) == 1.0f &&
                 float6.loadAs<float>({3}, truncateAndWrap) == 6.0f,
             "Float6 cross-byte codec mismatch.");
+
+    const Tensor swapped = float6.deepCopy();
+    swapped.shareStorageWithLayout(Layout(Shape{2}, {1}, 1))
+        .copyLogicalElementsFrom(float6.shareStorageWithLayout(Layout(Shape{2}, {-1}, 2)));
+    const std::array expectedSwap{-6.0f, 1.0f, -1.0f, 6.0f};
+    for (size_t i = 0; i < expectedSwap.size(); ++i)
+        EXPECT_EQ(swapped.loadAs<float>({i}, truncateAndWrap), expectedSwap[i]);
 
     Tensor fp4(ScalarType::Float4E2M1, Shape{4});
     fp4.storeFrom({0}, -6.0f, truncateAndWrap);

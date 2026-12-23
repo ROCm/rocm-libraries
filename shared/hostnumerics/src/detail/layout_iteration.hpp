@@ -12,7 +12,6 @@
 #include <span>
 #include <stdexcept>
 #include <tuple>
-#include <type_traits>
 
 #include <roc/hostnumerics/detail/layout_offset.hpp>
 #include <roc/hostnumerics/layout.hpp>
@@ -72,6 +71,27 @@ const Shape& traversalShape(const std::array<const Layout*, N>& layouts) {
     return shape;
 }
 
+// Compute the origins together, with coordinates outside the given axes set to zero.
+template <size_t N>
+std::array<StridedOffsets, N> runOrigins(const std::array<const Layout*, N>& layouts,
+                                         std::span<const size_t> axes, size_t index) {
+    std::array<StridedOffsets, N> offsets{};
+    for (size_t i = 0; i < N; ++i) offsets[i].base = layouts[i]->offset();
+    const auto dimensions = layouts.front()->shape().dimensions();
+    for (size_t position = axes.size(); position > 0 && index != 0; --position) {
+        const size_t axis = axes[position - 1];
+        size_t coordinate = index;
+        if (position > 1) {
+            coordinate %= dimensions[axis];
+            index /= dimensions[axis];
+        }
+        for (size_t i = 0; i < N; ++i)
+            offsets[i].base =
+                StridedOffsets{offsets[i].base, layouts[i]->strides()[axis]}[coordinate];
+    }
+    return offsets;
+}
+
 // Fold adjacent axes as long as every layout walks them with a constant stride.
 // This includes reversed views, broadcasts and any number of singleton axes.
 template <size_t N, typename Function>
@@ -106,21 +126,9 @@ void forEachOffsetRun(const std::array<const Layout*, N>& layouts, const Permuta
         const size_t first = range.start() + visited * step;
         const size_t inner = first % innerSize;
         const size_t count = std::min(total - visited, 1 + (innerSize - 1 - inner) / step);
-        size_t outer = first / innerSize;
-        using Unsigned = std::make_unsigned_t<ptrdiff_t>;
-        std::array<Unsigned, N> bases;
-        for (size_t i = 0; i < N; ++i) bases[i] = static_cast<Unsigned>(layouts[i]->offset());
-        for (size_t position = outerRank; position > 0; --position) {
-            const size_t axis = order[position - 1];
-            const size_t coordinate = outer % dimensions[axis];
-            outer /= dimensions[axis];
-            for (size_t i = 0; i < N; ++i)
-                bases[i] += static_cast<Unsigned>(coordinate) *
-                            static_cast<Unsigned>(layouts[i]->strides()[axis]);
-        }
-        std::array<StridedOffsets, N> offsets;
+        auto offsets = runOrigins(layouts, order.entries().first(outerRank), first / innerSize);
         for (size_t i = 0; i < N; ++i) {
-            const StridedOffsets row{static_cast<ptrdiff_t>(bases[i]), strides[i]};
+            const StridedOffsets row{offsets[i].base, strides[i]};
             const ptrdiff_t base = row[inner];
             // A large step may exceed PTRDIFF_MAX even when both offsets are zero.
             const ptrdiff_t stride = count > 1 && step != 1 ? row[inner + step] - base : row.stride;

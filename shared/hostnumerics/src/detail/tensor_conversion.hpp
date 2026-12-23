@@ -9,7 +9,13 @@
 
 #include <roc/hostnumerics/tensor.hpp>
 
+#include "index_iteration.hpp"
+
 namespace roc::hostnumerics::detail {
+using CopyConvertedRangeFunction = void (*)(std::span<const std::byte>, StridedOffsets,
+                                            std::span<std::byte>, StridedOffsets, size_t,
+                                            const ScalarConversionOptions&);
+
 // Canonical implementation plan for elementwise Tensor copies and conversions.
 // Tensor owns the public NumPy-like allocation API; internal consumers may execute
 // independent plan blocks in parallel without reimplementing traversal or codecs.
@@ -27,12 +33,6 @@ class TensorConversion {
     void copyAll() const;
 
    private:
-    using CopyRangeFunction = void (*)(std::span<const std::byte> sourceStorage,
-                                       ptrdiff_t sourceOffset, ptrdiff_t sourceStride,
-                                       std::span<std::byte> destinationStorage,
-                                       ptrdiff_t destinationOffset, ptrdiff_t destinationStride,
-                                       size_t count, const ScalarConversionOptions& options);
-
     enum class Traversal {
         Linear,
         TiledMatrix,
@@ -42,7 +42,7 @@ class TensorConversion {
     Tensor m_source;
     Tensor m_destination;
     ScalarConversionOptions m_options;
-    CopyRangeFunction m_copyRange = nullptr;
+    CopyConvertedRangeFunction m_copyRange = nullptr;
     Traversal m_traversal = Traversal::General;
     std::optional<Permutation> m_indexOrder;
     bool m_sourceFirstDimensionFastest = false;
