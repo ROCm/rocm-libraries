@@ -284,6 +284,21 @@ def test_check_unambiguous_refuses_a_tuple_another_pack_holds():
         common.check_unambiguous(mine + mine, collections.Counter(()), ued)
 
 
+def test_wgrad_knob_tuples_are_per_dtype():
+    """A wgrad ig run checks a label's knob tuple against the bundle's other packs, the
+    other dtype's ig pack among them: mirrored labels share every knob, so the tuple
+    carries the dtype (as bundle_tuples keys it) or a second-dtype run drops them all.
+    """
+    import make_conv_implicit_label_kdp as tool
+
+    knobs = ["tile_m", "split_k"]
+    bf16 = {"dtype": "bf16", "tile_m": 128, "split_k": 2}
+    taken = {tool.knob_tuple(bf16, knobs)}
+    assert tool.knob_tuple(dict(bf16, dtype="fp16"), knobs) not in taken
+    assert tool.knob_tuple(dict(bf16), knobs) in taken
+    assert tool.knob_tuple(dict(bf16, tile_m=64), knobs) not in taken
+
+
 def test_a_rerun_appends_a_new_label_and_keeps_every_other(rocke, tmp_path, capsys):
     """Dropping a label and adding it back puts it last with the next free ordinal of
     its knob tuple; every other instance keeps its ordinal and place."""

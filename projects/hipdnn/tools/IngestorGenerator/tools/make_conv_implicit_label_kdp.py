@@ -102,6 +102,15 @@ def bundle_kernels(bundle: Path, own=()):
             yield k
 
 
+def knob_tuple(fields: dict, knobs) -> tuple:
+    """A wgrad kernel's enrolled knob tuple: its dtype, then its ``knobs`` (the UED's)
+    values. Keyed by dtype as conv_label_kdp_common.bundle_tuples keys them: the engine
+    matches a kernel's dtype to the graph's first, so another dtype's pack (this bundle's
+    other ig pack, whose mirrored labels share every knob) takes no tuple of this run.
+    """
+    return (fields.get("dtype"),) + tuple(fields.get(n) for n in knobs)
+
+
 def ints(spec):
     return {k: (int(v) if isinstance(v, bool) else v) for k, v in spec.items()}
 
@@ -215,7 +224,7 @@ def main(argv=None) -> int:
     others = list(bundle_kernels(bundle, own))
     shipped = {k["metadata"].get("instance_id") for k in others}
     ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
-    his_tuples = {tuple(k["metadata"].get(n) for n in ued) for k in others}
+    his_tuples = {knob_tuple(k["metadata"], ued) for k in others}
     kept = _native.Kept(
         [path, sk_path], "block_q", renumber=a.renumber or d == "wgrad", key=kernel_key
     )
@@ -259,7 +268,7 @@ def main(argv=None) -> int:
             if spec.instance_id in shipped:
                 dropped.append((label, "shipped already"))
                 continue
-            tup = tuple(sd.get(n) for n in ued)
+            tup = knob_tuple(sd, ued)
             if tup in his_tuples:
                 dropped.append((label, "enrolled knob tuple taken"))
                 continue
