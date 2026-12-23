@@ -207,6 +207,15 @@ def knob_names(ued: dict, ordinal_field: str):
     return ("dtype", *[k for k in ued["knobs"] if k != ordinal_field])
 
 
+def enrolled_tuple(meta: dict, ued: dict, default: dict | None = None) -> tuple:
+    """The whole enrolled tuple of one descriptor's metadata: dtype, the UED knobs and
+    the baked capabilities (``CAPS``). Two kernels whose capabilities differ never serve
+    one graph, so only equal tuples can be ambiguous. A missing field takes ``default``'s
+    value (the KMD defaults) when given."""
+    default = default or {}
+    return tuple(meta.get(n, default.get(n)) for n in ("dtype", *ued["knobs"], *CAPS))
+
+
 def bundle_tuples(bundle: Path, kmd: dict, ued: dict, ordinal_field: str, skip):
     """What the bundle's packs but those whose file name ``skip`` accepts enroll.
 
@@ -217,7 +226,6 @@ def bundle_tuples(bundle: Path, kmd: dict, ued: dict, ordinal_field: str, skip):
     KMD default."""
     default = {f["name"]: f.get("default_value") for f in kmd["fields"]}
     base_names = knob_names(ued, ordinal_field)
-    full_names = ("dtype", *ued["knobs"], *CAPS)
     taken, full = {}, collections.Counter()
     for path in sorted(Path(bundle).rglob("*.kdp.json")):
         if skip(path.name):
@@ -229,7 +237,7 @@ def bundle_tuples(bundle: Path, kmd: dict, ued: dict, ordinal_field: str, skip):
             taken.setdefault(tuple(get(n) for n in base_names), set()).add(
                 ordinal if isinstance(ordinal, int) else 0
             )
-            full[tuple(get(n) for n in full_names)] += 1
+            full[enrolled_tuple(meta, ued, default)] += 1
     return taken, full
 
 
@@ -237,8 +245,7 @@ def check_unambiguous(entries, others, ued: dict) -> None:
     """Refuse entries (metadata dicts) whose whole enrolled tuple, capabilities included,
     another entry of the run or of ``others`` (``bundle_tuples``' ``full``) also holds.
     """
-    names = ("dtype", *ued["knobs"], *CAPS)
-    mine = collections.Counter(tuple(m.get(n) for n in names) for m in entries)
+    mine = collections.Counter(enrolled_tuple(m, ued) for m in entries)
     clash = [t for t, n in mine.items() if n + others.get(t, 0) > 1]
     if clash:
         raise SystemExit(

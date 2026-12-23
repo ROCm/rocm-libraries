@@ -152,11 +152,8 @@ def main(argv=None) -> int:
     same_spec = set()
 
     def enrolled(meta):
-        """The enrolled knob tuple, with the baked capabilities: two kernels whose
-        capabilities differ never serve one graph, so only equal ones can be ambiguous.
-        """
-        names = ["dtype", *ued["knobs"], *CAPS]
-        return tuple(meta.get(n, kmd_default.get(n)) for n in names)
+        """The enrolled tuple, the formula ``bundle_tuples`` counts with."""
+        return _native.enrolled_tuple(meta, ued, kmd_default)
 
     def spec_key(meta):
         """Every KMD field but instance_id (defaults filled): two instances equal here are
