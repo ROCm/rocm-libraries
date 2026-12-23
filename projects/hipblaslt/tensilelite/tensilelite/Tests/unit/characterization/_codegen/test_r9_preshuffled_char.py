@@ -473,11 +473,12 @@ def test_r9_stream_k_start_offset_scales_by_rows_per_block():
     assert StreamK._preShuffleRows(_streamk_kernel(), "A") == 1
 
 
-def test_r9_stream_k_start_offset_is_unscaled_off_the_subtile_path():
-    """Classic swizzle steps one row per K window, so its start is not scaled.
+def test_r9_stream_k_start_offset_scales_for_the_classic_swizzle_too():
+    """The classic (DirectToVgpr) swizzle also steps MatrixInstM rows per K window.
 
-    gfx942 ships f16 and f8 swizzle-A solutions that are not subtile kernels;
-    scaling their StreamK start would move them off their own range.
+    Its unroll loop advances the SRD by ``DepthU * MatrixInstM`` (``mi_dim`` in
+    GSU.graIncrements), so a StreamK range that starts mid-tile has to start
+    from the same scale, as on the subtile path.
     """
     from tensilelite.Components.StreamK import StreamK
 
@@ -485,7 +486,21 @@ def test_r9_stream_k_start_offset_is_unscaled_off_the_subtile_path():
         kernel = _streamk_kernel(swizzleA=True)
         kernel["ProblemType"].pop(off, None)
         kernel.pop(off, None)
-        assert StreamK._preShuffleRows(kernel, "A") == 1, off
+        assert StreamK._preShuffleRows(kernel, "A") == kernel["MatrixInstM"], off
+
+
+def test_r9_stream_k_start_offset_is_unscaled_for_swizzled_tdm():
+    """Swizzled-TDM keeps an unscaled start.
+
+    Its StreamKLocalStart * GlobalReadIncs K offset is applied to the TDM
+    descriptor address, and GlobalReadIncs already carries the MI factor.
+    """
+    from tensilelite.Components.StreamK import StreamK
+
+    kernel = _streamk_kernel(swizzleA=True)
+    kernel.pop("UseSubtileImpl", None)
+    kernel["TDMInst"] = 0x01
+    assert StreamK._preShuffleRows(kernel, "A") == 1
 
 
 def test_r9_padding_correction_halves_the_stride_not_the_product():
