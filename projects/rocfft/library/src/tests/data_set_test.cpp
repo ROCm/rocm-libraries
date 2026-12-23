@@ -1892,7 +1892,7 @@ TEST_F(data_set_test, compress_length_axes)
     expect_same(compress_lengths({one_len}), {one_len});
 
     // length axes of an embedded data set are length axes of its embedding: kept
-    const auto sub = data_set_test_access::default_full_range({4, 8, 2}, {3})
+    const auto sub = data_set_test_access::default_full_range({4, 8, 2}, 3)
                          .get_data_set_for_len_axes({0, 1});
     expect_same(compress_lengths({sub}), {sub});
 
