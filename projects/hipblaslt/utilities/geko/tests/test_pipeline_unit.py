@@ -67,7 +67,8 @@ def test_run_bench_happy_path_invokes_standard_benchmark(monkeypatch: pytest.Mon
 
     rc = pipeline.run_bench(str(hip), str(workload), out_dir, devices=[0], benchmark_duration=0.1)
     assert rc == 0
-    assert dumped["path"].is_file()
+    assert dumped["path"] == out_dir / "bench" / "wkld.yaml"
+    assert called["args"][2] == out_dir / "bench" / "wkld.out"
     assert (out_dir / "wkld.csv").is_file()
     assert called["kwargs"]["devices"] == [0]
     assert called["kwargs"]["duration"] == 0.1
@@ -181,8 +182,8 @@ def test_run_bench_builds_custom_lib_from_src(monkeypatch: pytest.MonkeyPatch, t
     )
     assert rc == 0
     assert created["src"] == custom_src
-    assert created["out"] == out_dir / "ref_build"
-    assert called["custom_lib_dir"] == out_dir / "ref_build"
+    assert created["out"] == out_dir / "bench_ref_build"
+    assert called["custom_lib_dir"] == out_dir / "bench_ref_build"
 
 
 def test_run_configure_rejects_invalid_device(tmp_path: Path) -> None:
@@ -219,6 +220,7 @@ def test_run_configure_device_alias_overrides_devices(monkeypatch: pytest.Monkey
     def _fake_summarize(*_args, **kwargs):
         called["devices"] = kwargs["devices"]
         called["adaptive"] = kwargs.get("adaptive")
+        called["annotate_sources"] = kwargs.get("annotate_sources")
         return pd.DataFrame(), pd.DataFrame([{"M": 16}])
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", _fake_summarize)
@@ -228,6 +230,8 @@ def test_run_configure_device_alias_overrides_devices(monkeypatch: pytest.Monkey
     pipeline.run_configure(str(hip), str(workload), devices=[0, 1], device=2, workdir=str(tmp_path / "w"))
     assert called["devices"] == [2]
     assert called["adaptive"] is False
+    # Configuration ranks the GEMMs by time and never reads which solution ran.
+    assert called["annotate_sources"] is False
 
 
 def test_run_configure_rejects_mx_on_unsupported_arch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -342,7 +346,7 @@ def test_run_search_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, t
     )
 
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -414,9 +418,15 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = 0
 
-    monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
+    summarized = {}
+
+    def _fake_summarize(*_a, **kwargs):
+        summarized["match_table_path"] = kwargs.get("match_table_path")
+        return summary, summary
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", _fake_summarize)
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
     monkeypatch.setattr(pipeline.search, "run", lambda *_a, **_k: winners)
 
@@ -426,14 +436,16 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
             p.mkdir(parents=True, exist_ok=True)
             (p / "lib.yaml").write_text("x\n")
 
-    cwd_match = tmp_path / "MatchTable.yaml"
-    cwd_match.write_text("{}\n")
+    # A table another build left in the working directory must not be used.
+    (tmp_path / "MatchTable.yaml").write_text("stale: []\n")
 
     created = {}
 
     def _fake_create(_hip, src, out):
         created["src"] = Path(src)
         created["out"] = Path(out)
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "MatchTable.yaml").write_text("{}\n")
 
     monkeypatch.setattr(pipeline.library.operations, "create", _fake_create)
 
@@ -471,9 +483,262 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
 
     assert created["src"] == src_lib
     assert created["out"] == workdir / "ref_build"
-    assert (workdir / "ref_matchtable.yaml").is_file()
+    assert (workdir / "ref_matchtable.yaml").read_text() == "{}\n"
     assert extracted["match_table"] == workdir / "ref_matchtable.yaml"
+    assert summarized["match_table_path"] == workdir / "ref_matchtable.yaml"
     assert analyze_called["ref_custom_lib_dir"] == workdir / "ref_build"
+
+
+def test_reference_is_rebuilt_on_every_run_and_drops_its_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every build of the reference deletes what the last one measured, then fills UIDs and builds.
+
+    The source may have changed since the last run, so neither the build nor
+    the summarize log, its per-GPU chunks, the search records, the winners,
+    or the analysis benchmarks are reused.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the UID fill and the build.
+        tmp_path: Temporary directory for the source, build and working directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a result survives, a build is reused, or the
+            source is built before its UIDs are filled.
+    """
+    src = tmp_path / "src"
+    src.mkdir()
+    workdir = tmp_path / "w"
+    workdir.mkdir()
+    ref_dir = workdir / "ref_build"
+    steps = []
+
+    def _create(hip: Path, source: Path, out: Path) -> None:
+        """Record the build, check no earlier build is left, and write one.
+
+        Args:
+            hip: Unused hipBLASLt path.
+            source: The source directory.
+            out: Build output directory.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        steps.append(("create", Path(source), (Path(out) / "stale").exists()))
+        _fake_reference_create(hip, source, out)
+        (Path(out) / "stale").write_text("from this build")
+
+    monkeypatch.setattr(pipeline.library.operations, "create", _create)
+    monkeypatch.setattr(
+        pipeline, "fill_missing_logic_uids", lambda source: steps.append(("fill", Path(source)))
+    )
+    results = [
+        workdir / "wkld.out",
+        workdir / "wkld_chunks" / "chunk_0.out",
+        workdir / "search" / "processed.csv",
+        workdir / "benchmarks" / "a-reference.out",
+        workdir / "winners.csv",
+    ]
+
+    for _ in range(2):
+        for path in results:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("measured against the last build")
+        table = pipeline._build_reference_library(
+            tmp_path, src, ref_dir, workdir, tmp_path / "wkld.yaml"
+        )
+        assert table == ref_dir / "MatchTable.yaml"
+        assert not any(path.exists() for path in results)
+
+    assert steps == [("fill", src), ("create", src, False)] * 2
+
+
+def test_a_search_without_a_custom_reference_drops_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After a run with a custom reference, a stock run deletes its build and results.
+
+    Otherwise the summarize log and search winners of the custom reference
+    would be returned for the stock one.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the search steps.
+        tmp_path: Temporary directory for the checkout and working directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If anything of the custom reference survives, or the
+            stock run does not use the stock MatchTable.
+    """
+    hip = tmp_path / "hip"
+    (hip / "build/release/device-library").mkdir(parents=True)
+    workload = _make_workload(tmp_path / "wkld.yaml")
+    workdir = tmp_path / "w"
+    left = [
+        workdir / "ref_build" / "MatchTable.yaml",
+        workdir / "ref_matchtable.yaml",
+        workdir / "wkld.out",
+        workdir / "search" / "data" / "1.csv",
+        workdir / "winners.csv",
+        workdir / "benchmarks" / "a-reference.out",
+    ]
+    for path in left:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("custom reference")
+    seen = {}
+
+    def _summarize(*_a, **kwargs):
+        """Record what the summarize step sees, then stop the run.
+
+        Args:
+            *_a: Unused.
+            **kwargs: The summarize options.
+
+        Returns:
+            Empty summaries, which end the search.
+
+        Raises:
+            None.
+        """
+        seen["table"] = kwargs["match_table_path"]
+        seen["custom_lib_dir"] = kwargs["custom_lib_dir"]
+        seen["left"] = [path for path in left if path.exists()]
+        return pd.DataFrame(), pd.DataFrame()
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", _summarize)
+
+    pipeline.run_search(str(hip), str(workload), devices=[0], workdir=str(workdir))
+
+    assert seen == {
+        "table": hip / "build/release/device-library/MatchTable.yaml",
+        "custom_lib_dir": None,
+        "left": [],
+    }
+    assert not (workdir / "ref_build").exists()
+
+
+def test_a_benchmark_in_the_search_workdir_keeps_the_search_reference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A benchmark of source B in a search's directory leaves the search's build of A alone.
+
+    The benchmark builds B in its own directory and writes its log under
+    ``bench/``.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the library build and benchmark.
+        tmp_path: Temporary directory for the sources, builds and working directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the benchmark replaces the search's reference build
+            or summarize log, or builds B before filling its UIDs.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workload = _make_workload(tmp_path / "wkld.yaml")
+    workdir = tmp_path / "w"
+    workdir.mkdir()
+    sources = {}
+    for name in ("a", "b"):
+        sources[name] = tmp_path / name
+        sources[name].mkdir()
+    steps = []
+
+    def _create(hip_path: Path, src: Path, out: Path) -> None:
+        """Write a built library whose MatchTable names its source.
+
+        Args:
+            hip_path: Unused hipBLASLt path.
+            src: The source directory.
+            out: Build output directory.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        steps.append(("create", Path(src), Path(out)))
+        _fake_reference_create(hip_path, src, out)
+        (Path(out) / "MatchTable.yaml").write_text(f"source: {Path(src).name}\n")
+
+    monkeypatch.setattr(pipeline.library.operations, "create", _create)
+    monkeypatch.setattr(
+        pipeline, "fill_missing_logic_uids", lambda source: steps.append(("fill", Path(source)))
+    )
+    monkeypatch.setattr(pipeline.bench.log, "parse", lambda *_args, **_kwargs: [{"M": 16}])
+    monkeypatch.setattr(pipeline.bench.log, "update", lambda rows, **_k: (rows, None))
+    monkeypatch.setattr(
+        pipeline.bench.log, "dump", lambda _data, out_file: Path(out_file).write_text("[]\n")
+    )
+    def _benchmark(_hip: Path, _bench_file: Path, out_file: Path, **kwargs: object) -> pd.DataFrame:
+        """Write a benchmark log naming the library it ran against.
+
+        Args:
+            _hip: Unused hipBLASLt path.
+            _bench_file: Unused bench YAML.
+            out_file: The benchmark log to write.
+            **kwargs: The benchmark options; ``custom_lib_dir`` names the library.
+
+        Returns:
+            An empty frame.
+
+        Raises:
+            None.
+        """
+        Path(out_file).write_text(f"ran against {Path(kwargs['custom_lib_dir']).name}\n")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(pipeline.bench, "standard_benchmark", _benchmark)
+    ref_dir = workdir / "ref_build"
+    search_log = workdir / "wkld.out"
+
+    pipeline._build_reference_library(hip, sources["a"], ref_dir, workdir, workload)
+    search_log.write_text("ran against ref_build\n")
+    steps.clear()
+    (workdir / "bench_ref_build").mkdir()
+    (workdir / "bench_ref_build" / "stale").write_text("an earlier benchmark build")
+    rc = pipeline.run_bench(
+        str(hip), str(workload), workdir, devices=[0], custom_lib_src=str(sources["b"])
+    )
+
+    assert rc == 0
+    assert steps == [("fill", sources["b"]), ("create", sources["b"], workdir / "bench_ref_build")]
+    assert not (workdir / "bench_ref_build" / "stale").exists()
+    assert (ref_dir / "MatchTable.yaml").read_text() == "source: a\n"
+    assert search_log.read_text() == "ran against ref_build\n"
+    assert (workdir / "bench" / "wkld.out").read_text() == "ran against bench_ref_build\n"
+
+
+def _fake_reference_create(_hip: Path, _src: Path, out: Path) -> None:
+    """Write the artifacts a built reference library has.
+
+    Args:
+        _hip: Unused hipBLASLt path.
+        _src: Unused source directory.
+        out: Build output directory.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+    dat = Path(out) / "library" / "gfx942" / "TensileLibrary_lazy_gfx942.dat"
+    dat.parent.mkdir(parents=True, exist_ok=True)
+    dat.write_text("built")
+    (Path(out) / "MatchTable.yaml").write_text("{}\n")
 
 
 def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -500,7 +765,7 @@ def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPa
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -549,7 +814,7 @@ def test_run_search_keeps_existing_artifacts_when_winners_unchanged(monkeypatch:
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
     winners.to_csv(workdir / "winners.csv", index=False)
 
     lib_dir = workdir / "libs"

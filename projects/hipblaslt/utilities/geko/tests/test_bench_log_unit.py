@@ -182,6 +182,63 @@ def test_verify_output_true_and_false_paths(monkeypatch: pytest.MonkeyPatch, tmp
     assert blog.verify_output(tmp_path / "lat.out", bench_file) is False
 
 
+def test_verify_output_uses_a_preparsed_frame_without_modifying_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A caller's parsed frame is verified without re-parsing the file or mutating the frame.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the file is parsed again, or the frame is modified.
+    """
+    bench_file = tmp_path / "bench.yaml"
+    yaml.safe_dump([_row()], bench_file.open("w"), sort_keys=False)
+
+    match_df = pd.DataFrame(
+        [
+            {
+                "transA": "N",
+                "transB": "N",
+                "batch_count": 1,
+                "m": 16,
+                "n": 16,
+                "k": 16,
+                "a_type": "f16_r",
+                "b_type": "f16_r",
+                "c_type": "f16_r",
+                "d_type": "f16_r",
+                "compute_type": "f32_r",
+                "scaleA": 1,
+                "scaleB": 1,
+            }
+        ]
+    )
+
+    def _no_parse(_p) -> pd.DataFrame:
+        """Fail if the file is parsed again.
+
+        Args:
+            _p: Unused path.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("verify_output parsed the file instead of the given frame")
+
+    monkeypatch.setattr(blog.bench.utils, "parse_benchmark_output", _no_parse)
+    assert blog.verify_output(tmp_path / "lat.out", bench_file, parsed=match_df) is True
+    assert match_df["compute_type"].tolist() == ["f32_r"]
+
+
 def _probe_row(**overrides):
     """Build a row shaped like raw hipblaslt-bench output (parse_benchmark_output)."""
     row = {
@@ -433,10 +490,11 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
     monkeypatch.setattr(blog, "parse", lambda *_a, **_k: rows)
     monkeypatch.setattr(blog, "update", lambda data, **_k: (data,))
 
-    called = {}
+    called = {"cache": [], "bench_freq": None}
 
     def _run(*_a, **kwargs):
         called["bench_freq"] = kwargs.get("bench_freq")
+        called["cache"].append(kwargs.get("cache"))
         return pd.DataFrame(
             [
                 {
@@ -459,7 +517,25 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
         )
 
     monkeypatch.setattr(blog.bench, "run", _run)
-    monkeypatch.setattr(blog, "update_lib_source", lambda df, _mt: df)
+    tables = []
+
+    def _update_lib_source(df: pd.DataFrame, match_table: Path) -> pd.DataFrame:
+        """Record the MatchTable ``summarize`` annotates with.
+
+        Args:
+            df: Summary frame.
+            match_table: MatchTable path.
+
+        Returns:
+            ``df`` unchanged.
+
+        Raises:
+            None.
+        """
+        tables.append(Path(match_table))
+        return df
+
+    monkeypatch.setattr(blog, "update_lib_source", _update_lib_source)
 
     summary, uniq = blog.summarize(
         hip,
@@ -469,10 +545,145 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
         use_standard_benchmark=False,
         devices=[0],
         bench_freq=True,
+        cache=True,
     )
     assert not summary.empty
     assert len(uniq) == 1
     assert called["bench_freq"] is True
+    # The run's output records no UID, so summarize re-benchmarked it without
+    # the cache before annotating.
+    assert called["cache"] == [True, False]
+
+    custom = tmp_path / "custom_matchtable.yaml"
+    blog.summarize(
+        hip, workload, output_dir=tmp_path / "o2", keep_thr=0.01, devices=[0],
+        match_table_path=custom,
+    )
+    assert tables == [hip / "build/release/device-library/MatchTable.yaml", custom]
+
+
+@pytest.mark.parametrize(
+    "cached_uid, expected_caches",
+    [("0u9", [True, False]), ("0u7", [True])],
+    ids=["from_another_library", "from_this_library"],
+)
+def test_summarize_reruns_a_cached_output_from_another_library(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cached_uid: str, expected_caches: list
+) -> None:
+    """A cached output naming a UID outside the MatchTable is benchmarked again.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the workload and benchmark.
+        tmp_path: Temporary directory for the workload, table and outputs.
+        cached_uid: The SolutionUID the cached output records.
+        expected_caches: The ``cache`` argument of each ``bench.run`` call.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If summarize reuses an output from another library,
+            or reruns one from this library.
+    """
+    workload = tmp_path / "w.yaml"
+    workload.write_text("[]\n")
+    match_table = tmp_path / "MatchTable.yaml"
+    match_table.write_text(f"0u7: [{tmp_path / 'srcA' / 'logic.yaml'}, 0]\n")
+    monkeypatch.setattr(blog, "parse", lambda *_a, **_k: [_row(call_count=1)])
+    monkeypatch.setattr(blog, "update", lambda data, **_k: (data,))
+    caches = []
+
+    def _run(*_a, **kwargs):
+        """Return the cached measurement, then a fresh one from this library.
+
+        Args:
+            *_a: Unused.
+            **kwargs: The benchmark options; ``cache`` is recorded.
+
+        Returns:
+            The measurement.
+
+        Raises:
+            None.
+        """
+        caches.append(kwargs.get("cache"))
+        uid = cached_uid if kwargs.get("cache") else "0u7"
+        return pd.DataFrame([dict(_row(), m=16, n=16, k=16, us=2.0, solutionUid=uid)])
+
+    monkeypatch.setattr(blog.bench, "run", _run)
+
+    summary, _ = blog.summarize(
+        tmp_path, workload, output_dir=tmp_path / "o", keep_thr=0.01, devices=[0],
+        cache=True, match_table_path=match_table,
+    )
+
+    assert caches == expected_caches
+    assert summary["solutionUid"].tolist() == ["0u7"]
+    assert summary["lib_source"].tolist() == ["srcA"]
+
+
+def test_summarize_ranks_by_time_without_solution_uids_when_not_annotating(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both a timing-only and an annotating summarize keep a measurement without a UID.
+
+    The annotating default marks it ``NoSolutionUID`` and does not benchmark
+    the cache again, since its column of UIDs names nothing outside the table.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the workload and benchmark.
+        tmp_path: Temporary directory for the workload and outputs.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If either path drops the GEMM or re-benchmarks.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workload = tmp_path / "w.yaml"
+    workload.write_text("[]\n")
+    monkeypatch.setattr(blog, "parse", lambda *_a, **_k: [_row(call_count=2)])
+    monkeypatch.setattr(blog, "update", lambda data, **_k: (data,))
+    caches = []
+
+    def _run(*_a, **kwargs):
+        """Return one measurement that records no SolutionUID.
+
+        Args:
+            *_a: Unused.
+            **kwargs: The benchmark options; ``cache`` is recorded.
+
+        Returns:
+            The measurement.
+
+        Raises:
+            None.
+        """
+        caches.append(kwargs.get("cache"))
+        return pd.DataFrame([dict(_row(), m=16, n=16, k=16, us=2.0, solutionUid=None)])
+
+    monkeypatch.setattr(blog.bench, "run", _run)
+
+    summary, uniq = blog.summarize(
+        hip, workload, output_dir=tmp_path / "o", keep_thr=0.01, devices=[0], cache=True,
+        annotate_sources=False,
+    )
+    assert len(uniq) == 1
+    assert summary["us"].tolist() == [2.0]
+    assert "lib_source" not in summary.columns
+    assert caches == [True]  # a timing-only summary does not re-benchmark a UID-less cache
+
+    caches.clear()
+    table = hip / "build/release/device-library/MatchTable.yaml"
+    table.parent.mkdir(parents=True)
+    table.write_text("0u7: [/a/default/logic.yaml, 0]\n")
+    summary, _ = blog.summarize(
+        hip, workload, output_dir=tmp_path / "o2", keep_thr=0.01, devices=[0], cache=True
+    )
+    assert summary["lib_source"].tolist() == ["NoSolutionUID"]
+    assert caches == [True]
 
 
 def test_summarize_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

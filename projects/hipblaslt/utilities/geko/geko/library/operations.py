@@ -21,7 +21,7 @@ Functions:
     merge_solutions(input_dir) -> LibraryCollection
         Merge optimized solutions from multiple build directories into single libraries.
     extract_solutions(df, match_table_path, hipblaslt_path=None) -> LibraryCollection
-        Build library from DataFrame with GEMMs and solution indices.
+        Build library from DataFrame with GEMMs and solution UIDs.
         Same-name libraries with different default solutions are merged with
         TensileMergeLibrary when hipblaslt_path is given.
     merge(hipblaslt_path, orig_dir, inc_dir, output_dir) -> None
@@ -45,6 +45,7 @@ import logging
 import copy
 import pandas as pd
 import glob
+import shutil
 import tempfile
 
 from pathlib import Path
@@ -56,11 +57,18 @@ from geko.bench.utils import ensure_scale_columns
 from geko.concurrency import parallel_for
 from geko.concurrency.runner import Runner, Worker
 from geko.library import Library, LibraryCollection
+from geko.library.solution_uid import (
+    decode_solution_uid,
+    decode_solution_uid_column,
+    load_solution_uid_index,
+    require_solution_uid_column,
+)
 from geko.constants import GEMM_LOG_FIELDS, INDEX_TYPE_MAP
 from geko.library import _bank
 from geko.library.uid_uniqueness import (
     assign_fresh_solution_uids,
     claim_unique_solution_uids,
+    fill_missing_solution_uids,
     require_solution_id_gen,
 )
 
@@ -102,6 +110,41 @@ def load_library(path: str | Path) -> Library:
     with open(path) as f:
         data = yaml.load(f, Loader=SafeLoader)
     return Library(data, Path(path).name)
+
+
+def solution_by_index(lib: Library, local_index: int, uid: int, lib_path: str | Path) -> dict:
+    """Find the solution a MatchTable entry names, by its declared SolutionIndex.
+
+    MatchTable.yaml stores each solution's ``SolutionIndex``, which need not be
+    its position in the file's solution list.
+
+    Args:
+        lib: The logic file the table entry names.
+        local_index: The ``SolutionIndex`` the table maps ``uid`` to.
+        uid: The decoded SolutionUID of the entry.
+        lib_path: The logic file's path, for messages.
+
+    Returns:
+        The solution dict, not a copy.
+
+    Raises:
+        ValueError: If no solution declares the index, or the one that does
+            stores another SolutionUID.
+    """
+    for solution in lib.solutions:
+        if int(solution["SolutionIndex"]) != int(local_index):
+            continue
+        stored = solution.get("SolutionUID")
+        if stored is not None and decode_solution_uid(stored) != uid:
+            raise ValueError(
+                f"'{lib_path}': SolutionIndex {local_index} stores SolutionUID {stored}, "
+                f"but MatchTable.yaml maps UID {uid} to it; regenerate MatchTable.yaml"
+            )
+        return solution
+    raise ValueError(
+        f"'{lib_path}' has no solution with SolutionIndex {local_index}; "
+        "regenerate MatchTable.yaml"
+    )
 
 
 def load_collection(lib_dir: str | Path) -> LibraryCollection:
@@ -313,14 +356,14 @@ def extract_solutions(
     match_table_path: str | Path,
     hipblaslt_path: str | Path | None = None,
 ) -> LibraryCollection:
-    """Extract solutions by solution index from a DataFrame.
+    """Extract solutions by stable solution UID from a DataFrame.
 
-    Processes all GEMMs and their corresponding 'winning' solutions,
+    Processes all GEMMs and their corresponding winning solutions,
     merging solutions by library type.
 
     Args:
-        df (DataFrame): DataFrame containing GEMM and winning solution index pairs.
-        match_table_path (str | Path): Path to MatchTable.yaml to extract the solutions.
+        df (DataFrame): DataFrame containing GEMM and winning solution UID pairs.
+        match_table_path (str | Path): Path to the generated UID-keyed MatchTable.
         hipblaslt_path (str | Path | None, optional): Path to the hipBLASLt
             checkout. When provided, libraries with the same filename but
             different default solutions are merged with TensileMergeLibrary.
@@ -330,7 +373,10 @@ def extract_solutions(
         LibraryCollection: LibraryCollection with all extracted solutions.
 
     Raises:
-        ValueError: If no valid YAML library logic files found.
+        FileNotFoundError: If MatchTable does not exist.
+        KeyError: If a solution UID is absent from MatchTable.
+        ValueError: If no valid YAML library logic files found, or the input
+            data or MatchTable is invalid.
         NotImplementedError: If default solutions differ and hipblaslt_path
             was not provided.
 
@@ -338,31 +384,32 @@ def extract_solutions(
         All new libraries are exported as 'Equality'.
     """
     logger.info(f"Extracting solutions into a single library")
-    if "solutionIdx" not in df.columns:
-        raise ValueError(f"Missing 'solutionIdx' field in input DataFrame")
+    require_solution_uid_column(df, "solutionUid", "tuning results")
 
-    df["solutionIdx"] = df["solutionIdx"].astype(int)
-    df = df.sort_values(["m", "n", "batch_count", "k"])
+    # Decoded into a list, not back into the frame: a frame with float columns
+    # would turn a UID into a float in iterrows, which rounds a UID above 2^53.
+    df = df.sort_values(["m", "n", "batch_count", "k"]).reset_index(drop=True)
+    uids = decode_solution_uid_column(df["solutionUid"], "tuning results")
 
-    with open(match_table_path) as f:
-        match_table = yaml.load(f, Loader=SafeLoader)
+    uid_index = load_solution_uid_index(match_table_path)
 
     lib_paths = set()
-    for idx in df["solutionIdx"]:
-        lib_paths.add(match_table[idx][0])
+    for idx in uids:
+        lib_paths.add(uid_index[idx][0])
     logger.debug(f"Extracting from {len(lib_paths)} source libraries")
 
     lib_paths = sorted(lib_paths)
     libs: dict[str, Library] = {}
     for lib, lib_path in zip(parallel_for(load_library, lib_paths), lib_paths):
         mapping = {}
-        for _, row in df.iterrows():
-            solution_idx = int(row["solutionIdx"])
-            if match_table[solution_idx][0] != lib_path:
+        mapped_uids = {}
+        for (_, row), solution_uid in zip(df.iterrows(), uids):
+            if uid_index[solution_uid][0] != lib_path:
                 continue
-            kidx = match_table[solution_idx][1]
+            kidx = uid_index[solution_uid][1]
             if kidx not in mapping:
                 mapping[kidx] = []
+                mapped_uids[kidx] = solution_uid
             mapping[kidx].append(
                 [int(row["m"]), int(row["n"]), int(row["batch_count"]), int(row["k"])]
             )
@@ -374,7 +421,7 @@ def extract_solutions(
         new_sizes = []
 
         for kidx, sizes in mapping.items():
-            sol = copy.deepcopy(lib.solutions[kidx])
+            sol = copy.deepcopy(solution_by_index(lib, kidx, mapped_uids[kidx], lib_path))
             sol["SolutionIndex"] = len(new_sols)
             sizes = [[size, [sol["SolutionIndex"], 0.0]] for size in sizes]
             new_sols.append(sol)
@@ -446,17 +493,25 @@ def merge(
 def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str | Path, version: str = "5") -> None:
     """Create a TensileLite library from YAML library logic files using TensileCreateLibrary.
 
+    TensileCreateLibrary runs in ``output_dir``, so the ``MatchTable.yaml`` it
+    writes there maps the SolutionUIDs of this build, including UIDs it drew
+    for logic that records none, and builds in other directories leave it alone.
+
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation.
         library_dir (str | Path): Directory containing YAML library logic files.
         output_dir (str | Path): Output directory for created library.
         version (str, optional): Code object version to use. Defaults to "5".
 
+    Returns:
+        None.
+
     Raises:
         ValueError: If no valid YAML library logic files found.
         FileNotFoundError: If hipBLASLt path does not exist.
     """
-    hipblaslt_path = Path(hipblaslt_path)
+    # Resolved here, because TensileCreateLibrary runs in output_dir.
+    hipblaslt_path = Path(hipblaslt_path).resolve()
     if not hipblaslt_path.is_dir():
         raise FileNotFoundError(f"hipBLASLt path not found: '{hipblaslt_path}'")
 
@@ -466,6 +521,8 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
         raise ValueError(f"No valid libraries found in '{library_dir}'")
 
     arch = load_library(lib_paths[0]).schedule
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info(f"Calling TensileCreateLibrary on '{library_dir}'")
     run_silent_command(
@@ -480,7 +537,8 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
             library_dir.resolve(),
             output_dir,
             "HIP",
-        ]
+        ],
+        cwd=output_dir,
     )
 
 def normalize(library_path: str | Path, output_path: str | Path, hipblaslt_path: ( str | Path) | None = None) -> None:
@@ -630,34 +688,36 @@ def from_full_dataframe(
     Args:
         df (pd.DataFrame): DataFrame with solution selection results, must include 'lib' column.
         lib_dir (str | Path): Directory containing source library files.
-        match_table_path (str | Path): Path to the MatchTable.yaml file.
+        match_table_path (str | Path): Path to the generated UID-keyed MatchTable.
         type_override (str, optional): Library type to override (e.g., "Equality").
             Defaults to None.
 
     Raises:
-        ValueError: If DataFrame missing necessary columns or solution count mismatch.
+        FileNotFoundError: If MatchTable does not exist.
+        ValueError: If DataFrame missing necessary columns, solution count
+            mismatch, or MatchTable is invalid.
         ImportError: If ``tensilelite`` is not installed.
 
     Returns:
-        LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame.
+        LibraryCollection with all solutions and sizes in the DataFrame.
+
     Note:
         Groups solutions by GEMM type and creates separate library files
         with the best of tuned, reference solutions and their corresponding sizes.
         Every solution receives a new ``SolutionUID``, including a solution
-        copied from another library such as Origami.
+        copied from another library such as Origami. A GEMM the reference won
+        without a SolutionUID keeps its tuned solution, with a warning.
     """
     if "lib" not in df.columns:
         raise ValueError(f"Each GEMM must contain the lib (file) it belongs to")
 
-    if "solutionIdx_reference" not in df.columns:
-        raise ValueError(f"Each GEMM must contain the solutionIdx_reference column")
+    require_solution_uid_column(df, "solutionUid_reference", "tuning results")
 
     df = ensure_scale_columns(df.rename({"m": "M", "n": "N", "k": "K"}, axis=1))
     if not all(c in df.columns for c in GEMM_LOG_FIELDS):
         raise ValueError(f"Input DataFrame has missing fields")
 
-    with open(match_table_path) as f:
-        match_table = yaml.load(f, Loader=SafeLoader)
+    uid_index = load_solution_uid_index(match_table_path)
 
     lib_dir = Path(lib_dir)
     n_sols = len(df)
@@ -678,7 +738,15 @@ def from_full_dataframe(
 
             size_ = [row["M"], row["N"], row["batch_count"], row["K"]]
             kidx = len(sols)
-            if row["winner"] == "tuned":
+            winner = row["winner"]
+            if winner == "reference" and pd.isna(row["solutionUid_reference"]):
+                # The reference measurement names no solution to copy.
+                logger.warning(
+                    f"Reference won {size_} in '{row['lib']}' but has no SolutionUID; "
+                    "keeping the tuned solution"
+                )
+                winner = "tuned"
+            if winner == "tuned":
                 size = [size for size in lib.sizes if size[0] == size_]
                 if len(size) == 0:
                     raise ValueError(f"{size_} not found in '{lib_path}'")
@@ -693,29 +761,31 @@ def from_full_dataframe(
                     sol = copy.deepcopy(lib.solutions[src_kidx])
                     sol["SolutionIndex"] = kidx
                     sols.append(sol)
-            elif row["winner"] == "reference":
-                ref_gsi = int(row["solutionIdx_reference"])
-                if ref_gsi not in match_table:
-                    raise ValueError(f"Reference solution index {ref_gsi} not found in MatchTable")
+            elif winner == "reference":
+                ref_uid = decode_solution_uid(row["solutionUid_reference"])
+                if ref_uid not in uid_index:
+                    raise ValueError(f"Reference solution UID {ref_uid} not found in MatchTable")
 
                 size = [copy.copy(size_), [0, 0.0]]
-                if ref_gsi not in ref_sols:  # New solution, add to the list
+                if ref_uid not in ref_sols:  # New solution, add to the list
                     kidx = len(sols)
-                    ref_sols[ref_gsi] = kidx
+                    ref_sols[ref_uid] = kidx
 
-                    ref_lib_path, ref_sol_idx = match_table[ref_gsi]
+                    ref_lib_path, ref_sol_idx = uid_index[ref_uid]
                     if ref_lib_path not in ref_libs:
                         ref_libs[ref_lib_path] = load_library(ref_lib_path)
                     ref_lib = ref_libs[ref_lib_path]
 
-                    sol = copy.deepcopy(ref_lib.solutions[ref_sol_idx])
+                    sol = copy.deepcopy(
+                        solution_by_index(ref_lib, ref_sol_idx, ref_uid, ref_lib_path)
+                    )
                     sol["SolutionIndex"] = kidx
 
                     sols.append(sol)
                 else:  # Existing solution, retrieve its index
-                    kidx = ref_sols[ref_gsi]
+                    kidx = ref_sols[ref_uid]
             else:
-                raise ValueError(f"Unknown winner type '{row['winner']}' for size {size_}")
+                raise ValueError(f"Unknown winner type '{winner}' for size {size_}")
 
             size[1][0] = kidx
             sizes.append(size)
@@ -785,7 +855,9 @@ def prune_library(
 
     Note:
         - If clustering is not enabled, only one GPU will be used.
-        - Will re-use benchmark results if they exist.
+        - Every cluster library is rebuilt and benchmarked again; nothing from
+          an earlier run is reused.
+        - A solution of ``base_lib`` without a SolutionUID gets one, with a warning.
         - Benchmarks use the adaptive "fast" timing profile with cache flushing.
     """
     hipblaslt_path = Path(hipblaslt_path)
@@ -804,6 +876,10 @@ def prune_library(
         raise ValueError(f"Only libraries with size-solution mappings are supported (equality or gridbased library logic)")
 
     require_solution_id_gen()
+    # A cluster build would draw a UID for a solution that has none, and the
+    # pruned library could not name that solution again.
+    base_lib = copy.deepcopy(base_lib)
+    fill_missing_solution_uids([base_lib], f"'{base_lib.name}'")
 
     logger.info(f"Working on library '{base_lib.name}'")
 
@@ -860,8 +936,10 @@ def prune_library(
                 return True
 
             try:
-                if len(list(self.custom_lib_dir.glob("library/**/TensileLibrary_lazy_gfx*.dat"))) == 0:
-                    create(hipblaslt_path, self.lib_dir, self.custom_lib_dir)
+                # The build and the latency log of an earlier run may come from
+                # other cluster logic, so neither is reused.
+                shutil.rmtree(self.custom_lib_dir, ignore_errors=True)
+                create(hipblaslt_path, self.lib_dir, self.custom_lib_dir)
 
                 new_sols, new_sizes = _bank.min_assigment(
                     hipblaslt_path,
