@@ -7,8 +7,11 @@ namespace hipconv::cdna4::grouped_32c
 
 // All instantiated configurations. Shared across fp16 / bf16 / tf32.
 // Max groups_per_wg = 8; limited by register allocation and LDS.
-// groups_per_wg = 2 performs better in practice.
 constexpr Config configs[] = {
+    {.groups_per_wg = 8, .direction = Direction::Dgrad},
+    {.groups_per_wg = 4, .direction = Direction::Dgrad},
+    {.groups_per_wg = 8},
+    {.groups_per_wg = 4},
     {.groups_per_wg = 2, .direction = Direction::Dgrad},
     {.groups_per_wg = 1, .direction = Direction::Dgrad},
     {.groups_per_wg = 2, .dilation = 2, .direction = Direction::Dgrad},
@@ -44,7 +47,7 @@ constexpr Config configs[] = {
     {.groups_per_wg = 1, .kd = 7},
     {.groups_per_wg = 2, .kd = 7, .stride = 2},
     {.groups_per_wg = 1, .kd = 7, .stride = 2},
-    // An image past 2 GiB: per class the widest, the widest of 8 waves or fewer, the narrowest.
+    // An image past 2 GiB: 1 and 2 groups per workgroup; 4 and 8 have no per_row config.
     {.groups_per_wg = 2, .direction = Direction::Dgrad, .per_row = true},
     {.groups_per_wg = 1, .direction = Direction::Dgrad, .per_row = true},
     {.groups_per_wg = 2, .dilation = 2, .direction = Direction::Dgrad, .per_row = true},

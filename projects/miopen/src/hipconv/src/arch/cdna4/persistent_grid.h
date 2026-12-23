@@ -30,6 +30,7 @@ namespace persistent
 constexpr int NUM_XCD              = 8;
 constexpr int NUM_CU_PER_XCD       = 32;
 constexpr int PERSISTENT_GRID_SIZE = NUM_XCD * NUM_CU_PER_XCD; // 256
+constexpr int NUM_SIMD_PER_CU      = 4;
 
 // This workgroup's partition (0 .. NUM_XCD-1) and its id within it.
 //

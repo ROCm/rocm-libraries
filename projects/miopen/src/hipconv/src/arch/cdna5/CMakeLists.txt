@@ -1,6 +1,11 @@
 include(GpuArch)
+include(LdsFlush)
 
 hipconv_add_arch_lib(cdna5 TARGETS gfx1250 gfx1250-strict)
+hipconv_check_compiler_lds_flush(cdna5)
+hipconv_kernel_resources(cdna5)
+# gfx1250 ranks its configs by the performance model (perf_model/mlp.h).
+set(HIPCONV_AUTOSHARD_MODEL gfx1250)
 hipconv_autoshard(ARCH         cdna5
                   NAMESPACE    direct
                   KERNEL_CLASS Direct_F16_ConvKernel
@@ -17,6 +22,15 @@ hipconv_autoshard(ARCH         cdna5
                   KERNEL       direct_wgrad/kernel.hpp
                   MATCHER_HPP  direct_wgrad/config_matcher.hpp
                   MATCHER_CPP  direct_wgrad/config_matcher.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS}
+                  EXTRA_HIP_FLAGS "-mllvm=--amdgpu-enable-delay-alu=0")
+hipconv_autoshard(ARCH         cdna5
+                  NAMESPACE    stem
+                  KERNEL_CLASS Stem_ConvKernel
+                  CONFIG_TABLE direct/stem/config_table.h
+                  KERNEL       direct/stem/kernel.h
+                  MATCHER_HPP  direct/stem/config_desc.h
+                  MATCHER_CPP  direct/stem/config_desc.cpp
                   NUM_SHARDS   ${HIPCONV_NUM_SHARDS}
                   EXTRA_HIP_FLAGS "-mllvm=--amdgpu-enable-delay-alu=0")
 hipconv_autoshard(ARCH         cdna5
@@ -50,4 +64,28 @@ hipconv_autoshard(ARCH         cdna5
                   KERNEL       depthwise/depthwise_wgrad_hankel/kernel.h
                   MATCHER_HPP  depthwise/depthwise_wgrad_hankel/config_matcher.hpp
                   MATCHER_CPP  depthwise/depthwise_wgrad_hankel/config_matcher.cpp
+                  NUM_SHARDS   ${HIPCONV_NUM_SHARDS})
+hipconv_autoshard(ARCH         cdna5
+                  NAMESPACE    stream_pointwise
+                  KERNEL_CLASS Stream_Pointwise_ConvKernel
+                  CONFIG_TABLE stream/stream_pointwise/config_table.hpp
+                  KERNEL       stream/stream_pointwise/kernel.hpp
+                  MATCHER_HPP  stream/stream_pointwise/config_matcher.hpp
+                  MATCHER_CPP  stream/stream_pointwise/config_matcher.cpp
+                  NUM_SHARDS   8)
+hipconv_autoshard(ARCH         cdna5
+                  NAMESPACE    stream_pointwise_wgrad
+                  KERNEL_CLASS Stream_Pointwise_Wgrad_ConvKernel
+                  CONFIG_TABLE stream/stream_pointwise_wgrad/config_table.hpp
+                  KERNEL       stream/stream_pointwise_wgrad/kernel.hpp
+                  MATCHER_HPP  stream/stream_pointwise_wgrad/config_matcher.hpp
+                  MATCHER_CPP  stream/stream_pointwise_wgrad/config_matcher.cpp
+                  NUM_SHARDS   2)
+hipconv_autoshard(ARCH         cdna5
+                  NAMESPACE    cook_toom_f43
+                  KERNEL_CLASS CookToomF43ConvKernel
+                  CONFIG_TABLE fast/cook_toom_f43/config_table.hpp
+                  KERNEL       fast/cook_toom_f43/kernel.hpp
+                  MATCHER_HPP  fast/cook_toom_f43/config_matcher.hpp
+                  MATCHER_CPP  fast/cook_toom_f43/config_matcher.cpp
                   NUM_SHARDS   ${HIPCONV_NUM_SHARDS})

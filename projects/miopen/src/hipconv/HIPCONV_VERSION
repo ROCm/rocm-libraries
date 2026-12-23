@@ -1,6 +1,6 @@
-EMU version: v0.5.1-rc1
-EMU commit: 201c04f63d04c0fdc9baf679064e57e1665f406d
-Snapshot date: 2026-11-20
+EMU version: v0.6.0-rc2
+EMU commit: dbea4c0ee1d7d97dd0633c3e9254d47b865df2c0
+Snapshot date: 2026-12-23
 Arches: cdna3,cdna4,cdna5
 Files:
   ./.clang-format
@@ -9,8 +9,11 @@ Files:
   ./HIPCONV_VERSION
   ./LICENSE
   ./VERSION
+  ./cmake/AsyncMark.cmake
   ./cmake/GpuArch.cmake
+  ./cmake/LdsFlush.cmake
   ./cmake/autoshard.cpp.in
+  ./cmake/kernel_resources_gen.cpp
   ./cmake/libautoshard.cpp
   ./cmake/libautoshard.hpp
   ./cmake/version.cpp.in
@@ -18,15 +21,22 @@ Files:
   ./include/hipconv/conv_params.hpp
   ./include/hipconv/device.hpp
   ./include/hipconv/hipconv.hpp
+  ./include/hipconv/plugin_api.hpp
+  ./include/hipconv/predicted_time.hpp
   ./include/hipconv/tolerance.hpp
   ./src/algorithm.h
   ./src/algorithm_registry.hpp.in
   ./src/arch/cdna3/CMakeLists.txt
+  ./src/arch/cdna3/arch_rates.cpp
   ./src/arch/cdna3/depthwise_backend.cpp
   ./src/arch/cdna3/direct_backend.cpp
+  ./src/arch/cdna3/fast_backend.cpp
   ./src/arch/cdna3/grouped_backend.cpp
+  ./src/arch/cdna3/stream_backend.cpp
   ./src/arch/cdna4/CMakeLists.txt
+  ./src/arch/cdna4/arch_rates.cpp
   ./src/arch/cdna4/bunnies_cdna4.hpp
+  ./src/arch/cdna4/bunnies_cdna4_info.hpp
   ./src/arch/cdna4/depthwise/depthwise_1d_toeplitz/config_desc.cpp
   ./src/arch/cdna4/depthwise/depthwise_1d_toeplitz/config_desc.h
   ./src/arch/cdna4/depthwise/depthwise_1d_toeplitz/config_table.h
@@ -64,6 +74,11 @@ Files:
   ./src/arch/cdna4/direct/direct_flex/split_partials.h
   ./src/arch/cdna4/direct/direct_flex/tile_order.h
   ./src/arch/cdna4/direct/direct_flex/traits.h
+  ./src/arch/cdna4/direct/direct_flex_wgrad/config.h
+  ./src/arch/cdna4/direct/direct_flex_wgrad/config_desc.cpp
+  ./src/arch/cdna4/direct/direct_flex_wgrad/config_desc.h
+  ./src/arch/cdna4/direct/direct_flex_wgrad/config_table.h
+  ./src/arch/cdna4/direct/direct_flex_wgrad/kernel.h
   ./src/arch/cdna4/direct/direct_l1/balanced_l2_grid.h
   ./src/arch/cdna4/direct/direct_l1/channels_last_layouts.h
   ./src/arch/cdna4/direct/direct_l1/config.h
@@ -95,19 +110,46 @@ Files:
   ./src/arch/cdna4/direct/direct_wgrad/lds_layout.h
   ./src/arch/cdna4/direct/direct_wgrad/main_loop.h
   ./src/arch/cdna4/direct/direct_wgrad/operand_loader.h
+  ./src/arch/cdna4/direct/direct_wgrad/packing.h
   ./src/arch/cdna4/direct/direct_wgrad/partials.h
-  ./src/arch/cdna4/direct/direct_wgrad/perf_model.h
   ./src/arch/cdna4/direct/direct_wgrad/prologue.h
   ./src/arch/cdna4/direct/direct_wgrad/row_loader.h
   ./src/arch/cdna4/direct/direct_wgrad/row_schedule.h
   ./src/arch/cdna4/direct/direct_wgrad/workgroup_tiles.h
+  ./src/arch/cdna4/direct/lowk_fprop/config.h
+  ./src/arch/cdna4/direct/lowk_fprop/config_desc.cpp
+  ./src/arch/cdna4/direct/lowk_fprop/config_desc.h
+  ./src/arch/cdna4/direct/lowk_fprop/config_table.h
+  ./src/arch/cdna4/direct/lowk_fprop/kernel.h
+  ./src/arch/cdna4/direct/lowk_wgrad/config.h
+  ./src/arch/cdna4/direct/lowk_wgrad/config_desc.cpp
+  ./src/arch/cdna4/direct/lowk_wgrad/config_desc.h
+  ./src/arch/cdna4/direct/lowk_wgrad/config_table.h
+  ./src/arch/cdna4/direct/lowk_wgrad/kernel.h
   ./src/arch/cdna4/direct/patch_embed/config.h
   ./src/arch/cdna4/direct/patch_embed/config_desc.cpp
   ./src/arch/cdna4/direct/patch_embed/config_desc.h
   ./src/arch/cdna4/direct/patch_embed/config_table.h
   ./src/arch/cdna4/direct/patch_embed/kernel.h
   ./src/arch/cdna4/direct/patch_embed/lds_layout.h
+  ./src/arch/cdna4/direct/stem/config.h
+  ./src/arch/cdna4/direct/stem/config_desc.cpp
+  ./src/arch/cdna4/direct/stem/config_desc.h
+  ./src/arch/cdna4/direct/stem/config_table.h
+  ./src/arch/cdna4/direct/stem/kernel.h
+  ./src/arch/cdna4/direct/stem/tile.h
+  ./src/arch/cdna4/direct/stem_dgrad/config.h
+  ./src/arch/cdna4/direct/stem_dgrad/config_desc.cpp
+  ./src/arch/cdna4/direct/stem_dgrad/config_desc.h
+  ./src/arch/cdna4/direct/stem_dgrad/config_table.h
+  ./src/arch/cdna4/direct/stem_dgrad/kernel.h
+  ./src/arch/cdna4/direct/stem_wgrad/config.h
+  ./src/arch/cdna4/direct/stem_wgrad/config_desc.cpp
+  ./src/arch/cdna4/direct/stem_wgrad/config_desc.h
+  ./src/arch/cdna4/direct/stem_wgrad/config_table.h
+  ./src/arch/cdna4/direct/stem_wgrad/kernel.h
   ./src/arch/cdna4/direct_backend.cpp
+  ./src/arch/cdna4/fast_backend.cpp
   ./src/arch/cdna4/grouped/depth_taps.h
   ./src/arch/cdna4/grouped/grouped_16c/config.hpp
   ./src/arch/cdna4/grouped/grouped_16c/config_desc.cpp
@@ -170,12 +212,33 @@ Files:
   ./src/arch/cdna4/grouped/grouped_8c_wgrad_tf32/config_desc.hpp
   ./src/arch/cdna4/grouped/grouped_8c_wgrad_tf32/config_table.hpp
   ./src/arch/cdna4/grouped/grouped_8c_wgrad_tf32/kernel.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise/config.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise/config_desc.cpp
+  ./src/arch/cdna4/grouped/grouped_pointwise/config_desc.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise/config_table.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise/kernel.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise_wgrad/config.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise_wgrad/config_desc.cpp
+  ./src/arch/cdna4/grouped/grouped_pointwise_wgrad/config_desc.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise_wgrad/config_table.hpp
+  ./src/arch/cdna4/grouped/grouped_pointwise_wgrad/kernel.hpp
+  ./src/arch/cdna4/grouped/input_ring.h
+  ./src/arch/cdna4/grouped/launch_cost.h
   ./src/arch/cdna4/grouped/mfma_dispatch.h
-  ./src/arch/cdna4/grouped/narrow_dw.h
+  ./src/arch/cdna4/grouped/pointwise_layout.h
+  ./src/arch/cdna4/grouped/row_band.h
+  ./src/arch/cdna4/grouped/wgrad_4c_store.h
   ./src/arch/cdna4/grouped_backend.cpp
+  ./src/arch/cdna4/input_type_dispatch.h
+  ./src/arch/cdna4/mfma_flops.h
+  ./src/arch/cdna4/narrow_dw.h
   ./src/arch/cdna4/persistent_grid.h
+  ./src/arch/cdna4/resident_waves.h
+  ./src/arch/cdna4/stream_backend.cpp
   ./src/arch/cdna5/CMakeLists.txt
+  ./src/arch/cdna5/arch_rates.cpp
   ./src/arch/cdna5/bunnies_mi400.hpp
+  ./src/arch/cdna5/bunnies_mi400_info.hpp
   ./src/arch/cdna5/depthwise/depthwise_1d_toeplitz/config_matcher.cpp
   ./src/arch/cdna5/depthwise/depthwise_1d_toeplitz/config_matcher.hpp
   ./src/arch/cdna5/depthwise/depthwise_1d_toeplitz/config_table.h
@@ -191,17 +254,39 @@ Files:
   ./src/arch/cdna5/depthwise/depthwise_wgrad_hankel/reduction.hpp
   ./src/arch/cdna5/depthwise/depthwise_wgrad_hankel/wave.h
   ./src/arch/cdna5/depthwise_backend.cpp
+  ./src/arch/cdna5/direct/axis_phase.hpp
+  ./src/arch/cdna5/direct/block_fold.hpp
   ./src/arch/cdna5/direct/config.hpp
   ./src/arch/cdna5/direct/config_matcher.cpp
   ./src/arch/cdna5/direct/config_matcher.hpp
   ./src/arch/cdna5/direct/config_table.hpp
   ./src/arch/cdna5/direct/kernel.hpp
+  ./src/arch/cdna5/direct/stem/config.h
+  ./src/arch/cdna5/direct/stem/config_desc.cpp
+  ./src/arch/cdna5/direct/stem/config_desc.h
+  ./src/arch/cdna5/direct/stem/config_table.h
+  ./src/arch/cdna5/direct/stem/kernel.h
+  ./src/arch/cdna5/direct/stem/tile.h
+  ./src/arch/cdna5/direct/unit_axis_fold.hpp
   ./src/arch/cdna5/direct_backend.cpp
   ./src/arch/cdna5/direct_wgrad/config.hpp
   ./src/arch/cdna5/direct_wgrad/config_matcher.cpp
   ./src/arch/cdna5/direct_wgrad/config_matcher.hpp
   ./src/arch/cdna5/direct_wgrad/config_table.hpp
   ./src/arch/cdna5/direct_wgrad/kernel.hpp
+  ./src/arch/cdna5/direct_wgrad/lds_layout.hpp
+  ./src/arch/cdna5/direct_wgrad/subsample.hpp
+  ./src/arch/cdna5/direct_wgrad/tile_origin.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/config_matcher.cpp
+  ./src/arch/cdna5/fast/cook_toom_f43/config_matcher.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/config_table.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/kernel.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/multiply.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/output.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/trace.hpp
+  ./src/arch/cdna5/fast/cook_toom_f43/transform.hpp
+  ./src/arch/cdna5/fast_backend.cpp
+  ./src/arch/cdna5/grid_limit_values.h
   ./src/arch/cdna5/grid_limits.h
   ./src/arch/cdna5/grouped/grouped_multi_g/config.hpp
   ./src/arch/cdna5/grouped/grouped_multi_g/config_desc.cpp
@@ -213,13 +298,27 @@ Files:
   ./src/arch/cdna5/grouped/grouped_multi_g_wgrad/config_desc.h
   ./src/arch/cdna5/grouped/grouped_multi_g_wgrad/config_table.hpp
   ./src/arch/cdna5/grouped/grouped_multi_g_wgrad/kernel.hpp
-  ./src/arch/cdna5/grouped/reduction.cpp
+  ./src/arch/cdna5/grouped/grouped_reduction.cpp
   ./src/arch/cdna5/grouped/reduction.hpp
   ./src/arch/cdna5/grouped_backend.cpp
+  ./src/arch/cdna5/launch_cost.h
+  ./src/arch/cdna5/stream/stream_pointwise/config_matcher.cpp
+  ./src/arch/cdna5/stream/stream_pointwise/config_matcher.hpp
+  ./src/arch/cdna5/stream/stream_pointwise/config_table.hpp
+  ./src/arch/cdna5/stream/stream_pointwise/kernel.hpp
+  ./src/arch/cdna5/stream/stream_pointwise_wgrad/config_matcher.cpp
+  ./src/arch/cdna5/stream/stream_pointwise_wgrad/config_matcher.hpp
+  ./src/arch/cdna5/stream/stream_pointwise_wgrad/config_table.hpp
+  ./src/arch/cdna5/stream/stream_pointwise_wgrad/kernel.hpp
+  ./src/arch/cdna5/stream_backend.cpp
   ./src/arch/cdna5/tdm_desc.h
+  ./src/arch/cdna5/tdm_named_desc.hpp
+  ./src/arch/cdna5/wmma_flops.h
+  ./src/arch_rates.h
   ./src/arch_registry.cpp.in
   ./src/arch_registry.h
   ./src/bunnies.hpp
+  ./src/config_fields.h
   ./src/conv_kernel.cpp
   ./src/conv_kernel.h
   ./src/conv_params.cpp
@@ -228,11 +327,14 @@ Files:
   ./src/depthwise_algorithm_stub.h
   ./src/depthwise_conv_kernel.h
   ./src/detail.h
+  ./src/device_code_anchor.cpp
   ./src/device_runtime.h
   ./src/direct_algorithm_stub.h
   ./src/direct_conv_kernel.h
   ./src/direction_field.cpp
   ./src/direction_field.h
+  ./src/direction_view.h
+  ./src/dispatch_key.h
   ./src/expected.h
   ./src/explicit_gemm/explicit_gemm_algorithm.cpp
   ./src/explicit_gemm/hipblaslt_matmul.cpp
@@ -240,25 +342,53 @@ Files:
   ./src/explicit_gemm/patch_embed/patch_embed.cpp
   ./src/explicit_gemm/patch_embed/patch_embed.hpp
   ./src/explicit_gemm/pointwise/pointwise_kernel.cpp
+  ./src/fast/cook_toom_f43.h
+  ./src/fast/cook_toom_f43_nested.h
+  ./src/fast/cook_toom_f43_weights.h
+  ./src/fast_algorithm_stub.h
   ./src/grouped_algorithm_stub.h
   ./src/grouped_conv_kernel.h
   ./src/hash.hpp
   ./src/hip_util.h
   ./src/internal_api.h
   ./src/j_to_hnw.hpp
+  ./src/kernel_resources.h
+  ./src/kernel_resources_unavailable.cpp
   ./src/kv_descriptor.cpp
   ./src/kv_descriptor.h
   ./src/launch_params.h
+  ./src/layer_work.h
   ./src/magic_division.h
   ./src/mathutil.h
   ./src/matrix_layout.h
   ./src/matrix_layout_print.h
   ./src/memory.h
+  ./src/occupancy.h
   ./src/packed_ops.h
   ./src/patch_embed_conv_kernel.h
+  ./src/perf_model/config_inputs.h
+  ./src/perf_model/family_inputs.h
+  ./src/perf_model/features.h
+  ./src/perf_model/gfx1250_inputs.h
+  ./src/perf_model/gfx1250_weights.bin
+  ./src/perf_model/gfx1250_weights.h
+  ./src/perf_model/gfx950_inputs.h
+  ./src/perf_model/gfx950_weights.bin
+  ./src/perf_model/gfx950_weights.h
+  ./src/perf_model/mlp.h
+  ./src/perf_model/mlp_model.inc
+  ./src/perf_model/mlp_network.inc
+  ./src/perf_model/model_inputs.inc
+  ./src/perf_model/predicted_time.cpp
+  ./src/perf_model/predicted_time.h
+  ./src/plugin_api.cpp
   ./src/pointwise_conv_kernel.h
   ./src/registry.cpp
   ./src/registry.h
+  ./src/stem_config_fields.h
+  ./src/stem_phase.h
+  ./src/stream_algorithm_stub.h
+  ./src/stream_conv_kernel.h
   ./src/swizzle.h
   ./src/tensor_view.hpp
   ./src/tolerance.cpp

@@ -10,6 +10,7 @@
 
 #include "kv_descriptor.h"
 #include "direction_field.h"
+#include "bunnies_cdna4.hpp"
 #include "grouped_conv_kernel.h"
 #include "matrix_layout.h"
 #include "swizzle.h"
@@ -17,6 +18,8 @@
 #include "types.h"
 #include "../mfma_dispatch.h"
 #include "../depth_taps.h"
+#include "../launch_cost.h"
+#include "../wgrad_4c_store.h"
 #include "mathutil.h"
 #include "launch_params.h"
 #include "transpose_lds_layout.h"
@@ -45,7 +48,7 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
                                                              float* __restrict__ wgrad,
                                                              int N,
                                                              int groups,
-                                                             int /*c_per_group*/,
+                                                             int c_per_group,
                                                              int /*k_per_group*/,
                                                              int hi,
                                                              int wi,
@@ -106,10 +109,9 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
     //   STAGING_K_STRIDE  = NATURAL_K_STRIDE + 1 (= 37) - +1 padding breaks the
     //     32-bank alignment in the cross-slot reduce of phase 2.
     //   STAGING_SLOT_SIZE = NUM_K * STAGING_K_STRIDE - one slot per wave_q.
-    constexpr int WEIGHTS_PER_WG   = cfg.block_groups() * GROUP_SIZE * cfg.kh * cfg.kw * GROUP_SIZE;
-    constexpr int NATURAL_K_STRIDE = cfg.kh * cfg.kw * GROUP_SIZE;
-    constexpr int STAGING_K_STRIDE = NATURAL_K_STRIDE + 1;
-    constexpr int NUM_K            = cfg.block_groups() * GROUP_SIZE;
+    constexpr int NATURAL_K_STRIDE  = cfg.kh * cfg.kw * GROUP_SIZE;
+    constexpr int STAGING_K_STRIDE  = NATURAL_K_STRIDE + 1;
+    constexpr int NUM_K             = cfg.block_groups() * GROUP_SIZE;
     constexpr int STAGING_SLOT_SIZE = NUM_K * STAGING_K_STRIDE;
     constexpr int STAGING_LDS_BYTES = cfg.waves_q * STAGING_SLOT_SIZE * (int)sizeof(float);
     // Compute and staging LDS reuse the same allocation (epilogue happens after
@@ -165,18 +167,12 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
     // holding a (big, small) pair (vs a single bf16x4_t in fp16/bf16 wgrad).
     bf16_pair_x4 delta_regs[cfg.kh][cfg.wave_q4];
 
-    constexpr int rsrc_data_format = 1 << 15;
-
-    auto input_bytes = static_cast<size_t>(N) * dp.d_in * hi * wi * C * sizeof(float);
-    auto input_rsrc  = __builtin_amdgcn_make_buffer_rsrc(
-        const_cast<float*>(input), 0, input_bytes, rsrc_data_format);
+    auto input_bytes = static_cast<size_t>(hi) * wi * C * sizeof(float);
 
     // Stride 2 runs as stride 1 over delta upsampled by UPS; off-sample rows/columns load as zeros.
     constexpr int UPS = cfg.stride;
 
-    auto delta_bytes = static_cast<size_t>(N) * dp.d_out * ho * wo * C * sizeof(float);
-    auto delta_rsrc  = __builtin_amdgcn_make_buffer_rsrc(
-        const_cast<float*>(delta), 0, delta_bytes, rsrc_data_format);
+    auto delta_bytes = static_cast<size_t>(ho) * wo * C * sizeof(float);
 
     // Multi-pass loading setup. Unit is uint2 (= bf16x4) on the LDS side
     // and uint4 (= fp32x4) on the HBM side; the row width in both units is
@@ -234,10 +230,14 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
     const int block_tap   = depth_block.tap;
     const int block_plane = depth_block.delta_plane;
     const int block_n     = depth_block.input_plane;
+    using arch            = bunnies::arch_cdna4;
+    // Each buffer descriptor spans the workgroup's plane of X or dY; grouped_wgrad_planes_fit
+    // bounds the span.
+    const auto input_rsrc =
+        arch::make_buffer(input + (size_t)block_n * hi * wi * C, input_bytes / sizeof(float));
+    const auto delta_rsrc =
+        arch::make_buffer(delta + (size_t)block_plane * ho * wo * C, delta_bytes / sizeof(float));
     {
-        const size_t input_n_offset = (size_t)block_n * hi * wi * C4;
-        const size_t delta_n_offset = (size_t)block_plane * ho * wo * C4;
-
         // Per-pass load info, invariant across rows. Each pass is one
         // contiguous-tid uint2 slot in LDS; we recover its (col, c4_idx)
         // logical coordinates via Sw::x_uint2 / c4_uint2 (the inverse of
@@ -261,8 +261,7 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
                 int global_col = (block_q - px) + col;
                 if(global_col >= 0 && global_col < wi)
                     // 16 = sizeof(uint4) = 1 fp32x4 = 4 channels worth of bytes.
-                    input_global_offsets[pass] =
-                        16 * (input_n_offset + (size_t)global_col * C4 + block_c4 + c4_idx);
+                    input_global_offsets[pass] = 16 * ((size_t)global_col * C4 + block_c4 + c4_idx);
                 else
                     input_global_offsets[pass] = static_cast<uint32_t>(input_bytes);
             }
@@ -285,7 +284,7 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
                 int global_q = block_q + col;
                 if(global_q >= 0 && global_q % UPS == 0 && global_q / UPS < wo)
                     delta_global_offsets[pass] =
-                        16 * (delta_n_offset + (size_t)(global_q / UPS) * C4 + block_c4 + c4_idx);
+                        16 * ((size_t)(global_q / UPS) * C4 + block_c4 + c4_idx);
                 else
                     delta_global_offsets[pass] = static_cast<uint32_t>(delta_bytes);
             }
@@ -536,23 +535,8 @@ __device__ void conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl(const float* __rest
 
     // Phase 3: coalesced atomicAdd from slot 0 to global memory. Indices walk
     // the natural KRSC layout; we remap to the padded staging offset on read.
-    int global_k_base = block_group * GROUP_SIZE;
-    float* wgrad_tile = wgrad + (size_t)global_k_base * dp.kd * cfg.kh * cfg.kw * GROUP_SIZE;
-    // dW is [k][kd][kh][kw][c] and this block owns depth tap block_tap.
-    constexpr int TAP_SIZE = cfg.kh * cfg.kw * GROUP_SIZE;
-    // A uniform branch keeps the conv2d store loop free of the tap remap.
-    auto add_tile = [&](auto dw_index) {
-        for(int i = tid; i < WEIGHTS_PER_WG; i += cfg.threads())
-        {
-            int k   = i / NATURAL_K_STRIDE;
-            int rem = i % NATURAL_K_STRIDE;
-            atomicAdd(&wgrad_tile[dw_index(i)], staging_lds[k * STAGING_K_STRIDE + rem]);
-        }
-    };
-    if(dp.kd == 1)
-        add_tile([](int i) { return i; });
-    else
-        add_tile([&](int i) { return dw_tap_index<TAP_SIZE>(i, block_tap, dp.kd); });
+    add_wgrad_tile_4c<NUM_K, cfg.kh, cfg.kw, STAGING_K_STRIDE, cfg.threads()>(
+        wgrad, staging_lds, block_group * GROUP_SIZE, c_per_group, block_tap, dp.kd, tid);
 }
 
 template <Config cfg>
@@ -577,32 +561,26 @@ __global__ void conv2d_grouped_4c_wgrad_tf32_nhwc_cdna4(const float* __restrict_
                                                         int px,
                                                         DepthParams dp)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_4x4x4f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_4x4x4bf16_1k) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_raw_ptr_buffer_load_lds) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
-    {
-        conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl<cfg>(input,
-                                                          delta,
-                                                          wgrad,
-                                                          N,
-                                                          groups,
-                                                          c_per_group,
-                                                          k_per_group,
-                                                          hi,
-                                                          wi,
-                                                          ho,
-                                                          wo,
-                                                          fy,
-                                                          fx,
-                                                          sy,
-                                                          sx,
-                                                          dy,
-                                                          dx,
-                                                          py,
-                                                          px,
-                                                          dp);
-    }
+    conv2d_grouped_4c_wgrad_tf32_cdna4_nhwc_impl<cfg>(input,
+                                                      delta,
+                                                      wgrad,
+                                                      N,
+                                                      groups,
+                                                      c_per_group,
+                                                      k_per_group,
+                                                      hi,
+                                                      wi,
+                                                      ho,
+                                                      wo,
+                                                      fy,
+                                                      fx,
+                                                      sy,
+                                                      sx,
+                                                      dy,
+                                                      dx,
+                                                      py,
+                                                      px,
+                                                      dp);
 }
 
 template <Config cfg>
@@ -622,7 +600,7 @@ void launch_impl(const LaunchParams& lp,
                                                 static_cast<const float*>(wei),
                                                 static_cast<float*>(out),
                                                 par.n,
-                                                par.groups,
+                                                groups_of_4(par),
                                                 par.channels_per_group(),
                                                 par.filters_per_group(),
                                                 par.h,
@@ -638,6 +616,13 @@ void launch_impl(const LaunchParams& lp,
                                                 par.pad_h,
                                                 par.pad_w,
                                                 DepthParams::of(par));
+}
+
+// The kernel launch_impl<cfg> launches on `par`.
+template <Config cfg>
+KernelHandles kernel_handles(const Device&, const ConvParams&)
+{
+    return {.main = kernel_handle(conv2d_grouped_4c_wgrad_tf32_nhwc_cdna4<cfg>)};
 }
 
 class Grouped_4C_Wgrad_TF32_ConvKernel : public GroupedWgradConvKernel
@@ -668,9 +653,7 @@ public:
             return false;
         if(par.k != par.c)
             return false;
-        if(par.channels_per_group() != group_channels())
-            return false;
-        if(par.c % group_channels() != 0)
+        if(!group_channels_ok(par))
             return false;
         if((par.stride_h != 1 && par.stride_h != 2) || par.stride_w != par.stride_h)
             return false;
@@ -678,22 +661,14 @@ public:
             return false;
         if(par.pad_h > par.kh - 1 || par.pad_w > par.kw - 1)
             return false;
-        // Buffer load instructions use 32-bit offsets and the buffer descriptor's
-        // NUM_RECORDS field is 32 bits. Reject tensors >= 4 GB. (fp32 operands are
-        // 4x the byte count of fp16/bf16 wgrad, so this matters even more here.)
-        ConvSize sz(par);
-        if(sz.input_bytes() > INT32_MAX)
-            return false;
-        if(sz.output_grad_bytes() > INT32_MAX)
-            return false;
-        return true;
+        return grouped_wgrad_planes_fit(par, 1);
     }
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
     {
         if(par.direction != cfg_.direction)
             return false;
-        if((par.groups % cfg_.block_groups()) != 0)
+        if((groups_of_4(par) % cfg_.block_groups()) != 0)
             return false;
         // Reject wider Q tiling when the selected block width would be at least twice par.q.
         if(cfg_.wave_q4 > 1 && cfg_.block_q() >= 2 * virtual_q(par))
@@ -708,18 +683,35 @@ public:
     LaunchParams get_launch_params(const Device& /*dev*/, const ConvParams& par) const override
     {
         auto blocks_q = divup(virtual_q(par), cfg_.block_q());
-        auto blocks_c = divup(par.groups, cfg_.block_groups());
+        auto blocks_c = divup(groups_of_4(par), cfg_.block_groups());
 
         LaunchParams launch;
         launch.grid       = dim3(blocks_c, blocks_q, grid_extent(int64_t(par.n) * par.e * par.kd));
         launch.block_size = dim3(cfg_.threads(), 1, 1);
         return launch;
     }
+    // Each wave issues kw * wave_q4 * kh MFMA 4×4×4 (batch 16) per input row.
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
+    {
+        return grouped_wgrad_launch_cost(par,
+                                         get_launch_params(dev, par),
+                                         cfg_,
+                                         {.mfma       = MFMA_4X4X4_BATCH16,
+                                          .waves      = cfg_.waves(),
+                                          .row_mfmas  = mfmas_per_row(),
+                                          .group_size = par.channels_per_group()},
+                                         resources_of(launched_kernels(dev, par).main),
+                                         dev.cu_count);
+    }
     bool supports_dims(int dims) const override { return dims == 2 || dims == 3; }
     KVDescriptor config_descriptor() const override { return config_fields(cfg_); }
 
 protected:
     int group_channels() const override { return 4; }
+    bool supports_two_channels() const override { return true; }
+    int mfmas_per_row() const override { return cfg_.wave_q4; }
+    int wave_partials() const override { return cfg_.waves_q; }
+    int instruction_k() const override { return 4; }
     bool supports_stride2() const override { return true; }
 
 private:

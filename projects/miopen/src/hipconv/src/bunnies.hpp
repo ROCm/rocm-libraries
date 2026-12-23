@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mathutil.h"
 #include "packed_ops.h"
 #include "tensor_view.hpp"
 
@@ -27,6 +28,7 @@ using uint32x3  = __attribute__((ext_vector_type(3))) uint32_t;
 using uint32x4  = __attribute__((ext_vector_type(4))) uint32_t;
 using uint32x8  = __attribute__((ext_vector_type(8))) uint32_t;
 using uint32x16 = __attribute__((ext_vector_type(16))) uint32_t;
+using floatx2   = __attribute__((ext_vector_type(2))) float;
 using floatx4   = __attribute__((ext_vector_type(4))) float;
 using floatx8   = __attribute__((ext_vector_type(8))) float;
 using fp16x2    = __attribute__((ext_vector_type(2))) _Float16;
@@ -152,23 +154,9 @@ template <fpfmt Fmt, int NumItems>
 using storage_type_t =
     __attribute__((ext_vector_type(storage_vector_length<Fmt, NumItems>))) base_storage_type_t<Fmt>;
 
-template <std::integral T>
-constexpr auto is_power_of_two(T x) -> bool
-{
-    return x > 0 && ((x & (x - 1)) == 0);
-}
-
-template <std::integral T>
-constexpr auto ilog2(T x) -> T
-{
-    T l = 0;
-    while(x > 1)
-    {
-        ++l;
-        x >>= 1;
-    }
-    return l;
-}
+// Defined in mathutil.h, where host-only code can reach them.
+using ::ilog2;
+using ::is_power_of_two;
 
 template <std::integral T>
 constexpr auto next_power_of_two(T x) -> T
@@ -179,6 +167,14 @@ constexpr auto next_power_of_two(T x) -> T
     return y;
 }
 
+// Calls f with std::integral_constant<int, I>() for each I of the sequence, in order.
+//
+// Note: what f captures, by reference or by value, reaches its body through the closure, and IPSCCP
+// does not propagate through it: a captured LDS pointer or constant stays unknown to the calls in
+// f. Inlining runs bottom-up, so those calls are inlined and simplified with it unknown, and the
+// shape they take (64-bit generic addresses, say) survives f being inlined into its caller. Where
+// that matters, fold over the sequence in a named function that takes the values as arguments;
+// see the multi-plane load_tile.
 template <typename F, int... Is>
 __device__ __forceinline__ constexpr void static_unroll(std::integer_sequence<int, Is...> trips,
                                                         F&& f)
@@ -254,19 +250,47 @@ struct reg_tile : reg_tile_base<Matrix, RowBlocks, ColBlocks, ColBlocks, true>
 {
 };
 
-template <typename Dest, typename Src>
+// Zeroes a register tile. Assigns a value-initialized matrix, so nothing writes the tile's
+// storage vector through a narrower type than the one it was declared with.
+template <reg_tile_concept RegTile>
+inline __device__ void zero_tile(RegTile& tile)
+{
+#pragma unroll
+    for(int mb = 0; mb < RegTile::row_blocks; ++mb)
+#pragma unroll
+        for(int nb = 0; nb < RegTile::col_blocks; ++nb)
+            tile.block(mb, nb) = typename RegTile::matrix{};
+}
+
+// By default the block loops are left to the compiler, which may keep them rolled; Unroll = true
+// unrolls them at compile time. Mode picks how a tf32 split recovers f32(big); anything but the
+// default needs an arch whose split casts take a bf16_split_tag.
+template <bool Unroll          = false,
+          bf16_split_mode Mode = bf16_split_mode::readback,
+          typename Dest,
+          typename Src>
 inline __device__ void tile_cast(Dest& dest, Src const& src)
 {
     using arch = typename Dest::matrix::arch;
     static_assert(std::is_same_v<arch, typename Src::matrix::arch>);
     static_assert(Dest::row_blocks == Src::row_blocks);
     static_assert(Dest::col_blocks == Src::col_blocks);
-    for(int mb = 0; mb < Dest::row_blocks; ++mb)
-    {
-        for(int nb = 0; nb < Dest::col_blocks; ++nb)
-        {
+    auto cast = [&](auto mb, auto nb) {
+        if constexpr(Mode == bf16_split_mode::readback)
             arch::matrix_cast(dest.block(mb, nb), src.block(mb, nb));
-        }
+        else
+            arch::matrix_cast(dest.block(mb, nb), src.block(mb, nb), bf16_split_tag<Mode>{});
+    };
+    if constexpr(Unroll)
+    {
+        static_unroll<Dest::row_blocks>(
+            [&](auto mb) { static_unroll<Dest::col_blocks>([&](auto nb) { cast(mb, nb); }); });
+    }
+    else
+    {
+        for(int mb = 0; mb < Dest::row_blocks; ++mb)
+            for(int nb = 0; nb < Dest::col_blocks; ++nb)
+                cast(mb, nb);
     }
 }
 
@@ -293,6 +317,18 @@ __device__ __forceinline__ auto volatile_lane_id() -> int
                  "v_mbcnt_hi_u32_b32 %0, -1, %0"
                  : "=v"(result));
     return result;
+}
+
+// A workgroup barrier that orders LDS accesses only, as OpenCL's barrier(CLK_LOCAL_MEM_FENCE).
+//
+// s_barrier orders execution only; the release fence before it and the acquire fence after it
+// make each wave wait for its outstanding LDS accesses. __syncthreads() also fences global
+// memory, which retires outstanding global stores before the barrier.
+__device__ __forceinline__ void lds_barrier()
+{
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 }
 
 // Whether pin_sgpr pins. Its asm takes an SGPR, which holds a value only where the compiler proves
@@ -356,6 +392,21 @@ __device__ constexpr void wave_distribute(int wave, F&& f)
     }
 }
 
+// Distribute num_rounds rounds over num_workers workers, where the number of workers is only known
+// at runtime, e.g. when the work is shared between the workgroups of a cluster. Unlike
+// wave_distribute, which gives each wave a contiguous block of rounds, the rounds are
+// interleaved: worker calls f(worker), f(worker + num_workers), and so on. That needs no division
+// by num_workers. Workers beyond num_rounds do nothing. worker and num_workers should be
+// wave-uniform, with 0 <= worker < num_workers, so that the loop stays scalar.
+template <int num_rounds, typename F>
+__device__ constexpr void worker_distribute(int worker, int num_workers, F&& f)
+{
+    for(int round = worker; round < num_rounds; round += num_workers)
+    {
+        f(round);
+    }
+}
+
 struct buffer_load_to_lds_config
 {
     int rows;
@@ -393,11 +444,14 @@ __device__ __forceinline__ void buffer_load_to_lds(int wave,
     constexpr int num_rounds   = cfg.num_rounds<Arch, T>();
     constexpr int lane_stride  = cfg.bytes_per_lane / sizeof(T);
     constexpr int round_stride = Arch::wave_size * lane_stride;
-    const auto s_offset        = global_view(global_offset[0], global_offset[1]) * sizeof(T);
+    // Byte offsets are unsigned 32-bit (see buffer_load_lds), so compute them as such.
+    const auto s_offset = static_cast<uint32_t>(global_view(global_offset[0], global_offset[1])) *
+                          static_cast<uint32_t>(sizeof(T));
     wave_distribute<num_rounds, cfg.num_waves>(wave, [&](int round) {
         void* lds_dest      = lds_ptr + lds_offset + round * round_stride;
         const auto [mm, kk] = swizzle_inv(round * round_stride + lane * lane_stride);
-        const auto v_offset = global_view.delta(mm, kk) * sizeof(T);
+        const auto v_offset =
+            static_cast<uint32_t>(global_view.delta(mm, kk)) * static_cast<uint32_t>(sizeof(T));
         load_inst::load(global_buffer, lds_dest, v_offset, s_offset);
     });
 }
@@ -425,17 +479,37 @@ __device__ __forceinline__ void buffer_load_to_lds(int wave,
         load_inst::load(global_buffer, lds_dest, voffset, soffset);
     });
 }
+// Load round `round` of the LDS block at lds_ptr.
+//
+// A round is Arch::wave_size × BytesPerLane bytes, each lane loading BytesPerLane bytes at
+// v_offset + s_offset.
+//
+// buffer_load_to_lds assigns rounds to waves with wave_distribute; this form takes the round, the
+// buffer and the lanes' offsets from a caller that chooses them at run time.
+template <device_arch Arch, int BytesPerLane, typename T>
+__device__ __forceinline__ void buffer_load_to_lds_round(typename Arch::buffer_t global_buffer,
+                                                         T* lds_ptr,
+                                                         int round,
+                                                         uint32_t v_offset,
+                                                         uint32_t s_offset = 0)
+{
+    using load_inst            = typename Arch::template buffer_load_lds<BytesPerLane>;
+    constexpr int round_stride = Arch::wave_size * BytesPerLane / static_cast<int>(sizeof(T));
+    load_inst::load(global_buffer, lds_ptr + round * round_stride, v_offset, s_offset);
+}
 
-template <int BytesPerLane, reg_tile_concept RegTile, typename VOffsetMap>
+// CachePolicy is the architecture's cache policy operand, as async_config::cache_policy. It comes
+// before the deduced parameters so a caller can set it as buffer_store<BytesPerLane, Policy>.
+template <int BytesPerLane, int CachePolicy = 0, reg_tile_concept RegTile, typename VOffsetMap>
 __device__ __forceinline__ void buffer_store(typename RegTile::matrix::arch::buffer_t global_buffer,
                                              RegTile& rt,
                                              VOffsetMap&& voffset)
 {
-    using arch                        = typename RegTile::matrix::arch;
-    using store_inst                  = typename arch::template buffer_store<BytesPerLane>;
-    using type                        = packed_type<BytesPerLane>;
-    constexpr int bpi                 = bits_per_item(RegTile::matrix::fmt);
-    constexpr int num_rounds          = RegTile::matrix::num_items * bpi / (8 * BytesPerLane);
+    using arch               = typename RegTile::matrix::arch;
+    using store_inst         = typename arch::template buffer_store<BytesPerLane, CachePolicy>;
+    using type               = packed_type<BytesPerLane>;
+    constexpr int bpi        = bits_per_item(RegTile::matrix::fmt);
+    constexpr int num_rounds = RegTile::matrix::num_items * bpi / (8 * BytesPerLane);
     constexpr int num_items_per_round = RegTile::matrix::num_items / num_rounds;
     const int lane                    = lane_id();
 #pragma unroll
@@ -447,11 +521,63 @@ __device__ __forceinline__ void buffer_store(typename RegTile::matrix::arch::buf
 #pragma unroll
             for(int rnd = 0; rnd < num_rounds; ++rnd)
             {
-                const auto item0   = rnd * num_items_per_round;
-                const auto coord   = RegTile::matrix::map({lane, item0});
-                const int v_offset = voffset(mb, nb, coord[0], coord[1]);
+                const auto item0 = rnd * num_items_per_round;
+                const auto coord = RegTile::matrix::map({lane, item0});
+                // Unsigned, as the hardware reads it (see buffer_store).
+                const auto v_offset = static_cast<uint32_t>(voffset(mb, nb, coord[0], coord[1]));
                 store_inst::store(
                     global_buffer, reinterpret_cast<type*>(&rt.block(mb, nb)) + rnd, v_offset, 0);
+            }
+        }
+    }
+}
+
+// As buffer_store, with each block's offset in the store instruction's SGPR offset.
+//
+// soffset(mb, nb) gives block (mb, nb)'s wave-uniform byte offset and voffset the rest.
+// StoresPerClause > 0 puts an s_nop after every StoresPerClause stores, which ends the clause.
+template <int BytesPerLane,
+          int CachePolicy     = 0,
+          int StoresPerClause = 0,
+          reg_tile_concept RegTile,
+          typename VOffsetMap,
+          typename SOffsetMap>
+__device__ __forceinline__ void buffer_store(typename RegTile::matrix::arch::buffer_t global_buffer,
+                                             RegTile& rt,
+                                             VOffsetMap&& voffset,
+                                             SOffsetMap&& soffset)
+{
+    using arch               = typename RegTile::matrix::arch;
+    using store_inst         = typename arch::template buffer_store<BytesPerLane, CachePolicy>;
+    using type               = packed_type<BytesPerLane>;
+    constexpr int bpi        = bits_per_item(RegTile::matrix::fmt);
+    constexpr int num_rounds = RegTile::matrix::num_items * bpi / (8 * BytesPerLane);
+    constexpr int num_items_per_round = RegTile::matrix::num_items / num_rounds;
+    constexpr int num_stores          = RegTile::row_blocks * RegTile::col_blocks * num_rounds;
+    const int lane                    = lane_id();
+#pragma unroll
+    for(int mb = 0; mb < RegTile::row_blocks; ++mb)
+    {
+#pragma unroll
+        for(int nb = 0; nb < RegTile::col_blocks; ++nb)
+        {
+            const auto s_offset = static_cast<uint32_t>(soffset(mb, nb));
+#pragma unroll
+            for(int rnd = 0; rnd < num_rounds; ++rnd)
+            {
+                const auto item0    = rnd * num_items_per_round;
+                const auto coord    = RegTile::matrix::map({lane, item0});
+                const auto v_offset = static_cast<uint32_t>(voffset(mb, nb, coord[0], coord[1]));
+                store_inst::store(global_buffer,
+                                  reinterpret_cast<type*>(&rt.block(mb, nb)) + rnd,
+                                  v_offset,
+                                  s_offset);
+                if constexpr(StoresPerClause > 0)
+                {
+                    const int i = (mb * RegTile::col_blocks + nb) * num_rounds + rnd + 1;
+                    if(i % StoresPerClause == 0 && i < num_stores)
+                        asm volatile("s_nop 0");
+                }
             }
         }
     }
@@ -463,6 +589,10 @@ struct async_config
     int cols;
     int bytes_per_lane;
     int num_waves;
+    // The cache policy operand of the memory instruction, in the architecture's own encoding (for
+    // cdna5 see arch_mi400::make_cache_flags, for cdna4 the buffer instruction's aux bits). The
+    // default 0 is the default policy of both.
+    int cache_policy = 0;
 
     template <device_arch Arch, typename T>
     __device__ constexpr auto num_rounds() const
@@ -526,7 +656,7 @@ __device__ __forceinline__ void buffer_store_from_lds(int wave,
                                                       LDSLayoutMap&& lds_layout)
 {
     static_assert(cfg.bytes_per_lane >= sizeof(T) && cfg.bytes_per_lane % sizeof(T) == 0);
-    using store_inst         = Arch::template buffer_store<cfg.bytes_per_lane>;
+    using store_inst         = Arch::template buffer_store<cfg.bytes_per_lane, cfg.cache_policy>;
     using type               = packed_type<cfg.bytes_per_lane>;
     constexpr int num_rounds = cfg.num_rounds<Arch, T>();
     const auto lane          = lane_id();
@@ -546,7 +676,8 @@ __device__ __forceinline__ void global_load_async_to_lds(int wave,
                                                          Swizzle&& swizzle)
 {
     static_assert(cfg.bytes_per_lane >= sizeof(T) && cfg.bytes_per_lane % sizeof(T) == 0);
-    using load_inst      = typename Arch::template global_load_async_to_lds<cfg.bytes_per_lane>;
+    using load_inst =
+        typename Arch::template global_load_async_to_lds<cfg.bytes_per_lane, cfg.cache_policy>;
     const auto lane      = lane_id();
     const int num_rounds = cfg.num_rounds<Arch, T>();
     wave_distribute<num_rounds, cfg.num_waves>(wave, [&](int round) {
@@ -563,7 +694,8 @@ __device__ __forceinline__ void global_store_async_from_lds(int wave,
                                                             Swizzle&& swizzle)
 {
     static_assert(cfg.bytes_per_lane >= sizeof(T) && cfg.bytes_per_lane % sizeof(T) == 0);
-    using store_inst     = typename Arch::template global_store_async_from_lds<cfg.bytes_per_lane>;
+    using store_inst =
+        typename Arch::template global_store_async_from_lds<cfg.bytes_per_lane, cfg.cache_policy>;
     const auto lane      = lane_id();
     const int num_rounds = cfg.num_rounds<Arch, T>();
     wave_distribute<num_rounds, cfg.num_waves>(wave, [&](int round) {
@@ -585,7 +717,8 @@ __device__ __forceinline__ void global_store_async_from_lds_checked(int wave,
                                                                     Swizzle&& swizzle)
 {
     static_assert(cfg.bytes_per_lane >= sizeof(T) && cfg.bytes_per_lane % sizeof(T) == 0);
-    using store_inst     = typename Arch::template global_store_async_from_lds<cfg.bytes_per_lane>;
+    using store_inst =
+        typename Arch::template global_store_async_from_lds<cfg.bytes_per_lane, cfg.cache_policy>;
     const auto lane      = lane_id();
     const int num_rounds = cfg.num_rounds<Arch, T>();
     wave_distribute<num_rounds, cfg.num_waves>(wave, [&](int round) {
@@ -597,10 +730,16 @@ __device__ __forceinline__ void global_store_async_from_lds_checked(int wave,
     });
 }
 
-template <int BytesPerLane, typename T, reg_tile_concept RegTile, typename VOffsetMap>
-__device__ __forceinline__ void global_store(T* global_ptr, RegTile& rt, VOffsetMap&& voffset)
+// Stores rt to global memory, each store of BytesPerLane bytes issued only when
+// in_bounds(mb, nb, m, n) holds at the store's first item. voffset may return a 64-bit offset.
+template <int BytesPerLane,
+          typename T,
+          reg_tile_concept RegTile,
+          typename VOffsetMap,
+          typename InBoundsMap>
+__device__ __forceinline__ void
+global_store_checked(T* global_ptr, RegTile& rt, VOffsetMap&& voffset, InBoundsMap&& in_bounds)
 {
-    using arch                        = typename RegTile::matrix::arch;
     using type                        = packed_type<BytesPerLane>;
     constexpr int bpi                 = bits_per_item(RegTile::matrix::fmt);
     constexpr int num_rounds          = RegTile::matrix::num_items * bpi / (8 * BytesPerLane);
@@ -615,43 +754,150 @@ __device__ __forceinline__ void global_store(T* global_ptr, RegTile& rt, VOffset
 #pragma unroll
             for(int rnd = 0; rnd < num_rounds; ++rnd)
             {
-                const auto item0   = rnd * num_items_per_round;
-                const auto coord   = RegTile::matrix::map({lane, item0});
-                const int v_offset = voffset(mb, nb, coord[0], coord[1]);
-                *reinterpret_cast<type*>(global_ptr + v_offset) =
-                    *(reinterpret_cast<type*>(&rt.block(mb, nb)) + rnd);
+                const auto item0 = rnd * num_items_per_round;
+                const auto coord = RegTile::matrix::map({lane, item0});
+                if(in_bounds(mb, nb, coord[0], coord[1]))
+                    *reinterpret_cast<type*>(global_ptr + voffset(mb, nb, coord[0], coord[1])) =
+                        *(reinterpret_cast<type*>(&rt.block(mb, nb)) + rnd);
             }
         }
     }
 }
 
-// One plane's storage vector: `.data`, or `.big` / `.small` of a split matrix.
-template <bool Small, typename Block>
-__device__ auto* block_storage(Block& block)
+template <int BytesPerLane, typename T, reg_tile_concept RegTile, typename VOffsetMap>
+__device__ __forceinline__ void global_store(T* global_ptr, RegTile& rt, VOffsetMap&& voffset)
 {
-    if constexpr(requires { block.data; })
-        return &block.data;
-    else if constexpr(Small)
-        return &block.small;
-    else
-        return &block.big;
+    global_store_checked<BytesPerLane>(
+        global_ptr, rt, std::forward<VOffsetMap>(voffset), [](int, int, int, int) { return true; });
 }
+
+///////////////////////////
+///////// Planes //////////
+///////////////////////////
+
+// A multi-plane matrix holds no `.data`, but `planes`, an array of num_planes regular matrices
+// whose sum it represents. e8m10_e8m7x2split is two e8m7 planes, x ~ big + small; an Ozaki-style
+// format would be more slices of one plane type.
+template <typename M>
+concept multi_plane_matrix_concept = requires(M & m)
+{
+    typename M::plane_matrix;
+    {
+        M::num_planes
+    } -> std::convertible_to<int>;
+    {
+        m.planes[0]
+    } -> std::same_as<typename M::plane_matrix&>;
+};
+
+namespace detail
+{
+template <typename X>
+constexpr auto num_planes_of() -> int
+{
+    if constexpr(reg_tile_concept<X>)
+        return num_planes_of<std::remove_cv_t<typename X::matrix>>();
+    else if constexpr(multi_plane_matrix_concept<X>)
+        return X::num_planes;
+    else
+        return 1;
+}
+} // namespace detail
+
+// Number of planes of a matrix or of a register tile's blocks. Every matrix that is not
+// multi-plane is its single plane 0, so code that walks the planes of an operand handles both.
+template <typename X>
+constexpr int num_planes = detail::num_planes_of<std::remove_cv_t<X>>();
+
+// The matrix type of plane I of matrix M.
+template <int I, typename M>
+struct plane_type
+{
+    static_assert(I == 0, "plane index out of range");
+    using type = M;
+};
+template <int I, multi_plane_matrix_concept M>
+struct plane_type<I, M>
+{
+    static_assert(0 <= I && I < M::num_planes, "plane index out of range");
+    using type = typename M::plane_matrix;
+};
+template <int I, typename M>
+using plane_t = typename plane_type<I, M>::type;
+
+// Plane I of a matrix, as a regular matrix of type plane_t.
+template <int I, typename M>
+requires(!reg_tile_concept<std::remove_cv_t<M>>) __device__ constexpr auto plane(M& m) -> auto&
+{
+    static_assert(0 <= I && I < num_planes<M>, "plane index out of range");
+    if constexpr(multi_plane_matrix_concept<std::remove_cv_t<M>>)
+        return m.planes[I];
+    else
+        return m;
+}
+
+// Plane I of every block of a register tile; a reg_tile whose blocks are plane matrices, so it
+// goes wherever a tile does (load_tile, store_tile, ...). Refers to the tile, which must outlive
+// it.
+template <reg_tile_concept RegTile, int I>
+struct reg_tile_plane
+{
+    using matrix                    = plane_t<I, typename RegTile::matrix>;
+    static constexpr int row_blocks = RegTile::row_blocks;
+    static constexpr int col_blocks = RegTile::col_blocks;
+
+    RegTile* tile;
+
+    inline __device__ auto block(int mb, int nb) const -> matrix&
+    {
+        return plane<I>(tile->block(mb, nb));
+    }
+};
+
+template <int I, reg_tile_concept RegTile>
+__device__ constexpr auto plane(RegTile& rt) -> reg_tile_plane<RegTile, I>
+{
+    return {&rt};
+}
+
+// Which plane of its matrix a tile's blocks are: I for a plane view, 0 for any other tile.
+template <typename RegTile>
+constexpr int plane_index = 0;
+template <reg_tile_concept RegTile, int I>
+constexpr int plane_index<reg_tile_plane<RegTile, I>> = I;
+
+template <typename RegTile>
+constexpr bool is_reg_tile_plane = false;
+template <reg_tile_concept RegTile, int I>
+constexpr bool is_reg_tile_plane<reg_tile_plane<RegTile, I>> = true;
+
+// A forwarding-reference tile argument: any tile as an lvalue, or a plane view, which only refers
+// to its tile, as a temporary. A temporary owning tile is rejected, since whatever is written into
+// it would be lost.
+template <typename T>
+concept reg_tile_arg = reg_tile_concept<std::remove_cvref_t<T>> &&
+                       (std::is_lvalue_reference_v<T> || is_reg_tile_plane<std::remove_cvref_t<T>>);
 
 // Drives a tiled register load: for each block/round it maps the lane's element
 // to a (row,col) coord, asks `map` for the source offset, and issues LoadInst.
 // Address-space-agnostic (the LoadInst + `base` pointer decide LDS vs global),
 // so despite historical usage it is not LDS-specific.
-// `Plane` and `Small` load one plane of a split tile: Plane is the 16-bit matrix the plane is read
-// as, `Small` the member it fills. By default the tile loads as its own matrix.
-template <typename LoadInst,
-          typename Plane = void,
-          bool Small     = false,
-          reg_tile_concept RegTile,
-          typename MemT,
-          typename Map>
-__device__ void load_tile(RegTile& rt, MemT* base, Map&& map)
+//
+// plane_stride is how far each plane sits past the one before: a view of plane I loads from
+// base + I * plane_stride, any other tile from base, so 16-bit and split operands load through the
+// same call. (A forwarding overload instead makes some 16-bit direct_wgrad configs spill.)
+//
+// A plane view only refers to its tile, so unlike a tile it may be a temporary: one plane of a
+// split tile loads as load_tile<Inst>(bunnies::plane<1>(rt), ...). An owning tile must be an
+// lvalue; a temporary one would take the load and be destroyed with it.
+template <typename LoadInst, reg_tile_arg RegTile, typename MemT, typename Map>
+requires(num_planes<std::remove_reference_t<RegTile>> == 1) __device__
+    void load_tile(RegTile&& rt, MemT* base, Map&& map, int plane_stride = 0)
 {
-    using matrix = std::conditional_t<std::is_void_v<Plane>, typename RegTile::matrix, Plane>;
+    using tile_t = std::remove_cvref_t<RegTile>;
+    using matrix = typename tile_t::matrix;
+    if constexpr(plane_index<tile_t> > 0)
+        base += plane_index<tile_t> * plane_stride;
 
     using ld_t                        = typename LoadInst::type;
     constexpr int bpi                 = bits_per_item(matrix::fmt);
@@ -659,10 +905,10 @@ __device__ void load_tile(RegTile& rt, MemT* base, Map&& map)
     constexpr int num_rounds          = matrix::num_items / num_items_per_round;
     const int lane                    = lane_id();
 #pragma unroll
-    for(int mb = 0; mb < RegTile::row_blocks; ++mb)
+    for(int mb = 0; mb < tile_t::row_blocks; ++mb)
     {
 #pragma unroll
-        for(int nb = 0; nb < RegTile::col_blocks; ++nb)
+        for(int nb = 0; nb < tile_t::col_blocks; ++nb)
         {
 #pragma unroll
             for(int rnd = 0; rnd < num_rounds; ++rnd)
@@ -671,11 +917,36 @@ __device__ void load_tile(RegTile& rt, MemT* base, Map&& map)
                 const auto coord    = matrix::map(laneitem);
                 const int offset    = map(mb, nb, coord[0], coord[1]);
                 LoadInst::load(base + offset,
-                               reinterpret_cast<ld_t*>(block_storage<Small>(rt.block(mb, nb))) +
-                                   rnd);
+                               reinterpret_cast<ld_t*>(&rt.block(mb, nb).data) + rnd);
             }
         }
     }
+}
+
+namespace detail
+{
+template <typename LoadInst, typename RegTile, typename MemT, typename Map, int... Ps>
+__device__ __forceinline__ void
+load_planes(std::integer_sequence<int, Ps...>, RegTile& rt, MemT* base, Map& map, int plane_stride)
+{
+    (load_tile<LoadInst>(plane<Ps>(rt), base, map, plane_stride), ...);
+}
+} // namespace detail
+
+// load_tile of a multi-plane tile: plane by plane, each as the regular matrix it is, plane P
+// through the same map from base + P * plane_stride. Pass a constant stride so it folds into the
+// load's offset field.
+//
+// The planes fold in a named function, not static_unroll: the loop's lambda would hold base in
+// its closure, so IPSCCP could not replace the single-plane load_tile's base with the LDS array,
+// and that load_tile's addresses would stay 64-bit generic, making some patch_embed tf32 configs
+// spill. Each plane goes to the single-plane overload with plane_stride, which offsets it.
+template <typename LoadInst, reg_tile_concept RegTile, typename MemT, typename Map>
+requires(num_planes<RegTile> > 1) __device__
+    void load_tile(RegTile& rt, MemT* base, Map&& map, int plane_stride)
+{
+    detail::load_planes<LoadInst>(
+        std::make_integer_sequence<int, num_planes<RegTile>>{}, rt, base, map, plane_stride);
 }
 
 // Like load_tile, but only the rounds whose representative element is non-zero
@@ -796,6 +1067,48 @@ __device__ static void prefetch_matrix(int wave, T const* base, int64_t stride)
     });
 }
 
+// Prefetch an MxN matrix stored in row-major format, with the work distributed over num_workers
+// workers. Like prefetch_matrix, the rows are prefetched in rounds of cachelines_per_round rows,
+// one row per lane, and distributed with worker_distribute: worker takes the
+// rounds worker, worker + num_workers, and so on. Unlike prefetch_matrix, the number of workers is
+// a runtime value, so the work can be split across workgroups, e.g. those of a cluster that need
+// the same matrix. cfg.num_waves is unused.
+//
+// Distributing whole rounds keeps the lane-dependent part of the address fixed, so the loop needs
+// no VALU instructions (which, e.g., would not co-execute with WMMA). Workers beyond the number
+// of rounds have nothing to do. worker and num_workers must be wave-uniform, with
+// 0 <= worker < num_workers.
+template <typename PrefetchInst, prefetch_config cfg, typename T>
+__device__ static void
+prefetch_matrix_distributed(int worker, int num_workers, T const* base, int64_t stride)
+{
+    constexpr int cacheline_size       = PrefetchInst::cacheline_size;
+    constexpr int cl_per_round         = PrefetchInst::cachelines_per_round;
+    constexpr int cl_per_col           = 1 + (cfg.cols * sizeof(T) - 1) / cacheline_size;
+    constexpr int num_rounds           = 1 + (cfg.rows - 1) / cl_per_round;
+    constexpr bool has_remainder_round = num_rounds * cl_per_round != cfg.rows;
+
+    // Tell the compiler the rounds are wave-uniform, so that row pointers end up in SGPRs, as
+    // PrefetchInst may require (prefetch_gvs takes a scalar base address).
+    worker      = __builtin_amdgcn_readfirstlane(worker);
+    num_workers = __builtin_amdgcn_readfirstlane(num_workers);
+
+    const auto lane = lane_id();
+    worker_distribute<num_rounds>(worker, num_workers, [&](int round) {
+        const int m = round * cl_per_round;
+        // Only a partial last round needs a lane mask; compare lane against a scalar so that
+        // no VALU add is needed.
+        if(!has_remainder_round || static_cast<int>(lane) < cfg.rows - m)
+        {
+            uint8_t const* row_ptr = reinterpret_cast<uint8_t const*>(base + stride * m);
+            static_unroll<cl_per_col>([&](auto n) {
+                constexpr int i_offset = cacheline_size * n;
+                PrefetchInst::template fetch<i_offset>(row_ptr, sizeof(T) * stride * lane);
+            });
+        }
+    });
+}
+
 // Sets the mma walk order reuse priority
 enum class reuse_priority
 {
@@ -804,11 +1117,12 @@ enum class reuse_priority
     c, // Prioritize C-reuse
 };
 
-// Sets the mma walk order method
-enum class walk_order
+// Sets the mma walk order method.
+enum class walk_order : int
 {
-    linear, // Standard triple-nested-loop order
-    gray,   // Trips are only 1 bit flip apart according to Gray code
+    linear = 0x0, // Standard triple-nested-loop order
+    gray   = 0x1, // Trips are only 1 bit flip apart according to Gray code
+    free   = 0x2, // linear, without sched_group_barrier pinning each step's MFMA to the next
 };
 
 namespace detail
@@ -877,15 +1191,18 @@ struct mma_trip
     static __device__ constexpr auto count() -> int { return Mb_up * Nb_up * Kb_up; }
 };
 
-template <typename Trip, int I, int N, int PrevGray, int Gray, typename F>
+// Calls f(p, step) for the in-bounds points p of the N-step Gray walk, where step counts the calls
+// so far, so that it runs over [0, number of in-bounds points).
+template <typename Trip, int I, int N, int Step, int PrevGray, int Gray, typename F>
 __device__ constexpr void gray_walk_order_helper(F&& f)
 {
     if constexpr(I < N)
     {
         constexpr auto p = Trip::from_linear(PrevGray, Gray);
-        if(p.in_bounds())
-            f(std::integral_constant<Trip, p>());
+        if constexpr(p.in_bounds())
+            f(std::integral_constant<Trip, p>(), std::integral_constant<int, Step>());
         constexpr auto prev_gray = p.in_bounds() ? Gray : PrevGray;
+        constexpr int next_step  = p.in_bounds() ? Step + 1 : Step;
         // Cf. https://stackoverflow.com/questions/17490431/gray-code-increment-function
         constexpr int next_gray = [] {
             if constexpr(I % 2 == 0)
@@ -895,37 +1212,58 @@ __device__ constexpr void gray_walk_order_helper(F&& f)
             constexpr int h = Gray & ~(Gray - 1);
             return Gray ^ (h << 1);
         }();
-        gray_walk_order_helper<Trip, I + 1, N, prev_gray, next_gray>(std::forward<F>(f));
+        gray_walk_order_helper<Trip, I + 1, N, next_step, prev_gray, next_gray>(std::forward<F>(f));
     }
 }
 template <typename Trip, int N, typename F>
 __device__ constexpr void gray_walk_order(F&& f)
 {
-    gray_walk_order_helper<Trip, 0, N, -1, 0>(std::forward<F>(f));
+    gray_walk_order_helper<Trip, 0, N, 0, -1, 0>(std::forward<F>(f));
 }
 
-
-template <int Mb, int Nb, int Kb, walk_order order, reuse_priority priority, typename F>
-__device__ void mma_walk(F&& f)
+// Calls f for each of the Mb * Nb * Kb blocks, and action before the block at step action_pos
+// (counted from the end if negative). action runs exactly once, so it may hold a barrier signal.
+template <int Mb,
+          int Nb,
+          int Kb,
+          walk_order order,
+          reuse_priority priority,
+          int action_pos,
+          typename F,
+          typename Action = decltype([] {})>
+__device__ void mma_walk(F&& f, Action&& action)
 {
-    if constexpr(order == walk_order::gray)
+    constexpr int steps    = Mb * Nb * Kb;
+    constexpr int action_j = action_pos < 0 ? steps + action_pos : action_pos;
+    static_assert(0 <= action_j && action_j < steps, "action_pos outside the walk");
+    constexpr bool gray_walk = order == walk_order::gray;
+    constexpr bool barrier   = order != walk_order::free;
+    if constexpr(gray_walk)
     {
         constexpr int Mb_up = next_power_of_two(Mb);
         constexpr int Nb_up = next_power_of_two(Nb);
         constexpr int Kb_up = next_power_of_two(Kb);
         using trip          = detail::mma_trip<Mb, Nb, Kb, Mb_up, Nb_up, Kb_up, priority>;
-        detail::gray_walk_order<trip, trip::count()>([&](auto p) {
+        // j counts the in-bounds steps only, which the padded walk of trip::count() steps skips
+        // over when Mb, Nb or Kb is not a power of two.
+        detail::gray_walk_order<trip, trip::count()>([&](auto p, auto j) {
+            if constexpr(j == action_j)
+                action();
             f(p);
-            __builtin_amdgcn_sched_group_barrier(0x8, 1, 0);
+            if constexpr(barrier)
+                __builtin_amdgcn_sched_group_barrier(0x8, 1, 0);
         });
     }
     else
     {
         using trip = detail::mma_trip<Mb, Nb, Kb, Mb, Nb, Kb, priority>;
         static_unroll<trip::count()>([&](auto j) {
+            if constexpr(j == action_j)
+                action();
             constexpr auto p = trip::from_linear(j - 1, j);
             f(std::integral_constant<trip, p>());
-            __builtin_amdgcn_sched_group_barrier(0x8, 1, 0);
+            if constexpr(barrier)
+                __builtin_amdgcn_sched_group_barrier(0x8, 1, 0);
         });
     }
 }
@@ -936,39 +1274,45 @@ constexpr auto default_reuse_priority = reuse_priority::b;
 
 template <walk_order order        = detail::default_walk_order,
           reuse_priority priority = detail::default_reuse_priority,
+          int action_pos          = -1,
           typename D,
           typename A,
           typename B,
-          typename C>
-__device__ void mma(D& d, A& a, B& b, C& c)
+          typename C,
+          typename Action = decltype([] {})>
+__device__ void mma(D& d, A& a, B& b, C& c, Action&& action = {})
 {
     detail::mma_assert<D, A, B, C>();
 
     using arch = A::matrix::arch;
 
-    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority>([&](auto p) {
+    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority, action_pos>(
+        [&](auto p) {
         arch::template mma<p().reuse>::wmma(d.block(p().mb, p().nb),
                                             a.block(p().mb, p().kb),
                                             b.block(p().kb, p().nb),
                                             c.block(p().mb, p().nb));
-    });
+    }, std::forward<Action>(action));
 }
 
 template <walk_order order        = detail::default_walk_order,
           reuse_priority priority = detail::default_reuse_priority,
+          int action_pos          = -1,
           typename C,
           typename A,
-          typename B>
-__device__ void mma(C& c, A& a, B& b)
+          typename B,
+          typename Action = decltype([] {})>
+__device__ void mma(C& c, A& a, B& b, Action&& action = {})
 {
     detail::mma_assert<C, A, B, C>();
 
     using arch = A::matrix::arch;
 
-    static_assert(order == walk_order::linear, "Gray walk order unsupported for zero init");
+    static_assert(order != walk_order::gray, "Gray walk order unsupported for zero init");
 
     auto zero = typename C::matrix{};
-    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority>([&](auto p) {
+    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority, action_pos>(
+        [&](auto p) {
         if constexpr(p().kb == 0)
         {
             arch::template mma<p().reuse>::wmma(
@@ -981,31 +1325,35 @@ __device__ void mma(C& c, A& a, B& b)
                                                 b.block(p().kb, p().nb),
                                                 c.block(p().mb, p().nb));
         }
-    });
+    }, std::forward<Action>(action));
 }
 
 template <walk_order order        = detail::default_walk_order,
           reuse_priority priority = detail::default_reuse_priority,
+          int action_pos          = -1,
           typename D,
           typename A,
           typename B,
           typename C,
           typename AScale,
-          typename BScale>
-__device__ void mma_scale(D& d, A& a, B& b, C& c, AScale& ascale, BScale& bscale)
+          typename BScale,
+          typename Action = decltype([] {})>
+__device__ void
+mma_scale(D& d, A& a, B& b, C& c, AScale& ascale, BScale& bscale, Action&& action = {})
 {
     detail::mma_assert<D, A, B, C>();
 
     using arch = A::matrix::arch;
 
-    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority>([&](auto p) {
+    detail::mma_walk<C::row_blocks, C::col_blocks, A::col_blocks, order, priority, action_pos>(
+        [&](auto p) {
         arch::template mma<p().reuse>::wmma_scale(d.block(p().mb, p().nb),
                                                   a.block(p().mb, p().kb),
                                                   b.block(p().kb, p().nb),
                                                   c.block(p().mb, p().nb),
                                                   ascale.block(p().mb, p().kb),
                                                   bscale.block(p().kb, p().nb));
-    });
+    }, std::forward<Action>(action));
 }
 
 } // namespace bunnies

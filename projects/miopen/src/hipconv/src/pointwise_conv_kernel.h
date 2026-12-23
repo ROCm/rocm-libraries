@@ -14,7 +14,9 @@ class PointwiseConvKernel : public ConvKernel
 public:
     using ConvKernel::ConvKernel;
 
-    std::string_view name() const override { return "pointwise"; }
+    static constexpr std::string_view FAMILY = "pointwise";
+
+    std::string_view name() const override { return FAMILY; }
 
     hipconv::Algorithm algorithm() const override { return hipconv::Algorithm::ExplicitGemm; }
 
@@ -56,7 +58,7 @@ public:
         if(par.p != par.h || par.q != par.w)
             return false;
 
-        return true;
+        return explicit_gemm::gemm_rows_in_int64_range(par);
     }
 
     size_t get_workspace_size(const hipconv::Device& /*dev*/,
@@ -65,11 +67,12 @@ public:
         return explicit_gemm::gemm_workspace_bytes(par.direction);
     }
 
-    // The hipBLASLt-backed pointwise path is the tuned choice for 1x1.
-    float get_weighted_throughput_index(const hipconv::Device& /*dev*/,
-                                        const hipconv::ConvParams& /*par*/) const override
+    LaunchCost get_launch_cost(const hipconv::Device& dev,
+                               const hipconv::ConvParams& par) const override
     {
-        return 1.0f;
+        LaunchCost cost;
+        cost.add(explicit_gemm::gemm_cost(dev, par));
+        return cost;
     }
 };
 
