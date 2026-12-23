@@ -2894,6 +2894,8 @@ _FWD_CM = dict(atom="32x32x8", ck=8, stage_group=4, lds_pad=0, c_mask=True)
 _FWD_CM_K32 = dict(_FWD_CM, tile_k=32, waves_m=1, waves_n=4)
 _DG_CM = dict(atom="32x32x8", ck=8, lds_pad=8, c_mask=True)
 _DG_C16 = dict(atom="16x16x32", tile_c=16, waves_m=1, waves_n=4, lds_pad=8)
+# The stride-2 stems' tap-GEMM dgrad (C 3 baked, DirectNchwDgradSpec.tap_gemm).
+_DG_TG = dict(atom="16x16x32", waves_m=1, waves_n=4, ck=32, tap_gemm=3)
 _WG_CM_K = dict(tile_m=16, waves_m=1, c_mask=True)
 _WG_CM_C = dict(tile_c=16, waves_c=1, epilogue="direct", c_mask=True)
 _WG_CM_C3 = dict(_WG_CM_C, tile_m=32, waves_m=1, waves_t=3, tile_h=8, tile_w=16)
@@ -2920,12 +2922,16 @@ _NCHW_SMALL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         ),
     },
     DIRECT_NCHW_DGRAD: {
+        # The 299-wide stride-2 "valid" stem (Wo 149): tap-GEMM w_tail.
+        (3, 3, 0, 0, 2): (dict(_DG_TG, tile_i=4, tile_j=64, w_tail=True),),
         (7, 7, 3, 3, 2): (
             dict(_DG_C16, stage_group=8),
             dict(_DG_C16, waves_n=2, stage_group=8),
             dict(_DG_C16, tile_c=32, waves_m=2, waves_n=2, stage_group=8),
             # Wo % 8 != 0 (the 520-wide stem: Wo 260).
             dict(_DG_C16, stage_group=8, w_tail=True),
+            dict(_DG_TG, tile_i=4, tile_j=64, tg_ng=1, tg_kchunks=2),
+            dict(_DG_TG, tile_i=8, tile_j=32, tg_ng=1, tg_kchunks=2),
         ),
         (3, 3, 1, 1, 1): (
             dict(_DG_CM, stage_group=4),
@@ -2934,6 +2940,9 @@ _NCHW_SMALL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 1, 1, 2): (
             dict(_DG_C16, stage_group=8, c_tail=True),
             dict(_DG_C16, stage_group=4, c_tail=True),
+            dict(_DG_TG, tile_i=4, tile_j=64),
+            dict(_DG_TG, tile_i=8, tile_j=64, waves_n=8, tg_ng=1, tg_kchunks=2),
+            dict(_DG_TG, tile_i=8, tile_j=64, waves_n=8, tg_ng=1),
         ),
         (1, 7, 0, 3, 1): (
             dict(_DG_CM, tile_i=1, tile_j=128, tile_c=32, waves_m=1, waves_n=1),
@@ -8615,13 +8624,23 @@ def probe_problem(
             if knobs.get("split_c", 1) > 1:
                 # A whole chunk per split (grouped split_c: ck x split_c).
                 channels = max(channels, knobs.get("ck", 32) * knobs["split_c"])
+        kchannels = channels
+        if knobs and knobs.get("tap_gemm"):
+            # A tap-GEMM dgrad binary bakes C (the dX channels); K 64, or
+            # K == ck for the column-group form (one chunk).
+            channels = knobs["tap_gemm"]
+            kchannels = (
+                knobs.get("ck", 32) * knobs.get("tg_kchunks", 1)
+                if knobs.get("tg_ng")
+                else 64
+            )
         return DirectConvProblem(
             N=1,
             H=64,
             W=_nchw_probe_width(variant, caps, bool(knobs and knobs.get("w_tail"))),
             groups=groups,
             cpg=channels,
-            kpg=channels,
+            kpg=kchannels,
             KH=caps.KH,
             KW=caps.KW,
             PAD=caps.PAD,

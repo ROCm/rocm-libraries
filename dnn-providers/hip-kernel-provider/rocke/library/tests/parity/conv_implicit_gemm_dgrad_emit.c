@@ -456,6 +456,105 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
     }
 }
 
+static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch);
+
+/* NCHW dX (out_nchw) on gfx950 MFMA (configs 108-120). Keep in lockstep with
+ * _out_nchw_spec() in conv_implicit_gemm_dgrad_emit.py (which lists what each
+ * index covers). */
+static int make_cfg_out_nchw(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    if(idx == 120)
+    {
+        /* Config 113 on a 4x4 stride-4 probe: X != out_nchw. */
+        if(make_cfg_out_nchw(113, spec, arch) != 0)
+            return -1;
+        spec->problem.Y = 4;
+        spec->problem.X = 4;
+        spec->problem.sH = 4;
+        spec->problem.sW = 4;
+        return 0;
+    }
+    if(idx == 113 || idx == 114 || idx == 116)
+    {
+        if(make_cfg_gfx950_knobs(idx == 114 ? 93 : 94, spec, arch) != 0)
+            return -1;
+        spec->out_nchw = (idx == 116) ? 1 : 2;
+        return 0;
+    }
+    if(idx == 119)
+    {
+        const int rc = make_cfg(19, spec, arch);
+        spec->epilogue = "cshuffle";
+        spec->out_nchw = 8;
+        return rc;
+    }
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 64;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 32;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    spec->has_vector_size_a = true;
+    spec->vector_size_a = 8;
+    spec->has_vector_size_b = true;
+    spec->vector_size_b = 8;
+    spec->has_vector_size_c = true;
+    spec->vector_size_c = 8;
+    spec->out_nchw = 8;
+    *arch = "gfx950";
+    switch(idx)
+    {
+    case 108:
+        return 0;
+    case 109:
+        spec->problem = rocke_conv_problem_make(1, 16, 16, 128, 128, 3, 3, 1, 1, 1, 1, 1, 1);
+        spec->problem.groups = 2;
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->pipeline = "compv3";
+        spec->lds_k_outer = true;
+        spec->uniform_k_decode = true;
+        spec->out_nchw = 4;
+        return 0;
+    case 110:
+        spec->tile_m = 128;
+        spec->warp_m = 4;
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 16;
+        spec->out_nchw = 2;
+        return 0;
+    case 111:
+        spec->out_nchw = 1;
+        return 0;
+    case 112:
+        spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 2, 2, 2, 2);
+        return 0;
+    case 115:
+        spec->out_nchw = 5;
+        return 0;
+    case 117:
+        spec->split_k = 2;
+        return 0;
+    case 118:
+        spec->epilogue = "default";
+        spec->has_vector_size_c = false;
+        spec->vector_size_c = 0;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -488,6 +587,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         spec->prefetch_global_regs = true;
         return rc;
     }
+    if(idx >= 108 && idx <= 120)
+        return make_cfg_out_nchw(idx, spec, arch);
 
     switch(idx)
     {

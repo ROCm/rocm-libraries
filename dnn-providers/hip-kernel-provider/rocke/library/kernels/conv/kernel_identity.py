@@ -177,6 +177,11 @@ class KernelIdentity:
     dy_halo_kouter_pad: int = 0
     num_load_waves: int = 0
     cshuffle_no_alias: bool = False
+    # fwd and dgrad (ImplicitGemmConvSpec.out_nchw / DgradConvSpec.out_nchw):
+    # the output (Y / dX) is stored NCHW, ``out_nchw`` GEMM-M elements per
+    # store. Changes the store and the problems served (see
+    # identity_supports_problem). Left out of the hash at 0.
+    out_nchw: int = 0
     # ---- capability: bounds which problems this binary can serve ----
     is_3d: bool = False
     is_pointwise: bool = False
@@ -287,6 +292,8 @@ class KernelIdentity:
                 del fields[name]
         if not fields["split_k_cluster"]:
             del fields["split_k_cluster"]
+        if not fields["out_nchw"]:
+            del fields["out_nchw"]
         # Same for the stream-K pair at "no stream-K".
         if fields["streamk"] == "off" and not fields["streamk_reduction"]:
             del fields["streamk"], fields["streamk_reduction"]
@@ -456,6 +463,64 @@ def _grid_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _out_nchw_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str]:
+    """Can an NCHW-output (``out_nchw``) binary store ``problem``'s output?
+
+    ``problem`` is the launched one, as for every identity: the width-folded
+    problem (``fold_width``) when the caller folds. A fold keeps the NHWC
+    bytes but not the NCHW ones, so a dgrad kernel must know the factor
+    (``problem.width_fold_factor``): a non-patch kernel indexes dX by the launched
+    problem and serves no folded one, a patch kernel recovers the real
+    extents through its compile-time filter width ``out_nchw`` and serves
+    exactly the fold by it. The rule then reads the unfolded problem -- the
+    one the hipDNN host gates on (ConvDgradAotNative.cpp). A forward Y is
+    the same tensor folded or not (Ho, Wo, K do not change).
+    """
+    v = int(identity.out_nchw)
+    if bool(getattr(problem, "is_3d", False)):
+        return False, "out_nchw kernels are 2-D only"
+    fold = int(getattr(problem, "width_fold_factor", 1))
+    if identity.direction == "fwd":
+        hw = int(getattr(problem, "Ho", 0)) * int(getattr(problem, "Wo", 0))
+    elif identity.direction == "dgrad" and identity.patch:
+        # Patch dgrad: out_nchw is the filter width X == sW; a store is 8 // X
+        # patch positions of one image row, whose dX row is then whole. The
+        # kernel launches on the fold by X (X == sW == 1 there) and reads the
+        # filter in place as KCYX (the host stages no NCHW filter for it).
+        if fold != v or int(problem.X) != 1 or int(problem.sW) != 1:
+            return False, (
+                f"patch NCHW-output dgrad launches on the problem folded by "
+                f"out_nchw={v} (fold_width), got width_fold_factor={fold}"
+            )
+        # Unfolded, X == sW == fold == v and Wi is the folded Wi * v.
+        Ho, Wo = int(getattr(problem, "Ho", 0)), int(getattr(problem, "Wo", 0))
+        if (
+            int(problem.Y) != int(problem.sH)
+            or int(problem.Hi) != Ho * int(problem.sH)
+            or int(problem.Wi) != Wo
+            or Wo % (8 // v)
+        ):
+            return False, (
+                "patch NCHW-output dgrad needs X == sW == out_nchw, Y == sH, "
+                "no residue and Wo a multiple of 8 // X"
+            )
+        hw, v = 1, 1
+    elif identity.direction == "dgrad":
+        if fold != 1:
+            return False, (
+                f"NCHW-output dgrad kernel stores the launched dX: a problem "
+                f"folded by width_fold_factor={fold} has another NCHW layout"
+            )
+        if int(getattr(problem, "sH", 1)) != 1 or int(getattr(problem, "sW", 1)) != 1:
+            return False, "NCHW-output dgrad kernel serves stride 1 only"
+        hw = int(getattr(problem, "Hi", 0)) * int(getattr(problem, "Wi", 0))
+    else:
+        return False, "out_nchw is fwd / dgrad only"
+    if hw % v:
+        return False, f"output H*W={hw} not a multiple of out_nchw={v}"
+    return True, "ok"
+
+
 def identity_supports_problem(
     identity: KernelIdentity, problem: object, llvm_flavor: str | None = None
 ) -> tuple[bool, str]:
@@ -554,6 +619,10 @@ def identity_supports_problem(
                     f"chunk may not cross a row), got K={int(problem.K)}, "
                     f"Y*X*C={yxc}"
                 )
+    if identity.out_nchw:
+        ok, why = _out_nchw_fits(identity, problem)
+        if not ok:
+            return False, why
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)
@@ -571,6 +640,11 @@ def identity_supports_problem(
     for name, (extent, extent_name) in zip(
         ("vector_size_a", "vector_size_b", "vector_size_c"), extents
     ):
+        if name == "vector_size_c" and identity.out_nchw:
+            # An NCHW-output kernel stores out_nchw GEMM-M elements along
+            # (h, w) (CShuffleEpilogue m_major_vec, checked above); its
+            # vector_size_c caps an N-major store it does not issue.
+            continue
         vec = getattr(identity, name)
         if vec and extent and extent % vec != 0:
             return False, f"{extent_name}={extent} not divisible by {name}={vec}"
@@ -788,6 +862,8 @@ def identity_supports_problem(
 #: and stands in for it.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
+    # NCHW output: serves only problems whose output H*W the store width divides.
+    "out_nchw",
     "direction",
     "is_direct",
     "is_3d",

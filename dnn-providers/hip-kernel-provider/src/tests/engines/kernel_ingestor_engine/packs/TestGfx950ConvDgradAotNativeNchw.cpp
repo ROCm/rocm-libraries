@@ -377,6 +377,216 @@ TEST(TestGfx950ConvDgradAotNativeNchw, DeclinesAPlanWhoseLaunchesTheKernelDoesNo
     expectContractRefusal(split, dense, *denseBound, packagedAsSplit);
 }
 
+/// The flat forward kernel behind the dpw: recipe (a 1x1 stride-1 problem over dY).
+const std::string DPW = "dpw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                        "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                        "waves_n=1-wave64-gfx950-llvm24";
+const std::set<std::string> DPW_LAUNCHES{"conv", "scatter"};
+constexpr const char* DPW_DISPATCH = "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch";
+
+/// 2 x 64 x 32x32 dX, 64 dY channels, 1x1 s2 p0 (dY 16x16): the dpw: kernel's problem.
+DgradShape dpwShape()
+{
+    DgradShape shape;
+    shape.c = shape.k = 64;
+    shape.h = shape.w = 32;
+    shape.y = shape.x = 1;
+    shape.sH = shape.sW = 2;
+    shape.pH = shape.pW = 0;
+    return shape;
+}
+
+// The dpw: pack's dispatch resolves under its symbol with its own launches (conv, scatter);
+// neither the engine's single-launch handler nor the split-C one takes a dpw: kernel, and
+// its workspace is the conv's dXs image (N * C * Ho * Wo elements, Ho = Wo = 16 here) and
+// then the repacked filter (K * C elements) at the next offset.
+TEST(TestGfx950ConvDgradAotNativeNchw, DpwKernelsRouteToTheirOwnHandler)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_native_dpw.kpack";
+    fileTransposes(archive, 72);
+    const auto& single = dispatchHandler(GFX950_CONV_DGRAD_AOT);
+    const auto& split = splitCHandler();
+    const auto* dpw = DispatchRegistry<Handle>::tryResolve(DPW_DISPATCH);
+    ASSERT_NE(dpw, nullptr) << DPW_DISPATCH << " is not registered";
+    EXPECT_EQ(dpw->launchNames(), DPW_LAUNCHES);
+
+    const auto kernel = nativeKernel(DPW, archive, DPW_LAUNCHES);
+    const auto fixture = fixtureOf(dpwShape());
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernel, *bound));
+    constexpr size_t DXS_BYTES = 2U * 2 * 64 * 16 * 16;
+    constexpr size_t FILTER_BYTES = 2U * 64 * 64;
+    EXPECT_EQ(dpw->workspaceBytes(fixture.context(), *bound, kernel), DXS_BYTES + FILTER_BYTES);
+    EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    expectContractRefusal(single, fixture, *bound, kernel);
+    expectContractRefusal(split, fixture, *bound, kernel);
+    expectReachesCodeLoading(*dpw, fixture, *bound, kernel);
+}
+
+/// A label-carried implicit-GEMM dgrad instance of gfx950's catalog (a patch one with
+/// @p patch) whose label carries @p tags (e.g. "-onchw4", an NCHW-output twin), in pack
+/// @p pack with its code in @p archive.
+KernelDefinition labelKernel(const std::string& tags,
+                             const std::string& archive,
+                             uint8_t pack,
+                             bool patch = false)
+{
+    const auto& entry = variantEntry(dgrad::GFX950, "none", [](const catalog::Entry& e) {
+        return e.integer("vector_size_a") == 8 && e.integer("vector_size_b") == 8
+               && e.integer("vector_size_c") == 8 && e.text("pipeline") == "mem"
+               && e.integer("dy_halo") == 0 && e.integer("patch") == 0
+               && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
+    });
+    auto kernel = kernelOf(entry, pack, "gfx950_conv_dgrad_aot_label" + tags + "_");
+    kernel.source.library = archive;
+    kernel.metadata["instance_id"] = "dgrad-implicit_gemm-test" + tags + "-label";
+    kernel.metadata["block_q"] = int64_t{3};
+    if(patch)
+    {
+        kernel.metadata["patch"] = int64_t{1};
+    }
+    return kernel;
+}
+
+/// The workspace @p kernel's handler reports on @p fixture, 0 when the graph is not bound.
+size_t labelWorkspace(const GraphFixture& fixture, const KernelDefinition& kernel)
+{
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+    return bound ? dispatchHandler(GFX950_CONV_DGRAD_AOT)
+                       .workspaceBytes(fixture.context(), *bound, kernel)
+                 : 0U;
+}
+
+// An NCHW-output twin (onchw<v>) serves an NCHW dX at stride 1 whose Hi*Wi its store width
+// divides, and writes that dX in place: the engine stages dY and W only. It is refused on
+// an NHWC dX, at stride 2 (GEMM-M is then no (n, hi, wi)) and where the width does not
+// divide Hi*Wi; its base serves all of them. On an NCHW dX the fallback score ranks the
+// twin just above its base.
+TEST(TestGfx950ConvDgradAotNativeNchw, AnOutNchwTwinWritesAnNchwDxInPlace)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_onchw.kpack";
+    std::vector<KernelDefinition> kernels{labelKernel("", archive, 73),
+                                          labelKernel("-onchw4", archive, 73),
+                                          labelKernel("-onchw1", archive, 73)};
+    prepareKernels(kernels, GFX950_CONV_DGRAD_AOT.kernelMatcher);
+    fileTransposes(archive, 73);
+    const auto& base = kernels[0];
+    const auto& twin = kernels[1];
+    const auto& twin1 = kernels[2];
+
+    // 1 x 64 x 16x16 dX, 64 dY channels, f3x3 s1 p1: dX 32768 bytes.
+    const auto shape = splitShape(64, 64);
+    constexpr size_t DX_BYTES = 2U * 64 * 16 * 16;
+    const auto nchw = fixtureOf(shape);
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, nchw.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base, *bound));
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin, *bound));
+    EXPECT_EQ(labelWorkspace(nchw, base) - labelWorkspace(nchw, twin), DX_BYTES);
+    const auto baseScore = scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base, *bound);
+    const auto twinScore = scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin, *bound);
+    EXPECT_GT(twinScore, baseScore);
+    EXPECT_GT(twinScore, scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin1, *bound));
+    EXPECT_LT(twinScore - baseScore, 1e-3 / 24.0);
+
+    // An NHWC dX (dY and W NCHW): the twin would store NCHW data into it.
+    const auto nhwcDx = fixtureOf(shape, {true, true, false});
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nhwcDx.context(), base));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, nhwcDx.context(), twin));
+    EXPECT_EQ(labelWorkspace(nhwcDx, twin), 0U);
+
+    // Stride 2: no patch kernel, so its GEMM-M is no run of dX pixels.
+    const auto strided = fixtureOf(denseShape());
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, strided.context(), base));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, strided.context(), twin));
+
+    // Hi*Wi 15*15: a 4-wide store would cross an image; a 1-wide one serves.
+    auto oddShape = shape;
+    oddShape.h = oddShape.w = 15;
+    const auto odd = fixtureOf(oddShape);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, odd.context(), base));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, odd.context(), twin));
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, odd.context(), twin1));
+}
+
+/// 2 x 64 x 32x32 dX, 64 dY channels, f2x2 s2 p0: a patch embedding (dY 16x16).
+DgradShape patchShape()
+{
+    DgradShape shape;
+    shape.c = shape.k = 64;
+    shape.h = shape.w = 32;
+    shape.y = shape.x = 2;
+    shape.sH = shape.sW = 2;
+    shape.pH = shape.pW = 0;
+    return shape;
+}
+
+// A patch twin (onchw<X>) stores whole patches of dX rows NCHW and reads the graph's KCYX
+// filter as it is (its GEMM columns are (c, y, x)): the engine stages dY only. It is refused
+// where the patches leave dX rows unwritten (Ho * stride != Hi) and on an NHWC filter.
+TEST(TestGfx950ConvDgradAotNativeNchw, APatchTwinReadsTheFilterAndWritesDxInPlace)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_onchw_patch.kpack";
+    std::vector<KernelDefinition> kernels{labelKernel("", archive, 74, true),
+                                          labelKernel("-onchw2", archive, 74, true),
+                                          labelKernel("-onchw4", archive, 74, true)};
+    prepareKernels(kernels, GFX950_CONV_DGRAD_AOT.kernelMatcher);
+    fileTransposes(archive, 74);
+    const auto& base = kernels[0];
+    const auto& twin = kernels[1];
+
+    // dY 2 x 64 x 16x16 (65536 bytes), W 64 x 64 x 2x2 (32768), dX 2 x 64 x 32x32 (262144).
+    constexpr size_t W_BYTES = 2U * 64 * 64 * 2 * 2;
+    constexpr size_t DX_BYTES = 2U * 2 * 64 * 32 * 32;
+    const auto nchw = fixtureOf(patchShape());
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base));
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin));
+    EXPECT_EQ(labelWorkspace(nchw, base) - labelWorkspace(nchw, twin), W_BYTES + DX_BYTES);
+    // The store width is the filter width.
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), kernels[2]));
+
+    // The filter held NHWC (KYXC): the twin reads KCYX.
+    const auto nhwcW = fixtureOf(patchShape(), {true, false, true});
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nhwcW.context(), base));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, nhwcW.context(), twin));
+
+    // Hi 33: dY 16 rows of 2-row patches leave dX row 32 unwritten.
+    auto tall = patchShape();
+    tall.h = 33;
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixtureOf(tall).context(), twin));
+}
+
+// A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
+// graph and ranked as a refusal, NCHW dX or not.
+TEST(TestGfx950ConvDgradAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_onchw_malformed.kpack";
+    std::vector<KernelDefinition> kernels{labelKernel("", archive, 75),
+                                          labelKernel("-onchw3", archive, 75),
+                                          labelKernel("-onchw16", archive, 75),
+                                          labelKernel("-onchwx", archive, 75)};
+    prepareKernels(kernels, GFX950_CONV_DGRAD_AOT.kernelMatcher);
+    fileTransposes(archive, 75);
+    for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
+    {
+        const auto fixture = fixtureOf(splitShape(64, 64), layouts);
+        const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+        for(size_t i = 1; i < kernels.size(); ++i)
+        {
+            EXPECT_FALSE(
+                matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[i], *bound))
+                << kernels[i].name << " NCHW " << layouts[0];
+            EXPECT_DOUBLE_EQ(
+                scoreKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[i], *bound), -1.0)
+                << kernels[i].name;
+        }
+    }
+}
+
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 namespace shipped = hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog;
 
@@ -397,6 +607,9 @@ TEST(TestGfx950ConvDgradAotNativeNchw, ShippedNativeKernelsParseAndNameTheirDisp
         "gfx950",
         GFX950_CONV_DGRAD_AOT.dispatch,
         SPLIT_C_DISPATCH,
+        {{"dpw:",
+          std::set<std::string>{"conv", "scatter"},
+          "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"}},
         [](const std::string& label) { return conv_nchw_native::parseDgradInstance(label); });
 }
 #endif

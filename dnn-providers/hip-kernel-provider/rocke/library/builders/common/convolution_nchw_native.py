@@ -42,6 +42,12 @@ features.
   built on a stem phase probe, :func:`stem_main_spec`: rocKE's direct grid does
   not build those binaries); a two-stage dense wgrad instance (``two_stage``
   knob) adds its ``cast`` launch :func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`.
+* forward: :func:`build_gfx950_conv_nchw_native_aot_subsample2` is also the
+  first launch of a ``pw:`` forward instance (1x1 stride-2 forward as ``Xs = X[:, :, ::2, ::2]``, then
+  the 1x1 stride-1 kernel of the label over the flat subsampled image).
+* :func:`build_gfx950_conv_nchw_native_aot_scatter2` -- the second launch of a
+  ``dpw:`` instance (1x1 stride-2 dgrad as the label's 1x1 stride-1 forward
+  over the flat dY, then ``dX[:, :, ::2, ::2] = dXs`` with the rest zeroed).
 * :func:`nchw_native_label_reason` -- why a label cannot be packaged (None
   when it can); the catalog tool drops such labels (for example an invalid
   fp16/bf16 mirror).
@@ -129,18 +135,29 @@ _ARCH_ONLY_DIRECTIONS = ("direct_wgrad",)
 
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
-#: main kernel must have. Only backward-weight recipes are packaged: "pw" /
-#: "pwf" run a 1x1 stride-2 wgrad as subsample2 (zeroing dW) and the label's 1x1
-#: stride-1 kernel over the subsampled image (pwf: viewed as one flat row);
-#: "stem" runs a stride-2 small-C odd stem as the phase split (zeroing the
-#: phase-domain dW'), the label's T x T stride-1 phase kernel and the gather.
+#: main kernel must have (in another direction: :data:`RECIPE_ALGORITHMS`).
+#: Backward weight: "pw" / "pwf" run a 1x1 stride-2 wgrad as subsample2 (zeroing
+#: dW) and the label's 1x1 stride-1 kernel over the subsampled image (pwf: viewed
+#: as one flat row); "stem" runs a stride-2 small-C odd stem as the phase split
+#: (zeroing the phase-domain dW'), the label's T x T stride-1 phase kernel and the
+#: gather.
+#: Forward: "pw:" is a 1x1 stride-2 unpadded forward as subsample2
+#: (Xs = X[:, :, ::2, ::2]) and the label's 1x1 stride-1 kernel over the flat Xs
+#: (pw_s2_problem(p, flat=True) in conv_direct_nchw_phase.py).
+#: Backward data: "dpw:" is a 1x1 stride-2 unpadded dgrad as the label's 1x1
+#: stride-1 forward kernel over the flat dY with the filter transposed
+#: (dXs = W^T dY), then ``direct_nchw_scatter2`` writing all of dX
+#: (pw_s2_dgrad_problem).
 RECIPES: dict[str, str] = {
     "pw": "direct_nchw_wgrad",
     "pwf": "direct_nchw_wgrad",
     "stem": "direct_nchw_wgrad",
+    "dpw": "direct_nchw_fwd",
 }
 #: A recipe whose main kernel has another algorithm in another direction.
-RECIPE_ALGORITHMS: dict[tuple[str, str], str] = {}
+RECIPE_ALGORITHMS: dict[tuple[str, str], str] = {
+    ("pw", "direct_fwd"): "direct_nchw_fwd"
+}
 
 
 def recipe_algorithm(recipe: str, direction: str) -> str:
@@ -210,7 +227,7 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
             f"recipe {recipe} runs {recipe_algorithm(recipe, identity.direction)}, "
             f"not {identity.algorithm}"
         )
-    if recipe in ("pw", "pwf") and (
+    if recipe in ("pw", "pwf", "dpw") and (
         (identity.filter_h, identity.filter_w, identity.stride_h, identity.stride_w)
         != (1, 1, 1, 1)
         or identity.pad_h
@@ -399,6 +416,34 @@ def build_gfx950_conv_nchw_native_aot_subsample2(
     if not ok:
         raise ValueError(f"invalid native-NCHW pw instance: {why}")
     return build_subsample(SubsampleSpec(dtype=spec.dtype), arch)
+
+
+def supports_gfx950_conv_nchw_native_aot_scatter2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_scatter2`: a packageable ``dpw:``
+    instance."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe != "dpw":
+        return False, "only a dpw: instance scatters its output"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_scatter2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``scatter`` launch of a ``dpw:`` instance (after its ``conv``):
+    ``kernels.common.conv_direct_nchw_phase.build_scatter`` in its dtype, which
+    writes ``dX[:, :, ::2, ::2] = dXs`` and zeroes the rest of dX."""
+    from kernels.common.conv_direct_nchw_phase import ScatterSpec, build_scatter
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_scatter2(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW dpw instance: {why}")
+    return build_scatter(ScatterSpec(dtype=spec.dtype), arch)
 
 
 def native_caps(label: str) -> DirectCaps:

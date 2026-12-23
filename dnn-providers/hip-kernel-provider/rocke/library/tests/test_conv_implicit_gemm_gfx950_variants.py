@@ -589,7 +589,9 @@ def _by_class(jobs, direction):
     classes: dict[tuple, list] = {}
     for job in jobs:
         i = job.identity
-        if i.direction == direction and _class_of(i):
+        # The NCHW-output twins (aot_jobs._with_out_nchw_twins) are counted by
+        # their own cell table, not as knob-class variants.
+        if i.direction == direction and not i.out_nchw and _class_of(i):
             classes.setdefault(_class_of(i), []).append(job)
     return classes
 
@@ -704,6 +706,29 @@ def test_dgrad_grid_keeps_the_listed_twins(grid_jobs, dtype):
     for tail in _TWIN_LABELS:
         want = f"dgrad-implicit_gemm-{dtype}-2d-{tail}-msg1024-wave64-gfx950"
         assert any(label.startswith(want) for label in labels), want
+
+
+@pytest.mark.parametrize("dtype", _DTYPES)
+def test_every_out_nchw_cell_gets_its_twins(grid_jobs, dtype):
+    """Each out_nchw cell (kernels/conv/out_nchw_cells.py) matches a grid job
+    at every width it lists, whatever the flavor the grid is built for: the
+    cells are matched on flavor-less labels."""
+    from kernels.conv.aot_jobs import _flavorless, out_nchw_widths
+
+    want = {
+        (label, v)
+        for label, widths in out_nchw_widths().items()
+        if label.split("-")[2] == dtype
+        for v in widths
+    }
+    got = {
+        (_flavorless(replace(j.identity, out_nchw=0).label()), j.identity.out_nchw)
+        for j in grid_jobs[dtype]
+        if j.identity.out_nchw
+    }
+    assert want and got == want
+    bumped = next(iter(want))[0] + "-llvm99"
+    assert _flavorless(bumped) in out_nchw_widths()
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)

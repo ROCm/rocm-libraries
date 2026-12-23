@@ -69,6 +69,9 @@ extern "C" {
  *      grouped: bool = False
  *      row_bands: bool = False
  *      w_kcyx: bool = False
+ *      tap_gemm: int = 0
+ *      tg_ng: int = 0
+ *      tg_kchunks: int = 1
  * ===================================================================== */
 typedef struct rocke_direct_nchw_dgrad_spec
 {
@@ -106,6 +109,17 @@ typedef struct rocke_direct_nchw_dgrad_spec
      * fragments of its 8 (c, tap) positions. Not with c_mask / row_bands;
      * C * KH * KW % 8 == 0. Appended. */
     bool w_kcyx; /* default false */
+    /* Few input channels at stride 2 (the stems; C baked, 1..4): the tap-GEMM
+     * kernel (conv_direct_nchw_dgrad_tapgemm.cpp: Z = dY x W over the (tap,
+     * channel) pairs, then the per-phase overlap-add from LDS). 0 = off.
+     * Appended. */
+    int tap_gemm; /* default 0 */
+    /* tap_gemm column-group form (K == ck * tg_kchunks, every chunk's A
+     * fragments in registers): N tiles per group (0: the chunked form, all N
+     * tiles at once). */
+    int tg_ng; /* default 0 */
+    /* tg_ng form: dY chunks staged one after the other into one LDS slot. */
+    int tg_kchunks; /* default 1; 0 (a zero-filled spec) is read as 1 */
 } rocke_direct_nchw_dgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -115,7 +129,9 @@ rocke_direct_nchw_dgrad_spec_t rocke_direct_nchw_dgrad_spec_default(void);
  * f"d{dil_h}x{dil_w}" (if dilated), f"t{tile_i}x{tile_j}x{tile_c}", f"ck{ck}",
  * f"w{waves_m}x{waves_n}", f"a{atom}", f"g{stage_group}", f"lp{lds_pad}",
  * "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if grouped),
- * "rb" (if row_bands), "wk" (if w_kcyx), "bf16" (if bf16)). */
+ * "rb" (if row_bands), "wk" (if w_kcyx), f"tg{tap_gemm}" (if tap_gemm),
+ * f"ng{tg_ng}" (if tg_ng), f"kc{tg_kchunks}" (if tg_kchunks != 1), "bf16"
+ * (if bf16)). */
 rocke_status_t rocke_direct_nchw_dgrad_kernel_name(const rocke_direct_nchw_dgrad_spec_t* spec,
                                                    char* out,
                                                    size_t out_cap);

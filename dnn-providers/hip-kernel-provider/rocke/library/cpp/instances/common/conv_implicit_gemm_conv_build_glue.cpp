@@ -1041,6 +1041,15 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv(rocke_ir_builder_t* b,
             ctx.d_k_out_group_base = NULL;
         }
         ctx.ir_d_pitch_pw = NULL;
+        if(spec->out_nchw)
+        {
+            /* NCHW Y: the same (m -> n, ho, wo) decode, strides (K*Ho*Wo,
+             * Wo, 1) and Ho*Wo per output channel. d_addr reads ctx.D_desc. */
+            ctx.D_desc = (struct rocke_tensor_descriptor*)rocke_conv_make_d_nchw_descriptor_dynamic(
+                b, &ctx);
+            if(ctx.D_desc == NULL)
+                return NULL;
+        }
     }
 
     if(ctx.fwd_split)

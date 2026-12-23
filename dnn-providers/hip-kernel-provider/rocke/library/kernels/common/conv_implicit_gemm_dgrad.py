@@ -79,6 +79,7 @@ from rocke.helpers.spec import (
     ceil_div,
     kernel_name_join,
     require_bool_fields,
+    require_int_fields,
 )
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
@@ -237,7 +238,8 @@ def fold_width(p: ConvProblem, f: Optional[int] = None) -> ConvProblem:
     It is a dgrad of fewer, wider tilde sub-GEMMs: a patch embedding
     (stride = filter, no padding) goes from ``Y * X`` sub-GEMMs of ``C``
     channels to ``Y`` of ``X * C``, reading ``dY`` ``X`` times less and with
-    vector-wide channel runs. ``f`` defaults to :func:`width_fold`.
+    vector-wide channel runs. ``f`` defaults to :func:`width_fold`. The
+    result records ``f`` in ``width_fold_factor``: its NCHW tensors are not ``p``'s.
     """
     if f is None:
         f = width_fold(p)
@@ -248,7 +250,13 @@ def fold_width(p: ConvProblem, f: Optional[int] = None) -> ConvProblem:
     if p.is_3d or p.groups != 1:
         raise ValueError(f"cannot fold the width of a 3-D or grouped problem {p}")
     return dc_replace(
-        p, Wi=p.Wi // f, C=p.C * f, X=p.X // f, sW=p.sW // f, pW=p.pW // f
+        p,
+        Wi=p.Wi // f,
+        C=p.C * f,
+        X=p.X // f,
+        sW=p.sW // f,
+        pW=p.pW // f,
+        width_fold_factor=p.width_fold_factor * f,
     )
 
 
@@ -848,6 +856,12 @@ class DgradConvSpec:
     # so the four K rows of one transpose read hit distinct banks. The swizzle
     # moves to the global address on the load side. Tagged ``dtl``.
     dtl: bool = False
+    # NCHW dX (0 = off): the cshuffle epilogue stages the C tile transposed and
+    # stores ``out_nchw`` consecutive GEMM-M elements (along (n, hi, wi)) of one
+    # input channel per thread. Serves stride-1 problems only (the tilde
+    # decomposition is then the identity, so GEMM-M is contiguous in dX) whose
+    # Hi*Wi is a multiple of ``out_nchw``. Same kernargs; tagged ``onchw<v>``.
+    out_nchw: int = 0
     # Register-prefetch form of the uniform_k_decode loop: tile k+1's
     # global reads are issued into VGPRs right after tile k is published to
     # LDS and stay in flight under tile k's MFMAs (LDS-only barriers), as
@@ -918,6 +932,9 @@ class DgradConvSpec:
         # numpy.bool_) is refused rather than read by truthiness. The C++
         # binding refuses the same values with the same text (dict_spec_flag).
         require_bool_fields(self, "prefetch_global_regs", "dtl")
+        # out_nchw names the kernel (onchw<v>): True would build onchw1 as
+        # "onchwTrue".
+        require_int_fields(self, "out_nchw")
 
     @property
     def block_size(self) -> int:
@@ -1180,6 +1197,7 @@ class DgradConvSpec:
                 "tf32": self.data.is_tf32,
                 f"lfw{self.lds_frag_window}": self.lds_frag_window > 0,
                 "seqab": self.stage_ab_sequential,
+                f"onchw{self.out_nchw}": self.out_nchw > 0,
             },
         )
 
@@ -1824,6 +1842,13 @@ def _dgrad_lds_charge(spec: DgradConvSpec) -> tuple[int, int, int]:
     _c_lds = (
         spec.tile_m * spec.tile_n * _c_dtype_bytes if spec.epilogue == "cshuffle" else 0
     )
+    if spec.out_nchw and spec.epilogue == "cshuffle":
+        # The transposed staging tile: tile_n rows of tile_m + pad elements.
+        _c_lds = (
+            spec.tile_n
+            * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD)
+            * _c_dtype_bytes
+        )
     # wavelet: A/B stay live across both scf_if_else branches, so the LDS pool
     # cannot alias C onto the A/B region even when cshuffle_no_alias=False.
     _no_alias = spec.cshuffle_no_alias or spec.pipeline == "wavelet"
@@ -2135,6 +2160,25 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
         ):
             if flag:
                 return False, f"WMMA dgrad does not support {label} on {arch}"
+
+    if spec.out_nchw:
+        if spec.out_nchw not in (1, 2, 4, 8):
+            return False, f"out_nchw must be 1, 2, 4 or 8 (got {spec.out_nchw})"
+        if spec.patch and spec.out_nchw == 1:
+            return False, "patch out_nchw is the filter width (2, 4 or 8)"
+        if spec.epilogue != "cshuffle" or spec.split_k > 1:
+            return False, "out_nchw needs the non-split cshuffle epilogue"
+        if spec.pipeline == "wavelet" or spec.wave_size != 64:
+            return False, "out_nchw is MFMA (wave64, non-wavelet) only"
+        if spec.data.dtype_d not in ("fp16", "bf16"):
+            return False, "out_nchw needs a 16-bit dX"
+        if spec.patch and spec.problem.X != spec.out_nchw:
+            # The store interleaves the X columns of a dX row, X the
+            # compile-time out_nchw.
+            return False, (
+                f"patch out_nchw is the filter width: X={spec.problem.X}, "
+                f"out_nchw={spec.out_nchw}"
+            )
 
     # The dY tile loader. An explicit vector_size_a is used verbatim (split_k
     # <= 1; the split path loads scalar) and has to split the tile evenly over
@@ -3231,6 +3275,8 @@ def _build_tilde_dgrad(
         )
         if patch_cols is not None:
             _tilde_kwargs["patch_cols"] = patch_cols
+            if spec.out_nchw:
+                _tilde_kwargs["patch_yx"] = (c_Y, c_X)
         use_cshuffle = spec.epilogue == "cshuffle"
         is_wmma = op.family == "wmma"
 
@@ -4411,6 +4457,36 @@ def _dgrad_stride1_dx_addr(
     one compiled kernel serves any shape.
     """
     dX_desc = make_dgrad_dx_descriptor_dynamic(b, params)
+    if spec.out_nchw:
+        # NCHW dX: the same (m -> n, hi, wi) decode, strides (C*Hi*Wi, Wi, 1)
+        # and Hi*Wi per input channel.
+        dX_desc = DynamicTensorDescriptor.create(
+            "dX_nchw",
+            coord_names=["n", "hi", "wi", "c"],
+            strides=[
+                params["p_dX_stride_n"],
+                params["p_Wi"],
+                b.const_i32(1),
+                b.mul(params["p_Hi"], params["p_Wi"]),
+            ],
+        ).transform(
+            unmerge_magic_dynamic(
+                "m",
+                into=["n", "hi", "wi"],
+                magic_triples=[
+                    (
+                        params["p_magic_m_Hi_mult"],
+                        params["p_magic_m_Hi_shift"],
+                        params["p_Hi"],
+                    ),
+                    (
+                        params["p_magic_m_Wi_mult"],
+                        params["p_magic_m_Wi_shift"],
+                        params["p_Wi"],
+                    ),
+                ],
+            ),
+        )
 
     def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
         # n_val is the group-local input channel (< cpg); the absolute NHWC
@@ -4467,6 +4543,8 @@ def _emit_dgrad_cshuffle_epilogue(
         no_alias=_no_alias,
     )
     _epi = dc_replace(_epi, war_barriers=_war_barriers)
+    if spec.out_nchw:
+        _epi = dc_replace(_epi, m_major_vec=spec.out_nchw)
     _epi.store(
         b,
         accs=accs,
@@ -4657,6 +4735,7 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    patch_yx: Optional[Tuple[Value, Value]] = None,
     atomic_dx_ptr: Optional[Value] = None,
 ) -> None:
     """LDS-staged wide store for the tilde path.
@@ -4704,6 +4783,63 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     else:
         epi = CShuffleEpilogue.from_grid(atom=atom, grid=grid, **_cshuffle_kwargs)
     epi = dc_replace(epi, war_barriers=_war_barriers)
+    if spec.out_nchw and patch_yx is not None and atomic_dx_ptr is None:
+        # Patch dgrad, NCHW dX with the filter read in place (KCYX): GEMM column n
+        # is (c, y, x) (X == stride == out_nchw), so the X columns of one dX row
+        # are adjacent staged rows and one 8-element store is 8 // X patch
+        # positions times the X columns of dX row (hi * sH + y) of channel c.
+        epi = dc_replace(epi, m_major_vec=8, m_major_x=spec.out_nchw)
+        # The kernel runs the width-folded problem (fold_width): its X is 1, its C is
+        # X * C and its Wi is Wi / X, so the real extents come back through the
+        # compile-time X (out_nchw).
+        _sx = b.const_i32(spec.out_nchw)
+        _C_real = b.div(c_C, _sx)
+        _Wi_real = b.mul(c_Wi, _sx)
+        _HW = b.mul(c_Hi, _Wi_real)
+        p_Y, _p_X = patch_yx
+
+        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
+            n_img, m_rem = _magic_divmod(b_, m_val, hw_tilde)
+            htl, wtl = _magic_divmod(b_, m_rem, w_tilde_slice)
+            cy = b_.div(n_val, _sx)
+            c = b_.div(cy, p_Y)
+            y = b_.sub(cy, b_.mul(c, p_Y))
+            hi = b_.add(b_.add(b_.mul(htl, d_h_stride), d_h_offset), y)
+            wi = b_.add(b_.mul(wtl, d_w_stride), d_w_offset)
+            c0_ = b_.const_i32(0)
+            hw_ok = b_.land(
+                b_.land(b_.cmp_ge(hi, c0_), b_.cmp_lt(hi, c_Hi)),
+                b_.land(b_.cmp_ge(wi, c0_), b_.cmp_lt(wi, c_Wi)),
+            )
+            off = b_.add(
+                b_.mul(b_.add(b_.mul(n_img, _C_real), c), _HW),
+                b_.add(b_.mul(hi, _Wi_real), b_.mul(wi, _sx)),
+            )
+            return off, hw_ok
+
+    elif spec.out_nchw and atomic_dx_ptr is None:
+        # NCHW dX, stride 1 (the host serves no other stride): hi, wi index dX
+        # directly, so a run of GEMM-M is a run of (hi, wi) of one image.
+        epi = dc_replace(epi, m_major_vec=spec.out_nchw)
+        _HW = b.mul(c_Hi, c_Wi)
+
+        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
+            n_img, m_rem = _magic_divmod(b_, m_val, hw_tilde)
+            htl, wtl = _magic_divmod(b_, m_rem, w_tilde_slice)
+            hi = b_.add(b_.mul(htl, d_h_stride), d_h_offset)
+            wi = b_.add(b_.mul(wtl, d_w_stride), d_w_offset)
+            c0_ = b_.const_i32(0)
+            hw_ok = b_.land(
+                b_.land(b_.cmp_ge(hi, c0_), b_.cmp_lt(hi, c_Hi)),
+                b_.land(b_.cmp_ge(wi, c0_), b_.cmp_lt(wi, c_Wi)),
+            )
+            c = b_.add(n_val, c_group_base) if c_group_base is not None else n_val
+            off = b_.add(
+                b_.mul(b_.add(b_.mul(n_img, c_C), c), _HW),
+                b_.add(b_.mul(hi, c_Wi), wi),
+            )
+            return off, hw_ok
+
     if atomic_dx_ptr is not None:
         epi.atomic_store(
             b,

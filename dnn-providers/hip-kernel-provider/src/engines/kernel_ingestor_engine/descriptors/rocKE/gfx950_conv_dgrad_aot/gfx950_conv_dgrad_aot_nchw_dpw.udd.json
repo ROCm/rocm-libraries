@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d4eeacf6-dfb9-50ec-ba8c-ec7fb06b02ec",
+  "name": "Gfx950ConvDgradAot native NCHW dpw dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"
+}

@@ -4948,6 +4948,16 @@ def _cache_dispatch(args, arch, target, cases) -> int:
     return _run_from_cache(args, arch, target, cases, cache, directions)
 
 
+def _nhwc_candidates(candidates):
+    """``candidates`` without the NCHW-output twins (``out_nchw``).
+
+    A twin stores Y / dX channels-first (and a patch twin reads a KCYX
+    filter), and this benchmark runs NHWC tensors only: it would be timed --
+    and could rank first -- for a layout it does not produce.
+    """
+    return [c for c in candidates if not c[0].out_nchw]
+
+
 def _filter_wgrad_two_stage_candidates(candidates, two_stage_mode):
     """Cached-candidate wgrad two-stage filter.
 
@@ -5041,14 +5051,14 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     kernel_map, case_key(problem, case_dtype, direction)
                 )
             )
-            candidates = [
+            candidates = _nhwc_candidates(
                 (ident, path, meta)
                 for ident, path, meta in cache.compatible(
                     fit_problem, direction=direction
                 )
                 if ident.dtype_a == case_dtype
                 and (keep is None or ident.label() in keep)
-            ]
+            )
             if not candidates:
                 _, why = next(
                     (

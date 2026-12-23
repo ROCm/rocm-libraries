@@ -240,6 +240,9 @@ static void _dgrad_lds_charge(const rocke_dgrad_conv_spec_t* s, long* ab, long* 
     int c_dtype_bytes = (s->dtype_d && strcmp(s->dtype_d, "fp32") == 0) ? 4 : 2;
     bool cshuffle = s->epilogue && strcmp(s->epilogue, "cshuffle") == 0;
     long c_bytes = cshuffle ? (long)s->tile_m * s->tile_n * c_dtype_bytes : 0;
+    /* out_nchw: the transposed staging tile, tile_n rows of tile_m + pad. */
+    if(s->out_nchw && cshuffle)
+        c_bytes = (long)s->tile_n * (s->tile_m + ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD) * c_dtype_bytes;
     bool no_alias = s->pipeline && strcmp(s->pipeline, "wavelet") == 0;
     *ab = ab_bytes;
     *c = c_bytes;
@@ -367,6 +370,8 @@ rocke_status_t
         ROCKE_DGRAD_NAME_APPEND("_lfw%d", s->lds_frag_window);
     if(s->stage_ab_sequential)
         ROCKE_DGRAD_NAME_APPEND("_seqab");
+    if(s->out_nchw > 0)
+        ROCKE_DGRAD_NAME_APPEND("_onchw%d", s->out_nchw);
 #undef ROCKE_DGRAD_NAME_APPEND
     return ROCKE_OK;
 }
@@ -1349,6 +1354,43 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
         }
     }
 
+    /* NCHW dX (Python: the `if spec.out_nchw:` block). Reasons verbatim. */
+    if(s->out_nchw)
+    {
+        const int v = s->out_nchw;
+        const char* why = NULL;
+        if(!(v == 1 || v == 2 || v == 4 || v == 8))
+        {
+            snprintf(reason, reason_cap, "out_nchw must be 1, 2, 4 or 8 (got %d)", v);
+            return false;
+        }
+        if(s->patch && v == 1)
+            why = "patch out_nchw is the filter width (2, 4 or 8)";
+        else if(!(s->epilogue && strcmp(s->epilogue, "cshuffle") == 0) || s->split_k > 1)
+            why = "out_nchw needs the non-split cshuffle epilogue";
+        else if((s->pipeline && strcmp(s->pipeline, "wavelet") == 0) || s->wave_size != 64)
+            why = "out_nchw is MFMA (wave64, non-wavelet) only";
+        else if(s->dtype_d == NULL
+                || (strcmp(s->dtype_d, "fp16") != 0 && strcmp(s->dtype_d, "bf16") != 0))
+            why = "out_nchw needs a 16-bit dX";
+        if(why != NULL)
+        {
+            snprintf(reason, reason_cap, "%s", why);
+            return false;
+        }
+        /* The patch store interleaves the X columns of a dX row, X the
+         * compile-time out_nchw. */
+        if(s->patch && s->problem.X != v)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "patch out_nchw is the filter width: X=%d, out_nchw=%d",
+                     s->problem.X,
+                     v);
+            return false;
+        }
+    }
+
     /* The dY tile loader (Python: the coalesced_load_reason check at the end
      * of is_valid_dgrad_spec). An explicit vector_size_a is used verbatim at
      * split_k <= 1 and has to split the tile evenly over the block's threads;
@@ -1666,6 +1708,47 @@ static struct rocke_dynamic_tensor_descriptor*
     return desc;
 }
 
+/* Python _dgrad_stride1_dx_addr's descriptor: the NHWC dX descriptor, and
+ * with spec.out_nchw the NCHW one built after it ("dX_nchw", strides
+ * (dX_stride_n, Wi, 1, Hi*Wi), the same m -> (n, hi, wi) decode). */
+static struct rocke_dynamic_tensor_descriptor* _dgrad_stride1_dx_descriptor(
+    rocke_ir_builder_t* b, const rocke_dgrad_conv_spec_t* spec, const rocke_conv_build_ctx_t* ctx)
+{
+    rocke_dynamic_tensor_descriptor_t* desc = _dgrad_make_dx_descriptor_dynamic(b, ctx);
+    if(!desc || !spec->out_nchw)
+        return desc;
+    {
+        const char* coord_names[4] = {"n", "hi", "wi", "c"};
+        const char* into_m[3] = {"n", "hi", "wi"};
+        rocke_value_t* strides[4];
+        rocke_magic_triple_t trips[2];
+        const rocke_transform_t* xforms[1];
+        rocke_tensor_descriptor_t* chained;
+
+        strides[0] = ctx->p_dX_stride_n;
+        strides[1] = ctx->p_Wi;
+        strides[2] = rocke_b_const_i32(b, 1);
+        strides[3] = rocke_b_mul(b, ctx->p_Hi, ctx->p_Wi);
+        desc = rocke_tensor_descriptor_naive_dynamic(b, "dX_nchw", coord_names, 4, strides);
+        if(!desc)
+            return NULL;
+        trips[0].mult = ctx->p_magic_m_Hi_mult;
+        trips[0].shift = ctx->p_magic_m_Hi_shift;
+        trips[0].dim = ctx->p_Hi;
+        trips[1].mult = ctx->p_magic_m_Wi_mult;
+        trips[1].shift = ctx->p_magic_m_Wi_shift;
+        trips[1].dim = ctx->p_Wi;
+        xforms[0] = rocke_unmerge_magic_dynamic(b, "m", into_m, 3, trips);
+        if(!xforms[0])
+            return NULL;
+        chained = rocke_tensor_descriptor_transform(b, &desc->base, xforms, 1);
+        if(!chained)
+            return NULL;
+        desc->base = *chained;
+    }
+    return desc;
+}
+
 struct rocke_tensor_descriptor* rocke_dgrad_make_dx_descriptor(rocke_ir_builder_t* b,
                                                                const rocke_conv_problem_t* p,
                                                                const char* dtype)
@@ -1802,7 +1885,7 @@ static void _emit_dgrad_direct_epilogue(rocke_ir_builder_t* b,
                                         rocke_value_t* dx_rsrc,
                                         rocke_value_t* c_group_base)
 {
-    rocke_dynamic_tensor_descriptor_t* dX_desc = _dgrad_make_dx_descriptor_dynamic(b, params);
+    rocke_dynamic_tensor_descriptor_t* dX_desc = _dgrad_stride1_dx_descriptor(b, spec, params);
     if(!dX_desc)
         return;
 
@@ -1839,7 +1922,7 @@ static void _emit_dgrad_cshuffle_epilogue(rocke_ir_builder_t* b,
                                           rocke_value_t* dx_rsrc,
                                           rocke_value_t* c_group_base)
 {
-    rocke_dynamic_tensor_descriptor_t* dX_desc = _dgrad_make_dx_descriptor_dynamic(b, params);
+    rocke_dynamic_tensor_descriptor_t* dX_desc = _dgrad_stride1_dx_descriptor(b, spec, params);
     if(!dX_desc)
         return;
 
@@ -1856,6 +1939,9 @@ static void _emit_dgrad_cshuffle_epilogue(rocke_ir_builder_t* b,
                           spec->warp_tile_k);
     rocke_cshuffle_epilogue_t epi = rocke_cshuffle_epilogue_from_grid(atom, grid, max_store_vec);
     epi.out_dtype = spec->dtype_d;
+    /* if spec.out_nchw: _epi = dc_replace(_epi, m_major_vec=spec.out_nchw) */
+    if(spec->out_nchw)
+        epi.m_major_vec = spec->out_nchw;
 
     /* AOT: the GEMM extents are kernargs. */
     rocke_value_t* bounds_m = params->p_dg_M;
@@ -2784,6 +2870,14 @@ struct tilde_dx_ctx_t
     /* patch store (DgradConvSpec.patch): X*C and Wi*C; NULL otherwise. */
     rocke_value_t* patch_xc;
     rocke_value_t* patch_row;
+    /* out_nchw (Python's NCHW dx_addr closures): sx the compile-time X, C_real
+     * and Wi_real the unfolded extents, HW the per-channel plane, p_Y the
+     * filter height (patch only). */
+    rocke_value_t* nchw_sx;
+    rocke_value_t* nchw_C_real;
+    rocke_value_t* nchw_Wi_real;
+    rocke_value_t* nchw_HW;
+    rocke_value_t* nchw_p_Y;
     // c0 is NOT stored here: it is created locally inside _tilde_dx_addr_fn,
     // matching Python's closure which does c0 = b.const_i32(0) inside the fn.
 };
@@ -2812,6 +2906,11 @@ static tilde_dx_ctx_t _make_tilde_dx_ctx(const dgrad_magic_div_t* hw_tilde,
     ctx.c_group_base = c_group_base;
     ctx.patch_xc = NULL;
     ctx.patch_row = NULL;
+    ctx.nchw_sx = NULL;
+    ctx.nchw_C_real = NULL;
+    ctx.nchw_Wi_real = NULL;
+    ctx.nchw_HW = NULL;
+    ctx.nchw_p_Y = NULL;
     /* c0 not stored — created locally inside _tilde_dx_addr_fn */
     return ctx;
 }
@@ -2871,6 +2970,77 @@ static rocke_value_t* _tilde_dx_addr_fn(rocke_ir_builder_t* b,
     // DirectEpilogue/CShuffleEpilogue apply the sentinel via the out_valid flag,
     // matching stride-1 (_dgrad_dx_addr_fn) which also returns raw offset + valid.
     return offset;
+}
+
+/* Python's NCHW dx_addr validity: hi, wi inside [0, Hi) x [0, Wi). */
+static rocke_value_t* _tilde_nchw_hw_ok(rocke_ir_builder_t* b,
+                                        rocke_value_t* hi,
+                                        rocke_value_t* wi,
+                                        const tilde_dx_ctx_t* ctx)
+{
+    rocke_value_t* c0_ = rocke_b_const_i32(b, 0);
+    rocke_value_t* hi_ge = rocke_b_cmp_ge(b, hi, c0_);
+    rocke_value_t* hi_lt = rocke_b_cmp_lt(b, hi, ctx->c_Hi);
+    rocke_value_t* hi_ok = rocke_b_land(b, hi_ge, hi_lt);
+    rocke_value_t* wi_ge = rocke_b_cmp_ge(b, wi, c0_);
+    rocke_value_t* wi_lt = rocke_b_cmp_lt(b, wi, ctx->c_Wi);
+    rocke_value_t* wi_ok = rocke_b_land(b, wi_ge, wi_lt);
+    return rocke_b_land(b, hi_ok, wi_ok);
+}
+
+/* NCHW dX, stride 1 (Python's `elif spec.out_nchw` dx_addr): hi, wi index dX
+ * directly, so a run of GEMM-M is a run of (hi, wi) of one image. */
+static rocke_value_t* _tilde_dx_addr_nchw_fn(rocke_ir_builder_t* b,
+                                             rocke_value_t* m_val,
+                                             rocke_value_t* n_val,
+                                             rocke_value_t** out_valid,
+                                             void* user)
+{
+    tilde_dx_ctx_t* ctx = (tilde_dx_ctx_t*)user;
+    rocke_value_t *n_img, *m_rem, *htl, *wtl;
+    _magic_divmod(b, m_val, &ctx->hw_tilde, &n_img, &m_rem);
+    _magic_divmod(b, m_rem, &ctx->w_tilde_slice, &htl, &wtl);
+    rocke_value_t* hi = rocke_b_add(b, rocke_b_mul(b, htl, ctx->d_h_stride), ctx->d_h_offset);
+    rocke_value_t* wi = rocke_b_add(b, rocke_b_mul(b, wtl, ctx->d_w_stride), ctx->d_w_offset);
+    rocke_value_t* hw_ok = _tilde_nchw_hw_ok(b, hi, wi, ctx);
+    rocke_value_t* c = ctx->c_group_base ? rocke_b_add(b, n_val, ctx->c_group_base) : n_val;
+    rocke_value_t* nc = rocke_b_add(b, rocke_b_mul(b, n_img, ctx->c_C), c);
+    rocke_value_t* plane = rocke_b_mul(b, nc, ctx->nchw_HW);
+    rocke_value_t* pix = rocke_b_add(b, rocke_b_mul(b, hi, ctx->c_Wi), wi);
+    if(out_valid)
+        *out_valid = hw_ok;
+    return rocke_b_add(b, plane, pix);
+}
+
+/* Patch dgrad, NCHW dX with the filter read in place (KCYX; Python's
+ * `if spec.out_nchw and patch_yx is not None` dx_addr): GEMM column n is
+ * (c, y, x) with X == stride == out_nchw, on the width-folded problem (its C
+ * is X * C, its Wi is Wi / X). */
+static rocke_value_t* _tilde_dx_addr_nchw_patch_fn(rocke_ir_builder_t* b,
+                                                   rocke_value_t* m_val,
+                                                   rocke_value_t* n_val,
+                                                   rocke_value_t** out_valid,
+                                                   void* user)
+{
+    tilde_dx_ctx_t* ctx = (tilde_dx_ctx_t*)user;
+    rocke_value_t *n_img, *m_rem, *htl, *wtl;
+    _magic_divmod(b, m_val, &ctx->hw_tilde, &n_img, &m_rem);
+    _magic_divmod(b, m_rem, &ctx->w_tilde_slice, &htl, &wtl);
+    rocke_value_t* cy = rocke_b_div(b, n_val, ctx->nchw_sx);
+    rocke_value_t* c = rocke_b_div(b, cy, ctx->nchw_p_Y);
+    rocke_value_t* y = rocke_b_sub(b, cy, rocke_b_mul(b, c, ctx->nchw_p_Y));
+    rocke_value_t* hi
+        = rocke_b_add(b, rocke_b_add(b, rocke_b_mul(b, htl, ctx->d_h_stride), ctx->d_h_offset), y);
+    rocke_value_t* wi = rocke_b_add(b, rocke_b_mul(b, wtl, ctx->d_w_stride), ctx->d_w_offset);
+    rocke_value_t* hw_ok = _tilde_nchw_hw_ok(b, hi, wi, ctx);
+    rocke_value_t* nc = rocke_b_add(b, rocke_b_mul(b, n_img, ctx->nchw_C_real), c);
+    rocke_value_t* plane = rocke_b_mul(b, nc, ctx->nchw_HW);
+    rocke_value_t* row = rocke_b_mul(b, hi, ctx->nchw_Wi_real);
+    rocke_value_t* col = rocke_b_mul(b, wi, ctx->nchw_sx);
+    rocke_value_t* pix = rocke_b_add(b, row, col);
+    if(out_valid)
+        *out_valid = hw_ok;
+    return rocke_b_add(b, plane, pix);
 }
 
 // Scalar (per-element) store — mirrors _emit_dgrad_direct_epilogue for the tilde case.
@@ -2940,7 +3110,8 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
                                                 rocke_value_t* c_group_base,
                                                 rocke_value_t* patch_xc,
                                                 rocke_value_t* patch_row,
-                                                rocke_value_t* atomic_dx_ptr)
+                                                rocke_value_t* atomic_dx_ptr,
+                                                rocke_value_t* patch_Y)
 {
     tilde_dx_ctx_t ctx = _make_tilde_dx_ctx(hw_tilde,
                                             w_tilde_slice,
@@ -2960,6 +3131,30 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
     int max_store_vec = _dgrad_store_vec(spec);
     rocke_cshuffle_epilogue_t epi = rocke_cshuffle_epilogue_from_grid(atom, grid, max_store_vec);
     epi.out_dtype = spec->dtype_d;
+    rocke_epilogue_addr_fn dx_addr = _tilde_dx_addr_fn;
+    if(spec->out_nchw && patch_Y != NULL && atomic_dx_ptr == NULL)
+    {
+        /* Patch dgrad, NCHW dX with the filter read in place (KCYX): the X
+         * columns of one dX row are adjacent staged rows, so one 8-element
+         * store is 8 / X patch positions times those columns. The kernel runs
+         * the width-folded problem; the real extents come back through the
+         * compile-time X (out_nchw). */
+        epi.m_major_vec = 8;
+        epi.m_major_x = spec->out_nchw;
+        ctx.nchw_sx = rocke_b_const_i32(b, spec->out_nchw);
+        ctx.nchw_C_real = rocke_b_div(b, c_C, ctx.nchw_sx);
+        ctx.nchw_Wi_real = rocke_b_mul(b, c_Wi, ctx.nchw_sx);
+        ctx.nchw_HW = rocke_b_mul(b, c_Hi, ctx.nchw_Wi_real);
+        ctx.nchw_p_Y = patch_Y;
+        dx_addr = _tilde_dx_addr_nchw_patch_fn;
+    }
+    else if(spec->out_nchw && atomic_dx_ptr == NULL)
+    {
+        /* NCHW dX, stride 1 (the host serves no other stride). */
+        epi.m_major_vec = spec->out_nchw;
+        ctx.nchw_HW = rocke_b_mul(b, c_Hi, c_Wi);
+        dx_addr = _tilde_dx_addr_nchw_fn;
+    }
     /* Split-K (MFMA): atomic-add the staged tile into dX through the same
      * address function (Python atomic_dx_ptr). */
     if(atomic_dx_ptr != NULL)
@@ -2977,7 +3172,7 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
         return;
     }
     rocke_cshuffle_epilogue_store(
-        b, &epi, accs, num_accs, _tilde_dx_addr_fn, &ctx, dx_rsrc, bounds_m, bounds_n);
+        b, &epi, accs, num_accs, dx_addr, &ctx, dx_rsrc, bounds_m, bounds_n);
 }
 
 // ===========================================================================
@@ -3966,6 +4161,9 @@ static rocke_kernel_def_t*
         }
     };
 
+    /* Python _tilde_kwargs["patch_yx"] = (c_Y, c_X): the patch store's filter
+     * height, only for the NCHW-dX patch dgrad. */
+    rocke_value_t* tilde_patch_Y = (patch_xc != NULL && spec->out_nchw) ? c_Y : NULL;
     // ---- helper: dispatch dgrad epilogue ----
     auto dispatch_dgrad_epilogue = [&](rocke_value_t* const* epi_accs_, int n_epi) {
         bool is_split_k_atomic_ = (spec->split_k > 1);
@@ -3996,7 +4194,8 @@ static rocke_kernel_def_t*
                                                 c_group_base,
                                                 patch_xc,
                                                 patch_row,
-                                                dX);
+                                                dX,
+                                                tilde_patch_Y);
         }
         else if(!is_split_k_atomic_ && !is_strided_)
         {
@@ -4085,7 +4284,8 @@ static rocke_kernel_def_t*
                                                     c_group_base,
                                                     patch_xc,
                                                     patch_row,
-                                                    NULL);
+                                                    NULL,
+                                                    tilde_patch_Y);
             else
                 _emit_dgrad_tilde_direct_epilogue(b,
                                                   spec,

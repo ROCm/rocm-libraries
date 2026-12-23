@@ -665,6 +665,12 @@ bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                const char* arch,
                                char* reason,
                                size_t reason_cap);
+/* Python _fwd_out_nchw_reason: true (reason filled) when spec->out_nchw cannot
+ * be built. family ("mma" / "wmma") NULL skips the arch gate. */
+bool rocke_conv_fwd_out_nchw_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                    const char* family,
+                                    char* reason,
+                                    size_t reason_cap);
 /* Python dtl_arch_reason: true (reason filled) when ``arch`` has no 16-byte
  * DRAM->LDS DMA for the dtl K loops. arch == NULL (the arch-free validate)
  * never refuses; an unknown arch is refused by the caller itself. */

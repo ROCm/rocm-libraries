@@ -15,7 +15,7 @@
  * @file TestConvNchwNativeDgradGeometry.cpp
  * @brief The native-NCHW dgrad plans of hipkernel:Gfx950ConvDgradAot
  *        (ConvNchwNativeDgradGeometry.hpp): label parsing, launch geometry, kernargs, the
- *        split-C fold and the CYXK filter staging, pinned to records of
+ *        split-C fold, the dpw: scatter and the CYXK filter staging, pinned to records of
  *        rocKE's plan_for (tools/nchw_native_harness.py proves the header over the whole
  *        corpus). Host-only.
  */
@@ -27,6 +27,12 @@ namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
 const std::string C_MASK
     = "dgrad-direct_nchw_dgrad-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-"
       "lds_pad=8-tile_c=32-tile_i=1-tile_j=128-waves_m=1-waves_n=1-wave64-gfx950-llvm24";
+const std::string TAP_GEMM
+    = "dgrad-direct_nchw_dgrad-fp16-2d-f7x7-p3x3-s2x2-d1x1-c0k0-atom=16x16x32-ck=32-tap_gemm=3-"
+      "tg_kchunks=2-tg_ng=1-tile_i=4-tile_j=64-waves_m=1-waves_n=4-wave64-gfx950-llvm24";
+const std::string PW = "dpw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                       "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                       "waves_n=1-wave64-gfx950-llvm24";
 const std::string KCYX
     = "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-lds_pad=8-stage_group=8-"
       "w_kcyx=true-wave64-gfx950-llvm24";
@@ -66,6 +72,10 @@ TEST(TestConvNchwNativeDgradGeometry, ParsesEachFamily)
     EXPECT_EQ(cMask.tileC, 32);
     EXPECT_TRUE(parsed(KCYX).wKcyx);
     EXPECT_TRUE(parsed(KCYX_FPROP).fwd.wKcyx);
+    EXPECT_EQ(parsed(TAP_GEMM).tapGemm, 3);
+    EXPECT_EQ(parsed(PW).family, native::DgradFamily::PW);
+    // The dpw: label without its prefix is a forward label.
+    EXPECT_FALSE(native::parseDgradInstance(PW.substr(4)));
     EXPECT_EQ(parsed(SPLIT_C).family, native::DgradFamily::FPROP);
     EXPECT_EQ(parsed(SPLIT_C).fwd.splitC, 2);
     EXPECT_EQ(parsed(DEPTHWISE).family, native::DgradFamily::DEPTHWISE);
@@ -141,6 +151,61 @@ TEST(TestConvNchwNativeDgradGeometry, FpropRunsTheForwardOverTheTransposedProble
     EXPECT_EQ(native::dgradWeightStaging(*grouped, g).batch, 32);
     // Stride 2 is not the fprop's.
     EXPECT_FALSE(native::dgradPlan(parsed(SPLIT_C), problem3x3(2, 64, 64, 256, 2, 1)));
+}
+
+TEST(TestConvNchwNativeDgradGeometry, TapGemmServesTheBakedChannels)
+{
+    const native::Problem stem{4, 3, 64, 1024, 1024, 7, 7, 2, 2, 3, 3, 1, 1, 1};
+    const auto plan = native::dgradPlan(parsed(TAP_GEMM), stem);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->conv.grid[0], 4096);
+    EXPECT_EQ(native::dgradWeightStaging(*plan, stem).workspaceBytes, 18816);
+    // tg_kchunks 2 x ck 32 bakes K == 64; C is baked as tap_gemm.
+    EXPECT_FALSE(native::dgradPlan(
+        parsed(TAP_GEMM), native::Problem{4, 3, 96, 1024, 1024, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
+    EXPECT_FALSE(native::dgradPlan(
+        parsed(TAP_GEMM), native::Problem{4, 4, 64, 1024, 1024, 7, 7, 2, 2, 3, 3, 1, 1, 1}));
+}
+
+// The tap-GEMM kernel's width rules (tapgemm_reason): Wo % 8 == 0 and an even W, unless the
+// w_tail variant, which takes exactly the Wo the plain one refuses. An odd W is not served
+// by the plain kernel even where Wo % 8 == 0 (extending it needs new binaries).
+TEST(TestConvNchwNativeDgradGeometry, TapGemmWidthRulesAndTheWTailVariant)
+{
+    const auto widthProblem
+        = [](int64_t w) { return native::Problem{4, 3, 64, 1024, w, 7, 7, 2, 2, 3, 3, 1, 1, 1}; };
+    const auto plain = parsed(TAP_GEMM);
+    auto tailLabel = TAP_GEMM;
+    tailLabel.replace(tailLabel.find("waves_m"), 0, "w_tail=true-");
+    const auto tail = parsed(tailLabel);
+    ASSERT_TRUE(tail.wTail);
+    ASSERT_FALSE(plain.wTail);
+    // W 1024: Wo 512 (a multiple of 8), even W.
+    EXPECT_TRUE(native::dgradPlan(plain, widthProblem(1024)));
+    EXPECT_FALSE(native::dgradPlan(tail, widthProblem(1024)));
+    // W 1023: Wo 512 but W odd: the plain kernel refuses it, and so does the w_tail one.
+    EXPECT_FALSE(native::dgradPlan(plain, widthProblem(1023)));
+    EXPECT_FALSE(native::dgradPlan(tail, widthProblem(1023)));
+    // W 1025: Wo 513, not a multiple of 8: the w_tail kernel's.
+    EXPECT_FALSE(native::dgradPlan(plain, widthProblem(1025)));
+    EXPECT_TRUE(native::dgradPlan(tail, widthProblem(1025)));
+}
+
+TEST(TestConvNchwNativeDgradGeometry, PointwiseStride2RunsTheFlatKernelThenScatters)
+{
+    const native::Problem p{128, 1024, 2048, 16, 16, 1, 1, 2, 2, 0, 0, 1, 1, 1};
+    const auto plan = native::dgradPlan(parsed(PW), p);
+    ASSERT_TRUE(plan.has_value() && plan->scatter.has_value());
+    EXPECT_EQ(plan->conv.grid[0], 512);
+    EXPECT_EQ(plan->convBytes, (std::array<int64_t, 3>{33554432, 4194304, 16777216}));
+    EXPECT_EQ(plan->scatter->launch.grid[0], 8192);
+    EXPECT_EQ(plan->scatter->args, (std::array<int32_t, 9>{16777216, 16, 8, 8, 8, 1, 3, 1, 4}));
+    const auto staging = native::dgradWeightStaging(*plan, p);
+    EXPECT_EQ(staging.kernelOffset, 16777216);
+    EXPECT_EQ(staging.workspaceBytes, 20971520);
+    // An odd W (the scatter's column pairs).
+    EXPECT_FALSE(native::dgradPlan(
+        parsed(PW), native::Problem{128, 1024, 2048, 16, 15, 1, 1, 2, 2, 0, 0, 1, 1, 1}));
 }
 
 TEST(TestConvNchwNativeDgradGeometry, FpropRefusesStrideAndDilationWhateverItsCaps)

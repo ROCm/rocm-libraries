@@ -134,6 +134,10 @@ struct Engine
     /// "wfmt" and "conv". Empty: the engine ships none.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view labelRrDispatchSymbol = {};
+    /// The pack of native-NCHW dpw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
+    /// "conv" and "scatter". Empty: the engine ships none.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view nativeDpwDispatchSymbol = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
@@ -151,7 +155,8 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel.gfx950_conv_dgrad_aot.nchw_split_c_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.flex_rtc_dispatch",
                                "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch",
-                               "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch"};
+                               "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
                                true,
@@ -700,8 +705,10 @@ struct AotPrepared
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
     std::optional<native::DgradInstance> native = std::nullopt;
-    /// A flex kernel with onchw (the stride-1 dgrad as a forward over dY): it stores dX
-    /// NCHW, so it runs on the graph's dX in place of an NHWC copy (1; 0 otherwise).
+    /// A kernel that stores dX NCHW, so it runs on the graph's dX in place of an NHWC copy
+    /// (0 otherwise): 1 for a flex kernel with onchw (the stride-1 dgrad as a forward over
+    /// dY), the store width (conv_nchw::labelOutNchw) for a label-carried implicit-GEMM
+    /// instance with onchw<v>; -1 for a malformed onchw token, which the engine refuses.
     int64_t outNchw = 0;
     std::optional<conv_flex::Instance> flex = std::nullopt;
     std::optional<direct_label::Instance> label = std::nullopt;
@@ -736,7 +743,13 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
                            std::nullopt,
                            directLabelInstance(kernel, target)};
     }
-    return AotPrepared{dtype == nullptr ? std::string() : *dtype, aotInstance(kernel, target)};
+    const auto* id = KernelMetadata{kernel}.stringField("instance_id");
+    return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                       aotInstance(kernel, target),
+                       std::nullopt,
+                       id != nullptr && id->rfind("dgrad-implicit_gemm-", 0) == 0
+                           ? conv_nchw::labelOutNchw(*id)
+                           : 0};
 }
 
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
@@ -796,12 +809,15 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
 /// A kernel that stores dX NCHW (@p dxInPlace) writes the graph's dX, so dX gets no copy.
 /// @p flipFilter: W's copy is the filter of the forward problem over dY (flipped taps,
 /// channels swapped), made by the merged prep launch, for a forward flex kernel without wt.
+/// @p wInPlace: the kernel reads the graph's filter as it is (a patch kernel with an NCHW
+/// store: its GEMM columns are the filter's (c, y, x), KCYX itself), so W gets no copy.
 /// @p flipFromNhwc: with @p flipFilter, the graph's filter is NHWC (KYXC), the one operand
 /// an NHWC graph stages.
 conv_nchw::Staging stagingOf(const MatchedProblem& matched,
                              const dgrad::Plan& plan,
                              bool dxInPlace,
                              bool flipFilter = false,
+                             bool wInPlace = false,
                              bool flipFromNhwc = false)
 {
     const auto& p = matched.problem;
@@ -809,7 +825,7 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
     return conv_nchw::stage(
         plan.workspaceBytes(),
         {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
-         conv_nchw::Operand{matched.layouts[1],
+         conv_nchw::Operand{wInPlace ? conv_aot::Layout::NHWC : matched.layouts[1],
                             true,
                             p.k,
                             p.c / p.groups,
@@ -1064,8 +1080,9 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
+    // outNchw < 0: an onchw token that does not parse (conv_nchw::labelOutNchw).
     if(prepared.dtype != dtypeName(matched.dtype)
-       || (!prepared.instance && !prepared.flex && !prepared.label))
+       || (!prepared.instance && !prepared.flex && !prepared.label) || prepared.outNchw < 0)
     {
         return std::nullopt;
     }
@@ -1146,7 +1163,38 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         // an NCHW-store flex kernel serves an NCHW dX only (its plan is the forward over dY)
         return std::nullopt;
     }
-    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, flipNhwc);
+    // An NCHW-output implicit-GEMM instance serves an NCHW dX, as an implicit-GEMM launch
+    // only: a patch kernel on the patch geometry below, any other at stride 1 (GEMM-M is
+    // then (n, hi, wi) itself) whose H*W its store width divides.
+    if(outNchw > 0 && !prepared.flex
+       && (!prepared.instance || prepared.instance->family != dgrad::KernelFamily::IMPLICIT_GEMM
+           || matched.layouts[2] != conv_aot::Layout::NCHW))
+    {
+        return std::nullopt;
+    }
+    // A patch kernel's width is the filter width X == stride: one store is 8 / X patch
+    // positions of one dX row, whose pixels the patches cover whole.
+    const bool patchNchw = outNchw > 0 && !prepared.flex && prepared.instance->implicit
+                           && prepared.instance->implicit->patch;
+    if(patchNchw)
+    {
+        const auto& p = matched.problem;
+        const auto& g = matched.geometry;
+        if(outNchw < 2 || 8 % outNchw != 0 || matched.layouts[1] != conv_aot::Layout::NCHW
+           || p.groups != 1 || p.padH != 0 || p.padW != 0 || p.dilationH != 1 || p.dilationW != 1
+           || p.x != outNchw || p.strideW != outNchw || p.y != p.strideH || g.ho * p.strideH != p.hi
+           || g.wo * outNchw != p.wi || g.wo % (8 / outNchw) != 0)
+        {
+            return std::nullopt;
+        }
+    }
+    else if(outNchw > 0 && !prepared.flex
+            && (matched.problem.strideH != 1 || matched.problem.strideW != 1
+                || (matched.problem.hi * matched.problem.wi) % outNchw != 0))
+    {
+        return std::nullopt;
+    }
+    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, patchNchw, flipNhwc);
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
     // candidate kernel.
     if(!staging.operands.empty() && !conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
@@ -1171,15 +1219,20 @@ struct NativeStagedPlan
 };
 
 /// The launches of a native kernel's `sources` (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
-/// none for a single launch, conv and reduce for split-C.
+/// none for a single launch, conv and reduce for split-C, conv and scatter for dpw:.
 constexpr const char* NATIVE_CONV_LAUNCH = "conv";
 constexpr const char* NATIVE_REDUCE_LAUNCH = "reduce";
+constexpr const char* NATIVE_SCATTER_LAUNCH = "scatter";
 
 std::set<std::string> nativeLaunchNames(const native::DgradPlan& plan)
 {
     if(plan.reduce)
     {
         return {NATIVE_CONV_LAUNCH, NATIVE_REDUCE_LAUNCH};
+    }
+    if(plan.scatter)
+    {
+        return {NATIVE_CONV_LAUNCH, NATIVE_SCATTER_LAUNCH};
     }
     return {};
 }
@@ -1256,6 +1309,10 @@ bool aotKernelMatches(const MatchContext& context,
                || nativeKernelPlan<E>(*matched, kernel).has_value());
 }
 
+/// The fallback score's bonus for an NCHW-output twin's widest store (aotScore): below
+/// the smallest vector-width tie-break of dgrad::planScore (1e-3 / 24).
+constexpr double OUT_NCHW_BONUS = 2e-5;
+
 template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
@@ -1289,8 +1346,17 @@ double
         // A generic label kernel: unranked here (the trained ranker orders the catalog).
         return -0.5;
     }
+    // An NCHW-output twin (outNchw) launches exactly as its base, so the two would tie
+    // and the catalog order would pick one. On an NCHW dX the twin skips the output
+    // transpose: a bonus below any vector-width difference (1e-3 / 24 per element) breaks
+    // the tie toward it, the wider store first.
+    const double outNchwBonus
+        = prepared.outNchw > 0 && matched->layouts[2] == conv_aot::Layout::NCHW
+              ? OUT_NCHW_BONUS * static_cast<double>(prepared.outNchw) / 8.0
+              : 0.0;
     return dgrad::planScore(
-        *prepared.instance, plan->plan, context.deviceProperties.multiProcessorCount);
+               *prepared.instance, plan->plan, context.deviceProperties.multiProcessorCount)
+           + outNchwBonus;
 }
 
 /// @p message prefixed with @p engine's name.
@@ -1558,6 +1624,21 @@ constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
 // Native NCHW: prepare and launch
 // ---------------------------------------------------------------------------------------
 
+/// The ABI of direct_nchw_scatter2 (scatter_signature in conv_direct_nchw_phase.py): Xs,
+/// dX, then native::SCATTER_KERNARG_NAMES as i32s.
+const std::vector<KernelArgument>& scatterSignature()
+{
+    static const auto s_signature = [] {
+        std::vector<conv_aot::ArgumentSpec> arguments{{"Xs", true}, {"dX", true}};
+        for(const auto name : native::SCATTER_KERNARG_NAMES)
+        {
+            arguments.push_back({name, false});
+        }
+        return kernelSignature(arguments);
+    }();
+    return s_signature;
+}
+
 IngestorKernelCode loadNativeLaunch(const compilation::KpackKernelLoader& loader,
                                     const MatchContext& context,
                                     const KernelDefinition& kernel,
@@ -1575,7 +1656,8 @@ IngestorKernelCode loadNativeLaunch(const compilation::KpackKernelLoader& loader
 }
 
 /// A native-NCHW kernel ready to launch: its plan and filter staging, its conv launch, the
-/// second launch of a two-launch kernel (the split-C fold) and the filter's transpose.
+/// second launch of a two-launch kernel (the split-C fold or the dpw: scatter) and the
+/// filter's transpose.
 class PreparedNativeDgrad : public PreparedDispatch
 {
 public:
@@ -1635,7 +1717,7 @@ bool isNativeKernel(const KernelDefinition& kernel)
 }
 
 /// prepare() of a native-NCHW kernel, through a handler declaring @p launchNames: the plan
-/// must launch exactly those (a split-C kernel only through its own pack's
+/// must launch exactly those (a split-C or dpw: kernel only through its own pack's
 /// handler, a single-launch one only through the engine's main dispatch).
 template <const Engine& E>
 std::unique_ptr<PreparedDispatch> prepareNative(const compilation::KpackKernelLoader& loader,
@@ -1671,6 +1753,14 @@ std::unique_ptr<PreparedDispatch> prepareNative(const compilation::KpackKernelLo
                                   launchKernelDefinition(kernel, NATIVE_REDUCE_LAUNCH),
                                   directFwd,
                                   *plan.reduce);
+    }
+    else if(plan.scatter)
+    {
+        second = loadNativeLaunch(loader,
+                                  context,
+                                  launchKernelDefinition(kernel, NATIVE_SCATTER_LAUNCH),
+                                  scatterSignature(),
+                                  plan.scatter->launch);
     }
     auto transposes
         = conv_nchw::prepareTransposes(loader, context, E.name, archiveOf(kernel), staged->staging);
@@ -1775,8 +1865,8 @@ void launchNative(const PreparedNativeDgrad& prepared,
                                   stream),
                  "native NCHW padded filter copy");
     }
-    // The conv's own output: dX, or the split-C slab at the workspace start.
-    void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
+    // The conv's own output: dX, or the split-C slab / dpw: dXs at the workspace start.
+    void* convOut = plan.reduce || plan.scatter ? static_cast<void*>(bytes) : tensors[2];
     launchNativeDirect(prepared.conv().kernelForStream(stream),
                        stream,
                        {tensors[0], filter, convOut},
@@ -1789,6 +1879,21 @@ void launchNative(const PreparedNativeDgrad& prepared,
                            {bytes, filter, tensors[2]},
                            plan.reduceBytes,
                            plan.reduceArgs);
+    }
+    else if(plan.scatter)
+    {
+        // dX[:, :, ::2, ::2] = dXs, every other element of dX zero.
+        void* xs = bytes;
+        void* dx = tensors[2];
+        const auto& args = plan.scatter->args;
+        std::array<void*, 2 + std::tuple_size_v<std::decay_t<decltype(args)>>> params{};
+        params[0] = &xs;
+        params[1] = &dx;
+        for(size_t i = 0; i < args.size(); ++i)
+        {
+            params[2 + i] = const_cast<int32_t*>(&args[i]);
+        }
+        prepared.second()->kernelForStream(stream).launchWithParams(stream, params.data());
     }
 }
 
@@ -1823,7 +1928,7 @@ void launchNativeDispatch(const Handle& handle,
     launchNative<E>(prepared, handle.getStream(), tensors, workspace);
 }
 
-/// The handler of the engine's two-launch native pack (split-C): every kernel of
+/// The handler of the engine's two-launch native packs (split-C, dpw:): every kernel of
 /// such a pack declares exactly @c launchNames.
 template <const Engine& E>
 class NativeDgradDispatchHandler : public IKernelDispatchHandler<Handle>
@@ -2396,6 +2501,14 @@ const NativeDgradDispatchHandler<E>& nativeSplitCDispatchHandler()
 }
 
 template <const Engine& E>
+const NativeDgradDispatchHandler<E>& nativeDpwDispatchHandler()
+{
+    static const NativeDgradDispatchHandler<E> s_handler(
+        kpackLoader<E>(), {NATIVE_CONV_LAUNCH, NATIVE_SCATTER_LAUNCH});
+    return s_handler;
+}
+
+template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
     scope.add(std::string(E.graphMatcherSymbol), &graphMatches<E>);
@@ -2419,6 +2532,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.labelRrDispatchSymbol.empty())
     {
         scope.add(std::string(E.labelRrDispatchSymbol), &labelRrDispatchHandler<E>());
+    }
+    if(!E.nativeDpwDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.nativeDpwDispatchSymbol), &nativeDpwDispatchHandler<E>());
     }
 }
 
