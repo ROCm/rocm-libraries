@@ -270,8 +270,15 @@ def test_no_request_routed_to_the_4wave_builder_resolves_the_knob():
 
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
 def test_other_arches_never_resolve_the_knob(arch):
+    """The knob stays off. The generic builder serves gfx1201 too (its spec class
+    declares the field, off); gfx1250's spec class has no such field and its spec is
+    built before the generic builder is reached."""
     for problem in _ON.values():
         assert au._enable_2d_exp2_fast(problem, arch) is False
+    if arch == "gfx1201":
+        for problem in _ON.values():
+            spec = au._tiled_spec_from_problem(problem, arch)
+            assert spec.use_exp2_fast is False
 
 
 def test_decision_is_the_body_not_the_length_or_batch():
