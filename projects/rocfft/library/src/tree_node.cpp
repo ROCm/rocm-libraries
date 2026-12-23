@@ -465,6 +465,10 @@ void LeafNode::BuildKernelView()
     std::array layouts{data_set_t::full_range(length, inStride, batch, iDist, batch_rank),
                        data_set_t::full_range(outputLength, outStride, batch, oDist, batch_rank)};
     auto& [in, out] = layouts;
+    in.set_array_type(inArrayType);
+    in.set_precision(precision);
+    out.set_array_type(outArrayType);
+    out.set_precision(precision);
     if(batch_rank > 1)
     {
         const bool packed = legacyOutputOrder != OutputAxisOrder::IDENTITY;
