@@ -515,39 +515,30 @@ inline void dynq_fill_q_row(const std::string& fill,
     }
 }
 
-// The LSE of scores s_j, each off by at most b_j, lies between the log-sum-exp of s_j - b_j and
-// that of s_j + b_j, each kept as a running max m and sum of e^(t - m).
-struct lse_error_bounds
+// The gfx1250 fp8 WMMA floors each product of a 16-product group to a multiple of 2^(e - 13), e
+// the group's largest sum of the operands' e4m3 exponents (-6 for a subnormal), not the power of 2
+// of its largest product. The dot product of hdim through those floors, q(d) and k(d) the fp8
+// operands, in double: the products and their sum are exact.
+template <typename Q, typename K>
+double fp8_wmma_dot(ck_tile::index_t hdim, const Q& q, const K& k)
 {
-    double lo_m = -std::numeric_limits<double>::infinity(), lo_sum = 0;
-    double hi_m = lo_m, hi_sum = 0;
-
-    void add(double s, double b)
+    const auto exponent = [](double x) { return std::max(std::ilogb(x), -6); };
+    double dot          = 0;
+    for(ck_tile::index_t d0 = 0; d0 < hdim; d0 += 16)
     {
-        add_log(lo_m, lo_sum, s - b);
-        add_log(hi_m, hi_sum, s + b);
+        const ck_tile::index_t d1 = std::min<ck_tile::index_t>(d0 + 16, hdim);
+        int e                     = std::numeric_limits<int>::min();
+        for(ck_tile::index_t d = d0; d < d1; ++d)
+            if(q(d) != 0 && k(d) != 0)
+                e = std::max(e, exponent(q(d)) + exponent(k(d)));
+        if(e == std::numeric_limits<int>::min())
+            continue;
+        const double unit = std::ldexp(1.0, e - 13);
+        for(ck_tile::index_t d = d0; d < d1; ++d)
+            dot += std::floor(static_cast<double>(q(d)) * k(d) / unit) * unit;
     }
-    double lo() const { return lo_m + std::log(lo_sum); }
-    double hi() const { return hi_m + std::log(hi_sum); }
-    // o the computed LSE, r the reference's
-    bool contains(double o, double r) const
-    {
-        const double tol = 1e-4 + 1e-4 * std::abs(r);
-        return std::isinf(r) ? o == r : lo() - tol <= o && o <= hi() + tol;
-    }
-
-    private:
-    static void add_log(double& m, double& sum, double t)
-    {
-        if(t <= m)
-            sum += std::exp(t - m);
-        else
-        {
-            sum = sum * std::exp(m - t) + 1;
-            m   = t;
-        }
-    }
-};
+    return dot;
+}
 
 template <typename DataTypeConfig>
 fwd_result fmha_fwd_run(mode_enum mode,
@@ -1164,27 +1155,27 @@ fwd_result fmha_fwd_run(mode_enum mode,
         return fwd_result::invalid_args;
     }
 
+    // When max_seqlen_q == 1 and multiple head groups are merged (kMergeNumHeadGroupsSeqLenQ)
+    // then more splits are required. With a mask or a sink, only the gfx125 fp16/bf16/fp8bf16
+    // (TDM) instances merge, and not with both.
+    const bool tdm = ck_tile::is_gfx125_supported() &&
+                     (data_type == "fp16" || data_type == "bf16" || data_type == "fp8bf16");
+    const bool has_sink = mask.sink > 0 || init_sink_value != 0;
+    const bool merges_heads =
+        mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink);
+    // one query token of q heads that merge into a head group, of one head too
+    const bool merged_decode = bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1;
+    // the vectorized (decode) instances merge up to a tile of 16 query tokens of a head group
+    const bool merged_queries = bias.type == bias_enum::no_bias && merges_heads &&
+                                nhead_k < nhead && tdm && kv_vectorized && data_type == "fp8bf16" &&
+                                (hdim_q == 64 || hdim_q == 128) && 1 < max_seqlen_q &&
+                                max_seqlen_q <= 16;
+
     // legalize num_splits according to other options
     if(num_splits < 1)
     {
         int nhead_merged        = nhead;
         int max_seqlen_q_merged = max_seqlen_q;
-        // When max_seqlen_q == 1 and multiple head groups are merged (kMergeNumHeadGroupsSeqLenQ)
-        // then more splits are required. With a mask or a sink, only the gfx125 fp16/bf16/fp8bf16
-        // (TDM) instances merge, and not with both.
-        const bool tdm = ck_tile::is_gfx125_supported() &&
-                         (data_type == "fp16" || data_type == "bf16" || data_type == "fp8bf16");
-        const bool has_sink = mask.sink > 0 || init_sink_value != 0;
-        const bool merges_heads =
-            mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink);
-        // one query token of q heads that merge into a head group, of one head too
-        const bool merged_decode =
-            bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1;
-        // the vectorized (decode) instances merge up to a tile of 16 query tokens of a head group
-        const bool merged_queries = bias.type == bias_enum::no_bias && merges_heads &&
-                                    nhead_k < nhead && tdm && kv_vectorized &&
-                                    data_type == "fp8bf16" && (hdim_q == 64 || hdim_q == 128) &&
-                                    1 < max_seqlen_q && max_seqlen_q <= 16;
         if((merged_decode || merged_queries) && nhead_k < nhead)
         {
             nhead_merged        = nhead_k;
@@ -1367,7 +1358,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
     const int nhead_ratio = nhead / nhead_k;
     int pack_gqa_nhead    = nhead;
     int pack_gqa_seqlen_q = shape_seqlen_q;
-    if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask &&
+    // the kernel merges the q heads of several query tokens itself (merged_queries), and
+    // combines their splits in the cluster: Pack-GQA would fold them into unmerged rows
+    if(pack_gqa && nhead_ratio > 1 && mask.type == mask_enum::no_mask && !merged_queries &&
        bias.type == bias_enum::no_bias && i_perm && o_perm && mode == mode_enum::batch &&
        q_eff_lens_per_batch.empty() && kv_eff_lens_per_batch.empty() &&
        qscale.type != quant_scale_enum::mx)
@@ -3651,47 +3644,53 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 bool cur_pass;
                 if(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16> &&
                    (qscale.type == quant_scale_enum::pertensor || dynamic_q) &&
+                   bias.type == bias_enum::no_bias && logits_soft_cap <= 0.f &&
                    ck_tile::is_gfx125_supported())
                 {
-                    // The gfx1250 fp8 WMMA floors each product of a 16-product group to a
-                    // multiple of 2^-13 of the power of 2 of the group's largest, so score j
-                    // can be off by up to b_j = scale * hdim / 16 * 15 * 2^-13 * 2^e_j, e_j the
-                    // exponent of max_d |q_d k_d|; a sink logit is exact.
-                    const double eps = (hdim_q + 15) / 16 * 15.0 / 8192;
-                    cur_pass         = true;
-                    int err_count    = 0;
-                    lse_host_ref.ForEach([&](auto&, auto idx) {
+                    // the reference LSE of the scores the WMMA computes (fp8_wmma_dot); the fp32
+                    // reference scores give only the mask, their sums may lose small products
+                    ck_tile::HostTensor<SMPLComputeDataType> lse_wmma_ref({nhead, real_seqlen_q});
+                    lse_wmma_ref.ForEach([&](auto& self, auto idx) {
                         const auto i_h = idx[0], i_q = idx[1];
                         const double scale =
                             scale_s_host *
                             (dynamic_q ? q_scale_host(b_idx, i_h, i_q + query_offset) : 1.f);
-                        lse_error_bounds bounds;
+                        // running max and sum of e^(s - max)
+                        double max_s = -std::numeric_limits<double>::infinity(), sum = 0;
+                        const auto add = [&](double s) {
+                            if(s <= max_s)
+                                sum += std::exp(s - max_s);
+                            else
+                            {
+                                sum   = sum * std::exp(max_s - s) + 1;
+                                max_s = s;
+                            }
+                        };
                         if(init_sink_value != 0)
-                            bounds.add(sink_host(i_h), 0);
+                            add(sink_host(i_h));
                         for(ck_tile::index_t i_k = 0; i_k < real_seqlen_k; ++i_k)
                         {
-                            const double s = masked_s_host_ref(i_h, i_q, i_k);
-                            if(std::isinf(s))
+                            if(std::isinf(masked_s_host_ref(i_h, i_q, i_k)))
                                 continue;
-                            double a = 0;
-                            for(ck_tile::index_t i_d = 0; i_d < hdim_q; ++i_d)
-                                a = std::max<double>(
-                                    a,
-                                    std::abs(
-                                        ck_tile::type_convert<float>(q_host_ref(i_h, i_q, i_d)) *
-                                        ck_tile::type_convert<float>(k_host_ref(i_h, i_k, i_d))));
-                            a = 0 < a ? std::exp2(std::floor(std::log2(a))) : 0;
-                            bounds.add(s, eps * scale * a);
+                            add(scale * fp8_wmma_dot(
+                                            hdim_q,
+                                            [&](auto i_d) {
+                                                return ck_tile::type_convert<float>(
+                                                    q_host_ref(i_h, i_q, i_d));
+                                            },
+                                            [&](auto i_d) {
+                                                return ck_tile::type_convert<float>(
+                                                    k_host_ref(i_h, i_k, i_d));
+                                            }));
                         }
-                        const double o = lse_host_result(idx), r = lse_host_ref(idx);
-                        const bool ok = bounds.contains(o, r);
-                        if(!ok && err_count++ < 16)
-                            std::cerr << "LSE Error: Incorrect results! out[" << i_h << "," << i_q
-                                      << "] != ref: " << std::setprecision(7) << o << " != " << r
-                                      << " (fp8 WMMA bounds " << bounds.lo() << ", " << bounds.hi()
-                                      << ")" << std::endl;
-                        cur_pass = cur_pass && ok;
+                        self(idx) = max_s + std::log(sum);
                     });
+                    cur_pass = ck_tile::check_err(lse_host_result,
+                                                  lse_wmma_ref,
+                                                  "LSE Error: Incorrect results!",
+                                                  1e-4,
+                                                  1e-4,
+                                                  /* allow_infinity_ref = */ true);
                 }
                 else
                     cur_pass = ck_tile::check_err(lse_host_result,

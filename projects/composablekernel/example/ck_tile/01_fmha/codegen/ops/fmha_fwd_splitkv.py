@@ -215,6 +215,8 @@ static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
             kargs.combine.batch_stride_o   = a.batch_stride_o;
             kargs.combine.nhead_stride_lse = a.nhead_stride_lse;
             kargs.combine.batch_stride_lse = a.batch_stride_lse;
+            if constexpr(k_::kMergeSeqLenQ)
+                kargs.combine.stride_o = a.stride_o;
         }}
         if(0 < cluster) {{
             const bool several_clusters = cluster != a.num_splits;
@@ -236,7 +238,6 @@ static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
             }};
             // merged query tokens: launched without the preloaded words, which take seqlen_q == 1
             if constexpr(k_::kMergeSeqLenQ) {{
-                kargs.combine.stride_o = a.stride_o;
                 launch();
             }} else {{
                 // the leading words preload into SGPRs (see FmhaFwdSplitKVKernel::PreloadKargs)
@@ -922,8 +923,12 @@ class FmhaFwdSplitKVKernel:
         # the decode pipeline also merges the rows of up to a tile of query tokens (the
         # trailing kMergeSeqLenQ of its traits)
         merge_q = self.F_pipeline.tag == "qr_tdm_decode_pagedkv"
-        # run_instance and instance_cluster_splits must take the same instance
-        merge_q_cond = f"1 < a.max_seqlen_q && a.max_seqlen_q <= {self.F_tile.F_bm0} && a.nhead_k < a.nhead_q"
+        # run_instance and instance_cluster_splits must take the same instance. The kernel
+        # counts the m tiles and masks the rows with seqlen_q, the grid takes max_seqlen_q.
+        merge_q_cond = (
+            f"1 < a.max_seqlen_q && a.seqlen_q == a.max_seqlen_q && "
+            f"a.max_seqlen_q <= {self.F_tile.F_bm0} && a.nhead_k < a.nhead_q"
+        )
         return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,

@@ -4516,8 +4516,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
                      bshd(c);
                      dynq_range(c);
                  }),
-            // without a mask: the kernel merges (pack_gqa 0), or the runner folds the heads into
-            // 64 rows of one head, which the kernel does not merge (pack_gqa 1)
+            // without a mask the kernel merges, the runner does not fold the heads (pack_gqa 1)
             multi_q("sq8_hk2_ctx129_ns2_nomask_nopack", 64, 8, 16, 1, {129}, 2, no_mask),
             With(multi_q("sq8_hk2_ctx129_ns2_nomask_pack", 64, 8, 16, 1, {129}, 2, no_mask),
                  [](auto& c) { c.pack_gqa = 1; }),
@@ -4771,6 +4770,15 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
         EXPECT_EQ(PrintedClusterSplits(out), c.cluster_splits) << out;
     if(0 <= c.splits_taken && HasFullCluster())
         EXPECT_EQ(PrintedSplitsTaken(out), c.splits_taken) << out;
+    // Of several query tokens, only the merged-query instance (up to 16 tokens) combines the
+    // splits in the kernel; both print the same name.
+    if(1 < c.seqlen_q && HasFullCluster())
+    {
+        if(c.seqlen_q <= 16)
+            EXPECT_GE(PrintedClusterSplits(out), 1) << out;
+        else
+            EXPECT_EQ(PrintedClusterSplits(out), 0) << out;
+    }
     if(c.kv.diff_linear)
     {
         EXPECT_NE(out.find("_npagedkv_nsink_pertensor, "), std::string::npos) << out;
@@ -5617,26 +5625,56 @@ TEST_P(SplitKVFp8Vectorized, LargeScores)
 
 #endif // CK_TILE_FMHA_FWD_SPLITKV_API
 
-// An error bound of 48.5 rounds e^(-48.5) - 1 to -1, the bound must stay finite all the same.
-TEST(TestCkTileFmhaFwd, LseErrorBounds)
+// The floor of each product to 2^(e - 13), e the largest exponent sum of its group
+TEST(TestCkTileFmhaFwd, Fp8WmmaDot)
 {
-    constexpr double kInf = std::numeric_limits<double>::infinity();
+    std::vector<float> q(40, 0.f), k(40, 1.f);
+    const auto dot = [&](ck_tile::index_t hdim) {
+        return fp8_wmma_dot(hdim, [&](auto d) { return q[d]; }, [&](auto d) { return k[d]; });
+    };
+    // 448 sets the unit 2^-5: 2^-6 floors to 0, -2^-6 to -2^-5, 3 x 2^-5 is exact
+    q[0] = 448.f;
+    q[1] = 0x1p-6f;
+    q[2] = -0x1p-6f;
+    q[3] = 0x3p-5f;
+    // the next group of 16 has a unit of its own, 2^-19 (a subnormal's exponent is -6)
+    q[16] = 0x1p-6f;
+    q[17] = 0x1p-9f;
+    // a group of 8 at hdim 40
+    q[32] = 448.f;
+    q[39] = 0x1p-6f;
+    EXPECT_EQ(dot(16), 448 - 0x1p-5 + 0x3p-5);
+    EXPECT_EQ(dot(32), 448 + 0x2p-5 + 0x1p-6 + 0x1p-9);
+    EXPECT_EQ(dot(40), 896 + 0x2p-5 + 0x1p-6 + 0x1p-9);
+    // signs of the operands, the products are the same
+    for(auto& x : q)
+        x = -x;
+    for(auto& x : k)
+        x = -x;
+    EXPECT_EQ(dot(40), 896 + 0x2p-5 + 0x1p-6 + 0x1p-9);
 
-    lse_error_bounds one_key;
-    one_key.add(100, 48.5);
-    for(double o : {100., 51.5, 148.5})
-        EXPECT_TRUE(one_key.contains(o, 100)) << o;
-    for(double o : {0., 51., 149., std::nan(""), kInf, -kInf})
-        EXPECT_FALSE(one_key.contains(o, 100)) << o;
+    // outputs of the gfx1250 WMMA: 448 or 16 and 14 copies of a small value in a group, one k
+    const auto group = [](float big, float small, float k_all) {
+        std::vector<float> q16(16, small);
+        q16[0] = big;
+        q16[1] = 0.f;
+        return fp8_wmma_dot(16, [&](auto d) { return q16[d]; }, [&](auto) { return k_all; });
+    };
+    // 448 x 1.5 is 1.3125 x 2^9, the exponents sum to 8: the unit is 2^-5, not 2^-4
+    EXPECT_EQ(group(448.f, 0x1p-5f, 1.5f), 672.4375);
+    EXPECT_EQ(group(448.f, 0.125f, 1.75f), 787.0625);
+    EXPECT_EQ(group(448.f, -0x1p-9f, 1.f), 447.5625);
+    EXPECT_EQ(group(16.f, 0x1p-7f, 1.125f), 18.109375);
 
-    lse_error_bounds sink;
-    sink.add(2, 0);
-    EXPECT_TRUE(sink.contains(2, 2));
-    EXPECT_FALSE(sink.contains(2.01, 2));
-
-    // every key masked
-    EXPECT_TRUE(lse_error_bounds{}.contains(-kInf, -kInf));
-    EXPECT_FALSE(lse_error_bounds{}.contains(0, -kInf));
+    // no product floors, the sum is exact where an fp32 one loses the 0.125s: 448^2 x 16 cancels
+    std::vector<float> q64(64), k64(64);
+    for(int d = 0; d < 64; ++d)
+    {
+        q64[d] = d < 16 ? 448.f : d < 48 ? 1.f : -448.f;
+        k64[d] = d < 16 || 48 <= d ? 448.f : 0.125f;
+    }
+    EXPECT_EQ(
+        fp8_wmma_dot(64, [&](auto d) { return q64[d]; }, [&](auto d) { return k64[d]; }), 4.0);
 }
 
 #if CK_TILE_FMHA_FWD_APPENDKV_API
