@@ -53,7 +53,7 @@ jobs:
             projects/hipblaslt
             shared/origami
             shared/rocroller
-            shared/mxdatagenerator
+            shared/hostnumerics
             shared/stinkytofu
             cmake
           sparse-checkout-cone-mode: true
