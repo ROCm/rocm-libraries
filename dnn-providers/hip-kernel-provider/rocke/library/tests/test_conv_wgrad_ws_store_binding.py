@@ -50,7 +50,7 @@ def _lower(spec, arch="gfx950") -> str:
     from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     return lower_kernel_to_llvm(
-        build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch, backend="python"
+        build_implicit_gemm_conv_wgrad(spec, arch=arch), arch=arch
     )
 
 
