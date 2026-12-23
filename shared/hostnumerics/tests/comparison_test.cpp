@@ -1,21 +1,26 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
 #include <omp.h>
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <set>
 #include <span>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
-#include "hostnumerics_test_support.hpp"
+#include <roc/hostnumerics/comparison.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;
 
 TEST(Comparison, MixedIntegerFloatingDifferenceAndUlpSpacing) {
@@ -133,8 +138,7 @@ TEST(Comparison, NormEvidencePreservesRealAndComplexCriteria) {
     }
 }
 
-namespace hostnumerics_test {
-void testComparisonProgram() {
+TEST(Operations, ComparisonProgram) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 0> emptyStorage{};
@@ -619,4 +623,3 @@ void testComparisonProgram() {
     require(explicitSelectionResult.passed() && explicitSelectionResult.compared == 2,
             "All-close comparison treated explicit indices as a contiguous prefix.");
 }
-}  // namespace hostnumerics_test

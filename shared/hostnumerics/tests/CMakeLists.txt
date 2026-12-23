@@ -39,7 +39,6 @@ add_executable(
     epilogue_test.cpp
     generation_comparison_test.cpp
     generation_test.cpp
-    hostnumerics_test.cpp
     operation_aliasing_test.cpp
     scalar_ulp_test.cpp
     sentinel_test.cpp
@@ -81,7 +80,6 @@ add_executable(
     hostnumerics-blocked-tests
     blocked_accumulation_test.cpp
     blocked_aliasing_test.cpp
-    blocked_backend_test.cpp
     blocked_execution_test.cpp
     blocked_parallel_test.cpp
     blocked_scaling_test.cpp
@@ -136,7 +134,6 @@ add_executable(
     core_test.cpp
     tensor_basics_test.cpp
     tensor_conversion_test.cpp
-    tensor_core_test.cpp
     tensor_encoded_copy_test.cpp
     tensor_layout_storage_test.cpp
     tensor_storage_test.cpp
@@ -155,7 +152,6 @@ gtest_discover_tests(
 add_executable(
     hostnumerics-scalar-codec-tests
     binary_float_test.cpp
-    scalar_codec_test.cpp
     scalar_integer_codec_test.cpp
     scalar_type_test.cpp
 )

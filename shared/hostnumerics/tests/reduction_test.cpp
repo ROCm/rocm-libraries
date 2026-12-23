@@ -1,13 +1,24 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/reduction.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testReferenceReduction() {
+TEST(Operations, ReferenceReduction) {
     using namespace roc::hostnumerics;
 
     std::array<float, 30> storage;
@@ -89,5 +100,3 @@ void testReferenceReduction() {
                 ownedMaximum.loadAs<float>({}, truncateAndWrap) == 123.0f,
             "Owning reference maximum-absolute result contract mismatch.");
 }
-
-}  // namespace hostnumerics_test

@@ -1,16 +1,26 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+#include <omp.h>
+
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
 #include <vector>
 
-#include "hostnumerics_test_support.hpp"
+#include <roc/hostnumerics/generation.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testIndexedGeneration() {
+TEST(Operations, IndexedGeneration) {
     using namespace roc::hostnumerics;
 
     Tensor serial(ScalarType::Float32, Shape{2, 3});
@@ -266,5 +276,3 @@ void testIndexedGeneration() {
     omp_set_num_threads(originalThreadCount);
     omp_set_dynamic(originalDynamic);
 }
-
-}  // namespace hostnumerics_test

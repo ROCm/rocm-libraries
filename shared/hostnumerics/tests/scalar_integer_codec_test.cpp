@@ -1,13 +1,27 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <array>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include <roc/hostnumerics/tensor.hpp>
+
 #include "_scalar_codec_test_support.hpp"
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::tensorRaw;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace scalar_codec_test {
-void testTensorExplicitPolicies() {
+namespace {
+using namespace roc::hostnumerics;
+
+TEST(ScalarCodecs, TensorExplicitPolicies) {
     static_assert(!std::is_default_constructible_v<ScalarConversionOptions>);
     const ScalarConversionOptions nearestBFloat16{
         IntegerRounding::TowardZero,     IntegerOverflow::Identity,
@@ -47,7 +61,7 @@ void testTensorExplicitPolicies() {
             "Explicit-policy rank-zero BFloat16 construction did not truncate.");
 }
 
-void testIntegerCodecPolicies() {
+TEST(ScalarCodecs, IntegerCodecPolicies) {
     const ScalarConversionOptions identityNearestEven{
         IntegerRounding::NearestEven,    IntegerOverflow::Identity,
         FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
@@ -120,4 +134,4 @@ void testIntegerCodecPolicies() {
     require(tensorRaw(floatingCodec) == 0x38,
             "Integer conversion options changed floating codec tie behavior.");
 }
-}  // namespace scalar_codec_test
+}  // namespace

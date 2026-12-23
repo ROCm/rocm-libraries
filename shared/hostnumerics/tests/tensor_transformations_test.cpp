@@ -16,13 +16,13 @@
 
 #include <roc/hostnumerics/tensor.hpp>
 
-#include "_tensor_core_test_support.hpp"
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
-void testTensorTransformations() {
+TEST(TensorCore, TensorTransformations) {
     using namespace roc::hostnumerics;
     Tensor reshapeSource(ScalarType::Int32, Shape{2, 3});
     for (size_t row = 0; row < 2; ++row)
@@ -75,7 +75,6 @@ void testTensorTransformations() {
     requireError([&] { (void)permutationSource.copyWithPermutedDimensions(Permutation{0}); },
                  "Tensor permutation accepted the wrong rank.");
 }
-}  // namespace tensor_core_test
 
 TEST(TensorCore, PaddingLeavesPackedRowEndsAndTailBitsZero) {
     using namespace roc::hostnumerics;

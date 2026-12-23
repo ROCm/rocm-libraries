@@ -1,13 +1,32 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <bit>
+#include <complex>
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <span>
+#include <vector>
+
 #include "_blocked_backend_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
-void testReducedPrecisionAccumulators() {
+namespace {
+float roundThrough(roc::hostnumerics::ScalarType type, float value) {
+    using namespace roc::hostnumerics;
+    Tensor scalar(type, Shape{1});
+    scalar.storeFrom({0}, value, truncateAndWrap);
+    return scalar.loadAs<float>({0}, truncateAndWrap);
+}
+}  // namespace
+
+TEST(BlockedBackend, ReducedPrecisionAccumulators) {
     using namespace roc::hostnumerics;
 
     constexpr size_t reductions = 64;
@@ -44,7 +63,7 @@ void testReducedPrecisionAccumulators() {
     }
 }
 
-void testSelectedBlockAccumulatorFamilies() {
+TEST(BlockedBackend, SelectedBlockAccumulatorFamilies) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 32;

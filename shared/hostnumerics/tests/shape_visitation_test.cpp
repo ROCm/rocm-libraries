@@ -1,15 +1,20 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <vector>
+#include <gtest/gtest.h>
 
-#include "hostnumerics_test_support.hpp"
+#include <array>
+#include <cstddef>
+#include <set>
+
+#include <roc/hostnumerics/gemm.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testShapeVisitation() {
+TEST(Operations, ShapeVisitation) {
     using namespace roc::hostnumerics;
     const Tensor a = Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{1, 2, 3, 4});
     const Tensor b = Tensor::copyNativeValues<float>(Shape{2, 2}, std::array<float, 4>{5, 6, 7, 8});
@@ -27,4 +32,3 @@ void testShapeVisitation() {
     check(IndexRange(1, 3, 2));
     check(std::set<size_t>{1});
 }
-}  // namespace hostnumerics_test

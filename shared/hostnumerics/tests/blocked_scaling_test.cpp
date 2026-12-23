@@ -1,6 +1,14 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+#include <vector>
+
 #include "_blocked_backend_test_support.hpp"
 #include "test_support.hpp"
 
@@ -28,7 +36,7 @@ TEST(MatmulBlockScaleTutorial, SharesScalesAcrossRows) {
 }
 
 namespace blocked_backend_test {
-void testBlockScaleAppliedAfterCompleteScaleSegment() {
+TEST(BlockedBackend, BlockScaleAppliedAfterCompleteScaleSegment) {
     using namespace roc::hostnumerics;
 
     constexpr size_t reductionElements = 16;
@@ -49,7 +57,7 @@ void testBlockScaleAppliedAfterCompleteScaleSegment() {
             "Blocked GEMM overflowed scale-segment partial sums.");
 }
 
-void testOneSidedBlockScaling() {
+TEST(BlockedBackend, OneSidedBlockScaling) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 2;
@@ -81,7 +89,7 @@ void testOneSidedBlockScaling() {
     checkOneSide(false, {40.0f, 72.0f, 40.0f, 72.0f});
 }
 
-void testOneSidedBlockScalingWithZeroReductionExtent() {
+TEST(BlockedBackend, OneSidedBlockScalingWithZeroReductionExtent) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 2;

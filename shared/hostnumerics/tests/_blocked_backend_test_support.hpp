@@ -1,17 +1,13 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#pragma once
+
 #include <algorithm>
-#include <array>
-#include <bit>
-#include <cmath>
-#include <complex>
 #include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <optional>
+#include <set>
 #include <span>
-#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <roc/hostnumerics/comparison.hpp>
@@ -20,21 +16,17 @@
 #include "gemm_test_adapter.hpp"
 #include "test_support.hpp"
 
-using roc::hostnumerics::test::truncateAndWrap;
-
-#pragma once
-
 namespace blocked_backend_test {
 namespace {
 using roc::hostnumerics::GemmTestCase;
 using roc::hostnumerics::GemmTestRunInfo;
 using roc::hostnumerics::IndexRange;
-
 using roc::hostnumerics::LastDimensionFastest;
 using roc::hostnumerics::Tensor;
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::truncateAndWrap;
 
 constexpr float untouchedValue = -12345.0f;
-using roc::hostnumerics::test::require;
 
 std::vector<float> makeValues(size_t rows, size_t columns, size_t seed) {
     std::vector<float> values(rows * columns);
@@ -68,15 +60,8 @@ roc::hostnumerics::Tensor makeOutput(size_t rows, size_t columns, float value) {
 }
 
 void fillTensor(const roc::hostnumerics::Tensor& tensor, float value) {
-    std::vector<size_t> indices(tensor.shape().rank(), 0);
-    for (size_t linearIndex = 0; linearIndex < tensor.elementCount(); ++linearIndex) {
-        tensor.storeFrom(indices, value, truncateAndWrap);
-        for (size_t dimension = tensor.shape().rank(); dimension > 0; --dimension) {
-            const size_t index = dimension - 1;
-            if (++indices[index] < tensor.shape()[index]) break;
-            indices[index] = 0;
-        }
-    }
+    tensor.shape().forEachCoordinateLastDimensionFastest(
+        [&](auto indices) { tensor.storeFrom(indices, value, truncateAndWrap); });
 }
 
 Tensor expectedFloatResult(const GemmTestCase& problem) {
@@ -147,17 +132,6 @@ GemmTestRunInfo runAndCheck(GemmTestCase& problem, const Tensor& output,
     return run;
 }
 
-float roundThrough(roc::hostnumerics::ScalarType type, float value) {
-    using namespace roc::hostnumerics;
-    Tensor scalar(type, Shape{1});
-    scalar.storeFrom({0}, value, truncateAndWrap);
-    return scalar.loadAs<float>({0}, truncateAndWrap);
-}
-
-}  // namespace
-
-void testReducedPrecisionAccumulators();
-void testSelectedBlockAccumulatorFamilies();
 template <typename Indices>
 void requireOnlySelectedOutputsStored(const roc::hostnumerics::Tensor& output,
                                       const Indices& indices) {
@@ -170,17 +144,5 @@ void requireOnlySelectedOutputsStored(const roc::hostnumerics::Tensor& output,
                                          truncateAndWrap) == untouchedValue,
                     "Blocked backend modified an unselected output element.");
 }
-void testSmallEdgeBlock();
-void testExplicitSelectionBlockPlan();
-void testStridedSelectionBlockPlan();
-void testBlockScaledSelectionBlockPlan();
-void testBlockScaleAppliedAfterCompleteScaleSegment();
-void testOneSidedBlockScaling();
-void testOneSidedBlockScalingWithZeroReductionExtent();
-void testFullSelection();
-void testAutomaticSelectionUsesBlockedBackend();
-void testParallelFullSelection();
-void testOverlappingOutputIsRejectedAcrossBackends();
-void testOutputCannotAliasInputs();
-void testParallelSparseSelection();
+}  // namespace
 }  // namespace blocked_backend_test

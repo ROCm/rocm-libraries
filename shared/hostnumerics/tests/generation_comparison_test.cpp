@@ -1,13 +1,26 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/generation.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testGenerationAndComparison() {
+TEST(Operations, GenerationAndComparison) {
     using namespace roc::hostnumerics;
 
     const GenerationRecipe binaryGeneration = GenerationRecipe::realOnly(
@@ -91,5 +104,3 @@ void testGenerationAndComparison() {
                 runtimeComparison.reportedMismatches[0].index == 5,
             "Runtime tensor generation/comparison mismatch.");
 }
-
-}  // namespace hostnumerics_test

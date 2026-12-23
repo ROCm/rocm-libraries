@@ -1,13 +1,32 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <set>
+#include <span>
+#include <stdexcept>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/epilogue.hpp>
+#include <roc/hostnumerics/gemm.hpp>
+#include <roc/hostnumerics/tensor_operations.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testRuntimeReferenceGemm() {
+TEST(Operations, RuntimeReferenceGemm) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 6> a{1, 4, 2, 5, 3, 6};
@@ -150,7 +169,7 @@ void testRuntimeReferenceGemm() {
     }
 }
 
-void testRuntimeMixedAndBlockScaledGemm() {
+TEST(Operations, RuntimeMixedAndBlockScaledGemm) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 2> aValues{1.25f, 2.5f};
@@ -200,7 +219,7 @@ void testRuntimeMixedAndBlockScaledGemm() {
         "Block-scaled GEMM accepted a zero block size.");
 }
 
-void testBlockedUnalignedScaleSegments() {
+TEST(Operations, BlockedUnalignedScaleSegments) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 7> a{1, 1, 1, 1, 1, 1, 1};
@@ -233,7 +252,7 @@ void testBlockedUnalignedScaleSegments() {
             "Blocked GEMM with unequal scale segments produced the wrong output.");
 }
 
-void testExactIntegerGemm() {
+TEST(Operations, ExactIntegerGemm) {
     using namespace roc::hostnumerics;
 
     const std::array<int32_t, 1> a{std::numeric_limits<int32_t>::max()};
@@ -264,7 +283,7 @@ void testExactIntegerGemm() {
             "Int32 GEMM did not use defined wrapping arithmetic.");
 }
 
-void testRuntimeComplexAndExplicitAxisGemm() {
+TEST(Operations, RuntimeComplexAndExplicitAxisGemm) {
     using namespace roc::hostnumerics;
 
     const std::array<std::complex<float>, 1> complexA{std::complex<float>(1.0f, 2.0f)};
@@ -307,5 +326,3 @@ void testRuntimeComplexAndExplicitAxisGemm() {
                 .passed(),
             "Runtime GEMM explicit column-axis bias mismatch.");
 }
-
-}  // namespace hostnumerics_test
