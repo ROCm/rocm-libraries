@@ -4,14 +4,18 @@
 """Draft COMMENTS.md for a deep review.
 
 Usage: comments.py draft <evidence dir> <round>
+       comments.py universe <evidence dir> <round>
        comments.py check-sweep <evidence dir> <round>
 
 Exits 1 with a one-line reason on failure.
 """
 
 import argparse
+import hashlib
+import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +28,24 @@ ANCHOR = re.compile(r"^\s*`?([^\s:`,$]+):(\d+)")
 # `$HEAD:path:line` anchors a head-side line; `$BASE:` content is removed, so it stays General.
 HEAD_ANCHOR = re.compile(r"^(\s*`?)\$HEAD:")
 BASE_ANCHOR = re.compile(r"^\s*`?\$BASE:([^\s:`,$]+):(\d+)")
+PR_URL = re.compile(r"^(https?://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+)\b")
+
+
+def pr_anchor_link(pr_url, head, path, line, inside):
+    """Hybrid GitHub link suffix for PR mode: `[diff]` for in-hunk lines, `[file]` otherwise."""
+    if not pr_url:
+        return ""
+    norm = re.sub(r"^(?:\./)+", "", path)
+    if inside:
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+        return f" ([diff]({pr_url}/files#diff-{digest}R{line}))"
+    if head:
+        repo_url = pr_url.rsplit("/pull/", 1)[0]
+        encoded = urllib.parse.quote(norm, safe="/")
+        return f" ([file]({repo_url}/blob/{head}/{encoded}#L{line}))"
+    return ""
+
+
 # Review-process references that mean nothing to the PR author: provisional IDs, lane
 # reports, evidence paths and the $HEAD:/$BASE: prefixes of inline references.
 _LANES = "|".join(partition.REPORT_LANES)
@@ -32,6 +54,7 @@ _REF = (
     rf"|\b(?:{_LANES})\d*(?:-f\d+)?-p\d+\b|\$(?:HEAD|BASE):"
 )
 PROCESS_REFS = re.compile(rf"\(\s*(?:{_REF})\s*\)|{_REF}")
+UNIVERSE_ID = re.compile(r"^(?:F\d+|[A-Z][A-Z0-9]*-\d+)$")
 
 
 def new_side_ranges(clone, base, head, path):
@@ -101,37 +124,141 @@ def unverified_note(evidence, fid):
     return " (UNVERIFIED)"
 
 
+def selected_rows(tables):
+    """Yield (row, final tier) for OPEN and for UNVERIFIED BLOCKING or IMPORTANT findings."""
+    for row in rl.find_table(tables, "Findings").rows:
+        tier = rl.tier_pair(row["Tier"])[1]
+        if row["Status"] == "OPEN" or (
+            row["Status"] == "UNVERIFIED" and tier in rl.TIERS[:2]
+        ):
+            yield row, tier
+
+
+def selected_questions(tables, used_ids=()):
+    """Yield stable comment IDs and every unresolved Open questions row.
+
+    Ledger question IDs are free-form, while the comments handoff accepts finding-shaped
+    IDs. Preserve a compatible unique ID; otherwise assign QUESTION-<n> in table order.
+    """
+    used = set(used_ids)
+    rows = rl.find_table(tables, "Open questions").rows
+    reserved = {
+        row["ID"].strip() for row in rows if UNIVERSE_ID.fullmatch(row["ID"].strip())
+    }
+    emitted = set()
+    next_id = 1
+    for row in rows:
+        raw = row["ID"].strip()
+        if UNIVERSE_ID.fullmatch(raw) and raw not in used and raw not in emitted:
+            qid = raw
+        else:
+            while (
+                f"QUESTION-{next_id}" in used
+                or f"QUESTION-{next_id}" in reserved
+                or f"QUESTION-{next_id}" in emitted
+            ):
+                next_id += 1
+            qid = f"QUESTION-{next_id}"
+            next_id += 1
+        emitted.add(qid)
+        yield qid, row
+
+
+def question_fix(row):
+    """Author-facing options and recommendation for an Open questions row."""
+    parts = []
+    for label, column in (("Options", "Options"), ("Recommendation", "Recommendation")):
+        value = strip_fences(row[column]).rstrip(".")
+        if value:
+            parts.append(f"{label}: {value}.")
+    return " ".join(parts)
+
+
+def cmd_universe(a):
+    """Print the latest round's eligible findings and open questions as JSON.
+
+    Each entry has id, tier (final), kind, status, where, claim, evidence, fix and lane.
+    Finding fixes come from the newest mapped lane report. Open questions have kind
+    `decision`, no tier or anchor, and put their options and recommendation in `fix`.
+    """
+    rp = rl.round_dir(a.evidence, a.round)
+    latest = rl.round_dirs(a.evidence)[-1]
+    if rp != latest:
+        raise rl.Fail(
+            f"{rp.name} is not the latest round; use {latest.name} for the current ledger"
+        )
+    tables = ledger.load_ledger(a.evidence)
+    blocks = finding_blocks(a.evidence)
+    findings = list(selected_rows(tables))
+    out = [
+        {
+            "id": row["ID"],
+            "tier": tier,
+            "kind": row["Kind"],
+            "status": row["Status"],
+            "where": row["Where"],
+            "claim": row["Claim"],
+            "evidence": row["Evidence"],
+            "fix": blocks.get(row["ID"], {}).get("Fix", ""),
+            "lane": row["ID"].rsplit("-", 1)[0],
+        }
+        for row, tier in findings
+    ]
+    out += [
+        {
+            "id": qid,
+            "tier": "",
+            "kind": "decision",
+            "status": "OPEN",
+            "where": "",
+            "claim": strip_fences(row["Question"]),
+            "evidence": "",
+            "fix": question_fix(row),
+            "lane": "QUESTION",
+        }
+        for qid, row in selected_questions(
+            tables, used_ids=(row["ID"] for row, _ in findings)
+        )
+    ]
+    print(json.dumps(out, indent=2))
+
+
 def cmd_draft(a):
-    """Write r<round>/COMMENTS.md from the OPEN ledger rows and the UNVERIFIED BLOCKING and
-    IMPORTANT rows (their heading or item carries `(UNVERIFIED: <reason>)`, the Reason of
-    the finding's verify file). Needs r<round>/ID-MAP.md. An OPEN BLOCKING or IMPORTANT
-    finding is an inline `### <path>:<line> (<ID>, <tier>)` entry (Actual, Expected, Fix)
-    when its first `Where` location is `path:line` inside a changed new-side hunk between
-    PIN.md's BASE and HEAD; otherwise (line outside every hunk, `$BASE:` removed content,
-    another anchor form) it is a `## General` item with one `path:line` anchor. A `$HEAD:`
-    prefix is dropped before the anchor match. OPEN SUGGESTION and FUTURE WORK findings are
-    one General item each, with the same anchor, below a `**<tier>: <kind>**` line per tier
-    and kind (`###` stays reserved for inline entries). Pasted text loses fenced code,
-    provisional IDs, lane reports, `$EVIDENCE`
-    paths and `$HEAD:`/`$BASE:` prefixes."""
+    """Write r<round>/COMMENTS.md from eligible findings and every open question.
+
+    OPEN findings and UNVERIFIED BLOCKING or IMPORTANT findings are eligible; an
+    UNVERIFIED heading or item carries the verifier's Reason. An OPEN BLOCKING or
+    IMPORTANT finding is an inline `### <path>:<line> (<ID>, <tier>)` entry (Actual,
+    Expected, Fix) when its first `Where` location is `path:line` inside a changed
+    new-side hunk between PIN.md's BASE and HEAD. Otherwise (line outside every hunk,
+    `$BASE:` removed content, another anchor form) it is a `## General` item with one
+    `path:line` anchor. A `$HEAD:` prefix is dropped before the anchor match. OPEN
+    SUGGESTION and FUTURE WORK findings are one General item each, with the same anchor,
+    below a `**<tier>: <kind>**` line per tier and kind (`###` stays reserved for inline
+    entries). Open questions are General `**Decision needed**` items with their options
+    and recommendation.
+
+    In PR mode (when PIN.md's `Change:` starts with a PR URL), `path:line` anchors
+    (inline and General; not `$BASE:` removed anchors) get a `([diff](...))` suffix when
+    inside a changed hunk and `([file](...))` otherwise. Pasted text loses fenced code,
+    provisional IDs, lane reports, `$EVIDENCE` paths and `$HEAD:`/`$BASE:` prefixes.
+    """
     rp = rl.round_dir(a.evidence, a.round)
     if not (rp / "ID-MAP.md").is_file():
         raise rl.Fail(f"missing {rp / 'ID-MAP.md'}; run ledger.py ids")
     pins = {k: rl.pin_value(rp, k) for k in ("CLONE", "BASE", "HEAD")}
     if not all(pins.values()):
         raise rl.Fail("PIN.md lacks CLONE, BASE or HEAD")
-    tables = rl.parse_tables(
-        (Path(a.evidence) / "LEDGER.md").read_text(encoding="utf-8"), "LEDGER.md"
-    )
+    change = rl.pin_value(rp, "Change") or ""
+    pr_match = PR_URL.match(change)
+    pr_url = pr_match.group(1) if pr_match else ""
+    tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
+    finding_rows = list(selected_rows(tables))
     ranges = {}
     inline, general, groups = [], [], {}
-    for row in rl.find_table(tables, "Findings").rows:
-        fid, tier = row["ID"], rl.tier_pair(row["Tier"])[1]
-        if row["Status"] != "OPEN" and not (
-            row["Status"] == "UNVERIFIED" and tier in rl.TIERS[:2]
-        ):
-            continue
+    for row, tier in finding_rows:
+        fid = row["ID"]
         note = unverified_note(a.evidence, fid) if row["Status"] != "OPEN" else ""
         block = blocks.get(fid, {})
         claim = strip_fences(row["Claim"])
@@ -146,15 +273,17 @@ def cmd_draft(a):
             anchor = re.split(r"[,;]\s*", strip_fences(where))[0]
         fix = strip_fences(block.get("Fix", ""))
         fix_text = f" Fix: {fix}" if fix else ""
+        path, line = (m.group(1), int(m.group(2))) if m else (None, None)
+        inside, link = False, ""
+        if m and (tier in rl.TIERS[:2] or pr_url):
+            norm = re.sub(r"^(?:\./)+", "", path)
+            if norm not in ranges:
+                ranges[norm] = new_side_ranges(
+                    pins["CLONE"], pins["BASE"], pins["HEAD"], norm
+                )
+            inside = any(lo <= line <= hi for lo, hi in ranges[norm])
+            link = pr_anchor_link(pr_url, pins["HEAD"], norm, line, inside)
         if tier in rl.TIERS[:2]:
-            inside = False
-            if m:
-                path, line = m.group(1), int(m.group(2))
-                if path not in ranges:
-                    ranges[path] = new_side_ranges(
-                        pins["CLONE"], pins["BASE"], pins["HEAD"], path
-                    )
-                inside = any(lo <= line <= hi for lo, hi in ranges[path])
             if inside:
                 narrowed = row["Verdict"] == "PARTIAL" or "Actual" not in block
                 body = [
@@ -169,23 +298,32 @@ def cmd_draft(a):
                         rl.TIERS.index(tier),
                         path,
                         line,
-                        f"### {path}:{line} ({fid}, {tier}){note}\n\n"
+                        f"### {path}:{line}{link} ({fid}, {tier}){note}\n\n"
                         + "\n\n".join(body),
                     )
                 )
             else:
                 general.append(
-                    f"- {anchor or fid} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
+                    f"- {anchor or fid}{link} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
                     + fix_text
                 )
         else:
             groups.setdefault((tier, row["Kind"]), []).append(
-                f"- {anchor or fid} ({fid}): {claim}{fix_text}"
+                f"- {anchor or fid}{link} ({fid}): {claim}{fix_text}"
             )
+    questions = [
+        f"- {qid}: {strip_fences(row['Question'])}"
+        + (f" {question_fix(row)}" if question_fix(row) else "")
+        for qid, row in selected_questions(
+            tables, used_ids=(row["ID"] for row, _ in finding_rows)
+        )
+    ]
     out = ["# Draft comments (nothing posted)", ""]
     for entry in sorted(inline, key=lambda e: e[:3]):
         out += [entry[3], ""]
     out += ["## General", ""] + general
+    if questions:
+        out += ([] if not out[-1] else [""]) + ["**Decision needed**", ""] + questions
     for (tier, kind), items in sorted(
         groups.items(), key=lambda kv: (rl.TIERS.index(kv[0][0]), kv[0][1])
     ):
@@ -193,7 +331,8 @@ def cmd_draft(a):
     rl.write(rp / "COMMENTS.md", "\n".join(out) + "\n")
     print(
         f"comments: {len(inline)} inline, {len(general)} general findings, "
-        f"{sum(map(len, groups.values()))} lower-tier findings"
+        f"{sum(map(len, groups.values()))} lower-tier findings, "
+        f"{len(questions)} open questions"
     )
 
 
@@ -246,6 +385,10 @@ def main(argv=None):
     s.add_argument("evidence")
     s.add_argument("round", type=int)
     s.set_defaults(fn=cmd_draft)
+    s = sub.add_parser("universe", help=cmd_universe.__doc__.splitlines()[0])
+    s.add_argument("evidence")
+    s.add_argument("round", type=int)
+    s.set_defaults(fn=cmd_universe)
     s = sub.add_parser("check-sweep", help=cmd_check_sweep.__doc__.split(". ")[0])
     s.add_argument("evidence")
     s.add_argument("round", type=int)

@@ -24,8 +24,8 @@ __device__ int32x4_t make_wave_buffer_resource(T* p_wave, index_t element_space_
 {
     BufferResource<T> wave_buffer_resource;
 
-#if defined(CK_AMD_GPU_GFX1250)
-    // gfx1250 changed the buffer resource descriptor layout
+#if defined(CK_AMD_GPU_GFX125X)
+    // gfx125x uses the extended buffer resource descriptor layout
     // - address is 57-bit (not 64-bit)
     // - num_records is 45-bit, split across dword1[31:25] and dword2[31:0]
     // Layout matches CK's amd_buffer_addressing_builtins.hpp for __gfx125__.

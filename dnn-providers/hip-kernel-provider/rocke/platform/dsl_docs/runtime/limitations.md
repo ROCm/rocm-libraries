@@ -18,7 +18,7 @@ It is strongest for kernels whose performance depends on explicit CK Tile-style 
 
 ## Architecture
 
-Current default and most-tested target: `amdgcn-amd-amdhsa--gfx950` (CDNA3 / MI355X-class). The DSL also runs on the other CDNA target `gfx942` (and `gfx940` for the atoms that exist there), and on the RDNA targets `gfx1151` (RDNA3.5, wave32 WMMA) and `gfx1201` (RDNA4, wave32 WMMA, including attention). Backends are registered in `core/isa/backend.py` (`backend_for`).
+Current default and most-tested target: `amdgcn-amd-amdhsa--gfx950` (CDNA4). The DSL also runs on the other CDNA target `gfx942` (and `gfx940` for the atoms that exist there), and on the RDNA targets `gfx1151` (RDNA3.5, wave32 WMMA) and `gfx1201` (RDNA4, wave32 WMMA, including attention). Backends are registered in `core/isa/backend.py` (`backend_for`).
 
 Risk areas when changing architecture:
 
@@ -180,6 +180,8 @@ That is harmless for in-process dispatch, where the key is the identity. It bloc
 
 - **AOT packaging**, where the symbol *is* the identity and the two bodies collide.
 - **Partial specialization** — baking `batch` for a hot shape while keeping the seqlens runtime. The cache key follows a narrowed `runtime_param_fields` automatically, but `_shape_name_parts()` is all-or-nothing (it emits both seqlen tokens or neither) and does not derive from that tuple.
+
+The twelve launch-time stride arguments of the dense kernels (see [Launch-time strides](../instances/attention.md#launch-time-strides)) are not a spec field, so they add no homonym: every dense kernel, baked or runtime-shape, takes the same twelve trailing `i32` arguments and the symbol, the cache key and the tuning id do not change with them. The consequence for AOT packaging is the reverse one: a symbol compiled before the arguments existed has a shorter argument list under the same name, so a code object must be rebuilt (the pack recompiles from the library at build time), and a dense tuning id stored under the earlier version fails loudly: `DENSE_ATTENTION_ABI_VERSION` (`hipkg-attention-unified/v3` for this argument list, in `library/dispatch/attention/common.py`) is hashed into every dense attention tuning id. The unified candidates hash `ATTENTION_ABI_VERSION`, which this argument list does not change, so their stored ids still resolve.
 
 Precondition for either: make the symbol name derive from `runtime_param_fields` first. Baking the *whole* shape is already safe — it goes through an existing mode flag, which restores both the per-shape key and the `sq`/`sk` name tokens: persistent / ragged / varlen / paged / sliding-window on gfx950, ragged / varlen / paged on gfx942 (where persistent and sliding-window are on the runtime path and restore neither).
 

@@ -179,7 +179,12 @@ namespace
                       HIPBLAS_STATUS_SUCCESS);
         }
 
-        hipblasLtMatmulAlgo_t skinnyAlgo()
+        // isHandwrittenKernel reports whether the n == 1 pick is the hand-written
+        // skinny kernel these tests exercise. These kernels are registered in the
+        // CUCount 256 solution library; chip fallback does not relax that CU-count
+        // match, so a probe on a device with a different CU count can legitimately
+        // miss them, while a 256-CU device missing them is still a failure.
+        hipblasLtMatmulAlgo_t skinnyAlgo(bool& isHandwrittenKernel)
         {
             CProblem                         p(1);
             hipblasLtMatmulPreference_t      pref = nullptr;
@@ -191,19 +196,41 @@ namespace
                       HIPBLAS_STATUS_SUCCESS);
             hipblasLtMatmulPreferenceDestroy(pref);
             EXPECT_EQ(count, 1);
-            EXPECT_EQ(hipblaslt_ext::getSolutionNameFromAlgo(handle, result.algo)
-                          .rfind("wvSplitK_vllm_bf16_tn_n1_", 0),
-                      0u)
-                << "the n == 1 pick is not the hand-written skinny kernel";
+            const std::string solutionName
+                = hipblaslt_ext::getSolutionNameFromAlgo(handle, result.algo);
+            isHandwrittenKernel = solutionName.rfind("wvSplitK_vllm_bf16_tn_n1_", 0) == 0u;
+
+            // The library matches CUCount against the physical CU count
+            // (hipDeviceAttributePhysicalMultiProcessorCount; see
+            // TensileLite::hip::GetDevice), not props.multiProcessorCount, which on a
+            // CPX partition is the smaller, logical count. Fall back to the logical
+            // count if the attribute query itself fails.
+            hipDeviceProp_t props{};
+            EXPECT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+            int cuCount         = props.multiProcessorCount;
+            int physicalCUCount = 0;
+            if(hipDeviceGetAttribute(&physicalCUCount, hipDeviceAttributePhysicalMultiProcessorCount, 0)
+               == hipSuccess)
+                cuCount = physicalCUCount;
+
+            // These kernels are registered in the CUCount 256 solution library.
+            constexpr int kHandwrittenKernelCUCount = 256;
+            if(cuCount == kHandwrittenKernelCUCount)
+                EXPECT_TRUE(isHandwrittenKernel)
+                    << "the n == 1 pick is not the hand-written skinny kernel, got "
+                    << solutionName;
             return result.algo;
         }
     };
 
     TEST_F(HandwrittenAlgoReuse_smoke, CApiRefusesAlgoForAnotherProblem)
     {
-        const hipblasLtMatmulAlgo_t algo = skinnyAlgo();
+        bool                        isHandwrittenKernel = false;
+        const hipblasLtMatmulAlgo_t algo                = skinnyAlgo(isHandwrittenKernel);
         if(HasFailure())
             return;
+        if(!isHandwrittenKernel)
+            GTEST_SKIP() << "the n == 1 pick is not the hand-written skinny kernel on this device";
 
         EXPECT_EQ(matmul(CProblem(1), algo), HIPBLAS_STATUS_SUCCESS);
 
@@ -215,9 +242,12 @@ namespace
 
     TEST_F(HandwrittenAlgoReuse_smoke, ExtApiRefusesAlgoForAnotherProblem)
     {
-        const hipblasLtMatmulAlgo_t algo = skinnyAlgo();
+        bool                        isHandwrittenKernel = false;
+        const hipblasLtMatmulAlgo_t algo                = skinnyAlgo(isHandwrittenKernel);
         if(HasFailure())
             return;
+        if(!isHandwrittenKernel)
+            GTEST_SKIP() << "the n == 1 pick is not the hand-written skinny kernel on this device";
 
         hipblaslt_ext::Gemm gemm(
             handle, HIPBLAS_OP_T, HIPBLAS_OP_N, HIP_R_16BF, HIP_R_16BF, HIP_R_16BF, HIP_R_16BF, HIPBLAS_COMPUTE_32F);
@@ -230,9 +260,12 @@ namespace
 
     TEST_F(HandwrittenAlgoReuse_smoke, CApiRefusesAlgoForPointerArrayBatch)
     {
-        const hipblasLtMatmulAlgo_t algo = skinnyAlgo();
+        bool                        isHandwrittenKernel = false;
+        const hipblasLtMatmulAlgo_t algo                = skinnyAlgo(isHandwrittenKernel);
         if(HasFailure())
             return;
+        if(!isHandwrittenKernel)
+            GTEST_SKIP() << "the n == 1 pick is not the hand-written skinny kernel on this device";
         makePointerArrays();
         if(HasFailure())
             return;
@@ -249,9 +282,12 @@ namespace
 
     TEST_F(HandwrittenAlgoReuse_smoke, ExtApiRefusesAlgoForPointerArrayBatch)
     {
-        const hipblasLtMatmulAlgo_t algo = skinnyAlgo();
+        bool                        isHandwrittenKernel = false;
+        const hipblasLtMatmulAlgo_t algo                = skinnyAlgo(isHandwrittenKernel);
         if(HasFailure())
             return;
+        if(!isHandwrittenKernel)
+            GTEST_SKIP() << "the n == 1 pick is not the hand-written skinny kernel on this device";
         makePointerArrays();
         if(HasFailure())
             return;

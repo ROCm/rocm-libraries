@@ -365,18 +365,26 @@ namespace hiptensor
                 }
             }
 
-            size_t elementsA  = std::accumulate(a_ms_ks_lengths.begin(),
-                                               a_ms_ks_lengths.end(),
-                                               size_t{1},
-                                               std::multiplies<size_t>());
-            size_t elementsB  = std::accumulate(b_ns_ks_lengths.begin(),
-                                               b_ns_ks_lengths.end(),
-                                               size_t{1},
-                                               std::multiplies<size_t>());
-            size_t elementsCD = std::accumulate(cd_ms_ns_lengths.begin(),
-                                                cd_ms_ns_lengths.end(),
-                                                size_t{1},
-                                                std::multiplies<size_t>());
+            // Elements of each tensor's storage: up to the last element its strides reach, so
+            // that tensors with padded strides, and the copies the timing loop makes of them
+            // when flushing caches, stay within their allocations.
+            auto storageElements = [&](size_t t) {
+                size_t elements = std::accumulate(
+                    lengths[t].begin(), lengths[t].end(), size_t{1}, std::multiplies<size_t>());
+                if(!strides.empty())
+                {
+                    size_t span = 1;
+                    for(size_t i = 0; i < lengths[t].size(); ++i)
+                    {
+                        span += (lengths[t][i] - 1) * strides[t][i];
+                    }
+                    elements = std::max(elements, span);
+                }
+                return elements;
+            };
+            size_t elementsA  = storageElements(0);
+            size_t elementsB  = storageElements(1);
+            size_t elementsCD = storageElements(2);
 
             CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
             test::readPlanCache(handle);
@@ -468,7 +476,11 @@ namespace hiptensor
                 hiptensorDataTypeSize(DDataType));
 
             auto resource = getResource();
-            resource->resizeStorage(lengths, elementBytes);
+            resource->resizeStorage(std::make_tuple(int64_t(elementsA),
+                                                    int64_t(elementsB),
+                                                    int64_t(elementsCD),
+                                                    int64_t(elementsCD)),
+                                    elementBytes);
 
             uint32_t seed = static_cast<uint32_t>(256);
 
@@ -953,8 +965,10 @@ namespace hiptensor
             {
                 operandBytes.push_back(operand.second);
             }
+            // Complex contractions split their operands into real and imaginary buffers on
+            // each call, which takes about the operands' bytes of device memory.
             auto rotating = std::make_unique<test::RotatingBuffers>(
-                operands, test::flushCopyCount(operandBytes));
+                operands, test::flushCopyCount(operandBytes, isComplex ? perf.footprintBytes : 0));
             mBenchReport.operandCopies = rotating->copies();
 
             auto& opts = HiptensorOptions::instance();

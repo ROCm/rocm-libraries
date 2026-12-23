@@ -77,7 +77,7 @@ auto GetTestParams()
 // and RDNA (32-lane) wavefronts; the matching instance set is selected per arch at build time.
 #if MIOPEN_BACKEND_HIP
     Gpu supportedDevices = Gpu::gfx908 | Gpu::gfx90A | Gpu::gfx94X | Gpu::gfx950 | Gpu::gfx110X |
-                           Gpu::gfx115X | Gpu::gfx120X | Gpu::gfx125X;
+                           Gpu::gfx115X | Gpu::gfx117X | Gpu::gfx120X | Gpu::gfx125X;
 #else
     Gpu supportedDevices = Gpu::None;
 #endif
@@ -92,7 +92,7 @@ auto GetWave32TestParams()
 // Same as GetTestParams(), minus the CDNA devices: the cases using these params need an
 // instance that only the wave32 set provides.
 #if MIOPEN_BACKEND_HIP
-    Gpu supportedDevices = Gpu::gfx110X | Gpu::gfx115X | Gpu::gfx120X | Gpu::gfx125X;
+    Gpu supportedDevices = Gpu::gfx110X | Gpu::gfx115X | Gpu::gfx117X | Gpu::gfx120X | Gpu::gfx125X;
 #else
     Gpu supportedDevices = Gpu::None;
 #endif

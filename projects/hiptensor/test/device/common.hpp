@@ -94,11 +94,11 @@ __device__ inline float gen_random_float(unsigned input)
 template <typename DataType>
 __global__ void fillKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
-    uint64_t index       = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
-
-    if(index < elementSize)
+    // Grid-stride loop: a launch has fewer than 2^32 work items, tensors may have more elements.
+    for(uint64_t index = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elementSize;
+        index += uint64_t(gridDim.x) * blockDim.x)
     {
+        uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
         if constexpr(std::is_same_v<DataType, hipFloatComplex>)
         {
             auto value  = gen_random_float(seededIndex);
@@ -121,13 +121,12 @@ __global__ void fillKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 template <typename DataType>
 __global__ void fillPositiveValKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
-    uint64_t index       = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
-
-    if(index < elementSize)
+    for(uint64_t index = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elementSize;
+        index += uint64_t(gridDim.x) * blockDim.x)
     {
-        auto value  = gen_random_float(seededIndex) + static_cast<float>(1.0001f);
-        data[index] = static_cast<DataType>(value);
+        uint32_t seededIndex = static_cast<uint32_t>((index + seed) % UINT_MAX);
+        auto     value       = gen_random_float(seededIndex) + static_cast<float>(1.0001f);
+        data[index]          = static_cast<DataType>(value);
     }
 }
 
@@ -135,9 +134,8 @@ __global__ void fillPositiveValKernel(DataType* data, uint64_t elementSize, uint
 template <typename DataType>
 __global__ void fillValKernel(DataType* data, uint64_t elementSize, DataType value)
 {
-    uint64_t index = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-
-    if(index < elementSize)
+    for(uint64_t index = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elementSize;
+        index += uint64_t(gridDim.x) * blockDim.x)
     {
         data[index] = value;
     }

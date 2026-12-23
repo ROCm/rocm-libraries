@@ -214,18 +214,6 @@ std::string rocblaslt_matrix_layout_to_string(rocblaslt_matrix_layout mat);
 
 std::string rocblaslt_matmul_desc_to_string(rocblaslt_matmul_desc matmul_desc);
 
-// Return the leftmost significant bit position
-#if defined(rocblaslt_ILP64)
-static inline rocblaslt_int rocblaslt_clz(rocblaslt_int n)
-{
-    return 64 - __builtin_clzll(n);
-}
-#else
-static inline rocblaslt_int rocblaslt_clz(rocblaslt_int n)
-{
-    return 32 - __builtin_clz(n);
-}
-#endif
 std::ostream* get_logger_os();
 uint32_t      get_logger_layer_mode();
 
@@ -249,6 +237,21 @@ template <typename H, typename... Ts>
 void log_error(const char* func, H head, Ts&&... xs)
 {
     log_base(rocblaslt_layer_mode_log_error, func, head, std::forward<Ts>(xs)...);
+}
+
+// Runs `write`, a logging call, and drops anything it throws. The log stream
+// throws when HIPBLASLT_LOG_FILE can't be written, and that must not change
+// what a handle's creation or destruction does or returns.
+template <typename F>
+void log_best_effort(F&& write) noexcept
+{
+    try
+    {
+        write();
+    }
+    catch(...)
+    {
+    }
 }
 
 // if trace logging is turned on with

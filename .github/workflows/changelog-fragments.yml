@@ -1,0 +1,88 @@
+name: Changelog fragments
+
+on:
+  schedule:
+    - cron: '23 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-fragments
+  cancel-in-progress: false
+
+jobs:
+  projects:
+    # The write token is only available to the workflow on trusted develop.
+    if: github.repository == 'ROCm/rocm-libraries' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.registry.outputs.names }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: develop
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Read registered projects
+        id: registry
+        run: |
+          names=$(python3 .github/scripts/changelog_fragments.py --list-projects)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  fold:
+    needs: projects
+    if: needs.projects.outputs.names != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.projects.outputs.names) }}
+    env:
+      PROJECT: ${{ matrix.project }}
+      BOT_BRANCH: bot/${{ matrix.project }}-changelog-fragments
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: develop
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts
+            projects/${{ matrix.project }}/changelog.d
+          persist-credentials: false
+
+      - name: Fold merged fragments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/scripts/changelog_fragments.py \
+            --project "projects/$PROJECT" \
+            --fold \
+            --pr-body "$RUNNER_TEMP/pr-body.md"
+
+      - name: Create Libraries App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Reconcile the changelog PR
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: ${{ env.BOT_BRANCH }}
+          base: develop
+          add-paths: |
+            projects/${{ matrix.project }}/CHANGELOG.md
+            projects/${{ matrix.project }}/changelog.d
+          delete-branch: true
+          commit-message: 'docs(${{ matrix.project }}): fold changelog fragments'
+          title: 'docs(${{ matrix.project }}): fold changelog fragments'
+          body-path: ${{ runner.temp }}/pr-body.md

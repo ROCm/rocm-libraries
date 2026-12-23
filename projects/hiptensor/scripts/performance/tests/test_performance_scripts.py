@@ -428,6 +428,63 @@ print('[0]:N,N,64,64,64,99.5,20,1500,1200')
                and row['lowest-avg-freq'] == '1500' for row in baseline.values())
 
 
+def test_gemm_baseline_uses_the_options_of_each_entry(results_dir, tmp_path, capsys):
+    # The contractions ran with 3 hot runs and no minimum time (manifest.json): their GEMMs
+    # use those options, not the command line's
+    import json
+    (results_dir / 'manifest.json').write_text(json.dumps({'arch': 'gfx942', 'entries': [
+        {'name': 'contraction', 'csv': 'contraction_bench__params.csv', 'date': '2026-12-01',
+         'options': {'hot_runs': 3, 'cold_runs': 2, 'min_bench_ms': 0, 'flush_batch_count': 4,
+                     'flush_mb': 0, 'freq': False, 'freq_all': False}}]}))
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'rocblas-bench').write_text(FAKE_ROCBLAS)
+    (tools / 'rocblas-bench').chmod(0o755)
+    assert hiptensor_bench.main(['gemm', '--output-dir', str(results_dir), '--blas-bench-dir',
+                                 str(tools), '--hot-runs', '20', '--min-bench-ms', '100',
+                                 '--gemm-baseline', 'rocblas']) == 0
+    baseline = hiptensor_bench.read_gemm_baseline(results_dir)
+    assert len(baseline) == 2
+    for row in baseline.values():
+        command = row['Command'].split()
+        assert row['Iterations'] == '3'
+        assert command[command.index('-j') + 1] == '2'
+        assert command[command.index('--flush_batch_count') + 1] == '4'
+    assert (tools / 'rocblas-bench.calls').read_text().split() == ['3', '3']
+
+
+def test_gemm_options_of_a_shape_measured_twice_are_the_latest(tmp_path, capsys):
+    import json
+    out = tmp_path / 'out'
+    out.mkdir()
+    row = contraction_row('[[64 64] [64 64] [64 64]]', '[[0 2] [1 2] [0 1] ]', 0.05, 'canonical')
+    entries = []
+    for name, date, hot_runs in (('new', '2026-12-02', 7), ('old', '2026-12-01', 3)):
+        (out / f'{name}.csv').write_text(CONTRACTION_HEADER + '\n' + row + '\n')
+        entries.append({'name': name, 'csv': f'{name}.csv', 'date': date,
+                        'options': {'hot_runs': hot_runs}})
+    (out / 'manifest.json').write_text(json.dumps({'entries': entries}))
+    chosen = list(hiptensor_bench.gemm_options(out).values())
+    assert [entry['name'] for entry in chosen] == ['new']
+    assert 'different options' in capsys.readouterr().err
+    args = argparse.Namespace(hot_runs=5, cold_runs=1)
+    assert hiptensor_bench.entry_args(args, chosen[0]).hot_runs == 7
+    assert hiptensor_bench.entry_args(args, None).hot_runs == 5
+    assert hiptensor_bench.entry_args(args, {'options': {'hot_runs': None}}).hot_runs == 5
+
+
+def test_failed_gemm_baseline_keeps_the_earlier_one(results_dir, tmp_path):
+    (results_dir / hiptensor_bench.GEMM_BASELINE).write_text('earlier baseline\n')
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'rocblas-bench').write_text(FAKE_FAILING)
+    (tools / 'rocblas-bench').chmod(0o755)
+    assert hiptensor_bench.main(['gemm', '--output-dir', str(results_dir), '--blas-bench-dir',
+                                 str(tools), '--gemm-baseline', 'rocblas']) == 1
+    assert (results_dir / hiptensor_bench.GEMM_BASELINE).read_text() == 'earlier baseline\n'
+    assert not list(results_dir.glob('*.tmp'))
+
+
 def test_gemm_baseline_without_tools(results_dir, tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', str(tmp_path))
     monkeypatch.setenv('ROCM_PATH', str(tmp_path))

@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <ctime>
 #include <fstream>
 #include <iostream>
@@ -342,12 +343,23 @@ auto getProduct(const Container&               container,
                            std::multiplies<typename Container::value_type>{});
 }
 
+// Grid of the fill kernels. A launch has fewer than 2^32 work items, so the grid is capped and
+// the kernels loop over the elements beyond it.
+__host__ static inline dim3 fillGridDim(uint64_t elementSize, dim3 blockDim)
+{
+    constexpr uint64_t maxBlocks = 1u << 20;
+    return dim3(static_cast<uint32_t>(
+                    std::clamp<uint64_t>(ceilDiv(elementSize, uint64_t(blockDim.x)), 1, maxBlocks)),
+                1,
+                1);
+}
+
 // fill kernel for 'elementSize' elements
 template <typename DataType>
 __host__ static inline void fillLaunchKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
+    auto gridDim  = fillGridDim(elementSize, blockDim);
     hipLaunchKernelGGL((fillKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, seed);
 }
 
@@ -357,7 +369,7 @@ __host__ static inline void
     fillPositiveValLaunchKernel(DataType* data, uint64_t elementSize, uint32_t seed)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
+    auto gridDim  = fillGridDim(elementSize, blockDim);
     hipLaunchKernelGGL(
         (fillPositiveValKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, seed);
 }
@@ -368,7 +380,7 @@ __host__ static inline void
     fillValLaunchKernel(DataType* data, uint64_t elementSize, DataType value)
 {
     auto blockDim = dim3(1024, 1, 1);
-    auto gridDim  = dim3(static_cast<uint32_t>(ceilDiv(elementSize, uint64_t(blockDim.x))), 1, 1);
+    auto gridDim  = fillGridDim(elementSize, blockDim);
     hipLaunchKernelGGL(
         (fillValKernel<DataType>), gridDim, blockDim, 0, 0, data, elementSize, value);
 }

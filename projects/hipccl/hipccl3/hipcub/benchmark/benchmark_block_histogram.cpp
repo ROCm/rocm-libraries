@@ -136,7 +136,7 @@ struct block_histogram_benchmark : public primbench::benchmark_interface
 
         // Allocate and fill memory
         std::vector<T> input
-            = benchmark_utils::generate_histogram_input<T>(items, m_entropy_reduction, 0, bin_size);
+            = benchmark_utils::generate_histogram_input<T>(items, m_entropy_reduction, 0, BinSize);
         T*             d_input;
         T*             d_output;
         HIP_CHECK(hipMalloc(&d_input, items * sizeof(T)));
