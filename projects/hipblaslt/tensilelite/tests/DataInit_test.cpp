@@ -5,6 +5,7 @@
 #include "ClientProblemFactory.hpp"
 #include "DataInitialization.hpp"
 #include "DataInitializationHelpers.hpp"
+#include "DeviceTestUtils.hpp"
 #include "ProgramOptions.hpp"
 #include "TimingInstrumentation.hpp"
 #include <Tensile/ContractionProblem.hpp>
@@ -465,6 +466,7 @@ TEST(InitializeMXDataForFP4OrFP8_BatchStrideFormula, BFloat8_OneBytePerElement)
 // reference silently).
 TEST(DataInitializationInputEpoch, PerSolutionEpochRequiresPreSolution)
 {
+    SKIP_IF_NO_DEVICE();
     hipDeviceProp_t prop{};
     ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/1);
@@ -558,9 +560,7 @@ TEST_P(DataInitializationCopyExtentTest, GpuInputsMatchCpuInputsWhenProblemsShri
 {
     using TensileLite::Client::InitMode;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount <= 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -668,9 +668,7 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
 {
     using TensileLite::Client::BoundsCheckMode;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount <= 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -795,9 +793,7 @@ class DataInitializationCopyBoundaryTest : public ::testing::TestWithParam<CopyB
 
 TEST_P(DataInitializationCopyBoundaryTest, LeavesUnusedCurrentBufferTailsUntouched)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "bounds-check", GetParam().bounds);
     setOption(args, "sparse", GetParam().sparse);
@@ -903,9 +899,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST(DataInitializationRotatingTest, EmptyModeOnePoolsKeepOnlyOriginalInputs)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "rotating-buffer-size", 2);
     setOption(args, "rotating-buffer-mode", 1);
@@ -929,9 +923,7 @@ class DataInitializationUploadVerificationTest : public ::testing::TestWithParam
 
 TEST_P(DataInitializationUploadVerificationTest, RejectsCorruptionAndRepairsAfterInvalidation)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto                                      args = makeFloatUploadArgs();
     TensileLite::Client::ClientProblemFactory factory(args);
     UploadCacheProbe                          init(args, factory);
@@ -985,9 +977,7 @@ INSTANTIATE_TEST_SUITE_P(Buffers,
 
 TEST(DataInitializationCopyExtent, GroupedGemmsCopyTheWholePristineBuffer)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "grouped-gemm", true);
     TensileLite::Client::ClientProblemFactory factory(args);
@@ -1169,8 +1159,9 @@ namespace
     bool deviceIsGfx950()
     {
         hipDeviceProp_t prop{};
-        return hipGetDeviceProperties(&prop, 0) == hipSuccess
-               && std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
+        EXPECT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess)
+            << "Failed to get device properties";
+        return std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
     }
 
     // readDevice, TimingCapture and hasSlowPath are defined outside the MX
@@ -1236,6 +1227,7 @@ class DataInitializationCanonicalEpoch : public ::testing::TestWithParam<int>
 
 TEST_P(DataInitializationCanonicalEpoch, HostRewriteAdvancesButSwizzleAndCacheReuseDoNot)
 {
+    SKIP_IF_NO_DEVICE();
     using Tensor = ContractionProblemGemm::TENSOR;
     auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-data-generator", GetParam());
@@ -1285,6 +1277,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationCanonicalEpoch, ::tes
 
 TEST(DataInitializationInputEpoch, NonMXGeneratorWriterAdvancesOnlyOnDescriptorMiss)
 {
+    SKIP_IF_NO_DEVICE();
     using Tensor = ContractionProblemGemm::TENSOR;
     auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-b-block", 0);
@@ -1310,9 +1303,7 @@ class DataInitializationMXUploadTest : public ::testing::TestWithParam<int>
 
 TEST_P(DataInitializationMXUploadTest, CanonicalAndSwizzledTransitionsReplaceWholeScaleBuffers)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 256, 1, 512}});
     setOption(args, "mx-data-generator", GetParam());
     setOption(args, "verify-upload-skip", true);
@@ -1389,6 +1380,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationMXUploadTest, ::testi
 // initialized for the new problem.
 TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
@@ -1414,6 +1406,7 @@ TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 // solution with the same MFMA K must get the swizzled scales back.
 TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
@@ -1739,6 +1732,8 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
 // on the solution's matrix-instruction shape.
 TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
 {
+    // deviceIsGfx950() queries device 0, so the CPU-only lane needs the device check first.
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "gfx950-specific test requires gfx950";
 
@@ -2072,6 +2067,7 @@ namespace
 // own, so those sides must come out exactly as initArray writes them.
 TEST(DataInitializationMafNonMX, GeneratorFlagKeepsTheMafData)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
     setOption(args, "mx-data-generator", 1);
@@ -2097,6 +2093,7 @@ TEST(DataInitializationMafNonMX, GeneratorFlagKeepsTheMafData)
 // tile maximum would leave only a quarter at or below 0x7E. Checks the scales the client writes.
 TEST(DataInitializationMafScaleTiles, Maf2_0KeepsTheBinomialScalesWithFreeBlocks)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-a-free-block", 2);
@@ -2126,6 +2123,7 @@ TEST(DataInitializationMafScaleTiles, Maf2_0KeepsTheBinomialScalesWithFreeBlocks
 // init-scaleA/B and every other operand init keep 2.
 TEST(DataInitializationMafScales, Maf1_0ScalesDefaultToHalf)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto scales = [](InitMode a, InitMode b, bool explicitScaleB) {
         auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
@@ -2163,9 +2161,7 @@ TEST(DataInitializationMafScales, Maf1_0ScalesDefaultToHalf)
 // Other operand inits keep One, and an explicit init-mx-a/b always wins.
 TEST(DataInitializationMafScales, MXScaleDefaultFollowsMafData)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     int const tensors[] = {ContractionProblemGemm::TENSOR::A,
                            ContractionProblemGemm::TENSOR::MXSA,
@@ -2222,6 +2218,7 @@ TEST(DataInitializationMafScales, MXScaleDefaultFollowsMafData)
 // hipblaslt-bench draws there, 0.914811 (thread 0 starts at element 0 for any thread count).
 TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -2279,6 +2276,7 @@ TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
 // write one byte past the allocation; the CPU copy carries a sentinel tail to see that.
 TEST(DataInitializationMafPointerArray, Maf2_0BatchOffsetIsExactPast2To24Elements)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     size_t const batchStride = (size_t(1) << 24) + 3;
     auto         args        = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
@@ -2326,6 +2324,7 @@ TEST(DataInitializationMafPointerArray, Maf2_0BatchOffsetIsExactPast2To24Element
 // index changes the bytes.
 TEST(DataInitializationMafUnitScale, BatchedAndBroadcastOperandsGetTheirOwnDraws)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
     // TN: both operands keep K along the stored rows (transposed A, non-transposed B).
@@ -2428,6 +2427,7 @@ class DataInitializationMXPaddedLd : public ::testing::TestWithParam<TensileLite
 
 TEST_P(DataInitializationMXPaddedLd, StaysInsideTheAllocation)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{32, 2, 1, 32}});
     setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 64, 128}});
@@ -2467,9 +2467,7 @@ INSTANTIATE_TEST_SUITE_P(Modes,
 // elements, 66 bytes) fills whole bytes and goes through.
 TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     for(size_t m : {size_t(3), size_t(4)})
     {
@@ -2510,9 +2508,7 @@ TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
 // size B as 63 x 144 = 9072 elements, which must still be accepted when the client sizes buffers.
 TEST(DataInitializationMXPackedData, Float6ExtentOffContainerIsAccepted)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     for(auto type : {rocisa::DataType::Float6, rocisa::DataType::BFloat6})
     {
@@ -2534,9 +2530,7 @@ TEST(DataInitializationMXPackedData, Float6ExtentOffContainerIsAccepted)
 // batch never steps its batch stride, so only its element count is checked.
 TEST(DataInitializationMXPackedData, OddBatchStrideIsRefused)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{3, 64, 2, 33}});
     setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
@@ -2574,6 +2568,7 @@ class DataInitializationMXKAlongColumns : public ::testing::TestWithParam<MXKAlo
 
 TEST_P(DataInitializationMXKAlongColumns, ScalesFillTheirTensorExactly)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto const p    = GetParam();
     auto       args = makeMXLaunchArgs({{p.m, 64, 1, p.k}});
@@ -2651,9 +2646,7 @@ INSTANTIATE_TEST_SUITE_P(Shapes,
 // (kBlock / 4) * 4M + 4m + kBlock % 4 of its batch, the batch at the descriptor's batch stride.
 TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
     setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
     setOption(args, "verify-upload-skip", true);
@@ -2693,9 +2686,7 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
 // scale tensor; the upload must hold exactly the GFX1250 grouping of that one tensor.
 TEST(DataInitializationMXKAlongColumns, Gfx1250BroadcastScaleIsSwizzledOnce)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
     setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
     setOption(args, "verify-upload-skip", true);
@@ -2741,9 +2732,7 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250BroadcastScaleIsSwizzledOnce)
 // free dimension, which would move the second group).
 TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     for(auto const* layout : {"Contraction_l_Alik_Bljk_Cijk_Dijk",
                               "Contraction_l_Ailk_Bljk_Cijk_Dijk",
                               "Contraction_l_Ailk_Bjlk_Cijk_Dijk",
@@ -2792,9 +2781,7 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
 // initializations of a grouped MX problem still go through.
 TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using TensileLite::Client::InitMode;
     struct Case
     {
@@ -2844,9 +2831,7 @@ TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
 // data init is not MAF; a constant scale init still goes through.
 TEST(DataInitializationMafScales, MafScaleInitWithoutGeneratorIsRefused)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     for(InitMode scale : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Two})
     {
@@ -2892,9 +2877,7 @@ TEST(DataInitializationMafScales, MafScaleInitWithoutGeneratorIsRefused)
 // holds. The descriptors are the gfx1250 ones whatever device runs the test.
 TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     struct Case
     {
         size_t batches, freeBlock, k;
@@ -4466,6 +4449,7 @@ TEST(Maf1_0Init, NameRoundTrips)
 // =============================================================================
 TEST(CopyTensorVoid, CopiesSource)
 {
+    SKIP_IF_NO_DEVICE();
     TensorDescriptor   desc("t", rocisa::DataType::Float, {3, 2});
     std::vector<float> src(desc.totalAllocatedElements());
     std::iota(src.begin(), src.end(), 1.0f);
