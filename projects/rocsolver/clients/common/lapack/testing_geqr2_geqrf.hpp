@@ -210,7 +210,9 @@ void geqr2_geqrf_getError(const rocblas_handle handle,
     // GPU scalar for lange output, shared by all checks below.
     device_strided_batch_vector<S> dnorm(1, 1, 1, 1);
     CHECK_DEVICE_ALLOCATION(dnorm.memcheck());
+
     host_strided_batch_vector<S> hnorm(1, 1, 1, 1);
+    CHECK_HOST_ALLOCATION(hnorm.memcheck());
 
     // Compute norm( A ) on GPU before geqrf overwrites dA.
     std::vector<S> A_norms(bc);
@@ -569,9 +571,8 @@ void testing_geqr2_geqrf(Arguments& argus)
             device_batch_vector<T> dA(size_A, 1, bc); // for dA
             device_batch_vector<T> dIpiv(size_P, 1, bc); // for dIpiv
 
-            if((size_A > 0) && (bc > 0)) {
-                CHECK_DEVICE_ALLOCATION(dA.memcheck());
-            } if((size_P > 0) && (bc > 0)) { CHECK_DEVICE_ALLOCATION(dIpiv.memcheck()); }
+            if((size_A > 0) && (bc > 0)) { CHECK_DEVICE_ALLOCATION(dA.memcheck()); };
+            if((size_P > 0) && (bc > 0)) { CHECK_DEVICE_ALLOCATION(dIpiv.memcheck()); };
 
             // check quick return
             if(m == 0 || n == 0 || bc == 0) {
@@ -600,10 +601,18 @@ void testing_geqr2_geqrf(Arguments& argus)
             host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
             host_strided_batch_vector<T> hARes(size_ARes, 1, stARes, bc);
             host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
+
+            if((size_A > 0) && (stA > 0) && (bc > 0)) { CHECK_HOST_ALLOCATION(hA.memcheck()); };
+            if((size_ARes > 0) && (stARes > 0) && (bc > 0)) {
+                CHECK_HOST_ALLOCATION(hARes.memcheck());
+            };
+            if((size_P > 0) && (stP > 0) && (bc > 0)) { CHECK_HOST_ALLOCATION(hIpiv.memcheck()); };
+
             device_strided_batch_vector<T> dA(size_A, 1, stA, bc);
             device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
-            if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
-            if(size_P) CHECK_DEVICE_ALLOCATION(dIpiv.memcheck());
+
+            if((size_A > 0) && (stA > 0) && (bc > 0)) { CHECK_DEVICE_ALLOCATION(dA.memcheck()); };
+            if((size_P > 0) && (stP > 0) && (bc > 0)) { CHECK_DEVICE_ALLOCATION(dIpiv.memcheck()); };
 
             // check quick return
             if(m == 0 || n == 0 || bc == 0) {
