@@ -72,9 +72,12 @@ decltype(auto) on_device(int device, Query&& query)
 // Whether the HIP runtime has a code object for kernel `func` on `device`, or the error of a HIP
 // call that failed before the query ran.
 //
-// hipFuncGetAttributes queries the current device, so `device` is made current for the query
+// hipGetFuncBySymbol queries the current device, so `device` is made current for the query
 // and the previous device restored. False for an index that names no device. Clears the HIP error
 // a failed call raises: ConvKernel::launch reads the last error after its launch.
+//
+// Do not use hipFuncGetAttributes: in ROCm 10.3 it crashes if the library was loaded after HIP's
+// initialization and has no code object for the device.
 inline Expected<bool, hipError_t> kernel_loads_on(const void* func, int device)
 {
     int count = 0;
@@ -88,8 +91,8 @@ inline Expected<bool, hipError_t> kernel_loads_on(const void* func, int device)
     try
     {
         return on_device(device, [func] {
-            hipFuncAttributes attr{};
-            bool loads = hipFuncGetAttributes(&attr, func) == hipSuccess;
+            hipFunction_t function = nullptr;
+            bool loads             = hipGetFuncBySymbol(&function, func) == hipSuccess;
             if(!loads)
                 (void)hipGetLastError();
             return Expected<bool, hipError_t>(std::move(loads));

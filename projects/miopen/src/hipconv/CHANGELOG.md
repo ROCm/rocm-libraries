@@ -122,6 +122,7 @@
 * `hipconv/plugin_api.hpp` declares C-linkage functions for selecting, describing and launching
   kernels, and `hipconv_add_plugin` builds a shared library of those functions from one
   `hipconv_<gpu>`, for a consumer that loads a per-GPU library at run time.
+* `hipconv_plugin_has_device_code` tells whether a plugin's code objects load on a HIP device.
 * `Device::ordinal`, the HIP ordinal of the device. Set it when ranking for gfx950: without it,
   hipconv ranks `pointwise` and the explicit-GEMM `patch_embed` without hipBLASLt's kernel choice.
 * `ConvLaunch::prepare()` and `hipconv_plugin_plan_prepare` resolve an explicit-GEMM kernel's
@@ -225,6 +226,8 @@
 * The explicit-GEMM `pointwise` and `patch_embed` return `hipErrorNotSupported` from an fprop or
   dgrad launch whose grid hipBLASLt cannot launch, and clear the HIP error hipBLASLt leaves pending.
   Such a launch returned `hipErrorUnknown`, and the next launch reported that error as its failure.
+* `has_device_code` no longer crashes when hipconv is loaded after HIP's initialization and holds no
+  code object for the queried device.
 
 ## v0.5.1 - 2026-11-20
 

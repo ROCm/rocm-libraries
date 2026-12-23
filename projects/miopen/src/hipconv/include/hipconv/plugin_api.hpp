@@ -89,6 +89,15 @@ extern "C"
     HIPCONV_PLUGIN_API hipconv_plugin_status_t
     hipconv_plugin_resolve_arch(const char* name, hipconv::ArchHandle* out) noexcept;
 
+    // hipconv::has_device_code for HIP device `hip_device`.
+    //
+    // resolve_arch ignores a GPU name's target features (xnack, sramecc), so a library built for
+    // other features than the device's resolves the device and then fails to launch on it.
+    //
+    // \param[out] out
+    HIPCONV_PLUGIN_API hipconv_plugin_status_t hipconv_plugin_has_device_code(int hip_device,
+                                                                              bool* out) noexcept;
+
     // ConvParams::unfolded.
     //
     // \param[out] out

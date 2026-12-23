@@ -148,6 +148,14 @@ extern "C"
         });
     }
 
+    hipconv_plugin_status_t hipconv_plugin_has_device_code(int hip_device, bool* out) noexcept
+    {
+        return guarded([&] {
+            require(out, "out");
+            *out = hipconv::has_device_code(hip_device);
+        });
+    }
+
     hipconv_plugin_status_t hipconv_plugin_unfold(const hipconv::ConvParams* par,
                                                   hipconv::ConvParams* out) noexcept
     {
