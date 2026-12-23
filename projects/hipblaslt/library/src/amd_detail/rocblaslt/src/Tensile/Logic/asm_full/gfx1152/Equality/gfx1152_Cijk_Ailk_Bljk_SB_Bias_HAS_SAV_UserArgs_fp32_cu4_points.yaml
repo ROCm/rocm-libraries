@@ -1,0 +1,786 @@
+- {MinimumRequiredVersion: 5.0.0}
+- gfx1152
+- {Architecture: gfx1152, CUCount: 4}
+- [Device 1114]
+- Activation: true
+  ActivationComputeDataType: 0
+  ActivationNoGuard: false
+  ActivationType: hipblaslt_all
+  AllowNoFreeDims: false
+  AssignedDerivedParameters: true
+  Batched: true
+  BetaOnlyUseBias: true
+  BiasDataTypeList: [0]
+  BiasSrc: D
+  ComplexConjugateA: false
+  ComplexConjugateB: false
+  ComputeDataType: 0
+  DataType: 0
+  DataTypeA: 0
+  DataTypeB: 0
+  DataTypeE: 0
+  DestDataType: 0
+  F32XdlMathOp: 0
+  Gradient: false
+  GroupedGemm: false
+  HighPrecisionAccumulate: false
+  Index0: 0
+  Index01A: 0
+  Index01B: 1
+  Index1: 1
+  IndexAssignmentsA: [0, 3, 2]
+  IndexAssignmentsB: [3, 1, 2]
+  IndexAssignmentsLD: [4, 5, 6, 7]
+  IndexAssignmentsMetadata: [3, 0, 2]
+  IndexUnroll: 3
+  IndexUnrollA: 1
+  IndexUnrollB: 0
+  IndexUnrollM: 0
+  IndicesBatch: [2]
+  IndicesFree: [0, 1]
+  IndicesSummation: [3]
+  MirrorDimsA: []
+  MirrorDimsB: []
+  MirrorDimsMetadata: []
+  NumIndicesBatch: 1
+  NumIndicesC: 3
+  NumIndicesFree: 2
+  NumIndicesLD: 4
+  NumIndicesSummation: 1
+  OperationType: GEMM
+  SetConstStrideA: []
+  SetConstStrideB: []
+  SetConstStrideBias: []
+  SilentHighPrecisionAccumulate: false
+  Sparse: 0
+  StochasticRounding: false
+  StridedBatched: true
+  SupportUserArgs: true
+  TLUA: true
+  TLUB: false
+  Tensor0: 0
+  Tensor1: 1
+  TileA: 0
+  TileAwareSelection: false
+  TileB: 1
+  TotalIndices: 4
+  TransposeA: false
+  TransposeB: false
+  UseBeta: true
+  UseBias: 1
+  UseE: false
+  UseInitialStridesAB: false
+  UseInitialStridesCD: false
+  UseScaleAB: ''
+  UseScaleAlphaVec: 1
+  UseScaleCD: false
+- - 1LDSBuffer: 0
+    ActivationAlt: false
+    ActivationFuncCall: true
+    ActivationFused: true
+    AssertFree0ElementMultiple: 1
+    AssertFree1ElementMultiple: 1
+    AssertSummationElementMultiple: 1
+    AssignedDerivedParameters: true
+    AssignedProblemIndependentDerivedParameters: true
+    BufferLoad: true
+    BufferStore: true
+    CUCount: null
+    ClusterLocalRead: 0
+    CodeObjectVersion: default
+    ConvertAfterDS: false
+    CustomKernelName: ''
+    DepthU: 8
+    DirectToLds: 0
+    DirectToLdsA: false
+    DirectToLdsB: false
+    DirectToVgprSparseMetadata: false
+    EdgeType: ShiftPtr
+    EnableF32XdlMathOp: false
+    EnableMatrixInstruction: false
+    ExpandPointerSwap: true
+    ForceDisableShadowInit: false
+    GlobalReadPerMfma: 1.0
+    GlobalReadVectorWidthA: 1
+    GlobalReadVectorWidthB: 1
+    GlobalSplitU: 1
+    GlobalSplitUAlgorithm: MultipleBuffer
+    GlobalSplitUCoalesced: false
+    GlobalWriteVectorWidth: 1
+    GroupLoadStore: false
+    GuaranteeNoPartialA: true
+    GuaranteeNoPartialB: true
+    GuaranteeNoPartialMetadata: true
+    ISA: [11, 5, 2]
+    InnerUnroll: 1
+    InterleaveAlpha: 0
+    InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true,
+      UseUniversalArgs: true}
+    KernelLanguage: Assembly
+    KernelNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_TT2_2
+    LSCA: 16
+    LSCB: 8
+    LSPA: 4
+    LSPB: 8
+    LVCA: 16
+    LVCB: 8
+    LVPA: 4
+    LVPB: 8
+    LdsBlockSizePerPadA: 0
+    LdsBlockSizePerPadB: 0
+    LdsBlockSizePerPadMetadata: 0
+    LdsInitCVgprs: false
+    LdsNumBytes: 2048
+    LdsNumElementsAlignedA: 512
+    LdsNumElementsAlignedB: 512
+    LdsNumElementsAlignedMetadata: 0
+    LdsOffsetA: 0
+    LdsOffsetA_Blk: 1024
+    LdsOffsetB: 512
+    LdsOffsetB_Blk: 1536
+    LdsOffsetBias: 0
+    LdsOffsetBiasGSU: 0
+    LdsOffsetBiasNonGSU: 0
+    LdsOffsetMetadata: 512
+    LdsOffsetMetadata_Blk: 1536
+    LdsPadA: 0
+    LdsPadB: 0
+    LdsPadMetadata: 0
+    LocalReadVectorWidth: 1
+    LocalSplitU: 1
+    LocalWritePerMfma: -1
+    LocalWriteUseSgprA: false
+    LocalWriteUseSgprB: false
+    LoopIters: 8
+    LoopUnroll: 8
+    MIArchVgpr: false
+    MIWaveTileMetadata: 0
+    MacroTile0: 16
+    MacroTile1: 16
+    MacroTileA: 16
+    MacroTileB: 16
+    MagicDivAlg: 2
+    MatrixInstruction: []
+    MaxOccupancy: 64
+    NoLdsWriteCode: false
+    NoReject: false
+    NoTailLoop: false
+    NonTemporal: -1
+    NonTemporalA: 0
+    NonTemporalB: 0
+    NonTemporalC: 0
+    NonTemporalD: 0
+    NonTemporalE: 0
+    NonTemporalMetadata: 0
+    NumElementsPerBatchStore: 0
+    NumElementsPerThread: 4
+    NumGlobalWriteVectorsPerThread: 4
+    NumLoadsA: 2
+    NumLoadsB: 2
+    NumLoadsCoalescedA: 1
+    NumLoadsCoalescedB: 1
+    NumLoadsPerpendicularA: 2
+    NumLoadsPerpendicularB: 2
+    NumThreads: 64
+    OptNoLoadLoop: 1
+    PackedC0IdxChars: [I]
+    PackedC0IndicesX: [0]
+    PackedC1IdxChars: [J]
+    PackedC1IndicesX: [1]
+    PrefetchGlobalRead: 1
+    PrefetchLocalRead: 0
+    PreloadKernArgs: false
+    ScheduleGlobalRead: 1
+    ScheduleIterAlg: 1
+    ScheduleLocalWrite: 1
+    SolutionIndex: 0
+    SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
+    SolutionUID: 0ubNuyXWHkVa
+    SourceSwap: false
+    StaggerU: 32
+    StaggerUMapping: 1
+    StaggerUStride: 256
+    StorePriorityOpt: false
+    StoreRemapVectorWidth: 0
+    StoreSyncOpt: 0
+    StoreVectorWidth: 1
+    SubGroup0: 8
+    SubGroup1: 8
+    SubGroupA: 8
+    SubGroupB: 8
+    SuppressNoLoadLoop: false
+    ThreadTile: [2, 2]
+    ThreadTile0: 2
+    ThreadTile1: 2
+    ThreadTileA: 2
+    ThreadTileB: 2
+    TransposeLDS: 0
+    TransposeLDSMetadata: 1
+    UnrollMajorLDSA: false
+    UnrollMajorLDSB: false
+    UnrollMajorLDSMetadata: true
+    Use64bShadowLimit: true
+    UseInstOffsetForGRO: 0
+    UseSgprForGRO: -1
+    Valid: true
+    VectorStore: -1
+    VectorWidthA: 1
+    VectorWidthB: 1
+    WaveSeparateGlobalReadA: 0
+    WaveSeparateGlobalReadB: 0
+    WaveSeparateGlobalReadMetadata: 0
+    WavefrontSize: 64
+    WorkGroup: [8, 8, 1]
+    WorkGroupMapping: 1
+    WorkGroupMappingXCC: 1
+    WorkGroupReduction: false
+    WorkspaceCheck: [4, 0, 1]
+    _DepthU: 8
+    _DepthUA: 8
+    _DepthUB: 8
+    _DepthUMetadata: 8
+    _GlobalAccumulation: MultipleBuffer
+    _UseSgprForGRO: 1
+    _VectorStore: 1
+    _WorkspaceSizePerElemBias: 0
+    _WorkspaceSizePerElemC: 4
+    _staggerStrideShift: 3
+- [2, 3, 0, 1]
+- - - [128, 129, 1, 128]
+    - [0, 0.0]
+  - - [128, 130, 1, 128]
+    - [0, 0.0]
+  - - [128, 136, 1, 128]
+    - [0, 0.0]
+  - - [128, 137, 1, 128]
+    - [0, 0.0]
+  - - [128, 140, 1, 128]
+    - [0, 0.0]
+  - - [128, 141, 1, 128]
+    - [0, 0.0]
+  - - [128, 142, 1, 128]
+    - [0, 0.0]
+  - - [128, 143, 1, 128]
+    - [0, 0.0]
+  - - [128, 158, 1, 128]
+    - [0, 0.0]
+  - - [128, 159, 1, 128]
+    - [0, 0.0]
+  - - [256, 73, 1, 256]
+    - [0, 0.0]
+  - - [256, 74, 1, 256]
+    - [0, 0.0]
+  - - [256, 75, 1, 256]
+    - [0, 0.0]
+  - - [256, 76, 1, 256]
+    - [0, 0.0]
+  - - [256, 77, 1, 256]
+    - [0, 0.0]
+  - - [256, 78, 1, 256]
+    - [0, 0.0]
+  - - [256, 79, 1, 256]
+    - [0, 0.0]
+  - - [256, 80, 1, 256]
+    - [0, 0.0]
+  - - [256, 107, 1, 256]
+    - [0, 0.0]
+  - - [256, 108, 1, 256]
+    - [0, 0.0]
+  - - [256, 110, 1, 256]
+    - [0, 0.0]
+  - - [256, 111, 1, 256]
+    - [0, 0.0]
+  - - [256, 113, 1, 256]
+    - [0, 0.0]
+  - - [256, 114, 1, 256]
+    - [0, 0.0]
+  - - [256, 116, 1, 256]
+    - [0, 0.0]
+  - - [256, 117, 1, 256]
+    - [0, 0.0]
+  - - [256, 118, 1, 256]
+    - [0, 0.0]
+  - - [256, 119, 1, 256]
+    - [0, 0.0]
+  - - [256, 120, 1, 256]
+    - [0, 0.0]
+  - - [256, 121, 1, 256]
+    - [0, 0.0]
+  - - [256, 122, 1, 256]
+    - [0, 0.0]
+  - - [256, 123, 1, 256]
+    - [0, 0.0]
+  - - [256, 124, 1, 256]
+    - [0, 0.0]
+  - - [256, 125, 1, 256]
+    - [0, 0.0]
+  - - [256, 126, 1, 256]
+    - [0, 0.0]
+  - - [256, 127, 1, 256]
+    - [0, 0.0]
+  - - [256, 128, 1, 256]
+    - [0, 0.0]
+  - - [256, 129, 1, 256]
+    - [0, 0.0]
+  - - [256, 130, 1, 256]
+    - [0, 0.0]
+  - - [256, 131, 1, 256]
+    - [0, 0.0]
+  - - [256, 136, 1, 256]
+    - [0, 0.0]
+  - - [256, 137, 1, 256]
+    - [0, 0.0]
+  - - [256, 138, 1, 256]
+    - [0, 0.0]
+  - - [256, 139, 1, 256]
+    - [0, 0.0]
+  - - [256, 140, 1, 256]
+    - [0, 0.0]
+  - - [256, 141, 1, 256]
+    - [0, 0.0]
+  - - [256, 142, 1, 256]
+    - [0, 0.0]
+  - - [256, 369, 1, 256]
+    - [0, 0.0]
+  - - [256, 370, 1, 256]
+    - [0, 0.0]
+  - - [256, 373, 1, 256]
+    - [0, 0.0]
+  - - [256, 374, 1, 256]
+    - [0, 0.0]
+  - - [256, 375, 1, 256]
+    - [0, 0.0]
+  - - [256, 376, 1, 256]
+    - [0, 0.0]
+  - - [256, 377, 1, 256]
+    - [0, 0.0]
+  - - [256, 378, 1, 256]
+    - [0, 0.0]
+  - - [256, 380, 1, 256]
+    - [0, 0.0]
+  - - [256, 381, 1, 256]
+    - [0, 0.0]
+  - - [256, 382, 1, 256]
+    - [0, 0.0]
+  - - [256, 386, 1, 256]
+    - [0, 0.0]
+  - - [256, 387, 1, 256]
+    - [0, 0.0]
+  - - [256, 391, 1, 256]
+    - [0, 0.0]
+  - - [256, 392, 1, 256]
+    - [0, 0.0]
+  - - [256, 394, 1, 256]
+    - [0, 0.0]
+  - - [256, 395, 1, 256]
+    - [0, 0.0]
+  - - [256, 396, 1, 256]
+    - [0, 0.0]
+  - - [256, 397, 1, 256]
+    - [0, 0.0]
+  - - [512, 41, 1, 512]
+    - [0, 0.0]
+  - - [512, 42, 1, 512]
+    - [0, 0.0]
+  - - [512, 44, 1, 3584]
+    - [0, 0.0]
+  - - [512, 45, 1, 3584]
+    - [0, 0.0]
+  - - [512, 46, 1, 3584]
+    - [0, 0.0]
+  - - [512, 47, 1, 3584]
+    - [0, 0.0]
+  - - [512, 48, 1, 3584]
+    - [0, 0.0]
+  - - [512, 57, 1, 3584]
+    - [0, 0.0]
+  - - [512, 58, 1, 512]
+    - [0, 0.0]
+  - - [512, 58, 1, 3584]
+    - [0, 0.0]
+  - - [512, 59, 1, 512]
+    - [0, 0.0]
+  - - [512, 59, 1, 3584]
+    - [0, 0.0]
+  - - [512, 60, 1, 3584]
+    - [0, 0.0]
+  - - [512, 61, 1, 3584]
+    - [0, 0.0]
+  - - [512, 62, 1, 512]
+    - [0, 0.0]
+  - - [512, 62, 1, 3584]
+    - [0, 0.0]
+  - - [512, 63, 1, 512]
+    - [0, 0.0]
+  - - [512, 63, 1, 3584]
+    - [0, 0.0]
+  - - [512, 64, 1, 512]
+    - [0, 0.0]
+  - - [512, 64, 1, 3584]
+    - [0, 0.0]
+  - - [512, 131, 1, 512]
+    - [0, 0.0]
+  - - [512, 132, 1, 512]
+    - [0, 0.0]
+  - - [512, 133, 1, 512]
+    - [0, 0.0]
+  - - [512, 134, 1, 512]
+    - [0, 0.0]
+  - - [512, 137, 1, 512]
+    - [0, 0.0]
+  - - [512, 138, 1, 512]
+    - [0, 0.0]
+  - - [512, 139, 1, 512]
+    - [0, 0.0]
+  - - [512, 143, 1, 512]
+    - [0, 0.0]
+  - - [512, 144, 1, 512]
+    - [0, 0.0]
+  - - [512, 153, 1, 512]
+    - [0, 0.0]
+  - - [512, 154, 1, 512]
+    - [0, 0.0]
+  - - [512, 155, 1, 512]
+    - [0, 0.0]
+  - - [512, 156, 1, 512]
+    - [0, 0.0]
+  - - [512, 157, 1, 512]
+    - [0, 0.0]
+  - - [512, 158, 1, 512]
+    - [0, 0.0]
+  - - [512, 159, 1, 512]
+    - [0, 0.0]
+  - - [512, 164, 1, 512]
+    - [0, 0.0]
+  - - [512, 165, 1, 512]
+    - [0, 0.0]
+  - - [512, 166, 1, 512]
+    - [0, 0.0]
+  - - [512, 167, 1, 512]
+    - [0, 0.0]
+  - - [512, 168, 1, 512]
+    - [0, 0.0]
+  - - [512, 169, 1, 512]
+    - [0, 0.0]
+  - - [512, 170, 1, 512]
+    - [0, 0.0]
+  - - [512, 171, 1, 512]
+    - [0, 0.0]
+  - - [512, 172, 1, 512]
+    - [0, 0.0]
+  - - [512, 173, 1, 512]
+    - [0, 0.0]
+  - - [512, 174, 1, 512]
+    - [0, 0.0]
+  - - [512, 175, 1, 512]
+    - [0, 0.0]
+  - - [512, 176, 1, 512]
+    - [0, 0.0]
+  - - [512, 178, 1, 512]
+    - [0, 0.0]
+  - - [512, 179, 1, 512]
+    - [0, 0.0]
+  - - [512, 180, 1, 512]
+    - [0, 0.0]
+  - - [512, 182, 1, 512]
+    - [0, 0.0]
+  - - [512, 183, 1, 512]
+    - [0, 0.0]
+  - - [512, 184, 1, 512]
+    - [0, 0.0]
+  - - [512, 185, 1, 512]
+    - [0, 0.0]
+  - - [512, 186, 1, 512]
+    - [0, 0.0]
+  - - [512, 187, 1, 512]
+    - [0, 0.0]
+  - - [512, 188, 1, 512]
+    - [0, 0.0]
+  - - [512, 189, 1, 512]
+    - [0, 0.0]
+  - - [512, 191, 1, 512]
+    - [0, 0.0]
+  - - [512, 193, 1, 512]
+    - [0, 0.0]
+  - - [512, 194, 1, 512]
+    - [0, 0.0]
+  - - [512, 195, 1, 512]
+    - [0, 0.0]
+  - - [512, 196, 1, 512]
+    - [0, 0.0]
+  - - [512, 197, 1, 512]
+    - [0, 0.0]
+  - - [512, 198, 1, 512]
+    - [0, 0.0]
+  - - [512, 199, 1, 512]
+    - [0, 0.0]
+  - - [512, 200, 1, 512]
+    - [0, 0.0]
+  - - [512, 201, 1, 512]
+    - [0, 0.0]
+  - - [512, 202, 1, 512]
+    - [0, 0.0]
+  - - [512, 203, 1, 512]
+    - [0, 0.0]
+  - - [512, 205, 1, 512]
+    - [0, 0.0]
+  - - [512, 206, 1, 512]
+    - [0, 0.0]
+  - - [512, 207, 1, 512]
+    - [0, 0.0]
+  - - [512, 208, 1, 512]
+    - [0, 0.0]
+  - - [512, 210, 1, 512]
+    - [0, 0.0]
+  - - [512, 212, 1, 512]
+    - [0, 0.0]
+  - - [512, 218, 1, 512]
+    - [0, 0.0]
+  - - [512, 220, 1, 512]
+    - [0, 0.0]
+  - - [512, 223, 1, 512]
+    - [0, 0.0]
+  - - [1024, 25, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 25, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 26, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 26, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 27, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 27, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 28, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 28, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 29, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 29, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 30, 1, 1024]
+    - [0, 0.0]
+  - - [1024, 30, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 31, 1, 4096]
+    - [0, 0.0]
+  - - [1024, 32, 1, 4096]
+    - [0, 0.0]
+  - - [1280, 12, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 13, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 14, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 15, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 16, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 27, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 28, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 29, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 30, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 42, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 43, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 44, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 46, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 47, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 48, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 49, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 50, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 57, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 58, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 59, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 60, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 61, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 62, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 63, 1, 1280]
+    - [0, 0.0]
+  - - [1280, 64, 1, 1280]
+    - [0, 0.0]
+  - - [1536, 13, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 14, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 15, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 16, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 27, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 28, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 41, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 42, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 43, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 44, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 45, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 46, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 47, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 48, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 49, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 51, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 52, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 53, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 54, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 55, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 57, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 58, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 59, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 60, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 61, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 62, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 63, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 64, 1, 1536]
+    - [0, 0.0]
+  - - [2048, 14, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 15, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 16, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 25, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 26, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 27, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 28, 1, 512]
+    - [0, 0.0]
+  - - [2048, 29, 1, 512]
+    - [0, 0.0]
+  - - [2048, 29, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 30, 1, 512]
+    - [0, 0.0]
+  - - [2048, 30, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 34, 1, 512]
+    - [0, 0.0]
+  - - [2048, 34, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 35, 1, 512]
+    - [0, 0.0]
+  - - [2048, 35, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 36, 1, 512]
+    - [0, 0.0]
+  - - [2048, 37, 1, 512]
+    - [0, 0.0]
+  - - [2048, 38, 1, 512]
+    - [0, 0.0]
+  - - [2048, 39, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 40, 1, 2048]
+    - [0, 0.0]
+  - - [2048, 41, 1, 512]
+    - [0, 0.0]
+  - - [2048, 42, 1, 512]
+    - [0, 0.0]
+  - - [2048, 43, 1, 512]
+    - [0, 0.0]
+  - - [2048, 44, 1, 512]
+    - [0, 0.0]
+  - - [2048, 45, 1, 512]
+    - [0, 0.0]
+  - - [2048, 46, 1, 512]
+    - [0, 0.0]
+  - - [2048, 47, 1, 512]
+    - [0, 0.0]
+  - - [2048, 48, 1, 512]
+    - [0, 0.0]
+  - - [2048, 59, 1, 512]
+    - [0, 0.0]
+  - - [2048, 60, 1, 512]
+    - [0, 0.0]
+  - - [2048, 63, 1, 512]
+    - [0, 0.0]
+  - - [2048, 64, 1, 512]
+    - [0, 0.0]
+  - - [4096, 12, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 13, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 14, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 15, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 16, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 25, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 26, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 27, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 28, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 29, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 30, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 31, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 32, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 33, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 34, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 35, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 36, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 37, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 38, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 39, 1, 1024]
+    - [0, 0.0]
+  - - [4096, 40, 1, 1024]
+    - [0, 0.0]
+- null
+- null
+- DeviceEfficiency
+- Equality
