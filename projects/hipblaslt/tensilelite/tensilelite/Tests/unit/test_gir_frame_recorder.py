@@ -331,6 +331,7 @@ def test_a_kernel_outside_observe_or_the_recorded_families_gets_no_action_data()
 def test_a_kernel_of_a_recorded_family_is_recorded_in_observe_alone(monkeypatch):
     tdm2 = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
             "ProblemType": {}}
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", [])
     assert not Recorder.recordsKernel(tdm2)
     monkeypatch.setattr(Recorder, "RECORDED_FAMILIES", frozenset({Families.TDM2_PGR2}))
     assert not Recorder.recordsKernel(tdm2)

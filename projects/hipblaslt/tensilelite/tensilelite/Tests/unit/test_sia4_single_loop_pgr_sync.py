@@ -26,6 +26,9 @@ from tensilelite.KernelWriter import KernelWriter
 
 pytestmark = pytest.mark.unit
 
+#: The syncs tested here are the writer's own, which GIR's fences replace in a kernel GIR owns.
+_TOKENS = {"StinkyTofuGirFrameOwnFamilies": []}
+
 _CONFIG = Path(__file__).parent / "test_data" / "fp4_SourceSwap_nonsquare_gfx1250.yaml"
 
 
@@ -42,7 +45,7 @@ def test_sia4_single_loop_sync_is_path_local(tmp_path):
 
     path = tmp_path / "sia4_single_loop.yaml"
     path.write_text(yaml.safe_dump(config))
-    results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", global_overrides=_TOKENS)
 
     assert len(results) == 1
     _, assembly, error = results[0]
@@ -65,7 +68,7 @@ def test_sia4_single_loop_sync_is_path_local(tmp_path):
     params.append({"PrefetchGL2": [1]})
     pgl_path = tmp_path / "sia4_single_loop_pgl1.yaml"
     pgl_path.write_text(yaml.safe_dump(config))
-    pgl_results = emit_kernels_from_config(pgl_path, limit=1, arch="gfx1250")
+    pgl_results = emit_kernels_from_config(pgl_path, limit=1, arch="gfx1250", global_overrides=_TOKENS)
 
     assert len(pgl_results) == 1
     _, pgl_assembly, pgl_error = pgl_results[0]
@@ -208,7 +211,7 @@ def _bf16_tn_pgr2_config(prefetch_local_read):
 def _emit_one(tmp_path, config, name):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(config))
-    results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", global_overrides=_TOKENS)
     assert len(results) == 1
     _, assembly, error = results[0]
     assert error == 0

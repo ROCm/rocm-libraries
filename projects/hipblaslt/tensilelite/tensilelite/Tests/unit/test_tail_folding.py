@@ -85,14 +85,14 @@ def _config(extra=(), mi=(16, 16, 32, 1, 1, 1, 1, 2, 1), wg=(32, 1, 1)):
     }
 
 
-def _emit(tmp_path, config, name, limit=1):
+def _emit(tmp_path, config, name, limit=1, overrides=None):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(config))
-    return emit_kernels_from_config(path, limit=limit, arch="gfx1250")
+    return emit_kernels_from_config(path, limit=limit, arch="gfx1250", global_overrides=overrides)
 
 
-def _emit_one(tmp_path, config, name):
-    results = _emit(tmp_path, config, name)
+def _emit_one(tmp_path, config, name, overrides=None):
+    results = _emit(tmp_path, config, name, overrides=overrides)
     assert len(results) == 1
     _, assembly, error = results[0]
     assert error == 0
@@ -821,7 +821,9 @@ def test_fold_single_loop_escape_keeps_its_sync(tmp_path, no_comment):
     opts.outputNoComment = no_comment
     ri.setOutputOptions(opts)
     try:
-        asm = _emit_one(tmp_path, _single_loop_optnll_config(), "tf_single_loop_%u.yaml" % no_comment)
+        # The escape barrier is the writer's, which GIR's fences replace in a kernel GIR owns.
+        asm = _emit_one(tmp_path, _single_loop_optnll_config(), "tf_single_loop_%u.yaml" % no_comment,
+                        overrides={"StinkyTofuGirFrameOwnFamilies": []})
     finally:
         opts = ri.getOutputOptions()
         opts.outputNoComment = previous
