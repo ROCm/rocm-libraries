@@ -123,6 +123,7 @@ from kernels.common.conv_direct_grouped import (
     emit_direct_params,
 )
 from kernels.common.conv_direct_nchw_common import (
+    NCHW_DEFAULT_ATOM,
     ALIGN as _ALIGN,
     OOB_BASE as _OOB_BASE,
     NchwMfmaTiling,
@@ -204,7 +205,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     waves_m: int = 2  # split tile_c
     waves_n: int = 2  # split tile_i
 
-    atom: str = "32x32x16"
+    atom: str = NCHW_DEFAULT_ATOM
     wave_size: int = 64
     lds_pad: int = 8
     # Channels per dY staging unit: G runs are loaded and written as G-wide
@@ -229,6 +230,12 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     # Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i dY
     # rows the taps read instead of the whole dilated row span.
     row_bands: bool = False
+    # Read the weights in the graph's KCYX layout (no per-call CYXK repack): a
+    # chunk is ck rows (K) of tile_c * KH * KW contiguous elements; a staging
+    # unit is FRAG rows x one 8-element run (FRAG 16-byte loads), transposed in
+    # registers into the fragments of its 8 (c, tap) positions. Not with
+    # c_mask / row_bands; C * KH * KW % 8 == 0 (aligned W rows).
+    w_kcyx: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -351,6 +358,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
             "rb" if self.row_bands else "",
+            "wk" if self.w_kcyx else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -362,6 +370,10 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             )
         check_nchw_problem(p, grouped=self.grouped)
         self.check_tiling("tile_c", self.tile_c)
+        if self.w_kcyx and (
+            self.c_mask or self.row_bands or (p.cpg * p.KH * p.KW) % _ALIGN
+        ):
+            raise ValueError("w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0")
         if self.c_mask:
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
@@ -451,6 +463,7 @@ def build_direct_conv_nchw_dgrad(
     GR = spec.grouped
     RB = spec.row_bands
     DH = p.dil_h
+    WK = spec.w_kcyx
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -673,13 +686,22 @@ def build_direct_conv_nchw_dgrad(
     if CT:
         stage.x_grp = x_kg
         stage.c_mask = CM
-    stage.stage_w(
-        c_base,
-        C,
-        K_W,
-        m_row_off=g_c0 if GR else None,
-        red_in=w_kin if CT else None,
-    )
+    if WK:
+        # KCYX: the rows of the chunk's K channels, [K][C][taps].
+        stage.stage_w_rows(
+            c_base,
+            C,
+            row_off=b.mul(grp, K) if GR else None,
+            red_in=w_kin if CT else None,
+        )
+    else:
+        stage.stage_w(
+            c_base,
+            C,
+            K_W,
+            m_row_off=g_c0 if GR else None,
+            red_in=w_kin if CT else None,
+        )
     if CT:
         stage.w_red_in = w_kin
     assert not WT or len(x_rem) == len(stage.x_units)
@@ -761,10 +783,17 @@ def build_direct_conv_nchw_dgrad(
                 wq = b.div(w, b.const_i32(S)) if S > 1 else w
                 ok = b.land(ok, tail_in(b, b.sub(hq, i0), TI))
                 ok = b.land(ok, tail_in(b, b.sub(wq, j0), TJ))
-                w_el = b.add(
-                    b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W),
-                    b.sub(K, c1),
-                )
+                if WK:
+                    # KCYX: row K-1 of the group, column (c, tap).
+                    k_row = b.sub(b.mul(b.add(grp, c1), K), c1) if GR else b.sub(K, c1)
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(k_row, C), c), b.const_i32(N_TAPS)), tap
+                    )
+                else:
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W),
+                        b.sub(K, c1),
+                    )
                 x_el = b.add(
                     b.add(dx_img, b.mul(c_row, dx_c_stride)), b.add(b.mul(h, p_Wi), w)
                 )

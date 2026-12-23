@@ -36,6 +36,10 @@ written by ``tools/enumerate_conv_wgrad_aot_instances.py``::
     python generate.py --config "$WORK"/wgrad_aot.yaml --output-dir "$GENERATED" --force
     python tools/make_conv_wgrad_aot_config.py --stabilize-ids "$GENERATED"/<...>/*.kdp.json
 
+The stabilized KDPs go into the bundle's DVC output ``artifacts/`` (not beside its
+small descriptors); run ``dvc add artifacts`` in the bundle and push it (see
+``descriptors/README.md``).
+
 The catalog is split into packs (:data:`SHARDINGS`): by default one per dtype and
 implicit-GEMM pipeline, plus one per dtype for the direct and helper kernels.
 """
@@ -46,6 +50,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -348,6 +353,14 @@ _IMPLICIT_FLAGS = (
 )
 
 
+#: Why a single-stage split-K implicit-GEMM identity is not packaged: it reduces its
+#: partial sums through the packed 16-bit atomic (fp16 / bf16 dW), which rounds every
+#: partial and is nondeterministic. Only the two-stage form (fp32 workspace) is shipped.
+SINGLE_STAGE_SPLIT_K_REASON = (
+    "single-stage split-K (16-bit atomic reduction) is not packaged; use two_stage"
+)
+
+
 def _implicit_instance_spec(identity):
     if (identity.direction, identity.algorithm) != ("wgrad", "implicit_gemm"):
         return None, (
@@ -358,6 +371,8 @@ def _implicit_instance_spec(identity):
         return None, "mixed operand dtypes are not packaged"
     if identity.dtype_a not in _common.DTYPES:
         return None, "the packaged wgrad contract supports fp16 or bf16 only"
+    if identity.split_k > 1 and not identity.two_stage:
+        return None, SINGLE_STAGE_SPLIT_K_REASON
     values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
     values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
     spec = _spec_cls()(
@@ -495,6 +510,23 @@ def uncoded_categoricals(kernels, uhd: dict, kmd_defaults: dict) -> list:
 
 #: How :func:`build_config` splits a catalog into packs, one KDP each.
 SHARDINGS = ("dtype", "pipeline")
+
+#: Packs the gfx950 bundle ships beside the ones this tool writes from the catalog:
+#: the bf16/fp16 ws-store two-stage twins (``*_implicit_wsst``), the extra direct
+#: (``*_fx_*``) and implicit-GEMM (``*_ig_*``) kernels, and the label-carried direct
+#: kernels of ``make_conv_wgrad_label_kdp.py`` (``*_c2b_*``), and the native NCHW
+#: packs of ``make_conv_nchw_native_kdp.py`` (``*_nchw_native[_<recipe>]_*``). They are
+#: not in the instance lists, so the catalog round trip, the catalog count and the test
+#: vectors leave them out; :func:`is_supplementary_pack` names them.
+SUPPLEMENTARY_PACK_PATTERN = re.compile(
+    r"_(?:(?:fp16|bf16)_implicit_wsst|(?:fx|ig|c2b)_(?:fp16|bf16)"
+    r"|nchw_native(?:_[a-z]+)?_(?:fp16|bf16))\.kdp\.json$"
+)
+
+
+def is_supplementary_pack(name: str) -> bool:
+    """Whether a bundle KDP file name is one of :data:`SUPPLEMENTARY_PACK_PATTERN`."""
+    return SUPPLEMENTARY_PACK_PATTERN.search(name) is not None
 
 
 def shard_name(spec, sharding: str = "pipeline") -> str:

@@ -244,8 +244,16 @@ and the two hipDNN code paths that accept `attn_mask` (the shared dense matcher
 `AttentionDenseNative.cpp`, which only the gfx950 dense pack enables, and
 `Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules, and
 the two C++ copies already differ on a broadcast axis's stride and on bounding
-bytes versus element indices. Merging them is a follow-up. A gfx942 dense pack
+bytes versus element indices. Both log the cause of each decline with the same
+keys (`attn_mask`, `size_limit`). Merging them is a follow-up. A gfx942 dense pack
 needs no third copy: it turns the bias feature on in its arch descriptor.
+
+The RDNA WMMA kernels (gfx11 / gfx12) are not part of this gap: they build the
+bias in their own body (`wmma_fmha_fwd_v2` and `wmma_fmha_decode`, spec field
+`bias: "f32" | "q"`), on the dense, ragged and paged layouts; see
+[RDNA additive bias](../instances/attention.md#rdna-additive-bias). The hipDNN
+catalog that serves them has its own gaps, listed under
+[RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps).
 
 ---
 
@@ -406,6 +414,53 @@ adding buffer-resource fields `{rsrc, soffset, num_bytes}` to
 TUs. This was intentionally **not** made under the conservative byte-identity
 rule (the branch is unreachable dead code today). It is recorded here so the
 header change is a conscious decision when a `ROCKE_ADDR_BUFFER` producer lands.
+
+---
+
+## 9. DSA top-k (`dsa_topk`) — Python-only builder, spec and dispatch
+
+**Subsystem:** `library/kernels/common/dsa_topk.py`, `library/dispatch/dsa/`
+
+The DSA top-k family has **no C++ twin** of its kernel builder, `TopkSpec`,
+`is_valid_spec`, `TopkRequest`, the `DimRelation` or the candidate
+registration. It is built and selected in Python only, following the gfx942
+MLA prefill family (§6) and `attention_dense` (§7). The gap covers the spec and
+dispatch halves as well as the builder.
+
+**What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
+against the Python lowerer runs on every top-k golden case at every
+`GOLDEN_FLAVORS` flavor under `ROCKE_CPP_STRICT=1`
+(`library/tests/test_attention_ir_cpp_parity.py::test_dsa_topk_ir_cpp_python_byte_identity`).
+The Python IR is pinned by the top-k golden through `check_golden`
+(`library/tests/test_dsa_topk_golden.py`), whose tile table derives from
+`topk_tile_space()` so a newly admitted tile has no recorded lowering until it
+is re-recorded.
+
+**What is NOT gated, and is follow-up work:**
+
+1. **A C++ twin** of the builder, spec and dispatch, if per-family mirrors are
+   restored.
+2. **Indexer-side type discipline.** The reject-not-coerce rule holds across
+   the top-k validators, both manifests' shape handling and the top-k dispatch
+   request. The indexer's own `_validate_q_pos_base`, `_validate_offsets` and
+   `IndexerRequest` coerce, so `'5'`, `1.9` and `True` are accepted there.
+   `resolve_shape` is shared, so the indexer's launched dims are checked.
+
+Until then, keep emission changes gated by the two tests above.
+
+**Guard coverage.** A guard here needs a negative test that fails when the
+guard is deleted, and a compound condition needs one per half: several guards
+in this family were covered only on one side of an `or` and read as tested.
+Deleting the guard and re-running the DSA tests is the check that the test is
+real, and it is worth doing rather than assuming.
+
+Three guards deliberately have no such test, each stated in place: the LDS
+budget gate in `is_valid_spec`, which no admitted tile can breach and whose
+unreachability is itself pinned by a test, `select`'s re-check of `admits`,
+and the `isinstance` assertion in `_spec`. The last two are defensive, reached
+only by a caller that bypasses the check in front of them.
+The loop-headroom bound on `seqlen_k` and `k` must stay in
+`validate_runtime_dims`, because only that function sees the launched dims.
 
 ---
 

@@ -77,6 +77,56 @@ def family(identity: dict) -> str:
 check_flavor = _common.check_flavor
 
 
+def twin_single_stage_split_k(identities: list) -> tuple:
+    """``(listed, twinned)``: every implicit-GEMM identity that splits K in one stage
+    (``split_k > 1``, not ``two_stage``) reduces its partial sums through the packed
+    16-bit atomic, which rounds each one and is nondeterministic, so it is not shipped
+    as is. It is shipped as its two-stage twin (:func:`conv_aot_common.two_stage_twin`,
+    fp32 workspace) instead, unless the catalog already lists a two-stage instance of the same tile, pipeline,
+    group_merge and split_k.
+    ``twinned`` are the single-stage identities that were replaced."""
+    from benchmarks.common.kernel_cache import KernelIdentity
+
+    kept, twinned = [], []
+    for identity in identities:
+        ident = KernelIdentity.from_dict(identity)
+        if not ident.is_direct and ident.split_k > 1 and not ident.two_stage:
+            twinned.append(identity)
+        else:
+            kept.append(identity)
+
+    def tile_key(i):
+        return tuple(
+            i.get(n)
+            for n in (
+                "dtype_a",
+                "tile_m",
+                "tile_n",
+                "tile_k",
+                "warp_m",
+                "warp_n",
+                "warp_tile_m",
+                "warp_tile_n",
+                "warp_tile_k",
+                "pipeline",
+                "group_merge",
+                "split_k",
+            )
+        )
+
+    have = {
+        tile_key(i)
+        for i in kept
+        if i["algorithm"] == "implicit_gemm" and i.get("two_stage")
+    }
+    for identity in twinned:
+        twin = _common.two_stage_twin(identity)
+        if tile_key(twin) not in have:
+            have.add(tile_key(twin))
+            kept.append(twin)
+    return kept, twinned
+
+
 def helper_identities(identity: dict) -> list:
     """The helper identities a wgrad identity's pipeline launches: the fold
     helper of a folded direct family, or the reduce helper of a two-stage
@@ -195,6 +245,14 @@ def main(argv=None) -> int:
     rc = check_flavor(listed)
     if rc:
         return rc
+    listed, atomic = twin_single_stage_split_k(listed)
+    if atomic:
+        print(
+            f"{len(atomic)} single-stage split-K implicit-GEMM instance(s) of rocKE's "
+            f"{ARCH} wgrad catalog are packaged as two-stage twins (16-bit atomic "
+            "reduction is not shipped)",
+            file=sys.stderr,
+        )
     others = sorted({i["dtype_a"] for i in listed} - set(DTYPES))
     if others:
         print(

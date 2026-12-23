@@ -196,13 +196,17 @@ def _nameSafe(value) -> str:
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
-  # CustomKernel.name on a generated kernel is the assembly identity.
-  # Solution names (ignoreInternalArgs=False) still append the runtime
-  # dispatch tokens below: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
-  # Handwritten kernels have no parameter encoding, so the stamped name
-  # is the whole name for both callers.
-  generated = isinstance(ck, dict) and bool(ck.get("generated", False))
-  if isinstance(ck, dict) and ck.get("name") and (not generated or ignoreInternalArgs):
+  # Handwritten kernels have no parameter encoding, so the stamped name is the
+  # whole name for both callers.
+  #
+  # A generated kernel's CustomKernel.name only records the symbol codegen
+  # emitted (CustomKernel.FromOriginalState requires the key). It is not read
+  # back here: the name is derived from the live state below, so a parameter that
+  # changes after a stamp is written (a new default, or an override such as the
+  # CompactLoopStore -> False ones in Solution.py) is in the name by
+  # construction. Solution names (ignoreInternalArgs=False) append the runtime
+  # dispatch tokens: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
+  if isinstance(ck, dict) and ck.get("name") and not ck.get("generated", False):
     return ck["name"]
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
@@ -400,8 +404,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.discard(_scalar)
 
     # Same rule for the split, whose scalar is the BOOL that only an equal 0/1 pair can spell;
-    # an equal pair of any other factor has no scalar spelling and keeps the pair.
-    _sa, _sb = int(state.get("TDMSplitA", 0) or 0), int(state.get("TDMSplitB", 0) or 0)
+    # an equal pair of any other factor has no scalar spelling and keeps the pair.  An unresolved
+    # -1 (the LoopModelAutoSelect default) splits nothing, so it spells like 0.
+    _sa = max(0, int(state.get("TDMSplitA", 0) or 0))
+    _sb = max(0, int(state.get("TDMSplitB", 0) or 0))
     if _sa == _sb and _sa in (0, 1):
       requiredParametersTemp.add("TDMSplit")
       requiredParametersTemp.discard("TDMSplitA")
@@ -416,6 +422,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.add(_registerParam)
       else:
         requiredParametersTemp.discard(_registerParam)
+
+    # The search writes what it picked into the solution, so the switch names nothing.
+    requiredParametersTemp.discard("LoopModelAutoSelect")
 
     # Same rule for the LoopModel knobs: UseLoopModel=False is every shipped kernel, and the
     # traversal order only exists on that path, so neither is named off it.

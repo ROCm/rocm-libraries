@@ -238,8 +238,27 @@ extern "C" {
  *     w_tail, c_tail, c_mask, grouped and row_bands at their end, which
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
- *     an old caller leaves those bytes unset). */
-#define ROCKE_ABI_VERSION 34
+ *     an old caller leaves those bytes unset).
+ * 35: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx,
+ *     rocke_direct_nchw_dgrad_spec_t gained w_kcyx, and
+ *     rocke_direct_nchw_dw_fwd_spec_t / rocke_direct_nchw_dw_dgrad_spec_t
+ *     gained dot2 and mfma, at their ends, in their old tail padding: sizes
+ *     unchanged, but an old caller leaves those bytes unset.
+ * 36: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
+ *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
+ *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
+ *     gained ws_store at its end (after prefetch_global_regs), which changes
+ *     their sizes.
+ * 37: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
+ *     pp_depth at its end (after grouped), which changes its size; new
+ *     entry points rocke_build_nchw_stem_phase_split / _gather and
+ *     rocke_build_nchw_subsample / _scatter (and their _new / _kernel_name /
+ *     _spec_default forms).
+ * 38: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
+ *     rocke_fwd_rr_mfma_spec_t gained wt8, rocke_fwd_rr_wfmt_spec_t gained t8
+ *     and rocke_fwd_smallc_mfma_spec_t gained patch, nt and quad, all at their
+ *     ends, which changes their sizes; rocke_dgrad_smallc_mfma_spec_t is new. */
+#define ROCKE_ABI_VERSION 38
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

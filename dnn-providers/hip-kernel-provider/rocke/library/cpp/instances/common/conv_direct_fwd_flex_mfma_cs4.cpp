@@ -785,18 +785,20 @@ rocke_kernel_def_t*
         });
     };
 
-    V top_c = e.eq(e.divi(wave, 4), c0);
-    rocke_if_else_t top = rocke_b_scf_if_else(b, top_c);
-    if(top.then_region == NULL || top.else_region == NULL)
-    {
-        return NULL;
-    }
-    rocke_b_region_enter(b, top.then_region);
-    run(0);
-    rocke_b_region_leave(b);
-    rocke_b_region_enter(b, top.else_region);
-    run(1);
-    rocke_b_region_leave(b);
+    pf_split(b, spec, &P, G, nch, tid, [&]() {
+        V top_c = e.eq(e.divi(wave, 4), c0);
+        rocke_if_else_t top = rocke_b_scf_if_else(b, top_c);
+        if(top.then_region == NULL || top.else_region == NULL)
+        {
+            return;
+        }
+        rocke_b_region_enter(b, top.then_region);
+        run(0);
+        rocke_b_region_leave(b);
+        rocke_b_region_enter(b, top.else_region);
+        run(1);
+        rocke_b_region_leave(b);
+    });
     return rocke_ir_builder_ok(b) ? b->kernel : NULL;
 }
 
