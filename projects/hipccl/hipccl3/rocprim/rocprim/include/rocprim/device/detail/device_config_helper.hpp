@@ -95,13 +95,13 @@ constexpr unsigned int merge_sort_block_size(const unsigned int item_scale)
 }
 
 // Calculate kernel configurations, such that it will not exceed shared memory maximum
-template<class Key, class Value>
+template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_sort_block_sort_config_params merge_sort_block_sort_config_params_base()
 {
     constexpr unsigned int item_scale   = ::rocprim::max(sizeof(Key), sizeof(Value));
     constexpr bool         use_fallback = merge_sort_block_size(item_scale) * 2
                                       * merge_sort_items_per_thread(item_scale) * item_scale
-                                  <= max_smem_per_block;
+                                  <= max_lds_per_block(Arch);
     // multiply by 2 to ensure block_sort's items_per_block >= block_merge's items_per_block
     constexpr unsigned int block_size = use_fallback ? merge_sort_block_size(item_scale) * 2 : 256;
     constexpr unsigned int items_per_thread
@@ -159,13 +159,13 @@ struct merge_sort_block_merge_config : rocprim::detail::merge_sort_block_merge_c
     } {};
 };
 
-template<class Key, class Value>
+template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_sort_block_merge_config_params merge_sort_block_merge_config_params_base()
 {
     constexpr unsigned int item_scale   = ::rocprim::max(sizeof(Key), sizeof(Value));
     constexpr bool         use_fallback = merge_sort_block_size(item_scale) * 2
                                       * merge_sort_items_per_thread(item_scale) * item_scale
-                                  <= max_smem_per_block;
+                                  <= max_lds_per_block(Arch);
     constexpr unsigned int block_size = use_fallback ? merge_sort_block_size(item_scale) : 128;
     constexpr unsigned int items_per_thread
         = use_fallback ? merge_sort_items_per_thread(item_scale) : 1;
@@ -1063,7 +1063,7 @@ struct select_config : public detail::partition_config_params
 namespace detail
 {
 
-template<typename Key, bool IsThreeway = false>
+template<typename Key, bool IsThreeway = false, target_arch Arch = target_arch::unknown>
 constexpr partition_config_params partition_config_params_base()
 {
     constexpr int          ItemScaleBase = 13;
@@ -1078,7 +1078,8 @@ constexpr partition_config_params partition_config_params_base()
                                                 lookback_scan_state_impl<offset_t>>::storage_type);
 
     return partition_config_params{
-        {fallback_block_size<256U, sizeof(Key), ROCPRIM_WARP_SIZE_64, shared_mem_offset>::value,
+        {fallback_block_size<256U, sizeof(Key), ROCPRIM_WARP_SIZE_64, shared_mem_offset, Arch>::
+             value,
          ::rocprim::max(1u, ItemScaleBase / item_scale)}
     };
 };
@@ -1149,7 +1150,7 @@ struct reduce_by_key_config : public detail::reduce_by_key_config_params
 namespace detail
 {
 
-template<class Key, class Value>
+template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr reduce_by_key_config_params reduce_by_key_config_params_base()
 {
     constexpr auto small_config = reduce_by_key_config_params{
@@ -1171,8 +1172,13 @@ constexpr reduce_by_key_config_params reduce_by_key_config_params_base()
     constexpr unsigned int items_per_thread = std::max(1u, 15u / item_scale);
 
     constexpr auto large_config = reduce_by_key_config_params{
-        {limit_block_size<256U, items_per_thread * size_memory_per_item, ROCPRIM_WARP_SIZE_64>::
- value, items_per_thread},
+        {limit_block_size<256U,
+                          items_per_thread * size_memory_per_item,
+                          ROCPRIM_WARP_SIZE_64,
+                          0,
+                          false,
+                          Arch>::value,
+         items_per_thread},
         block_load_method::block_load_transpose,
         block_load_method::block_load_transpose,
         block_scan_algorithm::using_warp_scan,
@@ -1487,7 +1493,7 @@ struct merge_config : public detail::merge_config_params
 namespace detail
 {
 
-template<class Key, class Value>
+template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_config_params merge_config_params_base()
 {
     if constexpr(std::is_same_v<Value, empty_type>)
@@ -1509,7 +1515,7 @@ constexpr merge_config_params merge_config_params_base()
             };
         else
             return merge_config_params{
-                {fallback_block_size<256u, sizeof(Key), ROCPRIM_WARP_SIZE_64>::value,
+                {fallback_block_size<256u, sizeof(Key), ROCPRIM_WARP_SIZE_64, 0, Arch>::value,
                  ::rocprim::max(1u, 10u / item_scale)}
             };
     }
@@ -1521,8 +1527,10 @@ constexpr merge_config_params merge_config_params_base()
 
         return merge_config_params{
             {fallback_block_size<256u,
-             ::rocprim::max(sizeof(Key), sizeof(Value)),
-             ROCPRIM_WARP_SIZE_64>::value,
+                                 ::rocprim::max(sizeof(Key), sizeof(Value)),
+                                 ROCPRIM_WARP_SIZE_64,
+                                 0,
+                                 Arch>::value,
              ::rocprim::max(1u, 10u / item_scale)}
         };
     }

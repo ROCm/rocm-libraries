@@ -99,63 +99,6 @@ struct kernel_config : detail::kernel_config_params
 namespace detail
 {
 
-template<unsigned int MaxBlockSize,
-         unsigned int SharedMemoryPerThread,
-         // Most kernels require block sizes not smaller than warp
-         unsigned int MinBlockSize,
-         // If kernels require more than MaxBlockSize * SharedMemoryPerThread bytes
-         // (eg. to store some kind of block-wide state), that size can be specified here
-         unsigned int ExtraSharedMemory = 0,
-         // virtual shared memory support
-         bool VsmemSupport = false,
-         // Can fit in shared memory?
-         // Although GPUs have 64KiB, 32KiB is used here as a "soft" limit,
-         // because some additional memory may be required in kernels
-         bool = (MaxBlockSize * SharedMemoryPerThread + ExtraSharedMemory <= (1u << 15))>
-struct limit_block_size
-{
-    // No, then try to decrease block size
-    static constexpr unsigned int value
-        = limit_block_size<detail::next_power_of_two(MaxBlockSize) / 2,
-                           SharedMemoryPerThread,
-                           MinBlockSize,
-                           ExtraSharedMemory,
-                           VsmemSupport>::value;
-};
-
-template<unsigned int MaxBlockSize,
-         unsigned int SharedMemoryPerThread,
-         unsigned int MinBlockSize,
-         unsigned int ExtraSharedMemory,
-         bool         VsmemSupport>
-struct limit_block_size<MaxBlockSize,
-                        SharedMemoryPerThread,
-                        MinBlockSize,
-                        ExtraSharedMemory,
-                        VsmemSupport,
-                        true>
-{
-    static_assert(MaxBlockSize >= MinBlockSize || VsmemSupport,
-                  "Data is too large, it cannot fit in shared memory");
-
-    static constexpr unsigned int value = MaxBlockSize;
-};
-
-template<unsigned int MaxBlockSize,
-         unsigned int SharedMemoryPerThread,
-         unsigned int MinBlockSize,
-         unsigned int ExtraSharedMemory = 0>
-struct fallback_block_size
-{
-
-    static constexpr unsigned int fallback_bs = limit_block_size<MaxBlockSize,
-                                                                 SharedMemoryPerThread,
-                                                                 MinBlockSize,
-                                                                 ExtraSharedMemory,
-                                                                 true>::value;
-    static constexpr unsigned int value = fallback_bs >= MinBlockSize ? fallback_bs : MaxBlockSize;
-};
-
 template<class Config, class Default>
 using default_or_custom_config =
     typename std::conditional<std::is_same<Config, default_config>::value, Default, Config>::type;
@@ -285,6 +228,87 @@ constexpr gen gen_from_target_arch(target_arch i)
         case target_arch::invalid: return gen::unknown;
     }
 }
+
+/// \brief Maximum static LDS (shared memory) per workgroup, in bytes, for an architecture.
+///
+/// The values match the compiler's static LDS limit for each target. Unknown and unlisted
+/// architectures (including generic targets, SPIR-V and host compilation) return 64 KiB,
+/// which every supported GPU provides.
+constexpr std::size_t max_lds_per_block(target_arch arch)
+{
+    switch(arch)
+    {
+        case target_arch::gfx950: return 160 * 1024;
+        case target_arch::gfx1250: // gfx1250_strict has the same enum value
+        case target_arch::gfx1251: return 320 * 1024;
+        default: return 64 * 1024;
+    }
+}
+
+template<unsigned int MaxBlockSize,
+         unsigned int SharedMemoryPerThread,
+         // Most kernels require block sizes not smaller than warp
+         unsigned int MinBlockSize,
+         // If kernels require more than MaxBlockSize * SharedMemoryPerThread bytes
+         // (eg. to store some kind of block-wide state), that size can be specified here
+         unsigned int ExtraSharedMemory = 0,
+         // virtual shared memory support
+         bool VsmemSupport = false,
+         // Architecture of the config target; unknown gives the 64 KiB baseline
+         target_arch Arch = target_arch::unknown,
+         // Can fit in shared memory?
+         // Half of the architecture's LDS is used here as a "soft" limit,
+         // because some additional memory may be required in kernels
+         bool = (MaxBlockSize * SharedMemoryPerThread + ExtraSharedMemory
+                 <= max_lds_per_block(Arch) / 2)>
+struct limit_block_size
+{
+    // No, then try to decrease block size
+    static constexpr unsigned int value
+        = limit_block_size<detail::next_power_of_two(MaxBlockSize) / 2,
+                           SharedMemoryPerThread,
+                           MinBlockSize,
+                           ExtraSharedMemory,
+                           VsmemSupport,
+                           Arch>::value;
+};
+
+template<unsigned int MaxBlockSize,
+         unsigned int SharedMemoryPerThread,
+         unsigned int MinBlockSize,
+         unsigned int ExtraSharedMemory,
+         bool         VsmemSupport,
+         target_arch  Arch>
+struct limit_block_size<MaxBlockSize,
+                        SharedMemoryPerThread,
+                        MinBlockSize,
+                        ExtraSharedMemory,
+                        VsmemSupport,
+                        Arch,
+                        true>
+{
+    static_assert(MaxBlockSize >= MinBlockSize || VsmemSupport,
+                  "Data is too large, it cannot fit in shared memory");
+
+    static constexpr unsigned int value = MaxBlockSize;
+};
+
+template<unsigned int MaxBlockSize,
+         unsigned int SharedMemoryPerThread,
+         unsigned int MinBlockSize,
+         unsigned int ExtraSharedMemory = 0,
+         target_arch  Arch              = target_arch::unknown>
+struct fallback_block_size
+{
+
+    static constexpr unsigned int fallback_bs = limit_block_size<MaxBlockSize,
+                                                                 SharedMemoryPerThread,
+                                                                 MinBlockSize,
+                                                                 ExtraSharedMemory,
+                                                                 true,
+                                                                 Arch>::value;
+    static constexpr unsigned int value = fallback_bs >= MinBlockSize ? fallback_bs : MaxBlockSize;
+};
 
 constexpr std::tuple<std::string_view, gpu> target_gpu_names[] = {
     std::make_tuple<std::string_view, gpu>("MI455X", gpu::mi455x),

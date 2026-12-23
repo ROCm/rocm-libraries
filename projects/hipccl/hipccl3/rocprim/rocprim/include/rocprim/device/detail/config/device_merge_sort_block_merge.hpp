@@ -568,7 +568,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'rdna3', 'arch': 'gfx1100', 'gpu': 'rx7900', 'rep': 'amdgcn'}
@@ -1099,7 +1099,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'gcn5', 'arch': 'gfx906', 'gpu': 'mi50', 'rep': 'amdgcn'}
@@ -1629,7 +1629,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'cdna1', 'arch': 'gfx908', 'gpu': 'mi100', 'rep': 'amdgcn'}
@@ -2159,7 +2159,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'cdna2', 'arch': 'gfx90a', 'gpu': 'mi210', 'rep': 'amdgcn'}
@@ -2689,7 +2689,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'cdna3', 'arch': 'gfx942', 'gpu': 'mi300x', 'rep': 'amdgcn'}
@@ -3219,7 +3219,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'rdna4', 'arch': 'gfx1201', 'gpu': 'rx9070', 'rep': 'amdgcn'}
@@ -3750,7 +3750,7 @@ constexpr auto merge_sort_block_merge_config_picker()
         };
     }
     // Default case if none of the conditions match
-    return merge_sort_block_merge_config_params_base<key_type, value_type>();
+    return merge_sort_block_merge_config_params_base<key_type, value_type, Target::i>();
 }
 
 // TARGET: {'gen': 'unknown', 'arch': 'unknown', 'gpu': 'generic', 'rep': 'amdgcn'}
