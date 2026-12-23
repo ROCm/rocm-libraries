@@ -195,7 +195,9 @@ typedef struct rocke_cshuffle_epilogue
 } rocke_cshuffle_epilogue_t;
 
 /* CShuffleEpilogue.M_MAJOR_LDS_PAD: the row pad (elements) of the transposed
- * M-major staging tile. */
+ * M-major staging tile: 16-byte aligned rows, each shifted 4 banks, so a
+ * 16x16 MFMA atom's 16 column-writers take distinct banks (a 32x32 atom's 32
+ * take 16: lanes l and l + 16 share one). */
 #define ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD 8
 
 /* Construct with the Python defaults (store_vec=8, smem_name_hint="C_smem",

@@ -733,8 +733,11 @@ class CShuffleEpilogue:
                     b.buffer_store_vN_f16(d_rsrc, safe, b.const_i32(0), v, dwords)
 
     # Row pad (elements) of the transposed M-major staging tile: 16 bytes keeps
-    # every row start 16-byte aligned for the wide reads and moves the 16
-    # column-writers of an MFMA atom onto different banks.
+    # every row start 16-byte aligned for the wide reads and shifts each row by
+    # 4 banks (tile_m % 32 == 0), so the 16 column-writers of a 16x16 MFMA atom
+    # land on distinct banks of gfx950's 64. A 32x32 atom has 32 writers and
+    # the 4-bank shift gives only 16 distinct banks: lanes l and l + 16 share
+    # one (a two-way conflict on the staging writes).
     M_MAJOR_LDS_PAD = 8
 
     def _store_m_major(
@@ -823,7 +826,9 @@ class CShuffleEpilogue:
             )
         q = sv // sx  # GEMM-M positions per stored vector
         if grid.tile_m % q:
-            raise ValueError(f"{q} positions per vector do not divide tile_m {grid.tile_m}")
+            raise ValueError(
+                f"{q} positions per vector do not divide tile_m {grid.tile_m}"
+            )
         m_vecs = grid.tile_m // q
         total = (grid.tile_n // sx) * m_vecs
         vecs_per_thread = -(-total // threads)
@@ -867,9 +872,7 @@ class CShuffleEpilogue:
                     )
                     for x in range(sx)
                 ]
-                comps = [
-                    b.vec_extract(runs[x], i) for i in range(q) for x in range(sx)
-                ]
+                comps = [b.vec_extract(runs[x], i) for i in range(q) for x in range(sx)]
                 v = b.vec_pack(comps, _lds_dtype)
             else:
                 v = b.smem_load_vN(c_smem, row, col, dtype=_lds_dtype, n=sv)
