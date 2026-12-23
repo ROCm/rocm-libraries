@@ -29,11 +29,12 @@ from rocke.numeric.compare import assert_within_tolerance
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
 
-from ._attention_tolerance import attention_tolerance
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from .test_attention_unified_lse_numeric import (
     _case,
     _device_inputs,
     _forbid_split_kv,
+    _lse_array,
     _new_out,
     _paged_reference,
 )
@@ -187,9 +188,10 @@ def _arm(problem, route, *, order_on):
     return spec
 
 
-def _launch(problem, data, spec):
+def _launch(problem, data, spec, lse=None):
     """One launch of ``spec`` into its own NaN-filled output: the O values and
-    the code object that ran."""
+    the code object that ran. ``lse`` is the caller's LSE array when the problem
+    asks for the LSE output; the kernel fills it."""
     out = _new_out(data)
     launched = {}
     real = au._get_2d_launcher
@@ -211,6 +213,7 @@ def _launch(problem, data, spec):
             softcap=0.0,
             backend="tiled",
             tuning_spec=spec,
+            lse=lse,
         )
     assert "binary" in launched, "the tiled 2D launcher did not run"
     return storage.decode(out.values(), data.dtype), launched["binary"]
@@ -383,29 +386,91 @@ def test_production_default_runs_the_order_and_stays_bitwise_equal(
     assert_within_tolerance(on[rows], ref, attention_tolerance(dtype), context="O")
 
 
-def _sampled_reference(data, rows, seqlen, scale):
-    """fp64 O of the global query ``rows`` of a batch of equal ``seqlen`` causal
-    sequences (q == kv)."""
-    return np.concatenate(
-        [
-            # One query row against its causal prefix: kv_len = row + 1 puts the
-            # bottom-right diagonal on the row itself.
-            _paged_reference(
-                SimpleNamespace(
-                    **{
-                        **vars(data),
-                        "q": data.q[r : r + 1],
-                        "q_lens": [1],
-                        "kv_lens": [r % seqlen + 1],
-                        "block_table": data.block_table[r // seqlen : r // seqlen + 1],
-                    }
-                ),
-                scale,
-                0.0,
-            )[0]
-            for r in rows
-        ]
+def _sampled_reference_with_lse(data, rows, seqlen, scale):
+    """fp64 O and natural-log LSE of the global query ``rows`` of a batch of equal
+    ``seqlen`` causal sequences (q == kv)."""
+    per_row = [
+        # One query row against its causal prefix: kv_len = row + 1 puts the
+        # bottom-right diagonal on the row itself.
+        _paged_reference(
+            SimpleNamespace(
+                **{
+                    **vars(data),
+                    "q": data.q[r : r + 1],
+                    "q_lens": [1],
+                    "kv_lens": [r % seqlen + 1],
+                    "block_table": data.block_table[r // seqlen : r // seqlen + 1],
+                }
+            ),
+            scale,
+            0.0,
+        )
+        for r in rows
+    ]
+    return np.concatenate([o for o, _ in per_row]), np.concatenate(
+        [lse for _, lse in per_row]
     )
+
+
+def _sampled_reference(data, rows, seqlen, scale):
+    """fp64 O of the global query ``rows`` (see :func:`_sampled_reference_with_lse`)."""
+    return _sampled_reference_with_lse(data, rows, seqlen, scale)[0]
+
+
+# The same cohorts' D128 shapes with the LSE output on, which production serves
+# with the order on too (``_enable_qblock_reverse`` does not read ``emit_lse``;
+# the 4-wave D256 builder refuses LSE, so only the main route carries it).
+_PRODUCTION_LSE_COHORTS = (
+    ("gfx942", "bf16", 32, 8, 128, 1280),
+    ("gfx950", "bf16", 32, 8, 128, 2048),
+)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "arch,dtype,hq,hkv,d,seqlen",
+    [pytest.param(*c, id="-".join(map(str, c))) for c in _PRODUCTION_LSE_COHORTS],
+)
+def test_production_default_with_lse_runs_the_order_and_stays_bitwise_equal(
+    cdna3_or_4, arch, dtype, hq, hkv, d, seqlen
+):
+    """The production default of a D128 prefill that asks for the LSE output
+    launches the ``qrev`` kernel; the order switched off launches another one;
+    both write the same O and LSE bytes, and sampled rows match the fp64 oracle
+    for both outputs."""
+    current_device_arch_in((arch,), f"the {arch} production cohort with LSE")
+    problem, data = _case([seqlen], [seqlen], hq=hq, hkv=hkv, d=d, dtype=dtype)
+    assert problem.emit_lse, "the case must ask for the LSE output"
+    assert au._enable_qblock_reverse(problem, arch), "not a production cohort"
+
+    lse_on = _lse_array(problem, np.nan)
+    on, on_binary = _launch(problem, data, None, lse=lse_on)
+    lse_off = _lse_array(problem, np.nan)
+    with mock.patch.object(au, "_enable_qblock_reverse", return_value=False):
+        off, off_binary = _launch(problem, data, None, lse=lse_off)
+
+    assert "qrev" in on_binary[1] and "qrev" not in off_binary[1], (
+        on_binary[1],
+        off_binary[1],
+    )
+    assert on_binary != off_binary
+    lse_on_values, lse_off_values = lse_on.values(), lse_off.values()
+    for name, values in (
+        ("O (order on)", on),
+        ("O (order off)", off),
+        ("LSE (order on)", lse_on_values),
+        ("LSE (order off)", lse_off_values),
+    ):
+        assert not np.isnan(values).any(), f"{name}: an element is unwritten"
+    assert np.array_equal(on.view(np.uint32), off.view(np.uint32))
+    assert np.array_equal(
+        lse_on_values.view(np.uint32), lse_off_values.view(np.uint32)
+    ), "the q-block order changed the LSE bytes"
+
+    rows = _sampled_rows(seqlen)
+    o_ref, lse_ref = _sampled_reference_with_lse(data, rows, seqlen, 1.0 / math.sqrt(d))
+    assert_within_tolerance(on[rows], o_ref, attention_tolerance(dtype), context="O")
+    assert_within_tolerance(lse_on_values[rows], lse_ref, LSE_TOLERANCE, context="LSE")
 
 
 @pytest.mark.gpu
