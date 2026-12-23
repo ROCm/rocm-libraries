@@ -90,8 +90,37 @@ std::array<StridedOffsets, N> runOrigins(const std::array<const Layout*, N>& lay
     return offsets;
 }
 
-// Fold adjacent axes as long as every layout walks them with a constant stride.
-// This includes reversed views, broadcasts and any number of singleton axes.
+template <size_t N>
+struct InnerRun {
+    size_t outerRank;
+    size_t count;
+    std::array<ptrdiff_t, N> strides;
+};
+
+// The layouts have the same nonempty shape. Fold the fastest selected axes
+// while every layout walks them with a constant stride, including zero or negative.
+template <size_t N>
+InnerRun<N> innerRun(const std::array<const Layout*, N>& layouts, std::span<const size_t> axes) {
+    const auto dimensions = layouts.front()->shape().dimensions();
+    size_t outerRank = axes.size();
+    size_t count = 1;
+    std::array<ptrdiff_t, N> strides{};
+    for (; outerRank > 0; --outerRank) {
+        const size_t axis = axes[outerRank - 1];
+        if (dimensions[axis] == 1) continue;
+        if (count == 1) {
+            for (size_t i = 0; i < N; ++i) strides[i] = layouts[i]->strides()[axis];
+        } else {
+            size_t i = 0;
+            while (i < N && getOffsetMultiply(count, strides[i]) == layouts[i]->strides()[axis])
+                ++i;
+            if (i != N) break;
+        }
+        count *= dimensions[axis];
+    }
+    return {outerRank, count, strides};
+}
+
 template <size_t N, typename Function>
 void forEachOffsetRun(const std::array<const Layout*, N>& layouts, const Permutation& order,
                       const IndexRange& range, Function&& function) {
@@ -100,24 +129,7 @@ void forEachOffsetRun(const std::array<const Layout*, N>& layouts, const Permuta
     const size_t total = range.count();
     if (total == 0) return;
 
-    const auto dimensions = shape.dimensions();
-    size_t outerRank = shape.rank();
-    size_t innerSize = 1;
-    std::array<ptrdiff_t, N> strides{};
-    for (; outerRank > 0; --outerRank) {
-        const size_t axis = order[outerRank - 1];
-        if (dimensions[axis] == 1) continue;
-        if (innerSize == 1) {
-            for (size_t i = 0; i < N; ++i) strides[i] = layouts[i]->strides()[axis];
-        } else {
-            size_t i = 0;
-            while (i < N && getOffsetMultiply(innerSize, strides[i]) == layouts[i]->strides()[axis])
-                ++i;
-            if (i != N) break;
-        }
-        innerSize *= dimensions[axis];
-    }
-
+    const auto [outerRank, innerSize, strides] = innerRun(layouts, order.entries());
     const size_t step = range.stride();
     size_t visited = 0;
     while (visited < total) {
