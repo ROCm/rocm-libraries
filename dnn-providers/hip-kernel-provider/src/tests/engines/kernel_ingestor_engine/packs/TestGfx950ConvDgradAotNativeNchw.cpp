@@ -397,6 +397,9 @@ TEST(TestGfx950ConvDgradAotNativeNchw, ShippedNativeKernelsParseAndNameTheirDisp
         "gfx950",
         GFX950_CONV_DGRAD_AOT.dispatch,
         SPLIT_C_DISPATCH,
+        {{"dpw:",
+          std::set<std::string>{"conv", "scatter"},
+          "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"}},
         [](const std::string& label) { return conv_nchw_native::parseDgradInstance(label); });
 }
 #endif

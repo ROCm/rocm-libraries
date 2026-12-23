@@ -370,6 +370,9 @@ TEST(TestGfx950ConvFwdAotNativeNchw, ShippedNativeKernelsParseAndNameTheirDispat
         "gfx950",
         GFX950_CONV_FWD_AOT.dispatch,
         SPLIT_C_DISPATCH,
+        {{"pw:",
+          std::set<std::string>{"subsample", "conv"},
+          "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"}},
         [](const std::string& label) { return conv_nchw_native::parseFwdInstance(label); });
 }
 #endif
