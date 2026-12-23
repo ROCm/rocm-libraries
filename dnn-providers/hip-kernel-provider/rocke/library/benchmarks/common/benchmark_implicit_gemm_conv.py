@@ -4948,6 +4948,16 @@ def _cache_dispatch(args, arch, target, cases) -> int:
     return _run_from_cache(args, arch, target, cases, cache, directions)
 
 
+def _nhwc_candidates(candidates):
+    """``candidates`` without the NCHW-output twins (``out_nchw``).
+
+    A twin stores Y / dX channels-first (and a patch twin reads a KCYX
+    filter), and this benchmark runs NHWC tensors only: it would be timed --
+    and could rank first -- for a layout it does not produce.
+    """
+    return [c for c in candidates if not c[0].out_nchw]
+
+
 def _filter_wgrad_two_stage_candidates(candidates, two_stage_mode):
     """Cached-candidate wgrad two-stage filter.
 
@@ -5041,14 +5051,14 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     kernel_map, case_key(problem, case_dtype, direction)
                 )
             )
-            candidates = [
+            candidates = _nhwc_candidates(
                 (ident, path, meta)
                 for ident, path, meta in cache.compatible(
                     fit_problem, direction=direction
                 )
                 if ident.dtype_a == case_dtype
                 and (keep is None or ident.label() in keep)
-            ]
+            )
             if not candidates:
                 _, why = next(
                     (
@@ -5706,13 +5716,6 @@ def _fast_rank_candidates(
         owned[i] = mine
         held["bytes"] += sum(_extras_bytes(e) for e in mine)
         run, labels[i] = bound
-        if getattr(ident, "out_nchw", 0):
-            # An NCHW-output kernel: marked so a caller timing a layout route
-            # around the launch can tell it needs no output transpose.
-            def run(_run=run):
-                _run()
-
-            run.out_nchw = True
         return run
 
     def on_drop(i) -> None:
@@ -5727,18 +5730,6 @@ def _fast_rank_candidates(
             flush=True,
         )
 
-    ref_nchw = {}
-
-    def _ref_for(i):
-        # An NCHW-output kernel's D holds the reference's channels-first copy.
-        if not getattr(items[i][0], "out_nchw", 0):
-            return ref_out
-        if "t" not in ref_nchw:
-            ref_nchw["t"] = (
-                ref_out.permute(0, 3, 1, 2).contiguous().reshape(ref_out.shape)
-            )
-        return ref_nchw["t"]
-
     def on_finalist(i, run):
         if ref_out is None:
             return None
@@ -5750,7 +5741,7 @@ def _fast_rank_candidates(
                 out_t=D_t,
                 out_dtype=storage_dtype(case_dtype),
                 zero_init_out=True,
-                ref_out=_ref_for(i),
+                ref_out=ref_out,
                 kernel_name=labels[i],
                 dump_fail=args.dump_fail,
                 u8=u8,

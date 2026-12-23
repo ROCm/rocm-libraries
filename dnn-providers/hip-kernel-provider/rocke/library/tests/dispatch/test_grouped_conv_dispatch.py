@@ -1384,6 +1384,16 @@ def test_launch_plan_of_the_patch_dgrad():
     assert table == tuple(pack_sub_gemm_buffer([sg], identity.tile_m, identity.tile_n))
 
 
+def test_dispatch_refuses_an_out_nchw_twin():
+    """An NCHW-output twin (out_nchw) stores channels-first; dispatch runs
+    NHWC requests only, so it is never admitted, though its base is."""
+    identity = KernelIdentity.from_label(_PATCH_DGRAD)
+    req = _case_req("gfx950", "dgrad", "patch16_stem_folds_bf16")
+    assert gc._admits(identity, req)[0]
+    ok, why = gc._admits(dataclasses.replace(identity, out_nchw=2), req)
+    assert (ok, why) == (False, "out_nchw kernels store NCHW; dispatch is NHWC only")
+
+
 # ---------------------------------------------------------------------------
 # Selection and pins
 # ---------------------------------------------------------------------------

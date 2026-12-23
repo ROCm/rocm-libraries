@@ -141,3 +141,17 @@ def test_forward_y_is_the_same_folded_or_not():
     p = ConvProblem(N=2, Hi=16, Wi=32, C=64, K=64, Y=1, X=2, sW=2)
     assert _admits(ident, p)[0]
     assert _admits(ident, fold_width(p))[0]
+
+
+def test_the_nhwc_benchmark_drops_the_twins():
+    """The cache benchmark times NHWC tensors only: a twin is neither timed nor
+    ranked there (it would store another layout, and a patch twin read a KCYX
+    filter as KYXC)."""
+    from benchmarks.common.benchmark_implicit_gemm_conv import _nhwc_candidates
+
+    base = KernelIdentity.from_label(
+        "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-"
+        "cshuffle-grp-wave64-gfx950-llvm24"
+    )
+    candidates = [(base, None, None), (replace(base, out_nchw=8), None, None)]
+    assert _nhwc_candidates(iter(candidates)) == candidates[:1]
