@@ -505,6 +505,41 @@ TEST(TestEnginePluginResourceManager, StaticPluginPathManagementEmptyPathsCleari
     EXPECT_TRUE(retrievedPaths.empty());
 }
 
+TEST(TestEnginePluginResourceManager, SetPluginPathsWhileManagerOutlivesHandleNamesLiveObjects)
+{
+    const std::vector<std::filesystem::path> noPaths;
+    EnginePluginResourceManager::setPluginPaths(noPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+
+    // Stands in for an execution plan that keeps its manager after the handle that created
+    // it is gone.
+    auto rm = EnginePluginResourceManager::create();
+    ASSERT_NE(rm, nullptr);
+
+    const std::vector<std::filesystem::path> otherPaths
+        = {std::filesystem::temp_directory_path() / "rocm_36840_plugins"};
+    try
+    {
+        EnginePluginResourceManager::setPluginPaths(otherPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+        FAIL() << "Expected setting paths to fail while plugins are loaded";
+    }
+    catch(const HipdnnException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_NOT_SUPPORTED);
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("Cannot set engine plugin paths"));
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("live object"));
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("execution plan"));
+        EXPECT_THAT(e.getMessage(),
+                    ::testing::Not(::testing::HasSubstr("engine heuristic descriptor")));
+    }
+    EXPECT_TRUE(EnginePluginResourceManager::getPluginPaths().empty());
+
+    rm.reset();
+    EXPECT_NO_THROW(
+        EnginePluginResourceManager::setPluginPaths(otherPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
+    EXPECT_NO_THROW(
+        EnginePluginResourceManager::setPluginPaths(noPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
+}
+
 TEST(TestEnginePluginResourceManager, MoveConstructor)
 {
     const std::shared_ptr<MockEnginePlugin> mockPlugin = std::make_shared<MockEnginePlugin>();
