@@ -14,10 +14,10 @@
 
 /**
  * @file TestConvNchwNativeWgradGeometry.cpp
- * @brief The native-NCHW wgrad plans of hipkernel:Gfx950ConvWgradAot
- *        (ConvNchwNativeWgradGeometry.hpp): one plan per recipe pinned to records of
- *        rocKE's plans (tools/nchw_native_harness.py proves the header over the whole
- *        corpus). Host-only.
+ * @brief The native-NCHW wgrad plans of hipkernel:Gfx950ConvWgradAot and
+ *        hipkernel:Gfx942ConvWgradAot (ConvNchwNativeWgradGeometry.hpp): one plan per
+ *        recipe pinned to records of rocKE's plans (tools/nchw_native_harness.py proves
+ *        the header over the whole corpus). Host-only.
  */
 namespace
 {
@@ -213,6 +213,51 @@ TEST(TestConvNchwNativeWgradGeometry, TwoStageStemCastsIntoThePhaseDwBeforeTheGa
     EXPECT_EQ(plan->steps[3].launchName, "gather");
     EXPECT_EQ(plan->steps[3].pointers[0].offset, 196608);
     EXPECT_EQ(plan->steps[3].pointers[1].buffer, native::WgradBuffer::DW);
+}
+
+// A gfx942 label plans exactly as its gfx950 twin: the launch geometry of every recipe
+// is the label's (the arch only picks the binaries, built per arch by rocKE), and the
+// label's arch is carried for the engines to check against their own.
+TEST(TestConvNchwNativeWgradGeometry, AGfx942LabelPlansAsItsGfx950Twin)
+{
+    const auto onGfx942 = [](std::string label) {
+        label.replace(label.find("gfx950"), 6, "gfx942");
+        return label;
+    };
+    struct Case
+    {
+        std::string label;
+        int64_t split;
+        native::Problem problem;
+    };
+    // The problems the recipes' own cases above plan.
+    for(const auto& c : std::vector<Case>{{GROUPED, 1, problem(16, 512, 512, 16, 3, 1, 1, 32)},
+                                          {DEPTHWISE, 0, problem(128, 240, 240, 32, 3, 2, 1, 240)},
+                                          {PW, 16, problem(128, 224, 448, 64, 1, 2, 0, 1)},
+                                          {STEM, 256, problem(128, 3, 64, 224, 7, 2, 3, 1)},
+                                          {PP_TS, 8, problem(4, 64, 64, 32, 3, 1, 1, 1)}})
+    {
+        const auto gfx950 = parsed(c.label, c.split);
+        const auto gfx942 = parsed(onGfx942(c.label), c.split);
+        EXPECT_EQ(gfx950.label.arch, "gfx950");
+        EXPECT_EQ(gfx942.label.arch, "gfx942");
+        const auto want = native::wgradPlan(gfx950, c.problem);
+        const auto got = native::wgradPlan(gfx942, c.problem);
+        ASSERT_TRUE(want.has_value()) << c.label;
+        ASSERT_TRUE(got.has_value()) << c.label;
+        EXPECT_EQ(got->zeroDw, want->zeroDw) << c.label;
+        EXPECT_EQ(got->workspaceBytes, want->workspaceBytes) << c.label;
+        EXPECT_EQ(got->zeroWsOffset, want->zeroWsOffset) << c.label;
+        EXPECT_EQ(got->zeroWsBytes, want->zeroWsBytes) << c.label;
+        ASSERT_EQ(got->steps.size(), want->steps.size()) << c.label;
+        for(size_t i = 0; i < want->steps.size(); ++i)
+        {
+            EXPECT_EQ(got->steps[i].launchName, want->steps[i].launchName) << c.label;
+            EXPECT_EQ(got->steps[i].launch.grid, want->steps[i].launch.grid) << c.label;
+            EXPECT_EQ(got->steps[i].launch.block, want->steps[i].launch.block) << c.label;
+            EXPECT_EQ(got->steps[i].args, want->steps[i].args) << c.label;
+        }
+    }
 }
 
 } // namespace

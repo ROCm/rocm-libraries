@@ -51,6 +51,7 @@
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
@@ -78,6 +79,10 @@
 // The UED knobs make every per-graph candidate tuple unique, so pinning all of a kernel's
 // knobs selects exactly that kernel. Each pinned instance runs with dW poisoned (NaN)
 // beforehand and is checked against CpuReferenceGraphExecutor.
+//
+// The bundle's native-NCHW packs (make_conv_nchw_native_kdp.py: layout NCHW, kernel_family
+// 2 like the helpers, direct_variant "none") serve all-NCHW graphs only; the catalog suite
+// pins each one on a graph its plan (ConvNchwNativeWgradGeometry.hpp) accepts.
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
@@ -367,6 +372,12 @@ struct CatalogKernel
         instance;
     /// Every UED knob, at the kernel's value (an ordinal for a string field).
     std::vector<KnobSetting> knobs;
+    /// A native-NCHW kernel (layout NCHW, kernel_family 2, direct_variant "none"): its
+    /// instance_id, the split it is catalogued at and the launches it packages.
+    bool native = false;
+    std::string label;
+    int64_t splitK = 0;
+    std::set<std::string> launches;
 
     /// Whether the engine plans @p problem on this kernel: the pack's own geometry
     /// (Gfx942ConvWgradGeometry.hpp, golden-tested against rocKE's adapter) decides, so
@@ -630,6 +641,15 @@ const WgradCatalog& shippedCatalog()
                 }
                 metadata["__id"] = kernel.at("id");
                 metadata["__name"] = kernel.at("name");
+                nlohmann::json launches = nlohmann::json::array();
+                if(kernel.contains("sources"))
+                {
+                    for(const auto& [launch, unused] : kernel.at("sources").items())
+                    {
+                        launches.push_back(launch);
+                    }
+                }
+                metadata["__launches"] = launches;
                 documents.emplace_back(kernel.at("id").get<std::string>(), std::move(metadata));
             }
         }
@@ -669,6 +689,14 @@ const WgradCatalog& shippedCatalog()
             kernel.dilationW = metadata.at("dilation_w").get<int64_t>();
             kernel.cpg = metadata.at("cpg").get<int64_t>();
             kernel.kpg = metadata.at("kpg").get<int64_t>();
+            kernel.native = metadata.value("layout", std::string()) == "NCHW"
+                            && kernel.family == HELPER_FAMILY && kernel.variant == "none";
+            kernel.label = metadata.value("instance_id", std::string());
+            kernel.splitK = metadata.value("split_k", int64_t{0});
+            for(const auto& launch : metadata.at("__launches"))
+            {
+                kernel.launches.insert(launch.get<std::string>());
+            }
             kernel.instance
                 = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad::parseAotInstance(
                     JsonMetadata(metadata));
@@ -1232,6 +1260,10 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         {
             continue;
         }
+        if(kernel.native)
+        {
+            continue; // EveryNativeNchwInstanceMatchesCpuReference
+        }
         if(kernel.family == HELPER_FAMILY)
         {
             ++helpers;
@@ -1295,6 +1327,203 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         << uncovered.front();
 }
 
+/// The problems a native-NCHW wgrad @p instance is tried on, cheapest first: its baked
+/// filter, padding, stride and dilation (a pw: / pwf: entry the 1x1 stride-2 problem it
+/// subsamples, a stem: entry the stride-2 R x R stem of C = 3 its T x T phase kernel
+/// serves), over channel classes (multiples of the tiles, of 8 only, of neither; dense,
+/// grouped, depthwise, the patch kernel's baked C), batches and image sizes (W a multiple
+/// of 8 or not) enough for every catalogued split.
+std::vector<WgradProblem> nativeProblems(
+    const hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native::WgradInstance& s)
+{
+    namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
+    const auto& caps = s.label.caps;
+    WgradProblem base;
+    base.y = caps.kh;
+    base.x = caps.kw;
+    base.padH = caps.padH;
+    base.padW = caps.padW;
+    base.strideH = caps.strideH;
+    base.strideW = caps.strideW;
+    base.dilationH = caps.dilH;
+    base.dilationW = caps.dilW;
+    std::vector<std::array<int64_t, 3>> channels;
+    if(s.recipe == native::WgradRecipe::PW || s.recipe == native::WgradRecipe::PWF)
+    {
+        base.strideH = base.strideW = 2;
+    }
+    if(s.recipe == native::WgradRecipe::STEM)
+    {
+        base.y = base.x = 2 * caps.kh - 1;
+        base.padH = base.padW = caps.kh - 1;
+        base.strideH = base.strideW = 2;
+        channels = {{3, 16, 1}, {3, 32, 1}, {3, 64, 1}};
+    }
+    else if(s.family == native::WgradFamily::DEPTHWISE)
+    {
+        channels = {{32, 32, 32}, {64, 64, 64}, {16, 16, 16}};
+    }
+    else if(caps.cpg != 0)
+    {
+        channels = {{caps.cpg, 64, 1}, {caps.cpg, 128, 1}, {caps.cpg, 256, 1}};
+    }
+    else if(s.grouped)
+    {
+        channels = {{64, 64, 2},
+                    {64, 64, 4},
+                    {32, 32, 2},
+                    {128, 128, 4},
+                    {256, 256, 32},
+                    {36, 36, 2},
+                    {40, 40, 4},
+                    {24, 24, 8}};
+    }
+    else
+    {
+        channels = {{64, 64, 1},
+                    {32, 32, 1},
+                    {128, 64, 1},
+                    {64, 128, 1},
+                    {128, 128, 1},
+                    {72, 40, 1},
+                    {48, 36, 1},
+                    {3, 20, 1},
+                    {256, 256, 1}};
+    }
+    std::vector<WgradProblem> problems;
+    for(const auto& [c, k, groups] : channels)
+    {
+        for(const int64_t n : {2, 8, 32})
+        {
+            for(const auto& [h, w] : std::vector<std::pair<int64_t, int64_t>>{{16, 16},
+                                                                              {14, 14},
+                                                                              {32, 32},
+                                                                              {30, 30},
+                                                                              {1, 256},
+                                                                              {64, 64},
+                                                                              {62, 62},
+                                                                              {128, 128}})
+            {
+                auto problem = base;
+                problem.n = n;
+                problem.c = c;
+                problem.k = k;
+                problem.groups = groups;
+                problem.hi = h;
+                problem.wi = w;
+                if(problem.ho() >= 1 && problem.wo() >= 1)
+                {
+                    problems.push_back(problem);
+                }
+            }
+        }
+    }
+    const auto macs
+        = [](const WgradProblem& p) { return p.n * p.k * p.cpg() * p.ho() * p.wo() * p.y * p.x; };
+    std::stable_sort(problems.begin(), problems.end(), [&](const auto& a, const auto& b) {
+        return macs(a) < macs(b);
+    });
+    return problems;
+}
+
+// Every native-NCHW instance of the dtype is pinned on the cheapest all-NCHW graph its plan
+// accepts (ConvNchwNativeWgradGeometry.hpp, the engine's own): the engine must select
+// exactly that instance and its dW must match the CPU reference, dW and the workspace
+// poisoned. Every native instance must serve. A bundle without native instances of the
+// dtype skips.
+TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
+    const auto& variant = GetParam();
+    const auto& catalog = shippedCatalog();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped wgrad bundle was not found";
+    const auto dtype = dtypeToken(variant.dtype);
+    std::vector<const CatalogKernel*> natives;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.native)
+        {
+            natives.push_back(&kernel);
+        }
+    }
+    if(natives.empty())
+    {
+        GTEST_SKIP() << "no native NCHW instance of " << variant.name;
+    }
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    const NchwOperands allNchw{true, true, true};
+    std::map<std::array<int64_t, 14>, Reference> references;
+    std::vector<std::string> never;
+    unsigned int seed = 211;
+    for(const auto* kernel : natives)
+    {
+        SCOPED_TRACE(kernel->name + " " + kernel->label);
+        const auto instance = native::parseWgradInstance(kernel->label, kernel->splitK);
+        if(!instance)
+        {
+            ADD_FAILURE() << "the engine's parser rejects " << kernel->label;
+            continue;
+        }
+        std::optional<WgradProblem> served;
+        for(const auto& problem : nativeProblems(*instance))
+        {
+            const auto plan = native::wgradPlan(*instance,
+                                                native::Problem{problem.n,
+                                                                problem.c,
+                                                                problem.k,
+                                                                problem.hi,
+                                                                problem.wi,
+                                                                problem.y,
+                                                                problem.x,
+                                                                problem.strideH,
+                                                                problem.strideW,
+                                                                problem.padH,
+                                                                problem.padW,
+                                                                problem.dilationH,
+                                                                problem.dilationW,
+                                                                problem.groups});
+            if(plan && native::planLaunchNames(*plan) == kernel->launches)
+            {
+                served = problem;
+                break;
+            }
+        }
+        if(!served)
+        {
+            never.push_back(kernel->label + "@split=" + std::to_string(kernel->splitK));
+            continue;
+        }
+        const auto& p = *served;
+        const std::array<int64_t, 14> key{p.n,
+                                          p.c,
+                                          p.k,
+                                          p.hi,
+                                          p.wi,
+                                          p.y,
+                                          p.x,
+                                          p.strideH,
+                                          p.strideW,
+                                          p.padH,
+                                          p.padW,
+                                          p.dilationH,
+                                          p.dilationW,
+                                          p.groups};
+        auto reference = references.find(key);
+        if(reference == references.end())
+        {
+            reference = references.emplace(key, makeReference(variant, p, seed++, allNchw)).first;
+        }
+        ASSERT_TRUE(pinLayoutsAndVerify(variant, p, allNchw, *kernel, reference->second, recorder))
+            << kernel->label << " was not offered on the graph its plan accepts";
+    }
+    std::cout << "[ wgrad    ] " << variant.name << ": " << natives.size() - never.size() << " of "
+              << natives.size()
+              << " native NCHW instances pinned and checked against the CPU reference\n";
+    EXPECT_TRUE(never.empty()) << never.size() << " native instance(s) found no graph, e.g. "
+                               << never.front();
+}
+
 // ---- NCHW operands: NHWC copies in the workspace, the merged prep and the fused tail ----
 
 // An NCHW dY or X, or a KCYX dW, runs through an NHWC copy after the plan's own workspace:
@@ -1343,9 +1572,13 @@ TEST_P(IntegrationGpuGfx942ConvWgradAot, NchwOperandsMatchCpuReference)
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
         const auto* selected = catalog.find(selectedKernel(recorder));
         ASSERT_NE(selected, nullptr) << recorder.getRecordedLogsAsString();
-        // NCHW operands take only the instances that round dW once (as on gfx950).
-        ASSERT_TRUE(selected->instance);
-        EXPECT_FALSE(selected->instance->implicit
+        // An all-NCHW graph may run a native-NCHW kernel (no copies; checked below
+        // against the reference all the same). Otherwise NCHW operands take only the
+        // instances that round dW once (as on gfx950).
+        ASSERT_TRUE(selected->instance
+                    || (selected->native && nchw == NchwOperands{true, true, true}))
+            << selected->name;
+        EXPECT_FALSE(selected->instance && selected->instance->implicit
                      && wgrad::usesPacked16BitAtomic(*selected->instance->implicit))
             << selected->name;
         ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
