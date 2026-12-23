@@ -8,8 +8,8 @@
  * The forward (conv_direct_nchw_fwd.cpp) and dgrad (conv_direct_nchw_dgrad.cpp)
  * ports use the same MFMA atom table, problem guards, tile / wave / chunk
  * checks and arch checks; the wgrad port (conv_direct_nchw_wgrad.cpp) shares
- * the problem guards, the operand-size bound, the masked-access offset and
- * the halo load width. Most of it is host-side
+ * the problem guards, the operand-size bound, the masked-access offset, the
+ * halo load width and its 16x16x32 MFMA (K32Mfma). Most of it is host-side
  * spec validation and geometry; NchwStage (the twin of Python's
  * NchwStageEmitter) emits the IR the forward and dgrad builders share, in
  * Python's op order. Internal: not part of the public C API.
@@ -256,6 +256,22 @@ inline bool lds_fits(const rocke_arch_target_t* target, long long lds_bytes)
     return target != NULL && lds_bytes >= 0 && lds_bytes <= (long long)target->lds_capacity_bytes;
 }
 
+/* Whether `dwords` is in target.async_lds_dwords (a per-lane width of the
+ * arch's buffer_load ... lds). */
+inline bool async_lds_has_dwords(const rocke_arch_target_t* target, int dwords)
+{
+    int widths[ROCKE_LDS_DMA_ENCODED_DWORDS_N];
+    int n = rocke_arch_async_lds_dwords(target, widths);
+    for(int i = 0; i < n; ++i)
+    {
+        if(widths[i] == dwords)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* mma_reason: whether target has the tile x tile x k MFMA `atom_name` with
  * fp32 accumulation for the 16-bit storage type (bf16 or f16). */
 inline bool mma_check(const rocke_arch_target_t* target,
@@ -275,6 +291,100 @@ inline bool mma_check(const rocke_arch_target_t* target,
     }
     return true;
 }
+
+/* k32_mfma_reason: whether target runs a K32Mfma for the 16-bit storage type:
+ * it has the 16x16x32 MFMA or the 16x16x16 one the split takes (the reason
+ * names the 16x16x32 atom). */
+inline bool k32_mfma_check(
+    const rocke_arch_target_t* target, const char* arch, bool bf16, char* reason, size_t reason_cap)
+{
+    const char* ab = bf16 ? "bf16" : "f16";
+    if(rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 32)
+       || rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 16))
+    {
+        return true;
+    }
+    rocke_spec_set_reasonf(reason, reason_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
+    return false;
+}
+
+/* K32Mfma: the 16 x 16 x 32 16-bit MFMA of the native-NCHW wgrad kernels.
+ *
+ * v_mfma_f32_16x16x32_{f16,bf16} where the arch has it (gfx950); else (gfx942)
+ * two v_mfma_f32_16x16x16 over the halves of every lane's 8-element
+ * fragments: elements 0..3 of the A and B fragments are a K=16 operand pair,
+ * elements 4..7 another, and the two issues add every product of the K=32 one
+ * into the same 4 x f32 accumulator layout.
+ *
+ * A fragment goes through operand() (or pack()) once, after its LDS read, and
+ * any number of MFMAs then take it; on the native atom both are the identity,
+ * so its emitted code is the K=32 kernel's. Valid once k32_mfma_check passed. */
+struct K32Mfma
+{
+    /* An MFMA operand: the <8 x 16-bit> fragment (native), or its halves. */
+    struct Frag
+    {
+        rocke_dwg::V lo = NULL, hi = NULL;
+    };
+
+    rocke_ir_builder_t* b;
+    const rocke_type_t* io;
+    bool native;
+    rocke_dconv_nongrouped_mfma_fn fn;
+
+    K32Mfma(rocke_ir_builder_t* b_,
+            const rocke_arch_target_t* target,
+            bool bf16,
+            const rocke_type_t* io_)
+        : b(b_)
+        , io(io_)
+    {
+        const char* ab = bf16 ? "bf16" : "f16";
+        native = rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", 16, 16, 32);
+        fn = atom_mfma(native ? "16x16x32" : "16x16x16", bf16);
+    }
+
+    /* The operand of 8 scalar fragment elements (reduction order). */
+    Frag pack(const rocke_dwg::V* elems) const
+    {
+        Frag f;
+        if(native)
+        {
+            f.lo = rocke_b_vec_pack(b, elems, 8, io);
+            return f;
+        }
+        f.lo = rocke_b_vec_pack(b, elems, 4, io);
+        f.hi = rocke_b_vec_pack(b, elems + 4, 4, io);
+        return f;
+    }
+
+    /* The operand of an <8 x 16-bit> fragment. */
+    Frag operand(rocke_dwg::V v) const
+    {
+        if(native)
+        {
+            Frag f;
+            f.lo = v;
+            return f;
+        }
+        rocke_dwg::V el[8];
+        for(int i = 0; i < 8; ++i)
+        {
+            el[i] = rocke_b_vec_extract(b, v, i);
+        }
+        return pack(el);
+    }
+
+    rocke_dwg::V operator()(const Frag& a, const Frag& bv, rocke_dwg::V acc) const
+    {
+        if(native)
+        {
+            return fn(b, a.lo, bv.lo, acc);
+        }
+        rocke_dwg::V lo = fn(b, a.lo, bv.lo, acc);
+        return fn(b, a.hi, bv.hi, lo);
+    }
+};
 
 /* launch_arch_reason: whether target can launch a block of threads_per_block
  * threads in waves of wave_size using lds_bytes of LDS -- the arch checks

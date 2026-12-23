@@ -5,7 +5,7 @@
 # tests/parity/conv_direct_nchw_fwd_emit.py -- Python reference emitter for the
 # native-NCHW direct forward convolution parity harness. Selects one of N
 # sampled spec configs by argv[1], builds the DirectNchwFwdSpec, calls
-# build_direct_conv_nchw_fwd(spec, arch="gfx950") and prints
+# build_direct_conv_nchw_fwd(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm to stdout so it can be byte-compared with the C
 # emitter conv_direct_nchw_fwd_emit.c. Keep the config table in lockstep with
 # that file's make_cfg().
@@ -15,6 +15,7 @@ from kernels.common.conv_direct_nchw_fwd import (
     build_direct_conv_nchw_fwd,
     nchw_fwd_row_knobs,
 )
+from kernels.common.conv_direct_nchw_common import nchw_arch_knobs
 from _emit_common import run_emit
 
 
@@ -2152,16 +2153,56 @@ _CONFIGS = [
         persist=1,
     ),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942, its atom and persistent grid mapped by
+#: nchw_arch_knobs (refused there: 2: LDS past 64 KiB, 42: smallk takes the 16x16x32 atom).
+#: Keep in lockstep with k_gfx942 in conv_direct_nchw_fwd_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (
+    0,
+    1,
+    2,
+    6,
+    9,
+    10,
+    12,
+    28,
+    32,
+    36,
+    40,
+    42,
+    52,
+    57,
+    60,
+    61,
+    65,
+    68,
+    72,
+    80,
+    91,
+    92,
+    97,
+    100,
+    102,
+    107,
+    109,
+    113,
+    114,
+    117,
+    118,
+)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    cfg = dict(_CONFIGS[idx])
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
+    cfg = nchw_arch_knobs("direct_nchw_fwd", _CONFIGS[idx], arch)
     if "P" in cfg:
         return (
             DirectNchwFwdSpec(problem=DirectConvProblem(**cfg.pop("P")), **cfg),
-            "gfx950",
+            arch,
         )
     KH = cfg.pop("KH")
     KW = cfg.pop("KW")
@@ -2172,7 +2213,7 @@ def _spec(idx: int):
     K = cfg.pop("K", 64)
     over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
     p = _p(KH, KW, stride, PAD, dtype, C=C, K=K, **over)
-    return DirectNchwFwdSpec(problem=p, **cfg), "gfx950"
+    return DirectNchwFwdSpec(problem=p, **cfg), arch
 
 
 def main() -> int:

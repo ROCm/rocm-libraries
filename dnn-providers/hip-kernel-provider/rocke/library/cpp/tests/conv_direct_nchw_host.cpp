@@ -611,6 +611,46 @@ static void test_validators(void)
                      why,
                      "c_tail needs the lds epilogue");
     }
+    { /* wgrad on gfx942: two 16x16x16 per K=32 step, no transpose read; pp's
+       * one-dword DMAs */
+        rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
+        set_problem(&s.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 1);
+        check_reason("wgrad gfx942",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     NULL);
+        s.pp = true;
+        s.tile_h = 0;
+        check_reason("wgrad gfx942 pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* wgrad stride 2: the default window outgrows gfx942's 64 KiB of LDS */
+        rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
+        set_problem(&s.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 2);
+        check_reason("wgrad s2",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+        check_reason("wgrad s2 gfx942",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     "LDS 101680 B exceeds 65536 B");
+        s.tile_w = 16;
+        check_reason("wgrad s2 tile_w 16 gfx942",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* wgrad without any MFMA (RDNA): neither atom of K32Mfma */
+        rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
+        set_problem(&s.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 1);
+        check_reason("wgrad gfx1201",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx1201", why, sizeof why),
+                     why,
+                     "missing mfma_f32_16x16x32_f16 on gfx1201");
+    }
     { /* wgrad: cpg=3, tile_c=16, waves_c=1, epilogue=direct, c_mask=True */
         rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
         set_problem(&s.problem, 1, 16, 16, 1, 3, 64, 3, 3, 1, 1);

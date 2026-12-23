@@ -263,20 +263,11 @@ def test_every_packaged_arch_caches_native_nchw_grids(arch):
         ), (arch, variant)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="gfx942 native-NCHW parity / byte-identity configs follow with the "
-    "rocKE C++ mirror of the gfx942 grid (deferred from the gfx942 native-NCHW "
-    "catalog PR; due before rocke-conv-engines-staging lands on develop). "
-    "Drop this mark when they land.",
-)
 @pytest.mark.parametrize("emitter", _NATIVE_PARITY_EMITTERS)
 def test_the_native_nchw_parity_configs_cover_every_packaged_arch(emitter):
     """Every arch ARCHES packages has byte-identity configs in each native-NCHW
-    parity emitter: today they build gfx950 specs only, so the gfx942 rows rocKE
-    caches are compared against the C++ mirror nowhere. Kept as a strict xfail
-    so the gap shows in every run, and an XPASS once it is closed."""
+    parity emitter, so the rows rocKE caches for it are compared against the
+    C++ mirror."""
     if str(_PARITY) not in sys.path:
         sys.path.insert(0, str(_PARITY))
     module = importlib.import_module(emitter)
