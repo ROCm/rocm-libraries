@@ -25,7 +25,7 @@ SOFTWARE.
 #ifndef RPP_TENSOR_BITWISE_SPEC_HPP
 #define RPP_TENSOR_BITWISE_SPEC_HPP
 
-#include "rpp_op_spec.hpp"
+#include "nd_check.hpp"
 
 namespace rpp {
 
@@ -34,18 +34,10 @@ struct TensorBitwiseSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, I8, U16, I16, U32, I32}), src(kSameDType), dst(kSameDType)));
 
-    // Without broadcasting, all three shapes must match and the ROIs be both given or both null.
     static RppStatus check(const DescView*, RpptGenericDescPtr src1, RpptGenericDescPtr src2,
                            RpptGenericDescPtr dst, RpptBroadcastMode broadcastMode,
                            const Rpp32u* roi1, const Rpp32u* roi2) {
-        if (broadcastMode != RpptBroadcastMode::RPP_BROADCAST_DISABLE) return RPP_SUCCESS;
-        if (src1->numDims != src2->numDims || src1->numDims != dst->numDims)
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        for (Rpp32u i = 0; i < src1->numDims; i++)
-            if (src1->dims[i] != src2->dims[i] || src1->dims[i] != dst->dims[i])
-                return RPP_ERROR_INVALID_ARGUMENTS;
-        if ((roi1 == nullptr) != (roi2 == nullptr)) return RPP_ERROR_INVALID_ARGUMENTS;
-        return RPP_SUCCESS;
+        return nd_binary_check(src1, src2, dst, broadcastMode, roi1, roi2);
     }
 };
 

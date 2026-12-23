@@ -85,12 +85,12 @@ RppStatus tensor_bitwise(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return tensor_binary_bitwise_op_dispatch_host_tensor(
+                return tensor_bitwise_host_tensor(
                     src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
                     dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
             },
             [&] {
-                return RPP_HIP_CALL(tensor_binary_bitwise_op_dispatch_gpu_tensor(
+                return RPP_HIP_CALL(hip_exec_tensor_bitwise_tensor(
                     src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
                     dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle));
             });

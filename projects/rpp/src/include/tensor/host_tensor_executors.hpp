@@ -149,11 +149,12 @@ RppStatus bitwise_not_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
 // -------------------- tensor_bitwise_operations --------------------
 
 template <typename T>
-RppStatus tensor_binary_bitwise_op_dispatch_host_tensor(
-    T* srcPtr1, T* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
-    RpptGenericDescPtr srcPtr2GenericDescPtr, T* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-    RpptBitwiseOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
-    Rpp32u* srcPtr2roiTensor, rpp::Handle& handle);
+RppStatus tensor_bitwise_host_tensor(T* srcPtr1, T* srcPtr2,
+                                     RpptGenericDescPtr srcPtr1GenericDescPtr,
+                                     RpptGenericDescPtr srcPtr2GenericDescPtr, T* dstPtr,
+                                     RpptGenericDescPtr dstGenericDescPtr, RpptBitwiseOp op,
+                                     RpptBroadcastMode broadcastMode, Rpp32u* roiTensor1,
+                                     Rpp32u* roiTensor2, rpp::Handle& handle);
 
 /**************************************** COLOR AUGMENTATIONS
  * ****************************************/
@@ -1042,17 +1043,13 @@ RppStatus jpeg_compression_distortion_host_tensor(Rpp8s* srcPtr, RpptDescPtr src
 
 // -------------------- tensor_binary_operation --------------------
 
-RppStatus tensor_binary_op_dispatch_host_tensor(
-    Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
-    RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-    RpptOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
-    Rpp32u* srcPtr2roiTensor, rpp::Handle& handle);
-
-template <typename T1, typename T2>
-RppStatus tensor_binary_bitwise_op_dispatch_int_host_tensor(
-    T1* srcPtr1, T1* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
-    RpptGenericDescPtr srcPtr2GenericDescPtr, T2* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-    RpptOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
-    Rpp32u* srcPtr2roiTensor, rpp::Handle& handle);
+// D is T for add, subtract and multiply, and Rpp32f for divide.
+template <typename T, typename D>
+RppStatus tensor_arithmetic_host_tensor(T* srcPtr1, T* srcPtr2,
+                                        RpptGenericDescPtr srcPtr1GenericDescPtr,
+                                        RpptGenericDescPtr srcPtr2GenericDescPtr, D* dstPtr,
+                                        RpptGenericDescPtr dstGenericDescPtr, RpptOp op,
+                                        RpptBroadcastMode broadcastMode, Rpp32u* roiTensor1,
+                                        Rpp32u* roiTensor2, rpp::Handle& handle);
 
 #endif  // HOST_TENSOR_EXECUTORS_HPP
