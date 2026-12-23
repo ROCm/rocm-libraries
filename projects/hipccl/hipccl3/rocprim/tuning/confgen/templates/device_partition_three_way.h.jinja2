@@ -1,2 +1,5 @@
 {% extends "device_partition.h.jinja2" %}
+{#- Pass the config target's arch so the base config can use the LDS of that
+    architecture (see max_lds_per_block in config_types.hpp). Target is the
+    template parameter of the generated picker function. -#}
 {% block config_base_type -%}partition_config_params_base<data_type, true, Target::i>{%- endblock -%}

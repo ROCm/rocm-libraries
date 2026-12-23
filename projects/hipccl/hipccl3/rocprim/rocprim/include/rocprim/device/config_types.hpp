@@ -234,6 +234,20 @@ constexpr gen gen_from_target_arch(target_arch i)
 /// The values match the compiler's static LDS limit for each target. Unknown and unlisted
 /// architectures (including generic targets, SPIR-V and host compilation) return 64 KiB,
 /// which every supported GPU provides.
+///
+/// Used in two places, which must not be confused:
+/// - On the device, with `device_target_arch()`, to decide whether a kernel's temporary
+///   storage fits in real LDS (see `vsmem_helper_impl` in detail/virtual_shared_memory.hpp).
+/// - In config selection, with the config target's arch (`Target::i`), to choose block sizes
+///   (see `limit_block_size` below). Host and device both derive launch parameters from
+///   `Target`, so they always agree on the block size.
+///
+/// A config target can be picked for a GPU of the same generation but another arch (a
+/// generation-level match in `most_common_config`). If that GPU has less LDS, the kernel
+/// stays correct: the device-side check above moves the storage to virtual shared memory.
+///
+/// The values were measured with the compiler (largest static `__shared__` array that still
+/// compiles). When adding an architecture with more than 64 KiB, add it here.
 constexpr std::size_t max_lds_per_block(target_arch arch)
 {
     switch(arch)
@@ -254,11 +268,18 @@ template<unsigned int MaxBlockSize,
          unsigned int ExtraSharedMemory = 0,
          // virtual shared memory support
          bool VsmemSupport = false,
-         // Architecture of the config target; unknown gives the 64 KiB baseline
+         // Architecture of the config target: pass `Target::i` from the config picker,
+         // never `device_target_arch()`. The host computes the same config to size the
+         // launch, and in the host pass `device_target_arch()` is always unknown, so using
+         // it here would give host and device different block sizes.
+         // The default (unknown) gives the original 64 KiB behavior.
          target_arch Arch = target_arch::unknown,
          // Can fit in shared memory?
          // Half of the architecture's LDS is used here as a "soft" limit,
          // because some additional memory may be required in kernels
+         // (block-wide state, lookback scan storage, ...). That is the 32 KiB used before
+         // for unknown archs, 80 KiB on gfx950 and 160 KiB on gfx1250. Block sizes chosen
+         // this way are untuned: they only stop large types from shrinking the block.
          bool = (MaxBlockSize * SharedMemoryPerThread + ExtraSharedMemory
                  <= max_lds_per_block(Arch) / 2)>
 struct limit_block_size
@@ -293,6 +314,9 @@ struct limit_block_size<MaxBlockSize,
     static constexpr unsigned int value = MaxBlockSize;
 };
 
+// Like `limit_block_size`, but for kernels that support virtual shared memory: when even
+// MinBlockSize does not fit the soft limit, it keeps MaxBlockSize and lets vsmem hold the
+// storage instead of failing to compile. `Arch` has the same meaning as in `limit_block_size`.
 template<unsigned int MaxBlockSize,
          unsigned int SharedMemoryPerThread,
          unsigned int MinBlockSize,

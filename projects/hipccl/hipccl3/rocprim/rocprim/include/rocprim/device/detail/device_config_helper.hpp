@@ -95,6 +95,11 @@ constexpr unsigned int merge_sort_block_size(const unsigned int item_scale)
 }
 
 // Calculate kernel configurations, such that it will not exceed shared memory maximum
+// `Arch` is the config target's architecture (`Target::i`), passed by the generated config
+// picker. It raises the shared memory limit on GPUs with more LDS; the default (unknown)
+// keeps the 64 KiB behavior for other callers.
+// Unlike the other algorithms this compares against the full LDS, not half of it, as the
+// original code compared against the full 64 KiB.
 template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_sort_block_sort_config_params merge_sort_block_sort_config_params_base()
 {
@@ -159,6 +164,11 @@ struct merge_sort_block_merge_config : rocprim::detail::merge_sort_block_merge_c
     } {};
 };
 
+// Uses the same rule as merge_sort_block_sort_config_params_base, so block sort and block
+// merge keep items_per_block in step on every architecture.
+// `Arch` is the config target's architecture (`Target::i`), passed by the generated config
+// picker. It raises the shared memory limit on GPUs with more LDS; the default (unknown)
+// keeps the 64 KiB behavior for other callers.
 template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_sort_block_merge_config_params merge_sort_block_merge_config_params_base()
 {
@@ -1063,6 +1073,9 @@ struct select_config : public detail::partition_config_params
 namespace detail
 {
 
+// `Arch` is the config target's architecture (`Target::i`), passed by the generated config
+// picker. It raises the shared memory limit on GPUs with more LDS; the default (unknown)
+// keeps the 64 KiB behavior for other callers.
 template<typename Key, bool IsThreeway = false, target_arch Arch = target_arch::unknown>
 constexpr partition_config_params partition_config_params_base()
 {
@@ -1150,6 +1163,11 @@ struct reduce_by_key_config : public detail::reduce_by_key_config_params
 namespace detail
 {
 
+// `Arch` is the config target's architecture (`Target::i`), passed by the generated config
+// picker. It raises the shared memory limit on GPUs with more LDS; the default (unknown)
+// keeps the 64 KiB behavior for other callers.
+// reduce_by_key does not use fallback_block_size, but its kernel does use virtual shared
+// memory, so a block that exceeds a smaller GPU's LDS still runs correctly.
 template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr reduce_by_key_config_params reduce_by_key_config_params_base()
 {
@@ -1493,6 +1511,9 @@ struct merge_config : public detail::merge_config_params
 namespace detail
 {
 
+// `Arch` is the config target's architecture (`Target::i`), passed by the generated config
+// picker. It raises the shared memory limit on GPUs with more LDS; the default (unknown)
+// keeps the 64 KiB behavior for other callers.
 template<class Key, class Value, target_arch Arch = target_arch::unknown>
 constexpr merge_config_params merge_config_params_base()
 {
