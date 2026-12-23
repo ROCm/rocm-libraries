@@ -62,12 +62,4 @@ PreparedNumericalGenerator prepareNumericalGenerator(const GenerationRecipe& rec
                                                      const Shape& shape);
 PreparedRawGenerator prepareRawGenerator(const GenerationRecipe& recipe, ScalarType destinationType,
                                          const Shape& shape);
-void generateElement(Tensor destination, const GenerationRecipe& recipe,
-                     std::span<const size_t> indices, size_t logicalIndex);
-void generateTensor(Tensor destination, const GenerationRecipe& recipe);
-void generateTensor(Tensor destination, const GenerationRecipe& recipe,
-                    const ScalarConversionOptions& options);
-void generateElement(Tensor destination, const GenerationRecipe& recipe,
-                     std::span<const size_t> indices, size_t logicalIndex,
-                     const ScalarConversionOptions& options);
 }  // namespace roc::hostnumerics::detail

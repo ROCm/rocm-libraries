@@ -3,15 +3,13 @@
 
 #include <cmath>
 #include <cstdint>
-#include <limits>
-#include <span>
 #include <stdexcept>
 #include <utility>
-#include <vector>
+
+#include <roc/hostnumerics/generation.hpp>
 
 #include "detail/generation_primitives.hpp"
 #include "detail/generation_recipe_access.hpp"
-#include "detail/index_iteration.hpp"
 
 namespace roc::hostnumerics {
 namespace {
@@ -335,10 +333,6 @@ GenerationRecipe GenerationRecipe::withIndexOrder(IndexOrder indexOrder) const {
     return result;
 }
 
-void generate(Tensor destination, const GenerationRecipe& recipe) {
-    detail::generateTensor(std::move(destination), recipe);
-}
-
 Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe) {
     Tensor result(type, std::move(layout));
     generate(result, recipe);
@@ -347,17 +341,6 @@ Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe) 
 
 Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe) {
     return generate(type, Layout::contiguousLastDimensionFastest(shape), recipe);
-}
-
-void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe) {
-    const std::vector<size_t> indices = destination.shape().coordinates(
-        logicalIndex, recipe.indexOrder(destination.shape().rank()));
-    detail::generateElement(destination, recipe, indices, logicalIndex);
-}
-
-void generate(Tensor destination, const GenerationRecipe& recipe,
-              const ScalarConversionOptions& options) {
-    detail::generateTensor(std::move(destination), recipe, options);
 }
 
 Tensor generate(ScalarType type, Layout layout, const GenerationRecipe& recipe,
@@ -372,10 +355,4 @@ Tensor generate(ScalarType type, Shape shape, const GenerationRecipe& recipe,
     return generate(type, Layout::contiguousLastDimensionFastest(shape), recipe, options);
 }
 
-void generateAt(Tensor destination, size_t logicalIndex, const GenerationRecipe& recipe,
-                const ScalarConversionOptions& options) {
-    const auto indices = destination.shape().coordinates(
-        logicalIndex, recipe.indexOrder(destination.shape().rank()));
-    detail::generateElement(destination, recipe, indices, logicalIndex, options);
-}
 }  // namespace roc::hostnumerics
