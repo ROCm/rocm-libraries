@@ -15,6 +15,7 @@ opcode); gfx1250-strict lacks it and would legitimately reject 32x16, so it must
 drive this guard.
 """
 
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -22,8 +23,18 @@ import pytest
 pytestmark = pytest.mark.unit
 
 from tensilelite import run
+from tensilelite.Common.GlobalParameters import globalParameters
 
 _CONFIG = Path(__file__).parent / "test_data" / "fp4_SourceSwap_nonsquare_gfx1250.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _restore_global_parameters():
+    """Restore settings changed by run.main(), including --cpu-only."""
+    saved = deepcopy(globalParameters)
+    yield
+    globalParameters.clear()
+    globalParameters.update(saved)
 
 
 @pytest.fixture(autouse=True)

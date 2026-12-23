@@ -63,14 +63,17 @@ inline uint32_t mxSeedIndex(bool isMatrixA, int64_t batch, int64_t batchStride)
 // seedIndex (mxSeedIndex) salts the maf2_0 seed and, for maf1_0,
 // picks sin (A) or cos (B) and the batch's index offset batch * row * col; every other
 // initMethod uses one fixed seed for all matrices and batches.
-// integer_exact supports fp8 and fp6 data. With swizzled scales it currently requires K along
-// stored rows (transposed A or non-transposed B); other orientations throw before writing.
-// Data and scales are generated from the logical dense dimensions, then data and reference values
-// are placed at the requested leading dimension with zero padding. The leading dimension must be
-// at least the stored row count, and non-positive dimensions throw before writing.
-// With K along the stored columns (non-transposed A or transposed B), K must be a multiple of
-// the scale block. A partial block makes getAlignedFloat read past the packed buffer, so
-// integer_exact throws before writing.
+// integer_exact supports fp8 and fp6 data.
+// Scale blocks always run along K, and a partial trailing K block gets its own scale, so the
+// unswizzled output holds MN * ceil(K / block) scales: (mn, kBlock) at mn * kBlocks + kBlock with
+// K along the stored rows (transposed A or non-transposed B), at kBlock * MN + mn with K along
+// the stored columns (non-transposed A or transposed B). The GFX950 and GFX1250 swizzles both read
+// [MN][K block] (mn * kBlocks + kBlock) in both orientations, so the GFX1250 swizzle groups
+// 128 / block K blocks per MN element either way.
+// Data and scales are generated from the logical dense dimensions, then data
+// and reference values are placed at the requested leading dimension with zero padding. The
+// leading dimension must be at least the stored row count, and non-positive dimensions throw
+// before writing.
 // With returnReference false the returned dequantized reference vector is not built, and
 // an empty vector is returned; the data and scale bytes written are the same either way.
 // Decoupled scale initialization can still use internal floats to generate those bytes.
@@ -108,5 +111,14 @@ void applyMXScaleLayoutInPlace(uint8_t*      scale,
                                size_t        slowDim,
                                size_t        fastDim,
                                size_t        mxBlock);
+
+// Permute the compact scale emitted by generateMXInput with MXScaleLayout::None.
+// rows and cols describe the logical data matrix. kIsRows is true for transposed A
+// and non-transposed B.
+std::vector<uint8_t> swizzleScaleGFX950(std::vector<uint8_t> const& scaleBytes,
+                                       size_t                     rows,
+                                       size_t                     cols,
+                                       bool                       kIsRows,
+                                       size_t                     mxBlock);
 
 #endif

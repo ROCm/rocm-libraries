@@ -492,16 +492,16 @@ std::vector<DeterminismRow> rockeRows()
 #ifdef HKP_DETERMINISM_ROCKE_GFX942_UNIFIED_2D
     {
         // One CTA per (kv head, q-block) with a binary-search sequence lookup, a single launch,
-        // and no cross-CTA combine (a source read). The classes are the 14 geometry x head size x
-        // dtype kernel classes the reduced catalog ships (the forced table of
+        // and no cross-CTA combine (a source read). The classes are the 24 geometry x head size x
+        // dtype kernel classes the catalog ships (the forced table of
         // IntegrationGpuGfx942AttentionUnified2DKnobs.cpp knobCases, each on a head pair whose
         // GQA ratio the class ships), forced through the ten geometry and codegen-stack knobs at
         // B 2, Sq 96, Skv 256: two sequences, several q-blocks per sequence, and a tail q-block
-        // where block_m (num_warps * block_m_per_warp) does not divide 96. Then the cold rows the
-        // engine's own ranking serves: B 3, several q-blocks, a tail (Sq 769) and B 512. The
-        // catalog carries the bottom-right causal kernel only, so every band is bottom-right; the
-        // graph asks for no LSE (no gfx942 kernel writes one) and no paged or padded K/V (the
-        // engine builds the identity cache itself, and Skv is a whole number of 16-token blocks).
+        // where block_m (num_warps * block_m_per_warp) does not divide 96. Then the knob suite's
+        // cold rows, which the engine's own ranking serves, and a tail (Sq 769). The catalog
+        // carries the bottom-right causal kernel only, so every band is bottom-right; the graph
+        // asks for no LSE (no gfx942 kernel writes one) and no paged or padded K/V (the engine
+        // builds the identity cache itself, and Skv is a whole number of 16-token blocks).
         const Served served{"hipkernel:Gfx942AttentionUnified2D", "gfx942"};
         struct Geometry
         {
@@ -520,12 +520,15 @@ std::vector<DeterminismRow> rockeRows()
         constexpr Geometry D64_TRANSPOSED{"Transposed4x32T64", 64, 4, 32, 1, 1, 0, 0, 0, 0, 0};
         constexpr Geometry D64_PRODUCTION{"Production4x32T64", 64, 4, 32, 1, 1, 1, 1, 1, 1, 1};
         constexpr Geometry D64_NARROW{"Narrow2x16T64", 64, 2, 16, 0, 0, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_T_2X32{"Transposed2x32T32", 32, 2, 32, 1, 1, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_T_4X32{"Transposed4x32T32", 32, 4, 32, 1, 1, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_NARROW_4X16{"Narrow4x16T32", 32, 4, 16, 0, 0, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_NARROW_2X32{"Narrow2x32T32", 32, 2, 32, 0, 0, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_NARROW_2X16{"Narrow2x16T16", 16, 2, 16, 0, 0, 0, 0, 0, 0, 0};
-        constexpr Geometry D128_PRODUCTION{"Production4x32T64Ring", 64, 4, 32, 1, 1, 1, 0, 1, 1, 1};
+        constexpr Geometry D128_TRANSPOSED{"Transposed2x32T32", 32, 2, 32, 1, 1, 0, 0, 0, 0, 0};
+        constexpr Geometry D128_NARROW{"Narrow2x16T16", 16, 2, 16, 0, 0, 0, 0, 0, 0, 0};
+        constexpr Geometry D128_PRODUCTION_RING{
+            "Production4x32T64Ring", 64, 4, 32, 1, 1, 1, 0, 1, 1, 1};
+        constexpr Geometry D128_PRODUCTION{"Production2x32T64", 64, 2, 32, 1, 1, 0, 0, 0, 1, 1};
+        constexpr Geometry ONE_WARP_T16{"Narrow1x16T16", 16, 1, 16, 0, 0, 0, 0, 0, 0, 0};
+        constexpr Geometry ONE_WARP_T32{"Narrow1x16T32", 32, 1, 16, 0, 0, 0, 0, 0, 0, 0};
+        constexpr Geometry ONE_WARP_T64{"Narrow1x16T64", 64, 1, 16, 0, 0, 0, 0, 0, 0, 0};
+        constexpr Geometry ONE_WARP_T128{"Narrow1x16T128", 128, 1, 16, 0, 0, 0, 0, 0, 0, 0};
         const auto forced = [&](const Geometry& g,
                                 DataType dataType,
                                 int64_t headSize,
@@ -553,29 +556,40 @@ std::vector<DeterminismRow> rockeRows()
         forced(D64_TRANSPOSED, FP16, 64, 24, 6);
         forced(D64_PRODUCTION, BF16, 64, 64, 8);
         forced(D64_PRODUCTION, FP16, 64, 64, 8);
-        forced(D64_NARROW, BF16, 64, 8, 8);
-        forced(D64_NARROW, FP16, 64, 8, 8);
-        forced(D128_T_2X32, BF16, 128, 48, 3);
-        forced(D128_T_2X32, FP16, 128, 64, 8);
-        forced(D128_T_4X32, BF16, 128, 20, 10);
-        forced(D128_NARROW_4X16, BF16, 128, 16, 2);
-        forced(D128_NARROW_2X32, BF16, 128, 16, 4);
-        forced(D128_NARROW_2X16, BF16, 128, 64, 8);
-        forced(D128_NARROW_2X16, FP16, 128, 8, 8);
-        forced(D128_PRODUCTION, FP16, 128, 20, 10);
+        forced(D64_NARROW, BF16, 64, 16, 1);
+        forced(ONE_WARP_T16, BF16, 64, 8, 4);
+        forced(ONE_WARP_T16, FP16, 64, 32, 2);
+        forced(ONE_WARP_T32, BF16, 64, 8, 8);
+        forced(ONE_WARP_T32, FP16, 64, 16, 2);
+        forced(ONE_WARP_T64, BF16, 64, 16, 4);
+        forced(ONE_WARP_T64, FP16, 64, 64, 4);
+        forced(ONE_WARP_T128, BF16, 64, 32, 8);
+        forced(ONE_WARP_T128, FP16, 64, 12, 3);
+        forced(D128_TRANSPOSED, BF16, 128, 48, 3);
+        forced(D128_TRANSPOSED, FP16, 128, 64, 8);
+        forced(D128_NARROW, BF16, 128, 64, 8);
+        forced(D128_NARROW, FP16, 128, 8, 8);
+        forced(D128_PRODUCTION_RING, FP16, 128, 20, 10);
+        forced(D128_PRODUCTION, BF16, 128, 32, 4);
+        forced(ONE_WARP_T16, FP16, 128, 32, 2);
+        forced(ONE_WARP_T32, BF16, 128, 16, 8);
+        forced(ONE_WARP_T32, FP16, 128, 8, 8);
+        forced(ONE_WARP_T64, BF16, 128, 8, 2);
+        forced(ONE_WARP_T64, FP16, 128, 24, 12);
 
-        // The ranker default: no knob (the knob suite's cold cases, each with the kernel it
-        // expects in its name there).
+        // The ranker's pick: no knob (the knob suite's cold cases, which name the cell they
+        // serve, then a tail q-block).
         const auto cold = [&](const std::string& name, const Shape& shape) {
             addRow(rows, served, name + shapeToken(shape), KnobClass::TILE_SCHEDULE, {}, shape);
         };
-        cold("ColdProductionStack", shapeOf(BF16, 64, 32, 8, Band::BOTTOM_RIGHT, 3, 512, 512));
-        cold("ColdProductionStack", shapeOf(FP16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 512, 2048));
-        cold("ColdNarrowShortPrefill", shapeOf(BF16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 768, 2048));
-        cold("ColdDefaultGeometryTail",
-             shapeOf(BF16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 769, 2048));
-        cold("ColdNarrowShortPrefill", shapeOf(BF16, 64, 8, 8, Band::BOTTOM_RIGHT, 2, 768, 1024));
-        cold("ColdProductionStack", shapeOf(FP16, 64, 8, 8, Band::BOTTOM_RIGHT, 2, 768, 1024));
+        cold("Cold", shapeOf(BF16, 64, 32, 8, Band::BOTTOM_RIGHT, 3, 512, 512));
+        cold("Cold", shapeOf(FP16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 512, 2048));
+        cold("ColdShortPrefill", shapeOf(BF16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 64, 2048));
+        cold("ColdPastShortPrefill", shapeOf(BF16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 65, 2048));
+        cold("ColdShortPrefill", shapeOf(BF16, 64, 8, 8, Band::BOTTOM_RIGHT, 2, 64, 1024));
+        cold("ColdMidPrefill", shapeOf(BF16, 64, 8, 8, Band::BOTTOM_RIGHT, 2, 768, 1024));
+        cold("ColdShortPrefill", shapeOf(FP16, 64, 8, 8, Band::BOTTOM_RIGHT, 2, 64, 1024));
+        cold("ColdTail", shapeOf(BF16, 128, 64, 8, Band::BOTTOM_RIGHT, 1, 769, 2048));
         cold("ColdManySequences", shapeOf(BF16, 128, 8, 2, Band::BOTTOM_RIGHT, 512, 16, 64));
     }
 #endif

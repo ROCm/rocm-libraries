@@ -390,6 +390,11 @@ namespace hiptensor
                     markJitMode(candidates, pref);
                     if(status != HIPTENSOR_STATUS_SUCCESS)
                     {
+                        if(reason.empty())
+                        {
+                            reason = "candidate enumeration failed ("
+                                     + std::string(hiptensorGetErrorString(status)) + ")";
+                        }
                         return status;
                     }
                     auto const sel = rankCandidates(problem, *pack, candidates, useModel());
@@ -499,10 +504,12 @@ namespace hiptensor
                         if(status != HIPTENSOR_STATUS_SUCCESS)
                         {
                             // as when its allocations fail: the selector's pick is used
-                            result        = AutotuneResult{};
-                            result.winner = -1;
-                            result.note   = std::string("the measured selection failed (")
+                            std::string const loadReason = result.note;
+                            result                       = AutotuneResult{};
+                            result.winner                = -1;
+                            result.note = std::string("the measured selection failed (")
                                           + hiptensorGetErrorString(status)
+                                          + (loadReason.empty() ? "" : ": " + loadReason)
                                           + "); the selector's pick is used";
                         }
                         note = recipeNote.empty() || result.note.empty()
@@ -555,9 +562,14 @@ namespace hiptensor
                     }
                     logSelection(
                         problem, candidates, sel, chosen, source, note, context.workspaceSizeLimit);
-                    if(auto status = loadFunctions(candidates[chosen].program);
+                    if(auto status = loadFunctions(candidates[chosen].program, reason);
                        status != HIPTENSOR_STATUS_SUCCESS)
                     {
+                        if(reason.empty())
+                        {
+                            reason = "the selected candidate's kernels could not be loaded ("
+                                     + std::string(hiptensorGetErrorString(status)) + ")";
+                        }
                         return status;
                     }
 #ifdef HIPTENSOR_ENABLE_ROCKE_JIT

@@ -192,7 +192,7 @@ namespace hiptensor
             return count;
         }
 
-        size_t flushCopyCount(std::vector<size_t> const& bytes)
+        size_t flushCopyCount(std::vector<size_t> const& bytes, size_t reserveBytes)
         {
             if(flushBatchCount() <= 1 && flushMemorySize() == 0)
             {
@@ -201,7 +201,14 @@ namespace hiptensor
             size_t freeBytes = 0, totalBytes = 0;
             if(hipMemGetInfo(&freeBytes, &totalBytes) != hipSuccess)
             {
+                static_cast<void>(hipGetLastError());
                 freeBytes = 0;
+            }
+            else
+            {
+                // Keep at least one byte free, so that the copies are capped rather than uncapped
+                // (0) when the reserve takes all the free memory.
+                freeBytes = freeBytes > reserveBytes ? freeBytes - reserveBytes : 1;
             }
             return flushCopyCount(bytes, flushBatchCount(), flushMemorySize(), freeBytes);
         }

@@ -121,6 +121,21 @@ TEST(TestCandidatePageJson, EveryCandidateKeepsItsIdAndKnobTuple)
     EXPECT_TRUE(json.at("next_offset").is_null());
 }
 
+TEST(TestCandidatePageJson, ThePageCarriesTheFeatureSemanticsRevisionItsPluginReported)
+{
+    // uhd_gen copies this key onto every catalog row it builds from the page, and reads a
+    // missing one as "unrecorded" without failing, so its name and value are pinned here.
+    auto page = twoCandidatePage();
+    page.featureSemanticsRevision = 2;
+    EXPECT_EQ(pageJson(page, "key", "graph").at("feature_semantics_revision"), 2);
+
+    // A plugin that reports none: the key is still written, as null.
+    page.featureSemanticsRevision.reset();
+    const auto json = pageJson(page, "key", "graph");
+    ASSERT_TRUE(json.contains("feature_semantics_revision"));
+    EXPECT_TRUE(json.at("feature_semantics_revision").is_null());
+}
+
 TEST(TestCandidatePageJson, AKnobTupleOfEveryValueTypeReadsBack)
 {
     const std::map<hipdnn_frontend::KnobType_t, hipdnn_frontend::KnobValueVariant> knobs{

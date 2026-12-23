@@ -167,6 +167,22 @@ TEST(BackendTest, UnsetWaveGroupsDoNotAbort) {
     EXPECT_TRUE(backend.runOptimization());
 }
 
+// Every LocalSplitU slice is its own MIWaveGroup, and they share the LDS, so the
+// wave count is WaveGroup0 * WaveGroup1 * LocalSplitU. An unset LocalSplitU is 1.
+TEST(BackendTest, NumWavesIncludesLocalSplitU) {
+    StinkyAsmModule::ModuleOptions opts{};
+    EXPECT_EQ(opts.numWaves(), 0u);  // wave group unset stays 0
+    opts.WaveGroup0 = 2;
+    opts.WaveGroup1 = 1;
+    EXPECT_EQ(opts.numWaves(), 2u);  // LocalSplitU unset
+    opts.LocalSplitU = 1;
+    EXPECT_EQ(opts.numWaves(), 2u);
+    opts.LocalSplitU = 2;
+    EXPECT_EQ(opts.numWaves(), 4u);
+    opts.WaveGroup0 = 1;  // 1x1 wave group with LocalSplitU 2 is not a single wave
+    EXPECT_EQ(opts.numWaves(), 2u);
+}
+
 TEST(BackendTest, UnconfiguredModuleIsAllowedAtO0) {
     auto module = makeUnconfiguredModule(/*optLevel=*/0);
     Backend backend(*module);

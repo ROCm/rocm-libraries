@@ -26,6 +26,8 @@ base. What each knob does is documented on the spec field (ALGORITHM.md
 * ``norm_gate_once`` (``conv_once`` + ``fuse_out_norm``): the norm gate times
   its weight computed once per output row into LDS;
 * ``out_lds`` (``fuse_out_norm``): packed output stores through LDS;
+* ``state_saddr``: uniform SGPR head/row state base plus a 32-bit per-lane
+  byte offset (AMDGPU saddr addressing);
 * ``row_loads`` (single-wave ``fuse_conv``): where each row's late inputs
   load, ``"auto"`` (the kernel's rule), ``"first"`` or ``"late"``; only the
   order auto does not choose is a configuration of its own (rules.py);
@@ -63,6 +65,7 @@ XCD_REMAP_AXIS = flag("xcd_remap")
 STREAM_ROWS_AXIS = flag("stream_rows")
 INTERLEAVE_COLS_AXIS = flag("interleave_cols")
 OUT_LDS_AXIS = flag("out_lds")
+STATE_SADDR_AXIS = flag("state_saddr")
 ROW_LOADS_AXIS = values("row_loads", FIELD_DEFAULTS["row_loads"], ROW_LOADS)
 
 AXES: Tuple[KnobAxis, ...] = (
@@ -75,6 +78,7 @@ AXES: Tuple[KnobAxis, ...] = (
     STREAM_ROWS_AXIS,
     INTERLEAVE_COLS_AXIS,
     OUT_LDS_AXIS,
+    STATE_SADDR_AXIS,
     ROW_LOADS_AXIS,
 )
 

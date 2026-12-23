@@ -20,7 +20,8 @@ namespace solver {
 
 namespace pooling {
 
-enum class OperationType
+// The enum is a template argument of the explicitly exported performance configs.
+enum class MIOPEN_INTERNALS_EXPORT OperationType
 {
     Forward,
     Backward
@@ -31,7 +32,8 @@ using PoolingTunableSolver =
     SolverBaseTunable<ExecutionContext, miopen::pooling::ProblemDescription, PerformanceConfig>;
 
 template <OperationType OpType>
-struct PerformanceConfigPooling2d : PerfConfigBase<PerformanceConfigPooling2d<OpType>>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d
+    : PerfConfigBase<PerformanceConfigPooling2d<OpType>>
 {
     static_assert(OpType == OperationType::Forward || OpType == OperationType::Backward,
                   "OperationType must be either Forward or Backward");
@@ -99,10 +101,10 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-extern template struct PerformanceConfigPooling2d<OperationType::Forward>;
-extern template struct PerformanceConfigPooling2d<OperationType::Backward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Forward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2d<OperationType::Backward>;
 
-struct PerformanceConfigPooling2dForward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2dForward final
     : public PerformanceConfigPooling2d<OperationType::Forward>
 {
     using PerformanceConfigPooling2d<OperationType::Forward>::PerformanceConfigPooling2d;
@@ -110,7 +112,7 @@ struct PerformanceConfigPooling2dForward final
     bool IsValidValue(const miopen::pooling::ProblemDescription&) const override;
 };
 
-struct PerformanceConfigPooling2dBackward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPooling2dBackward final
     : public PerformanceConfigPooling2d<OperationType::Backward>
 {
     using PerformanceConfigPooling2d<OperationType::Backward>::PerformanceConfigPooling2d;
@@ -119,7 +121,8 @@ struct PerformanceConfigPooling2dBackward final
 };
 
 template <OperationType OpType>
-struct PerformanceConfigPoolingNd : PerfConfigBase<PerformanceConfigPoolingNd<OpType>>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd
+    : PerfConfigBase<PerformanceConfigPoolingNd<OpType>>
 {
     static_assert(OpType == OperationType::Forward || OpType == OperationType::Backward,
                   "OperationType must be either Forward or Backward");
@@ -185,10 +188,11 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-extern template struct PerformanceConfigPoolingNd<OperationType::Forward>;
-extern template struct PerformanceConfigPoolingNd<OperationType::Backward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Forward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Backward>;
 
-struct PoolingForward2d final : PoolingTunableSolver<PerformanceConfigPooling2dForward>
+struct MIOPEN_INTERNALS_EXPORT PoolingForward2d final
+    : PoolingTunableSolver<PerformanceConfigPooling2dForward>
 {
     using PerformanceConfigType = PerformanceConfigPooling2dForward;
 
@@ -209,13 +213,11 @@ struct PoolingForward2d final : PoolingTunableSolver<PerformanceConfigPooling2dF
                                   const PerformanceConfigPooling2dForward&) const override;
     PerformanceConfigPooling2dForward Search(const ExecutionContext& context,
                                              const miopen::pooling::ProblemDescription& problem,
-                                             const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                             const AnyInvokeParams& invoke_context) const override;
 };
 
-struct PerformanceConfigPoolingNdForward final : PerformanceConfigPoolingNd<OperationType::Forward>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNdForward final
+    : PerformanceConfigPoolingNd<OperationType::Forward>
 {
     using PerformanceConfigPoolingNd::PerformanceConfigPoolingNd;
 
@@ -223,7 +225,8 @@ struct PerformanceConfigPoolingNdForward final : PerformanceConfigPoolingNd<Oper
     bool IsValidValue() const override;
 };
 
-struct PoolingForwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdForward>
+struct MIOPEN_INTERNALS_EXPORT PoolingForwardNd final
+    : PoolingTunableSolver<PerformanceConfigPoolingNdForward>
 {
     using PerformanceConfigType = PerformanceConfigPoolingNdForward;
 
@@ -243,13 +246,11 @@ struct PoolingForwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdF
                                   const PerformanceConfigPoolingNdForward&) const override;
     PerformanceConfigPoolingNdForward Search(const ExecutionContext& context,
                                              const miopen::pooling::ProblemDescription& problem,
-                                             const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                             const AnyInvokeParams& invoke_context) const override;
 };
 
-struct PerformanceConfigPoolingForwardNaive : PerfConfigBase<PerformanceConfigPoolingForwardNaive>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingForwardNaive
+    : PerfConfigBase<PerformanceConfigPoolingForwardNaive>
 {
     int local_size0;
     int local_size1;
@@ -282,7 +283,8 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-struct PoolingForwardNaive final : PoolingTunableSolver<PerformanceConfigPoolingForwardNaive>
+struct MIOPEN_INTERNALS_EXPORT PoolingForwardNaive final
+    : PoolingTunableSolver<PerformanceConfigPoolingForwardNaive>
 {
     const std::string& SolverDbId() const override { return GetSolverDbId<PoolingForwardNaive>(); }
     bool IsDynamic() const override { return true; }
@@ -303,10 +305,7 @@ struct PoolingForwardNaive final : PoolingTunableSolver<PerformanceConfigPooling
     PerformanceConfigPoolingForwardNaive
     Search(const ExecutionContext& context,
            const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+           const AnyInvokeParams& invoke_context) const override;
 };
 
 template <class Inner>
@@ -349,26 +348,6 @@ struct TransposedPoolingFwd2d final : PoolingFwdNCHWTransposingSolver<PoolingFor
     {
         return GetSolverDbId<TransposedPoolingFwd2d>();
     }
-    PoolingForward2d::PerformanceConfigType
-    GetDefaultPerformanceConfig(const ExecutionContext& ctx,
-                                const miopen::pooling::ProblemDescription& problem) const override
-    {
-        return PoolingForward2d{}.GetDefaultPerformanceConfig(ctx, problem);
-    }
-    bool
-    IsValidPerformanceConfig(const ExecutionContext& ctx,
-                             const miopen::pooling::ProblemDescription& problem,
-                             const PoolingForward2d::PerformanceConfigType& config) const override
-    {
-        return PoolingForward2d{}.IsValidPerformanceConfig(ctx, problem, config);
-    }
-    PoolingForward2d::PerformanceConfigType
-    Search(const ExecutionContext& context,
-           const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return PoolingForward2d{}.Search(context, problem, invoke_context);
-    }
 };
 
 struct TransposedPoolingFwdNd final : PoolingFwdNCHWTransposingSolver<PoolingForwardNd>
@@ -377,29 +356,10 @@ struct TransposedPoolingFwdNd final : PoolingFwdNCHWTransposingSolver<PoolingFor
     {
         return GetSolverDbId<TransposedPoolingFwdNd>();
     }
-    PoolingForwardNd::PerformanceConfigType
-    GetDefaultPerformanceConfig(const ExecutionContext& ctx,
-                                const miopen::pooling::ProblemDescription& problem) const override
-    {
-        return PoolingForwardNd{}.GetDefaultPerformanceConfig(ctx, problem);
-    }
-    bool
-    IsValidPerformanceConfig(const ExecutionContext& ctx,
-                             const miopen::pooling::ProblemDescription& problem,
-                             const PoolingForwardNd::PerformanceConfigType& config) const override
-    {
-        return PoolingForwardNd{}.IsValidPerformanceConfig(ctx, problem, config);
-    }
-    PoolingForwardNd::PerformanceConfigType
-    Search(const ExecutionContext& context,
-           const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return PoolingForwardNd{}.Search(context, problem, invoke_context);
-    }
 };
 
-struct PoolingBackward2d final : PoolingTunableSolver<PerformanceConfigPooling2dBackward>
+struct MIOPEN_INTERNALS_EXPORT PoolingBackward2d final
+    : PoolingTunableSolver<PerformanceConfigPooling2dBackward>
 {
     using PerformanceConfigType = PerformanceConfigPooling2dBackward;
 
@@ -420,13 +380,10 @@ struct PoolingBackward2d final : PoolingTunableSolver<PerformanceConfigPooling2d
                                   const PerformanceConfigPooling2dBackward&) const override;
     PerformanceConfigPooling2dBackward Search(const ExecutionContext& context,
                                               const miopen::pooling::ProblemDescription& problem,
-                                              const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                              const AnyInvokeParams& invoke_context) const override;
 };
 
-struct PerformanceConfigPoolingNdBackward final
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNdBackward final
     : PerformanceConfigPoolingNd<OperationType::Backward>
 {
     using PerformanceConfigPoolingNd::PerformanceConfigPoolingNd;
@@ -435,7 +392,8 @@ struct PerformanceConfigPoolingNdBackward final
     bool IsValidValue() const override;
 };
 
-struct PoolingBackwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdBackward>
+struct MIOPEN_INTERNALS_EXPORT PoolingBackwardNd final
+    : PoolingTunableSolver<PerformanceConfigPoolingNdBackward>
 {
     using PerformanceConfigType = PerformanceConfigPoolingNdBackward;
 
@@ -455,10 +413,7 @@ struct PoolingBackwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNd
                                   const PerformanceConfigPoolingNdBackward&) const override;
     PerformanceConfigPoolingNdBackward Search(const ExecutionContext& context,
                                               const miopen::pooling::ProblemDescription& problem,
-                                              const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                              const AnyInvokeParams& invoke_context) const override;
 };
 
 template <class Inner>
@@ -469,6 +424,11 @@ struct PoolingBwdNCHWTransposingSolver
                         miopen::pooling::BwdInvokeParams,
                         Inner>
 {
+    using Base         = TransposingSolver<PoolingBwdNCHWTransposingSolver<Inner>,
+                                           PoolingTunableSolver<typename Inner::PerformanceConfigType>,
+                                           miopen::pooling::ProblemDescription,
+                                           miopen::pooling::BwdInvokeParams,
+                                           Inner>;
     using Problem      = miopen::pooling::ProblemDescription;
     using InvokeParams = miopen::pooling::BwdInvokeParams;
 
@@ -493,6 +453,32 @@ struct PoolingBwdNCHWTransposingSolver
             },
         }};
     }
+
+    // Transpose dxDesc/dyDesc alongside xDesc/yDesc to match the packed NCHW/NCDHW buffers
+    // supplied to the inner backward solver at runtime.
+    inline static Problem Transpose(const Problem& problem)
+    {
+        if(problem.GetDirection() != miopen::pooling::Direction::Backward)
+            return Base::Transpose(problem);
+
+        const auto transposed    = Base::Transpose(problem);
+        const auto transposes    = GetTransposes(problem);
+        auto transpose_if_needed = [](const auto& td,
+                                      const TensorDescriptor& ref_desc,
+                                      const TensorDescriptor& grad_desc) {
+            const auto layout = ref_desc.GetLayout_str();
+            const auto to     = SyncLayoutDims(layout.c_str(), td.to);
+            if(layout == to || (grad_desc.GetNumDims() != 4 && grad_desc.GetNumDims() != 5))
+                return grad_desc;
+            return td.Transpose(grad_desc);
+        };
+
+        return {problem.GetPooling(),
+                transposed.GetXDesc(),
+                transposed.GetYDesc(),
+                transpose_if_needed(transposes[0], problem.GetXDesc(), problem.GetDXDesc()),
+                transpose_if_needed(transposes[1], problem.GetYDesc(), problem.GetDYDesc())};
+    }
 };
 
 struct TransposedPoolingBwd2d final : PoolingBwdNCHWTransposingSolver<PoolingBackward2d>
@@ -501,26 +487,6 @@ struct TransposedPoolingBwd2d final : PoolingBwdNCHWTransposingSolver<PoolingBac
     {
         return GetSolverDbId<TransposedPoolingBwd2d>();
     }
-    PoolingBackward2d::PerformanceConfigType
-    GetDefaultPerformanceConfig(const ExecutionContext& ctx,
-                                const miopen::pooling::ProblemDescription& problem) const override
-    {
-        return PoolingBackward2d{}.GetDefaultPerformanceConfig(ctx, problem);
-    }
-    bool
-    IsValidPerformanceConfig(const ExecutionContext& ctx,
-                             const miopen::pooling::ProblemDescription& problem,
-                             const PoolingBackward2d::PerformanceConfigType& config) const override
-    {
-        return PoolingBackward2d{}.IsValidPerformanceConfig(ctx, problem, config);
-    }
-    PoolingBackward2d::PerformanceConfigType
-    Search(const ExecutionContext& context,
-           const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return PoolingBackward2d{}.Search(context, problem, invoke_context);
-    }
 };
 
 struct TransposedPoolingBwdNd final : PoolingBwdNCHWTransposingSolver<PoolingBackwardNd>
@@ -528,26 +494,6 @@ struct TransposedPoolingBwdNd final : PoolingBwdNCHWTransposingSolver<PoolingBac
     const std::string& SolverDbId() const override
     {
         return GetSolverDbId<TransposedPoolingBwdNd>();
-    }
-    PoolingBackwardNd::PerformanceConfigType
-    GetDefaultPerformanceConfig(const ExecutionContext& ctx,
-                                const miopen::pooling::ProblemDescription& problem) const override
-    {
-        return PoolingBackwardNd{}.GetDefaultPerformanceConfig(ctx, problem);
-    }
-    bool
-    IsValidPerformanceConfig(const ExecutionContext& ctx,
-                             const miopen::pooling::ProblemDescription& problem,
-                             const PoolingBackwardNd::PerformanceConfigType& config) const override
-    {
-        return PoolingBackwardNd{}.IsValidPerformanceConfig(ctx, problem, config);
-    }
-    PoolingBackwardNd::PerformanceConfigType
-    Search(const ExecutionContext& context,
-           const miopen::pooling::ProblemDescription& problem,
-           const AnyInvokeParams& invoke_context) const override
-    {
-        return PoolingBackwardNd{}.Search(context, problem, invoke_context);
     }
 };
 
