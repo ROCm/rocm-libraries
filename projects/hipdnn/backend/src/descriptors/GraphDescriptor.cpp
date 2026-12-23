@@ -579,6 +579,8 @@ void GraphDescriptor::deserializeGraph(const uint8_t* serializedGraph, size_t gr
 
 void GraphDescriptor::buildSerializedGraph()
 {
+    const std::lock_guard<std::mutex> lock(_graphSerializedBufferMutex);
+
     if(_graphSerializedBuffer.size() > 0)
     {
         return;
@@ -588,19 +590,22 @@ void GraphDescriptor::buildSerializedGraph()
     THROW_IF_NULL(graph,
                   HIPDNN_STATUS_INTERNAL_ERROR,
                   "GraphDescriptor::buildSerializedGraph: graph is null");
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+    auto serializedBuffer = builder.Release();
+
+    flatbuffers::Verifier verifier(serializedBuffer.data(), serializedBuffer.size());
+    THROW_IF_FALSE(hipdnn_flatbuffers_sdk::data_objects::VerifyGraphBuffer(verifier),
+                   HIPDNN_STATUS_INTERNAL_ERROR,
+                   "GraphDescriptor::buildSerializedGraph: serialized graph failed verification");
+
+    // Commit only after verification succeeds.
     // Scanned directly: the stamped required-version collapses to a single floor
     // and cannot distinguish pass-by-value from a higher feature floor like ragged.
     _isRuntimePassByValueEnabled = hipdnn_flatbuffers_sdk::utilities::anyTensorIsRuntimePassByValue(
         graph->tensors, [](const auto& tensor) { return tensor.get(); });
-
-    flatbuffers::FlatBufferBuilder builder;
-    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
-    _graphSerializedBuffer = builder.Release();
-
-    flatbuffers::Verifier verifier(_graphSerializedBuffer.data(), _graphSerializedBuffer.size());
-    THROW_IF_FALSE(hipdnn_flatbuffers_sdk::data_objects::VerifyGraphBuffer(verifier),
-                   HIPDNN_STATUS_INTERNAL_ERROR,
-                   "GraphDescriptor::buildSerializedGraph: serialized graph failed verification");
+    _graphSerializedBuffer = std::move(serializedBuffer);
 }
 
 hipdnnPluginConstData_t GraphDescriptor::getSerializedGraph() const
@@ -807,7 +812,11 @@ std::string GraphDescriptor::toString() const
     str += ", id="
            + (_graphId.has_value() ? hipdnn_flatbuffers_sdk::utilities::formatUuid(*_graphId)
                                    : std::string("(none)"));
-    str += ", serializedGraphSize=" + std::to_string(_graphSerializedBuffer.size());
+    {
+        // API entry logging calls toString() while another thread may be serializing the graph.
+        const std::lock_guard<std::mutex> lock(_graphSerializedBufferMutex);
+        str += ", serializedGraphSize=" + std::to_string(_graphSerializedBuffer.size());
+    }
     str += '}';
     return str;
 }
