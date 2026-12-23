@@ -126,7 +126,13 @@ namespace TensileLite
 
                 if(!iot::outputting(io))
                 {
-                    if(ctx->blobCache)
+                    auto stub = ctx->externals ? ctx->externals->targets.find(index)
+                                               : std::map<int, int>::iterator();
+                    if(ctx->externals && stub != ctx->externals->targets.end())
+                    {
+                        lib = Library(index, stub->second, ctx->externals);
+                    }
+                    else if(ctx->blobCache)
                     {
                         // Checked here so a tree naming a solution the index
                         // table does not carry fails the load, as it would on
@@ -274,6 +280,123 @@ namespace TensileLite
                 return true;
             }
 
+            static LibraryIOContext<MySolution>* ioContext(IO& io)
+            {
+                return static_cast<LibraryIOContext<MySolution>*>(iot::getContext(io));
+            }
+
+            /// Maps `externals`, the file's ExternalUID stubs as stub index,
+            /// target index pairs. Absent when the file has none. Read before
+            /// the tree, whose leaves capture the stubs. The stubs resolve
+            /// through this master until a master that loads it as a shard
+            /// points them at itself.
+            static bool mapExternals(IO& io, Library& lib)
+            {
+                std::vector<int64_t> flat;
+                if(iot::outputting(io))
+                {
+                    if(!lib.externals || lib.externals->targets.empty())
+                        return true;
+                    for(auto const& pair : lib.externals->targets)
+                    {
+                        flat.push_back(pair.first);
+                        flat.push_back(pair.second);
+                    }
+                    iot::mapRequired(io, "externals", flat);
+                    return true;
+                }
+
+                if(!iot::hasKey(io, "externals"))
+                    return true;
+                iot::mapRequired(io, "externals", flat);
+                if(flat.size() % 2 != 0)
+                {
+                    iot::setError(
+                        io,
+                        concatenate("externals length ", flat.size(), " is not a multiple of 2"));
+                    return false;
+                }
+
+                auto externals = std::make_shared<ExternalSolutionResolver<MySolution>>();
+                for(size_t i = 0; i < flat.size(); i += 2)
+                {
+                    const int64_t stub   = flat[i];
+                    const int64_t target = flat[i + 1];
+                    const int64_t limit  = std::numeric_limits<int>::max();
+                    if(stub < 0 || target < 0 || stub > limit || target > limit)
+                    {
+                        iot::setError(io,
+                                      concatenate("externals entry ",
+                                                  i / 2,
+                                                  " has an index outside 0..",
+                                                  limit,
+                                                  ": ",
+                                                  stub,
+                                                  ", ",
+                                                  target));
+                        return false;
+                    }
+                    if(lib.solutions.count(static_cast<int>(stub))
+                       || (lib.blobCache && lib.blobCache->contains(static_cast<int>(stub)))
+                       || !externals->targets
+                               .emplace(static_cast<int>(stub), static_cast<int>(target))
+                               .second)
+                    {
+                        iot::setError(io,
+                                      concatenate("externals entry ",
+                                                  i / 2,
+                                                  " reuses index ",
+                                                  stub,
+                                                  " of a solution or another stub"));
+                        return false;
+                    }
+                }
+                externals->master = lib.externalMaster;
+                lib.externals     = std::move(externals);
+                return true;
+            }
+
+            /// Maps `externalTargets`, the target index of every stub of the
+            /// architecture's library, which TensileCreateLibrary writes on
+            /// the master. Absent when the library has no stubs. On input the
+            /// targets of this file's own stubs are added, so they count
+            /// without the key.
+            static bool mapExternalTargets(IO& io, Library& lib)
+            {
+                std::vector<int64_t> flat;
+                if(iot::outputting(io))
+                {
+                    if(lib.externalTargets.empty())
+                        return true;
+                    flat.assign(lib.externalTargets.begin(), lib.externalTargets.end());
+                    iot::mapRequired(io, "externalTargets", flat);
+                    return true;
+                }
+
+                if(iot::hasKey(io, "externalTargets"))
+                {
+                    iot::mapRequired(io, "externalTargets", flat);
+                    const int64_t limit = std::numeric_limits<int>::max();
+                    for(int64_t target : flat)
+                    {
+                        if(target < 0 || target > limit)
+                        {
+                            iot::setError(io,
+                                          concatenate("externalTargets has an index outside 0..",
+                                                      limit,
+                                                      ": ",
+                                                      target));
+                            return false;
+                        }
+                        lib.externalTargets.insert(static_cast<int>(target));
+                    }
+                }
+                if(lib.externals)
+                    for(auto const& pair : lib.externals->targets)
+                        lib.externalTargets.insert(pair.second);
+                return true;
+            }
+
             static void mapping(IO& io, Library& lib)
             {
                 // Read above the format branch so both layouts pick it up, and
@@ -376,7 +499,30 @@ namespace TensileLite
                     // cache as they are constructed.
                     ctx->blobCache       = lib.blobCache;
                     ctx->solutionSources = &lib.solutionSources;
+
+                    // A lookup holds the master it calls into, so the last
+                    // owner releasing it mid-lookup cannot destroy it under
+                    // the call. A master not owned by a shared_ptr is kept
+                    // alive by its caller.
+                    Library*               self  = &lib;
+                    std::weak_ptr<Library> owner = lib.weak_from_this();
+                    bool const             owned = !owner.expired();
+                    lib.externalMaster = std::make_shared<ExternalSolutionMaster<MySolution>>(
+                        [self, owner, owned](int index) -> std::shared_ptr<MySolution> {
+                            if(!owned)
+                                return self->resolveSolutionByIndex(index);
+                            auto held = owner.lock();
+                            return held ? held->resolveSolutionByIndex(index) : nullptr;
+                        });
+                    ctx->externalMaster = lib.externalMaster;
                 }
+
+                if(!mapExternals(io, lib))
+                    return;
+                if(!mapExternalTargets(io, lib))
+                    return;
+                if(!iot::outputting(io))
+                    ioContext(io)->externals = lib.externals;
 
                 std::shared_ptr<SolutionLibrary<MyProblem, MySolution>> innerLibrary;
 

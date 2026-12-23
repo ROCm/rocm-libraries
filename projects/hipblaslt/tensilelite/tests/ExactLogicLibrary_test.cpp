@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -14,11 +15,13 @@
 #include <vector>
 
 #include <Tensile/AMDGPU.hpp>
+#include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/ContractionProblemProperties.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/ExactLogicLibrary.hpp>
+#include <Tensile/MasterSolutionLibrary.hpp>
 
 #include "FallbackTestUtils.hpp"
 
@@ -90,13 +93,15 @@ namespace
     };
 
     // Returns as many solutions as asked for, named <prefix>0, <prefix>1, ..., and records
-    // the last count it was asked for.
+    // the last count it was asked for. Each instance numbers its solutions from its own
+    // base, as solutions of one library have distinct indices.
     class ListTopLibrary : public ContractionLibrary
     {
     public:
         ListTopLibrary(std::string prefix, int available)
             : m_prefix(std::move(prefix))
             , m_available(available)
+            , m_base(nextBase())
         {
         }
 
@@ -110,7 +115,7 @@ namespace
                                                               Hardware const&,
                                                               double* = nullptr) const override
         {
-            return makeSolution(m_prefix + "0", 0);
+            return makeSolution(m_prefix + "0", m_base);
         }
 
         SolutionSet<ContractionSolution>
@@ -147,7 +152,7 @@ namespace
             m_lastRequested = n;
             SolutionVector<ContractionSolution> rv;
             for(int i = 0; i < std::min(n, m_available); ++i)
-                rv.push_back(makeSolution(m_prefix + std::to_string(i), i));
+                rv.push_back(makeSolution(m_prefix + std::to_string(i), m_base + i));
             return rv;
         }
 
@@ -157,8 +162,15 @@ namespace
         }
 
     private:
+        static int nextBase()
+        {
+            static std::atomic<int> base{0};
+            return base.fetch_add(1 << 16);
+        }
+
         std::string m_prefix;
         int         m_available;
+        int         m_base;
         mutable int m_lastRequested = -1;
     };
 
@@ -459,6 +471,41 @@ namespace
             names.push_back(solution->solutionName);
         return names;
     }
+
+    // A ranking row that returns the given solutions best first, as many as asked.
+    class FixedTopLibrary : public StubTopLibrary
+    {
+    public:
+        explicit FixedTopLibrary(SolutionVector<ContractionSolution> solutions)
+            : StubTopLibrary(solutions.empty() ? nullptr : solutions.front())
+            , m_solutions(std::move(solutions))
+        {
+        }
+
+        SolutionVector<ContractionSolution> findTopSolutions(ContractionProblemGemm const&,
+                                                             Hardware const&,
+                                                             int numSolutions) const override
+        {
+            const auto count = std::min<size_t>(m_solutions.size(), std::max(numSolutions, 0));
+            return SolutionVector<ContractionSolution>(m_solutions.begin(),
+                                                       m_solutions.begin() + count);
+        }
+
+    private:
+        SolutionVector<ContractionSolution> m_solutions;
+    };
+
+    std::shared_ptr<ContractionProblemSelectionLibrary>
+        oneRowLibrary(std::shared_ptr<Predicates::Predicate<ContractionProblemGemm>> predicate,
+                      std::shared_ptr<ContractionLibrary>                            row)
+    {
+        auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+        lib->rows.push_back(
+            ContractionProblemSelectionLibrary::Row(makeRowPredicate(std::move(predicate)), row));
+        return lib;
+    }
+
+    using MatchScope = QueryMatchScope<ContractionSolution::MatchingTag>;
 } // namespace
 
 // GEMM_TYPE_ONLY_NO_RANKING skips GridBasedMatching and PredictionMatching
@@ -698,13 +745,14 @@ TEST(ExactLogicLibraryTest, FindBestSolutionTagsMeshBased)
         makeRowPredicate(std::make_shared<Predicates::Contraction::MeshBasedMatching>()),
         std::make_shared<StubTopLibrary>(makeSolution("meshbased", 1))));
 
-    auto         problem  = dummyProblem();
-    const AMDGPU device   = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = dummyProblem();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    MatchScope   matches;
     auto         solution = lib->findBestSolution(problem, device);
 
     ASSERT_NE(solution, nullptr);
     EXPECT_EQ(solution->solutionName, "meshbased");
-    EXPECT_EQ(solution->tag, ContractionSolution::MatchingTag::MeshBased);
+    EXPECT_EQ(matches.matchOf(solution->index), ContractionSolution::MatchingTag::MeshBased);
 }
 
 TEST(MeshBasedMatchingTest, NoRegionsMatchesEveryProblem)
@@ -1005,4 +1053,284 @@ TEST(ExactLogicLibraryTest, GridBasedLookupLeavesCoutFormattingAlone)
 
     std::cout.flags(savedFlags);
     std::cout.precision(savedPrecision);
+}
+
+// An Equality row and a ranking row can return the same solution, as an
+// ExternalUID stub row and a ranking row that names its target do. A request
+// for two solutions gets two different ones.
+TEST(ExactLogicLibraryTest, FindTopSolutionsReturnsDistinctSolutions)
+{
+    auto target = makeSolution("target", 1);
+    auto other  = makeSolution("other", 2);
+
+    auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::Contraction::EqualityMatching>()),
+        std::make_shared<StubTopLibrary>(target)));
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::Contraction::GridBasedMatching>()),
+        std::make_shared<FixedTopLibrary>(SolutionVector<ContractionSolution>{target, other})));
+
+    auto         problem = dummyProblem();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    {
+        MatchScope matches;
+        EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
+                  (std::vector<std::string>{"target", "other"}));
+        EXPECT_EQ(matches.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+            << "the ranking row's copy of the target is dropped, not recorded";
+    }
+    EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 3)),
+              (std::vector<std::string>{"target", "other"}))
+        << "with no third solution, the request is not padded";
+}
+
+// A solution can be shared, as two files share it when a stub names it, so
+// how a query matched it is recorded in the query's own scope. A query that
+// finds it through a ranking row does not read as tuned because another
+// query found it through an Equality row, and the shared solution is left
+// alone.
+TEST(ExactLogicLibraryTest, EachQueryKeepsItsOwnMatchRecord)
+{
+    auto target   = makeSolution("target", 1);
+    auto equality = oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                                  std::make_shared<StubTopLibrary>(target));
+    auto ranking  = oneRowLibrary(std::make_shared<Predicates::Contraction::GridBasedMatching>(),
+                                 std::make_shared<StubTopLibrary>(target));
+
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    const auto   before = target->tag;
+
+    auto problem = dummyProblem();
+    {
+        MatchScope exact;
+        ASSERT_EQ(solutionNames(equality->findTopSolutions(problem, device, 1)),
+                  (std::vector<std::string>{"target"}));
+        {
+            MatchScope ranked;
+            ASSERT_EQ(solutionNames(ranking->findTopSolutions(problem, device, 1)),
+                      (std::vector<std::string>{"target"}));
+            EXPECT_EQ(ranked.matchOf(target->index), ContractionSolution::MatchingTag::GridBased);
+        }
+        EXPECT_EQ(exact.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+            << "an inner query wrote the outer query's record";
+    }
+    {
+        MatchScope exactBest;
+        ASSERT_EQ(equality->findBestSolution(problem, device), target);
+        EXPECT_EQ(exactBest.matchOf(target->index), ContractionSolution::MatchingTag::Equal);
+    }
+    {
+        MatchScope rankedBest;
+        ASSERT_EQ(ranking->findBestSolution(problem, device), target);
+        EXPECT_EQ(rankedBest.matchOf(target->index), ContractionSolution::MatchingTag::GridBased);
+    }
+    {
+        // No scope open: nothing is recorded, and the query still works.
+        ASSERT_EQ(equality->findBestSolution(problem, device), target);
+        EXPECT_EQ(MatchScope::current(), nullptr);
+    }
+
+    if(!Debug::Instance().printPropertyEvaluation())
+        EXPECT_EQ(target->tag, before) << "a query wrote the shared solution's tag";
+}
+
+// A cached result skips the rows that recorded how it matched, so the cache
+// keeps the record with the result. An Equality query caches the target, a
+// ranking query in another library returns the same target, and a repeat of
+// the Equality query, served from the cache, still reads as Equality.
+TEST(ExactLogicLibraryTest, CachedResultKeepsHowItsQueryMatched)
+{
+    using Caching = CachingLibrary<ContractionProblemGemm, ContractionSolution>;
+
+    auto target  = makeSolution("target", 1);
+    auto caching = std::make_shared<Caching>(
+        oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                      std::make_shared<StubTopLibrary>(target)));
+    auto ranking = oneRowLibrary(std::make_shared<Predicates::Contraction::GridBasedMatching>(),
+                                 std::make_shared<StubTopLibrary>(target));
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    auto problem = dummyProblem();
+    {
+        MatchScope first;
+        ASSERT_EQ(solutionNames(caching->findTopSolutions(problem, device, 1)),
+                  (std::vector<std::string>{"target"}));
+        EXPECT_EQ(first.matchOf(target->index), ContractionSolution::MatchingTag::Equal);
+    }
+    {
+        MatchScope ranked;
+        ASSERT_EQ(solutionNames(ranking->findTopSolutions(problem, device, 1)),
+                  (std::vector<std::string>{"target"}));
+        EXPECT_EQ(ranked.matchOf(target->index), ContractionSolution::MatchingTag::GridBased);
+    }
+    {
+        MatchScope repeat;
+        ASSERT_EQ(solutionNames(caching->findTopSolutions(problem, device, 1)),
+                  (std::vector<std::string>{"target"}));
+        EXPECT_EQ(repeat.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+            << "the cached result lost how its query matched";
+    }
+    {
+        MatchScope best;
+        ASSERT_EQ(caching->findBestSolution(problem, device), target);
+    }
+    {
+        MatchScope bestAgain;
+        ASSERT_EQ(caching->findBestSolution(problem, device), target);
+        EXPECT_EQ(bestAgain.matchOf(target->index), ContractionSolution::MatchingTag::Equal);
+    }
+}
+
+// An ordinary lookup opens no scope, as hipBLASLt's heuristic query does not.
+// When it fills the cache, the entry still keeps how its query matched, so a
+// later lookup in a scope, as matmulIsTuned() makes, reads Equality from it.
+TEST(ExactLogicLibraryTest, CacheFilledWithoutAScopeKeepsHowItsQueryMatched)
+{
+    using Caching = CachingLibrary<ContractionProblemGemm, ContractionSolution>;
+
+    auto target   = makeSolution("target", 1);
+    auto equality = [&] {
+        return std::make_shared<Caching>(
+            oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                          std::make_shared<StubTopLibrary>(target)));
+    };
+    auto         top     = equality();
+    auto         best    = equality();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = dummyProblem();
+
+    ASSERT_EQ(MatchScope::current(), nullptr);
+    ASSERT_EQ(solutionNames(top->findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"target"}));
+    ASSERT_EQ(best->findBestSolution(problem, device), target);
+    EXPECT_EQ(MatchScope::current(), nullptr) << "the cache left a scope open";
+
+    {
+        MatchScope tuned;
+        ASSERT_EQ(solutionNames(top->findTopSolutions(problem, device, 1)),
+                  (std::vector<std::string>{"target"}));
+        EXPECT_EQ(tuned.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+            << "a top-solutions entry filled outside a scope lost how its query matched";
+    }
+    {
+        MatchScope tuned;
+        ASSERT_EQ(best->findBestSolution(problem, device), target);
+        EXPECT_EQ(tuned.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+            << "a best-solution entry filled outside a scope lost how its query matched";
+    }
+}
+
+// A problem object can be queried again, as hipBLASLt reuses one per matmul
+// descriptor. Each query through the master starts a new record, so a result
+// that no matching row returned does not read as the previous query's match.
+TEST(ExactLogicLibraryTest, MasterQueryStartsANewMatchRecord)
+{
+    using Master = MasterSolutionLibrary<ContractionProblemGemm, ContractionSolution>;
+
+    auto   target = makeSolution("target", 1);
+    Master exact;
+    exact.library = oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                                  std::make_shared<StubTopLibrary>(target));
+    Master plain;
+    plain.library = std::make_shared<StubTopLibrary>(target);
+
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = dummyProblem();
+    MatchScope   matches;
+
+    ASSERT_EQ(solutionNames(exact.findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"target"}));
+    EXPECT_EQ(matches.matchOf(target->index), ContractionSolution::MatchingTag::Equal);
+
+    ASSERT_EQ(solutionNames(plain.findTopSolutions(problem, device, 1)),
+              (std::vector<std::string>{"target"}));
+    EXPECT_EQ(matches.matchOf(target->index), std::nullopt);
+
+    ASSERT_EQ(exact.findBestSolution(problem, device), target);
+    EXPECT_EQ(matches.matchOf(target->index), ContractionSolution::MatchingTag::Equal);
+    ASSERT_EQ(plain.findBestSolution(problem, device), target);
+    EXPECT_EQ(matches.matchOf(target->index), std::nullopt);
+}
+
+// Two queries can share one problem object, as matmulIsTuned() calls on one
+// matmul descriptor from two threads do. Each query keeps its own record, so
+// an Equality query never reads the ranking query's match, or no match.
+TEST(ExactLogicLibraryTest, ConcurrentSameProblemQueriesKeepTheirOwnMatch)
+{
+    using Master = MasterSolutionLibrary<ContractionProblemGemm, ContractionSolution>;
+
+    auto   target = makeSolution("target", 1);
+    Master exact;
+    exact.library = oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                                  std::make_shared<StubTopLibrary>(target));
+    Master ranked;
+    ranked.library = oneRowLibrary(std::make_shared<Predicates::Contraction::GridBasedMatching>(),
+                                   std::make_shared<StubTopLibrary>(target));
+
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto const   problem = dummyProblem();
+
+    constexpr int    threadsPerLibrary = 4;
+    constexpr int    iterations        = 2000;
+    std::atomic<int> wrong{0};
+    std::atomic<int> ready{0};
+
+    std::vector<std::thread> threads;
+    for(int t = 0; t < 2 * threadsPerLibrary; t++)
+    {
+        const bool equality = t % 2 == 0;
+        threads.emplace_back([&, equality] {
+            Master const& library = equality ? exact : ranked;
+            const auto    expected = equality ? ContractionSolution::MatchingTag::Equal
+                                              : ContractionSolution::MatchingTag::GridBased;
+            ready++;
+            while(ready.load() < 2 * threadsPerLibrary)
+                ;
+            for(int i = 0; i < iterations; i++)
+            {
+                MatchScope matches;
+                auto const found = i % 2 == 0
+                                       ? library.findBestSolution(problem, device)
+                                       : library.findTopSolutions(problem, device, 1).front();
+                if(found != target || matches.matchOf(target->index) != expected)
+                    wrong++;
+            }
+        });
+    }
+    for(auto& thread : threads)
+        thread.join();
+
+    EXPECT_EQ(wrong.load(), 0) << "a query read another query's match on the shared problem";
+}
+
+// A row can hold a library of its own rows. A result kept from the first
+// nested library keeps the Equality tag even when a later nested library
+// returns the same solution through a ranking row.
+TEST(ExactLogicLibraryTest, NestedChildCannotRetagAKeptResult)
+{
+    auto target = makeSolution("target", 1);
+    auto other  = makeSolution("other", 2);
+
+    auto lib = std::make_shared<ContractionProblemSelectionLibrary>();
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::True<ContractionProblemGemm>>()),
+        oneRowLibrary(std::make_shared<Predicates::Contraction::EqualityMatching>(),
+                      std::make_shared<StubTopLibrary>(target))));
+    lib->rows.push_back(ContractionProblemSelectionLibrary::Row(
+        makeRowPredicate(std::make_shared<Predicates::True<ContractionProblemGemm>>()),
+        oneRowLibrary(std::make_shared<Predicates::Contraction::GridBasedMatching>(),
+                      std::make_shared<FixedTopLibrary>(
+                          SolutionVector<ContractionSolution>{target, other}))));
+
+    auto         problem = dummyProblem();
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    MatchScope   matches;
+
+    ASSERT_EQ(solutionNames(lib->findTopSolutions(problem, device, 2)),
+              (std::vector<std::string>{"target", "other"}));
+    EXPECT_EQ(matches.matchOf(target->index), ContractionSolution::MatchingTag::Equal)
+        << "the second nested library retagged the result kept from the first";
+    EXPECT_EQ(matches.matchOf(other->index), ContractionSolution::MatchingTag::GridBased);
 }

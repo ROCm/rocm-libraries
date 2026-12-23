@@ -36,6 +36,20 @@
 namespace TensileLite
 {
 
+    // TensileCreateLibrary writes the lazy index and UID mappings as
+    // MessagePack in every library format, and a YAML build cannot read
+    // MessagePack. They read as empty, so a lazy YAML master finds no mapping
+    // and loads its shards by name.
+    std::map<int, std::string> LoadLibraryMapping(std::string const& /*filename*/)
+    {
+        return {};
+    }
+
+    std::map<uint64_t, int> LoadUidMapping(std::string const& /*filename*/)
+    {
+        return {};
+    }
+
     template <typename MyProblem, typename MySolution>
     std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
         LoadLibraryFilePreload(std::string const&                  filename,

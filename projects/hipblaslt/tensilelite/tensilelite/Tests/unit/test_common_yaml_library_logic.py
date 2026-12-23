@@ -63,6 +63,11 @@ _LIBRARY_SECTIONS_ALLOWED = {
         "LibraryLogic built from real benchmark data (mixed FP8/F16 inputs)",
     ),
     LibrarySectionsAllowed(
+        "common/gemm/gfx950/lazy_library_loading.yaml",
+        "the library client opens a lazy YAML library and loads its shards on the first query; "
+        "only LibraryLogic and LibraryClient build and load that library",
+    ),
+    LibrarySectionsAllowed(
         "common/gemm/gfx950/prediction_bf16.yaml",
         "end-to-end Prediction coverage for the non-MX types hipBLASLt ships: logic write, library build, Origami selection",
     ),

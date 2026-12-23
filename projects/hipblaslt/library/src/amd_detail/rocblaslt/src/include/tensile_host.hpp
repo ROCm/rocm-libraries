@@ -312,6 +312,18 @@ std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
                         int                                requestedAlgoCount,
                         size_t                             maxWorkSpaceBytes);
 
+/**
+ * Whether the best solution for a problem came from an Equality row, which is
+ * how hipblaslt_ext::matmulIsTuned() decides that the problem was tuned. The
+ * match is the one this query recorded in its own thread's QueryMatchScope, so
+ * a concurrent or cached query that returns the same solution, even one given
+ * the same problem object, cannot change the answer.
+ */
+bool bestRawSolutionIsExactMatch(RocblasltContractionProblem const& prob,
+                                 rocblaslt_handle                   handle,
+                                 std::shared_ptr<void>              gemmData,
+                                 size_t                             maxWorkSpaceBytes);
+
 namespace TensileLite
 {
     class ProblemOverride;

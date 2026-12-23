@@ -537,17 +537,7 @@ namespace TensileLite
         /**
          * Indicate a solution's matching type
          */
-        enum class MatchingTag
-        {
-            Equal, // EqualityMatching
-            Range, // RangeMatching
-            FreeSize, // FreeSizeMatching
-            GridBased, // GridBasedMatching
-            MeshBased, // MeshBasedMatching
-            Prediction, // PredictionMatching
-            Experimental, // ExperimentalStreamK or ExperimentalMLP
-            Others, // Default
-        };
+        using MatchingTag = SolutionMatchingTag;
 
         static std::string Type()
         {

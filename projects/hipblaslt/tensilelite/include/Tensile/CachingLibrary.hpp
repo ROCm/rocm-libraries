@@ -191,7 +191,10 @@ namespace TensileLite
     {
     public:
         using Library = SolutionLibrary<MyProblem, MySolution>;
-        using Cache  = CacheMap<std::tuple<std::shared_ptr<MySolution>, double>, AMDGPU, MyProblem>;
+        using Matches = QueryMatches<MyProblem>;
+        // The best solution, its fitness, and how the query matched it.
+        using Cache
+            = CacheMap<std::tuple<std::shared_ptr<MySolution>, double, Matches>, AMDGPU, MyProblem>;
 
         // The solutions found for a problem and whether they are all of the
         // solutions the sub-library has: true when it returned fewer than were
@@ -201,10 +204,14 @@ namespace TensileLite
         {
             SolutionVector<MySolution> solutions;
             bool                       alreadyRetAll = false;
+            // How the query that found them matched them, replayed on a hit
+            // so the caller reads this entry's answer, not another query's.
+            Matches matches;
 
             bool operator==(TopSolutionsEntry const& other) const
             {
-                return alreadyRetAll == other.alreadyRetAll && solutions == other.solutions;
+                return alreadyRetAll == other.alreadyRetAll && solutions == other.solutions
+                       && matches == other.matches;
             }
             bool operator!=(TopSolutionsEntry const& other) const
             {
@@ -217,7 +224,7 @@ namespace TensileLite
 
         CachingLibrary(std::shared_ptr<Library> subLibrary)
             : m_subLibrary(subLibrary)
-            , m_cache(std::make_tuple(nullptr, std::numeric_limits<double>::max()))
+            , m_cache(std::make_tuple(nullptr, std::numeric_limits<double>::max(), Matches{}))
             , m_caches(TopSolutionsEntry{})
             , m_cachesGroupedGemm(TopSolutionsEntry{})
         {
@@ -242,16 +249,24 @@ namespace TensileLite
 
                 auto const&                 amdgpu = dynamic_cast<AMDGPU const&>(hardware);
                 std::shared_ptr<MySolution> solution;
-                std::tie(solution, *fitness) = m_cache.find(problem, amdgpu);
+                Matches                     matches;
+                std::tie(solution, *fitness, matches) = m_cache.find(problem, amdgpu);
 
                 if(solution)
+                {
+                    replayQueryMatches(problem, matches);
                     return solution;
+                }
 
-                solution = m_subLibrary->findBestSolution(problem, hardware, fitness);
-                if(solution)
-                    m_cache.add(std::make_tuple(solution, *fitness), problem, amdgpu);
+                auto found = queryCollectingMatches(problem, [&] {
+                    return m_subLibrary->findBestSolution(problem, hardware, fitness);
+                });
+                replayQueryMatches(problem, found.second);
+                if(found.first)
+                    m_cache.add(
+                        std::make_tuple(found.first, *fitness, found.second), problem, amdgpu);
 
-                return solution;
+                return found.first;
             }
             catch(std::bad_cast const& exc)
             {
@@ -310,19 +325,26 @@ namespace TensileLite
                 // One lookup returns the solutions and their already-returned-all bit together.
                 auto cached = m_caches.find(problem, amdgpu);
                 if(cached.solutions.size() >= numSolutions || cached.alreadyRetAll)
-                    return std::move(cached.solutions);
-
-                auto solutions = m_subLibrary->findTopSolutions(problem, hardware, numSolutions);
-                if(solutions.size() != 0)
                 {
-                    const bool alreadyRetAll = solutions.size() < numSolutions;
-                    m_caches.addIfPreferred(TopSolutionsEntry{solutions, alreadyRetAll},
-                                            preferIncoming,
-                                            problem,
-                                            amdgpu);
+                    replayQueryMatches(problem, cached.matches);
+                    return std::move(cached.solutions);
                 }
 
-                return solutions;
+                auto found = queryCollectingMatches(problem, [&] {
+                    return m_subLibrary->findTopSolutions(problem, hardware, numSolutions);
+                });
+                replayQueryMatches(problem, found.second);
+                if(found.first.size() != 0)
+                {
+                    const bool alreadyRetAll = found.first.size() < numSolutions;
+                    m_caches.addIfPreferred(
+                        TopSolutionsEntry{found.first, alreadyRetAll, std::move(found.second)},
+                        preferIncoming,
+                        problem,
+                        amdgpu);
+                }
+
+                return std::move(found.first);
             }
             catch(std::bad_cast const& exc)
             {

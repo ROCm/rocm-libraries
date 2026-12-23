@@ -100,7 +100,12 @@ namespace TensileLite
                                              ContractionProblemGemm& problem,
                                              bool                    isReportValid)
         {
-            if(!(*solution.hardwarePredicate)(*m_hardware))
+            // A target that an ExternalUID stub of a file selected for this device
+            // names runs here although its own predicate is for other hardware,
+            // such as another CU count, as the library's selection allows.
+            if(!(*solution.hardwarePredicate)(*m_hardware)
+               && !(m_library
+                    && m_library->externalTargetApplies(problem, *m_hardware, solution.index)))
             {
                 if(isReportValid)
                     m_reporter->report(ResultKey::Validation, "WRONG_HARDWARE");

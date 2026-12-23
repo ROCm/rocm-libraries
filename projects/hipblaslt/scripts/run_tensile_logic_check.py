@@ -154,6 +154,7 @@ def _changed_architectures(root: Path, list_file: Path):
     validators = [
         (tensilelite / "logic").resolve(),
         (tensilelite / "CustomYamlLoader.py").resolve(),
+        (tensilelite / "ExternalSolution.py").resolve(),
         (tensilelite / "SolutionStructs" / "Validators" / "MatrixInstruction.py").resolve(),
         (tensilelite / "SolutionStructs" / "Validators" / "WorkGroup.py").resolve(),
         (tensilelite / "SolutionStructs" / "Problem.py").resolve(),

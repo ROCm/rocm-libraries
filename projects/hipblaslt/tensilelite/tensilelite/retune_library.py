@@ -26,6 +26,7 @@ from . import BenchmarkProblems
 from . import ClientWriter
 from . import LibraryIO
 from . import LibraryLogic
+from .ExternalSolution import rejectExternalStubs
 from .Common.GlobalParameters import globalParameters, assignGlobalParameters, restoreDefaultGlobalParameters, __version__
 from .Common.Utilities import print1, printWarning, ensurePath as ensurePathUtil
 from .Common.Constants import HR
@@ -69,6 +70,7 @@ def setWorkingPath( fullPathName ):
 
 def parseCurrentLibrary(libPath, sizePath):
     libYaml = LibraryIO.read(libPath)
+    rejectExternalStubs(libYaml, libPath, "TensileRetuneLibrary")
     # parseLibraryLogicData mutates the original data, so make a copy
     fields = LibraryIO.parseLibraryLogicData(copy.deepcopy(libYaml), libPath)
     (_, _, problemType, solutions, exactLogic, _, _) = fields

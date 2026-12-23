@@ -45,10 +45,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from timeit import default_timer as timer
-from typing import Callable, Collection, Dict, List, NamedTuple, Optional, Union
+from typing import AbstractSet, Callable, Collection, Dict, List, Mapping, NamedTuple, Optional, Union
 
 from ..BenchmarkBuild import BuildStage, Phase
 from .. import LibraryIO
+from ..ExternalSolution import findExternalTargetFiles, resolveExternalSolutionRefs
 from ..SolutionIdGen import draw_unused_solution_id, encode_solution_uid
 from ..Common import (
     CHeader,
@@ -1486,6 +1487,26 @@ def _renameFallbackPlaceholders(node, arch: str) -> None:
             _renameFallbackPlaceholders(child, arch)
 
 
+def archLibraryMapping(libraryMapping: Dict[int, str], archName: str) -> Dict[int, str]:
+    """The entries of the lazy-library Mapping written for one architecture.
+
+    Every shard name of an architecture ends in ``_<arch>``, fallback ones once
+    ``renameFallbacksPerArch`` has run.
+
+    Args:
+        libraryMapping: First solution index to shard name, for every
+            architecture.
+        archName: The architecture's library name.
+
+    Returns:
+        The entries whose shard is this architecture's.
+
+    Raises:
+        None.
+    """
+    return {idx: name for idx, name in libraryMapping.items() if name.endswith("_" + archName)}
+
+
 def renameFallbacksPerArch(masterLibraries) -> None:
     """Make merged-in fallback lazy-library filenames arch-specific.
 
@@ -1560,7 +1581,26 @@ def deferCyclicGC():
 
 
 @timing
-def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInfoMap):
+def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInfoMap,
+                                  externalTargetsOnly: Optional[Mapping[str, AbstractSet[int]]] = None):
+    """Load the logic files into one master library per architecture.
+
+    Args:
+        logicFiles: The logic files, in the order that sets solution indices.
+        args: TensileCreateLibrary's arguments.
+        assembler: The assembler, for kernel checks.
+        isaInfoMap: The ISA info of each target.
+        externalTargetsOnly: Logic files loaded only for the solutions stubs
+            of other files name, with those solutions' SolutionUIDs. Each keeps
+            only those solutions, and none of its rows is dispatched.
+
+    Returns:
+        The solutions, the master library of each architecture, and the
+        first solution index of each code object file.
+
+    Raises:
+        Exception: As the logic file parse does.
+    """
 
     if ";" in args["Architecture"]:
         archs = args["Architecture"].split(";")  # user arg list format
@@ -1626,12 +1666,17 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         parsedLibraries = ParallelMap2(
             _parseLogicFileForLibrary, fIter, "Loading Logics...", return_as="generator"
         )
-        for library in parsedLibraries:
+        # "generator" yields in input order, so each result is its file's.
+        for logicFile, library in zip(logicFiles, parsedLibraries):
             _, architectureName, _, _, _, newLibrary, typeMismatches = library
             mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
 
             if architectureName == "":
                 continue
+
+            if externalTargetsOnly and logicFile in externalTargetsOnly:
+                newLibrary.retainOnlySolutionsWithUids(externalTargetsOnly[logicFile],
+                                                       architectureName)
 
             if architectureName in masterLibraries:
                 nextSolIndex = masterLibraries[architectureName].merge(newLibrary, nextSolIndex)
@@ -2138,7 +2183,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
 
     Raises:
         ValueError: If a stored SolutionUID is zero or names two solution
-            indices of one architecture.
+            indices of one architecture, or if an ExternalUID stub is left
+            unresolved.
     """
     start = timer()
     print1("")
@@ -2258,8 +2304,17 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     if requestedPredicateMap:
         print1("# Predicates:\n" + "\n".join(f"#   {arch}: {', '.join(v) if v else 'all variants'}" for arch, v in requestedPredicateMap.items()))
         numPrior = len(logicFiles)
-        logicFiles = filterLogicFilesByPredicates(logicFiles, requestedPredicateMap)
-        print1(f"# Filtered {numPrior - len(logicFiles)} logic files not matching requested predicates")
+        kept = filterLogicFilesByPredicates(logicFiles, requestedPredicateMap)
+        print1(f"# Filtered {numPrior - len(kept)} logic files not matching requested predicates")
+        keptSet = set(kept)
+        externalTargetsOnly = findExternalTargetFiles(
+            kept, [file for file in logicFiles if file not in keptSet])
+        if externalTargetsOnly:
+            print1(f"# Kept {len(externalTargetsOnly)} of them for the solutions ExternalUID stubs name, "
+                   "without their rows")
+        logicFiles = kept + sorted(externalTargetsOnly)
+    else:
+        externalTargetsOnly = {}
 
     print1(f"# LibraryLogicFiles: {len(logicFiles)}")
 
@@ -2280,9 +2335,14 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
 
     start_glds = timer()
     solutions, masterLibraries, libraryMapping = generateLogicDataAndSolutions(
-        logicFiles, arguments, asmToolchain.assembler, isaInfoMap
+        logicFiles, arguments, asmToolchain.assembler, isaInfoMap, externalTargetsOnly
     )
     uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
+    externalCount = resolveExternalSolutionRefs(
+        masterLibraries, uidMappingPerArch,
+        requireTargetInStubFile=arguments["LazyLibraryLoading"] and arguments["LibraryFormat"] == "yaml")
+    if externalCount:
+        print1(f"# Resolved {externalCount} ExternalUID stubs")
     stop_glds = timer()
     print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
     # Codegen gets fresh workers rather than ones still holding the heap they
@@ -2352,11 +2412,7 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     # (gfx1250:xnack- is written as library/gfx1250/*_gfx1250*).
     outDirs = {compilerTargetOf(a, asmToolchain.assembler.path): a for a in archs}
     for archName, outDir in outDirs.items():
-        archMapping = {
-            idx: name
-            for idx, name in libraryMapping.items()
-            if name.endswith("_" + archName)
-        }
+        archMapping = archLibraryMapping(libraryMapping, archName)
         if archMapping:
             archDir = libraryDir(outputPath, outDir)
             archMappingFile = os.path.join(
