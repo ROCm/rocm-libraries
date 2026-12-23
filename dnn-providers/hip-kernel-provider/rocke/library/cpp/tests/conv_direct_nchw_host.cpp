@@ -23,11 +23,14 @@
 #include <stddef.h>
 
 #include "rocke/abi.h"
+#include "rocke/helper_rocke.helpers.epilogues.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_nchw_patch.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
+#include "rocke/instance_conv_implicit_gemm.h"
+#include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_nchw_phase.h"
 #include "rocke/instance_conv_nchw_stem_wgrad.h"
 
@@ -65,6 +68,19 @@ static_assert(offsetof(rocke_direct_nchw_dgrad_spec_t, tap_gemm) == 124
                   && offsetof(rocke_direct_nchw_dgrad_spec_t, tg_kchunks) == 132
                   && ROCKE_ABI_VERSION >= 40,
               "rocke_direct_nchw_dgrad_spec_t moved its tap-GEMM fields: bump ROCKE_ABI_VERSION");
+/* v39 appended out_nchw to the implicit-GEMM fwd / dgrad specs (the NCHW
+ * output of the direct-NCHW recipes' implicit-GEMM twins) and m_major_vec /
+ * m_major_x to the cshuffle epilogue that stores it. */
+static_assert(sizeof(rocke_implicit_gemm_conv_spec_t) == 336
+                  && offsetof(rocke_implicit_gemm_conv_spec_t, out_nchw) == 332
+                  && sizeof(rocke_dgrad_conv_spec_t) == 344
+                  && offsetof(rocke_dgrad_conv_spec_t, out_nchw) == 340 && ROCKE_ABI_VERSION >= 39,
+              "an implicit-GEMM conv spec moved or resized out_nchw: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_cshuffle_epilogue_t) == 168
+                  && offsetof(rocke_cshuffle_epilogue_t, m_major_vec) == 160
+                  && offsetof(rocke_cshuffle_epilogue_t, m_major_x) == 164
+                  && ROCKE_ABI_VERSION >= 39,
+              "rocke_cshuffle_epilogue_t moved its m_major fields: bump ROCKE_ABI_VERSION");
 static_assert(offsetof(rocke_direct_nchw_dw_fwd_spec_t, dot2) == 100
                   && offsetof(rocke_direct_nchw_dw_fwd_spec_t, mfma) == 101
                   && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, dot2) == 100
