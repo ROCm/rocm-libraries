@@ -61,6 +61,7 @@ from rocke.core.ir import VectorType
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_nchw_common import K32Mfma
+from kernels.common.conv_direct_nchw_wgrad import xcd_remap
 
 _ATOM = 16
 _VEC = 8  # 16-bit elements per 16-byte chunk
@@ -295,11 +296,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     n_ch = b.mul(n_c_tiles, n_k_tiles)
     lin = b.block_id_x()
     n_blocks = b.mul(n_ch, split)
-    xcd = b.mod(lin, num_xcds)
-    pos = b.div(lin, num_xcds)
-    per = b.div(n_blocks, num_xcds)
-    rem = b.mod(n_blocks, num_xcds)
-    lin = b.add(b.add(b.mul(xcd, per), b.smin(xcd, rem)), pos)
+    lin = xcd_remap(b, lin, n_blocks, num_xcds)
     ch_tile = b.mod(lin, n_ch)
     z = b.div(lin, n_ch)
     c_tile = b.mod(ch_tile, n_c_tiles)

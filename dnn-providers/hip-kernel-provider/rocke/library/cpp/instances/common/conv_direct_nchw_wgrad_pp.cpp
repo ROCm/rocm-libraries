@@ -716,16 +716,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b,
     V n_ch = e.mul(n_c_tiles, n_k_tiles);
     V lin = rocke_b_block_id_x(b);
     V n_blocks = e.mul(n_ch, split);
-    V xcd = e.mod(lin, num_xcds);
-    V pos = e.div(lin, num_xcds);
-    V per = e.div(n_blocks, num_xcds);
-    V rem = e.mod(n_blocks, num_xcds);
-    {
-        V l_1 = e.mul(xcd, per);
-        V l_2 = e.smin(xcd, rem);
-        V l_3 = e.add(l_1, l_2);
-        lin = e.add(l_3, pos);
-    }
+    lin = rocke_dnchw::xcd_remap(b, lin, n_blocks, num_xcds);
     V ch_tile = e.mod(lin, n_ch);
     V z = e.div(lin, n_ch);
     V c_tile = e.mod(ch_tile, n_c_tiles);

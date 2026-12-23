@@ -330,6 +330,25 @@ inline bool nchw_wgrad_arch_check(const char* arch, char* reason, size_t reason_
     return false;
 }
 
+/* xcd_remap (conv_direct_nchw_wgrad.py): the logical block id of dispatch id
+ * `lin` in an `n_blocks` 1-D grid dealt round-robin over `xcds` XCDs (the
+ * num_xcds kernarg). XCD x gets n_blocks / xcds ids plus one tail id when
+ * x < n_blocks % xcds and is handed the contiguous logical run after those of
+ * XCDs 0..x-1: a bijection on [0, n_blocks). Shared by the dense and pp native
+ * wgrad builders; emits Python's ops in Python's order. */
+inline rocke_dwg::V
+    xcd_remap(rocke_ir_builder_t* b, rocke_dwg::V lin, rocke_dwg::V n_blocks, rocke_dwg::V xcds)
+{
+    rocke_dwg::V xcd = rocke_b_mod(b, lin, xcds);
+    rocke_dwg::V pos = rocke_b_div(b, lin, xcds);
+    rocke_dwg::V per_x = rocke_b_div(b, n_blocks, xcds);
+    rocke_dwg::V rem = rocke_b_mod(b, n_blocks, xcds);
+    rocke_dwg::V run = rocke_b_mul(b, xcd, per_x);
+    rocke_dwg::V tail = rocke_b_smin(b, xcd, rem);
+    rocke_dwg::V start = rocke_b_add(b, run, tail);
+    return rocke_b_add(b, start, pos);
+}
+
 /* K32Mfma: the 16 x 16 x 32 16-bit MFMA of the native-NCHW wgrad kernels.
  *
  * v_mfma_f32_16x16x32_{f16,bf16} where the arch has it (gfx950); else (gfx942)
