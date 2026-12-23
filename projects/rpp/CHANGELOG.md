@@ -11,6 +11,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - Support for gfx1251
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
+- F16 and I8 support for `rppt_flip_voxel`, on both backends.
 
 ### Changed
 
@@ -39,6 +40,8 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 - HIP `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to the image range, like HOST.
 - `rppt_pixelate` no longer uses `intermediateScratchBufferPtr`, which may now be null, and no longer blocks the host on HIP.
+- HOST `rppt_add_scalar`, `rppt_subtract_scalar`, `rppt_multiply_scalar`, `rppt_fused_multiply_add_scalar` and `rppt_flip_voxel` now split a single volume's rows across the handle's threads. Batches still run one volume per thread.
+- The same five voxel ops clip their ROIs to the volume, and a null ROI tensor means the full volume. They return `RPP_ERROR_INVALID_ARGUMENTS` for a null parameter tensor. The scalar ops return `RPP_ERROR_INVALID_DST_CHANNELS` when source and destination channel counts differ. `rppt_flip_voxel` returns `RPP_ERROR_INVALID_SRC_CHANNELS` or `RPP_ERROR_INVALID_DST_CHANNELS` when the channel count is not 1 or 3, and `RPP_ERROR_LAYOUT_MISMATCH` when source and destination layouts differ.
 
 ### Resolved issues
 
@@ -73,6 +76,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` no longer convert the caller's ROI buffer in place, and HIP `rppt_resize` no longer reads outside a partial ROI with the bicubic, Lanczos, Gaussian and triangular filters.
 - `rppt_lens_correction` no longer converts the caller's LTRB ROI buffer to XYWH in place on HIP, and HOST now computes its remap tables for the whole ROI when it is given as LTRB.
 - `rppt_pixelate` now pixelates the ROI correctly when it is partial or given as LTRB.
+- `rppt_flip_voxel` no longer ignores the ROI's depth offset on a HOST depth flip, and HIP no longer reads an `LTFRBB` ROI as `XYZWHD`.
+- HIP `rppt_flip_voxel` and the voxel scalar ops no longer write past the ROI width at the end of each row, and handle 1-channel NDHWC tensors.
+- HOST voxel scalar ops with NCDHW data now step destination channels by the destination's stride.
 
 ### Removed
 
