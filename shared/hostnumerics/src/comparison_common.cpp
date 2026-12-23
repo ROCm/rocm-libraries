@@ -65,16 +65,16 @@ ComponentResult compareComponent(double observed, double expected, const Compari
         expected == 0.0 ? (result.difference == 0.0 ? 0.0 : std::numeric_limits<double>::infinity())
                         : result.difference / std::abs(expected);
     if (!realDifference && options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32) {
-        result.close = valuesCloseFast(observed, expected, options);
+        result.close = floatingValuesClose<float>(observed, expected, options);
     } else {
         const double comparedDifference =
             options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32
                 ? static_cast<float>(result.difference)
                 : result.difference;
-        result.close = result.difference == 0.0 || ((!realDifference || result.tolerance != 0.0) &&
-                                                    (options.strictElementwiseTolerance
-                                                         ? comparedDifference < result.tolerance
-                                                         : comparedDifference <= result.tolerance));
+        result.close =
+            result.difference == 0.0 || ((!realDifference || result.tolerance != 0.0) &&
+                                         withinTolerance(comparedDifference, result.tolerance,
+                                                         options.strictElementwiseTolerance));
     }
     return result;
 }
@@ -138,18 +138,17 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
         const float tolerance = elementwiseTolerance(
             observedMagnitude, std::hypot(expectedReal, expectedImaginary), options);
         result.tolerance = tolerance;
-        result.close = !zeroElementwiseTolerance(options) &&
-                       (!realDifference || tolerance != 0.0f) &&
-                       (options.strictElementwiseTolerance ? comparedDifference < tolerance
-                                                           : comparedDifference <= tolerance);
+        result.close =
+            !zeroElementwiseTolerance(options) && (!realDifference || tolerance != 0.0f) &&
+            withinTolerance(comparedDifference, tolerance, options.strictElementwiseTolerance);
     } else {
         const double observedMagnitude =
             options.elementwiseToleranceModel == ElementwiseToleranceModel::SymmetricUnitScaled
                 ? std::hypot(observed.real, observed.imaginary)
                 : 0.0;
         result.tolerance = elementwiseTolerance(observedMagnitude, expectedMagnitude, options);
-        result.close = options.strictElementwiseTolerance ? result.difference < result.tolerance
-                                                          : result.difference <= result.tolerance;
+        result.close = withinTolerance(result.difference, result.tolerance,
+                                       options.strictElementwiseTolerance);
     }
     return result;
 }

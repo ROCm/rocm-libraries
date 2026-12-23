@@ -191,30 +191,38 @@ size_t countTypedMismatches(const Tensor& observed, const Tensor& expected,
         });
     };
 
-    if (!options.equalNaNs && zeroElementwiseTolerance(options))
+    constexpr bool integral = isIntegralCategory(scalarTypeInfo(Tag::type).category);
+    if ((integral || !options.equalNaNs) && zeroElementwiseTolerance(options))
         return run(
             [](auto observedValue, auto expectedValue) { return observedValue == expectedValue; });
 
-    if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::FloatingPoint ||
-                  scalarTypeInfo(Tag::type).category == ScalarCategory::Complex) {
-        if (options.elementwiseToleranceModel == ElementwiseToleranceModel::ExpectedScaled &&
-            options.arithmeticPrecision == ComparisonArithmeticPrecision::Float64 &&
+    if constexpr (integral) {
+        return run([&](auto a, auto b) {
+            if (a == b) return true;
+            const auto tolerance =
+                elementwiseTolerance(integralMagnitude(a), integralMagnitude(b), options);
+            return withinTolerance(integralDifference(a, b), tolerance,
+                                   options.strictElementwiseTolerance);
+        });
+    } else {
+        // Hoist the two common client policies out of the inner loop.
+        using Model = ElementwiseToleranceModel;
+        const bool single = options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32;
+        if (!single && options.elementwiseToleranceModel == Model::ExpectedScaled &&
             !options.strictElementwiseTolerance)
-            return run([&options](auto observedValue, auto expectedValue) {
-                return valuesCloseExpectedDouble(observedValue, expectedValue, options);
+            return run([&](auto a, auto b) {
+                return floatingValuesClose<double>(a, b, options, Model::ExpectedScaled, false);
             });
-        if (options.elementwiseToleranceModel == ElementwiseToleranceModel::SymmetricUnitScaled &&
-            options.arithmeticPrecision == ComparisonArithmeticPrecision::Float32 &&
+        if (single && options.elementwiseToleranceModel == Model::SymmetricUnitScaled &&
             options.strictElementwiseTolerance)
-            return run([&options](auto observedValue, auto expectedValue) {
-                return valuesCloseFixed<float, ElementwiseToleranceModel::SymmetricUnitScaled,
-                                        true>(observedValue, expectedValue, options);
+            return run([&](auto a, auto b) {
+                return floatingValuesClose<float>(a, b, options, Model::SymmetricUnitScaled, true);
             });
+        return run([&](auto a, auto b) {
+            return single ? floatingValuesClose<float>(a, b, options)
+                          : floatingValuesClose<double>(a, b, options);
+        });
     }
-
-    return run([&options](auto observedValue, auto expectedValue) {
-        return valuesCloseFast(observedValue, expectedValue, options);
-    });
 }
 }  // namespace
 
