@@ -89,9 +89,9 @@ add_library(
 # Generation, reference operations, and comparison link core transitively.
 # Consumers needing only the tensor/scalar model can link hostnumerics-core.
 add_library(hostnumerics STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/activation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/arithmetic.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/block_dequantization.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/tensor_operations.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/comparison_accumulator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/comparison_common.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/comparison.cpp"

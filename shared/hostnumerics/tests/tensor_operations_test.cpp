@@ -189,14 +189,15 @@ void testTensorOperations() {
                 subtractionOutput.loadAs<float>({1}, truncateAndWrap) == 5.0f,
             "Tensor subtraction-into mismatch.");
 
-    bool rejectedBeforeAllocation = false;
-    try {
-        (void)multiply(x, Tensor(std::complex<double>(1.0, 1.0)), ScalarType::Float32,
-                       ScalarType::Float32, std::nullopt);
-    } catch (const std::runtime_error&) {
-        rejectedBeforeAllocation = true;
-    }
-    require(rejectedBeforeAllocation, "Tensor multiplication accepted an invalid coefficient.");
+    EXPECT_THROW((void)multiply(x, Tensor(std::complex<double>(1.0, 1.0)), ScalarType::Float32,
+                                ScalarType::Float32, std::nullopt),
+                 std::runtime_error);
+    const Tensor empty(ScalarType::Float32, Shape{0});
+    EXPECT_THROW((void)add(empty, empty, ScalarType::Float32, ScalarType::Count, std::nullopt),
+                 std::runtime_error);
+    EXPECT_THROW((void)activate(empty, ReluActivation{}, ScalarType::Count, ScalarType::Float32,
+                                std::nullopt),
+                 std::runtime_error);
 
     const Tensor activationInput =
         Tensor::copyNativeValues<float>(Shape{4}, std::array<float, 4>{-2.0f, -0.5f, 0.0f, 2.0f});

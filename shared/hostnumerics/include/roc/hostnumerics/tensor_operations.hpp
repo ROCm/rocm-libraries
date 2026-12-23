@@ -44,6 +44,12 @@ Tensor multiply(Number value, const Tensor& tensor) {
     return value * tensor;
 }
 
+// Explicit add, subtract and multiply load both operands in the native computation
+// type. Float16 and BFloat16 use Float32 arithmetic and round the result to the
+// requested compute type before storing it. For example, 1 + 2^-11 with Float16
+// computation and Float32 output stores 1. Float32 computation stores 1 + 2^-11.
+// The Into forms write only the selected elements. A destination can alias an
+// operand with the same storage mapping.
 Tensor add(const Tensor& left, const Tensor& right, ScalarType outputType, ScalarType computeType,
            std::optional<Layout> outputLayout);
 void addInto(const Tensor& left, const Tensor& right, Tensor output, ScalarType computeType,
