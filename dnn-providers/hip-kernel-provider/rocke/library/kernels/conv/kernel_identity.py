@@ -485,7 +485,8 @@ def _out_nchw_fits(identity: KernelIdentity, problem: object) -> tuple[bool, str
     elif identity.direction == "dgrad" and identity.patch:
         # Patch dgrad: out_nchw is the filter width X == sW; a store is 8 // X
         # patch positions of one image row, whose dX row is then whole. The
-        # kernel launches on the fold by X (X == sW == 1 there).
+        # kernel launches on the fold by X (X == sW == 1 there) and reads the
+        # filter in place as KCYX (the host stages no NCHW filter for it).
         if fold != v or int(problem.X) != 1 or int(problem.sW) != 1:
             return False, (
                 f"patch NCHW-output dgrad launches on the problem folded by "
