@@ -107,6 +107,26 @@ SelectedOutputBlockPlan planSelectedOutputBlocks(const GemmInvocation& invocatio
     return plan;
 }
 
+template <typename T, typename AccumulateProduct>
+void accumulateRow(std::span<T> output, std::span<const T> left, std::span<const T> right,
+                   const AccumulateProduct& accumulateProduct) {
+    const auto update = [&](std::span<T> sums) {
+        for (size_t reduction = 0; reduction < left.size(); ++reduction)
+            for (size_t column = 0; column < sums.size(); ++column)
+                accumulateProduct(sums[column], left[reduction],
+                                  right[reduction * sums.size() + column]);
+    };
+    if (output.size() == outputBlockColumns) {
+        // A fixed, non-aliasing row lets the compiler keep the sums in registers across K.
+        std::array<T, outputBlockColumns> sums;
+        std::copy_n(output.begin(), outputBlockColumns, sums.begin());
+        update(sums);
+        std::copy(sums.begin(), sums.end(), output.begin());
+    } else {
+        update(output);
+    }
+}
+
 template <typename Accumulator, bool QuantizeAccumulator>
 GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
     using namespace detail;
@@ -142,6 +162,12 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
     const auto add = [&](Accumulator left, Accumulator right) {
         if constexpr (QuantizeAccumulator) return roundAccumulator(wrappingAdd(left, right));
         return wrappingAdd(left, right);
+    };
+    const auto accumulateProduct = [&](Accumulator& sum, Accumulator left, Accumulator right) {
+        if constexpr (needsExplicitArithmetic)
+            sum = add(sum, multiply(left, right));
+        else
+            sum += left * right;
     };
     const RuntimeMatrixWriter<Accumulator> output(problem.d);
     std::optional<BlockScaleReader<Accumulator>> blockScaleA;
@@ -210,7 +236,7 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         const size_t columns = std::min(outputBlockColumns, n - columnBase);
         const size_t accumulatorElements = rows * columns;
         const size_t maximumReductions = std::min(reductionBlockElements, k);
-        const size_t aBlockElements = rows * maximumReductions;
+        const size_t aBlockElements = columns == 1 ? rows : rows * maximumReductions;
         const size_t bBlockElements = maximumReductions * columns;
         const size_t partialElements = hasBlockScale ? accumulatorElements : 0;
         // Reuse one buffer per worker so a matrix with many output tiles does not allocate for
@@ -225,23 +251,22 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
 
         const auto accumulateTile = [&](std::span<Accumulator> destination, size_t reductionBase,
                                         size_t reductions) {
-            a.loadBlock(rowBase, reductionBase, rows, reductions, aBlock, multiply);
             b.loadBlock(reductionBase, columnBase, reductions, columns, bBlock, multiply);
-
-            for (size_t row = 0; row < rows; ++row) {
+            if (columns == 1) {
+                // With a single output column, adjacent rows are the independent sums.
                 for (size_t reduction = 0; reduction < reductions; ++reduction) {
-                    const Accumulator aValue = aBlock[row * reductions + reduction];
-                    for (size_t column = 0; column < columns; ++column) {
-                        if constexpr (needsExplicitArithmetic)
-                            destination[row * columns + column] =
-                                add(destination[row * columns + column],
-                                    multiply(aValue, bBlock[reduction * columns + column]));
-                        else
-                            destination[row * columns + column] +=
-                                aValue * bBlock[reduction * columns + column];
-                    }
+                    a.loadBlock(rowBase, reductionBase + reduction, rows, 1, aBlock, multiply);
+                    const Accumulator bValue = bBlock[reduction];
+                    for (size_t row = 0; row < rows; ++row)
+                        accumulateProduct(destination[row], aBlock[row], bValue);
                 }
+                return;
             }
+            a.loadBlock(rowBase, reductionBase, rows, reductions, aBlock, multiply);
+            for (size_t row = 0; row < rows; ++row)
+                accumulateRow<Accumulator>(destination.subspan(row * columns, columns),
+                                           aBlock.subspan(row * reductions, reductions), bBlock,
+                                           accumulateProduct);
         };
 
         if (!hasBlockScale) {
@@ -266,16 +291,9 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
                     const Accumulator aScale =
                         blockScaleA ? (*blockScaleA)(rowBase + row, begin) : Accumulator(1);
                     for (size_t column = 0; column < columns; ++column) {
-                        if constexpr (needsExplicitArithmetic) {
-                            const Accumulator scale = multiply(aScale, bScales[column]);
-                            accumulator[row * columns + column] =
-                                add(accumulator[row * columns + column],
-                                    multiply(partial[row * columns + column], scale));
-                        } else {
-                            const Accumulator scale = aScale * bScales[column];
-                            accumulator[row * columns + column] +=
-                                partial[row * columns + column] * scale;
-                        }
+                        const size_t index = row * columns + column;
+                        accumulateProduct(accumulator[index], partial[index],
+                                          multiply(aScale, bScales[column]));
                     }
                 }
             });
@@ -298,24 +316,24 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         }
     };
 
-    const bool parallelOutput = detail::hasProvablyIndependentElements(problem.d);
-    const size_t reductionWork = k;
+    // Validation proved distinct element offsets. Packed elements can still share a byte.
+    const bool parallelOutput = !scalarTypeInfo(problem.d.type()).isPacked();
     if (fullOutput) {
         const size_t rowBlockCount = detail::ceilDivide(m, outputBlockRows);
         const size_t columnBlockCount = detail::ceilDivide(n, outputBlockColumns);
         const size_t blockCount = rowBlockCount * columnBlockCount;
         outputElementsCovered = m * n;
         detail::forEachParallelIndex(
-            blockCount, detail::saturatedProduct(outputElementsCovered, reductionWork),
-            parallelOutput, 1'000'000, [&](size_t block) {
+            blockCount, detail::saturatedProduct(outputElementsCovered, k), parallelOutput,
+            1'000'000, [&](size_t block) {
                 const size_t rowBase = (block / columnBlockCount) * outputBlockRows;
                 const size_t columnBase = (block % columnBlockCount) * outputBlockColumns;
                 executeBlock(rowBase, columnBase, true, {});
             });
     } else {
         const std::span<const SelectedOutputLocation> selectedOutputs(selectedPlan->locations);
-        const size_t selectedWork = detail::saturatedProduct(selectedOutputs.size(), reductionWork);
-        const size_t blockedWork = detail::saturatedProduct(outputElementsCovered, reductionWork);
+        const size_t selectedWork = detail::saturatedProduct(selectedOutputs.size(), k);
+        const size_t blockedWork = detail::saturatedProduct(outputElementsCovered, k);
         constexpr size_t minimumSelectedWorkPerThread = 16'384;
         const size_t selectedThreads = static_cast<size_t>(
             detail::operationThreadCount(selectedWork, minimumSelectedWorkPerThread));
