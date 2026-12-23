@@ -413,6 +413,18 @@ bool rocke_attention_dense_validate_paged_launch(const rocke_attention_dense_spe
                                                  char* reason,
                                                  size_t reason_cap);
 
+/* Elements one thread loads, dequantises and stores per fp8 KV sync chunk.
+ * Mirrors FP8_KV_CHUNK_ELEMS in library/kernels/common/_attention_fp8_kv_load.py. */
+#define ROCKE_ATTENTION_DENSE_FP8_KV_CHUNK_ELEMS 8
+
+/* Chunks one thread owns for a block_n x head_size fp8 KV tile, mirroring
+ * fp8_kv_chunks_per_thread in library/kernels/common/_attention_fp8_kv_load.py.
+ * Writes the positive chunk count to *out_chunks (if non-NULL) and returns
+ * true when block_n * head_size is a positive multiple of threads * 8;
+ * otherwise formats Python's ValueError text into reason and returns false. */
+bool rocke_attention_dense_fp8_kv_chunks_per_thread(
+    int block_n, int head_size, int threads, int* out_chunks, char* reason, size_t reason_cap);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

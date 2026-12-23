@@ -276,6 +276,8 @@
   {"spec":{"kv_storage_dtype":"fp8e4m3"},"arch":"gfx942","expect":{"valid":true,"supports":false}},
   {"spec":{"kv_storage_dtype":"fp8e4m3","persistent":true,"num_persistent":304},"arch":"gfx942","expect":{"valid":false,"supports":false}},
   {"spec":{"kv_storage_dtype":"fp8e4m3","paged":true,"block_size":16,"num_kv_blocks":64},"arch":"gfx942","expect":{"valid":false,"supports":false}},
+  {"spec":{"kv_storage_dtype":"fp8e4m3","ragged":true},"arch":"gfx942","expect":{"valid":false,"supports":false}},
+  {"spec":{"kv_storage_dtype":"fp8e4m3","varlen":true},"arch":"gfx942","expect":{"valid":false,"supports":false}},
   {"spec":{"head_size":64,"kv_storage_dtype":"fp8e4m3","use_sinks":true},"arch":"gfx942","expect":{"valid":true,"supports":false}},
   {"spec":{"head_size":64,"kv_storage_dtype":"fp8e4m3","use_additive_bias":true},"arch":"gfx942","expect":{"valid":true,"supports":false}},
   {"spec":{"head_size":64,"block_n":32,"block_m":512,"kv_storage_dtype":"fp8e4m3"},"arch":"gfx942","expect":{"valid":true,"supports":false}},
@@ -480,5 +482,5 @@
   {"spec":{"persistent":true,"num_persistent":304},"arch":"gfx942","expect":{"valid":true,"supports":true,"resolved_use_cfvst":true,"resolved_v_row_pad":0,"resolved_use_v_swizzle":true,"resolved_use_exp2_fast":true,"resolved_use_bias_x4":false,"resolved_waves_per_eu":2,"resolved_persist_decode":"bt_hkv_minor","resolved_nonpersist_decode":"bt_hkv_minor","runtime_shape":true,"reads_strides":true,"bf16_cfvst_supported":true,"lds_row_stride":136,"k_group_pad_active":false,"k_group_stride":136,"lds_bytes":33792,"grid":[304,1,1],"block":[512,1,1],"runtime_args_ok":true}},
   {"spec":{"lds_num_buffers":2,"persistent":true},"arch":"gfx942","expect":{"valid":true,"supports":true,"resolved_use_cfvst":true,"resolved_v_row_pad":0,"resolved_use_v_swizzle":true,"resolved_use_exp2_fast":true,"resolved_use_bias_x4":false,"resolved_waves_per_eu":2,"resolved_persist_decode":"bt_hkv_minor","resolved_nonpersist_decode":"bt_hkv_minor","runtime_shape":true,"reads_strides":false,"bf16_cfvst_supported":true,"lds_row_stride":136,"k_group_pad_active":false,"k_group_stride":136,"lds_bytes":51200,"grid":[256,1,1],"block":[512,1,1],"runtime_args_ok":true}}
  ],
- "fingerprint": "bab19bc2b0e752f18c69fc415048bb617ecbe34321a174838e0873fe21e110f2"
+ "fingerprint": "194a43441237dba1ac3262bcc85d003be1bbf850d70e5f742152452d242faa57"
 }

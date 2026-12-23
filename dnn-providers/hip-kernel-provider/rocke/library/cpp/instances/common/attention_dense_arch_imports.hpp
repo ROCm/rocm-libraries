@@ -14,6 +14,8 @@ using rocke_dense_common::DecodeRuntime;
 using rocke_dense_common::emit_o_store;
 using rocke_dense_common::emit_segment_store;
 using rocke_dense_common::FastDivPair;
+using rocke_dense_common::Fp8KvLoadArgs;
+using rocke_dense_common::issue_fp8_kv_dequant_tile_load;
 using rocke_dense_common::LdsDmaDwords;
 using rocke_dense_common::log2e;
 using rocke_dense_common::max_block_n;

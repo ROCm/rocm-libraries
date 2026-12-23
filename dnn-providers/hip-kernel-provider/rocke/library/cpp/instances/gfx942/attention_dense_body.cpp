@@ -717,29 +717,22 @@ struct Body
         auto sync_fp8_load = [&](V ptr, V lds, V scale_p, V tile_key0, int packed_group) {
             V buf_val = c(0);
             V seqlen_kv_val = runtime_shape ? rt.seqlen_kv : c(Skv);
-            assert((BN * D) % (THREADS * 8) == 0);
-            const int chunks = (BN * D) / (THREADS * 8);
-            for(int it = 0; it < chunks; ++it)
-            {
-                V e0 = DENSE_OP(mul, DENSE_OP(add, c(it * THREADS), tid), c(8));
-                V key = DENSE_OP(div, e0, c(D));
-                V d0 = DENSE_OP(mod, e0, c(D));
-                V kv_row = rocke_b_add(b, tile_key0, key);
-                kv_row = DENSE_OP(select, DENSE_OP(cmp_lt, kv_row, seqlen_kv_val), kv_row, c(0));
-                V addr
-                    = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), d0);
-                V raw = rocke_b_global_load_vN(b, ptr, addr, kv_dtype, 8, 0);
-                V deq = rocke_dequant_fp8x8_to_dtype(b, raw, scale_p, dtype);
-                V row = key, col = d0;
-                if(packed_group > 1)
-                {
-                    row = DENSE_OP(div, key, c(packed_group));
-                    col = DENSE_OP(
-                        add, DENSE_OP(mul, DENSE_OP(mod, key, c(packed_group)), c(D)), d0);
-                }
-                V idx[] = {buf_val, row, col};
-                rocke_b_smem_store_vN(b, lds, idx, 3, deq, 8);
-            }
+            issue_fp8_kv_dequant_tile_load(b,
+                                           {.ptr = ptr,
+                                            .lds = lds,
+                                            .buf_val = buf_val,
+                                            .tile_key0 = tile_key0,
+                                            .scale = scale_p,
+                                            .kv_base = k_base,
+                                            .kv_row_stride = [&]() { return stride_k(); },
+                                            .seqlen_kv = seqlen_kv_val,
+                                            .tid = tid,
+                                            .threads = THREADS,
+                                            .block_n = BN,
+                                            .head_size = D,
+                                            .kv_dtype = kv_dtype,
+                                            .dtype = dtype,
+                                            .packed_group = packed_group});
         };
 
         auto load_tile = [&](V tile_idx) {

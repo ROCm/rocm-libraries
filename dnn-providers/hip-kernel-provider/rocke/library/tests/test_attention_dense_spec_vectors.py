@@ -1748,6 +1748,8 @@ def _gfx942_manual_cases():
             block_size=16,
             num_kv_blocks=64,
         ),
+        dict(kv_storage_dtype="fp8e4m3", ragged=True),
+        dict(kv_storage_dtype="fp8e4m3", varlen=True),
         dict(head_size=64, kv_storage_dtype="fp8e4m3", use_sinks=True),
         dict(head_size=64, kv_storage_dtype="fp8e4m3", use_additive_bias=True),
         dict(head_size=64, block_n=32, block_m=512, kv_storage_dtype="fp8e4m3"),

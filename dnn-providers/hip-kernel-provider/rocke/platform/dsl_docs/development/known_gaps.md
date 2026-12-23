@@ -328,6 +328,7 @@ selector check.
 follow-up).
 **Scope recorded:** 2026-12-15. Selector sign-off requires the decision parity
 check above; builder parity alone does not close this gap.
+
 **Matched support-extension backlog:** gfx942 varlen and ragged partial tiles,
 gfx942 bottom-right causal with a sliding window, bias with paging or KV splitting
 on either architecture, gfx942 bias with the KDB/VPF pipeline, and forced CFVST on

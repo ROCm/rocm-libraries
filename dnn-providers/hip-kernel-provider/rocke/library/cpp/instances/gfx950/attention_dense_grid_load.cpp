@@ -1,7 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
-#include "rocke/helper_rocke.helpers.attention.h"
 #include <cassert>
 
 namespace rocke_dense_gfx950::grid
@@ -140,33 +139,26 @@ void Grid::load_tile(V buf_val, V tile_idx)
     if(KV_FP8)
     {
         const int threads = WAVES * 64;
-        assert((BN * D) % (threads * 8) == 0);
-        auto sync_load = [&](V ptr, V lds, V scale_p, bool packed_k) {
-            for(int it = 0; it < (BN * D) / (threads * 8); ++it)
-            {
-                V e0 = DENSE_OP(mul, DENSE_OP(add, c(it * threads), tid), c(8));
-                V key = DENSE_OP(div, e0, c(D));
-                V d0 = DENSE_OP(mod, e0, c(D));
-                // The over-prefetched final tile uses unbounded global loads.
-                // Redirect those keys to a valid row before computing the address.
-                V kv_row = rocke_b_add(b, tk0, key);
-                kv_row = DENSE_OP(select, DENSE_OP(cmp_lt, kv_row, seqlen_kv_p), kv_row, c(0));
-                V addr
-                    = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), d0);
-                V raw = rocke_b_global_load_vN(b, ptr, addr, kv_dtype, 8, 0);
-                V deq = rocke_dequant_fp8x8_to_dtype(b, raw, scale_p, dtype);
-                V row = key, col = d0;
-                if(packed_k)
-                {
-                    row = DENSE_OP(div, key, c(K_GROUP));
-                    col = DENSE_OP(add, DENSE_OP(mul, DENSE_OP(mod, key, c(K_GROUP)), c(D)), d0);
-                }
-                V idx[] = {buf_val, row, col};
-                rocke_b_smem_store_vN(b, lds, idx, 3, deq, 8);
-            }
+        auto sync_load = [&](V ptr, V lds, V scale_p, int packed_group) {
+            issue_fp8_kv_dequant_tile_load(b,
+                                           {.ptr = ptr,
+                                            .lds = lds,
+                                            .buf_val = buf_val,
+                                            .tile_key0 = tk0,
+                                            .scale = scale_p,
+                                            .kv_base = k_base,
+                                            .kv_row_stride = [&]() { return stride_k(); },
+                                            .seqlen_kv = seqlen_kv_p,
+                                            .tid = tid,
+                                            .threads = threads,
+                                            .block_n = BN,
+                                            .head_size = D,
+                                            .kv_dtype = kv_dtype,
+                                            .dtype = dtype,
+                                            .packed_group = packed_group});
         };
-        sync_load(k, K_lds, k_scale, K_GROUP > 1);
-        sync_load(v, V_lds, v_scale, false);
+        sync_load(k, K_lds, k_scale, K_GROUP);
+        sync_load(v, V_lds, v_scale, 1);
         rocke_b_s_waitcnt(b, -1, 0, -1);
         return;
     }

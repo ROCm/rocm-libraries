@@ -272,6 +272,31 @@ void check_dense_grid_and_block()
         }
     }
 }
+
+void check_fp8_kv_chunks_per_thread()
+{
+    int chunks = -1;
+    char reason[256] = {};
+    CHECK(
+        rocke_attention_dense_fp8_kv_chunks_per_thread(64, 64, 256, &chunks, reason, sizeof(reason))
+        && chunks == 2 && reason[0] == '\0');
+    CHECK(rocke_attention_dense_fp8_kv_chunks_per_thread(
+              64, 128, 512, &chunks, reason, sizeof(reason))
+          && chunks == 2 && reason[0] == '\0');
+    CHECK(rocke_attention_dense_fp8_kv_chunks_per_thread(64, 64, 256, nullptr, nullptr, 0));
+    chunks = 99;
+    CHECK(!rocke_attention_dense_fp8_kv_chunks_per_thread(
+        32, 64, 1024, &chunks, reason, sizeof(reason)));
+    CHECK(chunks == 0);
+    CHECK(std::string(reason)
+          == "fp8 KV sync loader: block_n*head_size=2048 must be divisible by "
+             "threads*8=8192 (block_n=32, head_size=64, threads=1024); a tail chunk "
+             "would need a bounds guard the loader does not emit");
+    CHECK(!rocke_attention_dense_fp8_kv_chunks_per_thread(
+        0, 64, 256, &chunks, reason, sizeof(reason)));
+    CHECK(!rocke_attention_dense_fp8_kv_chunks_per_thread(
+        64, 64, 0, &chunks, reason, sizeof(reason)));
+}
 } // namespace
 
 int main()
@@ -283,6 +308,7 @@ int main()
     check_c32_mapping();
     check_c32_mapping_values();
     check_dense_grid_and_block();
+    check_fp8_kv_chunks_per_thread();
     if(failures)
     {
         std::fprintf(stderr, "rocke_attention_dense_helpers: %d failures\n", failures);

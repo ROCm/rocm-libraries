@@ -1684,3 +1684,32 @@ bool abi_runtime_args(const abi_t& abi,
     return true;
 }
 } // namespace rocke_dense_detail
+
+bool rocke_attention_dense_fp8_kv_chunks_per_thread(
+    int block_n, int head_size, int threads, int* out_chunks, char* reason, size_t reason_cap)
+{
+    const int64_t total = static_cast<int64_t>(block_n) * static_cast<int64_t>(head_size);
+    const int64_t stride = static_cast<int64_t>(threads) * ROCKE_ATTENTION_DENSE_FP8_KV_CHUNK_ELEMS;
+    if(block_n <= 0 || head_size <= 0 || threads <= 0 || total % stride != 0
+       || total / stride > INT_MAX)
+    {
+        if(out_chunks != NULL)
+            *out_chunks = 0;
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "fp8 KV sync loader: block_n*head_size=%lld must be divisible by "
+                        "threads*%d=%lld (block_n=%d, head_size=%d, threads=%d); a tail chunk "
+                        "would need a bounds guard the loader does not emit",
+                        static_cast<long long>(total),
+                        ROCKE_ATTENTION_DENSE_FP8_KV_CHUNK_ELEMS,
+                        static_cast<long long>(stride),
+                        block_n,
+                        head_size,
+                        threads);
+    }
+    if(out_chunks != NULL)
+        *out_chunks = static_cast<int>(total / stride);
+    if(reason != NULL && reason_cap > 0)
+        reason[0] = '\0';
+    return true;
+}

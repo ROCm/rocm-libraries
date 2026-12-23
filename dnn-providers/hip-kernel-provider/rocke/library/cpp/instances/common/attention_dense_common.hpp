@@ -6,6 +6,7 @@
 #include "rocke/instance_attention_dense_spec.h"
 #include "rocke/ir.h"
 #include <array>
+#include <functional>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -120,5 +121,29 @@ std::pair<V, V> paged_seq_setup(Builder* b, V bt, V kv_lens, V bt_stride, int bl
 V paged_wave_row_base(
     Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
 V paged_kv_row(Builder* b, V row_base, V key, int block_size);
+
+// Shared fp8 KV sync-dequant tile loader mirroring
+// library/kernels/common/_attention_fp8_kv_load.py::issue_fp8_kv_dequant_tile_load.
+// kv_row_stride is invoked once per chunk to preserve runtime-shape cache-key
+// invariance and byte-identical emission order.
+struct Fp8KvLoadArgs
+{
+    V ptr = nullptr;
+    V lds = nullptr;
+    V buf_val = nullptr;
+    V tile_key0 = nullptr;
+    V scale = nullptr;
+    V kv_base = nullptr;
+    std::function<V()> kv_row_stride;
+    V seqlen_kv = nullptr;
+    V tid = nullptr;
+    int threads = 0;
+    int block_n = 0;
+    int head_size = 0;
+    Type kv_dtype = nullptr;
+    Type dtype = nullptr;
+    int packed_group = 1;
+};
+void issue_fp8_kv_dequant_tile_load(Builder* b, const Fp8KvLoadArgs& args);
 } // namespace rocke_dense_common
 #endif

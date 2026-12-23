@@ -839,22 +839,14 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
 
     if(s->kv_storage_dtype != NULL)
     {
-        const int threads = waves * 64;
-        const int total = b.block_n * b.head_size;
-        const int stride = threads * 8;
-        if(total % stride != 0)
+        char chunk_err[256];
+        if(!rocke_attention_dense_fp8_kv_chunks_per_thread(
+               b.block_n, b.head_size, waves * 64, NULL, chunk_err, sizeof(chunk_err)))
             ROCKE_SPEC_FAIL(reason,
                             cap,
-                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV sync loader: "
-                            "block_n*head_size=%d must be divisible by threads*8=%d "
-                            "(block_n=%d, head_size=%d, threads=%d); a tail chunk would need a "
-                            "bounds guard the loader does not emit (block_m=%d); the loader emits "
-                            "no tail guard",
-                            total,
-                            stride,
-                            b.block_n,
-                            b.head_size,
-                            threads,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: %s (block_m=%d); the "
+                            "loader emits no tail guard",
+                            chunk_err,
                             b.block_m);
         if(cfvst)
             ROCKE_SPEC_FAIL(reason,
