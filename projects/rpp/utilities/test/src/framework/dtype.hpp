@@ -79,11 +79,11 @@ inline std::size_t dtype_size(DType d) {
 }
 
 inline int channels_of(Layout l) {
-    return l == Layout::PLN1 ? 1 : 3;
+    return (l == Layout::PLN1 || l == Layout::PKD1) ? 1 : 3;
 }
 
 inline RpptLayout to_rpp_layout(Layout l) {
-    return l == Layout::PKD3 ? NHWC : NCHW;
+    return (l == Layout::PKD3 || l == Layout::PKD1) ? NHWC : NCHW;
 }
 
 // ---- DType -> C++ storage type --------------------------------------------

@@ -2590,6 +2590,16 @@
              false,
              "IF_GLOBALLoad"},
 
+                                    {"GlobalLoadB128",
+             "GlobalLoadB128",
+             2,
+             true,
+             "Memory Memory",
+             false,
+             false,
+             false,
+             "IF_GLOBALLoad"},
+
                                     {"GlobalStoreB32",
              "GlobalStoreB32",
              3,

@@ -5,6 +5,55 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Optimized
+
+* Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
+
+  Double-precision only:
+  * 10752
+  * 11200
+  * 12288
+  * 16384
+  * 16807
+  * 18816
+  * 19200
+  * 20480
+
+  Single-precision only:
+  * 21504
+  * 21952
+  * 23232
+  * 24000
+  * 24576
+  * 28672
+  * 32768
+  * 36864
+  * 40000
+
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
+* Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
+  batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
+* Fixed `rocfft_plan_create` failures when the same SPIR-V module was given as both the load and the
+  store JIT callback, for transforms that run the load and store callbacks in the same kernel.
+* Fixed `rocfft_plan_create` hanging for extremely large transform lengths that require the Bluestein algorithm.
+* Fixed `rocfft_plan_create` accepting lengths, batch, strides or distances for which the size in bytes of an input
+  or output buffer (or of a field brick's buffer) cannot be represented. It now returns
+  `rocfft_status_invalid_arg_value`.
+* Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
+  and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
+
+### Known issues
+
+* Very large real-to-complex and complex-to-real transforms (for example, a 1D real transform of
+  length 49152 with batch 688297) can still fail in `rocfft_execute`, because some of their
+  internal kernels can exceed 2^32 work items in one grid dimension.
+
 ## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added

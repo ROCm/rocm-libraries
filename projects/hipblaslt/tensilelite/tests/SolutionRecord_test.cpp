@@ -222,6 +222,7 @@ namespace
         add("sizeMapping.HalfPLR", jsonNumber(size.HalfPLR));
         add("sizeMapping.PrefetchGL2", jsonNumber(size.PrefetchGL2));
         add("sizeMapping.TDMInst", jsonNumber(size.TDMInst));
+        add("sizeMapping.TDMFuse", jsonNumber(size.TDMFuse));
         add("sizeMapping.Multicast", jsonNumber(size.Multicast));
 
         auto const& args = solution.internalArgsSupport;
@@ -235,11 +236,13 @@ namespace
         // InternalArgsSupport.state() names the probe only when it is set.
         if(args.occupancyProbe)
             add("internalArgsSupport.occupancyProbe", jsonBool(args.occupancyProbe));
-        // Likewise the arrival fixup.
+        // Likewise the StreamK arrival fixup and dynamic parallel reduction.
         if(args.arrivalFixup)
             add("internalArgsSupport.arrivalFixup", jsonBool(args.arrivalFixup));
         if(args.dynamicUnevenParts)
             add("internalArgsSupport.dynamicUnevenParts", jsonBool(args.dynamicUnevenParts));
+        if(args.dynamicParallel)
+            add("internalArgsSupport.dynamicParallel", jsonBool(args.dynamicParallel));
         add("internalArgsSupport.useUniversalArgs", jsonBool(args.useUniversalArgs));
         add("internalArgsSupport.useSFC", jsonBool(args.useSFC));
 

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -108,6 +109,88 @@ namespace hiptensor
             space += (lengths[i] - 1) * strides[i];
         }
         return space;
+    }
+
+    // Whether the elements of a tensor fill one contiguous range of memory from its base: ordered
+    // by stride, each mode of extent greater than one starts where the previous ones end. Packed
+    // strides in any mode order are contiguous; padded strides, or strides that make elements
+    // overlap (e.g. a zero stride), are not. Returns false when lengths and strides disagree in
+    // size.
+    template <typename T>
+    static inline bool elementsAreContiguous(std::vector<T> const& lengths,
+                                             std::vector<T> const& strides)
+    {
+        if(strides.size() != lengths.size())
+        {
+            return false;
+        }
+
+        std::vector<std::size_t> order(lengths.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::stable_sort(
+            order.begin(), order.end(), [&](auto a, auto b) { return strides[a] < strides[b]; });
+
+        T expected = 1;
+        for(auto d : order)
+        {
+            if(lengths[d] == 1)
+            {
+                continue;
+            }
+            if(strides[d] != expected)
+            {
+                return false;
+            }
+            expected *= lengths[d];
+        }
+        return true;
+    }
+
+    // Tells whether an input tensor can share its buffer with the output. A kernel reads the input
+    // while it writes the output, so each element must be read and written at the same offset, or
+    // the input is overwritten before it is read.
+    // True when every mode of the output has the same stride in the input. The stride of a mode of
+    // extent 1 is not compared, because it moves no element. An input without modes takes the
+    // output's modes in the output's order. False when modes, lengths and strides disagree in size.
+    template <typename T>
+    static inline bool hasSameLayout(std::vector<int32_t> const& modesIn,
+                                     std::vector<T> const&       stridesIn,
+                                     std::vector<int32_t> const& modesOut,
+                                     std::vector<T> const&       lengthsOut,
+                                     std::vector<T> const&       stridesOut)
+    {
+        auto const& modes = modesIn.empty() ? modesOut : modesIn;
+        if(stridesIn.size() != modes.size() || stridesOut.size() != modesOut.size()
+           || lengthsOut.size() != modesOut.size())
+        {
+            return false;
+        }
+        for(std::size_t i = 0; i < modesOut.size(); i++)
+        {
+            auto it = std::find(modes.cbegin(), modes.cend(), modesOut[i]);
+            if(it == modes.cend())
+            {
+                return false;
+            }
+            if(lengthsOut[i] != 1 && stridesIn[std::distance(modes.cbegin(), it)] != stridesOut[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A mode as the log messages show it: a mode that is a printable character with the character
+    // and its value ('m' (109)), any other mode with its value alone (4). Modes are often small
+    // numbers, which print as control characters, or end the message for 0.
+    inline std::string modeName(int32_t mode)
+    {
+        auto value = std::to_string(mode);
+        if(mode > ' ' && mode < 0x7f)
+        {
+            return "'" + std::string(1, static_cast<char>(mode)) + "' (" + value + ")";
+        }
+        return value;
     }
 
     inline std::vector<std::size_t> getTensorLengths(const hiptensorTensorDescriptor_t desc)
@@ -330,12 +413,14 @@ namespace hiptensor
             elementPosition[referenceOrder[i]] = static_cast<int>(i);
         }
 
-        // Verify all elements in elementsToSort exist in referenceOrder
+        // Verify all elements in elementsToSort exist in referenceOrder. For the modes of a
+        // reduction, an output mode that the input does not carry is NOT_SUPPORTED, as
+        // hiptensorCreateReduction reports it.
         for(size_t i = 0; i < elementsSize; ++i)
         {
             if(elementPosition.find(elementsToSort[i]) == elementPosition.end())
             {
-                return HIPTENSOR_STATUS_INVALID_VALUE;
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
             }
         }
 

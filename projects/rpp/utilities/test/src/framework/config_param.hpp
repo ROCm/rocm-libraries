@@ -47,7 +47,12 @@ namespace rpptest {
 // I16, U16, I32 and U32 are only used by the ND (Misc) grid; the image-domain helpers do not model
 // them.
 enum class DType { U8, F16, F32, I8, I16, U16, I32, U32 };
-enum class Layout { PKD3, PLN3, PLN1 };  // PKD3/PLN3 => 3 channels, PLN1 => 1 channel
+enum class Layout {
+    PKD3,
+    PLN3,
+    PLN1,
+    PKD1
+};  // PKD3 => NHWC 3ch, PLN3 => NCHW 3ch, PLN1 => NCHW 1ch, PKD1 => NHWC 1ch
 enum class Roi { Full, Partial };
 
 // Spatial extent of the test tensor. The channel count is not carried here: it is
@@ -86,6 +91,8 @@ inline std::string layout_name(Layout l) {
             return "PLN3";
         case Layout::PLN1:
             return "PLN1";
+        case Layout::PKD1:
+            return "PKD1";
     }
     return "UNK";
 }

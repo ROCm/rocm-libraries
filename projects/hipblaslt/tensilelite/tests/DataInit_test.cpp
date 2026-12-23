@@ -5,7 +5,9 @@
 #include "ClientProblemFactory.hpp"
 #include "DataInitialization.hpp"
 #include "DataInitializationHelpers.hpp"
+#include "DeviceTestUtils.hpp"
 #include "ProgramOptions.hpp"
+#include "TimingInstrumentation.hpp"
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/DataTypes.hpp>
@@ -20,6 +22,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <complex>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -59,6 +62,36 @@ using TensileLite::Client::isMXProblem;
 using TensileLite::Client::isMXTensor;
 using TensileLite::TestUtils::makeMinimalClientArgs;
 using TensileLite::TestUtils::setOption;
+
+TEST(DataInit, ComplexLowPrecisionModesRoundBothComponents)
+{
+    using TensileLite::ComplexHalf;
+    using TensileLite::ComplexBFloat16;
+    using TensileLite::Client::DataInitialization;
+    using TensileLite::Client::InitMode;
+
+    auto halfZero = DataInitialization::getValue<ComplexHalf, InitMode::Zero>();
+    EXPECT_EQ(static_cast<std::complex<float>>(halfZero), std::complex<float>(0.0f, 0.0f));
+    auto bfOne = DataInitialization::getValue<ComplexBFloat16, InitMode::One>();
+    EXPECT_EQ(static_cast<std::complex<float>>(bfOne), std::complex<float>(1.0f, 0.0f));
+    auto halfMax = DataInitialization::getValue<ComplexHalf, InitMode::Max>();
+    EXPECT_TRUE(std::isfinite(static_cast<float>(halfMax.real)));
+    EXPECT_TRUE(std::isfinite(static_cast<float>(halfMax.imag)));
+    auto halfDenorm = DataInitialization::getValue<ComplexHalf, InitMode::DenormMin>();
+    EXPECT_GT(static_cast<float>(halfDenorm.real), 0.0f);
+    auto bfDenorm = DataInitialization::getValue<ComplexBFloat16, InitMode::DenormMin>();
+    EXPECT_GT(static_cast<float>(bfDenorm.imag), 0.0f);
+
+    auto halfNan = DataInitialization::getValue<ComplexHalf, InitMode::BadInput>();
+    auto bfInf = DataInitialization::getValue<ComplexBFloat16, InitMode::BadOutput>();
+    EXPECT_TRUE(DataInitialization::isBadInput(halfNan));
+    EXPECT_TRUE(DataInitialization::isBadOutput(bfInf));
+
+    auto halfSerial = DataInitialization::ConvertTo<ComplexHalf>(3);
+    EXPECT_EQ(static_cast<std::complex<float>>(halfSerial), std::complex<float>(3.0f, 3.0f));
+    auto bfTrig = DataInitialization::getTrigValue<ComplexBFloat16>(1, false, false);
+    EXPECT_EQ(static_cast<float>(bfTrig.real), static_cast<float>(bfTrig.imag));
+}
 
 // Shorthand for the production helper namespace under test (MX builds only).
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
@@ -433,6 +466,7 @@ TEST(InitializeMXDataForFP4OrFP8_BatchStrideFormula, BFloat8_OneBytePerElement)
 // reference silently).
 TEST(DataInitializationInputEpoch, PerSolutionEpochRequiresPreSolution)
 {
+    SKIP_IF_NO_DEVICE();
     hipDeviceProp_t prop{};
     ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/1);
@@ -526,9 +560,7 @@ TEST_P(DataInitializationCopyExtentTest, GpuInputsMatchCpuInputsWhenProblemsShri
 {
     using TensileLite::Client::InitMode;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount <= 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -636,9 +668,7 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
 {
     using TensileLite::Client::BoundsCheckMode;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount <= 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -763,9 +793,7 @@ class DataInitializationCopyBoundaryTest : public ::testing::TestWithParam<CopyB
 
 TEST_P(DataInitializationCopyBoundaryTest, LeavesUnusedCurrentBufferTailsUntouched)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "bounds-check", GetParam().bounds);
     setOption(args, "sparse", GetParam().sparse);
@@ -871,9 +899,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST(DataInitializationRotatingTest, EmptyModeOnePoolsKeepOnlyOriginalInputs)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "rotating-buffer-size", 2);
     setOption(args, "rotating-buffer-mode", 1);
@@ -897,9 +923,7 @@ class DataInitializationUploadVerificationTest : public ::testing::TestWithParam
 
 TEST_P(DataInitializationUploadVerificationTest, RejectsCorruptionAndRepairsAfterInvalidation)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto                                      args = makeFloatUploadArgs();
     TensileLite::Client::ClientProblemFactory factory(args);
     UploadCacheProbe                          init(args, factory);
@@ -953,9 +977,7 @@ INSTANTIATE_TEST_SUITE_P(Buffers,
 
 TEST(DataInitializationCopyExtent, GroupedGemmsCopyTheWholePristineBuffer)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "grouped-gemm", true);
     TensileLite::Client::ClientProblemFactory factory(args);
@@ -982,6 +1004,91 @@ TEST(DataInitializationCopyExtent, GroupedGemmsCopyTheWholePristineBuffer)
     }
 }
 
+// =============================================================================
+//   Shared non-MX helpers for tensor-swizzle and fast-path tests.
+//   These compile independently of HIPBLASLT_ENABLE_MXDATAGENERATOR.
+// =============================================================================
+namespace
+{
+    std::vector<uint8_t> readDevice(const void* ptr, size_t bytes)
+    {
+        std::vector<uint8_t> out(bytes);
+        HIP_CHECK_EXC(hipMemcpy(out.data(), ptr, bytes, hipMemcpyDeviceToHost));
+        return out;
+    }
+
+    // RAII guard: enables timing instrumentation for the test scope and
+    // restores the previous state on destruction so tests don't leak.
+    struct TimingCapture
+    {
+        bool                                              savedEnabled = TensileLite::Client::g_timingInstrumentationEnabled;
+        std::vector<TensileLite::Client::TimingRec> savedBuffer  = std::move(TensileLite::Client::g_timingBuffer);
+
+        explicit TimingCapture(bool enabled)
+        {
+            TensileLite::Client::g_timingBuffer.clear();
+            TensileLite::Client::g_timingInstrumentationEnabled = enabled;
+        }
+        ~TimingCapture()
+        {
+            TensileLite::Client::g_timingInstrumentationEnabled = savedEnabled;
+            TensileLite::Client::g_timingBuffer                 = std::move(savedBuffer);
+        }
+    };
+
+    auto hasSlowPath() -> bool
+    {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    }
+
+    // Probe that exposes CPU source data, Synchronizer buffer, and staging-cache
+    // observability for non-MX tests.
+    class SwizzleFastPathProbe : public UploadCacheProbe
+    {
+    public:
+        using UploadCacheProbe::UploadCacheProbe;
+
+        const void* cpuSource(int tensor) const
+        {
+            return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
+        }
+        void* gpuSyncPtr() const
+        {
+            auto idx = static_cast<size_t>(ContractionProblemGemm::TENSOR::Synchronizer);
+            return (idx < m_gpuPtrs.size()) ? m_gpuPtrs[idx] : nullptr;
+        }
+        size_t gpuSyncBytes(ContractionProblemGemm const& problem) const
+        {
+            return problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer]
+                .totalAllocatedBytes();
+        }
+        // Staging-cache observability: number of cached entries.
+        size_t swizzleCacheSize() const
+        {
+            return m_swizzleCache.size();
+        }
+    };
+
+    // Creates args for a non-MX tensor-swizzle test. Does not reference MX types.
+    TensileLite::Client::po::variables_map
+        makeSwizzleTestArgs(std::vector<std::vector<size_t>> const& problemSizes,
+                            bool                                     swizzleA = true,
+                            bool                                     swizzleB = true)
+    {
+        auto args = makeMinimalClientArgs(0);
+        setOption(args, "problem-size", problemSizes);
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "swizzle-tensor-a", swizzleA);
+        setOption(args, "swizzle-tensor-b", swizzleB);
+        for(auto const* name : {"init-a", "init-b"})
+            setOption(args, name, TensileLite::Client::InitMode::RandomNarrow);
+        return args;
+    }
+} // namespace
+
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
 namespace
 {
@@ -1003,6 +1110,11 @@ namespace
         {
             // Exercise the host layout code on any HIP device; no gfx950 kernel is launched.
             m_mxScaleLayout = MXScaleLayout::GFX950;
+        }
+        void useGfx1250ScaleLayout()
+        {
+            // Exercise the host layout code on any HIP device; no gfx1250 kernel is launched.
+            m_mxScaleLayout = MXScaleLayout::GFX1250;
         }
         std::vector<uint8_t> canonicalBytes(int tensor, TensorDescriptor const& descriptor) const
         {
@@ -1028,15 +1140,49 @@ namespace
                                          problem.transB(),
                                          false);
         }
+        const void* cpuSource(int tensor) const
+        {
+            return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
+        }
+        void* gpuSyncPtr() const
+        {
+            auto idx = static_cast<size_t>(ContractionProblemGemm::TENSOR::Synchronizer);
+            return (idx < m_gpuPtrs.size()) ? m_gpuPtrs[idx] : nullptr;
+        }
+        size_t gpuSyncBytes(ContractionProblemGemm const& problem) const
+        {
+            return problem.tensors()[ContractionProblemGemm::TENSOR::Synchronizer]
+                .totalAllocatedBytes();
+        }
     };
 
     bool deviceIsGfx950()
     {
         hipDeviceProp_t prop{};
-        return hipGetDeviceProperties(&prop, 0) == hipSuccess
-               && std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
+        EXPECT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess)
+            << "Failed to get device properties";
+        return std::string(prop.gcnArchName).find("gfx950") != std::string::npos;
     }
 
+    // readDevice, TimingCapture and hasSlowPath are defined outside the MX
+    // guard above so non-MX tensor-swizzle tests can use them too.
+
+    // Rebuilds each problem's MX scale descriptors the way a gfx1250 runner builds them (K blocks
+    // padded to 128 / block, the free dimension unpadded), whatever device runs the test:
+    // ClientProblemFactory pads the free dimension to 32 and the K blocks to 8 on a gfx950
+    // runner. Call it before constructing the DataInitialization, so the buffers follow these
+    // descriptors.
+    void useGfx1250ScaleDescriptors(TensileLite::Client::ClientProblemFactory const& factory)
+    {
+        for(auto const& problem : factory.problems())
+        {
+            auto& gemm = dynamic_cast<ContractionProblemGemm&>(*problem);
+            if(gemm.mxBlockA())
+                gemm.setMXScaleA(gemm.mxTypeA(), gemm.mxBlockA(), {}, false, gemm.mxBlockFreeA());
+            if(gemm.mxBlockB())
+                gemm.setMXScaleB(gemm.mxTypeB(), gemm.mxBlockB(), {}, false, gemm.mxBlockFreeB());
+        }
+    }
     TensileLite::Client::po::variables_map
         makeMXLaunchArgs(std::vector<std::vector<size_t>> const& problemSizes)
     {
@@ -1081,6 +1227,7 @@ class DataInitializationCanonicalEpoch : public ::testing::TestWithParam<int>
 
 TEST_P(DataInitializationCanonicalEpoch, HostRewriteAdvancesButSwizzleAndCacheReuseDoNot)
 {
+    SKIP_IF_NO_DEVICE();
     using Tensor = ContractionProblemGemm::TENSOR;
     auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-data-generator", GetParam());
@@ -1130,6 +1277,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationCanonicalEpoch, ::tes
 
 TEST(DataInitializationInputEpoch, NonMXGeneratorWriterAdvancesOnlyOnDescriptorMiss)
 {
+    SKIP_IF_NO_DEVICE();
     using Tensor = ContractionProblemGemm::TENSOR;
     auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-b-block", 0);
@@ -1155,9 +1303,7 @@ class DataInitializationMXUploadTest : public ::testing::TestWithParam<int>
 
 TEST_P(DataInitializationMXUploadTest, CanonicalAndSwizzledTransitionsReplaceWholeScaleBuffers)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 256, 1, 512}});
     setOption(args, "mx-data-generator", GetParam());
     setOption(args, "verify-upload-skip", true);
@@ -1234,6 +1380,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationMXUploadTest, ::testi
 // initialized for the new problem.
 TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
@@ -1259,6 +1406,7 @@ TEST(DataInitializationMXReuse, LaterProblemsInitializeNonMXInputs)
 // solution with the same MFMA K must get the swizzled scales back.
 TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
 {
+    SKIP_IF_NO_DEVICE();
     if(!deviceIsGfx950())
         GTEST_SKIP() << "solution-dependent MX preswizzle only runs on gfx950";
 
@@ -1290,80 +1438,1506 @@ TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
     dataInit.postProblem();
 }
 
-namespace
-{
-    // Exposes the host-side source of each tensor so the staged upload can be checked.
-    class SwizzleProbe : public TensileLite::Client::DataInitialization
-    {
-    public:
-        using DataInitialization::DataInitialization;
+// =============================================================================
+//   Section 3b — gfx1250 MX fast-path reuse in prepareGPUInputs (PR #14425)
+//
+//   On gfx1250 MX, the scale layout is geometry-based (not solution-dependent),
+//   so after the first evaluation's slow path, subsequent evaluations of the
+//   same problem should take the fast path and skip the redundant GPU copies.
+//   Switching to a new problem must force a slow-path pass before reuse.
+//
+//   These tests use the ScopedTimer instrumentation to detect which path was
+//   taken: "gpu_input_prep_slow_path" is recorded only on the slow path.
+// =============================================================================
 
-        const void* cpuSource(int tensor) const
-        {
-            return m_vdata[tensor].pristine.begin()->second.cpuInput.valid.get();
-        }
+// First eval of an MX problem must take the slow path; second eval of the
+// same problem must take the fast path (no slow-path timer recorded).
+TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
     };
 
-    std::vector<uint8_t> readDevice(const void* ptr, size_t bytes)
-    {
-        std::vector<uint8_t> out(bytes);
-        HIP_CHECK_EXC(hipMemcpy(out.data(), ptr, bytes, hipMemcpyDeviceToHost));
-        return out;
-    }
-} // namespace
+    // First eval: must take the slow path.
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    dataInit.postSolution();
 
-// SwizzleTensorA/B: prepareGPUInputs allocates the padded buffer, stages the source into the
-// swizzled layout and uploads it (a second call reuses the cached staging).
-TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
+    // Second eval (same problem, different solution object): must take fast path.
+    ContractionSolution solution2;
+    setMXSolution(solution2, /*mxScaleFormat=*/2, /*miK=*/64);
+    dataInit.preSolution(&solution2);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath())
+        << "second eval of the same problem should take the fast path";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// When switching from problem 1 to problem 2, the first eval of problem 2
+// must take the slow path (m_gpuSwizzledReadyForProblem resets in preProblem).
+// The MX scale bytes must also differ between the two problems.
+TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
 {
-    using TensileLite::Client::detail::stageSwizzledTensor;
-    using TensileLite::Client::detail::swizzleStageGeometry;
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
 
-    // The default solution is not a subtile one: K is padded to 64 bytes whatever the device.
-    const bool padTo64Bytes = true;
-
-    auto args = makeMXLaunchArgs({{48, 40, 1, 100}});
-    setOption(args, "mx-a-block", 0);
-    setOption(args, "mx-b-block", 0);
-    setOption(args, "mx-scale-format", 0);
-    // Swizzled operands are K-fastest (TN): A is [K, M], B is [K, N].
-    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
-    setOption(args, "swizzle-tensor-a", true);
-    setOption(args, "swizzle-tensor-b", true);
+    // Two problems with different geometry so their MX scales differ.
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
-    SwizzleProbe                              dataInit(args, factory);
-    ContractionSolution                       solution;
-    auto*                                     problem = factory.problems()[0].get();
-    auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*problem);
-    ASSERT_TRUE(gemm.swizzleTensorA());
-    ASSERT_TRUE(gemm.swizzleTensorB());
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    auto* problem0 = factory.problems()[0].get();
+    auto* problem1 = factory.problems()[1].get();
+    auto const& gemm0 = dynamic_cast<ContractionProblemGemm const&>(*problem0);
+    auto const& gemm1 = dynamic_cast<ContractionProblemGemm const&>(*problem1);
+
+    // Compute expected scales for each problem via the HostPreSwizzle reference path.
+    auto computeExpected = [&](std::vector<std::vector<size_t>> const& sizes) {
+        auto refArgs = makeMXLaunchArgs(sizes);
+        setOption(refArgs, "mx-scale-format", 1);
+        TensileLite::Client::ClientProblemFactory refFactory(refArgs);
+        useGfx1250ScaleDescriptors(refFactory);
+        MXReuseProbe refInit(refArgs, refFactory);
+        refInit.useGfx1250ScaleLayout();
+        auto*               refProblem = refFactory.problems()[0].get();
+        auto const&         refGemm = dynamic_cast<ContractionProblemGemm const&>(*refProblem);
+        ContractionSolution refSolution;
+        setMXSolution(refSolution, /*mxScaleFormat=*/1, /*miK=*/128);
+        refInit.preProblem(refProblem);
+        refInit.prepareCPUInputs(refProblem);
+        refInit.preSolution(&refSolution);
+        auto const  refInputs = refInit.prepareGPUInputs(refProblem);
+        auto const* refGI = dynamic_cast<TensileLite::ContractionInputs const*>(refInputs.get());
+        auto a = readDevice(refGI->mxsa, refGemm.mxsa().totalAllocatedBytes());
+        refInit.postSolution();
+        refInit.postProblem();
+        return a;
+    };
+    auto expected0 = computeExpected({{128, 128, 1, 512}});
+    auto expected1 = computeExpected({{256, 128, 1, 512}});
+
+    // Problem 0, first eval: slow path.
+    dataInit.preProblem(problem0);
+    dataInit.prepareCPUInputs(problem0);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs0 = dataInit.prepareGPUInputs(problem0);
+    EXPECT_TRUE(hasSlowPath()) << "first eval of problem 0 should take the slow path";
+    auto scales0 = deviceMXScaleA(inputs0, gemm0);
+    EXPECT_EQ(scales0, expected0) << "problem 0 scales must match expected layout";
+    dataInit.postSolution();
+
+    // Problem 0, second eval: fast path.
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem0);
+    EXPECT_FALSE(hasSlowPath())
+        << "second eval of problem 0 should take the fast path";
+    dataInit.postSolution();
+    dataInit.postProblem();
+
+    // Problem 1, first eval: slow path (preProblem resets the per-problem latch).
+    dataInit.preProblem(problem1);
+    dataInit.prepareCPUInputs(problem1);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem1);
+    EXPECT_TRUE(hasSlowPath()) << "first eval of problem 1 should take the slow path";
+    auto scales1 = deviceMXScaleA(inputs1, gemm1);
+    EXPECT_EQ(scales1, expected1) << "problem 1 scales must match expected layout";
+    dataInit.postSolution();
+
+    // Problem 1, second eval (fast path): scales must still match the expected layout.
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1Cached = dataInit.prepareGPUInputs(problem1);
+    EXPECT_FALSE(hasSlowPath())
+        << "second eval of problem 1 should take the fast path";
+    auto scales1Cached = deviceMXScaleA(inputs1Cached, gemm1);
+    EXPECT_EQ(scales1Cached, expected1)
+        << "cache-hit scales must match expected layout";
+    dataInit.postSolution();
+    dataInit.postProblem();
+
+    // The two problems must produce genuinely different scale content.
+    auto minLen = std::min(expected0.size(), expected1.size());
+    ASSERT_GT(minLen, 0u);
+    EXPECT_NE(std::vector<uint8_t>(expected0.begin(), expected0.begin() + minLen),
+              std::vector<uint8_t>(expected1.begin(), expected1.begin() + minLen))
+        << "expected scales for different geometries must differ in content";
+}
+
+// When a solution changes mxScaleFormat (e.g. 2→0→2), the fast path must be
+// skipped so copySwizzledToGPUBuffer can upload the correct layout. Verifies
+// the actual scale bytes after each format transition and cache hit.
+TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // Helper: read back MXSA and MXSB scale bytes.
+    auto readScales = [&](std::shared_ptr<TensileLite::ProblemInputs> const& inputs) {
+        auto const* gi = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        auto a = readDevice(gi->mxsa, gemm.mxsa().totalAllocatedBytes());
+        auto b = readDevice(gi->mxsb, gemm.mxsb().totalAllocatedBytes());
+        return std::make_pair(std::move(a), std::move(b));
+    };
+
+    // Compute expected swizzled scales (format 2 via HostPreSwizzle reference).
+    auto expectedSwizzled = [&]() {
+        auto refArgs = makeMXLaunchArgs({{128, 128, 1, 512}});
+        setOption(refArgs, "mx-scale-format", 1);
+        TensileLite::Client::ClientProblemFactory refFactory(refArgs);
+        useGfx1250ScaleDescriptors(refFactory);
+        MXReuseProbe refInit(refArgs, refFactory);
+        refInit.useGfx1250ScaleLayout();
+        auto* refProblem = refFactory.problems()[0].get();
+        auto const& refGemm = dynamic_cast<ContractionProblemGemm const&>(*refProblem);
+        ContractionSolution refSol;
+        setMXSolution(refSol, 1, 128);
+        refInit.preProblem(refProblem);
+        refInit.prepareCPUInputs(refProblem);
+        refInit.preSolution(&refSol);
+        auto refInputs = refInit.prepareGPUInputs(refProblem);
+        auto const* refGI = dynamic_cast<TensileLite::ContractionInputs const*>(refInputs.get());
+        auto a = readDevice(refGI->mxsa, refGemm.mxsa().totalAllocatedBytes());
+        auto b = readDevice(refGI->mxsb, refGemm.mxsb().totalAllocatedBytes());
+        refInit.postSolution();
+        refInit.postProblem();
+        return std::make_pair(std::move(a), std::move(b));
+    }();
+
+    ContractionSolution swizzled;
+    setMXSolution(swizzled, /*mxScaleFormat=*/2, /*miK=*/128);
+    ContractionSolution canonical;
+    setMXSolution(canonical, /*mxScaleFormat=*/0, /*miK=*/128);
+
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+
+    // First eval: format=2 → slow path. Verify swizzled layout.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    auto [a1, b1] = readScales(inputs1);
+    EXPECT_EQ(a1, expectedSwizzled.first) << "format-2 A scales must match swizzled layout";
+    EXPECT_EQ(b1, expectedSwizzled.second) << "format-2 B scales must match swizzled layout";
+    dataInit.postSolution();
+
+    // Second eval: same format=2 → fast path. Scales unchanged.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs2 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "same format should take the fast path";
+    auto [a2, b2] = readScales(inputs2);
+    EXPECT_EQ(a2, expectedSwizzled.first) << "cache-hit A must match swizzled layout";
+    EXPECT_EQ(b2, expectedSwizzled.second) << "cache-hit B must match swizzled layout";
+    dataInit.postSolution();
+
+    // Third eval: format=0 → slow path. Canonical layout (host scales as-is).
+    dataInit.preSolution(&canonical);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs3 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "format change (2->0) should force the slow path";
+    auto [a3, b3] = readScales(inputs3);
+    // Canonical scales must differ from swizzled layout.
+    auto canonicalA = dataInit.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, gemm.mxsa());
+    auto canonicalB = dataInit.canonicalBytes(ContractionProblemGemm::TENSOR::MXSB, gemm.mxsb());
+    EXPECT_EQ(a3, canonicalA) << "format-0 A must match canonical host scales";
+    EXPECT_EQ(b3, canonicalB) << "format-0 B must match canonical host scales";
+    dataInit.postSolution();
+
+    // Fourth eval: format=2 again → slow path. Swizzled layout restored.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs4 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "format change (0->2) should force the slow path";
+    auto [a4, b4] = readScales(inputs4);
+    EXPECT_EQ(a4, expectedSwizzled.first) << "restored format-2 A must match swizzled layout";
+    EXPECT_EQ(b4, expectedSwizzled.second) << "restored format-2 B must match swizzled layout";
+    dataInit.postSolution();
+
+    // Fifth eval: same format=2 → fast path. Cache hit preserves swizzled bytes.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs5 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "stable format should take the fast path";
+    auto [a5, b5] = readScales(inputs5);
+    EXPECT_EQ(a5, expectedSwizzled.first) << "final cache-hit A must match swizzled layout";
+    EXPECT_EQ(b5, expectedSwizzled.second) << "final cache-hit B must match swizzled layout";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// gfx950 MX must always take the slow path because its preswizzle depends
+// on the solution's matrix-instruction shape.
+TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
+{
+    // deviceIsGfx950() queries device 0, so the CPU-only lane needs the device check first.
+    SKIP_IF_NO_DEVICE();
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "gfx950-specific test requires gfx950";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              dataInit(args, factory);
+    auto* problem = factory.problems()[0].get();
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
 
     dataInit.preProblem(problem);
     dataInit.preSolution(&solution);
-    for(int pass = 0; pass < 2; ++pass) // the second pass takes the cached-staging path
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval on gfx950 should take the slow path";
+    dataInit.postSolution();
+
+    // Second eval: gfx950 MX must still take the slow path.
+    ContractionSolution solution2;
+    setMXSolution(solution2, /*mxScaleFormat=*/1, /*miK=*/64);
+    dataInit.preSolution(&solution2);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "gfx950 MX should always take the slow path (solution-dependent preswizzle)";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// Production gfx1250 MX cache path: client --mx-scale-format=0 (the default,
+// which makes prepareGPUInputs() swizzle scales on the fly via
+// InMemorySwizzle), solution format 2.  Exercises the full slow-path → cache-
+// hit sequence with nonuniform scales and a K that crosses a 128-element
+// boundary.  Verifies the uploaded A and B scales match the expected gfx1250
+// layout, not just each other.  Runs on any HIP device (uses
+// useGfx1250ScaleDescriptors + useGfx1250ScaleLayout, no gfx1250 kernel).
+TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // K=161 crosses a 128-element MX block boundary (ceil(161/32)=6 K blocks,
+    // grouped into ceil(6, 128/32)=2 groups of 4, the second group partial).
+    auto args = makeMXLaunchArgs({{64, 48, 1, 161}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-scale-format", 0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // Compute the expected gfx1250 scale bytes from the host staging path
+    // (client format 1, kernel format 1 → HostPreSwizzle): these are the
+    // reference bytes the InMemorySwizzle path must match.
+    auto expectedScales = [&]() {
+        auto refArgs = makeMXLaunchArgs({{64, 48, 1, 161}});
+        setOption(refArgs, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(refArgs, "mx-scale-format", 1);
+        TensileLite::Client::ClientProblemFactory refFactory(refArgs);
+        useGfx1250ScaleDescriptors(refFactory);
+        MXReuseProbe refInit(refArgs, refFactory);
+        refInit.useGfx1250ScaleLayout();
+        auto*               refProblem = refFactory.problems()[0].get();
+        auto const&         refGemm = dynamic_cast<ContractionProblemGemm const&>(*refProblem);
+        ContractionSolution refSolution;
+        setMXSolution(refSolution, /*mxScaleFormat=*/1, /*miK=*/128);
+        refInit.preProblem(refProblem);
+        refInit.prepareCPUInputs(refProblem);
+        refInit.preSolution(&refSolution);
+        auto const  refInputs = refInit.prepareGPUInputs(refProblem);
+        auto const* refGI
+            = dynamic_cast<TensileLite::ContractionInputs const*>(refInputs.get());
+        auto a = readDevice(refGI->mxsa, refGemm.mxsa().totalAllocatedBytes());
+        auto b = readDevice(refGI->mxsb, refGemm.mxsb().totalAllocatedBytes());
+        refInit.postSolution();
+        refInit.postProblem();
+        return std::make_pair(std::move(a), std::move(b));
+    }();
+
+    // Prepare GPU inputs before selecting a solution, as main.cpp does.
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "pre-solution prepareGPUInputs should take the slow path";
+
+    // First format-2 (InMemorySwizzle) solution → slow path (format changed from -1).
+    ContractionSolution solution1;
+    setMXSolution(solution1, /*mxScaleFormat=*/2, /*miK=*/128);
+    dataInit.preSolution(&solution1);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first format-2 eval should take the slow path";
+    auto const* gi1 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs1.get());
+    auto scalesA1 = readDevice(gi1->mxsa, gemm.mxsa().totalAllocatedBytes());
+    auto scalesB1 = readDevice(gi1->mxsb, gemm.mxsb().totalAllocatedBytes());
+    EXPECT_EQ(scalesA1, expectedScales.first) << "slow-path A scales must match expected layout";
+    EXPECT_EQ(scalesB1, expectedScales.second) << "slow-path B scales must match expected layout";
+    dataInit.postSolution();
+
+    // Second format-2 solution, same problem → cache hit.
+    ContractionSolution solution2;
+    setMXSolution(solution2, /*mxScaleFormat=*/2, /*miK=*/64);
+    dataInit.preSolution(&solution2);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs2 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "second format-2 eval should take the fast path";
+    auto const* gi2 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs2.get());
+    auto scalesA2 = readDevice(gi2->mxsa, gemm.mxsa().totalAllocatedBytes());
+    auto scalesB2 = readDevice(gi2->mxsb, gemm.mxsb().totalAllocatedBytes());
+    EXPECT_EQ(scalesA2, expectedScales.first) << "cache-hit A scales must match expected layout";
+    EXPECT_EQ(scalesB2, expectedScales.second) << "cache-hit B scales must match expected layout";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// With output validation on, dirtying D before a cache hit must be restored
+// by resetOutput while input scales remain unchanged.  This covers the non-
+// rotation validated cache-hit path.
+TEST(DataInitializationMXFastPath, ValidatedCacheHitRestoresD)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{64, 48, 1, 128}});
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path.
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs0 = dataInit.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+    auto const* gi0 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs0.get());
+
+    // Read D's initial bytes and scale A after the slow path.
+    size_t dBytes = gemm.d().totalAllocatedBytes();
+    auto   dInitial = readDevice(gi0->d, dBytes);
+    auto   scalesInitial = deviceMXScaleA(inputs0, gemm);
+    dataInit.postSolution();
+
+    // Dirty D with a sentinel (simulating a kernel writing output).
+    std::vector<uint8_t> junk(dBytes, 0xCD);
+    HIP_CHECK_EXC(hipMemcpy(const_cast<void*>(gi0->d), junk.data(), dBytes, hipMemcpyHostToDevice));
+
+    // Second eval: cache hit with validation on → resetOutput should restore D.
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "second eval should take the fast path";
+    auto const* gi1 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs1.get());
+
+    auto dRestored = readDevice(gi1->d, dBytes);
+    EXPECT_EQ(dRestored, dInitial)
+        << "validated cache hit must restore D to its initial bytes";
+
+    auto scalesAfter = deviceMXScaleA(inputs1, gemm);
+    EXPECT_EQ(scalesAfter, scalesInitial)
+        << "input scales must remain unchanged after a validated cache hit";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+
+// With output validation and --check-synchronizer both off, the Synchronizer
+// buffer must still be zeroed before a kernel that may use it.  Dirtying it
+// before a cache hit exercises the fast path's conditional memset.
+TEST(DataInitializationMXFastPath, SynchronizerResetOnCacheHit)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    setOption(args, "num-elements-to-validate", 0);
+    setOption(args, "check-synchronizer", false);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path populates everything.
+    // Use globalAccumulation=3 (MBSK) to make solutionMayUseSynchronizer() return true.
+    ContractionSolution syncUser;
+    setMXSolution(syncUser, /*mxScaleFormat=*/2, /*miK=*/128);
+    syncUser.sizeMapping.globalAccumulation = 3;
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&syncUser);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+    dataInit.postSolution();
+
+    size_t syncBytes = dataInit.gpuSyncBytes(gemm);
+    void*  syncPtr   = dataInit.gpuSyncPtr();
+    if(syncBytes == 0 || syncPtr == nullptr)
+        GTEST_SKIP() << "No Synchronizer buffer allocated for this problem";
+
+    // Dirty the Synchronizer.
+    std::vector<uint8_t> sentinel(syncBytes, 0xAB);
+    HIP_CHECK_EXC(hipMemcpy(syncPtr, sentinel.data(), syncBytes, hipMemcpyHostToDevice));
+
+    // Cache hit with a Synchronizer-using solution: must clear the buffer.
+    dataInit.preSolution(&syncUser);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "second eval should take the fast path";
+    auto afterStreamK = readDevice(syncPtr, syncBytes);
+    EXPECT_EQ(afterStreamK, std::vector<uint8_t>(syncBytes, 0))
+        << "Synchronizer-using solution must zero the buffer on a cache hit";
+    dataInit.postSolution();
+
+    // Dirty again.
+    HIP_CHECK_EXC(hipMemcpy(syncPtr, sentinel.data(), syncBytes, hipMemcpyHostToDevice));
+
+    // Cache hit with a plain solution: must leave the buffer untouched.
+    ContractionSolution plain;
+    setMXSolution(plain, /*mxScaleFormat=*/2, /*miK=*/128);
+    dataInit.preSolution(&plain);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "plain eval should also take the fast path";
+    auto afterPlain = readDevice(syncPtr, syncBytes);
+    EXPECT_EQ(afterPlain, sentinel)
+        << "plain solution must leave the Synchronizer untouched on a cache hit";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+namespace
+{
+    // Exposes the CPU initialization and the pristine CPU copy of a tensor.
+    class CPUInputProbe : public TensileLite::Client::DataInitialization
     {
-        auto const inputs = dataInit.prepareGPUInputs(problem);
-        auto const* gemmInputs
-            = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
-        ASSERT_NE(gemmInputs, nullptr);
-        struct
+    public:
+        using DataInitialization::DataInitialization;
+        using DataInitialization::initializeCPUInputs;
+
+        TensileLite::Client::InitMode initOf(int tensor) const
         {
-            int                     tensor;
-            const void*             device;
-            TensorDescriptor const& desc;
-        } const tensors[] = {{ContractionProblemGemm::TENSOR::A, gemmInputs->a, gemm.a()},
-                             {ContractionProblemGemm::TENSOR::B, gemmInputs->b, gemm.b()}};
-        for(auto const& t : tensors)
+            return m_vdata[tensor].init;
+        }
+
+        std::vector<uint8_t> cpuBytes(int tensor, rocisa::DataType type, size_t bytes) const
         {
-            const auto geom     = swizzleStageGeometry(t.desc, padTo64Bytes);
-            auto       expected = stageSwizzledTensor(t.desc, dataInit.cpuSource(t.tensor), geom);
-            auto       got      = readDevice(t.device, expected.getNumBytes());
-            EXPECT_EQ(std::memcmp(got.data(), expected.as<void>(), got.size()), 0)
-                << "tensor " << t.tensor << " pass " << pass;
+            auto const* data = static_cast<uint8_t const*>(
+                m_vdata[tensor].pristine.at(type).cpuInput.valid.get());
+            return {data, data + bytes};
+        }
+
+        // Replaces the pristine CPU copy of a tensor with one that has `slack` bytes of
+        // `sentinel` past the size the client allocates, so a write past the end lands where the
+        // test can see it. Returns the allocated size.
+        size_t guardCPUTail(int tensor, rocisa::DataType type, size_t slack, uint8_t sentinel)
+        {
+            auto&        pristine = m_vdata[tensor].pristine.at(type);
+            size_t const bytes    = TensileLite::multiplyElementSize(
+                pristine.maxElements, DataTypeInfo::Get(type).elementSize);
+            auto* guarded = static_cast<uint8_t*>(std::malloc(bytes + slack));
+            std::memset(guarded, sentinel, bytes + slack);
+            pristine.cpuInput.valid = std::shared_ptr<void>(guarded, [](void* p) { std::free(p); });
+            return bytes;
+        }
+    };
+
+    template <typename T>
+    std::vector<uint8_t> asBytes(std::vector<T> const& values)
+    {
+        auto const* data = reinterpret_cast<uint8_t const*>(values.data());
+        return {data, data + values.size() * sizeof(T)};
+    }
+}
+
+// mx-data-generator=1 fills non-MX FP8 A/B through generateMXInput, which writes codes meant for
+// a block scale and drops the scale. The MAF modes prescribe non-block-scaled FP8 data of their
+// own, so those sides must come out exactly as initArray writes them.
+TEST(DataInitializationMafNonMX, GeneratorFlagKeepsTheMafData)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
+    setOption(args, "mx-data-generator", 1);
+    setOption(args, "init-a", InitMode::Maf2_0);
+    setOption(args, "init-b", InitMode::Maf1_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    dataInit.initializeCPUInputs(gemm);
+
+    std::vector<TensileLite::Float8> a(gemm.a().totalAllocatedElements());
+    std::vector<TensileLite::Float8> b(gemm.b().totalAllocatedElements());
+    DataInitialization::initArrayMaf2_0(a.data(), a.size(), ContractionProblemGemm::TENSOR::A);
+    DataInitialization::initArrayMaf1_0(
+        b.data(), gemm.b().sizes(), gemm.b().strides(), ContractionProblemGemm::TENSOR::B);
+    auto const f8 = rocisa::DataType::Float8;
+    EXPECT_EQ(dataInit.cpuBytes(ContractionProblemGemm::TENSOR::A, f8, a.size()), asBytes(a));
+    EXPECT_EQ(dataInit.cpuBytes(ContractionProblemGemm::TENSOR::B, f8, b.size()), asBytes(b));
+}
+
+// Maf2_0 E8M0 scales are 2^(k - 11), k ~ Binomial(21, 0.5): half of them are at most 2^-1
+// (byte 0x7E). With two free elements per scaling tile the client keeps one draw per tile; the
+// tile maximum would leave only a quarter at or below 0x7E. Checks the scales the client writes.
+TEST(DataInitializationMafScaleTiles, Maf2_0KeepsTheBinomialScalesWithFreeBlocks)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
+    setOption(args, "mx-a-free-block", 2);
+    for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+        setOption(args, name, InitMode::Maf2_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    dataInit.initializeCPUInputs(gemm);
+
+    auto const scales = dataInit.cpuBytes(ContractionProblemGemm::TENSOR::MXSA,
+                                          gemm.mxsa().dataType(),
+                                          gemm.mxsa().totalAllocatedBytes());
+    size_t     drawn = 0, atMostHalf = 0;
+    for(uint8_t s : scales)
+        if(s != 0) // K-block padding stays 0; binomial scales are 0x74..0x89
+        {
+            drawn++;
+            atMostHalf += s <= 0x7E;
+        }
+    ASSERT_GE(drawn, 512u);
+    EXPECT_NEAR(double(atMostHalf) / drawn, 0.5, 0.08);
+}
+
+// MAF1.0 scales A and B by 0.5 each (hipBLASLt's maf1_0 does the same). With scalar scaling on, a
+// Maf1_0 operand's scale defaults to 0.5 instead of the client default of 2, while an explicit
+// init-scaleA/B and every other operand init keep 2.
+TEST(DataInitializationMafScales, Maf1_0ScalesDefaultToHalf)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto scales = [](InitMode a, InitMode b, bool explicitScaleB) {
+        auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
+        setOption(args, "use-scaleAB", std::string("Scalar"));
+        setOption(args, "init-a", a);
+        setOption(args, "init-b", b);
+        if(explicitScaleB)
+            setOption(args, "init-scaleB", InitMode::Two);
+        ClientProblemFactory factory(args);
+        CPUInputProbe        dataInit(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        dataInit.initializeCPUInputs(gemm);
+
+        std::array<float, 2> values{};
+        for(int s = 0; s < 2; s++)
+        {
+            int const tensor = s == 0 ? ContractionProblemGemm::TENSOR::SCALEA
+                                      : ContractionProblemGemm::TENSOR::SCALEB;
+            EXPECT_EQ(gemm.tensors()[tensor].dataType(), rocisa::DataType::Float);
+            auto const bytes = dataInit.cpuBytes(tensor, rocisa::DataType::Float, sizeof(float));
+            std::memcpy(&values[s], bytes.data(), sizeof(float));
+        }
+        return values;
+    };
+    EXPECT_EQ(scales(InitMode::Maf1_0, InitMode::Maf1_0, false),
+              (std::array<float, 2>{0.5f, 0.5f}));
+    EXPECT_EQ(scales(InitMode::Maf1_0, InitMode::Maf1_0, true), (std::array<float, 2>{0.5f, 2.0f}));
+    EXPECT_EQ(scales(InitMode::Random, InitMode::Maf2_0, false),
+              (std::array<float, 2>{2.0f, 2.0f}));
+}
+
+// The MAF data modes prescribe their own block scales. An MX scale whose init-mx-a/b is not given
+// takes its operand's MAF mode, which the MX generator treats as no separate scale init, so the
+// "cannot be decoupled" warning stays quiet; the bytes equal those of an explicit init-mx One.
+// Other operand inits keep One, and an explicit init-mx-a/b always wins.
+TEST(DataInitializationMafScales, MXScaleDefaultFollowsMafData)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    int const tensors[] = {ContractionProblemGemm::TENSOR::A,
+                           ContractionProblemGemm::TENSOR::MXSA,
+                           ContractionProblemGemm::TENSOR::B,
+                           ContractionProblemGemm::TENSOR::MXSB};
+    // Returns the init the client picked for MXSA and MXSB, and the A, MXSA, B, MXSB bytes.
+    auto run = [&](InitMode data, InitMode const* explicitScale) {
+        // makeMXLaunchArgs sets init-mx-a/b; leave them unset unless explicitScale is given.
+        po::variables_map args;
+        for(auto const& [key, value] : makeMXLaunchArgs({{64, 64, 1, 128}}))
+            if(key != "init-mx-a" && key != "init-mx-b")
+                args[key] = value;
+        setOption(args, "init-a", data);
+        setOption(args, "init-b", data);
+        if(explicitScale)
+        {
+            setOption(args, "init-mx-a", *explicitScale);
+            setOption(args, "init-mx-b", *explicitScale);
+        }
+        ClientProblemFactory factory(args);
+        CPUInputProbe        dataInit(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        dataInit.initializeCPUInputs(gemm);
+        std::vector<std::vector<uint8_t>> bytes;
+        for(int t : tensors)
+        {
+            auto const& desc = gemm.tensors()[t];
+            bytes.push_back(dataInit.cpuBytes(t, desc.dataType(), desc.totalAllocatedBytes()));
+        }
+        return std::make_tuple(dataInit.initOf(ContractionProblemGemm::TENSOR::MXSA),
+                               dataInit.initOf(ContractionProblemGemm::TENSOR::MXSB),
+                               bytes);
+    };
+    InitMode const one = InitMode::One, two = InitMode::Two;
+    for(InitMode mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+    {
+        SCOPED_TRACE(ToString(mode));
+        auto const [sa, sb, bytes] = run(mode, nullptr);
+        EXPECT_EQ(sa, mode);
+        EXPECT_EQ(sb, mode);
+        EXPECT_EQ(bytes, std::get<2>(run(mode, &one)));
+        auto const [ea, eb, explicitBytes] = run(mode, &two);
+        EXPECT_EQ(ea, InitMode::Two);
+        EXPECT_EQ(eb, InitMode::Two);
+    }
+    auto const [sa, sb, bytes] = run(InitMode::RandomNarrow, nullptr);
+    EXPECT_EQ(sa, InitMode::One);
+    EXPECT_EQ(sb, InitMode::One);
+}
+
+// hipBLASLt fills each pointer-array batch as its own matrix, seeded A/B/C + 3 * batch. In
+// pointer-array mode the client must draw the same data: batch b of each tensor equals a Maf2_0
+// fill of one batch with seed index tensor + 3 * b. The first A value of batch 1 is the one
+// hipblaslt-bench draws there, 0.914811 (thread 0 starts at element 0 for any thread count).
+TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
+    for(auto const* name : {"type",
+                            "a-type",
+                            "b-type",
+                            "c-type",
+                            "d-type",
+                            "alpha-type",
+                            "beta-type",
+                            "compute-input-type-A",
+                            "compute-input-type-B",
+                            "f32-xdl-math-op",
+                            "activation-compute-type"})
+        setOption(args, name, rocisa::DataType::Double);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{4, 3, 2, 5}});
+    setOption(args, "batch-mode", 1);
+    for(auto const* name : {"init-a", "init-b", "init-c"})
+        setOption(args, name, InitMode::Maf2_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.batchMode(), ContractionProblemGemm::BATCHMODE::POINTER_ARRAY);
+    dataInit.initializeCPUInputs(gemm);
+
+    auto const& batch = gemm.batchIndices().at(0);
+    for(int tensor : {ContractionProblemGemm::TENSOR::A,
+                      ContractionProblemGemm::TENSOR::B,
+                      ContractionProblemGemm::TENSOR::C})
+    {
+        auto const&  desc = gemm.tensors()[tensor];
+        size_t const dim  = tensor == ContractionProblemGemm::TENSOR::A   ? batch.a
+                            : tensor == ContractionProblemGemm::TENSOR::B ? batch.b
+                                                                          : batch.c;
+        ASSERT_EQ(desc.sizes()[dim], 2u);
+        size_t const batchElements = desc.totalAllocatedElements() - desc.strides()[dim];
+        auto const   bytes         = dataInit.cpuBytes(
+            tensor, rocisa::DataType::Double, desc.totalAllocatedElements() * sizeof(double));
+        std::vector<double> data(desc.totalAllocatedElements());
+        std::memcpy(data.data(), bytes.data(), bytes.size());
+        for(size_t b = 0; b < 2; b++)
+        {
+            std::vector<double> expected(batchElements);
+            DataInitialization::initArrayMaf2_0(expected.data(), batchElements, tensor + 3 * b);
+            std::vector<double> const got(data.begin() + b * desc.strides()[dim],
+                                          data.begin() + b * desc.strides()[dim] + batchElements);
+            EXPECT_EQ(got, expected) << "tensor " << tensor << " batch " << b;
+            if(tensor == ContractionProblemGemm::TENSOR::A && b == 1)
+                EXPECT_NEAR(got[0], 0.914811, 5e-7);
         }
     }
-    dataInit.postSolution();
-    dataInit.postProblem();
+}
+
+// The per-batch byte offset must be exact past 2^24 elements. A batch stride of 2^24 + 3 FP8
+// elements rounds to 2^24 + 4 in float, which would leave batch 1's first byte unwritten and
+// write one byte past the allocation; the CPU copy carries a sentinel tail to see that.
+TEST(DataInitializationMafPointerArray, Maf2_0BatchOffsetIsExactPast2To24Elements)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    size_t const batchStride = (size_t(1) << 24) + 3;
+    auto         args        = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{4, 3, 2, 5}});
+    setOption(args, "batch-mode", 1);
+    setOption(args, "a-strides", std::vector<std::vector<size_t>>{{1, 4, batchStride}});
+    setOption(args, "init-a", InitMode::Maf2_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.batchMode(), ContractionProblemGemm::BATCHMODE::POINTER_ARRAY);
+    auto const&  a   = gemm.a();
+    size_t const dim = gemm.batchIndices().at(0).a;
+    ASSERT_EQ(a.dataType(), rocisa::DataType::Float8);
+    ASSERT_EQ(a.sizes()[dim], 2u);
+    ASSERT_EQ(a.strides()[dim], batchStride);
+    size_t const  slack    = 64;
+    uint8_t const sentinel = 0xA5;
+    size_t const  allocated
+        = dataInit.guardCPUTail(ContractionProblemGemm::TENSOR::A, a.dataType(), slack, sentinel);
+    ASSERT_EQ(allocated, a.totalAllocatedElements());
+    dataInit.initializeCPUInputs(gemm);
+
+    size_t const batchElements = allocated - batchStride;
+    auto const   bytes
+        = dataInit.cpuBytes(ContractionProblemGemm::TENSOR::A, a.dataType(), allocated + slack);
+    for(size_t i = allocated; i < bytes.size(); i++)
+        ASSERT_EQ(bytes[i], sentinel)
+            << "written " << i - allocated << " bytes past the allocation";
+    for(size_t b = 0; b < 2; b++)
+    {
+        std::vector<TensileLite::Float8> expected(batchElements);
+        DataInitialization::initArrayMaf2_0(
+            expected.data(), batchElements, ContractionProblemGemm::TENSOR::A + 3 * b);
+        std::vector<uint8_t> const got(bytes.begin() + b * batchStride,
+                                       bytes.begin() + b * batchStride + batchElements);
+        EXPECT_EQ(got, asBytes(expected)) << "batch " << b;
+    }
+}
+
+// Maf2_0UnitScale selected through the client options, with two batches of A and a broadcast B
+// (batch stride 0). Each batch of each operand must hold generateMXInput's maf2_0_unit_scale draw
+// for its own seed index, as hipBLASLt seeds it (A: 3 * batch; B: 1, batch 0 for every batch),
+// and every block scale must be 1.0 (E8M0 0x7F; padding stays 0). A wrong mode mapping or batch
+// index changes the bytes.
+TEST(DataInitializationMafUnitScale, BatchedAndBroadcastOperandsGetTheirOwnDraws)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
+    // TN: both operands keep K along the stored rows (transposed A, non-transposed B).
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 128, 0}});
+    for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+        setOption(args, name, InitMode::Maf2_0UnitScale);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_TRUE(gemm.transA());
+    ASSERT_FALSE(gemm.transB());
+    ASSERT_EQ(gemm.b().strides()[2], 0u);
+    dataInit.initializeCPUInputs(gemm);
+
+    struct Side
+    {
+        int  data, scale;
+        bool isMatrixA, transposed;
+    };
+    std::vector<std::vector<uint8_t>> batchesOfA;
+    for(Side s : {Side{ContractionProblemGemm::TENSOR::A,
+                       ContractionProblemGemm::TENSOR::MXSA,
+                       true,
+                       gemm.transA()},
+                  Side{ContractionProblemGemm::TENSOR::B,
+                       ContractionProblemGemm::TENSOR::MXSB,
+                       false,
+                       gemm.transB()}})
+    {
+        auto const&  desc   = gemm.tensors()[s.data];
+        size_t const rows   = desc.sizes()[0];
+        size_t const cols   = desc.sizes()[1];
+        size_t const ld     = desc.strides()[1];
+        size_t const extent = ld * (cols - 1) + rows;
+        size_t const stride = desc.strides()[2];
+        auto const   data = dataInit.cpuBytes(s.data, desc.dataType(), desc.totalAllocatedBytes());
+        for(size_t b = 0; b < desc.sizes()[2]; b++)
+        {
+            std::vector<uint8_t> expected(extent), scale(extent);
+            generateMXInput(HIP_R_8F_E4M3,
+                            HIP_R_8F_UE8M0,
+                            expected.data(),
+                            scale.data(),
+                            rows,
+                            cols,
+                            ld,
+                            s.transposed,
+                            s.isMatrixA ? 32 : 1,
+                            s.isMatrixA ? 1 : 32,
+                            s.isMatrixA,
+                            MXScaleLayout::None,
+                            "maf2_0_unit_scale",
+                            -1.0f,
+                            1.0f,
+                            "maf2_0_unit_scale",
+                            (s.isMatrixA ? 0 : 1) + 3 * (stride == 0 ? 0 : b));
+            std::vector<uint8_t> const got(data.begin() + b * stride,
+                                           data.begin() + b * stride + extent);
+            EXPECT_EQ(got, expected) << (s.isMatrixA ? "A" : "B") << " batch " << b;
+            if(s.isMatrixA)
+                batchesOfA.push_back(got);
+        }
+
+        auto const& scaleDesc = gemm.tensors()[s.scale];
+        auto const  scales
+            = dataInit.cpuBytes(s.scale, scaleDesc.dataType(), scaleDesc.totalAllocatedBytes());
+        // Every batch, read through the scale descriptor: each (free element, K block) the data
+        // has is a unit scale (0x7F), and the descriptor's padding stays 0x00. A batch whose
+        // scales were never written fails here even if another batch's are.
+        size_t const boundIdx = s.isMatrixA ? gemm.boundIndices()[0].a : gemm.boundIndices()[0].b;
+        size_t const freeIdx  = 1 - boundIdx;
+        size_t const kBlocks  = (desc.sizes()[boundIdx] + 31) / 32;
+        size_t const freeExt  = desc.sizes()[freeIdx];
+        auto const&  ss       = scaleDesc.strides();
+        size_t const scaleBatches = scaleDesc.sizes().size() > 2 ? scaleDesc.sizes()[2] : 1;
+        for(size_t b = 0; b < scaleBatches; b++)
+            for(size_t i0 = 0; i0 < scaleDesc.sizes()[0]; i0++)
+                for(size_t i1 = 0; i1 < scaleDesc.sizes()[1]; i1++)
+                {
+                    size_t const coord[2] = {i0, i1};
+                    bool const   active   = coord[boundIdx] < kBlocks && coord[freeIdx] < freeExt;
+                    size_t const at = i0 * ss[0] + i1 * ss[1] + (scaleBatches > 1 ? b * ss[2] : 0);
+                    ASSERT_LT(at, scales.size());
+                    ASSERT_EQ(scales[at], active ? 0x7F : 0x00)
+                        << (s.isMatrixA ? "A" : "B") << " batch " << b << " scale (" << i0 << ", "
+                        << i1 << ")";
+                }
+    }
+    ASSERT_EQ(batchesOfA.size(), 2u);
+    EXPECT_NE(batchesOfA[0], batchesOfA[1]) << "the two batches of A must be drawn apart";
+}
+
+// B is K = 32 (one MX block) by N = 2 with a leading dimension of 64, so the client allocates
+// 64 + 32 = 96 bytes. The generated data must stay inside them; a generator buffer of
+// ldb * N = 128 bytes would spill 32 bytes past the end.
+class DataInitializationMXPaddedLd : public ::testing::TestWithParam<TensileLite::Client::InitMode>
+{
+};
+
+TEST_P(DataInitializationMXPaddedLd, StaysInsideTheAllocation)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMXLaunchArgs({{32, 2, 1, 32}});
+    setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 64, 128}});
+    for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+        setOption(args, name, GetParam());
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.b().totalAllocatedBytes(), 96u);
+
+    constexpr uint8_t sentinel = 0xA5;
+    constexpr size_t  slack    = 64;
+    size_t const      bytes    = dataInit.guardCPUTail(
+        ContractionProblemGemm::TENSOR::B, gemm.b().dataType(), slack, sentinel);
+    ASSERT_EQ(bytes, 96u);
+    dataInit.initializeCPUInputs(gemm);
+
+    auto const guarded
+        = dataInit.cpuBytes(ContractionProblemGemm::TENSOR::B, gemm.b().dataType(), bytes + slack);
+    size_t written = 0;
+    for(size_t i = bytes; i < guarded.size(); i++)
+        written += guarded[i] != sentinel;
+    EXPECT_EQ(written, 0u) << "bytes written past the " << bytes << "-byte allocation";
+}
+
+INSTANTIATE_TEST_SUITE_P(Modes,
+                         DataInitializationMXPaddedLd,
+                         ::testing::Values(TensileLite::Client::InitMode::RandomNarrow,
+                                           TensileLite::Client::InitMode::Maf1_0,
+                                           TensileLite::Client::InitMode::Maf2_0,
+                                           TensileLite::Client::InitMode::Maf2_0UnitScale),
+                         [](auto const& info) { return TensileLite::Client::ToString(info.param); });
+
+// FP4 packs two elements per byte. A non-transposed FP4 A of M = 3, K = 33 (lda = 3) has 99
+// elements: the client would allocate 49 bytes and the packer write 50 (and totalAllocatedBytes()
+// asserts in debug builds), so the client refuses the shape when it sizes its buffers. M = 4 (132
+// elements, 66 bytes) fills whole bytes and goes through.
+TEST(DataInitializationMXPackedData, OddElementCountIsRefused)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    for(size_t m : {size_t(3), size_t(4)})
+    {
+        SCOPED_TRACE("M " + std::to_string(m));
+        auto args = makeMXLaunchArgs({{m, 64, 1, 33}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+        setOption(args, "a-type", rocisa::DataType::Float4);
+        setOption(args, "compute-input-type-A", rocisa::DataType::Float4);
+        for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+            setOption(args, name, InitMode::Maf2_0);
+        ClientProblemFactory factory(args);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        ASSERT_EQ(gemm.a().dataType(), rocisa::DataType::Float4);
+        ASSERT_EQ(gemm.a().totalAllocatedElements(), m * 33);
+        if(m == 4)
+        {
+            EXPECT_NO_THROW({
+                CPUInputProbe dataInit(args, factory);
+                dataInit.initializeCPUInputs(gemm);
+            });
+            continue;
+        }
+        try
+        {
+            CPUInputProbe dataInit(args, factory);
+            ADD_FAILURE() << "expected an odd FP4 element count to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find("allocated element count (99)"), std::string::npos) << what;
+        }
+    }
+}
+
+// Float6 / BFloat6 take 6 bits per element, so 4 elements fill 3 bytes; their DataTypeInfo
+// packing (32, the Float6x32 container) is not a byte constraint. The gfx1250 FP6 kernel tests
+// size B as 63 x 144 = 9072 elements, which must still be accepted when the client sizes buffers.
+TEST(DataInitializationMXPackedData, Float6ExtentOffContainerIsAccepted)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    for(auto type : {rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        SCOPED_TRACE(TensileLite::ToString(type));
+        auto args = makeMXLaunchArgs({{64, 63, 1, 144}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        for(auto const* name : {"a-type", "b-type", "compute-input-type-A", "compute-input-type-B"})
+            setOption(args, name, type);
+        ClientProblemFactory factory(args);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+        ASSERT_EQ(gemm.b().dataType(), type);
+        ASSERT_EQ(gemm.b().totalAllocatedElements(), size_t(63 * 144));
+        EXPECT_NO_THROW({ CPUInputProbe dataInit(args, factory); });
+    }
+}
+
+// Every batch must start on a byte. Two FP4 batches of M = 3, K = 33 hold 198 elements (99 whole
+// bytes) but the second batch starts at element 99, mid-byte, so the shape is refused. A single
+// batch never steps its batch stride, so only its element count is checked.
+TEST(DataInitializationMXPackedData, OddBatchStrideIsRefused)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto args = makeMXLaunchArgs({{3, 64, 2, 33}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "a-type", rocisa::DataType::Float4);
+    setOption(args, "compute-input-type-A", rocisa::DataType::Float4);
+    ClientProblemFactory factory(args);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.a().totalAllocatedElements(), size_t(2 * 3 * 33));
+    ASSERT_EQ(gemm.a().strides()[2], size_t(3 * 33));
+    try
+    {
+        CPUInputProbe dataInit(args, factory);
+        ADD_FAILURE() << "expected an FP4 batch stride of 99 elements to be refused";
+    }
+    catch(std::runtime_error const& e)
+    {
+        std::string const what = e.what();
+        EXPECT_NE(what.find("batch strides must fill whole bytes"), std::string::npos) << what;
+    }
+}
+
+// Non-transposed A keeps K along its stored columns; its scales are one per (m, K block),
+// K-block-major, and fill the scale tensor the client allocates, never more. 40 x 128 used to
+// write 256 scales into 160, and 48 x 128 with two free elements per scaling tile 256 into a
+// 192-byte staging buffer; 64 x 33 has a partial trailing K block. Each scale must equal the
+// generator's (with free tiles, the first draw of each tile), read through the descriptor's
+// strides so either architecture's padding works.
+struct MXKAlongColumnsParam
+{
+    size_t m, k, freeBlock;
+};
+class DataInitializationMXKAlongColumns : public ::testing::TestWithParam<MXKAlongColumnsParam>
+{
+};
+
+TEST_P(DataInitializationMXKAlongColumns, ScalesFillTheirTensorExactly)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    auto const p    = GetParam();
+    auto       args = makeMXLaunchArgs({{p.m, 64, 1, p.k}});
+    // NN: A is [M, K] with M contiguous, so K runs along its stored columns.
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-a-free-block", int(p.freeBlock));
+    for(auto const* name : {"init-a", "init-b", "init-mx-a", "init-mx-b"})
+        setOption(args, name, InitMode::Maf2_0);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_FALSE(gemm.transA());
+
+    constexpr uint8_t sentinel = 0xA5;
+    constexpr size_t  slack    = 64;
+    auto const&       sa       = gemm.mxsa();
+    size_t const      bytes    = dataInit.guardCPUTail(
+        ContractionProblemGemm::TENSOR::MXSA, sa.dataType(), slack, sentinel);
+    dataInit.initializeCPUInputs(gemm);
+    auto const scales
+        = dataInit.cpuBytes(ContractionProblemGemm::TENSOR::MXSA, sa.dataType(), bytes + slack);
+    size_t written = 0;
+    for(size_t i = bytes; i < scales.size(); i++)
+        written += scales[i] != sentinel;
+    EXPECT_EQ(written, 0u) << "scales written past the " << bytes << "-byte allocation";
+
+    size_t const         kBlocks = (p.k + 31) / 32;
+    std::vector<uint8_t> data(p.m * p.k), natural(p.m * kBlocks + slack, sentinel);
+    generateMXInput(HIP_R_8F_E4M3,
+                    HIP_R_8F_UE8M0,
+                    data.data(),
+                    natural.data(),
+                    p.m,
+                    p.k,
+                    gemm.a().strides()[1],
+                    /*isTranspose=*/false,
+                    32,
+                    1,
+                    /*isMatrixA=*/true,
+                    MXScaleLayout::None,
+                    "maf2_0",
+                    -1.0f,
+                    1.0f,
+                    "maf2_0",
+                    /*seedIndex=*/0);
+    for(size_t i = p.m * kBlocks; i < natural.size(); i++)
+        ASSERT_EQ(natural[i], sentinel) << "generator wrote past m * ceil(k / 32) scales";
+    size_t const tiles = (p.m + p.freeBlock - 1) / p.freeBlock;
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        for(size_t t = 0; t < tiles; t++)
+            ASSERT_EQ(scales[t * sa.strides()[0] + kb * sa.strides()[1]],
+                      natural[kb * p.m + t * p.freeBlock])
+                << "scale (tile " << t << ", K block " << kb << ")";
+    // Padding of the free dimension (gfx950 rounds it up to 32) and of the K blocks stays zero.
+    for(size_t kb = 0; kb < sa.sizes()[1]; kb++)
+        for(size_t t = 0; t < sa.sizes()[0]; t++)
+            if(kb >= kBlocks || t >= tiles)
+                ASSERT_EQ(scales[t * sa.strides()[0] + kb * sa.strides()[1]], 0)
+                    << "padding (tile " << t << ", K block " << kb << ")";
+}
+
+INSTANTIATE_TEST_SUITE_P(Shapes,
+                         DataInitializationMXKAlongColumns,
+                         ::testing::Values(MXKAlongColumnsParam{40, 128, 1},
+                                           MXKAlongColumnsParam{64, 33, 1},
+                                           MXKAlongColumnsParam{48, 128, 2}),
+                         [](auto const& info) {
+                             return "M" + std::to_string(info.param.m) + "_K"
+                                    + std::to_string(info.param.k) + "_FreeBlock"
+                                    + std::to_string(info.param.freeBlock);
+                         });
+
+// GFX1250 swizzle of a batched non-transposed A (64 x 128, two batches): one lane's scale register
+// holds the 128 / 32 = 4 K blocks of a WMMA K step, so scale (m, kBlock) lands at
+// (kBlock / 4) * 4M + 4m + kBlock % 4 of its batch, the batch at the descriptor's batch stride.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksInEachBatch)
+{
+    SKIP_IF_NO_DEVICE();
+    auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe init(args, factory);
+    init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    ASSERT_FALSE(gemm.transA());
+    ContractionSolution swizzle;
+    setMXSolution(swizzle, 1, 128);
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.preSolution(&swizzle);
+    auto const inputs = init.prepareGPUInputs(problem);
+    init.postSolution();
+
+    auto const&  sa = gemm.mxsa();
+    size_t const m = 64, kBlocks = 4, mxBlock = 32;
+    size_t const batchStep = sa.strides()[2];
+    auto const   canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+    auto const   device    = deviceMXScaleA(inputs, gemm);
+    size_t const dimk      = 128 / mxBlock;
+    ASSERT_LE(batchStep + m * kBlocks, device.size());
+    for(size_t b = 0; b < 2; b++)
+        for(size_t kb = 0; kb < kBlocks; kb++)
+            for(size_t i = 0; i < m; i++)
+                ASSERT_EQ(device[b * batchStep + (kb / dimk) * m * dimk + i * dimk + kb % dimk],
+                          canonical[b * batchStep + kb * sa.strides()[1] + i * sa.strides()[0]])
+                    << "batch " << b << " m " << i << " K block " << kb;
+    init.postProblem();
+}
+
+// A scale tensor shared by every batch (batch stride 0) is swizzled once. Stepping it per batch
+// made several OpenMP threads write offset 0 at once. Two batches of a non-transposed A share one
+// scale tensor; the upload must hold exactly the GFX1250 grouping of that one tensor.
+TEST(DataInitializationMXKAlongColumns, Gfx1250BroadcastScaleIsSwizzledOnce)
+{
+    SKIP_IF_NO_DEVICE();
+    auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    auto* problem = factory.problems()[0].get();
+    auto& gemm    = dynamic_cast<ContractionProblemGemm&>(*problem);
+    {
+        auto const&         sa = gemm.mxsa();
+        std::vector<size_t> broadcast{sa.strides()[0], sa.strides()[1], 0};
+        gemm.setMXScaleA(gemm.mxTypeA(), gemm.mxBlockA(), broadcast, false, gemm.mxBlockFreeA());
+    }
+    ASSERT_EQ(gemm.mxsa().sizes()[2], 2u);
+    ASSERT_EQ(gemm.mxsa().strides()[2], 0u);
+    MXReuseProbe init(args, factory);
+    init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel runs
+    ContractionSolution swizzle;
+    setMXSolution(swizzle, 1, 128);
+    init.preProblem(problem);
+    init.prepareCPUInputs(problem);
+    init.preSolution(&swizzle);
+    auto const inputs = init.prepareGPUInputs(problem);
+    init.postSolution();
+
+    auto const&  sa = gemm.mxsa();
+    size_t const m = 64, kBlocks = 4, dimk = 128 / 32;
+    auto const   canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+    auto const   device    = deviceMXScaleA(inputs, gemm);
+    ASSERT_LE(m * kBlocks, device.size());
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        for(size_t i = 0; i < m; i++)
+            ASSERT_EQ(device[(kb / dimk) * m * dimk + i * dimk + kb % dimk],
+                      canonical[kb * sa.strides()[1] + i * sa.strides()[0]])
+                << "m " << i << " K block " << kb;
+    init.postProblem();
+}
+
+// The default upload (the kernel's InMemorySwizzle, with no --mx-scale-format) swizzles the
+// canonical scales in prepareGPUInputs; --mx-scale-format 1 builds the swizzled copy from the
+// generator's scales. Both must give a gfx1250 kernel the same bytes in every orientation, a
+// partial trailing K block included, and across groups of 128 / block K blocks (K = 161 and 256).
+// The descriptors are the gfx1250 ones whatever device runs the test (a gfx950 runner pads the
+// free dimension, which would move the second group).
+TEST(DataInitializationMXKAlongColumns, Gfx1250DefaultAndOptInUploadsAgree)
+{
+    SKIP_IF_NO_DEVICE();
+    for(auto const* layout : {"Contraction_l_Alik_Bljk_Cijk_Dijk",
+                              "Contraction_l_Ailk_Bljk_Cijk_Dijk",
+                              "Contraction_l_Ailk_Bjlk_Cijk_Dijk",
+                              "Contraction_l_Alik_Bjlk_Cijk_Dijk"})
+        for(size_t k : {size_t(128), size_t(33), size_t(161), size_t(256)})
+        {
+            SCOPED_TRACE(std::string(layout) + " K " + std::to_string(k));
+            // Uploads the scales of A and B the way a gfx1250 kernel with this format reads them.
+            auto upload = [&](int clientFormat, int kernelFormat) {
+                auto args = makeMXLaunchArgs({{64, 48, 1, k}});
+                setOption(args, "problem-identifier", std::string(layout));
+                setOption(args, "mx-scale-format", clientFormat);
+                TensileLite::Client::ClientProblemFactory factory(args);
+                useGfx1250ScaleDescriptors(factory);
+                MXReuseProbe init(args, factory);
+                init.useGfx1250ScaleLayout(); // host transform only; no kernel runs
+                auto*               problem = factory.problems()[0].get();
+                auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+                ContractionSolution solution;
+                setMXSolution(solution, kernelFormat, 128);
+                init.preProblem(problem);
+                init.prepareCPUInputs(problem);
+                init.preSolution(&solution);
+                auto const  inputs = init.prepareGPUInputs(problem);
+                auto const* gemmInputs
+                    = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+                std::vector<uint8_t> a(gemm.mxsa().totalAllocatedBytes());
+                std::vector<uint8_t> b(gemm.mxsb().totalAllocatedBytes());
+                HIP_CHECK_EXC(
+                    hipMemcpy(a.data(), gemmInputs->mxsa, a.size(), hipMemcpyDeviceToHost));
+                HIP_CHECK_EXC(
+                    hipMemcpy(b.data(), gemmInputs->mxsb, b.size(), hipMemcpyDeviceToHost));
+                init.postSolution();
+                init.postProblem();
+                return std::make_pair(a, b);
+            };
+            auto const inMemory = upload(/*clientFormat=*/0, /*kernelFormat=*/2);
+            auto const hostPre  = upload(/*clientFormat=*/1, /*kernelFormat=*/1);
+            EXPECT_EQ(inMemory.first, hostPre.first) << "scales of A";
+            EXPECT_EQ(inMemory.second, hostPre.second) << "scales of B";
+        }
+}
+
+// Grouped GEMM fills MX sides through initArray, not mxDataGenerator, so a MAF mode on an MX side
+// (its data or its block scales) is refused by name instead of running another recipe. Other
+// initializations of a grouped MX problem still go through.
+TEST(DataInitializationMafGroupedMX, MafOnAnMXSideIsRefused)
+{
+    SKIP_IF_NO_DEVICE();
+    using TensileLite::Client::InitMode;
+    struct Case
+    {
+        char const* option;
+        InitMode    mode;
+        char const* message; // empty: accepted
+    };
+    for(Case c : {Case{"init-a", InitMode::Maf2_0, "Maf2_0 block-scaled (MX) data"},
+                  Case{"init-b", InitMode::Maf1_0, "Maf1_0 block-scaled (MX) data"},
+                  Case{"init-mx-a", InitMode::Maf2_0UnitScale, "Maf2_0UnitScale block-scaled"},
+                  Case{"init-a", InitMode::RandomNarrow, ""}})
+    {
+        SCOPED_TRACE(std::string(c.option) + " " + TensileLite::Client::ToString(c.mode));
+        auto args = makeMXLaunchArgs({{64, 64, 1, 128}, {32, 64, 1, 128}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "grouped-gemm", true);
+        setOption(args, c.option, c.mode);
+        auto run = [&] {
+            TensileLite::Client::ClientProblemFactory factory(args);
+            MXReuseProbe                              init(args, factory);
+            auto const& problem = dynamic_cast<TensileLite::ContractionProblemGroupedGemm const&>(
+                *factory.problems()[0]);
+            init.prepareCPUInputs(problem);
+        };
+        if(*c.message == 0)
+        {
+            EXPECT_NO_THROW(run());
+            continue;
+        }
+        try
+        {
+            run();
+            ADD_FAILURE() << "expected grouped MX with a MAF mode to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find(c.message), std::string::npos) << what;
+            EXPECT_NE(what.find("not supported for grouped GEMM"), std::string::npos) << what;
+        }
+    }
+}
+
+// With mx-data-generator=0 the MX scales come from initArray. With Float8 (E4M3) scales it would
+// fill a MAF scale init with sin(idx) or N(0, 1), negative values included (E8 scales already
+// throw there). A MAF init-mx-a/b is refused instead, as a MAF init-a/b already is, even when the
+// data init is not MAF; a constant scale init still goes through.
+TEST(DataInitializationMafScales, MafScaleInitWithoutGeneratorIsRefused)
+{
+    SKIP_IF_NO_DEVICE();
+    using namespace TensileLite::Client;
+    for(InitMode scale : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Two})
+    {
+        SCOPED_TRACE(ToString(scale));
+        auto args = makeMXLaunchArgs({{64, 64, 1, 128}});
+        setOption(args, "mx-data-generator", 0);
+        setOption(args, "mx-a-type", rocisa::DataType::Float8);
+        setOption(args, "init-mx-a", scale);
+        auto run = [&] {
+            ClientProblemFactory factory(args);
+            CPUInputProbe        dataInit(args, factory);
+            dataInit.initializeCPUInputs(
+                dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]));
+        };
+        if(scale == InitMode::Two)
+        {
+            EXPECT_NO_THROW(run());
+            continue;
+        }
+        try
+        {
+            run();
+            ADD_FAILURE() << "expected a MAF scale init without the generator to be refused";
+        }
+        catch(std::runtime_error const& e)
+        {
+            std::string const what = e.what();
+            EXPECT_NE(what.find(ToString(scale) + " block scales (MX) need mx-data-generator=1"),
+                      std::string::npos)
+                << what;
+        }
+    }
+}
+
+// The GFX1250 swizzle groups 128 / block K blocks per free element (or, with MXBlockFree > 1, per
+// free tile) in every orientation, and the scale tensor pads K blocks to 128 / block as well, so
+// each swizzled batch fills its slot at the descriptor's batch stride. With K along the columns
+// (non-transposed A, M = 50) scale (tile t, K block kb) lands at
+// (kb / 4) * tiles * 4 + t * 4 + kb % 4 of its batch, for one and two batches, with one and two
+// free elements per scaling tile. K = 161 has six K blocks, the last one partial, padded to eight:
+// the second group checks the stride between groups, and the two padding blocks must upload as
+// zero in every batch. Grouping the free dimension instead used to need more bytes than the slot
+// holds. The descriptors are the gfx1250 ones whatever device runs the test.
+TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
+{
+    SKIP_IF_NO_DEVICE();
+    struct Case
+    {
+        size_t batches, freeBlock, k;
+    };
+    for(Case c : {Case{1, 1, 128},
+                  Case{2, 1, 128},
+                  Case{1, 2, 128},
+                  Case{2, 2, 128},
+                  Case{1, 1, 161},
+                  Case{2, 1, 161},
+                  Case{2, 2, 161}})
+    {
+        SCOPED_TRACE("batches " + std::to_string(c.batches) + " free block "
+                     + std::to_string(c.freeBlock) + " K " + std::to_string(c.k));
+        auto args = makeMXLaunchArgs({{50, 64, c.batches, c.k}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Ailk_Bljk_Cijk_Dijk"));
+        setOption(args, "mx-a-free-block", int(c.freeBlock));
+        setOption(args, "verify-upload-skip", true);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        useGfx1250ScaleDescriptors(factory);
+        MXReuseProbe init(args, factory);
+        init.useGfx1250ScaleLayout(); // host transform only; no architecture-specific kernel
+        auto*               problem = factory.problems()[0].get();
+        auto const&         gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+        ContractionSolution swizzle;
+        setMXSolution(swizzle, 1, 128);
+        init.preProblem(problem);
+        init.prepareCPUInputs(problem);
+        init.preSolution(&swizzle);
+        auto const inputs = init.prepareGPUInputs(problem);
+        init.postSolution();
+
+        auto const&  sa        = gemm.mxsa();
+        size_t const tiles     = sa.sizes()[0];
+        size_t const kBlocks   = sa.sizes()[1];
+        size_t const active    = (c.k + 31) / 32;
+        size_t const dimk      = 128 / 32;
+        size_t const batchStep = c.batches > 1 ? sa.strides()[2] : 0;
+        ASSERT_EQ(tiles, (50 + c.freeBlock - 1) / c.freeBlock);
+        ASSERT_EQ(kBlocks, (active + dimk - 1) / dimk * dimk);
+        auto const canonical = init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, sa);
+        auto const device    = deviceMXScaleA(inputs, gemm);
+        ASSERT_LE((c.batches - 1) * batchStep + tiles * kBlocks, device.size());
+        for(size_t b = 0; b < c.batches; b++)
+            for(size_t kb = 0; kb < kBlocks; kb++)
+                for(size_t t = 0; t < tiles; t++)
+                {
+                    uint8_t const got
+                        = device[b * batchStep + (kb / dimk) * tiles * dimk + t * dimk + kb % dimk];
+                    if(kb < active)
+                        ASSERT_EQ(
+                            got,
+                            canonical[b * batchStep + kb * sa.strides()[1] + t * sa.strides()[0]])
+                            << "batch " << b << " tile " << t << " K block " << kb;
+                    else
+                        ASSERT_EQ(got, 0)
+                            << "padding: batch " << b << " tile " << t << " K block " << kb;
+                }
+        init.postProblem();
+    }
 }
 #endif
 
@@ -1572,6 +3146,22 @@ TEST(NaturalMXScaleFromCanonical, CopiesPrefixWhenNotRestrided)
     EXPECT_EQ(dt::naturalMXScaleFromCanonical(canonical.data(), 40, true, 5, 8, 8, 1), prefix);
 }
 
+// K-slow with a padded free dimension (gfx950 pads it to a multiple of 32): each K block's row of
+// 40 free-element scales sits 64 apart in the canonical copy; the natural scales are the rows
+// packed back together.
+TEST(NaturalMXScaleFromCanonical, UnpacksKSlowRowsFromAPaddedFreeStride)
+{
+    size_t const         free = 40, kBlocks = 3, paddedFree = 64;
+    std::vector<uint8_t> natural(free * kBlocks);
+    std::iota(natural.begin(), natural.end(), uint8_t{1});
+    std::vector<uint8_t> canonical(paddedFree * kBlocks, 0xEE);
+    for(size_t kb = 0; kb < kBlocks; kb++)
+        std::copy_n(natural.begin() + kb * free, free, canonical.begin() + kb * paddedFree);
+    EXPECT_EQ(dt::naturalMXScaleFromCanonical(
+                  canonical.data(), natural.size(), false, free, kBlocks, kBlocks, 1, paddedFree),
+              natural);
+}
+
 // -----------------------------------------------------------------------------
 // 4.11 Natural scale swizzling
 //      Swizzling the natural scales must give exactly what generateMXInput
@@ -1602,7 +3192,8 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     size_t const      dataBytes = p.dataType == static_cast<hipDataType>(HIP_R_4F_E2M1)
                                       ? (rows * cols + 1) / 2
                                       : rows * cols;
-    size_t const      naturalBytes = ((rows + mxBlock - 1) / mxBlock) * cols;
+    // One scale per MN element and K block, a partial trailing block included.
+    size_t const naturalBytes = p.MN * ((p.K + mxBlock - 1) / mxBlock);
 
     auto generate = [&](MXScaleLayout layout, std::vector<uint8_t>& scale) {
         std::vector<uint8_t> data(dataBytes);
@@ -1632,9 +3223,10 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     natural.resize(naturalBytes);
 
     // Both gfx950 paths share the permutation covered by MXPreSwizzleTest and GPU validation.
-    auto const swizzled = p.layout == MXScaleLayout::GFX950
-                             ? swizzleScaleGFX950(natural, rows, cols, kIsRows, mxBlock)
-                             : dt::swizzleNaturalMXScaleGFX1250(natural, rows, cols, mxBlock);
+    auto const swizzled
+        = p.layout == MXScaleLayout::GFX950
+              ? swizzleScaleGFX950(natural, rows, cols, kIsRows, mxBlock)
+              : dt::swizzleNaturalMXScaleGFX1250(natural, rows, cols, mxBlock, kIsRows);
     ASSERT_LT(swizzled.size(), expected.size());
     EXPECT_EQ(swizzled, std::vector<uint8_t>(expected.begin(), expected.begin() + swizzled.size()));
     EXPECT_EQ(expected[swizzled.size()], sentinel)
@@ -1650,7 +3242,8 @@ INSTANTIATE_TEST_SUITE_P(
                 for(bool isMatrixA : {true, false})
                     for(bool transposed : {true, false})
                         for(auto [K, MN] : {std::pair<size_t, size_t>{512, 128},
-                                            std::pair<size_t, size_t>{576, 96}})
+                                            std::pair<size_t, size_t>{576, 96},
+                                            std::pair<size_t, size_t>{33, 40}})
                             params.push_back({dataType, layout, isMatrixA, transposed, K, MN});
         return params;
     }()),
@@ -1841,6 +3434,43 @@ TEST(VaryMXScaleFreeTiles, KeepsZeroNaNAndClampsToFiniteRange)
     EXPECT_EQ(s[1], 0xFF);
     EXPECT_EQ(s[2], 0x01); // 0x01 + 0
     EXPECT_EQ(s[3], 0xFE); // 0xFE + 1 clamps to 0xFE
+}
+
+TEST(VaryMXScaleFreeTiles, SkipsMafScales)
+{
+    using TensileLite::Client::InitMode;
+    // A random scale init varies the E8 tiles when the free-dim block is above one.
+    EXPECT_TRUE(dt::shouldVaryMXScaleFreeTiles(InitMode::Random, InitMode::Random, 2, true));
+    EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(InitMode::Random, InitMode::Random, 1, true));
+    EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(InitMode::Random, InitMode::Random, 2, false));
+    // MAF data keeps its prescribed scales (e.g. MAF1.0's 0x7E would become 0x7C).
+    for(auto mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+        EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(mode, InitMode::Random, 2, true))
+            << TensileLite::Client::ToString(mode);
+}
+
+// The free-dim downsample keeps each tile's largest E8 scale, except for the MAF modes, whose
+// scales are prescribed and would be skewed by the maximum; those keep the first of each tile.
+TEST(DownsampleMXScaleFreeDim, MafKeepsTheFirstScaleOfEachTile)
+{
+    using TensileLite::Client::InitMode;
+    EXPECT_TRUE(dt::takeMXScaleTileMax(InitMode::Random, true));
+    EXPECT_FALSE(dt::takeMXScaleTileMax(InitMode::Random, false));
+    for(auto mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+    {
+        EXPECT_FALSE(dt::takeMXScaleTileMax(mode, true)) << TensileLite::Client::ToString(mode);
+        std::vector<uint8_t> const src = {0x70, 0x80, 0x85, 0x75}; // 2 tiles x 2 rows, 1 K-block
+        std::vector<uint8_t>       dst(2, 0);
+        dt::downsampleMXScaleFreeDim(dst.data(),
+                                     src.data(),
+                                     /*compactFreeDim=*/4,
+                                     /*kBlocks=*/1,
+                                     /*mxBlockFree=*/2,
+                                     /*elemBytes=*/1,
+                                     /*kFast=*/true,
+                                     dt::takeMXScaleTileMax(mode, true));
+        EXPECT_EQ(dst, (std::vector<uint8_t>{0x70, 0x85})) << TensileLite::Client::ToString(mode);
+    }
 }
 
 
@@ -2143,10 +3773,683 @@ TEST(SwizzledStaging, RejectsAnUnpackedSubByteLeadingDimension)
 #endif // HIPBLASLT_ENABLE_MXDATAGENERATOR
 
 // =============================================================================
+//   Non-MX tensor-swizzle and fast-path tests.
+//   These compile independently of HIPBLASLT_ENABLE_MXDATAGENERATOR.
+//   Shared helpers (readDevice, TimingCapture, hasSlowPath, SwizzleFastPathProbe,
+//   makeSwizzleTestArgs) are defined above.
+// =============================================================================
+
+// Regression: a multi-problem config where problem 2 revisits problem 0's
+// tensor A geometry with regenerated source data.
+TEST(DataInitializationSwizzleFastPath, GeometryRevisitWithRegeneratedDataNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeSwizzleTestArgs({{256, 128, 1, 256}, {384, 128, 1, 256}, {256, 192, 1, 256}},
+                                     /*swizzleA=*/true, /*swizzleB=*/false);
+    setOption(args, "init-c", TensileLite::Client::InitMode::SerialDim0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    DataInitialization                        dataInit(args, factory);
+
+    ContractionSolution solution;
+
+    std::vector<std::vector<uint8_t>> gpuA(3);
+    for(size_t pi = 0; pi < 3; ++pi)
+    {
+        auto*       problem = factory.problems()[pi].get();
+        auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+        dataInit.preProblem(problem);
+        dataInit.prepareCPUInputs(problem);
+        dataInit.preSolution(&solution);
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        gpuA[pi] = readDevice(gi->a, gemm.a().totalAllocatedBytes());
+        dataInit.postSolution();
+        dataInit.postProblem();
+    }
+
+    ASSERT_EQ(gpuA[0].size(), gpuA[2].size());
+    EXPECT_NE(gpuA[0], gpuA[2])
+        << "problem 0 and 2 share A geometry but have different source data; "
+           "GPU bytes must differ";
+}
+
+// Regression: two DataInitialization instances with identical geometry and
+// different source data, processed sequentially.
+TEST(DataInitializationSwizzleFastPath, MultiInstanceSameGeometryDifferentDataNonMX)
+{
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+    using Tensor = ContractionProblemGemm::TENSOR;
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    const bool padTo64 = true;
+
+    // Deterministic, distinct, non-uniform inputs: instance 0 uses SerialIdx,
+    // instance 1 uses Trig (cos). Both are reproducible and produce different
+    // bytes for the same geometry.
+    auto makeInstance = [&](TensileLite::Client::InitMode initB) {
+        auto args = makeSwizzleTestArgs({{128, 128, 1, 256}}, false, true);
+        setOption(args, "init-b", initB);
+        auto factory = std::make_shared<TensileLite::Client::ClientProblemFactory>(args);
+        auto init    = std::make_shared<SwizzleFastPathProbe>(args, *factory);
+        return std::make_tuple(std::move(args), std::move(factory), std::move(init));
+    };
+
+    auto [args0, factory0, init0] = makeInstance(TensileLite::Client::InitMode::SerialIdx);
+    auto [args1, factory1, init1] = makeInstance(TensileLite::Client::InitMode::TrigCos);
+
+    ContractionSolution solution;
+
+    // Call preProblem() on both instances before preparing either —
+    // matching the actual MetaRunListener lifecycle where
+    // listeners.preProblem() iterates all listeners before any
+    // device prepares GPU inputs.
+    auto* problem0 = factory0->problems()[0].get();
+    auto* problem1 = factory1->problems()[0].get();
+    init0->preProblem(problem0);
+    init1->preProblem(problem1);
+
+    // Helper: prepare + verify one instance's GPU bytes against expected staging.
+    auto prepareAndVerify = [&](auto& init, auto& factory, char const* label)
+        -> std::vector<uint8_t>
+    {
+        auto*       problem = factory->problems()[0].get();
+        auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+        init->prepareCPUInputs(problem);
+        init->preSolution(&solution);
+        auto const  inputs = init->prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        auto const  geom   = swizzleStageGeometry(gemm.b(), padTo64);
+        auto gpu = readDevice(gi->b, geom.totalNative
+                                     * static_cast<size_t>(gemm.b().elementBytes()));
+
+        // Compare against this instance's own expected staging.
+        auto expected = stageSwizzledTensor(gemm.b(), init->cpuSource(Tensor::B), geom);
+        auto const* expectedPtr = static_cast<uint8_t const*>(expected.template as<void>());
+        std::vector<uint8_t> expectedBytes(expectedPtr, expectedPtr + expected.getNumBytes());
+        EXPECT_EQ(gpu, expectedBytes)
+            << label << ": GPU bytes must match this instance's expected staging";
+
+        // Also verify on subsequent fast-path reuse.
+        init->preSolution(&solution);
+        auto const  inputs2 = init->prepareGPUInputs(problem);
+        auto const* gi2     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs2.get());
+        auto gpu2 = readDevice(gi2->b, geom.totalNative
+                                       * static_cast<size_t>(gemm.b().elementBytes()));
+        EXPECT_EQ(gpu2, expectedBytes)
+            << label << ": fast-path reuse must preserve correct bytes";
+
+        init->postSolution();
+        init->postProblem();
+        return gpu;
+    };
+
+    auto gpu0 = prepareAndVerify(init0, factory0, "instance 0");
+    auto gpu1 = prepareAndVerify(init1, factory1, "instance 1");
+
+    // Deterministic different inits must produce different swizzled bytes.
+    ASSERT_EQ(gpu0.size(), gpu1.size());
+    EXPECT_NE(gpu0, gpu1)
+        << "two instances with deterministic different data must produce "
+           "different GPU bytes";
+}
+
+// When a solution changes useSubtileImpl, the K-padding of the swizzled
+// Float4 tensor layout changes (32 B vs 64 B).
+TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPathNonMX)
+{
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+    using TensileLite::Client::detail::swizzledKPadsTo64Bytes;
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMinimalClientArgs(0);
+    setOption(args, "type", rocisa::DataType::Float4);
+    setOption(args, "a-type", rocisa::DataType::Float4);
+    setOption(args, "b-type", rocisa::DataType::Float4);
+    setOption(args, "c-type", rocisa::DataType::BFloat16);
+    setOption(args, "d-type", rocisa::DataType::BFloat16);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{32, 32, 1, 64}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "swizzle-tensor-a", true);
+    setOption(args, "swizzle-tensor-b", true);
+    for(auto const* name : {"init-a", "init-b"})
+        setOption(args, name, TensileLite::Client::InitMode::RandomNarrow);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    SwizzleFastPathProbe                      dataInit(args, factory);
+    auto* problem = factory.problems()[0].get();
+    auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto readTensorA = [&](std::shared_ptr<TensileLite::ProblemInputs> const& inputs,
+                           bool padTo64) -> std::pair<std::vector<uint8_t>, std::vector<uint8_t>>
+    {
+        auto const* gi = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        auto const  geom     = swizzleStageGeometry(gemm.a(), padTo64);
+        auto        expected = stageSwizzledTensor(gemm.a(), dataInit.cpuSource(0), geom);
+        auto        got      = readDevice(gi->a, expected.getNumBytes());
+        auto const* ep = static_cast<uint8_t const*>(expected.template as<void>());
+        return {std::move(got), {ep, ep + expected.getNumBytes()}};
+    };
+
+    ContractionSolution noSubtile;
+    noSubtile.sizeMapping.useSubtileImpl = false;
+    ContractionSolution withSubtile;
+    withSubtile.sizeMapping.useSubtileImpl = true;
+
+    ASSERT_TRUE(swizzledKPadsTo64Bytes(rocisa::DataType::Float4, false));
+    ASSERT_FALSE(swizzledKPadsTo64Bytes(rocisa::DataType::Float4, true));
+
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs0 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath());
+    auto [gpu0, expected0] = readTensorA(inputs0, true);
+    EXPECT_EQ(gpu0, expected0);
+    dataInit.postSolution();
+
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath());
+    dataInit.postSolution();
+
+    dataInit.preSolution(&withSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath());
+    auto [gpu1, expected1] = readTensorA(inputs1, false);
+    EXPECT_EQ(gpu1, expected1);
+    dataInit.postSolution();
+
+    EXPECT_NE(gpu0, gpu1);
+
+    dataInit.preSolution(&withSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath());
+    dataInit.postSolution();
+
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs2 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath());
+    auto [gpu2, expected2] = readTensorA(inputs2, true);
+    EXPECT_EQ(gpu2, expected0);
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// Mode-1 rotation with output validation: D in slot 1 must be restored.
+TEST(DataInitializationFastPath, RotationMode1OutputResetWithValidationNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{16, 24, 1, 32}});
+    setOption(args, "rotating-buffer-size", 2);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs = init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+
+    auto rotated = init.prepareRotatingGPUOutput(3, &problem, inputs, nullptr);
+    ASSERT_GE(rotated.size(), 2u);
+
+    auto const* gi1 = dynamic_cast<TensileLite::ContractionInputs const*>(rotated[1].get());
+    ASSERT_NE(gi1, nullptr);
+    size_t dBytes = problem.d().totalAllocatedBytes();
+    auto   slot1Initial = readDevice(gi1->d, dBytes);
+
+    std::vector<uint8_t> junk(dBytes, 0xCD);
+    HIP_CHECK_EXC(hipMemcpy(const_cast<void*>(gi1->d), junk.data(), dBytes, hipMemcpyHostToDevice));
+
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath());
+    auto slot1Restored = readDevice(gi1->d, dBytes);
+    EXPECT_EQ(slot1Restored, slot1Initial);
+}
+
+TEST(DataInitializationFastPath, RotationMode1FastPathWithoutValidationNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{16, 24, 1, 32}});
+    setOption(args, "rotating-buffer-size", 2);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", 0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath());
+}
+
+TEST(DataInitializationFastPath, RotationMode1SingleSlotFastPathWithValidationNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{512, 512, 1, 512}});
+    setOption(args, "rotating-buffer-size", 1);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs = init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+
+    auto rotated = init.prepareRotatingGPUOutput(3, &problem, inputs, nullptr);
+    ASSERT_EQ(rotated.size(), 1u);
+
+    auto const* gi0 = dynamic_cast<TensileLite::ContractionInputs const*>(rotated[0].get());
+    ASSERT_NE(gi0, nullptr);
+    size_t dBytes   = problem.d().totalAllocatedBytes();
+    auto   dInitial = readDevice(gi0->d, dBytes);
+
+    std::vector<uint8_t> junk(dBytes, 0xCD);
+    HIP_CHECK_EXC(hipMemcpy(const_cast<void*>(gi0->d), junk.data(), dBytes, hipMemcpyHostToDevice));
+
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath());
+    auto dRestored = readDevice(gi0->d, dBytes);
+    EXPECT_EQ(dRestored, dInitial);
+}
+
+// Multi-slot pool capped to one active launch still uses fast path with validation.
+// prepareRotatingGPUOutput may cap the slot count to 1 when maxRotatingBufferNum == 1,
+// even if the pool was allocated for multiple slots.  With m_activeRotatingSlots == 1
+// the rotation guard should NOT force the slow path.
+TEST(DataInitializationFastPath, RotationMode1MultiSlotPoolCappedToOneActiveLaunchNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Large rotating buffer so the pool allocates multiple slots for this problem size.
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{64, 64, 1, 64}});
+    // 1 MB rotating buffer; with ~49 KB per slot the pool allocates ~20 slots for this problem.
+    setOption(args, "rotating-buffer-size", 1);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    // First call: slow path.
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs = init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+
+    // Cap to 1 active launch even though pool has many slots.
+    auto rotated = init.prepareRotatingGPUOutput(1, &problem, inputs, nullptr);
+    // rotated should have exactly 1 entry (the original).
+    ASSERT_EQ(rotated.size(), 1u);
+
+    // Second call: fast path expected because m_activeRotatingSlots == 1.
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "Active slot count is 1; rotation guard must not force slow path";
+}
+
+// SwizzleTensorA/B: three-pass coverage (slow/fast/slow).
+TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndBNonMX)
+{
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    const bool padTo64Bytes = true;
+
+    auto args = makeSwizzleTestArgs({{48, 40, 1, 100}});
+    TensileLite::Client::ClientProblemFactory factory(args);
+    SwizzleFastPathProbe                      dataInit(args, factory);
+    ContractionSolution                       solution;
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    ASSERT_TRUE(gemm.swizzleTensorA());
+    ASSERT_TRUE(gemm.swizzleTensorB());
+
+    TimingCapture capture(true);
+
+    auto verifyTensors = [&](TensileLite::ContractionInputs const* gemmInputs,
+                             char const*                            label) {
+        struct { int tensor; const void* device; TensorDescriptor const& desc; }
+        const tensors[] = {{ContractionProblemGemm::TENSOR::A, gemmInputs->a, gemm.a()},
+                           {ContractionProblemGemm::TENSOR::B, gemmInputs->b, gemm.b()}};
+        for(auto const& t : tensors)
+        {
+            const auto geom     = swizzleStageGeometry(t.desc, padTo64Bytes);
+            auto       expected = stageSwizzledTensor(t.desc, dataInit.cpuSource(t.tensor), geom);
+            auto       got      = readDevice(t.device, expected.getNumBytes());
+            EXPECT_EQ(std::memcmp(got.data(), expected.as<void>(), got.size()), 0)
+                << "tensor " << t.tensor << " " << label;
+        }
+    };
+
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&solution);
+    {
+        TensileLite::Client::g_timingBuffer.clear();
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_TRUE(hasSlowPath());
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 0 (staging miss)");
+    }
+    {
+        TensileLite::Client::g_timingBuffer.clear();
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_FALSE(hasSlowPath());
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 1 (GPU fast path)");
+    }
+    dataInit.postSolution();
+    dataInit.postProblem();
+
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&solution);
+    {
+        TensileLite::Client::g_timingBuffer.clear();
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        EXPECT_TRUE(hasSlowPath());
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        ASSERT_NE(gi, nullptr);
+        verifyTensors(gi, "pass 2 (fresh staging after preProblem)");
+    }
+    dataInit.postSolution();
+    dataInit.postProblem();
+}
+
+// Verify that the per-instance m_swizzleCache provides within-problem staging
+// reuse and is correctly invalidated across problems.
+TEST(DataInitializationSwizzleFastPath, StagingCacheReusesWithinProblemAndInvalidatesAcross)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Two problems with different A geometry (different M) but same swizzle config.
+    // init-c=SerialDim0 forces data regeneration between problems.
+    // verify-upload-skip=true forces the slow path for swizzled inputs, ensuring
+    // copySwizzledToGPUBuffer is called and the cache is actually consulted.
+    auto args = makeSwizzleTestArgs({{64, 32, 1, 128}, {128, 32, 1, 128}}, true, false);
+    setOption(args, "init-c", TensileLite::Client::InitMode::SerialDim0);
+    setOption(args, "verify-upload-skip", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    SwizzleFastPathProbe                      dataInit(args, factory);
+
+    TimingCapture capture(true);
+    ContractionSolution solution;
+
+    // Problem 0: first eval populates the cache via the slow path.
+    auto* problem0 = factory.problems()[0].get();
+    dataInit.preProblem(problem0);
+    EXPECT_EQ(dataInit.swizzleCacheSize(), 0u) << "preProblem must clear the cache";
+    dataInit.prepareCPUInputs(problem0);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem0);
+    EXPECT_TRUE(hasSlowPath()) << "first eval must take the slow path";
+    EXPECT_GT(dataInit.swizzleCacheSize(), 0u) << "slow path must populate the cache";
+
+    size_t cacheAfterFirst = dataInit.swizzleCacheSize();
+
+    // Problem 0: second eval — verify-upload-skip forces the slow path for
+    // swizzled inputs, so copySwizzledToGPUBuffer runs and consults the cache.
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem0);
+    EXPECT_TRUE(hasSlowPath()) << "verify-upload-skip must force slow path";
+    EXPECT_EQ(dataInit.swizzleCacheSize(), cacheAfterFirst)
+        << "within-problem reuse: cache size must not grow (staging reused)";
+    dataInit.postSolution();
+    dataInit.postProblem();
+
+    // Problem 1: preProblem clears the cache; new problem populates it fresh.
+    auto* problem1 = factory.problems()[1].get();
+    dataInit.preProblem(problem1);
+    EXPECT_EQ(dataInit.swizzleCacheSize(), 0u) << "preProblem must clear the cache";
+    dataInit.prepareCPUInputs(problem1);
+    dataInit.preSolution(&solution);
+    dataInit.prepareGPUInputs(problem1);
+    EXPECT_GT(dataInit.swizzleCacheSize(), 0u) << "new problem must repopulate";
+    dataInit.postSolution();
+    dataInit.postProblem();
+}
+
+// Maf1_0 fills element (i, j, b) of a padded 3 x 4 x 2 tensor (ld 5, batch stride 23) with
+// sin (A) or cos (other tensors) of the logical index i + 3 * j + 12 * b, ScaleA/ScaleB with
+// 0.5, and leaves the padding alone.
+TEST(Maf1_0Init, LogicalIndexOverPaddedLayout)
+{
+    using TensileLite::Client::DataInitialization;
+    std::vector<size_t> const sizes{3, 4, 2};
+    std::vector<size_t> const strides{1, 5, 23};
+    size_t const              allocated = 1 + 2 * 1 + 3 * 5 + 1 * 23;
+    for(size_t tensor : {size_t(ContractionProblemGemm::TENSOR::A),
+                         size_t(ContractionProblemGemm::TENSOR::B),
+                         size_t(ContractionProblemGemm::TENSOR::C),
+                         size_t(ContractionProblemGemm::TENSOR::SCALEA),
+                         size_t(ContractionProblemGemm::TENSOR::SCALEB)})
+    {
+        SCOPED_TRACE("tensor " + std::to_string(tensor));
+        std::vector<double> array(allocated, 42.0);
+        DataInitialization::initArrayMaf1_0(array.data(), sizes, strides, tensor);
+        std::vector<bool> written(allocated, false);
+        for(size_t b = 0; b < 2; b++)
+            for(size_t j = 0; j < 4; j++)
+                for(size_t i = 0; i < 3; i++)
+                {
+                    double const x = double(i + 3 * j + 12 * b);
+                    double const expected
+                        = tensor == ContractionProblemGemm::TENSOR::A ? std::sin(x)
+                          : tensor == ContractionProblemGemm::TENSOR::SCALEA
+                                  || tensor == ContractionProblemGemm::TENSOR::SCALEB
+                              ? 0.5
+                              : std::cos(x);
+                    size_t const offset = i + 5 * j + 23 * b;
+                    EXPECT_EQ(array[offset], expected) << i << "," << j << "," << b;
+                    written[offset] = true;
+                }
+        for(size_t k = 0; k < allocated; k++)
+            if(!written[k])
+                EXPECT_EQ(array[k], 42.0) << "padding " << k;
+    }
+}
+
+// A zero-stride batch dimension shares one matrix across batches. Maf1_0 must write it once, with
+// batch 0's values, rather than racing batches with different values into the same storage.
+TEST(Maf1_0Init, BroadcastDimensionHoldsFirstBatch)
+{
+    using TensileLite::Client::DataInitialization;
+    std::vector<size_t> const sizes{3, 4, 2};
+    std::vector<size_t> const strides{1, 3, 0};
+    for(int rep = 0; rep < 20; rep++)
+    {
+        std::vector<double> array(12, 42.0);
+        DataInitialization::initArrayMaf1_0(
+            array.data(), sizes, strides, ContractionProblemGemm::TENSOR::A);
+        for(size_t k = 0; k < array.size(); k++)
+            ASSERT_EQ(array[k], std::sin(double(k))) << "rep " << rep << ", element " << k;
+    }
+}
+
+// Overlapping nonzero strides: with sizes {3, 4, 2} and strides {1, 3, 6} batch 1 starts inside
+// batch 0, so indices 6 and 12 (and others) share an element. The fill must be deterministic, with
+// the later logical index winning, not a race between OpenMP workers.
+TEST(Maf1_0Init, OverlappingStridesKeepTheLastIndex)
+{
+    using TensileLite::Client::DataInitialization;
+    std::vector<size_t> const sizes{3, 4, 2};
+    std::vector<size_t> const strides{1, 3, 6};
+    std::vector<double>       expected(18, 42.0);
+    for(size_t idx = 0; idx < 24; idx++)
+        expected[idx % 3 + (idx / 3) % 4 * 3 + idx / 12 * 6] = std::sin(double(idx));
+    for(int rep = 0; rep < 20; rep++)
+    {
+        std::vector<double> array(18, 42.0);
+        DataInitialization::initArrayMaf1_0(
+            array.data(), sizes, strides, ContractionProblemGemm::TENSOR::A);
+        ASSERT_EQ(array, expected) << "rep " << rep;
+    }
+}
+
+// Each value is rounded once from double. sin(11446) = -0.923828140... lies just past the BF16
+// midpoint -0.923828125, which is where rounding to float first lands (and would then tie to
+// even, -0.921875).
+TEST(Maf1_0Init, RoundsOnceFromDouble)
+{
+    using TensileLite::Client::DataInitialization;
+    TensileLite::BFloat16 bf;
+    DataInitialization::initArrayMaf1_0(&bf, {1}, {1}, ContractionProblemGemm::TENSOR::A);
+    EXPECT_EQ(bf.data, 0x0000);
+    std::vector<TensileLite::BFloat16> row(11447);
+    DataInitialization::initArrayMaf1_0(
+        row.data(), {row.size()}, {1}, ContractionProblemGemm::TENSOR::A);
+    EXPECT_EQ(row[11446].data, 0xbf6d);
+    EXPECT_EQ(float(row[1]), 0.83984375f); // sin(1) = 0.84147 -> 0x3f57
+
+    // OCP E4M3: sin(1) -> 0.8125, sin(2) -> 0.9375; cos(0) = 1.
+    std::vector<TensileLite::Float8> f8(3);
+    DataInitialization::initArrayMaf1_0(f8.data(), {3}, {1}, ContractionProblemGemm::TENSOR::A);
+    EXPECT_EQ(float(f8[1]), 0.8125f);
+    EXPECT_EQ(float(f8[2]), 0.9375f);
+    DataInitialization::initArrayMaf1_0(f8.data(), {3}, {1}, ContractionProblemGemm::TENSOR::B);
+    EXPECT_EQ(float(f8[0]), 1.0f);
+
+    std::vector<float> f32(2);
+    DataInitialization::initArrayMaf1_0(f32.data(), {2}, {1}, ContractionProblemGemm::TENSOR::C);
+    EXPECT_EQ(f32[1], static_cast<float>(std::cos(1.0)));
+}
+
+// Maf2_0 rounds each double draw once to BF16. The Double fill of the same tensor draws the same
+// values, so every BF16 element must equal its double rounded to nearest even, computed here
+// without going through float. About one draw in 2^17 lands where rounding to float first
+// changes the result; 4M draws hit a few dozen, and must hit one or the check proves nothing.
+TEST(Maf2_0Init, RoundsOnceToBF16)
+{
+    using TensileLite::Client::DataInitialization;
+    size_t const                       n = size_t(1) << 22;
+    std::vector<double>                d(n);
+    std::vector<TensileLite::BFloat16> bf(n);
+    DataInitialization::initArrayMaf2_0(d.data(), n, ContractionProblemGemm::TENSOR::A);
+    DataInitialization::initArrayMaf2_0(bf.data(), n, ContractionProblemGemm::TENSOR::A);
+    // Nearest even with 8 significant bits; dividing by a power of two is exact.
+    auto bf16 = [](double v) {
+        if(v == 0)
+            return v;
+        double const ulp = std::ldexp(1.0, std::ilogb(v) - 7);
+        return std::nearbyint(v / ulp) * ulp;
+    };
+    size_t wrong = 0, viaFloatDiffers = 0;
+    for(size_t k = 0; k < n; k++)
+    {
+        double const once = bf16(d[k]);
+        if(static_cast<double>(float(bf[k])) != once)
+            wrong++;
+        if(bf16(static_cast<float>(d[k])) != once)
+            viaFloatDiffers++;
+    }
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_GT(viaFloatDiffers, 0u);
+}
+
+TEST(Maf1_0Init, UnsupportedTypesThrow)
+{
+    using TensileLite::Client::DataInitialization;
+    int32_t i32 = 0;
+    EXPECT_THROW(DataInitialization::initArrayMaf1_0(&i32, {1}, {1}, 0), std::runtime_error);
+    std::complex<float> c32;
+    EXPECT_THROW(DataInitialization::initArrayMaf1_0(&c32, {1}, {1}, 0), std::runtime_error);
+    using TensileLite::Client::InitMode;
+    EXPECT_THROW(DataInitialization::getValue<float>(InitMode::Maf1_0), std::runtime_error);
+}
+
+TEST(Maf1_0Init, NameRoundTrips)
+{
+    using TensileLite::Client::InitMode;
+    EXPECT_EQ(static_cast<int>(InitMode::Maf1_0), 28);
+    EXPECT_EQ(TensileLite::Client::ToString(InitMode::Maf1_0), "Maf1_0");
+    InitMode           mode = InitMode::Zero;
+    std::istringstream in("Maf1_0");
+    in >> mode;
+    EXPECT_EQ(mode, InitMode::Maf1_0);
+    std::istringstream num("28");
+    num >> mode;
+    EXPECT_EQ(mode, InitMode::Maf1_0);
+}
+
+// =============================================================================
 //   Section 7 — TensileLite::hip::CopyTensorVoid
 // =============================================================================
 TEST(CopyTensorVoid, CopiesSource)
 {
+    SKIP_IF_NO_DEVICE();
     TensorDescriptor   desc("t", rocisa::DataType::Float, {3, 2});
     std::vector<float> src(desc.totalAllocatedElements());
     std::iota(src.begin(), src.end(), 1.0f);
@@ -2664,3 +4967,26 @@ TEST_P(InitArraySeededRandomTest, SingleChunkMatchesSeededSerialDraws)
 }
 
 INSTANTIATE_TEST_SUITE_P(ThreadCounts, InitArraySeededRandomTest, ::testing::Values(1, 4));
+
+// Sub-byte data fills whole bytes when count * bits is a multiple of 8: Float4 needs an even count,
+// Float6 / BFloat6 a multiple of 4 (not of their 32-element DataTypeInfo container). The client
+// refuses A/B extents that do not, and must keep accepting every Float6 shape that does (208 and
+// 9072 come from the gfx1250 FP6 kernel tests).
+TEST(FillsWholeBytes, CountsBitsNotContainers)
+{
+    using TensileLite::Client::FillsWholeBytes;
+    EXPECT_FALSE(FillsWholeBytes(rocisa::DataType::Float4, 99));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float4, 132));
+    for(auto type : {rocisa::DataType::Float6, rocisa::DataType::BFloat6})
+    {
+        EXPECT_TRUE(FillsWholeBytes(type, 208)); // 156 bytes, not a multiple of 32 elements
+        EXPECT_TRUE(FillsWholeBytes(type, 9072));
+        EXPECT_FALSE(FillsWholeBytes(type, 3));
+        EXPECT_FALSE(FillsWholeBytes(type, 6));
+        EXPECT_FALSE(FillsWholeBytes(type, 99));
+    }
+    // Int8x4 is one byte per element even though its container packs four.
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Int8x4, 3));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float8, 99));
+    EXPECT_TRUE(FillsWholeBytes(rocisa::DataType::Float, 3));
+}

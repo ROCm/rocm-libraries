@@ -510,6 +510,29 @@ def test_dense_plan_launches_and_kernargs(arch, layout):
     assert plan.launches[2] == general.launches[2]
 
 
+_NOT_A_DENSE_ARCH = (
+    r"dense attention backward failed - arch='gfx1201', expected one of "
+    r"\('gfx942', 'gfx950'\)"
+)
+
+
+def test_dense_spec_class_refuses_a_target_outside_the_family():
+    with pytest.raises(ValueError, match=_NOT_A_DENSE_ARCH):
+        dense_bwd_spec_class("gfx1201")
+
+
+def test_dense_builder_refuses_a_target_outside_the_family():
+    """The refusal comes before the per-arch import, which would otherwise
+    fail with ModuleNotFoundError."""
+    from kernels.common import attention_bwd_run as run
+
+    spec = AttentionDenseBwdSpec(
+        seqlen_q=256, seqlen_kv=256, num_query_heads=8, num_kv_heads=8, head_size=64
+    )
+    with pytest.raises(ValueError, match=_NOT_A_DENSE_ARCH):
+        run._BUILDERS["dense"](spec, arch="gfx1201")
+
+
 @pytest.mark.parametrize("arch", ARCHS)
 def test_dense_spec_for_request_masks_and_ragged(arch):
     cls = dense_bwd_spec_class(arch)

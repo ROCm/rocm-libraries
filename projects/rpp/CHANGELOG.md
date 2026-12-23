@@ -9,6 +9,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - rocFFT acceleration for the HIP audio spectrogram, with plan caching. rocFFT is loaded at runtime with `dlopen` and is not a build dependency. It is packaged as a soft dependency (`Recommends` on Debian, `Suggests` on RPM). If `librocfft.so.0` cannot be loaded, the HIP spectrogram returns `RPP_ERROR_NOT_IMPLEMENTED`. All other functions are unaffected.
 - An in-house CPU FFT for the audio spectrogram. This replaces the FFTS dependency.
 - Support for gfx1251
+- Intra-image multithreading support for HOST backend geometric operators: Resize, Rotate, Warp Affine, Warp Perspective, Fisheye, Lens Correction, Remap, Resize Crop Mirror, Resize Mirror Normalize, and Crop Mirror Normalize.
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
 - F16 and I8 support for `rppt_flip_voxel`, on both backends.
@@ -56,7 +57,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 - `rppt_*` functions return `RPP_ERROR_INVALID_ARGUMENTS` when the handle or a tensor descriptor is null. Previously a null handle threw a C++ exception and a null descriptor crashed.
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
+- HIP `rppt_pre_emphasis_filter` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 - HIP `rppt_audio_tensor_add_tensor` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
+- Fixed HOST backend I8 Resize Mirror Normalize scalar path to use proper rounding and avoid intermediate type conversions, ensuring consistency with SIMD path and reference implementation.
 - HIP `rppt_bitwise_and`, `rppt_bitwise_not`, `rppt_bitwise_or`, `rppt_bitwise_xor`, `rppt_blend`, `rppt_brightness`, `rppt_color_cast`, `rppt_color_temperature`, `rppt_color_twist`, `rppt_contrast`, `rppt_exposure`, `rppt_gamma_correction`, `rppt_hue`, `rppt_lut`, `rppt_magnitude`, `rppt_phase`, `rppt_posterize`, `rppt_saturation`, `rppt_solarize` and `rppt_threshold` no longer convert the caller's LTRB ROI buffer to XYWH in place.
 - HIP `rppt_hue` and `rppt_saturation` with I8 data no longer return wrong colors. They ran the HSV conversion on the signed values without shifting them into the 0-255 range first.
 - `rppt_color_jitter` now applies the hue and saturation matrix the right way round, so saturation 0 gives the luma grey, and builds it from the exact luma weights. Brightness now takes effect; it was previously ignored. 1-channel input is now processed; it previously returned `RPP_SUCCESS` without writing the output.
@@ -100,12 +103,12 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 ### Removed
 
 - The standalone handle and backend-macro tests under `test/` have been merged into the GoogleTest suite in `utilities/test/`, and the `test/` directory has been removed. The HIP allocation-failure fault-injection cases were not carried over.
+- `rppGetKernelTime()` and `rppEnableProfiling()` have been removed from `rpp.h`. They were declared for HIP builds but never defined, so any caller that used them failed at link time. Use `rocprofv3` for kernel timing instead.
 
 ## RPP 3.2.0 for ROCm 10.2.0
 
 ### Added
 
-- Intra-image multithreading support for HOST backend geometric operators: Resize, Rotate, Warp Affine, Warp Perspective, Fisheye, Lens Correction, Remap, Resize Crop Mirror, Resize Mirror Normalize, and Crop Mirror Normalize.
 - Support for building RPP on non-x86 architectures using the SIMDE (SIMD Everywhere) library for portable SIMD intrinsics; x86 builds are unchanged.
 - `rppGetStatusString()` helper that maps an `RppStatus` code to its enumerator name string.
 - Support for the `gfx1250-strict` GPU target in HIP builds.
@@ -117,7 +120,6 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 ### Resolved issues
 
-- Fixed HOST backend I8 Resize Mirror Normalize scalar path to use proper rounding and avoid intermediate type conversions, ensuring consistency with SIMD path and reference implementation.
 - Corrected `rppt_log` to return `RPP_ERROR_INVALID_SRC_DATATYPE` instead of the misleading `RPP_ERROR_INVALID_DST_DATATYPE` for unsupported source datatypes.
 - Fixed error propagation through the HIP kernel dispatcher: kernel launch failures now return `RPP_ERROR_HIP_LAUNCH` instead of `RPP_SUCCESS`, which previously masked launch errors as pixel mismatches on GPUs with no matching kernel binary.
 - Fixes Image tensor ops whose destination must have the same channel count as the source now return `RPP_ERROR_INVALID_DST_CHANNELS` when `srcDescPtr->c != dstDescPtr->c`.

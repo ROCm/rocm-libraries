@@ -68,10 +68,18 @@ try:
         # Latency functions
         compute_tile_latency,
         compute_timestep_latency,
+        # Intermediates
+        memory_latency_terms_t,
+        tile_latency_terms_t,
+        gemm_intermediates_t,
+        compute_memory_latency_terms,
+        compute_tile_latency_terms,
+        compute_gemm_intermediates,
         # StreamK functions
         select_grid_size,
         select_reduction,
         select_workgroup_mapping,
+        select_cluster_dim,
         compute_number_of_output_tiles,
         # Reduction functions
         int_to_reduction_t,
@@ -158,10 +166,18 @@ __all__ = [
     # Latency functions
     "compute_tile_latency",
     "compute_timestep_latency",
+    # Intermediates
+    "memory_latency_terms_t",
+    "tile_latency_terms_t",
+    "gemm_intermediates_t",
+    "compute_memory_latency_terms",
+    "compute_tile_latency_terms",
+    "compute_gemm_intermediates",
     # StreamK functions
     "select_grid_size",
     "select_reduction",
     "select_workgroup_mapping",
+    "select_cluster_dim",
     "compute_number_of_output_tiles",
     # Reduction functions
     "int_to_reduction_t",

@@ -47,10 +47,11 @@ SOFTWARE.
 
 namespace rpptest {
 
-// RAII wrapper around an rpp handle for the given backend.
+// RAII wrapper around an rpp handle for the given backend. numThreads 0 lets rppCreate default the
+// HOST thread count to batchSize, so a single image runs on one thread; pass more to exercise a
+// HOST kernel's intra-image (row-parallel) path.
 class RppHandle {
    public:
-    // numThreads 0 lets rpp pick the HOST thread count.
     RppHandle(RppBackend backend, std::size_t batchSize, Rpp32u numThreads = 0)
         : backend_(backend) {
         if (rppCreate(&handle_, batchSize, numThreads, nullptr, backend_) != rppStatusSuccess)

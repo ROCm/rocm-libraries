@@ -32,7 +32,7 @@ namespace rpp {
 struct ColorToGreyscaleSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{3}),
-                       dst(kSameDType, Layouts{NCHW}, Channels{1})));
+                       dst(kSameDType, Layouts{NCHW, NHWC}, Channels{1})));
 };
 
 }  // namespace rpp

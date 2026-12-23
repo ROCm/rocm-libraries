@@ -30,6 +30,7 @@ from .Activation import ActivationType
 from . import Hardware
 from . import Properties
 from .Common import state, state_key_ordering, IsaInfo
+from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GFX1250
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
 from .Common.GlobalParameters import internalParameters
@@ -806,7 +807,9 @@ class ProblemPredicate(Properties.Predicate):
         fusedA2A = state['ProblemType'].get('FusedA2A')
         fusedGemm = state['ProblemType'].get('FusedGemmA2A')
         if fusedA2A == 'GemmA2A' or fusedGemm is True:
-            rv += [cls('GemmA2AShape', value=state['MacroTile0'])]
+            fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
+                else SDMA_COPY_FIELD_BITS_GFX9
+            rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
 
         # A rocRoller custom kernel is a pre-assembled object captured at one tile.
         # It carries no generated edge handling in M and no partial-k-tile drain, so
@@ -899,12 +902,14 @@ class ProblemPredicate(Properties.Predicate):
                 rv += [cls(bound["tag"], index=bound["index"], value=bound["value"])]
 
         if state.get('ReuseAcrossPersistent', 0):
-            # A stays in VGPRs for the whole persistent loop, so the kernel is only
-            # correct where every tile a workgroup visits reads the same A. K is the
-            # only dim needing a predicate for that: the entry guard handles M by
-            # comparing (M-tile, batch), A does not depend on N, and a partial
-            # M-tile is safe because row m of C depends only on row m of A and the
-            # edge store masks the rows past M.
+            # The resident operand stays in VGPRs for the whole persistent loop, so
+            # the kernel is only correct where every tile a workgroup visits reads
+            # the same one. K is the only dim needing a predicate for that: the
+            # entry guard handles M by comparing (M-tile, batch) for a resident A,
+            # and N by comparing (N-tile, batch) for a resident B; A does not depend
+            # on N nor B on M; and a partial tile is safe because row m of C depends
+            # only on row m of A, column n only on column n of B, and the edge store
+            # masks what lies past M and N.
             #
             # K is a range: the loop runs ceil(K / DepthU) resident k-tiles, a
             # partial last one included because TDM clamps it at K, so any K up to
@@ -1034,6 +1039,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'TDMFuse',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1157,6 +1163,7 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   TDMFuse                  = int(d.get('TDMFuse', 0)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),
@@ -1217,7 +1224,10 @@ class InternalArgsSupport:
                    perTileExtraIters = isp.get('SupportStreamKPerTileExtraIters', False),
                    arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
                    dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
+                   dynamicParallel = isp.get('SupportStreamKDynamicParallel', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
+                   pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
+                   groupedNativeArgs = isp.get('SupportGroupedNativeArgs', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1226,11 +1236,17 @@ class InternalArgsSupport:
         # Emitted only when set so libraries built without the probe are unchanged.
         if getattr(self, 'occupancyProbe', False):
             rv['occupancyProbe'] = True
-        # Likewise for the arrival fixup and uneven parts.
+        # Likewise, so libraries without these StreamK capabilities are unchanged.
         if getattr(self, 'arrivalFixup', False):
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):
             rv['dynamicUnevenParts'] = True
+        if getattr(self, 'pureGemmArgBit', False):
+            rv['pureGemmArgBit'] = True
+        if getattr(self, 'dynamicParallel', False):
+            rv['dynamicParallel'] = True
+        if getattr(self, 'groupedNativeArgs', False):
+            rv['groupedNativeArgs'] = True
         return rv
 
     def __init__(self, **kwargs):

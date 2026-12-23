@@ -7,6 +7,8 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - geko=true/false
   - miopen=true/false
   - tensilelite_coverage=true/false
+  - tensilelite_unit=true/false
+  - tensilelite_gtest=true/false
   - hipblaslt_logic_corpus=true/false
   - hipblaslt_rocjitsu_scripts=true/false
   - hipblaslt_jit=true/false
@@ -39,14 +41,25 @@ COMMIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 COMPONENTS = {
     "stinkytofu": [
         "shared/stinkytofu/**",
+        ".github/workflows/component-ci-stinkytofu.yml",
+        ".github/actions/setup-rocm-linux/**",
+        ".github/actions/setup-rocm-windows/**",
+        ".github/actions/pip-install-test/**",
     ],
     "rocisa": [
         "projects/hipblaslt/tensilelite/rocisa/**",
         "shared/stinkytofu/**",
+        ".github/workflows/component-ci-rocisa.yml",
+        ".github/actions/setup-rocm-linux/**",
+        ".github/actions/setup-rocm-windows/**",
+        ".github/actions/pip-install-test/**",
     ],
     "geko": [
         "projects/hipblaslt/utilities/geko/**",
         ".github/workflows/component-ci-geko.yml",
+        ".github/actions/setup-rocm-linux/**",
+        ".github/actions/setup-rocm-windows/**",
+        ".github/actions/pip-install-test/**",
     ],
     "miopen": [
         "projects/miopen/**",
@@ -64,6 +77,36 @@ COMPONENTS = {
     "tensilelite_coverage": [
         "projects/hipblaslt/tensilelite/**",
         ".github/workflows/component-ci-tensilelite-coverage.yml",
+        ".github/actions/setup-rocm-linux/**",
+    ],
+    "tensilelite_unit": [
+        "projects/hipblaslt/tensilelite/**",
+        # rocisa, which the unit tests build, includes these.
+        "shared/origami/**",
+        "shared/stinkytofu/**",
+        "cmake/**",
+        ".github/workflows/component-ci-tensilelite-unit.yml",
+    ],
+    "tensilelite_gtest": [
+        "projects/hipblaslt/tensilelite/**",
+        # Built into tensilelite-tests (see the workflow's sparse checkout).
+        "shared/origami/**",
+        "shared/rocroller/**",
+        "shared/mxdatagenerator/**",
+        "shared/stinkytofu/**",
+        "cmake/**",
+        # The lane configures through projects/hipblaslt (--preset tensilelite -S ../), and
+        # tensilelite-tests compiles clients/common sources and includes hipBLASLt's headers.
+        # check_component_inputs.py fails the lane if its build reads a file not covered here.
+        "projects/hipblaslt/CMakeLists.txt",
+        "projects/hipblaslt/CMakePresets.json",
+        "projects/hipblaslt/cmake/**",
+        "projects/hipblaslt/clients/common/**",
+        "projects/hipblaslt/library/include/**",
+        # CMakeLists.txt includes library/experimental/features.cmake at configure time.
+        "projects/hipblaslt/library/experimental/**",
+        ".github/scripts/check_component_inputs.py",
+        ".github/workflows/component-ci-tensilelite-gtest.yml",
     ],
     # The logic corpus is tuning data outside tensilelite/, so a change to it
     # alone triggers no TensileLite lane. This one validates the whole corpus
@@ -112,6 +155,7 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/SolutionIdGen.py",
         "projects/hipblaslt/tensilelite/tox.ini",
         ".github/workflows/component-ci-logic-corpus.yml",
+        ".github/actions/setup-rocm-linux/**",
     ],
     "hipblaslt_rocjitsu_scripts": [
         "projects/hipblaslt/clients/scripts/rocjitsu/**",
@@ -180,11 +224,11 @@ HIPBLASLT_PYTHON_ALL_LANES_PATHS = [
     "projects/hipblaslt/python/scripts/ci_lane.sh",
 ]
 
-# Paths that affect every component's CI run: the workflow, this script,
-# and the shared ci-env action. A change here re-triggers all components.
+# Paths that affect and will trigger all components' CI.
 INFRA_PATHS = [
     ".github/workflows/component-ci.yml",
     ".github/scripts/component_ci.py",
+    ".github/scripts/ci_utils.py",
     ".github/actions/ci-env/**",
 ]
 

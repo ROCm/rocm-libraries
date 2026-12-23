@@ -103,6 +103,14 @@ protected:
     }
 };
 
+/// Runs a case on the current device and then, in the same process, on a second device of
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. Every device has its own HIP context, so the second
+/// device's plan must load that device's module, check its geometry and launch it there.
+class IntegrationGpuHipFlash2ForwardSecondDevice : public IntegrationGpuHipFlash2Forward
+{
+};
+
 std::vector<Flash2TestConfig> getFlash2TestConfigs()
 {
     // K3: all seq_q must be multiples of 64
@@ -126,6 +134,33 @@ TEST_P(IntegrationGpuHipFlash2Forward, Correctness)
 INSTANTIATE_TEST_SUITE_P(Smoke,
                          IntegrationGpuHipFlash2Forward,
                          testing::ValuesIn(getFlash2TestConfigs()),
+                         [](const testing::TestParamInfo<Flash2TestConfig>& info) {
+                             return info.param.name;
+                         });
+
+TEST_P(IntegrationGpuHipFlash2ForwardSecondDevice, Correctness)
+{
+    const int peer = peerDeviceOfSameArch();
+    if(peer < 0)
+    {
+        GTEST_SKIP() << "needs a second device of the current device's architecture";
+    }
+
+    runFlash2Test(1e-2f);
+    if(IsSkipped() || HasFailure())
+    {
+        return;
+    }
+
+    ASSERT_NO_FATAL_FAILURE(rebindToDevice(peer));
+    runFlash2Test(1e-2f);
+}
+
+// One row: the second-device run checks which device's module a plan loads and launches,
+// which every row does alike.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuHipFlash2ForwardSecondDevice,
+                         testing::Values(getFlash2TestConfigs().front()),
                          [](const testing::TestParamInfo<Flash2TestConfig>& info) {
                              return info.param.name;
                          });

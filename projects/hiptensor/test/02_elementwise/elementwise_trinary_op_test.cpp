@@ -82,13 +82,14 @@ namespace hiptensor
         mMeasuredTFlopsPerSec = 0.0;
         mTotalGBytes          = 0.0;
         mGBytesPerSec         = 0.0;
+        mBenchReport          = test::BenchReport{};
     }
 
     std::ostream&
         ElementwiseTrinaryOpTest::printHeader(std::ostream& stream /* = std::cout */) const
     {
         // clang-format off
-        return stream << "TypeIn, "     // 1
+        stream << "TypeIn, "     // 1
             << "TypeCompute, "          // 2
             << "Operators, "            // 3
             << "LogLevel, "             // 4
@@ -103,9 +104,9 @@ namespace hiptensor
             << "TFlops/s, "             // 13
             << "TotalGBytes, "          // 14
             << "GBytes/s, "             // 15
-            << "Result"                 // 16
-            << std::endl;
+            << "Result";                 // 16
         // clang-format on
+        return test::printBenchHeader(stream) << std::endl;
     }
 
     std::ostream& ElementwiseTrinaryOpTest::printKernel(std::ostream& stream) const
@@ -142,8 +143,8 @@ namespace hiptensor
                 << "n/a" << ", "    // 13
                 << "n/a" << ", "    // 14
                 << "n/a" << ", "    // 15
-                << "SKIPPED"        // 16
-                << std::endl;
+                << "SKIPPED";        // 16
+            test::printBenchColumnsSkipped(stream) << std::endl;
             // clang-format on
         }
         else
@@ -157,8 +158,8 @@ namespace hiptensor
                 << mMeasuredTFlopsPerSec << ", " // 13
                 << mTotalGBytes << ", "          // 14
                 << mGBytesPerSec << ", "         // 15
-                << result                        // 16
-                << std::endl;
+                << result;                        // 16
+            test::printBenchColumns(stream, mBenchReport) << std::endl;
             // clang-format on
         }
 
@@ -486,8 +487,8 @@ namespace hiptensor
                                                     sizeof(hiptensorCacheMode_t)));
 
             hiptensorPlan_t plan = nullptr;
-            auto            planStatus
-                = hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /*workspaceSizeEstimate*/);
+            auto            planStatus = test::createPlanTimed(
+                handle, &plan, desc, planPref, 0 /*workspaceSizeEstimate*/, mBenchReport.planMs);
             // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
             // CK is selected; with another backend selected, they reach CK here if that backend
             // declines them. TearDown releases the descriptors.
@@ -498,44 +499,28 @@ namespace hiptensor
             }
             CHECK_HIPTENSOR_ERROR(planStatus);
 
-            auto& opts     = HiptensorOptions::instance();
-            int   coldRuns = opts->coldRuns();
-            int   hotRuns  = std::max(1, opts->hotRuns()); // guard hot_runs <= 0
-            // untimed warm-up: ramps clocks, primes plan/caches
-            for(int i = 0; i < coldRuns; ++i)
-                CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryExecute(handle,
-                                                                         plan,
-                                                                         (void*)&alphaValue,
-                                                                         resource->deviceInput1().get(),
-                                                                         (void*)&betaValue,
-                                                                         resource->deviceInput2().get(),
-                                                                         (void*)&gammaValue,
-                                                                         resource->deviceInput3().get(),
-                                                                         resource->deviceOutput().get(),
-                                                                         0));
-
-            hipEvent_t startEvent, stopEvent;
-            CHECK_HIP_ERROR(hipEventCreate(&startEvent));
-            CHECK_HIP_ERROR(hipEventCreate(&stopEvent));
-            CHECK_HIP_ERROR(hipEventRecord(startEvent));
-
-            for(int i = 0; i < hotRuns; ++i) // timed: M clean launches
-                CHECK_HIPTENSOR_ERROR(hiptensorElementwiseTrinaryExecute(handle,
-                                                                         plan,
-                                                                         (void*)&alphaValue,
-                                                                         resource->deviceInput1().get(),
-                                                                         (void*)&betaValue,
-                                                                         resource->deviceInput2().get(),
-                                                                         (void*)&gammaValue,
-                                                                         resource->deviceInput3().get(),
-                                                                         resource->deviceOutput().get(),
-                                                                         0));
-
-            CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-            CHECK_HIP_ERROR(hipEventSynchronize(stopEvent))
-
-            auto timeMs = 0.0f;
-            CHECK_HIP_ERROR(hipEventElapsedTime(&timeMs, startEvent, stopEvent));
+            auto& opts = HiptensorOptions::instance();
+            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
+            // between two events.
+            mBenchReport.timing = test::timeLaunches(
+                [&]() {
+                    CHECK_HIPTENSOR_ERROR(
+                        hiptensorElementwiseTrinaryExecute(handle,
+                                                           plan,
+                                                           (void*)&alphaValue,
+                                                           resource->deviceInput1().get(),
+                                                           (void*)&betaValue,
+                                                           resource->deviceInput2().get(),
+                                                           (void*)&gammaValue,
+                                                           resource->deviceInput3().get(),
+                                                           resource->deviceOutput().get(),
+                                                           0));
+                },
+                opts->coldRuns(),
+                opts->hotRuns(),
+                test::minBenchMs());
+            // Read after the calls: a backend may select the kernel at the first execution.
+            mBenchReport.kernel = test::planKernelInfo(plan);
 
             size_t sizeA = std::accumulate(extentA.begin(),
                                            extentA.end(),
@@ -557,7 +542,7 @@ namespace hiptensor
                                            size_t(hiptensorDataTypeSize(dataType)),
                                            std::multiplies<size_t>());
 
-            mElapsedTimeMs        = float64_t(timeMs) / hotRuns;
+            mElapsedTimeMs        = mBenchReport.timing.meanMs;
             mTotalGFlops          = 8.0 * (resource->getCurrentMatrixElement()) * 1e-9;
             mMeasuredTFlopsPerSec = mTotalGFlops / mElapsedTimeMs;
 
@@ -565,12 +550,17 @@ namespace hiptensor
             mTotalGBytes /= 1e9;
             mGBytesPerSec = mTotalGBytes / (mElapsedTimeMs * 1e-3);
 
-            CHECK_HIP_ERROR(hipEventDestroy(startEvent));
-            CHECK_HIP_ERROR(hipEventDestroy(stopEvent));
-
-            resource->copyOutputToHost();
+            mBenchReport.footprintBytes = sizeA + sizeB + sizeC + sizeD;
+            mBenchReport.problemClass
+                = test::permutationClass(modeA, modeD, test::isRowMajor(memoryLayout));
 
             auto& testOptions = HiptensorOptions::instance();
+
+            // The host output only feeds the CPU comparison and the element dump.
+            if(mPrintElements && !testOptions->performValidation())
+            {
+                resource->copyOutputToHost();
+            }
 
             if(testOptions->performValidation())
             {

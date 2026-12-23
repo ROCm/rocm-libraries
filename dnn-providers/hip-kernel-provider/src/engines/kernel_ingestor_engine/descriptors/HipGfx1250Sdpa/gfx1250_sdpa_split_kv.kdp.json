@@ -1,0 +1,489 @@
+{
+  "version": "1.0",
+  "id": "95808a03-4b76-579d-8813-e31c5881b42e",
+  "name": "hipkernel:gfx1250_sdpa_split_kv",
+  "arch": [
+    "gfx1250"
+  ],
+  "matchers": [
+    "935b6aec-33ba-515f-83a2-bbd98b775bf5"
+  ],
+  "engine": "1d187437-511c-58cb-b542-dc97fc000542",
+  "dispatch": "d68167d0-3280-59ea-aa71-499ceec9ee1c",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "1d187437-511c-58cb-b542-dc97fc000542",
+          "kmd_id": "6bd7e76d-9883-529c-bd29-08d6aab38e32",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "module",
+            "splits"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "ef537fa0-feb3-5af1-9c8b-eb936589ae5c",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s1",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "e588f898-24d1-55b4-99dc-d3c0829a588b",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s2",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "882a4d04-27d7-524c-a5c4-1ee07b22b0e3",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s3",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 3
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6bb62982-5af7-50f7-a281-339113c48f81",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s4",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 4
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4670195d-9792-515b-ab12-e719892338a9",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s5",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 5
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "0e4e0707-0328-594d-b0c6-1ca5ffbf17a6",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s6",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 6
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "f79d2730-aefc-5e32-a3c3-6e9f8d0ad834",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s7",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 7
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "1af86198-dd73-578a-b19b-0bba9c63ec78",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s8",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 8
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "dbc5f6c7-0c68-56a4-8deb-a9a731d0ad19",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s9",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 9
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c50097f0-0f00-5737-aba6-0dfa81b83b9a",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s10",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 10
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "b5d48c63-bf4c-5ac8-8bdb-8f408cb43696",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s11",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 11
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "38a71027-1309-59b0-bce9-a0ef4b68bf2f",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s12",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 12
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "d0899c66-70f7-53f3-b886-872e077d3c25",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s13",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 13
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "65b2fe13-cdf0-5446-a54d-a7765b22c41c",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s14",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 14
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "35df9054-d0bd-5b46-84ee-2833267db318",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s15",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 15
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a1ded501-c176-53a8-aa10-d77b0e9f630f",
+      "name": "gfx1250_sdpa_split_kv.split_kv.s16",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv",
+        "splits": 16
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a02074cc-763b-56c0-b031-f80c64bc10b6",
+      "name": "gfx1250_sdpa_split_kv.fp32_prefix.online",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Prefix.hip",
+        "entry": "hkp_fp32_prefix_slice",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Prefix",
+        "splits": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "024eb480-caa3-5887-81c5-349cd8fd01ee",
+      "name": "gfx1250_sdpa_split_kv.fp32_prefix.sliced",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Prefix.hip",
+        "entry": "hkp_fp32_prefix_slice",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Prefix",
+        "splits": 2
+      },
+      "priority": 0
+    }
+  ]
+}
