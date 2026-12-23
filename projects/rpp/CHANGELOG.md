@@ -12,6 +12,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
 - Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
 - F16 and I8 support for `rppt_flip_voxel`, on both backends.
+- F16 support for `rppt_tensor_add_tensor`, `rppt_tensor_subtract_tensor`, `rppt_tensor_multiply_tensor` and `rppt_tensor_divide_tensor`, on both backends.
 
 ### Changed
 
@@ -42,6 +43,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_pixelate` no longer uses `intermediateScratchBufferPtr`, which may now be null, and no longer blocks the host on HIP.
 - HOST `rppt_add_scalar`, `rppt_subtract_scalar`, `rppt_multiply_scalar`, `rppt_fused_multiply_add_scalar` and `rppt_flip_voxel` now split a single volume's rows across the handle's threads. Batches still run one volume per thread.
 - The same five voxel ops clip their ROIs to the volume, and a null ROI tensor means the full volume. They return `RPP_ERROR_INVALID_ARGUMENTS` for a null parameter tensor. The scalar ops return `RPP_ERROR_INVALID_DST_CHANNELS` when source and destination channel counts differ. `rppt_flip_voxel` returns `RPP_ERROR_INVALID_SRC_CHANNELS` or `RPP_ERROR_INVALID_DST_CHANNELS` when the channel count is not 1 or 3, and `RPP_ERROR_LAYOUT_MISMATCH` when source and destination layouts differ.
+- `rppt_tensor_add_tensor`, `rppt_tensor_subtract_tensor` and `rppt_tensor_multiply_tensor` now saturate integer results to the type's range. They previously wrapped.
+- `rppt_tensor_divide_tensor` now gives 0 for a zero divisor on HIP, as HOST does.
+- The ND arithmetic and bitwise operators return `RPP_ERROR_INVALID_DIM_LENGTHS` when broadcasting is disabled and the two ROI lengths differ. They previously used the second ROI's lengths.
+- The ND arithmetic, bitwise, `rppt_log` and `rppt_log1p` operators accept a null ROI tensor, padded outer strides and HIP descriptors in pageable host memory.
 
 ### Resolved issues
 
@@ -79,6 +84,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_flip_voxel` no longer ignores the ROI's depth offset on a HOST depth flip, and HIP no longer reads an `LTFRBB` ROI as `XYZWHD`.
 - HIP `rppt_flip_voxel` and the voxel scalar ops no longer write past the ROI width at the end of each row, and handle 1-channel NDHWC tensors.
 - HOST voxel scalar ops with NCDHW data now step destination channels by the destination's stride.
+- `rppt_log` with I8 data now computes `log(|x|)`. It previously computed `log(x + 128)`.
+- HOST `rppt_tensor_multiply_tensor` with I8 data no longer returns 127 for negative products.
+- HIP ND arithmetic and bitwise operators no longer fault on descriptors in host memory, and apply each source's ROI begin with its stride.
 
 ### Removed
 

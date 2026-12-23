@@ -224,25 +224,40 @@ RppStatus rppt_bitwise_not(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            rppHandle_t rppHandle, RppBackend executionBackend);
 
-/*! \brief Bitwise AND Generic augmentation on HIP/HOST backend with broadcasting support
- * \details This function computes bitwise AND between two 2D, 3D or ND tensors with broadcasting
- * support Broadcasting is permitted when, for each axis, the corresponding dimensions of the input
- * tensors are either equal or one of them is 1 \param [in] srcPtr1 source tensor memory in HIP
- * memory (for HIP backend) or HOST memory (for HOST backend) \param [in] srcPtr2 source tensor
- * memory in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * srcPtr1GenericDescPtr source tensor descriptor for the input tensor srcPtr1 \param [in]
- * srcPtr2GenericDescPtr source tensor descriptor for the input tensor srcPtr2 \param [out] dstPtr
- * destination tensor memory in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] dstGenericDescPtr destination tensor descriptor
- * \param [in] broadcastMode enum used to represent if broadcast support is enabled or disabled for
- * the binary operation (can only be disabled if input tensors are of same shape). \param [in]
- * srcPtr1roiTensor values to represent dimensions of input tensor srcPtr1 \param [in]
- * srcPtr2roiTensor values to represent dimensions of input tensor srcPtr2 \param [in] rppHandle RPP
- * HIP/HOST handle created with <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for
- * execution (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+// clang-format off
+/*! @brief Tensor and tensor: element-wise bitwise AND of two N-dimensional tensors, with broadcasting.
+ *
+ * @f[ \mathrm{dst} = \mathrm{src_1} \,\&\, \mathrm{src_2} @f]
+ *
+ * @details Operates on the stored bits. Elements are taken as stored, with no intensity shift. A sample has 1 to 4 axes and its innermost stride is 1; outer strides may be padded. A ROI holds begin[rank] then length[rank] per sample, in host or device memory for the HIP backend, and is clipped to the tensor. The result is written at the dst origin. On every axis the two ROI lengths must be equal or one of them 1, which broadcasts that source; a source with fewer axes is aligned to the trailing ones.
+ *
+ * @par Supported configurations
+ * | Property | Values                          |
+ * |----------|---------------------------------|
+ * | dtypes   | U8, I8, U16, I16, U32, I32      |
+ * | dst      | same as src                     |
+ * | batch    | 1 <= n <= handle batch          |
+ *
+ * @param[in] srcPtr1 first source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcPtr2 second source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcGenericDescPtr1 first source descriptor
+ * @param[in] srcGenericDescPtr2 second source descriptor
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstGenericDescPtr destination descriptor, with the higher of the source ranks
+ * @param[in] broadcastMode RPP_BROADCAST_ENABLE, or RPP_BROADCAST_DISABLE when both sources have the same shape and ROI lengths
+ * @param[in] roiTensor1 per-sample ROI of srcPtr1, or null for the whole tensor (both or neither when broadcasting is disabled)
+ * @param[in] roiTensor2 per-sample ROI of srcPtr2, or null for the whole tensor
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_DIMS a source rank or innermost stride is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DIMS the dst rank or innermost stride is wrong.
+ * @retval RPP_ERROR_INVALID_DIM_LENGTHS the ROI lengths cannot be broadcast together, or differ with broadcasting disabled.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_tensor_and_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                  RpptGenericDescPtr srcGenericDescPtr1,
                                  RpptGenericDescPtr srcGenericDescPtr2, RppPtr_t dstPtr,
@@ -251,25 +266,40 @@ RppStatus rppt_tensor_and_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                  Rpp32u* roiTensor2, rppHandle_t rppHandle,
                                  RppBackend executionBackend);
 
-/*! \brief Bitwise OR Generic augmentation on HIP/HOST backend with broadcasting support
- * \details This function computes bitwise OR between two 2D, 3D or ND tensors with broadcasting
- * support Broadcasting is permitted when, for each axis, the corresponding dimensions of the input
- * tensors are either equal or one of them is 1 \param [in] srcPtr1 source tensor memory in HIP
- * memory (for HIP backend) or HOST memory (for HOST backend) \param [in] srcPtr2 source tensor
- * memory in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * srcPtr1GenericDescPtr source tensor descriptor for the input tensor srcPtr1 \param [in]
- * srcPtr2GenericDescPtr source tensor descriptor for the input tensor srcPtr2 \param [out] dstPtr
- * destination tensor memory in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] dstGenericDescPtr destination tensor descriptor
- * \param [in] broadcastMode enum used to represent if broadcast support is enabled or disabled for
- * the binary operation (can only be disabled if input tensors are of same shape). \param [in]
- * srcPtr1roiTensor values to represent dimensions of input tensor srcPtr1 \param [in]
- * srcPtr2roiTensor values to represent dimensions of input tensor srcPtr2 \param [in] rppHandle RPP
- * HIP/HOST handle created with <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for
- * execution (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+// clang-format off
+/*! @brief Tensor or tensor: element-wise bitwise OR of two N-dimensional tensors, with broadcasting.
+ *
+ * @f[ \mathrm{dst} = \mathrm{src_1} \,|\, \mathrm{src_2} @f]
+ *
+ * @details Operates on the stored bits. Elements are taken as stored, with no intensity shift. A sample has 1 to 4 axes and its innermost stride is 1; outer strides may be padded. A ROI holds begin[rank] then length[rank] per sample, in host or device memory for the HIP backend, and is clipped to the tensor. The result is written at the dst origin. On every axis the two ROI lengths must be equal or one of them 1, which broadcasts that source; a source with fewer axes is aligned to the trailing ones.
+ *
+ * @par Supported configurations
+ * | Property | Values                          |
+ * |----------|---------------------------------|
+ * | dtypes   | U8, I8, U16, I16, U32, I32      |
+ * | dst      | same as src                     |
+ * | batch    | 1 <= n <= handle batch          |
+ *
+ * @param[in] srcPtr1 first source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcPtr2 second source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcGenericDescPtr1 first source descriptor
+ * @param[in] srcGenericDescPtr2 second source descriptor
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstGenericDescPtr destination descriptor, with the higher of the source ranks
+ * @param[in] broadcastMode RPP_BROADCAST_ENABLE, or RPP_BROADCAST_DISABLE when both sources have the same shape and ROI lengths
+ * @param[in] roiTensor1 per-sample ROI of srcPtr1, or null for the whole tensor (both or neither when broadcasting is disabled)
+ * @param[in] roiTensor2 per-sample ROI of srcPtr2, or null for the whole tensor
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_DIMS a source rank or innermost stride is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DIMS the dst rank or innermost stride is wrong.
+ * @retval RPP_ERROR_INVALID_DIM_LENGTHS the ROI lengths cannot be broadcast together, or differ with broadcasting disabled.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_tensor_or_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                 RpptGenericDescPtr srcGenericDescPtr1,
                                 RpptGenericDescPtr srcGenericDescPtr2, RppPtr_t dstPtr,
@@ -278,25 +308,40 @@ RppStatus rppt_tensor_or_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                 Rpp32u* roiTensor2, rppHandle_t rppHandle,
                                 RppBackend executionBackend);
 
-/*! \brief Bitwise XOR Generic augmentation on HIP/HOST backend with broadcasting support
- * \details This function computes bitwise XOR between two 2D, 3D or ND tensors with broadcasting
- * support Broadcasting is permitted when, for each axis, the corresponding dimensions of the input
- * tensors are either equal or one of them is 1 \param [in] srcPtr1 source tensor memory in HIP
- * memory (for HIP backend) or HOST memory (for HOST backend) \param [in] srcPtr2 source tensor
- * memory in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * srcPtr1GenericDescPtr source tensor descriptor for the input tensor srcPtr1 \param [in]
- * srcPtr2GenericDescPtr source tensor descriptor for the input tensor srcPtr2 \param [out] dstPtr
- * destination tensor memory in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * \param [in] dstGenericDescPtr destination tensor descriptor
- * \param [in] broadcastMode enum used to represent if broadcast support is enabled or disabled for
- * the binary operation (can only be disabled if input tensors are of same shape). \param [in]
- * srcPtr1roiTensor values to represent dimensions of input tensor srcPtr1 \param [in]
- * srcPtr2roiTensor values to represent dimensions of input tensor srcPtr2 \param [in] rppHandle RPP
- * HIP/HOST handle created with <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for
- * execution (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref
- * RppStatus</tt> enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR*
- * Unsuccessful completion.
+// clang-format off
+/*! @brief Tensor xor tensor: element-wise bitwise XOR of two N-dimensional tensors, with broadcasting.
+ *
+ * @f[ \mathrm{dst} = \mathrm{src_1} \oplus \mathrm{src_2} @f]
+ *
+ * @details Operates on the stored bits. Elements are taken as stored, with no intensity shift. A sample has 1 to 4 axes and its innermost stride is 1; outer strides may be padded. A ROI holds begin[rank] then length[rank] per sample, in host or device memory for the HIP backend, and is clipped to the tensor. The result is written at the dst origin. On every axis the two ROI lengths must be equal or one of them 1, which broadcasts that source; a source with fewer axes is aligned to the trailing ones.
+ *
+ * @par Supported configurations
+ * | Property | Values                          |
+ * |----------|---------------------------------|
+ * | dtypes   | U8, I8, U16, I16, U32, I32      |
+ * | dst      | same as src                     |
+ * | batch    | 1 <= n <= handle batch          |
+ *
+ * @param[in] srcPtr1 first source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcPtr2 second source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcGenericDescPtr1 first source descriptor
+ * @param[in] srcGenericDescPtr2 second source descriptor
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstGenericDescPtr destination descriptor, with the higher of the source ranks
+ * @param[in] broadcastMode RPP_BROADCAST_ENABLE, or RPP_BROADCAST_DISABLE when both sources have the same shape and ROI lengths
+ * @param[in] roiTensor1 per-sample ROI of srcPtr1, or null for the whole tensor (both or neither when broadcasting is disabled)
+ * @param[in] roiTensor2 per-sample ROI of srcPtr2, or null for the whole tensor
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_DIMS a source rank or innermost stride is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DIMS the dst rank or innermost stride is wrong.
+ * @retval RPP_ERROR_INVALID_DIM_LENGTHS the ROI lengths cannot be broadcast together, or differ with broadcasting disabled.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_tensor_xor_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                  RpptGenericDescPtr srcGenericDescPtr1,
                                  RpptGenericDescPtr srcGenericDescPtr2, RppPtr_t dstPtr,
