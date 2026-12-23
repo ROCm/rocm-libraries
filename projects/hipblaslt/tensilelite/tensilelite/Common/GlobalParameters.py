@@ -684,6 +684,7 @@ defaultBenchmarkCommonParameters = [
     {"LDSSegmentInterleave": [0]},
     {"LDSSegmentBRotate": [0]},
     {"MXScaleVgprInterleaveExtraVgpr": [False]},
+    {"LDSSegmentARotate": [0]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
     {"NonTemporalGate": [-1]},

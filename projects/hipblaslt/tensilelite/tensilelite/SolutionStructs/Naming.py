@@ -370,10 +370,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("A2APeerGroups")
 
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
-    if state.get("LDSSegmentBRotate", 0):
-      requiredParametersTemp.add("LDSSegmentBRotate")
-    else:
-      requiredParametersTemp.discard("LDSSegmentBRotate")
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state.get(_rotateKey, 0):
+        requiredParametersTemp.add(_rotateKey)
+      else:
+        requiredParametersTemp.discard(_rotateKey)
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:

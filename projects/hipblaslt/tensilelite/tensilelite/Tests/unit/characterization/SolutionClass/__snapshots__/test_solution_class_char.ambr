@@ -142,6 +142,7 @@
       'InternalSupportParams',
       'KernelLanguage',
       'LDSSegInterleaveOffsets',
+      'LDSSegmentARotate',
       'LDSSegmentBRotate',
       'LDSSegmentInterleave',
       'LDSTrInst',
