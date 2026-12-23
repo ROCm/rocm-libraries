@@ -1,23 +1,20 @@
 #include "reduction.hpp"
 #include "arch/cdna5/tdm_desc.h"
+#include "types.h"
 #include <hip/hip_runtime.h>
 
 namespace hipconv::cdna5
 {
 
 // TDM reduction of [partition][dW] partials in LDS-sized passes.
+template <typename DwT>
 __global__ __launch_bounds__(REDUCE_COLS* REDUCE_WAVES) void conv2d_wgrad_reduce_tdm_cdna5(
-    float* __restrict__ dW,
+    DwT* __restrict__ dW,
     const float* __restrict__ partials,
     int num_partitions,
     unsigned long long dW_total,
     int partitions_per_pass)
 {
-    // Discard the body on a GPU this architecture does not serve; see docs/architecture-guards.md.
-    if(!(__builtin_amdgcn_is_invocable(__builtin_amdgcn_tensor_load_to_lds) &&
-         __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_wait_tensorcnt)))
-        return;
-
     // TDM offsets require the tile at LDS offset zero; use no static shared arrays.
     extern __shared__ float smem[];
     float* tile = smem;                                                         // [pass][COLS]
@@ -69,8 +66,15 @@ __global__ __launch_bounds__(REDUCE_COLS* REDUCE_WAVES) void conv2d_wgrad_reduce
 #pragma unroll
         for(int w = 0; w < REDUCE_WAVES; ++w)
             t += part[w * REDUCE_COLS + lane];
-        dW[e] = t;
+        dW[e] = static_cast<DwT>(t);
     }
 }
+
+template __global__ void
+conv2d_wgrad_reduce_tdm_cdna5<float>(float*, const float*, int, unsigned long long, int);
+template __global__ void
+conv2d_wgrad_reduce_tdm_cdna5<fp16_t>(fp16_t*, const float*, int, unsigned long long, int);
+template __global__ void
+conv2d_wgrad_reduce_tdm_cdna5<bf16_t>(bf16_t*, const float*, int, unsigned long long, int);
 
 } // namespace hipconv::cdna5
