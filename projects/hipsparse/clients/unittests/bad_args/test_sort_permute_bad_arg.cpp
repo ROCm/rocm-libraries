@@ -376,10 +376,10 @@ namespace
             const int m = size[0];
             const int n = size[1];
             SCOPED_TRACE(::testing::Message() << "m=" << m << " n=" << n);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
+            ASSERT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
                           this->handle, m, n, 0, nullptr, nullptr, nullptr, nullptr, &buffer_size),
                       HIPSPARSE_STATUS_SUCCESS);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, csru2csr)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, csru2csr)(this->handle,
                                                    m,
                                                    n,
                                                    0,
@@ -390,7 +390,7 @@ namespace
                                                    nullptr,
                                                    this->d_buf.data()),
                       HIPSPARSE_STATUS_SUCCESS);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, csr2csru)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, csr2csru)(this->handle,
                                                    m,
                                                    n,
                                                    0,
@@ -403,13 +403,13 @@ namespace
                       HIPSPARSE_STATUS_SUCCESS);
         }
 
-        EXPECT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
+        ASSERT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
                       this->handle, 0, 4, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
                   HIPSPARSE_STATUS_INVALID_VALUE);
-        EXPECT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
+        ASSERT_EQ(HIPSPARSE_TYPED(T, csru2csr_bufferSizeExt)(
                       this->handle, 0, 4, 4, nullptr, nullptr, nullptr, nullptr, &buffer_size),
                   HIPSPARSE_STATUS_INVALID_VALUE);
-        EXPECT_EQ(HIPSPARSE_TYPED(T, csru2csr)(this->handle,
+        ASSERT_EQ(HIPSPARSE_TYPED(T, csru2csr)(this->handle,
                                                0,
                                                4,
                                                4,
@@ -420,7 +420,7 @@ namespace
                                                nullptr,
                                                this->d_buf.data()),
                   HIPSPARSE_STATUS_INVALID_VALUE);
-        EXPECT_EQ(HIPSPARSE_TYPED(T, csr2csru)(this->handle,
+        ASSERT_EQ(HIPSPARSE_TYPED(T, csr2csru)(this->handle,
                                                0,
                                                4,
                                                4,

@@ -404,11 +404,11 @@ namespace
         // Incompatible batch counts are only detected by the compute stage
         if(expected == HIPSPARSE_STATUS_NOT_SUPPORTED)
         {
-            EXPECT_EQ(
+            ASSERT_EQ(
                 hipsparseSpMM_bufferSize(
                     handle, op, op, &alpha, matA, matB, &beta, matC, HIP_R_32F, alg, &buffer_size),
                 expected);
-            EXPECT_EQ(hipsparseSpMM_preprocess(handle,
+            ASSERT_EQ(hipsparseSpMM_preprocess(handle,
                                                op,
                                                op,
                                                &alpha,
@@ -421,7 +421,7 @@ namespace
                                                d_buffer.data()),
                       expected);
         }
-        EXPECT_EQ(
+        ASSERT_EQ(
             hipsparseSpMM(
                 handle, op, op, &alpha, matA, matB, &beta, matC, HIP_R_32F, alg, d_buffer.data()),
             expected);
@@ -436,8 +436,8 @@ namespace
                 = {{1, 2, 2}, {2, 1, 2}, {2, 2, 2}, {2, 1, 1}, {1, 2, 1}, {1, 1, 2}};
             for(const auto& count : counts)
             {
-                expect_batched_spmm_status(
-                    GetParam(), count[0], count[1], count[2], HIPSPARSE_STATUS_NOT_SUPPORTED);
+                ASSERT_NO_FATAL_FAILURE(expect_batched_spmm_status(
+                    GetParam(), count[0], count[1], count[2], HIPSPARSE_STATUS_NOT_SUPPORTED));
             }
         }
         else if(GetParam() != HIPSPARSE_FORMAT_BLOCKED_ELL)
@@ -446,8 +446,8 @@ namespace
             const int counts[][3] = {{1, 10, 5}, {10, 1, 5}, {10, 10, 5}};
             for(const auto& count : counts)
             {
-                expect_batched_spmm_status(
-                    GetParam(), count[0], count[1], count[2], HIPSPARSE_STATUS_INVALID_VALUE);
+                ASSERT_NO_FATAL_FAILURE(expect_batched_spmm_status(
+                    GetParam(), count[0], count[1], count[2], HIPSPARSE_STATUS_INVALID_VALUE));
             }
         }
     }

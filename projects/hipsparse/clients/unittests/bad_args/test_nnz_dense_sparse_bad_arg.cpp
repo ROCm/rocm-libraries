@@ -557,7 +557,7 @@ namespace
         for(const int ld : {0, 3})
         {
             SCOPED_TRACE("leading dimension " + std::to_string(ld));
-            EXPECT_EQ(HIPSPARSE_TYPED(T, nnz)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, nnz)(this->handle,
                                               HIPSPARSE_DIRECTION_ROW,
                                               4,
                                               4,
@@ -567,7 +567,7 @@ namespace
                                               this->d_nnz_per_row.data(),
                                               &nnz),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, csr2dense)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, csr2dense)(this->handle,
                                                     4,
                                                     4,
                                                     this->descr,
@@ -577,7 +577,7 @@ namespace
                                                     this->d_dense.data(),
                                                     ld),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, csc2dense)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, csc2dense)(this->handle,
                                                     4,
                                                     4,
                                                     this->descr,
@@ -587,7 +587,7 @@ namespace
                                                     this->d_dense.data(),
                                                     ld),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, dense2csr)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, dense2csr)(this->handle,
                                                     4,
                                                     4,
                                                     this->descr,
@@ -598,7 +598,7 @@ namespace
                                                     this->d_row_ptr.data(),
                                                     this->d_col_ind.data()),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED(T, dense2csc)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED(T, dense2csc)(this->handle,
                                                     4,
                                                     4,
                                                     this->descr,

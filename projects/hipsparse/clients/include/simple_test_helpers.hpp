@@ -160,11 +160,15 @@ namespace hipsparse_simple_test
                                       std::index_sequence<I...>)
     {
         const auto check = [&](auto position) {
+            if(::testing::Test::HasFatalFailure())
+            {
+                return;
+            }
             auto args = valid_args;
             if(unchecked.count(static_cast<int>(position())) == 0
                && make_invalid(std::get<position()>(args)))
             {
-                EXPECT_EQ(std::apply(fn, args), HIPSPARSE_STATUS_INVALID_VALUE)
+                ASSERT_EQ(std::apply(fn, args), HIPSPARSE_STATUS_INVALID_VALUE)
                     << name << " did not reject invalid argument " << position();
             }
         };

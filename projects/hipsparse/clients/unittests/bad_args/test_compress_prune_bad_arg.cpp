@@ -1045,7 +1045,7 @@ namespace
         for(const T percentage : {static_cast<T>(-1), static_cast<T>(101)})
         {
             SCOPED_TRACE("percentage " + std::to_string(percentage));
-            EXPECT_EQ(HIPSPARSE_TYPED_REAL(T, pruneCsr2csrNnzByPercentage)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED_REAL(T, pruneCsr2csrNnzByPercentage)(this->handle,
                                                                            4,
                                                                            4,
                                                                            4,
@@ -1060,7 +1060,7 @@ namespace
                                                                            info,
                                                                            this->d_buf.data()),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED_REAL(T, pruneCsr2csrByPercentage)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED_REAL(T, pruneCsr2csrByPercentage)(this->handle,
                                                                         4,
                                                                         4,
                                                                         4,
@@ -1076,7 +1076,7 @@ namespace
                                                                         info,
                                                                         this->d_buf.data()),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED_REAL(T, pruneDense2csrNnzByPercentage)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED_REAL(T, pruneDense2csrNnzByPercentage)(this->handle,
                                                                              4,
                                                                              4,
                                                                              this->d_dense.data(),
@@ -1088,7 +1088,7 @@ namespace
                                                                              info,
                                                                              this->d_buf.data()),
                       HIPSPARSE_STATUS_INVALID_VALUE);
-            EXPECT_EQ(HIPSPARSE_TYPED_REAL(T, pruneDense2csrByPercentage)(this->handle,
+            ASSERT_EQ(HIPSPARSE_TYPED_REAL(T, pruneDense2csrByPercentage)(this->handle,
                                                                           4,
                                                                           4,
                                                                           this->d_dense.data(),
