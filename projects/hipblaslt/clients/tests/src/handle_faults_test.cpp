@@ -405,9 +405,10 @@ namespace
         EnvGuard env;
     };
 
-    // Fails each call hipblasLtCreate makes in turn. A failed required step must
-    // return a status with *handle NULL and nothing left allocated; a failed
-    // optional feature must leave a working handle and no HIP error behind.
+    // Fails each call hipblasLtCreate makes in turn. Neither kind of failure may
+    // leave a HIP error behind: a failed required step must return a status with
+    // *handle NULL and nothing left allocated; a failed optional feature must
+    // leave a working handle.
     TEST_F(HandleFaults, CreateFailuresReturnStatusAndLeaveNothing)
     {
         // hipGetDevice is the first call; later ones are the owners' device guards.
@@ -447,7 +448,7 @@ namespace
                         EXPECT_EQ(status, HIPBLAS_STATUS_ALLOC_FAILED);
                         EXPECT_EQ(handle, nullptr);
                         EXPECT_TRUE(state().live.empty()) << state().live.size() << " leaked";
-                        static_cast<void>(hipGetLastError());
+                        EXPECT_EQ(hipGetLastError(), hipSuccess);
                     }
                     else
                     {
