@@ -8755,6 +8755,19 @@ def tf32_narrow_reason(variant: str, problem, knobs: dict, arch: str) -> Optiona
     return None
 
 
+def _pp_vmcnt_saturates(spec, arch: str) -> bool:
+    """Whether the cache skips a row-pipelined (``pp``) wgrad spec on ``arch``:
+    its row waits saturate vmcnt (deep ``pp_depth`` on gfx942, whose pp DMAs are
+    four one-dword loads per 16-byte lane), so it would time as an unpipelined
+    kernel. A cache-scope rule, not a kernel limit: the validator still accepts
+    the spec, so a JIT sweep can try it."""
+    if not getattr(spec, "pp", False):
+        return False
+    from kernels.common.conv_direct_nchw_wgrad_pp import pp_vmcnt_saturates
+
+    return pp_vmcnt_saturates(spec, arch)
+
+
 def _caps_jobs(
     arch: str,
     wave_size: int,
@@ -8836,6 +8849,8 @@ def _caps_jobs(
             if not validate_spec(variant, spec, arch)[0]:
                 continue
         if variant in _HALO_VARIANTS and _nongrouped_spills(spec, arch):
+            continue
+        if variant == DIRECT_NCHW_WGRAD and _pp_vmcnt_saturates(spec, arch):
             continue
         if variant == "direct_depthwise" and _depthwise_stream_spills(spec):
             continue

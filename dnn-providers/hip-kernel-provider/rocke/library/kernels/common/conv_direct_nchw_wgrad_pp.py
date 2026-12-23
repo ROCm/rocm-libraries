@@ -115,6 +115,20 @@ def pp_dma_instrs(spec):
     return ik, ix
 
 
+def pp_vmcnt_saturates(spec, arch: str) -> bool:
+    """Whether the row waits of ``spec`` on ``arch`` ask for more loads in flight
+    than the arch's vmcnt field holds: the builder's wait count, ``pp_depth - 1``
+    rows of DMA instructions (four one-dword DMAs per 16-byte lane without the
+    16-byte DMA, as on gfx942), saturates, so every row wait drains every load
+    and the row pipelining is lost. The kernel is still correct."""
+    from rocke.core.arch import ArchTarget
+
+    target = ArchTarget.from_gfx(arch)
+    sub = 1 if 4 in target.async_lds_dwords else 4
+    ik, ix = pp_dma_instrs(spec)
+    return (spec.pp_depth - 1) * (ik + ix) * sub > (1 << target.vmcnt_bits) - 1
+
+
 def pp_lds_bytes(spec) -> int:
     ik, ix = pp_dma_instrs(spec)
     nb, nby = pp_n_buffers(spec), pp_n_ybuffers(spec)
