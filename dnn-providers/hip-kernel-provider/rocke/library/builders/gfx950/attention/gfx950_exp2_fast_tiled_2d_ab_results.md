@@ -40,7 +40,9 @@ measured configurations, not a general performance statement.
   128 interleave body (measured at group sizes 1, 4, 5, 7, 8 and 16, ahead at every one),
   and the 64-bit K/V addressing flag, which no measured body used and which the selector
   keeps off. The sliding-window body and the register-P decode bodies are on at the group
-  size they were measured at only. The selector's list of measured bodies is held by a grid
+  size they were measured at only. Both arms ran every body with the selector's own wave
+  hint and compile route, so a problem that pins `waves_per_eu` or `compile_backend` gets
+  the knob off. The selector's list of measured bodies is held by a grid
   test (`test_knob_on_resolves_only_measured_bodies`).
 - **Cohorts.** The 2026-09-02 Solera export and the epic's bench-set list were not reachable;
   the shapes are an in-tree substitute: model-shaped single-sequence and multi-sequence prefill

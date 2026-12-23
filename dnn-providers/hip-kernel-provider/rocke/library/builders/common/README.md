@@ -211,7 +211,9 @@ helper's own exponential pair stays guarded.  The spec-selection layer
 native `rocke_unified_attn_enable_2d_exp2_fast`) owns the list of kernel bodies
 the knob is on for: the ones a paired A/B on gfx950 silicon measured and put
 ahead, chosen by resolved spec body and never by sequence length.  It stays off
-for every other body, for 64-bit KV addressing, and for every spec with softcap,
+for every other body, for a problem that pins `waves_per_eu` or `compile_backend`
+(the A/B ran each body with the selector's own wave hint and compile route), for
+64-bit KV addressing, and for every spec with softcap,
 ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a non-default
 mask.  A grid test holds every knob-on resolution to the list of measured
 bodies.  The decision is part of `_tiled_cache_key`.  Explicit

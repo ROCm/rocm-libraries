@@ -1129,9 +1129,11 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
  * bound keeps the guarded form through an explicit tuning spec, which is knob-off
  * unless its knob axis sets the flag. The knob is on only for the kernel bodies an
  * on-silicon A/B put ahead as a whole cohort. A body is a resolved spec family,
- * never a sequence length. 64-bit KV addressing is off everywhere (no measured
- * body used it), and a case that names a group size is measured at that group
- * only:
+ * never a sequence length. The A/B ran every body with the selector's own wave
+ * hint and compile route, so a problem that pins waves_per_eu or compile_backend
+ * (which can build a different kernel from the measured one) takes the guarded
+ * form. 64-bit KV addressing is off everywhere (no measured body used it), and a
+ * case that names a group size is measured at that group only:
  *   - head size 128, the single-sequence softmax-MFMA interleave body, no sinks,
  *     at block size 16 or 64, any group size (measured at group sizes 1, 4, 5, 7,
  *     8 and 16 and ahead at every one, so the group size does not define the body):
@@ -1151,6 +1153,10 @@ bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_proble
                                             const char* arch)
 {
     if(!arch_is(arch, "gfx950"))
+    {
+        return false;
+    }
+    if(p->waves_per_eu_set || p->compile_backend != NULL)
     {
         return false;
     }

@@ -2987,9 +2987,12 @@ def _enable_2d_exp2_fast(
     knob is on only for the kernel bodies an A/B on gfx950 silicon (paired and
     interleaved, a numeric gate in every arm) put ahead as a whole cohort. A body
     is a resolved spec family, never a sequence length, so each case below names
-    the resolved body it is. 64-bit KV addressing is off everywhere (no measured
-    body used it), and a case that names a group size is measured at that group
-    only:
+    the resolved body it is. The A/B ran every body with the selector's own wave
+    hint and compile route, so a problem that pins ``waves_per_eu`` or
+    ``compile_backend`` (which can build a different kernel from the measured
+    one) takes the guarded form. 64-bit KV addressing is off everywhere (no
+    measured body used it), and a case that names a group size is measured at
+    that group only:
 
       * head size 128, the single-sequence softmax-MFMA interleave body, no
         sinks, at block size 16 or 64, any group size (measured at group sizes
@@ -3017,6 +3020,8 @@ def _enable_2d_exp2_fast(
     an LSE output.
     """
     if arch != "gfx950":
+        return False
+    if problem.waves_per_eu is not None or problem.compile_backend is not None:
         return False
     # The keyword arguments are selector outputs a caller already resolved (the
     # per-launch cache key does); each is computed here only when it is not given.

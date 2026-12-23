@@ -245,6 +245,27 @@ def test_feature_specs_keep_the_knob_off(name, feature):
     assert _knob(featured) is False
 
 
+@pytest.mark.parametrize(
+    "pin",
+    [
+        {"waves_per_eu": 1},
+        {"waves_per_eu": 2},
+        {"compile_backend": "llvm"},
+        {"compile_backend": "hipcc"},
+    ],
+    ids=["wpe1", "wpe2", "llvm", "hipcc"],
+)
+@pytest.mark.parametrize("name", _ON)
+def test_a_pinned_wave_hint_or_backend_keeps_the_knob_off(name, pin):
+    """The A/B ran every body with the selector's own wave hint and compile route,
+    so a caller that pins either gets the guarded form, on every default-on body."""
+    base = _ON[name]
+    assert _knob(base) is True
+    spec = au._tiled_spec_from_problem(dataclasses.replace(base, **pin), "gfx950")
+    assert spec.use_exp2_fast is False
+    assert "e2f" not in spec.kernel_name().split("_")
+
+
 @pytest.mark.parametrize("name", ["d64-short-decode", "d256-register-p-decode"])
 def test_decode_feature_specs_keep_the_knob_off(name):
     for feature in ("alibi", "emit-lse"):
