@@ -205,11 +205,9 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 {
 #if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
 
-    // Stride-RPT tx: thread t owns rows t*RPT, t*RPT+1, ..., t*RPT+(RPT-1).
-    // With Wave32, all RPT rounds for a wavefront land in the same RPT/64 cachelines
-    // (gfx1250 cacheline = 256 B = 64 floats), giving 100% cacheline utilisation
-    // and a single RFO per cacheline — optimal for the 256-byte cacheline.
-    const rocblas_int tx  = (blockIdx.x * DIM_X + threadIdx.x) * RPT;
+    // Coalesced tx: thread t owns rows tx, tx+DIM_X, ..., tx+(RPT-1)*DIM_X within its block.
+    // With RPT=8, a wavefront issues 8 unique CL requests simultaneously in the fast path.
+    const rocblas_int tx  = blockIdx.x * DIM_X * RPT + threadIdx.x;
     const rocblas_int col = blockIdx.y;
 
     auto alpha = load_scalar(alpha_device_host, blockIdx.z, stride_alpha);
@@ -224,27 +222,47 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 
     const T reg_y = y[col * incy] * alpha;
 
-    // Issue all RPT loads before any compute to maximise ILP across the wave.
     T xreg[RPT];
     T areg[RPT];
 
-#pragma unroll
-    for(int r = 0; r < RPT; r++)
-        xreg[r] = (tx + r < m) ? x[(tx + r) * incx] : T(0);
-
-#pragma unroll
-    for(int r = 0; r < RPT; r++)
-        areg[r] = (tx + r < m) ? A[(tx + r) + col * lda] : T(0);
-
-#pragma unroll
-    for(int r = 0; r < RPT; r++)
-        areg[r] += reg_y * xreg[r];
-
-#pragma unroll
-    for(int r = 0; r < RPT; r++)
+    // Fast path: scalar branch on blockIdx.x and m — both uniform per wavefront,
+    // so the compiler emits s_cbranch (not EXEC save/restore). Inside this block,
+    // all loads are unconditional, letting the compiler issue all 2*RPT global_load
+    // instructions back-to-back with no s_wait_xcnt walls between them.
+    // Only the last block (at most 1 per column) falls into the slow path.
+    if(((rocblas_int)blockIdx.x + 1) * (DIM_X * RPT) <= m)
     {
-        if(tx + r < m)
-            A[(tx + r) + col * lda] = areg[r];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            xreg[r] = x[(tx + r * DIM_X) * incx];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] = A[(tx + r * DIM_X) + col * lda];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] += reg_y * xreg[r];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            A[(tx + r * DIM_X) + col * lda] = areg[r];
+    }
+    else
+    {
+        // Slow path: last partial block only.
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            xreg[r] = (tx + r * DIM_X < m) ? x[(tx + r * DIM_X) * incx] : T(0);
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] = (tx + r * DIM_X < m) ? A[(tx + r * DIM_X) + col * lda] : T(0);
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+            areg[r] += reg_y * xreg[r];
+#pragma unroll
+        for(int r = 0; r < RPT; r++)
+        {
+            if(tx + r * DIM_X < m)
+                A[(tx + r * DIM_X) + col * lda] = areg[r];
+        }
     }
 
 #endif
@@ -511,6 +529,27 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
             strideA,
             batch_count);
     }
+    else if(is_gfx125x && (is_float || is_double) && m > 1024)
+    {
+        // Coalesced RPT=8: wave issues 8 unique CL requests simultaneously in the fast path
+        // (rounds spaced DIM_X rows apart → 8 distinct CLs per wavefront).
+        static constexpr int DIM_X   = 256; // Wave32: 8 wavefronts per block
+        static constexpr int RPT     = 8;
+        rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
+        dim3                 ger_grid(blocksX, n, batch_count);
+        dim3                 ger_threads(DIM_X);
+
+        if(handle->pointer_mode == rocblas_pointer_mode_device)
+        {
+            ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
+                                  ger_gfx942_KARGS(alpha));
+        }
+        else
+        {
+            ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
+                                  ger_gfx942_KARGS(*alpha));
+        }
+    }
     else if(is_float && m > 1024)
     {
         if(is_gfx942)
@@ -528,25 +567,6 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
             else
             {
                 ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx942_kernel<DIM_X, T>),
-                                      ger_gfx942_KARGS(*alpha));
-            }
-        }
-        else if(is_gfx125x)
-        {
-            static constexpr int DIM_X   = 128; // Wave32: 4 wavefronts per block
-            static constexpr int RPT     = 4;
-            rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
-            dim3                 ger_grid(blocksX, n, batch_count);
-            dim3                 ger_threads(DIM_X);
-
-            if(handle->pointer_mode == rocblas_pointer_mode_device)
-            {
-                ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
-                                      ger_gfx942_KARGS(alpha));
-            }
-            else
-            {
-                ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
                                       ger_gfx942_KARGS(*alpha));
             }
         }
