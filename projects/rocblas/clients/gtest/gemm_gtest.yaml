@@ -2535,6 +2535,23 @@ Tests:
   transA_transB: *transA_transB_range
   alpha_beta: *alpha_beta_range
 
+# Nonaligned sizes exercise edge handling (EdgeType: ShiftPtr) on the
+# TN SB, HB and HSS_BH selection paths, including the 1365 cubed row.
+- name: gemm_nonaligned_edges
+  category: pre_checkin
+  function:
+    - gemm: *single_precision
+    - gemm: *half_precision
+    - gemm_ex: *hpa_half_in_single_out_precision
+  matrix_size:
+    - { M: 1365, N: 1365, K: 1365, lda: 1365, ldb: 1365, ldc: 1365, ldd: 1365 }
+    - { M: 1366, N: 1366, K: 1366, lda: 1366, ldb: 1366, ldc: 1366, ldd: 1366 }
+    - { M: 1367, N: 1367, K: 1367, lda: 1367, ldb: 1367, ldc: 1367, ldd: 1367 }
+  transA: N
+  transB: T
+  alpha: 1
+  beta: 1
+
 - name: gemm_medium_alt
   category: pre_checkin
   function:
