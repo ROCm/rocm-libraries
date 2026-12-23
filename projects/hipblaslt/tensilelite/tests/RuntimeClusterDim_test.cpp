@@ -9,6 +9,7 @@
 
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/Tensile.hpp>
+#include <Tensile/UtilsOrigami.hpp>
 
 #include "FallbackTestUtils.hpp"
 
@@ -63,6 +64,11 @@ namespace
     std::optional<Grid> pick(size_t x, size_t y, size_t z = 1)
     {
         return ContractionSolution::selectRuntimeClusterDim(Grid(x, y, z));
+    }
+
+    std::optional<Grid> pickPersistent(size_t x, size_t y)
+    {
+        return ContractionSolution::selectPersistentRuntimeClusterDim(Grid(x, y, 1));
     }
 
 }
@@ -137,6 +143,79 @@ TEST(RuntimeClusterDim, ResolvePicksFromTheGridWithGsuFoldedIntoY)
     EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4, 2), hardware), Grid(2, 8, 1));
 }
 
+TEST(RuntimeClusterDim, PersistentPicksTheFewestPhantomsThenFourPeers)
+{
+    // 2x1, 1x2, 2x2, 1x4 and 2x4 divide 6 x 4; 2x2 and 1x4 have 4 peers, 2x2 the smaller x + y.
+    EXPECT_EQ(pickPersistent(6, 4), Grid(2, 2, 1));
+    EXPECT_EQ(pickPersistent(32, 32), Grid(2, 2, 1));
+    // Only a height of 1 divides 5 rows; 4x1 has 4 peers.
+    EXPECT_EQ(pickPersistent(12, 5), Grid(4, 1, 1));
+    // Only a width of 1 divides 3 columns.
+    EXPECT_EQ(pickPersistent(3, 8), Grid(1, 4, 1));
+    // A single tile leaves x * y - 1 phantoms; 2x1 and 1x2 leave one, the wider one wins.
+    EXPECT_EQ(pickPersistent(1, 1), Grid(2, 1, 1));
+    // 7 x 7 has no divisor; every 1-D shape rounds one side up to 8 and leaves 7 phantoms,
+    // and 4x1 is the widest with 4 peers.
+    EXPECT_EQ(pickPersistent(7, 7), Grid(4, 1, 1));
+}
+
+TEST(RuntimeClusterDim, PersistentPicksOnlyPowerOfTwoShapesUpToEightOnASide)
+{
+    for(size_t x = 1; x <= 40; ++x)
+        for(size_t y = 1; y <= 40; ++y)
+        {
+            SCOPED_TRACE(::testing::Message() << x << 'x' << y);
+            auto shape = pickPersistent(x, y);
+            ASSERT_TRUE(shape.has_value());
+            EXPECT_EQ(shape->x & (shape->x - 1), 0u);
+            EXPECT_EQ(shape->y & (shape->y - 1), 0u);
+            EXPECT_LE(shape->x, 8u);
+            EXPECT_LE(shape->y, 8u);
+            EXPECT_GE(shape->x * shape->y, 2u);
+            EXPECT_LE(shape->x * shape->y, 16u);
+            EXPECT_EQ(shape->z, 1u);
+        }
+}
+
+TEST(RuntimeClusterDim, ResolvePicksFromTheTilesOfAPersistentKernel)
+{
+    auto hardware = device();
+    for(auto strategy : {TileProcessingStrategy::DataParallel, TileProcessingStrategy::StreamK})
+    {
+        ContractionSolution solution;
+        configureSolution(solution, ClusterDim(-1, -1, 1));
+        solution.sizeMapping.tileProcessingStrategy = strategy;
+        EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4), hardware), Grid(2, 2, 1));
+        // 17 x 17 pads every shape; 2x1 leaves 17 phantoms, fewer than any 4-peer shape.
+        EXPECT_EQ(solution.resolveClusterDim(tiledProblem(17, 17), hardware), Grid(2, 1, 1));
+
+        // A persistent kernel with a fixed ClusterDim keeps it.
+        solution.sizeMapping.clusterDim = ClusterDim(4, 1, 1);
+        EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4), hardware), Grid(4, 1, 1));
+    }
+}
+
+TEST(RuntimeClusterDim, OrigamiConfigTakesTheResolvedShape)
+{
+    auto        hardware = device();
+    ContractionSolution solution;
+    configureSolution(solution, ClusterDim(-1, -1, 1));
+    solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
+
+    // The loaded config holds 1x1 until a problem gives the shape.
+    auto config = makeOrigamiConfig(solution);
+    EXPECT_EQ(config.cluster_dim, (origami::dim3_t{1, 1, 1}));
+
+    auto shape = solution.resolveClusterDim(tiledProblem(6, 4), hardware);
+    ASSERT_TRUE(shape.has_value());
+    setOrigamiClusterDim(config, *shape);
+    EXPECT_EQ(config.cluster_dim, (origami::dim3_t{2, 2, 1}));
+
+    // A fixed ClusterDim keeps its own shape.
+    configureSolution(solution, ClusterDim(4, 1, 1));
+    EXPECT_EQ(makeOrigamiConfig(solution).cluster_dim, (origami::dim3_t{4, 1, 1}));
+}
+
 TEST(RuntimeClusterDim, SingleCallLaunchesThePickedClusterOverAPaddedGrid)
 {
     auto              hardware = device();
@@ -179,15 +258,20 @@ TEST(RuntimeClusterDim, HasNoFixedShape)
     }
 }
 
-TEST(RuntimeClusterDim, LoaderRefusesPersistentAndHandwrittenKernels)
+TEST(RuntimeClusterDim, LoaderRefusesNonStaticPersistentAndHandwrittenKernels)
 {
     ContractionSolution solution;
     configureSolution(solution, ClusterDim(-1, -1, 1));
     EXPECT_NO_THROW(solution.validatePersistentLoopArgs());
 
+    // A StaticGrid persistent spatial cluster follows the runtime shape.
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
+    EXPECT_NO_THROW(solution.validatePersistentLoopArgs());
+
+    solution.sizeMapping.workAssignment = StreamK::WorkAssignment::DynamicWorkQueue;
     EXPECT_THROW(solution.validatePersistentLoopArgs(), std::runtime_error);
 
+    solution.sizeMapping.workAssignment         = StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::None;
     solution.customKernel.name                  = "handwritten_runtime_cluster_kernel";
     EXPECT_THROW(solution.validatePersistentLoopArgs(), std::runtime_error);

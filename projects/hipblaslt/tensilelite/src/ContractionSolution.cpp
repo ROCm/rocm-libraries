@@ -2294,6 +2294,15 @@ namespace TensileLite
                    && y <= kMaxRuntimeClusterExtent && x * y >= 2 && x * y <= 16;
         }
 
+        // The persistent tile loop maps blocks and peers with shifts and masks,
+        // so a persistent spatial cluster is a power of two on each side, below
+        // 16 in x, at most 8 in y and 2 to 16 workgroups in all.
+        bool isPersistentClusterShape(size_t x, size_t y)
+        {
+            auto pow2 = [](size_t v) { return v >= 1 && (v & (v - 1)) == 0; };
+            return pow2(x) && pow2(y) && x < 16 && y <= 8 && x * y >= 2 && x * y <= 16;
+        }
+
         bool clusterGridFits(dim3 const& grid, dim3 const& clusterDim)
         {
             // grid.z is the cluster count in z because clusterDim.z is 1.
@@ -2356,11 +2365,60 @@ namespace TensileLite
         return best;
     }
 
+    std::optional<dim3> ContractionSolution::selectPersistentRuntimeClusterDim(dim3 const& tiles)
+    {
+        std::optional<dim3> best;
+        size_t              bestPhantoms = 0;
+        auto peerDistance = [](size_t peers) { return peers > 4 ? peers / 4 : 4 / peers; };
+        for(size_t y = 1; y <= 8; y *= 2)
+        {
+            for(size_t x = 1; x <= 8; x *= 2)
+            {
+                if(!isPersistentClusterShape(x, y))
+                    continue;
+                // Phantom peers per batch; every shape has the same tiles.z.
+                const size_t phantoms
+                    = checkedMultiply(RoundUpToMultiple(tiles.x, x), RoundUpToMultiple(tiles.y, y))
+                      - tiles.x * tiles.y;
+                auto better = [&]() {
+                    if(phantoms != bestPhantoms)
+                        return phantoms < bestPhantoms;
+                    if(peerDistance(x * y) != peerDistance(best->x * best->y))
+                        return peerDistance(x * y) < peerDistance(best->x * best->y);
+                    if(x + y != best->x + best->y)
+                        return x + y < best->x + best->y;
+                    return x > best->x;
+                };
+                if(!best || better())
+                {
+                    best         = dim3(x, y, 1);
+                    bestPhantoms = phantoms;
+                }
+            }
+        }
+        return best;
+    }
+
     std::optional<dim3> ContractionSolution::resolveClusterDim(Problem const&  problem,
                                                                Hardware const& hardware) const
     {
         if(!sizeMapping.hasRuntimeClusterDim())
             return sizeMapping.fixedClusterDim();
+
+        if(sizeMapping.isPersistent())
+        {
+            // A persistent launch is a whole number of clusters with y = the
+            // cluster height, so no shape hits the cluster launch limits.
+            if(auto forced = forcedRuntimeClusterDim())
+            {
+                if(!isPersistentClusterShape(forced->x, forced->y))
+                    return std::nullopt;
+                return forced;
+            }
+            dim3 workGroupSize, tiles;
+            calculateGrid(workGroupSize, tiles, problem);
+            return selectPersistentRuntimeClusterDim(tiles);
+        }
 
         const dim3 grid = unpaddedLaunchGrid(problem, hardware);
         if(auto forced = forcedRuntimeClusterDim())
@@ -2387,11 +2445,11 @@ namespace TensileLite
     bool ContractionSolution::clusterLaunchGridFits(Problem const&  problem,
                                                     Hardware const& hardware) const
     {
-        if(sizeMapping.isPersistent())
-            return true;
         // A runtime shape is picked to fit, so it only has to exist.
         if(sizeMapping.hasRuntimeClusterDim())
             return resolveClusterDim(problem, hardware).has_value();
+        if(sizeMapping.isPersistent())
+            return true;
 
         const dim3 clusterDim = sizeMapping.fixedClusterDim();
         if(clusterDim.x <= 1 && clusterDim.y <= 1)
@@ -2407,12 +2465,25 @@ namespace TensileLite
             size_t totalTiles, totalBlocks, clusterSize;
         };
 
+        // The shape a persistent launch of this problem uses.
+        dim3 persistentClusterDim(ContractionSolution const&    solution,
+                                  ContractionProblemGemm const& problem,
+                                  Hardware const&               hardware)
+        {
+            const std::optional<dim3> clusterDim = solution.resolveClusterDim(problem, hardware);
+            if(!clusterDim)
+                throw std::runtime_error(concatenate(
+                    "Runtime ClusterDim [-1, -1] of kernel ", solution.kernelName,
+                    " has no cluster shape for this launch"));
+            return *clusterDim;
+        }
+
         SpatialClusterGeometry spatialClusterGeometry(ContractionSolution const& solution,
-                                                       ContractionProblemGemm const& problem)
+                                                       ContractionProblemGemm const& problem,
+                                                       dim3 const&                   c)
         {
             dim3 workGroupSize, tiles;
             solution.calculateGrid(workGroupSize, tiles, problem);
-            const dim3 c = solution.sizeMapping.fixedClusterDim();
             const dim3 blocks{divideUp(tiles.x, c.x), divideUp(tiles.y, c.y), tiles.z};
             return {tiles, blocks,
                     checkedMultiply(checkedMultiply(tiles.x, tiles.y), tiles.z),
@@ -5229,9 +5300,10 @@ namespace TensileLite
         validatePersistentLoopArgsVersion();
         if(sizeMapping.hasRuntimeClusterDim())
         {
-            if(sizeMapping.isPersistent())
+            if(sizeMapping.isPersistent() && !sizeMapping.hasStaticAssignment())
                 throw std::runtime_error(
-                    "Runtime ClusterDim [-1, -1] requires TileProcessingStrategy=None");
+                    "Runtime ClusterDim [-1, -1] requires TileProcessingStrategy=None or "
+                    "a StaticGrid persistent spatial cluster");
             if(handwrittenCustomKernel())
                 throw std::runtime_error(
                     "External custom kernels do not support a runtime ClusterDim [-1, -1]");
@@ -5239,10 +5311,13 @@ namespace TensileLite
         const int version = internalArgsSupport.persistentLoopArgsVersion;
         if(usesStreamKSpatialCluster())
         {
+            // resolveClusterDim gives a runtime ClusterDim only persistent cluster shapes.
             const auto& c = sizeMapping.clusterDim;
-            const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
-                && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
-                && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+            const bool supportedShape
+                = sizeMapping.hasRuntimeClusterDim()
+                  || (c.z == 1 && c.x > 0 && c.y > 0
+                      && isPersistentClusterShape(static_cast<size_t>(c.x),
+                                                  static_cast<size_t>(c.y)));
             if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
                || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
                || !supportedShape)
@@ -6628,7 +6703,8 @@ namespace TensileLite
         launch.smCountTarget = problem.getParams().smCountTarget();
         auto& cluster = launch.clusterSchedule;
         cluster.enabled = true;
-        const auto geometry = spatialClusterGeometry(*this, problem);
+        const auto geometry
+            = spatialClusterGeometry(*this, problem, persistentClusterDim(*this, problem, hardware));
         launch.totalTiles = geometry.totalTiles;
         checkPersistentArgument(launch.totalTiles);
         cluster.clusterSize = geometry.clusterSize;
@@ -7637,6 +7713,8 @@ namespace TensileLite
                 // The config Origami ranked this kernel with, and the launch's own workspace
                 // and reduction.
                 origami::config_t origami_config = makeOrigamiConfig(self);
+                if(self.sizeMapping.hasRuntimeClusterDim())
+                    setOrigamiClusterDim(origami_config, persistentClusterDim(self, problem, hardware));
                 // The spatial-cluster schedule re-cuts this grid and checks its own
                 // (unpadded) workspace requirement, so the per-WG tile check must not
                 // turn the exact size it reports into a whole-tile grid.
@@ -7768,10 +7846,10 @@ namespace TensileLite
             if(self.sizeMapping.isPersistentDataParallel())
             {
                 if(outSelectedGrid) *outSelectedGrid = grid;
-                const dim3 clusterDim = self.sizeMapping.fixedClusterDim();
+                const dim3 clusterDim = persistentClusterDim(self, problem, hardware);
                 if(clusterDim.x > 1 || clusterDim.y > 1)
                 {
-                    const auto geometry = spatialClusterGeometry(self, problem);
+                    const auto geometry = spatialClusterGeometry(self, problem, clusterDim);
                     const size_t blocks = geometry.totalBlocks;
                     // The kernel includes padded peers in its 32-bit scheduling bound.
                     if(blocks > std::numeric_limits<uint32_t>::max() / geometry.clusterSize)
@@ -7802,11 +7880,11 @@ namespace TensileLite
             // Generated static StreamK uses a 1-D worker grid. Choose complete
             // clusters before partitioning K or sizing workspace. Other cluster
             // layouts and handwritten kernels retain their own launch contracts.
-            const size_t clusterWidth = [&self]() -> size_t {
+            const size_t clusterWidth = [&]() -> size_t {
                 if(!self.sizeMapping.isStreamK() || !self.sizeMapping.hasStaticAssignment()
                    || !(self.customKernel.name.empty() || self.customKernel.generated))
                     return 1;
-                const dim3 clusterDim = self.sizeMapping.fixedClusterDim();
+                const dim3 clusterDim = persistentClusterDim(self, problem, hardware);
                 return clusterDim.y == 1 && clusterDim.x > 1 ? clusterDim.x : 1;
             }();
             auto alignWorkerGrid = [clusterWidth, &self](size_t workers) {

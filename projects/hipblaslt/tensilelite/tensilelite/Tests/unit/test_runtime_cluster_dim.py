@@ -7,7 +7,8 @@
 # ClusterDim = [-1, -1] leaves the cluster shape to the host, which always picks
 # more than one workgroup. It must classify as a cluster everywhere [1, 1] does
 # not, and Solution.assignDerivedParameters accepts it only on the
-# non-persistent path (no persistent loop, StreamK, GL2 prefetch or fused A2A).
+# non-persistent path and the StaticGrid persistent spatial cluster (no other
+# persistent policy, GL2 prefetch or fused A2A).
 #
 # Usage:
 #   pytest test_runtime_cluster_dim.py -v
@@ -129,25 +130,35 @@ def test_non_persistent_no_cluster_has_no_cluster_features(tmp_path):
     {},
     {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["StaticGrid"]},
 ], ids=["DataParallel", "StreamK"])
-def test_persistent_runtime_cluster_rejected(tmp_path, rejections, policy):
-    """The persistent base derives with its fixed cluster and not with [-1, -1]."""
-    control = _derive_states(_write_variant(tmp_path, _PERSISTENT, "fixed.yaml", policy))
+def test_persistent_spatial_runtime_cluster_derives(tmp_path, policy):
+    """A StaticGrid persistent spatial cluster (DataParallel or StreamK) derives
+    with [-1, -1] and keeps its value for the host."""
+    from tensilelite.Common import persistentSpatialCluster
     runtime = _derive_states(_write_variant(tmp_path, _PERSISTENT, "runtime.yaml",
                                             {**policy, "ClusterDim": [_RUNTIME]}))
-    assert control, "control: the fixed-cluster persistent config should derive"
-    assert runtime == [], "persistent kernels must reject runtime ClusterDim"
-    assert _rejectedForRuntimeCluster(rejections, "TileProcessingStrategy=None"), rejections
+    assert runtime, "persistent spatial clusters should accept runtime ClusterDim"
+    for state in runtime:
+        assert list(state["ClusterDim"]) == _RUNTIME
+        assert persistentSpatialCluster(state)
+
+
+def test_persistent_runtime_cluster_aid_remap_derives(tmp_path):
+    """The persistent ClusterAIDRemap is emitted for [-1, -1] and checks the launched
+    shape at runtime."""
+    from tensilelite.Components.WorkGroupMappingAlgos import persistentClusterAIDRemap
+    runtime = _derive_states(_write_variant(tmp_path, _PERSISTENT, "runtime.yaml",
+                                            {"ClusterDim": [_RUNTIME], "ClusterAIDMapping": [-2]}))
+    assert runtime
+    assert all(persistentClusterAIDRemap(state) for state in runtime)
 
 
 @pytest.mark.parametrize("policy", [
-    {"StreamK": [3]},
     {"StreamK": [4]},
     {"StreamK": [5]},
-    {"StreamK": [3], "StreamKForceDPOnly": [1]},
     {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["DynamicWorkQueue"]},
     {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["Hybrid"]},
-], ids=["SK3", "SK4", "SK5", "SK3-ForceDPOnly", "DynamicWorkQueue", "Hybrid"])
-def test_every_persistent_policy_rejects_runtime_cluster(tmp_path, rejections, policy):
+], ids=["SK4", "SK5", "DynamicWorkQueue", "Hybrid"])
+def test_non_spatial_persistent_policy_rejects_runtime_cluster(tmp_path, rejections, policy):
     """Legacy StreamK selectors normalize to a persistent strategy before
     derivation, so they hit the same runtime ClusterDim check."""
     runtime = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "runtime.yaml",

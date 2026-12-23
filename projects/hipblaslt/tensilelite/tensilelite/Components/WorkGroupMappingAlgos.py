@@ -57,15 +57,17 @@ def persistentClusterAIDRemap(kernel):
     """True when a persistent DataParallel kernel runs ClusterAIDRemap on every tile.
 
     Covers spatial clusters with power-of-two ClusterDim, as clusterRemapEnabled does
-    for dispatched clusters. StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels
-    keep their own tile order and are not remapped.
+    for dispatched clusters; a runtime ClusterDim always emits it and checks the launched
+    shape at runtime. StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels keep
+    their own tile order and are not remapped.
     """
     cs, ck = kernel["ClusterDim"]
     return (kernel["ClusterAIDMapping"] == -2 and isPersistentDataParallel(kernel)
             and persistentSpatialCluster(kernel) and not kernel["ReuseAcrossPersistent"]
             and not len(kernel["SpaceFillingAlgo"])
             and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
-            and not cs & (cs - 1) and not ck & (ck - 1))
+            and (isRuntimeClusterDim(kernel["ClusterDim"])
+                 or (not cs & (cs - 1) and not ck & (ck - 1))))
 
 def loadClusterXCC(module, dst):
     """dst = Virtual_XCC_ID of the XCC this wave runs on."""
@@ -540,7 +542,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     The cluster shape Cs x Ck must be a power of 2 in each dim. A fixed ClusterDim is checked
     at codegen; a runtime ClusterDim reads Cs - 1 and Ck - 1 from TTMP6 and, for a launched
     shape that is not a power of 2, keeps the hardware order and only exits the padded
-    work-groups.
+    work-groups (persistent: only clamps the phantom tiles).
 
     Persistent DataParallel spatial clusters (persistentClusterAIDRemap) remap every tile,
     including the next tile PrefetchAcrossPersistent sets up. ClusterTileMapping leaves
@@ -614,7 +616,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
         if runtimeCD:
             # A launched shape that is not a power of 2 keeps the hardware order; its padded
-            # work-groups still exit at labelPadCheck.
+            # work-groups still exit at labelPadCheck, or stay phantom tiles when persistent.
             module.add(SMovB32(dst=sgpr(sT), src="ttmp6", comment="launched cluster shape"))
             module.add(SBfeU32(dst=sgpr(sLogCs), src0=sgpr(sT), src1=((4 << 16) | 12), comment="Cs - 1"))
             module.add(SBfeU32(dst=sgpr(sLogCk), src0=sgpr(sT), src1=((4 << 16) | 16), comment="Ck - 1"))
@@ -626,7 +628,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             module.add(SFf1B32(dst=sgpr(sLogCk), src=sgpr(sT), comment="log2(Ck)"))
             module.add(SOrB32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sCx)))
             module.add(SCmpEQU32(src0=sgpr(sP), src1=0, comment="Cs and Ck powers of 2?"))
-            module.add(SCBranchSCC0(labelName=labelPadCheck.getLabelName()))
+            module.add(SCBranchSCC0(labelName=(labelEnd if persistentDP else labelPadCheck).getLabelName()))
         module.add(SAddU32(dst=sgpr(sCx), src0=sgpr("NumWorkGroups0"), src1=peerMask(sCx, sLogCs, cs)))
         module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=shiftCs, src=sgpr(sCx), comment="Cx = ceil(tilesM / Cs)"))
         module.add(SAddU32(dst=sgpr(sCy), src0=sgpr("NumWorkGroups1"), src1=peerMask(sCy, sLogCk, ck)))

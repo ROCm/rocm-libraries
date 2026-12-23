@@ -104,8 +104,9 @@ def isStreamKSpatialCluster(state):
     separately by PersistentLoopArgsVersion.
     """
     policy = _policy(state)
+    clusterDim = state.get("ClusterDim", [1, 1])
     return (policy.stream_k and policy.assignment == WorkAssignment.STATIC_GRID
-            and any(axis > 1 for axis in state.get("ClusterDim", [1, 1])))
+            and (isRuntimeClusterDim(clusterDim) or any(axis > 1 for axis in clusterDim)))
 
 
 def hasDynamicAssignment(state):

@@ -80,6 +80,7 @@ from .Components.LraTileAssignment import mx2dFreeOffset
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
+from .Components.ClusterTileMapping import runtimeClusterShape
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
@@ -4853,6 +4854,8 @@ class KernelWriterAssembly(KernelWriter):
             clusterComp = ClusterLoadTDM.find(self)
             if kernel["Multicast"] and clusterComp:
               moduleRegInit.add(clusterComp.zeroMasks(self, kernel))
+            if runtimeClusterShape(kernel):
+              moduleRegInit.add(SMovB32(dst=sgpr("ClusterShapeLog"), src=0, comment="no cluster: Cs = Ck = 1"))
             moduleRegInit.add(SBranch(label_calculate_workgroup_done.getLabelName()))
             moduleRegInit.add(label_enable_cluster)
             moduleRegInit.add(SMovB32(dst=sgpr(sTmp+0), src="ttmp6", comment="Read TTMP6 register"))
@@ -4896,6 +4899,17 @@ class KernelWriterAssembly(KernelWriter):
             moduleRegInit.add(SAddU32(dst=sgpr("WorkGroup2"), src0=sgpr("WorkGroup2"), \
                                src1=sgpr(sTmp+4), \
                                comment="WorkGroup2 = (cluster_z * nwg_z) + wg_z"))
+            if runtimeClusterShape(kernel):
+              # Persistent spatial clusters are powers of two, so each log2 is at most 4 and
+              # the packed fields below cannot carry into each other.
+              moduleRegInit.add(SFf1B32(dst=sgpr(sTmp+0), src=sgpr(sTmp+3), comment="log2(Cs)"))
+              moduleRegInit.add(SMulI32(dst=sgpr("ClusterShapeLog"), src0=sgpr(sTmp+0), src1=hex(0x101),
+                                        comment="log2(Cs) | log2(Cs) << 8"))
+              moduleRegInit.add(SFf1B32(dst=sgpr(sTmp+4), src=sgpr(sTmp+5), comment="log2(Ck)"))
+              moduleRegInit.add(SMulI32(dst=sgpr(sTmp+4), src0=sgpr(sTmp+4), src1=hex(0x10001),
+                                        comment="log2(Ck) | log2(Ck) << 16"))
+              moduleRegInit.add(SAddU32(dst=sgpr("ClusterShapeLog"), src0=sgpr("ClusterShapeLog"), src1=sgpr(sTmp+4),
+                                        comment="log2(Cs*Ck) | log2(Cs) << 8 | log2(Ck) << 16"))
             moduleRegInit.add(label_calculate_workgroup_done)
 
             # Guard the compute site like the apply sites: find() returns None
