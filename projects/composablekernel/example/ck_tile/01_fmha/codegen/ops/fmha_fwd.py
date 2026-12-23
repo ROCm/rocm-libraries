@@ -2309,13 +2309,17 @@ GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
         "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
         " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::get_max_cluster_size() >= 4)"
         " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::get_max_cluster_size() >= 2"
-        " && (t.mask_type == mask_enum::no_mask"
-        " || ((a.max_seqlen_q > 0 ? a.max_seqlen_q : a.seqlen_q) > 0"
-        " && (a.max_seqlen_q > 0 ? a.max_seqlen_q : a.seqlen_q) <= 2048)))"
+        " && t.mask_type == mask_enum::no_mask)"
         " || (!t.is_group_mode && t.mask_type == mask_enum::no_mask"
         " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && a.seqlen_q > 0 && a.seqlen_k > 0"
         " && ck_tile::get_max_cluster_size() >= 4 && ((a.seqlen_q + 127) / 128) % 4 == 0))"
+        " && !(!t.is_group_mode && t.mask_type != mask_enum::no_mask"
+        " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+        " && ((a.window_size_left < 0 && a.window_size_right == 0"
+        " && a.seqlen_q == a.seqlen_k && num_cus >= 256"
+        f" && {_LL}(get_num_blocks(128)) == {_LL}(2) * num_cus)"
+        f" || (a.seqlen_q > 128 && {_LL}(a.batch) * a.nhead_q > 512)))"
     )
 )
 

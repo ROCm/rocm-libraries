@@ -3578,7 +3578,7 @@ inline constexpr std::uint32_t kBridgeMlOut    = 256u;
     "s_barrier_wait -1\n\t" \
     "s_cmp_eq_u32 s85, 0\n\t" \
     "s_cbranch_scc0 .L_asm_exit_%=\n\t" \
-    "tensor_store_from_lds s[44:47], s[48:55]\n\t" \
+    "tensor_store_from_lds s[44:47], s[48:55] th:TH_STORE_NT\n\t" \
     "s_wait_tensorcnt 0x0\n\t" \
     "s_branch .L_asm_exit_%=\n\t" \
     ".L_sub_o_rescale_all_%=:\n\t" \

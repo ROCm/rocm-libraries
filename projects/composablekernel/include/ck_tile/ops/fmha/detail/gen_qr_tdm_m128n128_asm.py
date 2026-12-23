@@ -2139,7 +2139,7 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_barrier_wait -1")
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
     e.raw("s_cbranch_scc0 .L_asm_exit")
-    e.raw(f"tensor_store_from_lds s[{S_K_G0}:{S_K_G0 + 3}], s[{S_K_G1}:{S_K_G1 + 7}]")
+    e.raw(f"tensor_store_from_lds s[{S_K_G0}:{S_K_G0 + 3}], s[{S_K_G1}:{S_K_G1 + 7}] th:TH_STORE_NT")
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_branch .L_asm_exit")
 

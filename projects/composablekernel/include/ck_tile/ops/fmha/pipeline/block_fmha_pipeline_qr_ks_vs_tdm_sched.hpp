@@ -2804,18 +2804,19 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             {
                 const QDataType* qw_ptr = q_tile_ptr + static_cast<long_index_t>(wave_id * 32u) *
                                                            static_cast<long_index_t>(stride_q);
-                detail::fire_qr_tdm_2d_b16_load(smem_base + asm_ns::kLdsK0 +
-                                                    wave_id * 32u * asm_ns::kKStrideBytes,
-                                                reinterpret_cast<std::uintptr_t>(qw_ptr),
-                                                128u,
-                                                static_cast<std::uint32_t>(rem_q),
-                                                128u,
-                                                32u,
-                                                q_row_stride,
-                                                0u,
-                                                true,
-                                                asm_ns::kKPadInterval,
-                                                asm_ns::kKPadAmount);
+                // Single-use Q load: TH_LOAD_NT avoids evicting reused K/V lines from L2.
+                detail::fire_qr_tdm_2d_b16_load<amd_buffer_coherence_enum::NT>(
+                    smem_base + asm_ns::kLdsK0 + wave_id * 32u * asm_ns::kKStrideBytes,
+                    reinterpret_cast<std::uintptr_t>(qw_ptr),
+                    128u,
+                    static_cast<std::uint32_t>(rem_q),
+                    128u,
+                    32u,
+                    q_row_stride,
+                    0u,
+                    true,
+                    asm_ns::kKPadInterval,
+                    asm_ns::kKPadAmount);
             }
             if(wave_id == 0u)
             {
