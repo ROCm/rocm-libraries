@@ -433,6 +433,13 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
   list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
 endif()
+# The same for the additive-bias case list (tests/additive_bias_cases), which
+# rocke_library_attention_pytest below runs; it is staged and required on its own,
+# so a missing header copy does not turn it off, nor the other way round.
+set(_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS "")
+if(ROCKE_REQUIRE_INSTALLED_ADDITIVE_BIAS_CASES)
+  set(_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS --rocke-require-additive-bias-cases)
+endif()
 rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
   ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS}
@@ -828,7 +835,7 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
         test_attention_unified_lse.py
         dispatch/attention
   IGNORE dispatch/attention/test_gfx1151_attention_dispatch_numeric.py
-  ARGUMENTS -v -rs --timeout=60
+  ARGUMENTS ${_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS} -v -rs --timeout=60
   LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 

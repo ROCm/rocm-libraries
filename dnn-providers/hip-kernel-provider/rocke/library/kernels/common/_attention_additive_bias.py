@@ -27,10 +27,23 @@ validates a launch, both through :func:`check_additive_bias_tensor` and
 :func:`check_additive_bias_reach`; :func:`validate_dense_additive_bias` is the
 dense runners' entry point (presence and strides; a varlen runner also bounds
 its offsets by the spec maxima); :func:`additive_bias_launch_values` packs it.
+
+One layout rule serves every caller: :func:`additive_bias_layout_strides` takes a
+bias's shape and strides and returns the strides to launch with. The dense
+runners reach it through :func:`additive_bias_strides`, the gfx1151 dispatch
+binding and the unified tuning binding's ``_tuning_additive_bias`` call it
+directly, and the hipDNN packs state the same rule in C++
+(``SdpaAdditiveBias.hpp``). The tensor's element type is the caller's.
+``src/tests/fixtures/additive_bias_layout_cases.json`` runs one case list
+against every copy. The unified runner then applies its own, stricter checks
+(``_validate_additive_bias``: a query-row stride inside ``(0, max_seqlen_k)`` and
+a non-unit key stride are refused even for a single key), which the rule and
+the other callers do not make.
 """
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -44,11 +57,21 @@ _STRIDES = ("batch", "head", "sq")
 # additive_bias_row / add_additive_bias_at / additive_bias_elem_ptr index the bias
 # in i32 (additive_bias_elem_ptr also zero-extends the index, so it relies on it
 # being non-negative too; the x4 loads then add only a host-constant offset); every
-# host validator of a bias launch bounds the largest element index by this
-# (through check_additive_bias_reach). The gfx1151 dispatch binding keeps its own
-# copy of the bound; the hipDNN dense packs (shared AttentionDenseNative.cpp) state
-# it once, as the inclusive MAX_BIAS_INDEX = 2**31 - 1.
+# host validator of a bias launch bounds the largest element index by this (the
+# dense and unified paths through check_additive_bias_reach, the gfx1151 binding
+# through additive_bias_layout_strides with a smaller, byte-offset limit). The
+# hipDNN packs state it once (SdpaAdditiveBias.hpp), as the inclusive
+# MAX_BIAS_INDEX = 2**31 - 1.
 ADDITIVE_BIAS_INDEX_LIMIT = 2**31
+
+
+def byte_offset_bias_index_limit(element_bytes: int) -> int:
+    """The exclusive element-index limit of a kernel that scales its i32 element
+    offset into an i32 byte offset (the gfx1151 kernels): the bias's byte extent,
+    ``(max_idx + 1) * element_bytes``, must fit an i32. Pass it as ``index_limit``
+    to :func:`additive_bias_layout_strides`. The hipDNN pack's
+    ``maxBiasIndexForByteOffsets`` is this limit less one (it is inclusive)."""
+    return (ADDITIVE_BIAS_INDEX_LIMIT - 1) // element_bytes
 
 
 @dataclass(frozen=True)
@@ -221,7 +244,7 @@ def additive_bias_elem_ptr(
 
     ``row`` and ``col`` must address an element the launch reads (an in-range
     query row and key): only then does the host reach check
-    (:func:`check_additive_bias_reach`; the hipDNN pack's copy) bound
+    (:func:`check_additive_bias_reach`; the hipDNN packs state the same limit) keep
     ``row + col`` below 2**31. With every stride >= 0 (all hosts refuse a
     negative one), the i32 index is then never negative and its zero-extension
     is exact. A padded row or tail key, like the ragged body's masked ones,
@@ -309,17 +332,129 @@ def check_additive_bias_tensor(bias: Any, device: int | None) -> None:
         )
 
 
+def _check_index_limit(
+    max_idx: int,
+    index_limit: int = ADDITIVE_BIAS_INDEX_LIMIT,
+    name: str = "additive_bias",
+) -> None:
+    """``NotImplementedError`` when ``max_idx`` reaches ``index_limit``: a too-big
+    bias, not a malformed one."""
+    if max_idx >= index_limit:
+        limit = (
+            "2**31, i.e. 8 GiB of f32"
+            if index_limit == ADDITIVE_BIAS_INDEX_LIMIT
+            else f"{index_limit} elements"
+        )
+        raise NotImplementedError(
+            f"{name} max element index {max_idx} exceeds the kernels' i32 "
+            f"bias addressing (< {limit}); broadcast a dimension "
+            "(stride 0) or split the launch"
+        )
+
+
+def _exact_ints(values: Sequence[Any], name: str, what: str) -> tuple[int, ...]:
+    """``values`` as ints, exactly: ``ValueError`` for an entry that is not an
+    integer (``operator.index``) or is a ``bool``, never a rounded, truncated or
+    reinterpreted one. The layout comes from the caller's array description, and a
+    fractional stride would launch with different addressing than the array has;
+    ``True`` is an ``int`` to Python but never a dimension or a stride."""
+    refused = f"{name} {what} must be integers, got {tuple(values)!r}"
+    if any(isinstance(value, bool) for value in values):
+        raise ValueError(refused)
+    try:
+        return tuple(operator.index(value) for value in values)
+    except TypeError as exc:
+        raise ValueError(refused) from exc
+
+
+def additive_bias_max_index(
+    extents: Sequence[int], strides: Sequence[int], seqlen_kv: int
+) -> int:
+    """The largest element index a launch reads: ``seqlen_kv - 1`` plus, for each of
+    the batch, query-head and query-row axes, ``(extent - 1) * stride``. ``strides``
+    are the ones the kernel is launched with (0 on a broadcast axis). The one
+    formula of the reach; the host validators bound it, they do not restate it."""
+    return (seqlen_kv - 1) + sum(
+        (extent - 1) * stride for extent, stride in zip(extents, strides)
+    )
+
+
+def additive_bias_layout_strides(
+    shape: Sequence[int],
+    strides: Sequence[int],
+    *,
+    batch: int,
+    num_query_heads: int,
+    seqlen_q: int,
+    seqlen_kv: int,
+    index_limit: int = ADDITIVE_BIAS_INDEX_LIMIT,
+    name: str = "additive_bias",
+) -> tuple[tuple[int, int, int], int]:
+    """The one additive-bias layout rule: validate a bias of ``shape`` and element
+    ``strides`` against a ``(batch, num_query_heads, seqlen_q, seqlen_kv)`` problem
+    and return ``((batch, head, sq) strides to launch with, max_idx)``.
+
+    The bias must be rank-4 ``[B|1, Hq|1, Sq|1, Skv]``. The key axis is unit
+    stride unless ``seqlen_kv`` is 1 (a single key is never stepped along). An
+    extent-1 axis broadcasts: its stride is ignored, whatever its value, and 0 is
+    launched. A full axis needs a stride of at least 0. ``max_idx``, the largest
+    element index the launch reads, must be below ``index_limit``: the default is
+    the kernels' i32 element addressing; a kernel that scales the offset to bytes
+    passes :func:`byte_offset_bias_index_limit`. Raises ``ValueError`` for a
+    malformed layout (a non-integer shape or stride entry included, which is
+    refused, not rounded) and ``NotImplementedError`` past the limit (a too-big bias,
+    not a malformed one; a stride the kernels' i32 cannot hold is that too,
+    since a full axis's stride never exceeds ``max_idx``).
+
+    Pure: ints only, no tensors, so a binding without torch calls it too. The
+    element type and the storage behind the tensor are the caller's to check.
+    ``name`` is the operand's name in messages."""
+    shape = _exact_ints(shape, name, "shape")
+    strides = _exact_ints(strides, name, "strides")
+    if len(shape) != 4 or len(strides) != 4:
+        raise ValueError(f"{name} must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}")
+    # The key axis first, as the hipDNN packs' readAdditiveBiasLayout does, so a bias
+    # wrong on two axes is refused with the same reason by every copy of the rule.
+    if shape[3] != seqlen_kv:
+        raise ValueError(
+            f"{name} key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
+        )
+    # A single-key axis is never stepped along, so its stride is meaningless.
+    if seqlen_kv > 1 and strides[3] != 1:
+        raise ValueError(
+            f"{name} must be contiguous along Skv (stride(3) == 1), got strides {strides}"
+        )
+    launched = [0, 0, 0]
+    for axis, (full, label) in enumerate(
+        (
+            (batch, "batch"),
+            (num_query_heads, "query head"),
+            (seqlen_q, "query"),
+        )
+    ):
+        extent = shape[axis]
+        if extent not in (1, full):
+            raise ValueError(
+                f"{name} dim {axis} ({label}) must be 1 or {full}, got {extent}"
+            )
+        if extent == 1:
+            continue  # broadcasts: never stepped along, so any stride is fine
+        if strides[axis] < 0:
+            raise ValueError(
+                f"{name} dim {axis} ({label}) stride must be >= 0, got {strides[axis]}"
+            )
+        launched[axis] = strides[axis]
+    max_idx = additive_bias_max_index(shape[:3], launched, seqlen_kv)
+    _check_index_limit(max_idx, index_limit, name)
+    return (launched[0], launched[1], launched[2]), max_idx
+
+
 def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
     """Check ``max_idx``, the largest element index a launch reads, against the
     kernels' i32 addressing (``NotImplementedError``: a too-big bias, not a
     malformed one) and against the elements ``bias``'s storage backs from its
     offset (``ValueError``: strides that do not fit the tensor)."""
-    if max_idx >= ADDITIVE_BIAS_INDEX_LIMIT:
-        raise NotImplementedError(
-            f"additive_bias max element index {max_idx} exceeds the kernels' i32 "
-            "bias addressing (< 2**31, i.e. 8 GiB of f32); broadcast a dimension "
-            "(stride 0) or split the launch"
-        )
+    _check_index_limit(max_idx)
     from rocke.runtime.device_array import array_info
 
     avail = array_info(bias).backed_elements
@@ -342,9 +477,10 @@ def additive_bias_strides(
     """Validate a rank-4 ``[B|1, Hq|1, Sq|1, Skv]`` fp32 bias tensor and return
     its ``(batch, head, sq)`` element strides, 0 on each broadcast (size-1) axis.
 
-    ``device`` is the launch's Q device (``None`` skips the check). The largest
-    element index the kernel can read must be below 2**31 (i32 addressing) and
-    inside the tensor's storage. Raises ``ValueError`` for a malformed bias and
+    ``device`` is the launch's Q device (``None`` skips the check). The layout is
+    :func:`additive_bias_layout_strides`' (the largest element index the kernel can
+    read is below 2**31, i32 addressing) and the largest index must lie inside the
+    tensor's storage. Raises ``ValueError`` for a malformed bias and
     ``NotImplementedError`` past the i32 limit (a too-big bias, not a malformed
     one). The key axis cannot broadcast: the kernels read ``col`` at unit stride.
     The unified kernels take caller-supplied strides and validate them with
@@ -355,43 +491,16 @@ def additive_bias_strides(
 
     check_additive_bias_tensor(bias, device)
     info = array_info(bias)
-    shape = info.shape
-    if len(shape) != 4:
-        raise ValueError(
-            f"additive_bias must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}"
-        )
-    for axis, (extent, full, label) in enumerate(
-        (
-            (shape[0], batch, "batch"),
-            (shape[1], num_query_heads, "query head"),
-            (shape[2], seqlen_q, "query"),
-        )
-    ):
-        if extent not in (1, full):
-            raise ValueError(
-                f"additive_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
-            )
-    if shape[3] != seqlen_kv:
-        raise ValueError(
-            f"additive_bias key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
-        )
-    # A single-key axis is never stepped along, so its stride is meaningless.
-    if seqlen_kv > 1 and info.strides[3] != 1:
-        raise ValueError(
-            "additive_bias must be contiguous along Skv (stride(3) == 1), "
-            f"got strides {info.strides}"
-        )
-    strides = tuple(0 if shape[a] == 1 else info.strides[a] for a in range(3))
-    # Each stride is an i32 kernarg; on a full axis max_idx >= stride (array
-    # strides are never negative), so the reach check also bounds every stride.
-    max_idx = (
-        (batch - 1) * strides[0]
-        + (num_query_heads - 1) * strides[1]
-        + (seqlen_q - 1) * strides[2]
-        + (seqlen_kv - 1)
+    launched, max_idx = additive_bias_layout_strides(
+        info.shape,
+        info.strides,
+        batch=batch,
+        num_query_heads=num_query_heads,
+        seqlen_q=seqlen_q,
+        seqlen_kv=seqlen_kv,
     )
     check_additive_bias_reach(bias, max_idx)
-    return strides
+    return launched
 
 
 def validate_dense_additive_bias(

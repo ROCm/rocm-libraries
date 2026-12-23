@@ -355,6 +355,21 @@ inline const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>&
 /// What prepare() throws for @p kernel against the prefill engine's binding of
 /// @p fixture's graph; empty when it throws nothing, which no case expects (no archive
 /// exists).
+inline std::string prepareFailure(const EngineGraphFixture& fixture,
+                                  const BoundTokens& bound,
+                                  const KernelDefinition& kernel)
+{
+    try
+    {
+        dispatchHandlerOf(kernel).prepare(fixture.context(), bound, kernel);
+    }
+    catch(const std::exception& error)
+    {
+        return error.what();
+    }
+    return {};
+}
+
 inline std::string prepareFailure(const EngineGraphFixture& fixture, const KernelDefinition& kernel)
 {
     const auto bound = fixture.bound();
@@ -363,15 +378,7 @@ inline std::string prepareFailure(const EngineGraphFixture& fixture, const Kerne
     {
         return {};
     }
-    try
-    {
-        dispatchHandlerOf(kernel).prepare(fixture.context(), *bound, kernel);
-    }
-    catch(const std::exception& error)
-    {
-        return error.what();
-    }
-    return {};
+    return prepareFailure(fixture, *bound, kernel);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing::gfx1151_wmma_attention

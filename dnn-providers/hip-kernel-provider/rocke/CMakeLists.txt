@@ -206,6 +206,8 @@ set(_rocke_sdpa_bundles
     "${_rocke_asset_repository_root}/dnn-providers/integration-tests/integration-test-bundles")
 set(_rocke_pack_headers
     "${_rocke_asset_repository_root}/dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs")
+set(_rocke_additive_bias_cases
+    "${_rocke_asset_repository_root}/dnn-providers/hip-kernel-provider/src/tests/fixtures/additive_bias_layout_cases.json")
 
 set(_rocke_discover_test_assets ON)
 if((DEFINED ROCKE_INSTALL_TESTS AND NOT ROCKE_INSTALL_TESTS)
@@ -240,6 +242,14 @@ if(_rocke_discover_test_assets
    AND EXISTS "${_rocke_unified_geometry_header}")
     set(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS ON)
 endif()
+# test_additive_bias_layout_cases.py runs the provider's additive-bias case list
+# (the list its C++ matchers run) against the rocKE callers of the rule. It is
+# staged and required independently of the headers: when it is staged,
+# rocke_library_attention_pytest fails, instead of skipping, if the copy is
+# missing.
+if(_rocke_discover_test_assets AND EXISTS "${_rocke_additive_bias_cases}")
+    set(ROCKE_REQUIRE_INSTALLED_ADDITIVE_BIAS_CASES ON)
+endif()
 
 add_subdirectory(platform)
 
@@ -260,5 +270,10 @@ if(ROCKE_INSTALL_TESTS AND ROCKE_INSTALL_PYTHON_TESTS)
         install(FILES "${_rocke_dense_geometry_header}"
                       "${_rocke_unified_geometry_header}"
                 DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/hkp_packs")
+    endif()
+
+    if(ROCKE_REQUIRE_INSTALLED_ADDITIVE_BIAS_CASES)
+        install(FILES "${_rocke_additive_bias_cases}"
+                DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/library/tests/additive_bias_cases")
     endif()
 endif()

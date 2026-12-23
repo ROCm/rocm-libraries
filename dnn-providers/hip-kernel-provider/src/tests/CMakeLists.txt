@@ -343,6 +343,18 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_GENERAL_BWD_CORPUS_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${_hkp_general_bwd_corpus_subdir}")
 
+    # The additive-bias layout case list every pack's matcher and rocKE's host checks run
+    # (rocke/library/tests/dispatch/attention/test_additive_bias_layout_cases.py reads the
+    # source copy). Staged like the corpus above, outside every discovery root and named
+    # binary-relative.
+    set(_hkp_additive_bias_subdir "additive_bias")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/additive_bias_layout_cases.json"
+        "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/${_hkp_additive_bias_subdir}/additive_bias_layout_cases.json"
+        COPYONLY)
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE
+        HIPKERNELPROVIDER_ADDITIVE_BIAS_CASES_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${_hkp_additive_bias_subdir}")
+
     # This binary reads the per-arch descriptors and archives the packing roots stage under
     # test_arch_content/, and each packing target is reachable only through ALL.
     # Building this binary by name -- what `ninja check` does -- otherwise runs the cases

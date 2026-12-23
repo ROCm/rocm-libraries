@@ -26,6 +26,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionTestSupport.hpp"
 
 /**
@@ -812,7 +813,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
     // The bias layouts and types the kernels cannot read; its key extent is max_seq_len_kv.
     add("an additive bias narrower than max_seq_len_kv",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "with Skv = 128 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
@@ -821,7 +822,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
     // every sequence): the table's 128 keys stay the bound, and the bias is declined.
     add("a key-broadcast additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "with Skv = 128 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -829,7 +830,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("a zero-key additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "must be a rank-4 tensor in the graph with positive extents",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -837,7 +838,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("a rank-3 additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = 128 at unit stride",
+        "must be a rank-4 tensor in the graph",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -854,7 +855,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias narrower than an explicit max_seq_len_kv",
         "attn_mask",
-        "with Sk = 100 at unit stride",
+        "with Skv = 100 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv = 100;
@@ -862,7 +863,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias wider than an explicit smaller max_seq_len_kv",
         "attn_mask",
-        "with Sk = 100 at unit stride",
+        "with Skv = 100 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv = 100;
@@ -881,7 +882,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias with a negative batch stride",
         "attn_mask",
-        "axis 0 must have extent 1 or 4 and a stride in [0, 2^31)",
+        "axis 0 must have extent 1 or 4 and, when it is not 1, a stride of at least 0",
         [](PagedSpec& s) {
             s.bias = true;
             s.biasStrides = std::vector<int64_t>{-(int64_t{8} * 128), 128, 128, 1};
@@ -898,10 +899,13 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.biasDtype = data_objects::DataType::HALF;
         });
     // A batch stride of 2^29 FP32 elements: the second sequence starts at 2^31 bytes.
-    add("an additive bias past I32 bytes", "size_limit", "32-bit byte offsets", [](PagedSpec& s) {
-        s.bias = true;
-        s.biasStrides = std::vector<int64_t>{int64_t{1} << 29, 128, 128, 1};
-    });
+    add("an additive bias past I32 bytes",
+        "size_limit",
+        "reaches an element index past 536870910",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasStrides = std::vector<int64_t>{int64_t{1} << 29, 128, 128, 1};
+        });
     add(
         "stats of a ragged Q",
         "stats",
@@ -1291,6 +1295,51 @@ TEST(TestGfx1151WmmaAttentionPaged, BindsAnAdditiveBiasInEveryQueryForm)
     }
 }
 
+/// The case list every copy of the bias layout rule runs (additive_bias_layout_cases.json),
+/// through a paged graph: the bias's key extent is max_seq_len_kv, set here to the list's
+/// seqlen_kv (one page-table row maps exactly that many keys), and the dense graphs' run of
+/// the same list is TestGfx1151WmmaAttentionMatchers.AppliesTheSharedAdditiveBiasCaseList.
+/// A refused bias is declined under the prefill engine's name, which serves paged graphs; an
+/// FP32 bias is bounded as 4-byte and one in the Q dtype as 2-byte elements.
+TEST(TestGfx1151WmmaAttentionPaged, AppliesTheSharedAdditiveBiasCaseList)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    PagedSpec base;
+    base.batch = table.problem.batch;
+    base.queryHeads = table.problem.numQueryHeads;
+    base.queryLength = table.problem.seqLenQ;
+    ASSERT_EQ(table.problem.seqLenKv, base.maxBlocksPerSeq * base.pageSize);
+    base.maxSeqLenKv = static_cast<int32_t>(table.problem.seqLenKv);
+    // A refusal below is only the bias's if the graph without one is served.
+    ASSERT_TRUE(fixtureFor(base).bound().has_value());
+
+    ASSERT_GE(table.cases.size(), 20U);
+    for(const auto addressing : {cases::Addressing::BYTES4, cases::Addressing::BYTES2})
+    {
+        const bool fp32 = addressing == cases::Addressing::BYTES4;
+        for(const auto& testCase : table.cases)
+        {
+            SCOPED_TRACE(testCase.name + " [" + cases::addressingName(addressing) + "]");
+            auto spec = withBias(base, fp32 ? data_objects::DataType::FLOAT : base.dtype);
+            spec.biasDims = testCase.dims;
+            spec.biasStrides = testCase.strides;
+            const auto& expected = testCase.at(addressing);
+            if(!expected.accepted())
+            {
+                expectDecline(loggedDecline(spec), PREFILL_ENGINE, expected.cause(), "attn_mask");
+                continue;
+            }
+            const auto bound = fixtureFor(spec).bound();
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), fp32 ? BIAS_F32 : BIAS_Q);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_BATCH_TOKEN), expected.strides[0]);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_HEAD_TOKEN), expected.strides[1]);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_QUERY_TOKEN), expected.strides[2]);
+        }
+    }
+}
+
 // cuDNN infers an unset max_seq_len_kv from the attn_mask's key extent before the table
 // width (SEM-009); the bias then fixes the bound on seq_len_kv, which must fit the table.
 // Both SEM-009's exact-width non-multiple of page (120 keys over 8 pages of 16, where
@@ -1570,6 +1619,62 @@ TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheBiasAfterThePageLookup)
         EXPECT_NE(prepareFailure(graph, object, early).find("is packaged with arguments"),
                   std::string::npos)
             << c.what;
+    }
+}
+
+// The reach prepare() bounds a bound bias by is over max_seq_len_kv, as biasFor bounded it,
+// not over the K page length or the page table's keys: here 100 keys, against a page of 16
+// and a table of 128. The largest batch or head stride whose reach fits is accepted (prepare()
+// goes on to the loader, which fails for want of the archive); one more is refused for its
+// reach. Counting the page length or the table's keys instead moves that boundary, so the
+// accepted and the refused stride would each be misjudged.
+TEST(TestGfx1151WmmaAttentionPaged, PrepareBoundsABoundBiasByMaxSeqLenKv)
+{
+    constexpr std::array<std::string_view, 3> STRIDE_TOKENS{
+        BIAS_STRIDE_BATCH_TOKEN, BIAS_STRIDE_HEAD_TOKEN, BIAS_STRIDE_QUERY_TOKEN};
+    constexpr const char* REACH_MARKER = "the bound bias strides reach past element";
+    constexpr const char* LOADER_MARKER = ", symbol 'wmma_fmha_fwd_v2':";
+
+    PagedSpec spec = withBias(PagedSpec{});
+    spec.maxSeqLenKv = 100;
+    spec.biasDims = std::vector<int64_t>{spec.batch, spec.queryHeads, spec.queryLength, 100};
+    const auto fixture = fixtureFor(spec);
+    const auto bound = fixture.bound();
+    ASSERT_TRUE(bound.has_value());
+    ASSERT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 100);
+    const auto kernel = kpackDescriptor(biasObject(pagedObject(128, 16, 1, 1), "f32"),
+                                        rockePagedAbi(1, false, true));
+    const auto own = gfx1151_wmma_attention::prepareFailure(fixture, *bound, kernel);
+    EXPECT_NE(own.find(LOADER_MARKER), std::string::npos) << "the graph's own binding: " << own;
+
+    const std::array<int64_t, 3> extents{spec.batch, spec.queryHeads, spec.queryLength};
+    // A FLOAT bias: the largest element index is maxBiasIndexForByteOffsets(4 bytes).
+    const int64_t limit = sdpa_graph::maxBiasIndexForByteOffsets(int64_t{sizeof(float)});
+    // The query axis has one row here, so it steps nowhere; the batch and head axes do.
+    for(const size_t axis : {size_t{0}, size_t{1}})
+    {
+        const std::string token(STRIDE_TOKENS[axis]);
+        int64_t reachWithoutAxis = boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN) - 1;
+        for(size_t other = 0; other < STRIDE_TOKENS.size(); ++other)
+        {
+            if(other != axis)
+            {
+                reachWithoutAxis += (extents[other] - 1) * boundInt(*bound, STRIDE_TOKENS[other]);
+            }
+        }
+        const int64_t largest = (limit - reachWithoutAxis) / (extents[axis] - 1);
+        SCOPED_TRACE(token + " = " + std::to_string(largest));
+
+        BoundTokens fits = *bound;
+        fits[token] = largest;
+        const auto accepted = gfx1151_wmma_attention::prepareFailure(fixture, fits, kernel);
+        EXPECT_EQ(accepted.find(REACH_MARKER), std::string::npos) << accepted;
+        EXPECT_NE(accepted.find(LOADER_MARKER), std::string::npos) << accepted;
+
+        BoundTokens tooFar = *bound;
+        tooFar[token] = largest + 1;
+        const auto refused = gfx1151_wmma_attention::prepareFailure(fixture, tooFar, kernel);
+        EXPECT_NE(refused.find(REACH_MARKER), std::string::npos) << refused;
     }
 }
 

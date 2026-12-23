@@ -25,6 +25,16 @@ def _shape(tensor, name: str) -> tuple[int, ...]:
         raise ValueError(f"{name} must expose an integer shape") from exc
 
 
+def _raw_shape(tensor, name: str) -> tuple:
+    """``tensor.shape`` as the tensor reports it, entries uncoerced: the bias layout
+    rule refuses a non-integer extent itself, which ``_shape``'s ``int()`` would
+    round into a valid one (128.5 into 128)."""
+    try:
+        return tuple(tensor.shape)
+    except Exception as exc:
+        raise ValueError(f"{name} must expose a shape") from exc
+
+
 def _dtype_kind(tensor, name: str) -> str:
     value = str(getattr(tensor, "dtype", "")).lower()
     if "float8_e4m3fnuz" in value or value.endswith("fp8e4m3fnuz"):
@@ -534,48 +544,6 @@ def bind_dense_attention_torch(
 _ATTN_BIAS_STRIDE_NAMES = ("bias_stride_b", "bias_stride_h", "bias_stride_q")
 
 
-def _attn_bias_strides(
-    request, attn_bias, bias_strides: tuple[int, ...], element_bytes: int | None
-) -> tuple[int, ...]:
-    """Validate ``attn_bias`` as ``[B|1, H|1, Sq|1, Sk]`` with a unit key stride
-    and return its batch, head and query element strides (0 on a size-1,
-    broadcast dimension). ``bias_strides`` are its element strides, as the
-    caller reads them from its kind of array.
-
-    ``element_bytes`` bounds the tensor's byte extent to I32, for kernels that
-    address it in bytes; ``None`` skips that (the unified runner bounds its i32
-    element index and the storage itself)."""
-    bias_shape = _shape(attn_bias, "attn_bias")
-    if len(bias_shape) != 4:
-        raise ValueError(
-            f"attn_bias must be rank-4 [B|1, H|1, Sq|1, Sk], got {bias_shape}"
-        )
-    for axis, (extent, full, label) in enumerate(
-        (
-            (bias_shape[0], int(request.batch), "batch"),
-            (bias_shape[1], int(request.nhead_q), "head"),
-            (bias_shape[2], int(request.seqlen_q), "query"),
-        )
-    ):
-        if extent not in (1, full):
-            raise ValueError(
-                f"attn_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
-            )
-    if bias_shape[3] != int(request.seqlen_k):
-        raise ValueError(
-            f"attn_bias key dim must equal seqlen_k={int(request.seqlen_k)}, "
-            f"got {bias_shape[3]}"
-        )
-    if bias_shape[3] > 1 and bias_strides[3] != 1:
-        raise ValueError("attn_bias innermost (key) dimension must be contiguous")
-    if element_bytes is not None:
-        _check_byte_extent_i32(attn_bias, "attn_bias", element_bytes)
-    return tuple(
-        0 if bias_shape[axis] == 1 else _fits_i32(bias_strides[axis], key)
-        for axis, key in enumerate(_ATTN_BIAS_STRIDE_NAMES)
-    )
-
-
 _ADDITIVE_BIAS_INPUTS = (
     "additive_bias",
     "additive_bias_batch_stride",
@@ -600,9 +568,11 @@ def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
     """``run_unified_attention_torch`` bias kwargs for ``tensors["attn_bias"]``,
     which must be given exactly when the problem has additive bias.
 
-    The strides are derived from the tensor's shape, then checked by the
-    runner's own ``_validate_additive_bias`` (dtype, device, unit key stride,
-    i32 index, storage reach), so a bias that binds also launches."""
+    The strides are derived from the tensor's shape by the shared layout rule
+    (``additive_bias_layout_strides``), then checked by the runner's own
+    ``_validate_additive_bias`` (dtype, device, unit key stride, i32 index,
+    storage reach), so a bias that binds also launches."""
+    from kernels.common._attention_additive_bias import additive_bias_layout_strides
     from kernels.common.attention_unified import _validate_additive_bias
     from rocke.runtime.device_array import array_info
 
@@ -615,11 +585,19 @@ def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
         return {}
     if attn_bias is None:
         raise ValueError("an additive bias requires tensors['attn_bias']")
-    batch, head, query = _attn_bias_strides(
-        request, attn_bias, array_info(attn_bias).strides, None
-    )
     q = tensors.get("q")
+    shape = _raw_shape(attn_bias, "attn_bias")
+    bias_strides = tuple(array_info(attn_bias).strides)
     try:
+        (batch, head, query), _ = additive_bias_layout_strides(
+            shape,
+            bias_strides,
+            batch=int(request.batch),
+            num_query_heads=int(request.nhead_q),
+            seqlen_q=int(request.seqlen_q),
+            seqlen_kv=int(request.seqlen_k),
+            name="attn_bias",
+        )
         _validate_additive_bias(
             problem,
             attn_bias,
@@ -630,9 +608,8 @@ def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
         )
     except (ValueError, NotImplementedError) as exc:
         raise type(exc)(
-            f"tensors['attn_bias'] (strides {(batch, head, query)} derived from "
-            f"shape {_shape(attn_bias, 'attn_bias')}) is refused by the unified kernels: "
-            f"{exc}"
+            f"tensors['attn_bias'] (shape {shape}, strides {bias_strides}) is "
+            f"refused by the unified kernels: {exc}"
         ) from exc
     return {
         "additive_bias": attn_bias,
@@ -1147,7 +1124,19 @@ def _rdna_validate_and_collect(
     request, spec, tensors: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """Validate one launch and collect the runtime arguments both RDNA kernels
-    share (pointers, shape, mask, strides, feature operands)."""
+    share (pointers, shape, mask, strides, feature operands).
+
+    ``attn_bias`` is the one operand whose size limit is a ``NotImplementedError``:
+    the shared layout rule (``additive_bias_layout_strides``) raises it past the
+    byte-offset limit, as it does in every binding of the rule and as the hipDNN
+    packs' size-limit refusal does. A q / k / v / out tensor past the same limit
+    stays the ``ValueError`` of ``_check_byte_extent_i32``; changing that would
+    change those operands' behaviour, which is not this rule's to do."""
+    from kernels.common._attention_additive_bias import (
+        additive_bias_layout_strides,
+        byte_offset_bias_index_limit,
+    )
+
     from .gfx1151 import mask_arguments
 
     view = _rdna_view(spec)
@@ -1528,11 +1517,16 @@ def _rdna_validate_and_collect(
                 f"attn_bias dtype must be {want_kind} for this object's "
                 f"{view.bias!r} bias, got {bias_kind}"
             )
-        strides = _attn_bias_strides(
-            request,
-            attn_bias,
-            tuple(int(s) for s in attn_bias.stride()),
-            4 if bias_kind == "fp32" else 2,
+        strides, _ = additive_bias_layout_strides(
+            _raw_shape(attn_bias, "attn_bias"),
+            tuple(attn_bias.stride()),
+            batch=int(request.batch),
+            num_query_heads=int(request.nhead_q),
+            seqlen_q=int(request.seqlen_q),
+            seqlen_kv=int(request.seqlen_k),
+            # The kernels scale an i32 element offset into an i32 byte offset.
+            index_limit=byte_offset_bias_index_limit(4 if bias_kind == "fp32" else 2),
+            name="attn_bias",
         )
         values["attn_bias_ptr"] = attn_bias
         values.update(zip(_ATTN_BIAS_STRIDE_NAMES, strides))

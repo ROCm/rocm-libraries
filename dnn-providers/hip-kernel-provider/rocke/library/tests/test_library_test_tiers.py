@@ -58,6 +58,9 @@ def _no_installed_asset_copies(monkeypatch):
     monkeypatch.setattr(
         run_all.hkp_pack_headers, "installed_copy_present", lambda: False
     )
+    monkeypatch.setattr(
+        run_all.hkp_pack_headers, "installed_cases_present", lambda: False
+    )
 
 
 def _process_is_dead(pid: int) -> bool:

@@ -21,6 +21,8 @@ from kernels.gfx1151.wmma_fmha_decode import (
 )
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 
+from ._fake_rdna_tensors import FakeTensor as _FakeTensor
+
 _KINDS = ("prefill", "decode")
 
 
@@ -33,27 +35,6 @@ def _spec(kind, **kw):
     return resolve_wmma_fmha_decode_spec(
         WmmaFmhaDecodeSpec(head_size=head, dtype="fp16", **kw), arch="gfx1151"
     )
-
-
-class _FakeTensor:
-    def __init__(self, shape, stride=None, dtype="torch.float16", ptr=0):
-        self.shape = tuple(shape)
-        if stride is None:
-            stride, running = [], 1
-            for extent in reversed(self.shape):
-                stride.append(running)
-                running *= extent
-            stride = tuple(reversed(stride))
-        self._stride = tuple(stride)
-        self.dtype = dtype
-        self.device = SimpleNamespace(type="cuda")
-        self._ptr = ptr
-
-    def stride(self, axis=None):
-        return self._stride if axis is None else self._stride[axis]
-
-    def data_ptr(self):
-        return self._ptr
 
 
 def _paged_case(kind, pages):
@@ -250,6 +231,13 @@ class TestRdnaOperandByteExtent(unittest.TestCase):
                 )
                 self._check(tensors, request, spec, "qq_bias", fits)
 
+
+class TestRdnaAttnBiasLimit(unittest.TestCase):
+    """The additive bias goes through the shared layout rule, not the byte-extent
+    helper: the kernels scale its i32 element offset into an i32 byte offset, so
+    the largest element index it reads is bounded per element size, and a bias
+    past that is a size limit (``NotImplementedError``), not a malformed layout."""
+
     def test_attn_bias(self):
         for kind, bias, dtype in (
             ("prefill", "f32", "torch.float32"),
@@ -261,12 +249,13 @@ class TestRdnaOperandByteExtent(unittest.TestCase):
                 request, spec, tensors = _dense_case(kind, bias=bias)
                 tensors["lse"] = _FakeTensor((1, 4, 16), dtype="torch.float32")
                 tensors["attn_bias"] = _FakeTensor((1, 4, 16, 16), dtype=dtype)
-                fits = dict(tensors)
+                _rdna_validate_and_collect(request, spec, tensors)
                 # One head 2**29 elements apart: over 2 GiB for 2- and 4-byte elements.
                 tensors["attn_bias"] = _FakeTensor(
                     (1, 4, 16, 16), stride=(0, 1 << 29, 16, 1), dtype=dtype
                 )
-                self._check(tensors, request, spec, "attn_bias", fits)
+                with self.assertRaisesRegex(NotImplementedError, "attn_bias max"):
+                    _rdna_validate_and_collect(request, spec, tensors)
 
 
 def _dense_fp8_case(kind, kv_token_stride=None, kv_ptr=0):

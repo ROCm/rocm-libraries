@@ -45,6 +45,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionCatalog.hpp"
+#include "engines/kernel_ingestor_engine/packs/SdpaAdditiveBias.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -682,14 +683,18 @@ constexpr int64_t biasElementBytes(BiasKind kind)
     return kind == BiasKind::F32 ? int64_t{sizeof(float)} : int64_t{sizeof(uint16_t)};
 }
 
-// hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read
-// it as [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query
-// head, and take one runtime stride per leading axis, where an extent-1 axis
-// broadcasts through stride 0. @p keys is Sk: the key length of a dense graph, a
-// paged graph's max_seq_len_kv. Masks of rank below 4, a broadcast key axis and
-// element types other than FP32 or the Q dtype are declined, each with its cause
-// logged under @p engine (attn_mask; size_limit for an I32 byte address) as
+// hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read it as
+// [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query head, and take one
+// runtime stride per leading axis, where an extent-1 axis broadcasts through stride 0; the
+// layout rule is sdpa_graph::readAdditiveBiasLayout's, shared with the dense packs. @p keys is
+// Sk: the key length of a dense graph, a paged graph's max_seq_len_kv. Masks of rank below 4, a
+// broadcast key axis and element types other than FP32 or the Q dtype are declined, each with
+// its cause logged under @p engine (attn_mask; size_limit for an I32 byte address) as
 // AttentionDenseNative.cpp's additiveBiasFor logs the gfx942 / gfx950 ones.
+//
+// The kernels scale an int32 element offset into an int32 byte offset and size an int32
+// buffer resource, so the bias's byte extent must fit an int32: the shared helper's element
+// limit is that bound for this element size.
 std::optional<BiasParameters> biasFor(std::string_view engine,
                                       const MatchContext& context,
                                       const data_objects::SdpaAttributes& attributes,
@@ -703,50 +708,15 @@ std::optional<BiasParameters> biasFor(std::string_view engine,
         return result;
     }
     const auto* tensor = findTensor(context, *uid);
-    if(tensor == nullptr || tensor->virtual_() || tensor->ragged_offset_tensor_uid().has_value()
-       || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
-    {
-        HIPDNN_PLUGIN_LOG_INFO(
-            (sdpa_graph::DeclinedBy{engine, "attn_mask"})
-            << "the attn_mask tensor must be in the graph, not virtual, not ragged and not "
-               "pass-by-value");
-        return std::nullopt;
-    }
-    const auto* dims = tensor->dims();
-    const auto* strides = tensor->strides();
-    if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
-       || strides->size() != SDPA_RANK || dims->Get(HEAD_SIZE_AXIS) != keys
-       || (keys > 1 && strides->Get(HEAD_SIZE_AXIS) != 1))
-    {
-        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "attn_mask"})
-                               << "attn_mask must be rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = "
-                               << keys << " at unit stride");
-        return std::nullopt;
-    }
-    const std::array<int64_t, 3> extents{problem.batch, problem.queryHeads, problem.seqLenQ};
-    for(uint32_t axis = 0; axis < extents.size(); ++axis)
-    {
-        const int64_t extent = dims->Get(axis);
-        const int64_t stride = strides->Get(axis);
-        if((extent != 1 && extent != extents[axis]) || stride < 0 || !fitsI32(stride))
-        {
-            HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "attn_mask"})
-                                   << "attn_mask axis " << axis << " must have extent 1 or "
-                                   << extents[axis] << " and a stride in [0, 2^31)");
-            return std::nullopt;
-        }
-        result.strides[axis] = extent == 1 ? 0 : static_cast<int32_t>(stride);
-    }
-
-    if(tensor->data_type() == data_objects::DataType::FLOAT)
+    if(tensor != nullptr && tensor->data_type() == data_objects::DataType::FLOAT)
     {
         result.kind = BiasKind::F32;
     }
-    else if(tensor->data_type() == problem.dataType)
+    else if(tensor != nullptr && tensor->data_type() == problem.dataType)
     {
         result.kind = BiasKind::Q;
     }
-    else
+    else if(tensor != nullptr)
     {
         HIPDNN_PLUGIN_LOG_INFO(
             (sdpa_graph::DeclinedBy{engine, "attn_mask"})
@@ -754,14 +724,20 @@ std::optional<BiasParameters> biasFor(std::string_view engine,
                "read an FP32 or a Q-dtype bias");
         return std::nullopt;
     }
-    if(!addressFitsI32(*tensor, biasElementBytes(result.kind)))
+    // A missing tensor leaves the kind NONE; readAdditiveBiasLayout refuses it before it reads
+    // the limit.
+    const sdpa_graph::AdditiveBiasExtents extents{
+        problem.batch, problem.queryHeads, problem.seqLenQ, keys};
+    const int64_t maxIndex = sdpa_graph::maxBiasIndexForByteOffsets(biasElementBytes(result.kind));
+    const auto layout = sdpa_graph::readAdditiveBiasLayout(tensor, extents, maxIndex);
+    if(!layout.accepted())
     {
         HIPDNN_PLUGIN_LOG_INFO(
-            (sdpa_graph::DeclinedBy{engine, "size_limit"})
-            << "attn_mask spans 2^31 bytes or more; the kernels address the bias with "
-               "32-bit byte offsets");
+            (sdpa_graph::DeclinedBy{engine, sdpa_graph::additiveBiasCause(layout.refusal)})
+            << sdpa_graph::describeAdditiveBiasRefusal(layout, *uid, tensor, extents, maxIndex));
         return std::nullopt;
     }
+    result.strides = layout.strides;
     result.uid = *uid;
     return result;
 }
@@ -1681,10 +1657,23 @@ Binding bindingFor(const BoundTokens& bound)
     binding.bias.kind = static_cast<BiasKind>(readBound(bound, BIAS_TOKEN));
     if(binding.bias.kind != BiasKind::NONE)
     {
+        // The graph match binds strides in [0, MAX_BIAS_INDEX]; re-checked so a wrapped
+        // kernarg cannot reach the kernel from a binding the match did not produce.
+        const auto readStride = [&bound](std::string_view token) {
+            const int64_t value = readBound(bound, token);
+            if(value < 0 || value > I32_MAX)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "gfx1151 WMMA attention bound token '" + std::string(token)
+                        + "' is outside [0, 2^31)");
+            }
+            return static_cast<int32_t>(value);
+        };
         binding.bias.uid = readBound(bound, BIAS_UID_TOKEN);
-        binding.bias.strides = {static_cast<int32_t>(readBound(bound, BIAS_STRIDE_BATCH_TOKEN)),
-                                static_cast<int32_t>(readBound(bound, BIAS_STRIDE_HEAD_TOKEN)),
-                                static_cast<int32_t>(readBound(bound, BIAS_STRIDE_QUERY_TOKEN))};
+        binding.bias.strides = {readStride(BIAS_STRIDE_BATCH_TOKEN),
+                                readStride(BIAS_STRIDE_HEAD_TOKEN),
+                                readStride(BIAS_STRIDE_QUERY_TOKEN)};
     }
     binding.layout = static_cast<GraphLayout>(readBound(bound, LAYOUT_TOKEN));
     if(binding.layout != GraphLayout::DENSE)
@@ -2292,6 +2281,35 @@ struct RuntimeArguments
     int32_t numPages;
 };
 
+/// Refuses a bound bias whose strides reach past what the kernel can address over this
+/// problem, for a binding that did not come from the graph match (which may pair any strides
+/// with any shape). The kernel scales a 32-bit element offset into a 32-bit byte offset, so
+/// the largest element index it reads is at most maxBiasIndexForByteOffsets of the bias
+/// element size; the keys are the paged graph's max_seq_len_kv, as biasFor bounded them.
+void requireBoundBiasReach(const Problem& problem,
+                           const Binding& binding,
+                           const ObjectTraits& traits)
+{
+    if(traits.bias == BiasKind::NONE)
+    {
+        return;
+    }
+    const bool paged = binding.layout != GraphLayout::DENSE;
+    const int64_t keys = paged ? binding.paged.maxSeqLenKv : problem.seqLenK;
+    const auto largest = sdpa_graph::largestAdditiveBiasIndex(
+        {problem.batch, problem.queryHeads, problem.seqLenQ, keys},
+        {binding.bias.strides[0], binding.bias.strides[1], binding.bias.strides[2]});
+    const int64_t limit = sdpa_graph::maxBiasIndexForByteOffsets(biasElementBytes(traits.bias));
+    if(!largest.has_value() || *largest > limit)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "gfx1151 WMMA attention: the bound bias strides reach past element "
+                + std::to_string(limit)
+                + "; the kernel scales a 32-bit element offset into a 32-bit byte offset");
+    }
+}
+
 RuntimeArguments runtimeArguments(const data_objects::TensorAttributes& q,
                                   const data_objects::TensorAttributes& k,
                                   const data_objects::TensorAttributes& v,
@@ -2492,6 +2510,7 @@ public:
                     + " was compiled for another Q / K / V layout or sink use than the graph's");
         }
         const auto problem = problemFor(*q, *k, *v);
+        requireBoundBiasReach(problem, binding, traits);
         const auto arguments = runtimeArguments(*q, *k, *v, *o, *lse, problem, binding, traits);
         requireLaunchRange(traits.blockSize, 1024, "block size");
 

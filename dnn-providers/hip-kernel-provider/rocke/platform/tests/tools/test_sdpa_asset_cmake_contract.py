@@ -91,6 +91,10 @@ def _write_repository_assets(repository: Path) -> dict[str, Path]:
     source_packs = (
         library_root().parent.parent / "src/engines/kernel_ingestor_engine/packs"
     )
+    source_cases = (
+        library_root().parent.parent
+        / "src/tests/fixtures/additive_bias_layout_cases.json"
+    )
 
     template = repository / module._SDPA_GRAPH_TEMPLATE
     template.parent.mkdir(parents=True)
@@ -113,6 +117,9 @@ def _write_repository_assets(repository: Path) -> dict[str, Path]:
     unified = headers / "Gfx950AttentionUnified3DGeometry.hpp"
     dense.write_text("// dense\n")
     unified.write_text("// unified\n")
+    cases = repository / source_cases.relative_to(source_repository)
+    cases.parent.mkdir(parents=True)
+    cases.write_text("{}\n")
     return {
         "template": template,
         "graph": graph,
@@ -120,6 +127,7 @@ def _write_repository_assets(repository: Path) -> dict[str, Path]:
         "default": default,
         "dense": dense,
         "unified": unified,
+        "cases": cases,
     }
 
 
@@ -157,16 +165,64 @@ def test_embedded_build_stages_available_assets(rocke: Path, tmp_path: Path) -> 
 
     assert result.returncode == 0, result.stdout + result.stderr
     install_text = _generated_text(build, "cmake_install.cmake")
-    for name in ("template", "graph", "excluded", "default", "dense", "unified"):
+    for name in (
+        "template",
+        "graph",
+        "excluded",
+        "default",
+        "dense",
+        "unified",
+        "cases",
+    ):
         assert assets[name].as_posix() in install_text
     assert (
         "tests/library/tests/sdpa/hipdnn/integration-test-bundles/"
         "case/SdpaFwdSmoke/nested"
     ) in install_text
     assert "tests/library/tests/hkp_packs" in install_text
+    assert "tests/library/tests/additive_bias_cases" in install_text
     ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
     assert "--rocke-require-hipdnn-assets" in ctest_text
     assert "--rocke-require-hkp-pack-headers" in ctest_text
+    assert "--rocke-require-additive-bias-cases" in ctest_text
+
+
+def test_headers_are_staged_without_the_case_list(rocke: Path, tmp_path: Path) -> None:
+    repository = tmp_path / "repository root"
+    assets = _write_repository_assets(repository)
+    assets["cases"].unlink()
+    build = tmp_path / "build directory"
+
+    result = _configure_embedded(rocke, build, repository)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    install_text = _generated_text(build, "cmake_install.cmake")
+    assert assets["dense"].as_posix() in install_text
+    assert assets["unified"].as_posix() in install_text
+    assert "additive_bias_cases" not in install_text
+    ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
+    assert "--rocke-require-hkp-pack-headers" in ctest_text
+    assert "--rocke-require-additive-bias-cases" not in ctest_text
+
+
+def test_the_case_list_is_staged_without_the_headers(
+    rocke: Path, tmp_path: Path
+) -> None:
+    repository = tmp_path / "repository root"
+    assets = _write_repository_assets(repository)
+    assets["dense"].unlink()
+    assets["unified"].unlink()
+    build = tmp_path / "build directory"
+
+    result = _configure_embedded(rocke, build, repository)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    install_text = _generated_text(build, "cmake_install.cmake")
+    assert assets["cases"].as_posix() in install_text
+    assert "tests/library/tests/hkp_packs" not in install_text
+    ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
+    assert "--rocke-require-additive-bias-cases" in ctest_text
+    assert "--rocke-require-hkp-pack-headers" not in ctest_text
 
 
 def test_source_relative_fallback_stages_available_headers(
@@ -181,6 +237,7 @@ def test_source_relative_fallback_stages_available_headers(
     for name in (
         "Gfx950AttentionDenseGeometry.hpp",
         "Gfx950AttentionUnified3DGeometry.hpp",
+        "additive_bias_layout_cases.json",
     ):
         assert name in install_text
     ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
@@ -199,8 +256,11 @@ def test_embedded_build_without_assets_remains_optional(
     assert result.returncode == 0, result.stdout + result.stderr
     install_text = _generated_text(build, "cmake_install.cmake")
     assert "tests/library/tests/hkp_packs" not in install_text
+    assert "tests/library/tests/additive_bias_cases" not in install_text
     ctest_text = _generated_text(build, "CTestTestfile.cmake.install")
     assert "--rocke-require-hipdnn-assets" not in ctest_text
     # Without the pack headers, the flag would fail every installed run of
-    # rocke_library_attention_cpu_pytest on the missing copy.
+    # rocke_library_attention_cpu_pytest on the missing copy; likewise the case list
+    # and rocke_library_attention_pytest.
     assert "--rocke-require-hkp-pack-headers" not in ctest_text
+    assert "--rocke-require-additive-bias-cases" not in ctest_text

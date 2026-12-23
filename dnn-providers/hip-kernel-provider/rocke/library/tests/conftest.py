@@ -106,6 +106,16 @@ def pytest_addoption(parser):
             "headers when neither an installed copy nor a checkout has them"
         ),
     )
+    parser.addoption(
+        "--rocke-require-additive-bias-cases",
+        action="store_true",
+        default=False,
+        help=(
+            "fail, instead of skip, the tests that read hip-kernel-provider's "
+            "additive-bias case list when neither an installed copy nor a "
+            "checkout has it"
+        ),
+    )
 
 
 def pytest_configure(config):
