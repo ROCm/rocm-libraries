@@ -88,6 +88,7 @@ from rocke.helpers.attention import (
     mfma_16x16x32_for_dtype,
     mfma_32x32x16_for_dtype,
     pv32_v_load_paired,
+    qblock_longest_first,
     warp_xor_reduce_max,
     warp_xor_reduce_max_32lane,
     warp_xor_reduce_sum,
@@ -1484,11 +1485,8 @@ def build_unified_attention_2d_tiled(
     kv_head_idx = b.block_id_x()
     q_block_global_idx = b.block_id_y()
     if spec.use_qblock_reverse:
-        # Grid y extent, as the launcher sizes it: total_q // BLOCK_Q + num_seqs.
-        total_q = b.global_load_i32(cu_q, num_seqs_p)
-        num_q_blocks = b.add(b.div(total_q, b.const_i32(BLOCK_Q)), num_seqs_p)
-        q_block_global_idx = b.sub(
-            b.sub(num_q_blocks, b.const_i32(1)), q_block_global_idx
+        q_block_global_idx = qblock_longest_first(
+            b, q_block_global_idx, cu_q, num_seqs_p, block_q=BLOCK_Q
         )
     tid = b.thread_id_x()
 

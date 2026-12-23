@@ -641,6 +641,8 @@ static rocke_kernel_def_t* fwg_build_lean(rocke_ir_builder_t* b,
     c->qhead = rocke_b_block_id_x(b);
     c->kvh = rocke_b_div(b, c->qhead, ci(c, GQAG));
     rocke_value_t* gqb = rocke_b_block_id_y(b);
+    if(spec->use_qblock_reverse)
+        gqb = rocke_qblock_longest_first(b, gqb, P[6], P[8], 128);
     fwg_seq_t s = fwg_seq_prologue(c, P[6], P[5], P[8], gqb, 128);
 
     int vshape[2] = {c->BN, c->HD};
@@ -1170,6 +1172,8 @@ static rocke_kernel_def_t* fwg_build_general(rocke_ir_builder_t* b,
         c->kvh = rocke_b_div(b, c->qhead, ci(c, g->GQAG));
     }
     rocke_value_t* gqb = rocke_b_block_id_y(b);
+    if(spec->use_qblock_reverse)
+        gqb = rocke_qblock_longest_first(b, gqb, P[6], P[8], TOKBLK);
     fwg_seq_t s = fwg_seq_prologue(c, P[6], P[5], P[8], gqb, TOKBLK);
     g->s = &s;
 

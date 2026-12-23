@@ -486,6 +486,7 @@
       "kv_cache_policy": ["str", "optional"],
       "use_global_load_lds_k": ["bool", "optional"],
       "use_q_major_grid": ["bool", "optional"],
+      "use_qblock_reverse": ["bool", "optional"],
       "use_causal_mask_phase_split": ["bool", "optional"],
       "emit_lse": ["bool", "optional"]
     },

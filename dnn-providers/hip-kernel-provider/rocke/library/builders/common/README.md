@@ -16,8 +16,9 @@ from that module do not need to change.
 
 ### Tiled-2D dispatch cases
 
-`_tiled_spec_from_problem` evaluates branches in the order below; the first
-matching branch wins.
+`_tiled_spec_geometry` evaluates branches in the order below; the first
+matching branch wins. `_tiled_spec_from_problem` then applies the resolved
+q-block order (`use_qblock_reverse`, `_enable_qblock_reverse`) on top of it.
 
 #### Branch 1 — gfx1250
 

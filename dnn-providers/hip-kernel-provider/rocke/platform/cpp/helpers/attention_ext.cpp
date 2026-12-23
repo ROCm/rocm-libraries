@@ -142,6 +142,25 @@ rocke_value_t* rocke_binary_search_seq_idx_trip_count(rocke_ir_builder_t* b,
     return rocke_b_smax(b, unbiased, rocke_b_const_i32(b, 1));
 }
 
+rocke_value_t* rocke_qblock_longest_first(rocke_ir_builder_t* b,
+                                          rocke_value_t* row,
+                                          rocke_value_t* cu_q,
+                                          rocke_value_t* num_seqs,
+                                          int block_q)
+{
+    /* total_q = b.global_load_i32(cu_q, num_seqs)
+     * num_q_blocks = b.add(b.div(total_q, b.const_i32(block_q)), num_seqs)
+     * reversed_idx = b.sub(b.sub(num_q_blocks, b.const_i32(1)), row)
+     * return b.select(b.cmp_lt(reversed_idx, b.const_i32(0)), row, reversed_idx) */
+    rocke_value_t* total_q = rocke_b_global_load_i32(b, cu_q, num_seqs, 0);
+    rocke_value_t* c_block_q = rocke_b_const_i32(b, (int64_t)block_q);
+    rocke_value_t* nqb = rocke_b_add(b, rocke_b_div(b, total_q, c_block_q), num_seqs);
+    rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+    rocke_value_t* reversed_idx = rocke_b_sub(b, rocke_b_sub(b, nqb, c_one), row);
+    rocke_value_t* c_zero = rocke_b_const_i32(b, 0);
+    return rocke_b_select(b, rocke_b_cmp_lt(b, reversed_idx, c_zero), row, reversed_idx);
+}
+
 /* The search with a constant trip count (`upper == NULL`) or a runtime one. */
 static rocke_value_t* binary_search_seq_idx_impl(rocke_ir_builder_t* b,
                                                  rocke_value_t* cu_q,
