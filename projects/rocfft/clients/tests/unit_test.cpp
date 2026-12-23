@@ -1566,28 +1566,24 @@ TEST(rocfft_UnitTest, set_comm_failure_preserves_description)
 #endif
         };
 
+        const size_t length = 64;
         for(const auto& [bad_type, handle] : failing_calls)
         {
-            rocfft_plan_description desc = nullptr;
-            ASSERT_EQ(rocfft_plan_description_create(&desc), rocfft_status_success);
+            rocfft_plan_description_wrapper_t desc;
+            ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
 
             EXPECT_NE(rocfft_plan_description_set_comm(desc, bad_type, handle),
                       rocfft_status_success);
 
-            size_t      length = 64;
-            rocfft_plan plan   = nullptr;
-            const auto  status = rocfft_plan_create(&plan,
-                                                   rocfft_placement_inplace,
-                                                   rocfft_transform_type_complex_forward,
-                                                   rocfft_precision_single,
-                                                   1,
-                                                   &length,
-                                                   1,
-                                                   desc);
-            if(plan)
-                EXPECT_EQ(rocfft_plan_destroy(plan), rocfft_status_success);
-            EXPECT_EQ(rocfft_plan_description_destroy(desc), rocfft_status_success);
-            EXPECT_EQ(status, rocfft_status_success);
+            rocfft_plan_wrapper_t plan;
+            EXPECT_EQ(plan.alloc_with_err(rocfft_placement_inplace,
+                                          rocfft_transform_type_complex_forward,
+                                          rocfft_precision_single,
+                                          1,
+                                          &length,
+                                          1,
+                                          desc),
+                      rocfft_status_success);
         }
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;
