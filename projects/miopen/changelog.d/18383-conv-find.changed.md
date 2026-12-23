@@ -1,1 +1,1 @@
-* [Convolution] Forward Find rechecks close timings when the leading algorithm requires substantially more workspace.
+* [Convolution] Forward Find now compares eligible solvers using the median of interleaved timing samples to reduce sensitivity to transient load.

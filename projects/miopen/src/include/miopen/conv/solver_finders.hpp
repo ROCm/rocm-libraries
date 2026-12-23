@@ -167,6 +167,33 @@ struct FindCoreResult
     float naive_floor_ms = 0.0f;
 };
 
+namespace conv::detail {
+
+inline constexpr int FindRuns = 8;
+
+// Alternate a pair (to include immediate reuse) with a single pass.
+// For N solvers that actually run throughout Find, the pattern repeats
+// every 3*N invocations. A burst that long affects at most three of each
+// solver's seven scored samples, even across a round boundary.
+template <class Range, class Sample>
+void InterleaveSamples(Range& candidates, Sample sample)
+{
+    for(int run = 0; run < FindRuns; run += 3)
+    {
+        for(auto& candidate : candidates)
+        {
+            sample(candidate, run);
+            if(run + 1 < FindRuns)
+                sample(candidate, run + 1);
+        }
+        if(run + 2 < FindRuns)
+            for(auto& candidate : candidates)
+                sample(candidate, run + 2);
+    }
+}
+
+} // namespace conv::detail
+
 std::vector<Solution> EvaluateInvokers(const Handle& handle,
                                        const std::vector<solver::ConvSolution>& solutions,
                                        const AlgorithmName& algorithm_name,

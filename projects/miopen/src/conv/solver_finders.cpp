@@ -4,10 +4,12 @@
 #include <miopen/conv/solver_finders.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <numeric>
+#include <span>
 #include <thread>
 
 #include <miopen/conv_algo_name.hpp>
@@ -21,7 +23,6 @@
 #include <miopen/mlo_internal.hpp>
 #include <miopen/perf_field.hpp>
 #include <miopen/conv/data_invoke_params.hpp>
-#include <miopen/conv/find_recheck.hpp>
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/solution.hpp>
@@ -279,9 +280,10 @@ float NaiveBudgetMs(float best_time)
     return best_time * static_cast<float>(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) / 100.0f;
 }
 
-bool IsNaiveSolverId(const std::string& id) { return id.find("Naive") != std::string::npos; }
-
-bool IsNaiveSolution(const solver::ConvSolution& s) { return IsNaiveSolverId(s.solver_id); }
+bool IsNaiveSolution(const solver::ConvSolution& s)
+{
+    return s.solver_id.find("Naive") != std::string::npos;
+}
 
 } // namespace
 
@@ -375,6 +377,91 @@ static NaiveWarmup TryNaiveWithTimeout(const Handle& handle,
     return {NaiveWarmup::Status::TimedOut, 0.0f};
 }
 
+namespace {
+
+struct InvokerTiming
+{
+    Invoker invoker;
+    std::vector<float> samples;
+    std::vector<KernelExecutionData> kernels;
+    const solver::ConvSolution* solution = nullptr;
+    bool failed                          = false;
+    bool fits                            = true;
+};
+
+using conv::detail::FindRuns;
+
+// Spread the samples across the same time window. A transient load can bias an
+// entire block of consecutive samples, surviving the per-solver outlier filter.
+std::vector<InvokerTiming> InterleaveForward(const Handle& handle,
+                                             const auto& groups,
+                                             const AnyInvokeParams& invoke_ctx,
+                                             std::size_t total)
+{
+    std::vector<InvokerTiming> timings(total);
+    std::size_t index    = 0;
+    std::size_t eligible = 0;
+    for(const auto& group : groups)
+    {
+        for(const auto& sol : group.second)
+        {
+            auto& timing = timings[index++];
+            if(IsNaiveSolution(sol))
+                continue;
+            timing.fits = conv::IsEnoughWorkspace(
+                "EvaluateInvokers", solver::Id{sol.solver_id}, sol.workspace_sz, &invoke_ctx);
+            if(!timing.fits)
+                continue;
+            timing.solution = &sol;
+            ++eligible;
+        }
+    }
+    // Preserve the normal evaluation path (including scoring) when there
+    // is no comparison to make. Non-fitting entries still protect the DB.
+    if(eligible < 2)
+        return timings;
+
+    const bool logging = IsLoggingKernel();
+    conv::detail::InterleaveSamples(timings, [&](InvokerTiming& timing, int run) {
+        if(!timing.solution || timing.failed)
+            return;
+        if(run == 0)
+        {
+            const auto& sol = *timing.solution;
+            if(!sol.invoker_factory)
+                MIOPEN_THROW("Invoker is not provided by solver " + sol.solver_id);
+            MIOPEN_LOG_I("Evaluating Solver: " << sol.solver_id << " (interleaved)");
+            timing.invoker = handle.PrepareInvoker(*sol.invoker_factory, sol.construction_params);
+        }
+        try
+        {
+            // Save each solver's kernel log until its samples are scored below.
+            if(logging)
+            {
+                auto& active = GetJsonAccumulator().current_config.kernels;
+                struct Restore
+                {
+                    std::vector<KernelExecutionData>& active;
+                    std::vector<KernelExecutionData>& saved;
+                    ~Restore() { active.swap(saved); }
+                } restore{active, timing.kernels};
+                active.swap(timing.kernels);
+                timing.invoker(handle, invoke_ctx);
+            }
+            else
+                timing.invoker(handle, invoke_ctx);
+            if(run != 0)
+                timing.samples.push_back(handle.GetKernelTime());
+        }
+        catch(const miopen::Exception& ex)
+        {
+            MIOPEN_LOG_E(timing.solution->solver_id << ": " << ex.what());
+            timing.failed = true;
+        }
+    });
+    return timings;
+}
+
 /// Register invoker only for the best solution within algorithm.
 std::vector<Solution> EvaluateInvokers(const Handle& handle,
                                        const std::vector<solver::ConvSolution>& solutions,
@@ -383,10 +470,12 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                                        const AnyInvokeParams& invoke_ctx,
                                        FindCoreResult& core_result,
                                        bool force_attach_binary,
-                                       bool& non_naive_succeeded)
+                                       bool& non_naive_succeeded,
+                                       std::span<InvokerTiming> timings)
 {
     std::vector<Solution> ret;
 
+    assert(timings.empty() || timings.size() == solutions.size());
     const auto arch = env::value(MIOPEN_DEVICE_ARCH);
     if(!arch.empty())
         return ret;
@@ -423,8 +512,13 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
         const bool is_naive     = is_naive_solver(sol);
         const bool cutoff_naive = defer_naive && is_naive && non_naive_succeeded;
 
-        if(!conv::IsEnoughWorkspace(
-               "EvaluateInvokers", solver::Id{sol.solver_id}, sol.workspace_sz, &invoke_ctx))
+        auto* timing = timings.empty() ? nullptr : &timings[idx];
+        if(timing && timing->failed)
+            continue;
+        if(timing && !is_naive
+               ? !timing->fits
+               : !conv::IsEnoughWorkspace(
+                     "EvaluateInvokers", solver::Id{sol.solver_id}, sol.workspace_sz, &invoke_ctx))
         {
             // Providing smaller workspace may result in the selection of a slow convolution
             // algorithm, and therefore affect library performance. Moreover, sub-optimal data may
@@ -466,12 +560,16 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
         {
             skip_time *= env::value(MIOPEN_FIND_SKIP_PCT) / 100.0f;
         }
-        MIOPEN_LOG_I("Evaluating Solver: " << algorithm_name.ToString() << ":" << sol.solver_id);
+        if(!timing || !timing->invoker)
+            MIOPEN_LOG_I("Evaluating Solver: " << algorithm_name.ToString() << ":"
+                                               << sol.solver_id);
 
         std::vector<Program> programs;
-        const auto invoker = handle.PrepareInvoker(*sol.invoker_factory,
-                                                   sol.construction_params,
-                                                   force_attach_binary ? &programs : nullptr);
+        const auto invoker = timing && timing->invoker
+                                 ? std::move(timing->invoker)
+                                 : handle.PrepareInvoker(*sol.invoker_factory,
+                                                         sol.construction_params,
+                                                         force_attach_binary ? &programs : nullptr);
 
         try
         {
@@ -494,20 +592,26 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                     kernel_name = sol.solver_id; // Fallback to solver name
                 }
 
-                // Log performance config before timing runs. We don't have config descriptor so
-                // leave it blank.
+                // Interleaved samples are emitted as one record per solver here.
                 AddPerformanceConfig(kernel_name, "");
             }
             // Run invoker max 8 times, with ~5 sec time limit.
             using elapsed_t                 = decltype(handle.GetKernelTime());
             constexpr elapsed_t TIME_MS_MAX = 5000.0;
-            constexpr int N_RUNS_MAX        = 8;
             auto elapsed                    = static_cast<elapsed_t>(0);
             auto first_elapsed              = static_cast<elapsed_t>(0);
             int i                           = 0;
             samples.clear();
 
-            if(cutoff_naive)
+            const bool interleaved = timing && !timing->samples.empty();
+            if(interleaved)
+            {
+                samples = std::move(timing->samples);
+                if(IsLoggingKernel())
+                    GetJsonAccumulator().current_config.kernels = std::move(timing->kernels);
+                i = FindRuns;
+            }
+            else if(cutoff_naive)
             {
                 const auto warmup = TryNaiveWithTimeout(
                     handle, invoker, invoke_ctx, core_result.find_search_best_time);
@@ -523,7 +627,7 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                 i             = 1;
             }
 
-            while(i < N_RUNS_MAX && elapsed < TIME_MS_MAX)
+            while(i < FindRuns && elapsed < TIME_MS_MAX)
             {
                 invoker(handle, invoke_ctx);
 
@@ -561,9 +665,11 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                     // observable in the performance logs.
                     FlushJsonAccumulator();
                 }
-                // Remove outliers that are more than 2 positive modified z-score's away, and get
-                // the mean.
-                elapsed = miopen::removeHighOutliersAndGetMean(samples, 2.0f);
+                // A short burst can affect a minority of interleaved samples even
+                // when their median absolute deviation is zero. In that case the
+                // modified z-score filter would keep every delayed measurement.
+                elapsed = interleaved ? miopen::median(samples)
+                                      : miopen::removeHighOutliersAndGetMean(samples, 2.0f);
             }
             else
             {
@@ -609,6 +715,28 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
                               << ", workspace_sz = " << selected.workspace_sz);
 
     return ret;
+}
+
+} // namespace
+
+std::vector<Solution> EvaluateInvokers(const Handle& handle,
+                                       const std::vector<solver::ConvSolution>& solutions,
+                                       const AlgorithmName& algorithm_name,
+                                       const NetworkConfig& network_config,
+                                       const AnyInvokeParams& invoke_ctx,
+                                       FindCoreResult& core_result,
+                                       bool force_attach_binary,
+                                       bool& non_naive_succeeded)
+{
+    return EvaluateInvokers(handle,
+                            solutions,
+                            algorithm_name,
+                            network_config,
+                            invoke_ctx,
+                            core_result,
+                            force_attach_binary,
+                            non_naive_succeeded,
+                            {});
 }
 
 FindCoreResult FindCore(const AnyInvokeParams& invoke_ctx,
@@ -702,47 +830,34 @@ FindCoreResult FindCore(const AnyInvokeParams& invoke_ctx,
 
     ret.solutions.reserve(total);
 
+    // Cutoff decisions need earlier scores. Leave those, binary capture and
+    // timed naive warmups on their existing paths.
+    std::vector<InvokerTiming> timings;
+    if(const auto* p = dynamic_cast<const conv::ProblemDescription*>(&problem);
+       p && p->IsDirectionForward() && total > 1 && !force_attach_binary &&
+       !env::value(MIOPEN_SEARCH_CUTOFF) && env::value(MIOPEN_DEVICE_ARCH).empty())
+        timings = InterleaveForward(handle, solutions, invoke_ctx, total);
+
+    auto remaining           = std::span{timings};
     bool non_naive_succeeded = false;
     for(const auto& ss : solutions)
     {
-        auto evaluated = EvaluateInvokers(handle,
-                                          ss.second,
-                                          ss.first,
-                                          network_config,
-                                          invoke_ctx,
-                                          ret,
-                                          force_attach_binary,
-                                          non_naive_succeeded);
+        auto evaluated =
+            EvaluateInvokers(handle,
+                             ss.second,
+                             ss.first,
+                             network_config,
+                             invoke_ctx,
+                             ret,
+                             force_attach_binary,
+                             non_naive_succeeded,
+                             remaining.empty() ? remaining : remaining.first(ss.second.size()));
+        if(!remaining.empty())
+            remaining = remaining.subspan(ss.second.size());
 
         ret.solutions.insert(ret.solutions.end(),
                              std::make_move_iterator(evaluated.begin()),
                              std::make_move_iterator(evaluated.end()));
-    }
-
-    const auto* conv_problem = dynamic_cast<const conv::ProblemDescription*>(&problem);
-    if(conv_problem != nullptr && conv_problem->IsDirectionForward() && ret.is_optimal)
-    {
-        const auto can_compare = [](const Solution& a, const Solution& b) {
-            const auto usable = [](const Solution& s) {
-                return s.GetInvoker().has_value() && !IsNaiveSolverId(s.GetSolver().ToString());
-            };
-            return usable(a) && usable(b) && a.GetSolver().GetAlgo() != b.GetSolver().GetAlgo();
-        };
-        const auto measure = [&](const Solution& s) {
-            (*s.GetInvoker())(handle, invoke_ctx);
-            const float elapsed = handle.GetKernelTime();
-            MIOPEN_LOG_I("Find recheck: " << s.GetSolver().ToString() << ": " << elapsed);
-            return elapsed;
-        };
-        try
-        {
-            if(const auto best = conv::detail::RecheckFindPair(ret.solutions, can_compare, measure))
-                ret.find_search_best_time = *best;
-        }
-        catch(const miopen::Exception& ex)
-        {
-            MIOPEN_LOG_W("Keeping original Find timings after recheck failed: " << ex.what());
-        }
     }
 
     return ret;
