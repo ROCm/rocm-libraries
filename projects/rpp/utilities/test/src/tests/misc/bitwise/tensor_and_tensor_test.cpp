@@ -29,7 +29,6 @@ SOFTWARE.
 
 #include "framework/backend_memory.hpp"
 #include "framework/compare.hpp"
-#include "framework/config_param.hpp"
 #include "framework/dtype.hpp"
 #include "framework/nd_config_param.hpp"
 #include "framework/skip_list.hpp"
@@ -41,71 +40,69 @@ using namespace rpptest;
 namespace {
 
 template <typename T>
-void run_tensor_and_tensor(const NdConfig& cfg, Broadcast broadcast) {
-    const NdDims dims1 = nd_operand_dims(cfg, broadcast, 1);
-    const NdDims dims2 = nd_operand_dims(cfg, broadcast, 2);
+void run_tensor_and_tensor(const NdConfig& cfg, const BinaryNdParams& params) {
+    const NdDims dims1 = nd_operand_dims(cfg, params.mode, 1);
+    const NdDims dims2 = nd_operand_dims(cfg, params.mode, 2);
     const NdDims outDims = nd_broadcast_dims(dims1, dims2);
 
-    // Descriptors are device-addressable for HIP: the ND kernels read dims/strides on device.
-    GenericDescriptor desc1(cfg.backend, dims1, cfg.dtypeIn);
-    GenericDescriptor desc2(cfg.backend, dims2, cfg.dtypeIn);
-    GenericDescriptor descOut(cfg.backend, outDims, cfg.dtypeIn);
+    GenericDescriptor desc1(cfg.backend, dims1, cfg.dtypeIn, RpptLayout::NCHW,
+                            nd_pad_axis(dims1, params.padded));
+    GenericDescriptor desc2(cfg.backend, dims2, cfg.dtypeIn, RpptLayout::NCHW,
+                            nd_pad_axis(dims2, params.padded));
+    GenericDescriptor descOut(cfg.backend, outDims, cfg.dtypeOut, RpptLayout::NCHW,
+                              nd_pad_axis(outDims, params.padded));
 
-    const std::size_t count1 = generic_element_count(*desc1);
-    const std::size_t count2 = generic_element_count(*desc2);
-    const std::size_t countOut = generic_element_count(*descOut);
-
-    std::vector<T> input1(count1), input2(count2), golden(countOut), actual(countOut);
+    // The output starts zeroed on both sides, so elements outside the ROI window must stay zero.
+    std::vector<T> input1(generic_element_count(*desc1)), input2(generic_element_count(*desc2));
+    std::vector<T> golden(generic_element_count(*descOut)), actual(golden.size());
     fill_input_nd<T>(input1.data(), *desc1, cfg.dtypeIn, 0);
     fill_input_nd<T>(input2.data(), *desc2, cfg.dtypeIn, 1);
-    bitwise_tensor_reference<T>(input1.data(), input2.data(), golden.data(), *descOut, *desc1,
-                                *desc2, BitwiseTensorOp::And);
 
-    const std::vector<Rpp32u> roiVec1 = make_nd_roi_tensor(dims1);
-    const std::vector<Rpp32u> roiVec2 = make_nd_roi_tensor(dims2);
-    PinnedArray<Rpp32u> roi1(cfg.backend, roiVec1.size());
-    PinnedArray<Rpp32u> roi2(cfg.backend, roiVec2.size());
+    const std::vector<Rpp32u> roiVec1 = make_nd_roi_tensor(dims1, params.roi);
+    const std::vector<Rpp32u> roiVec2 = make_nd_roi_tensor(dims2, params.roi);
+    bitwise_tensor_reference(input1.data(), input2.data(), golden.data(), *descOut, *desc1, *desc2,
+                             roiVec1, roiVec2, BitwiseTensorOp::And);
+
+    PinnedArray<Rpp32u> roi1(cfg.backend, roiVec1.size()), roi2(cfg.backend, roiVec2.size());
     for (std::size_t i = 0; i < roiVec1.size(); ++i) roi1[i] = roiVec1[i];
     for (std::size_t i = 0; i < roiVec2.size(); ++i) roi2[i] = roiVec2[i];
 
     const std::size_t bytes1 = generic_byte_size(*desc1, cfg.dtypeIn);
     const std::size_t bytes2 = generic_byte_size(*desc2, cfg.dtypeIn);
-    const std::size_t bytesOut = generic_byte_size(*descOut, cfg.dtypeIn);
+    const std::size_t bytesOut = generic_byte_size(*descOut, cfg.dtypeOut);
     DeviceTensor src1(cfg.backend, bytes1), src2(cfg.backend, bytes2), dst(cfg.backend, bytesOut);
     src1.write(input1.data(), bytes1);
     src2.write(input2.data(), bytes2);
+    dst.write(actual.data(), bytesOut);
 
     RppHandle handle(cfg.backend, outDims[0]);
     ASSERT_EQ(rppt_tensor_and_tensor(src1.ptr(), src2.ptr(), desc1.get(), desc2.get(), dst.ptr(),
-                                     descOut.get(), to_rpp_broadcast(broadcast), roi1.data(),
+                                     descOut.get(), to_rpp_broadcast(params.mode), roi1.data(),
                                      roi2.data(), handle.get(), cfg.backend),
               RPP_SUCCESS);
 
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytesOut);
 
-    EXPECT_TRUE(compare_nd<T>(actual.data(), golden.data(), *descOut, 0.0));
+    EXPECT_TRUE(compare_nd<T>(actual.data(), golden.data(), *descOut, Bound{}));
 }
 
 }  // namespace
 
 // Full name:
-// Misc_Bitwise/TensorAndTensorTest.Correctness/<Backend>_<DType>to<DType>_<Rank>_<Broadcast>_<Shape>
-class TensorAndTensorTest : public SkipListTest<NdWithParams<BroadcastParams>> {};
+// Misc_Bitwise/TensorAndTensorTest.Correctness/<Backend>_<DTypeConv>_<Rank>_<Broadcast>_<Roi>[_Padded]_<Shape>
+class TensorAndTensorTest : public SkipListTest<NdWithParams<BinaryNdParams>> {};
 
 TEST_P(TensorAndTensorTest, Correctness) {
     const NdConfig cfg = GetParam().cfg;
-    const Broadcast broadcast = GetParam().op.mode;
-    dispatch_dtype<DType::U8, DType::I8>(cfg.dtypeIn, [&](auto tag) {
-        run_tensor_and_tensor<Element<decltype(tag)>>(cfg, broadcast);
+    dispatch_dtype<DType::U8, DType::I8, DType::U16, DType::I16, DType::U32, DType::I32>(cfg.dtypeIn, [&](auto tag) {
+        run_tensor_and_tensor<Element<decltype(tag)>>(cfg, GetParam().op);
     });
 }
 
-// Restricted to U8/I8: the op also accepts the 16/32-bit integer types, which the DType enum does
-// not carry yet.
 INSTANTIATE_TEST_SUITE_P(Misc_Bitwise, TensorAndTensorTest,
-                         ::testing::ValuesIn(nd_with_params<BroadcastParams>(
-                             make_nd_configs({DType::U8, DType::I8}, {2, 3, 4},
-                                             {NdShape::VectorAligned, NdShape::Tail}),
-                             {{Broadcast::None}, {Broadcast::Src1}, {Broadcast::Src2}})),
-                         nd_op_config_name<BroadcastParams>);
+                         ::testing::ValuesIn(nd_with_params<BinaryNdParams>(
+                             make_nd_configs({DType::U8, DType::I8, DType::U16, DType::I16, DType::U32, DType::I32},
+                                             {2, 3, 4}, {NdShape::VectorAligned, NdShape::Tail}),
+                             binary_nd_params())),
+                         nd_op_config_name<BinaryNdParams>);
