@@ -1990,6 +1990,19 @@ class _Lowerer:
         # we promote to f32 first.
         self._math1(op, "exp2f")
 
+    def _op_math_exp2_fast(self, op: Op) -> None:
+        # The hardware exponential with no range-reduction guard: the builtin
+        # lowers to one ``v_exp_f32``, like ``llvm.amdgcn.exp2.f32`` on the
+        # direct-LLVM path. ``_math1`` casts through float, which would turn an
+        # integer operand into a float and back, so the handler takes only the
+        # float types the builtin has a meaning for.
+        tname = op.operands[0].type.name
+        if tname not in ("f16", "bf16", "f32"):
+            raise NotImplementedError(
+                f"{op.name} supports f16, bf16 and f32 on HIP, got {tname}"
+            )
+        self._math1(op, "__builtin_amdgcn_exp2f")
+
     def _op_math_ldexp(self, op: Op) -> None:
         error = _ldexp_op_error(op)
         if error:

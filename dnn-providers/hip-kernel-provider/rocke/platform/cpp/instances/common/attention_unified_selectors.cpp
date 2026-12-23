@@ -1118,6 +1118,115 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
     return enable_register_pv(p, arch);
 }
 
+/* Python: _enable_2d_exp2_fast(problem, arch). gfx950 tiled 2D takes P and alpha
+ * through the single-instruction exp2_fast, which flushes results below 2^-126.
+ * That cannot move the running sum or an fp16 output; for bf16 V, O moves by at
+ * most (keys seen) * 2^-126 * max|V| (below 2^-42 for |V| <= 2^64 and 2^20 keys).
+ * Precondition of the bf16 bodies: |V| <= 2^64. Past it the knob drops terms with
+ * p < 2^-126 that the guarded exponential keeps; at |V| near 2^127 with a key more
+ * than 126 log2 units below the row max that is an O(1) term (the knob gives 0
+ * where the guarded form gives about 1). A caller whose bf16 V can exceed the
+ * bound keeps the guarded form through an explicit tuning spec, which is knob-off
+ * unless its knob axis sets the flag. The knob is on only for the kernel bodies an
+ * on-silicon A/B put ahead as a whole cohort. A body is a resolved spec family,
+ * never a sequence length. The A/B ran every body with the selector's own wave
+ * hint and compile route, so a problem that pins waves_per_eu or compile_backend
+ * (which can build a different kernel from the measured one) takes the guarded
+ * form. 64-bit KV addressing is off everywhere (no measured body used it), and a
+ * case that names a group size is measured at that group only:
+ *   - head size 128, the single-sequence softmax-MFMA interleave body, no sinks,
+ *     at block size 16 or 64, any group size (measured at group sizes 1, 4, 5, 7,
+ *     8 and 16 and ahead at every one, so the group size does not define the body):
+ *       - without a window: bf16 at either block size, fp16 at block size 64;
+ *       - with a sliding window: bf16, block size 16, group size 4;
+ *   - head size 64, bf16, group size 8: the no-window, no-sinks transposed combo
+ *     at tile 64 or 128 (block size 32), and the single-sequence sink combo at
+ *     block size 16: tile 64 without a window, tile 128 with one;
+ *   - register-resident P, bf16, one-token queries: head size 64 at block 16 /
+ *     tile 32 / group 8, head size 128 at block 64 / tile 128 / group 4, head size
+ *     256 at block 64 / tile 128 / group 8.
+ * Off for everything else, notably head size 128 multi-sequence prefill and head
+ * size 256 prefill (measured, rejected), every body that was not measured, fp16
+ * at block size 16 or with a window, non-default masks, and any spec with
+ * softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage or an LSE output. */
+bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
+                                            const char* arch)
+{
+    if(!arch_is(arch, "gfx950"))
+    {
+        return false;
+    }
+    if(p->waves_per_eu_set || p->compile_backend != NULL)
+    {
+        return false;
+    }
+    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8 || p->emit_lse || p->causal_top_left
+       || p->right_bound != 0 || enable_i64_kv_addr(p))
+    {
+        return false;
+    }
+    const bool bf16 = strcmp(p->dtype, "bf16") == 0;
+    const int group = nqpk(p);
+    const bool windowed = p->sliding_window != 0;
+    if(p->head_size == 128 && (p->block_size == 16 || p->block_size == 64) && !p->use_sinks)
+    {
+        if(enable_softmax_mfma_interleave(p, arch))
+        {
+            if(windowed)
+            {
+                return bf16 && p->block_size == 16 && group == 4;
+            }
+            return bf16 || p->block_size == 64;
+        }
+    }
+    if(!bf16)
+    {
+        return false;
+    }
+    if(p->head_size == 64 && group == 8)
+    {
+        const int tile = select_2d_tile_size(p, arch);
+        if(p->use_sinks)
+        {
+            if(p->block_size == 16 && tile == (windowed ? 128 : 64) && p->num_seqs == 1
+               && enable_single_batch_combo(p, arch))
+            {
+                return true;
+            }
+        }
+        else if((tile == 64 || tile == 128) && !windowed && enable_combo_2d(p, arch))
+        {
+            return true;
+        }
+    }
+    /* Register-P decode bodies: (block size, tile size, group size) by head size. */
+    int block = 0;
+    int tile = 0;
+    int body_group = 0;
+    switch(p->head_size)
+    {
+    case 64:
+        block = 16;
+        tile = 32;
+        body_group = 8;
+        break;
+    case 128:
+        block = 64;
+        tile = 128;
+        body_group = 4;
+        break;
+    case 256:
+        block = 64;
+        tile = 128;
+        body_group = 8;
+        break;
+    default:
+        return false;
+    }
+    return p->max_seqlen_q == 1 && p->block_size == block && select_2d_tile_size(p, arch) == tile
+           && group == body_group && !d256_gfx950_fast(p, arch) && enable_register_pv(p, arch);
+}
+
 bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,
                                                   const char* arch)
 {
@@ -1326,6 +1435,7 @@ static rocke_attention_tiled_2d_spec_t
     }
     s.causal_top_left = p->causal_top_left;
     s.right_bound = p->right_bound;
+    s.use_exp2_fast = rocke_unified_attn_enable_2d_exp2_fast(p, arch);
 
     /* D256 bf16 prefill fast route: pin the 32x32 transposed stack, the
      * direct-to-register Q gather, the mask phase split, the K-slab LDS pad and

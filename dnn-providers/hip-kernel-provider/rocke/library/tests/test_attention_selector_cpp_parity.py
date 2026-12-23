@@ -174,12 +174,24 @@ def _check_selectors(engine, problems, knobs=None):
 def _selector_problems():
     yield from _grid(extras=({}, {"num_kv_blocks": 1 << 20}))
     # Problem fields the selectors read beyond shape and features: a
-    # waves_per_eu pin, an explicit CTA target and CU count.
+    # waves_per_eu pin, a compile_backend pin, an explicit CTA target and CU count.
     yield from _grid(
         heads=((32, 8), (16, 16)),
         seqlens=(1, 512),
         biases=("none", "softcap"),
-        extras=({"waves_per_eu": 2}, {"target_ctas": 16, "num_cus": 304}),
+        extras=(
+            {"waves_per_eu": 2},
+            {"compile_backend": "llvm"},
+            {"compile_backend": "hipcc"},
+            {"target_ctas": 16, "num_cus": 304},
+        ),
+    )
+    # Non-default masks: the bands the exp2_fast selector refuses.
+    yield from _grid(
+        heads=((32, 8), (64, 8)),
+        seqlens=(1, 512, 2048),
+        biases=("none",),
+        extras=({"causal_top_left": True}, {"right_bound": 1}),
     )
 
 

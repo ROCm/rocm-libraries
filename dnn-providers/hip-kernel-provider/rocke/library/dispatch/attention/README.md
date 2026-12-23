@@ -444,7 +444,13 @@ a newly added behavior-neutral default: validate the replacement ids before
 publishing them and remove the old ids from the external tuning store. The
 refusal reports the stored id and the newly canonicalized id; it never adopts
 the replacement silently. A change to the payload or the canonicalization
-rules bumps `TUNING_ID_VERSION` in `rocke.dispatch.tuning.identity`. gfx942 dense
+rules bumps `TUNING_ID_VERSION` in `rocke.dispatch.tuning.identity`. The default-off
+kernel flags listed per arch in `DEFAULT_OFF_KERNEL_OPTIONS` (gfx950 2D
+`use_exp2_fast`) are
+the exception: they stay out of the defaults fingerprint and the explicit cache key
+while False, so every id and spec hash of a kernel that has not opted in is the one
+stored before the flag existed; turned on, the flag is a recorded knob and part of
+both. gfx942 dense
 resolves `persistent` and `waves_per_eu` per problem, so those two are always
 recorded with their effective value. Pins match on `config_key`; the
 `{variant_id}_wpe{N}` stem (`tuning.WavesPerEuSpace`: `waves_per_eu` is the
@@ -816,3 +822,18 @@ unified launch has not yet moved all geometry ownership into candidates.
 
 Dense, WMMA, and explicit tuning candidates already use the complete executable
 contract described above.
+
+### gfx950 2D `use_exp2_fast`: the bf16 V precondition
+
+The unified selector (`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`,
+mirrored by the native `rocke_unified_attn_enable_2d_exp2_fast`) turns the
+single-instruction exponential on for the measured gfx950 2D bodies, bf16 among
+them. That is a contract on the inputs of those launches: **bf16 `|V|` must stay
+at or below 2^64.** Inside it (and up to 2^20 keys) the knob moves no output
+element by more than 2^-42. Past it the knob drops terms `p * V` with `p < 2^-126` that the
+guarded form keeps, and at `|V|` near 2^127 with a key more than 126 log2 units
+below the row max that is an O(1) term: the knob gives 0 where the guarded form
+gives about 1. The selector does not guard against this (a guard would drop most
+measured bodies), so a caller whose V can exceed the bound launches an explicit
+tuning spec, which keeps the guarded exponential unless its knob axis sets the
+flag. fp16 V is unaffected (`|V| <= 65504`).

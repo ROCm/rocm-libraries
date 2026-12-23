@@ -16,6 +16,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from builders.common import attention_spec_builder as asb
 from kernels.common import attention_unified as au
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
@@ -345,9 +346,17 @@ def _run2d_lse_off(problem, data, *, softcap, backend):
     """The LSE-off launch of the kernel the LSE-on request runs. With LSE on,
     the gfx942 4-warp cohorts fall back to the default builder; force that
     here so the outputs compare one kernel with and without its LSE store
-    (a no-op on gfx950)."""
+    (a no-op on gfx950).
+
+    The selection layer keeps ``use_exp2_fast`` off for an LSE spec and may turn
+    it on for the LSE-off problem; the knob is held off here so both launches run
+    the same kernel apart from the LSE store."""
     off = dataclasses.replace(problem, emit_lse=False)
-    with mock.patch.object(au, "_gfx942_4warp_eligible", lambda problem, arch: False):
+    with (
+        mock.patch.object(au, "_gfx942_4warp_eligible", lambda problem, arch: False),
+        mock.patch.object(au, "_enable_2d_exp2_fast", lambda *_, **__: False),
+        mock.patch.object(asb, "_enable_2d_exp2_fast", lambda *_, **__: False),
+    ):
         return _run2d(off, data, lse=None, softcap=softcap, backend=backend)
 
 

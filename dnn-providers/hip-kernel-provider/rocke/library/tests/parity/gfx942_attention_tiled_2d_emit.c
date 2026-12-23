@@ -1138,6 +1138,10 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(57, s);
         s->use_v_hbm_direct = true;
         break;
+    case 61: /* cfg52 with use_exp2_fast on; both engines reject it (BOTH_REJECTED). */
+        make_spec(52, s);
+        s->use_exp2_fast = true;
+        break;
     default:
         return -1;
     }

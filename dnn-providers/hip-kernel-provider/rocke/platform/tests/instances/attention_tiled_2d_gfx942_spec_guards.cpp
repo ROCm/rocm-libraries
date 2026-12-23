@@ -22,7 +22,10 @@
  *      and use_k_hbm_direct refused (ROCKE_ERR_NOTIMPL) while V from HBM builds;
  *   7. a block_size of zero or below is rejected before anything divides by it;
  *   8. V from HBM with the fast paged-KV descriptor is refused with Python's
- *      text instead of reaching a descriptor the fast path never builds.
+ *      text instead of reaching a descriptor the fast path never builds;
+ *   9. use_exp2_fast is refused (gfx942 emits only the guarded exponential), by
+ *      the spec validator on the build path and by the build context's own
+ *      check for a caller that skips the validator.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +33,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
+#include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/lower_llvm.h"
 
@@ -191,6 +195,48 @@ static void test_2d_spec_guards(void)
     spec = spec_2d_x8_transposed();
     spec.use_v_hbm_direct = true;
     expect_2d_builds("2d/v_hbm_direct_builds", &spec);
+
+    /* 8. use_exp2_fast: gfx942 emits only the guarded exponential. */
+    spec = spec_2d(64, 32, 32, 32, "bf16");
+    spec.use_exp2_fast = true;
+    expect_2d_rejects("2d/exp2_fast_refused",
+                      &spec,
+                      ROCKE_ERR_VALUE,
+                      "use_exp2_fast is not implemented on gfx942 yet");
+}
+
+/* The build context refuses use_exp2_fast itself, for a caller that reaches it
+ * without the spec validator. */
+static void test_2d_ctx_init_refuses_exp2_fast(void)
+{
+    static rocke_gfx942_attn2d_build_ctx_t ctx;
+    rocke_ir_builder_t b;
+    rocke_attention_tiled_2d_spec_t spec = spec_2d(64, 32, 32, 32, "bf16");
+
+    spec.use_exp2_fast = true;
+    if(rocke_ir_builder_init(&b, "ctx_init_exp2_fast") != ROCKE_OK)
+    {
+        fail("2d/ctx_init_exp2_fast", "builder init failed");
+        return;
+    }
+    if(rocke_gfx942_attn2d_build_ctx_init(&ctx, &b, &spec, "gfx942"))
+    {
+        fail("2d/ctx_init_exp2_fast", "expected the context init to refuse, it accepted");
+    }
+    else if(b.status != ROCKE_ERR_VALUE)
+    {
+        char detail[ROCKE_ERR_MSG_CAP + 64];
+        snprintf(detail, sizeof(detail), "status %d (%s)", (int)b.status, b.err);
+        fail("2d/ctx_init_exp2_fast", detail);
+    }
+    else
+    {
+        expect_contains("2d/ctx_init_exp2_fast",
+                        b.err,
+                        "use_exp2_fast: the narrow/default tiled-2D driver does not emit "
+                        "exp2_fast");
+    }
+    rocke_ir_builder_free(&b);
 }
 
 /* Runs the validator directly, outside the builder's ROCKE_ERR_MSG_CAP error
@@ -460,6 +506,7 @@ static void test_3d_spec_guards(void)
 int main(void)
 {
     test_2d_spec_guards();
+    test_2d_ctx_init_refuses_exp2_fast();
     test_2d_reject_messages();
     test_supports_guards();
     test_3d_spec_guards();

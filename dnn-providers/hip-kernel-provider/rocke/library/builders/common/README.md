@@ -190,6 +190,39 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_exp2_fast`** — Takes P (every score layout) and alpha of the online
+softmax through `exp2_fast`, a single `v_exp_f32`, instead of the guarded
+`exp2`.  Gfx950 2D spec only, default OFF on the spec, kernel name gains an `e2f`
+token.
+Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
+running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
+down to -126 and returns zero below it.  The running sum is at least 1 once a
+key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
+unchanged.  What the flush drops is a term `p * V` with `p < 2^-126`: for fp16 V
+it is below 2^-110, and for bf16 V the output moves by at most
+`(keys seen) * 2^-126 * max|V|`, below 2^-42 for `|V| <= 2^64` and 2^20 keys.
+That bound is a precondition of the bf16 bodies, not a property of every bf16
+input: with `|V|` near 2^127 and a key more than 126 log2 units below the row
+max, the guarded `exp2` keeps an O(1) term that the knob drops, at the P sites
+and at the alpha site alike.  The large-V case of
+`test_gfx950_2d_exp2fast_numeric.py` pins the bound on silicon.  The softcap
+helper's own exponential pair stays guarded.  The spec-selection layer
+(`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
+native `rocke_unified_attn_enable_2d_exp2_fast`) owns the list of kernel bodies
+the knob is on for: the ones a paired A/B on gfx950 silicon measured and put
+ahead, chosen by resolved spec body and never by sequence length.  It stays off
+for every other body, for a problem that pins `waves_per_eu` or `compile_backend`
+(the A/B ran each body with the selector's own wave hint and compile route), for
+64-bit KV addressing, and for every spec with softcap,
+ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a non-default
+mask.  A grid test holds every knob-on resolution to the list of measured
+bodies.  The decision is part of `_tiled_cache_key`.  Explicit
+tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
+is False it stays out of the tuning cache key and the config defaults
+fingerprint, so stored ids do not move.  Both engines carry the field; the fastKV
+register-P wrapper refuses it in both.  The measured scope and ratios are in
+[gfx950_exp2_fast_tiled_2d_ab_results.md](../gfx950/attention/gfx950_exp2_fast_tiled_2d_ab_results.md).
+
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
 [ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by

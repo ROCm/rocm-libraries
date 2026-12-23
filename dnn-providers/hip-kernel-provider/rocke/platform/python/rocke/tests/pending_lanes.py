@@ -1233,6 +1233,7 @@ PENDING: tuple[PendingTest, ...] = (
         "test image does not have",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
@@ -1313,6 +1314,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/core/test_constant_space_global_ops.py",
         "platform/tests/core/test_ds_read_tr16_b128_gate.py",
         "platform/tests/core/test_dtypes.py",
+        "platform/tests/core/test_exp2_fast_hip.py",
         "platform/tests/core/test_f8f6f4_16x16x128.py",
         "platform/tests/core/test_float_format.py",
         "platform/tests/core/test_fp8_scale_conversion_gate.py",
@@ -1444,6 +1446,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",
         "library/tests/test_gdn_decode_gfx950_numeric.py",
         "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
         "library/tests/test_kda_chunkwise_gfx950_numeric.py",
         "library/tests/test_kda_decode_gfx950_numeric.py",
         "library/tests/test_kda_gdn_gfx950_numeric.py",

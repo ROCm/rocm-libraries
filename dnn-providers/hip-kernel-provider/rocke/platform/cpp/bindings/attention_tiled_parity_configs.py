@@ -3316,6 +3316,12 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx61: cfg52 with use_exp2_fast on; gfx942 emits only the guarded exponential,
+# so both engines refuse it.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[52], "use_exp2_fast": True},
+]
+
 
 GFX950_ATTENTION_TILED_2D += [
     {
@@ -4033,6 +4039,12 @@ GFX950_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx124-140: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
+# the same order.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
+    for _base in (0, 29, 83, 38, 43, 48, 55, 53, 85, 78, 15, 109, 94, 64, 62, 60, 67)
+]
 
 GFX942_ATTENTION_TILED_3D += [
     {

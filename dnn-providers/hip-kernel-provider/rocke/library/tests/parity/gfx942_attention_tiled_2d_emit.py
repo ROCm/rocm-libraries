@@ -459,6 +459,10 @@ _CONFIGS = {
 # cfg60: cfg57 with V read from global memory too: neither K nor V takes page
 # copies.
 _CONFIGS[60] = {**_CONFIGS[57], "use_v_hbm_direct": True}
+# cfg61: cfg52 with use_exp2_fast on. gfx942 emits only the guarded exponential,
+# so both engines refuse it (the Python spec has no such field; the C twin's spec
+# validator rejects it).
+_CONFIGS[61] = {**_CONFIGS[52], "use_exp2_fast": True}
 
 # Configs both engines must reject, with the reason each one pins: run_diff
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
@@ -468,6 +472,10 @@ _EXPECTED_REJECTIONS = {
     51: (
         r"unexpected keyword argument 'use_additive_bias'"
         r"|use_additive_bias is not implemented on gfx942"
+    ),
+    61: (
+        r"unexpected keyword argument 'use_exp2_fast'"
+        r"|use_exp2_fast is not implemented on gfx942"
     ),
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
