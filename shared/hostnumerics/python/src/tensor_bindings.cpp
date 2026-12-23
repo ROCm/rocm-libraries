@@ -219,31 +219,48 @@ Tensor tensorFromValues(ScalarType type, std::vector<size_t> dimensions,
         throw nb::value_error("Tensor value count does not match shape.");
     Tensor result(type, shape);
     shape.forEachCoordinateLastDimensionFastest([&](size_t i, std::span<const size_t> indices) {
-        const nb::object& value = values[i];
-        if (PyLong_Check(value.ptr())) {
-            int overflow = 0;
-            const auto integer = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
-            if (overflow > 0) {
-                const auto positive = PyLong_AsUnsignedLongLong(value.ptr());
-                if (PyErr_Occurred()) throw nb::python_error();
-                result.storeFrom(indices, static_cast<uint64_t>(positive), options);
-            } else {
-                if (overflow < 0) throw std::overflow_error("Tensor integer is below INT64_MIN.");
-                result.storeFrom(indices, static_cast<int64_t>(integer), options);
-            }
-        } else if (PyFloat_Check(value.ptr())) {
-            result.storeFrom(indices, PyFloat_AsDouble(value.ptr()), options);
-        } else if (PyComplex_Check(value.ptr())) {
-            result.storeFrom(indices, nb::cast<std::complex<double>>(value), options);
-        } else {
-            throw nb::type_error("Tensor values must be Python bool, int, float or complex.");
-        }
+        python_bindings::storePythonNumber(result, indices, values[i], options);
     });
     return result;
 }
 }  // namespace
 
 namespace roc::hostnumerics::python_bindings {
+void storePythonNumber(const Tensor& tensor, std::span<const size_t> indices, nb::handle value,
+                       const ScalarConversionOptions& options) {
+    if (PyLong_Check(value.ptr())) {
+        int overflow = 0;
+        const auto integer = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
+        if (overflow > 0) {
+            const auto positive = PyLong_AsUnsignedLongLong(value.ptr());
+            if (PyErr_Occurred()) throw nb::python_error();
+            tensor.storeFrom(indices, static_cast<uint64_t>(positive), options);
+        } else {
+            if (overflow < 0) throw std::overflow_error("Tensor integer is below INT64_MIN.");
+            tensor.storeFrom(indices, static_cast<int64_t>(integer), options);
+        }
+    } else if (PyFloat_Check(value.ptr())) {
+        tensor.storeFrom(indices, PyFloat_AsDouble(value.ptr()), options);
+    } else if (PyComplex_Check(value.ptr())) {
+        tensor.storeFrom(indices, nb::cast<std::complex<double>>(value), options);
+    } else {
+        throw nb::type_error("Tensor values must be Python bool, int, float or complex.");
+    }
+}
+
+Tensor scalarFromPython(nb::handle value) {
+    if (nb::isinstance<Tensor>(value)) {
+        const auto& tensor = nb::cast<const Tensor&>(value);
+        if (tensor.shape().rank() != 0) throw std::runtime_error("Expected a rank-zero tensor.");
+        return tensor.deepCopy();
+    }
+    const nb::object array = nb::module_::import_("numpy").attr("asarray")(value);
+    if (nb::cast<size_t>(array.attr("ndim")) != 0)
+        throw std::runtime_error("Expected a rank-zero array.");
+    return nb::cast<Tensor>(nb::module_::import_("hostnumerics")
+                                .attr("copy_from_numpy")(array, "layout"_a = "compact"));
+}
+
 nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
     nb::class_<Tensor> tensorClass(module, "Tensor");
     tensorClass.def(nb::init<ScalarType, Shape>())

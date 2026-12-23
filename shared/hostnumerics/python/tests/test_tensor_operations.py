@@ -105,6 +105,26 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
             hv.decode_to_numpy(view * 2.0 + 1.0), values[:, ::2, -1, :] * 2.0 + 1.0
         )
 
+    def test_number_operands_round_once_in_each_arithmetic_overload(self):
+        # Rounding either value through FP32 loses the bit just above the tie.
+        for dtype, value, rounded in (
+            (hv.ScalarType.Float16, 1 + 2**-11 + 2**-30, 1 + 2**-10),
+            (hv.ScalarType.BFloat16, 1 + 2**-8 + 2**-30, 1 + 2**-7),
+        ):
+            for op, into, initial, expected in (
+                (hv.add, hv.add_into, 0, rounded),
+                (hv.subtract, hv.subtract_into, 0, -rounded),
+                (hv.multiply, hv.multiply_into, 1, rounded),
+            ):
+                with self.subTest(dtype=dtype, op=op.__name__):
+                    x = hv.Tensor.from_values(dtype, [], [initial], CAST)
+                    self.assertEqual(op(x, value, None, None).item(), expected)
+                    for scalar in (np.float64(value), np.asarray(value)):
+                        self.assertEqual(op(x, scalar, None, dtype).item(), expected)
+                    out = hv.Tensor(hv.ScalarType.Float32, hv.Shape([]))
+                    into(x, value, out, dtype)
+                    self.assertEqual(out.item(), expected)
+
     def test_tensor_arithmetic_matches_numpy(self):
         x_values = np.asarray(
             [[[1.0, -2.0], [3.0, 4.0]], [[-1.0, 2.0], [5.0, -6.0]]],
@@ -201,6 +221,9 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
             np.asarray(0, dtype=np.int32), layout="compact"
         )
         self.assertEqual((integer_value + large_integer).item(), 1)
+        self.assertEqual(
+            hv.add(integer_value, np.uint64(2**64 - 1), None, None).item(), -1
+        )
         integer_values = hv.copy_from_numpy(
             np.asarray([1, 2], dtype=np.int32), layout="compact"
         )

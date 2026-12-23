@@ -197,10 +197,17 @@ does no work, while zero K produces the additive-identity product. Product
 adapters compose any C or epilogue terms afterward and preserve a zero batch
 count as empty work.
 
-`add`, `multiply`, and named activations such as `relu`, `gelu`, and `clip`
-follow NumPy-style trailing-dimension broadcasting. Product adapters express
-`alpha * product + beta * c` by composing those operations; it is not encoded
-as a special GEMM request.
+`add`, `subtract` and `multiply` broadcast along trailing dimensions. With
+matching operand types, `x + y` and `add(x, y)` return that same type. The
+explicit overloads let callers choose separate compute and output types or
+write into a supplied tensor. Product adapters use these operations to
+express `alpha * product + beta * c`.
+
+In Python, a number operand rounds once to the compute type. When only the
+output type is supplied, it also determines the compute type. Passing
+`None` for both types gives the same arithmetic as the two-argument call.
+For example, if `x` is an FP16 zero and `v = 1 + 2**-11 + 2**-30`, both
+`x + v` and `add(x, v, None, None)` round up to `1 + 2**-10`.
 
 `matmul` supports ordinary and complex arithmetic, explicit low-precision input
 quantization and accumulation behavior, block scales, and selected outputs. A

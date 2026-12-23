@@ -20,11 +20,13 @@ Tensor exp(const Tensor& input);
 Tensor sqrt(const Tensor& input);
 
 namespace detail {
+inline constexpr ScalarConversionOptions scalarOperandOptions{
+    IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap, FloatingRounding::NearestEven,
+    FloatingSourcePrecision::Direct};
+
 template <NativeScalar Number>
 Tensor scalarOperand(ScalarType type, Number value) {
-    return Tensor::scalar(type, value,
-                          {IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap,
-                           FloatingRounding::NearestEven, FloatingSourcePrecision::Direct});
+    return Tensor::scalar(type, value, scalarOperandOptions);
 }
 }  // namespace detail
 

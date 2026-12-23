@@ -5,9 +5,15 @@
 
 #include <nanobind/nanobind.h>
 
+#include <span>
+
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics::python_bindings {
+void storePythonNumber(const Tensor& tensor, std::span<const size_t> indices,
+                       nanobind::handle value, const ScalarConversionOptions& options);
+Tensor scalarFromPython(nanobind::handle value);
+
 void registerPermutationBindings(nanobind::module_& module);
 void registerShapeBindings(nanobind::module_& module);
 void registerLayoutBindings(nanobind::module_& module);
