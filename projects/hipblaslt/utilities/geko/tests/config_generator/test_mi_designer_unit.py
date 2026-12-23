@@ -130,3 +130,59 @@ def test_find_mi_for_size_refine_filter_level2(monkeypatch, tmp_path: Path) -> N
     assert max_tiles >= 0
     # Level-2 filter should still leave at least one candidate.
     assert len(mfma_list) >= 1
+
+
+def test_physical_grid_and_f2_admission_guards(tmp_path: Path) -> None:
+    # LSU adds intra-WG waves, not extra output workgroups.
+    g1 = mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, 1, 2, (1, 1))
+    g4 = mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, 4, 2, (1, 1))
+    assert g1.TotalTiles == g4.TotalTiles == 256 and (g1.waveGranularity, g4.waveGranularity) == (0.25, 1.0)
+
+    # GSU=2 must not evict GSU=1; a 320x320 tile must not cap rounds for 256x256 and 256x224.
+    dp = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=2))
+    unsplit, split = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2), mid.MFMA(16, 16, 16, 1, 1, 1, 3, 2, 2)
+    found, _ = dp._find_mi_for_size([unsplit, split], 16, 16, (256, 1536, 1, 512))
+    assert {(unsplit, 1), (split, 2)} <= {(c.mfma, c.GSU) for c in found}
+
+    sk = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    tiles = [mid.MFMA(16, 16, 16, 1, 1, m, n, 2, 2) for m, n in ((10, 10), (8, 8), (8, 7))]
+    assert {c.mfma for c in sk._find_mi_for_size(tiles, 16, 16, (8192, 8192, 1, 256))[0]} == set(tiles)
+
+    # StreamK proxy-GSU early break must still preserve real splits in DP / GSU_PER_MI.
+    tile = mid.MFMA(16, 16, 16, 1, 1, 1, 1, 2, 2)
+    for streamk, per_mi in ((True, False), (True, True), (False, False)):
+        d = mid.MIDesign(tmp_path, dict(_config(streamk), CUs=1, GSU_PER_MI=per_mi))
+        assert [c.GSU for c in d._find_mi_for_size([tile], 16, 16, (63, 64, 1, 2048))[0]] == ([1] if streamk and not per_mi else list(range(1, 9)))
+
+
+def test_narrow_admission_and_empty_pool_fallback(tmp_path: Path) -> None:
+    # Narrow rescue admits 2-wave 32x128 at F1/F2, rejects oversized 32x512 & multi-round 1-wave 16x16, and blocks 1-wave 64x64 on 96 CUs.
+    small, large, tiny = mid.MFMA(16, 16, 16, 1, 1, 1, 8, 2, 1), mid.MFMA(16, 16, 16, 1, 1, 1, 32, 2, 1), mid.MFMA(16, 16, 16, 1, 1, 1, 1, 1, 1)
+    one_w, four_w = mid.MFMA(16, 16, 16, 1, 1, 4, 4, 1, 1), mid.MFMA(16, 16, 16, 1, 1, 2, 2, 2, 2)
+    for f in (1, 2):
+        d256 = mid.MIDesign(tmp_path, dict(_config(True), CUs=256, MI_FILTER=f))
+        got = {(c.mfma, c.LSU) for c in d256._find_mi_for_size([small, large, tiny], 16, 16, (32, 32768, 1, 256))[0]}
+        assert (small, 1) in got and (large, 1) not in got and all(m != tiny for m, _ in got)
+        w2 = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)
+        assert [(c.mfma, c.LSU) for c in d256._find_mi_for_size([w2], 16, 16, (4096, 160, 1, 512))[0]] == [(w2, 1)]
+        d96 = mid.MIDesign(tmp_path, dict(_config(True), CUs=96, MI_FILTER=f))
+        assert {(c.mfma, c.LSU) for c in d96._find_mi_for_size([one_w, four_w], 16, 16, (6144, 64, 1, 512))[0]} == {(four_w, 1)}
+    # Empty-only fallback prevents zero-group collapse on batched skinnies (B=192 on 96 CUs).
+    for streamk in (False, True):
+        groups = mid.MIDesign(tmp_path, dict(_config(streamk), ARCH="gfx1250_96cu", CUs=96, MI_FILTER=2)).generate_for_size((1, 16, 192, 31), wavefront_size=32)
+        assert groups and all(g["MatrixInstruction"].metadata["GSU"] == 1 for g in groups)
+
+
+def test_physical_ranking_streamk_and_dp(tmp_path: Path) -> None:
+    # StreamK ranks unsplit 32x96 ahead of proxy-GSU=2 32x160 across F0/F2 without rewriting GSU metadata.
+    for f in (0, 2):
+        d = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=f))
+        d._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
+        meta = [g["MatrixInstruction"].metadata for g in d.generate_for_size((960, 640, 1, 512))]
+        assert [(m["MT"], m["GSU"]) for m in meta] == [((32, 96), 1), ((32, 160), 2)]
+    # DP ranks GSU=1 ahead of high-GSU replicas at large K (prevents F0 replica flooding), and operand_bytes handles FP4+MX.
+    dp = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=0))
+    dp._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 4, 4, 2, 2)]
+    gsus = [g["MatrixInstruction"].metadata["GSU"] for g in dp.generate_for_size((1024, 256, 1, 16384))]
+    assert gsus[0] == 1 and max(gsus) > 1
+    assert mid.MIDesign.operand_bytes("F4", (32, 32)) == (0.5 + 1.0 / 32.0, 0.5 + 1.0 / 32.0)
