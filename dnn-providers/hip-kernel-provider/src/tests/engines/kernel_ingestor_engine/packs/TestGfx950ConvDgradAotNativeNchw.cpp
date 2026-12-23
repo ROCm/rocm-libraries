@@ -462,7 +462,8 @@ size_t labelWorkspace(const GraphFixture& fixture, const KernelDefinition& kerne
 // An NCHW-output twin (onchw<v>) serves an NCHW dX at stride 1 whose Hi*Wi its store width
 // divides, and writes that dX in place: the engine stages dY and W only. It is refused on
 // an NHWC dX, at stride 2 (GEMM-M is then no (n, hi, wi)) and where the width does not
-// divide Hi*Wi; its base serves all of them.
+// divide Hi*Wi; its base serves all of them. On an NCHW dX the fallback score ranks the
+// twin just above its base.
 TEST(TestGfx950ConvDgradAotNativeNchw, AnOutNchwTwinWritesAnNchwDxInPlace)
 {
     const std::string archive = "test_gfx950_conv_dgrad_onchw.kpack";
@@ -484,6 +485,11 @@ TEST(TestGfx950ConvDgradAotNativeNchw, AnOutNchwTwinWritesAnNchwDxInPlace)
     ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base, *bound));
     ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin, *bound));
     EXPECT_EQ(labelWorkspace(nchw, base) - labelWorkspace(nchw, twin), DX_BYTES);
+    const auto baseScore = scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base, *bound);
+    const auto twinScore = scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin, *bound);
+    EXPECT_GT(twinScore, baseScore);
+    EXPECT_GT(twinScore, scoreKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin1, *bound));
+    EXPECT_LT(twinScore - baseScore, 1e-3 / 24.0);
 
     // An NHWC dX (dY and W NCHW): the twin would store NCHW data into it.
     const auto nhwcDx = fixtureOf(shape, {true, true, false});

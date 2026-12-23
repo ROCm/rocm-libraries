@@ -1309,6 +1309,10 @@ bool aotKernelMatches(const MatchContext& context,
                || nativeKernelPlan<E>(*matched, kernel).has_value());
 }
 
+/// The fallback score's bonus for an NCHW-output twin's widest store (aotScore): below
+/// the smallest vector-width tie-break of dgrad::planScore (1e-3 / 24).
+constexpr double OUT_NCHW_BONUS = 2e-5;
+
 template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
@@ -1342,8 +1346,17 @@ double
         // A generic label kernel: unranked here (the trained ranker orders the catalog).
         return -0.5;
     }
+    // An NCHW-output twin (outNchw) launches exactly as its base, so the two would tie
+    // and the catalog order would pick one. On an NCHW dX the twin skips the output
+    // transpose: a bonus below any vector-width difference (1e-3 / 24 per element) breaks
+    // the tie toward it, the wider store first.
+    const double outNchwBonus
+        = prepared.outNchw > 0 && matched->layouts[2] == conv_aot::Layout::NCHW
+              ? OUT_NCHW_BONUS * static_cast<double>(prepared.outNchw) / 8.0
+              : 0.0;
     return dgrad::planScore(
-        *prepared.instance, plan->plan, context.deviceProperties.multiProcessorCount);
+               *prepared.instance, plan->plan, context.deviceProperties.multiProcessorCount)
+           + outNchwBonus;
 }
 
 /// @p message prefixed with @p engine's name.

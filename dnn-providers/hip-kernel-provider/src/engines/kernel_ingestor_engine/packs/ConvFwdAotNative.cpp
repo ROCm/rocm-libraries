@@ -1726,6 +1726,10 @@ bool aotKernelMatches(const MatchContext& context,
     return matched && aotKernelFits<E>(*matched, kernel).has_value();
 }
 
+/// The fallback score's bonus for an NCHW-output twin's widest store (aotScore): below
+/// the smallest vector-width tie-break of conv::aotInstanceScore (1e-3 / 24).
+constexpr double OUT_NCHW_BONUS = 2e-5;
+
 template <const Engine& E>
 double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
@@ -1808,10 +1812,19 @@ double
                    ? 4.0
                    : 3.0;
     }
+    // An NCHW-output twin (outNchw) launches exactly as its base, so the two would tie
+    // and the catalog order would pick one. On an NCHW Y the twin skips the output
+    // transpose: a bonus below any vector-width difference (1e-3 / 24 per element) breaks
+    // the tie toward it, the wider store first.
+    const double outNchwBonus
+        = prepared.outNchw > 0 && matched->layouts[2] == conv_aot::Layout::NCHW
+              ? OUT_NCHW_BONUS * static_cast<double>(prepared.outNchw) / 8.0
+              : 0.0;
     return conv::aotInstanceScore(matched->problem,
                                   matched->geometry,
                                   std::get<conv::AotInstance>(*instance),
-                                  launch->geometry);
+                                  launch->geometry)
+           + outNchwBonus;
 }
 
 /// Which of the instances serving a graph run: the CandidateFilterFn registered under the

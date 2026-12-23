@@ -354,7 +354,7 @@ KernelDefinition labelKernel(const std::string& tags, const std::string& archive
 // An NCHW-output twin (onchw<v>) serves an NCHW Y whose Ho*Wo its store width divides and
 // writes that Y in place: the engine stages NHWC copies of X and W only. It is refused on
 // an NHWC Y and where the width does not divide Ho*Wo; its base serves all of them, staging
-// Y too on an NCHW one.
+// Y too on an NCHW one. On an NCHW Y the fallback score ranks the twin just above its base.
 TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
 {
     const std::string archive = "test_gfx950_conv_fwd_onchw.kpack";
@@ -377,6 +377,11 @@ TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
     EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, base),
               X_BYTES + W_BYTES + Y_BYTES);
     EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, twin), X_BYTES + W_BYTES);
+    const auto baseScore = scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), base, *nchwBound);
+    const auto twinScore = scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin, *nchwBound);
+    EXPECT_GT(twinScore, baseScore);
+    EXPECT_GT(twinScore, scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin1, *nchwBound));
+    EXPECT_LT(twinScore - baseScore, 1e-3 / 24.0);
 
     // An NHWC Y (X and W NCHW): the twin would store NCHW data into it.
     const auto nhwcY = fixtureOf(shape, {true, true, false});
