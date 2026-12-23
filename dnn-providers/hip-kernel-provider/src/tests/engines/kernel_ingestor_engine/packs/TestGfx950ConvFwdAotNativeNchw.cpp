@@ -28,8 +28,9 @@
  * @brief hipkernel:Gfx950ConvFwdAot's native-NCHW kernels through the engine's registered
  *        symbols: which graphs the kernel matcher offers them on (all-NCHW only), the
  *        workspace each handler reports for them (filter staging, split-C partial sums,
- *        none for a kernel prepare refuses) and which handler launches a split-C one.
- *        The plans themselves are TestConvNchwNativeGeometry.cpp's. Host-only.
+ *        none for a kernel prepare refuses) and which handler launches a split-C one;
+ *        and an rr label kernel splitting the batch of an NCHW graph between the engine's
+ *        transposes. The plans themselves are TestConvNchwNativeGeometry.cpp's. Host-only.
  */
 namespace
 {
@@ -298,6 +299,55 @@ TEST(TestGfx950ConvFwdAotNativeNchw, SplitCKernelsRouteToTheSplitCHandler)
     EXPECT_EQ(split.workspaceBytes(denseFixture.context(), *denseBound, krsc), 0U);
     expectContractRefusal(split, denseFixture, *denseBound, krsc);
     expectReachesCodeLoading(single, denseFixture, *denseBound, krsc);
+}
+
+// An rr label kernel on a batch past the i32 launch ABI launches once per batch chunk
+// (rrBatchSplitLaunch). On an NCHW graph the engine's transposes stage the operands as for
+// any NHWC kernel (each image one i32 matrix, the batch addressed in int64), as the dgrad
+// engine's rrBatchSplitPlan does: the kernel is served, its workspace the formatted weights
+// and then the NHWC copies of the whole X, W and Y.
+TEST(TestGfx950ConvFwdAotNativeNchw, AnRrLabelSplitsTheBatchOfAGraph)
+{
+    const std::string archive = "test_gfx950_conv_fwd_rr_batch_split.kpack";
+    fileTransposes(archive);
+    auto rr = aotKernel({0, 0, 0}, 0, "fp16", 0, 0);
+    rr.name = "gfx950_conv_fwd_aot_label_rr_fp16_test";
+    rr.source.library = archive;
+    rr.metadata["pipeline"] = std::string("direct");
+    rr.metadata["epilogue"] = std::string("direct");
+    rr.metadata["kernel_family"] = int64_t{3};
+    rr.metadata["instance_id"]
+        = std::string("fwd-direct_fwd_rr_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-kw16=4-wave64-"
+                      "gfx950-llvm24");
+    rr.sources = {{"wfmt", rr.source}, {"conv", rr.source}};
+    (void)dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto* handler
+        = DispatchRegistry<Handle>::resolve("hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch");
+    ASSERT_NE(handler, nullptr);
+
+    // 4 x 256 x 1024x1024 -> 256, f3x3 s1 p1: X and Y are 2 GiB each, two chunks of 2.
+    auto shape = denseShape(256, 256, 1024, 1024);
+    shape.n = 4;
+    constexpr size_t WEIGHTS = size_t{2} * 256 * 9 * 256; // K * 3 * 3 * C, C a multiple of 64.
+    constexpr size_t TENSOR = size_t{2} * 4 * 256 * 1024 * 1024;
+    for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
+    {
+        const bool nchw = layouts[0];
+        SCOPED_TRACE(nchw ? "NCHW" : "NHWC");
+        const auto fixture = fixtureOf(shape, layouts);
+        const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), rr, *bound));
+        const auto workspace = handler->workspaceBytes(fixture.context(), *bound, rr);
+        if(nchw)
+        {
+            EXPECT_GE(workspace, WEIGHTS + 2 * TENSOR + WEIGHTS);
+        }
+        else
+        {
+            EXPECT_EQ(workspace, WEIGHTS);
+        }
+    }
 }
 
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR

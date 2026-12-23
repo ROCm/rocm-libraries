@@ -73,17 +73,21 @@ import uuid
 from pathlib import Path
 
 import conv_aot_common as _common
-
-#: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
-DEFAULT_ROCKE_ROOT = (
-    Path(__file__).resolve().parents[5]
-    / "dnn-providers"
-    / "hip-kernel-provider"
-    / "rocke"
+from conv_label_kdp_common import (
+    DEFAULT_ROCKE_ROOT,
+    NATIVE_BUILDER,
+    NATIVE_SOURCE,
+    SPEC_FIELDS,
+    SPLIT_REDUCE_BUILDER,
+    check_dvc_outputs,
+    complete,
+    contract,
+    load_bundle,
+    ranking_fields,
+    read_labels,
 )
-NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
-NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
-SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
+
+
 #: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
 #: each the builder of that launch ("" = the label's own kernel). Only the
 #: backward-weight recipes are packaged.
@@ -147,9 +151,6 @@ def is_two_stage(identity) -> bool:
 #: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
 SPLIT_ALGORITHM = "direct_nchw_wgrad"
 SPLIT_FIELD = "split_k"
-#: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
-#: fields of the same name; every other KMD field is matcher-only.
-SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
 
@@ -165,10 +166,6 @@ FIXED = {
     "atom": "none",
     "wave_size": 64,
 }
-
-
-def _int(value) -> int:
-    return int(value)
 
 
 #: The KMD fields ranking_fields() sets from an instance's caps and tiles; with FIXED,
@@ -197,71 +194,6 @@ RANKED_FIELDS = (
 #: A --tag: lower-case letters and digits only (it is part of a file name, and
 #: "split_c" would name the untagged split-C catalog).
 TAG_PATTERN = re.compile(r"[a-z0-9]+")
-
-
-def check_dvc_outputs(bundle: Path) -> None:
-    """Refuse a bundle whose DVC outputs (artifacts/, heuristics/) are not pulled.
-
-    Without a ``dvc pull`` the directories are missing or partial: the collision,
-    ordinal and ranker-vocabulary checks would see nothing, and a following
-    ``dvc add artifacts`` would drop the committed catalogs."""
-    for meta in sorted(bundle.glob("*.dvc")):
-        text = meta.read_text()
-        path = re.search(r"^\s*path:\s*(\S+)\s*$", text, re.M)
-        nfiles = re.search(r"^\s*nfiles:\s*(\d+)\s*$", text, re.M)
-        if path is None or nfiles is None:
-            continue  # a single-file output
-        out = bundle / path.group(1)
-        found = sum(1 for f in out.rglob("*") if f.is_file()) if out.is_dir() else -1
-        if found < int(nfiles.group(1)):
-            raise SystemExit(
-                f"{out} is not pulled ({meta.name} records {nfiles.group(1)} files, "
-                f"found {max(found, 0)}): run `dvc pull -r ingestor` first"
-            )
-
-
-def ranking_fields(identity, spec) -> dict:
-    """KMD values of the identity's caps and of the spec's resolved tiles (by meaning)."""
-    fields = {
-        "filter_h": identity.filter_h,
-        "filter_w": identity.filter_w,
-        "stride_h": identity.stride_h,
-        "stride_w": identity.stride_w,
-        "pad_h": identity.pad_h,
-        "pad_w": identity.pad_w,
-        "dilation_h": identity.dilation_h,
-        "dilation_w": identity.dilation_w,
-        "cpg": identity.cpg,
-        "kpg": identity.kpg,
-    }
-    knobs = json.loads(identity.knobs) if identity.knobs else {}
-    fields["grouped"] = int(bool(knobs.get("grouped") or knobs.get("grp")))
-    for kmd_name, spec_names in (
-        ("tile_h", ("tile_i", "tile_h")),
-        ("tile_w", ("tile_j", "tile_w")),
-        ("tile_k_out", ("tile_k",)),
-        ("ck", ("ck",)),
-        ("waves_m", ("waves_m",)),
-        ("waves_n", ("waves_n",)),
-        ("split_c", ("split_c",)),
-        ("waves_per_eu", ("waves_per_eu",)),
-    ):
-        for name in spec_names:
-            value = getattr(spec, name, None)
-            if isinstance(value, (int, bool)):
-                fields[kmd_name] = _int(value)
-                break
-    return fields
-
-
-def read_labels(paths) -> list:
-    labels = []
-    for path in paths:
-        for line in Path(path).read_text().splitlines():
-            line = line.split("#", 1)[0].strip()
-            if line:
-                labels.append(line.split()[0])
-    return labels
 
 
 def read_splits(path) -> dict:
@@ -295,63 +227,6 @@ def target_arch(bundle: Path, requested=None, supported=None) -> str:
     if requested is not None and requested != arch:
         raise ValueError(f"--arch {requested} does not match the bundle's {arch}")
     return arch
-
-
-def load_bundle(bundle: Path) -> dict:
-    name = bundle.name
-    read = lambda suffix: json.loads(
-        (bundle / f"{name}{suffix}").read_text()
-    )  # noqa: E731
-    out = {
-        "name": name,
-        "kmd": read(".kmd.json"),
-        "ued": read(".ued.json"),
-        "udd": read(".udd.json"),
-    }
-    umds = sorted(bundle.glob("*.umd.json"))
-    out["umds"] = [json.loads(p.read_text()) for p in umds]
-    vocab = {}
-    for model in sorted(bundle.glob("heuristics/**/heuristic.uhd.json")):
-        for key, codes in (
-            json.loads(model.read_text()).get("categorical_encoding", {}).items()
-        ):
-            vocab.setdefault(key.removeprefix("$kernel."), []).append(set(codes))
-    out["vocab"] = vocab
-    return out
-
-
-def complete(metadata: dict, kmd: dict) -> dict:
-    """``metadata`` over every KMD field, in KMD order; a missing field takes its default."""
-    out = {}
-    for field in kmd["fields"]:
-        name = field["name"]
-        if name in metadata:
-            out[name] = metadata[name]
-        elif "default_value" in field:
-            out[name] = field["default_value"]
-        else:
-            out[name] = "" if field["type"] == "string" else 0
-    return out
-
-
-def contract(engine_id: str, kmd: dict) -> dict:
-    names = [f["name"] for f in kmd["fields"]]
-    bound = [n for n in names if n in SPEC_FIELDS]
-    return {
-        "specialization_contract": {
-            "schema_version": 1,
-            "consumers": [
-                {
-                    "engine_id": engine_id,
-                    "kmd_id": kmd["id"],
-                    "metadata_fields": bound,
-                    "matcher_only_fields": [n for n in names if n not in SPEC_FIELDS],
-                    "bindings": {n: {"field": n} for n in bound},
-                    "vocabulary": {},
-                }
-            ],
-        }
-    }
 
 
 def main(argv=None) -> int:

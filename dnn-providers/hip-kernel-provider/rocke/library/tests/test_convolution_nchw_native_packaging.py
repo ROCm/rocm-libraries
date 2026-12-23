@@ -130,7 +130,7 @@ def test_split_reduce_refusals(fwd, dgrad):
     assert reason(fwd) == (False, "only a split-C instance has a split reduction")
     assert reason(dgrad) == (
         False,
-        "only a native forward kernel has a split-C reduction",
+        "only a native forward or a flex kernel has a split-C reduction",
     )
     assert reason(fwd.replace("-gfx950-", "-gfx942-"))[0] is False
 
@@ -198,6 +198,22 @@ def test_the_cpp_decoders_serve_the_packaged_archs():
     names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))
     assert names, match.group(1)
     assert tuple(targets[name] for name in names) == cn.ARCHES
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        # rocKE's grid builds both on gfx942 (the patch wgrad validates there), but
+        # the gfx942 engines decode no native wgrad or flex label.
+        "wgrad-direct_nchw_patch_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-wave64-gfx942-llvm24",
+        "dgrad-direct_dgrad_flex_mfma-bf16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-bk=256-split_c=1"
+        "-wave64-gfx942-llvm24",
+    ],
+)
+def test_wgrad_and_flex_labels_are_gfx950_only(label):
+    assert cn.nchw_native_label_reason(label.replace("-gfx942-", "-gfx950-")) is None
+    why = cn.nchw_native_label_reason(label, "gfx942")
+    assert why is not None and why.endswith("are packaged for gfx950 only"), why
 
 
 @pytest.mark.parametrize("arch", cn.ARCHES)

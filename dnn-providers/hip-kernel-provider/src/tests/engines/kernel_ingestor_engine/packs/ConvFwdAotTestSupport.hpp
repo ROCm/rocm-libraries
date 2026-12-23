@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_fwd_attributes_generated.h>
@@ -352,6 +353,19 @@ struct AotWidths
     int64_t b = 8;
     int64_t c = 8;
 };
+
+/// A rocKE implicit-GEMM forward label (kernels/conv/kernel_label.py) of @p kernel's block
+/// tile (its tile_m / tile_n / tile_k), as a label-carried instance names it in
+/// instance_id; @p tags go between the head and the tail (e.g. "-sk2-2stage").
+inline std::string implicitLabelOf(const KernelDefinition& kernel, const std::string& tags = "")
+{
+    const auto field = [&](const char* name) {
+        return std::to_string(std::get<int64_t>(kernel.metadata.at(name)));
+    };
+    return "fwd-implicit_gemm-fp16-2d-t" + field("tile_m") + "x" + field("tile_n") + "x"
+           + field("tile_k") + "-w2x2-a32x32x16-v8x8x8-mem-cshuffle" + tags
+           + "-wave64-gfx950-llvm24";
+}
 
 /// An instance as make_conv_aot_config.py emits it: tuning and capability fields only,
 /// no problem extents.

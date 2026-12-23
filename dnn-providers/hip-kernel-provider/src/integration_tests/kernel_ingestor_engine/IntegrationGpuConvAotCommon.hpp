@@ -121,6 +121,21 @@ struct CatalogKernel
     int64_t dilationW = 0;
     int64_t cpg = 0;
     int64_t kpg = 0;
+    /// From a label-carried pack (<prefix>_<pack>_<dtype>.kdp.json) rather than the
+    /// catalog's <prefix>_<dtype>_*.kdp.json shards: the graph tables count the shards only.
+    bool pack = false;
+    /// The pack's name, its descriptor file's between "<prefix>_" and ".kdp.json" with the
+    /// "_<dtype>" suffix dropped ("nchw_flex", "label_rr"); empty for a catalog shard.
+    std::string packName;
+    /// The kernel's own layout field (NHWC or NCHW), the operands its pack serves.
+    std::string layout;
+    /// The rocKE instance id (instance_id), whose leading direction names the conv the
+    /// kernel computes: "fwd-" in a dgrad pack is a forward kernel serving dgrad on a
+    /// flipped filter.
+    std::string label;
+    /// The named launches of a multi-launch kernel ("conv+reduce"), sorted and joined by
+    /// '+'; empty for a single-launch kernel.
+    std::string launches;
     /// Every UED knob, at the kernel's value (an ordinal for a string field).
     std::vector<KnobSetting> knobs;
 
@@ -223,6 +238,9 @@ inline ShippedCatalog readShippedCatalog(const std::string& prefix)
     const std::string shardPrefix = prefix + "_";
     const std::string suffix = ".kdp.json";
     std::vector<std::filesystem::path> shards;
+    const auto catalogShard = [&](const std::string& name) {
+        return name.rfind(prefix + "_fp16_", 0) == 0 || name.rfind(prefix + "_bf16_", 0) == 0;
+    };
     // Recursive: the kdp.json shards live under the bundle's artifacts/ (DVC-pulled), not
     // directly beside the kmd.json.
     for(const auto& file : std::filesystem::recursive_directory_iterator(catalog.directory, error))
@@ -251,6 +269,29 @@ inline ShippedCatalog readShippedCatalog(const std::string& prefix)
             }
             metadata["__id"] = kernel.at("id");
             metadata["__name"] = kernel.at("name");
+            metadata["__pack"] = !catalogShard(shard.filename().string());
+            std::string launches;
+            if(kernel.contains("sources") && kernel.at("sources").is_object())
+            {
+                // nlohmann's object iterates its keys sorted.
+                for(const auto& launch : kernel.at("sources").items())
+                {
+                    launches += (launches.empty() ? "" : "+") + launch.key();
+                }
+            }
+            metadata["__launches"] = launches;
+            auto packName = shard.filename().string();
+            packName = packName.substr(shardPrefix.size(),
+                                       packName.size() - shardPrefix.size() - suffix.size());
+            for(const std::string dtype : {"_fp16", "_bf16"})
+            {
+                if(packName.size() > dtype.size()
+                   && packName.compare(packName.size() - dtype.size(), dtype.size(), dtype) == 0)
+                {
+                    packName.resize(packName.size() - dtype.size());
+                }
+            }
+            metadata["__packName"] = catalogShard(shard.filename().string()) ? "" : packName;
             documents.emplace_back(kernel.at("id").get<std::string>(), std::move(metadata));
         }
     }
@@ -290,6 +331,11 @@ inline ShippedCatalog readShippedCatalog(const std::string& prefix)
         kernel.dilationW = metadata.at("dilation_w").get<int64_t>();
         kernel.cpg = metadata.at("cpg").get<int64_t>();
         kernel.kpg = metadata.at("kpg").get<int64_t>();
+        kernel.pack = metadata.at("__pack").get<bool>();
+        kernel.packName = metadata.at("__packName").get<std::string>();
+        kernel.layout = metadata.value("layout", std::string());
+        kernel.label = metadata.value("instance_id", std::string());
+        kernel.launches = metadata.at("__launches").get<std::string>();
         for(const auto& knob : ued.at("knobs"))
         {
             const auto name = knob.get<std::string>();

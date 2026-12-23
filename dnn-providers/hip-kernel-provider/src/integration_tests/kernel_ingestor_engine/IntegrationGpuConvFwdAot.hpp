@@ -21,6 +21,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -52,6 +53,7 @@
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "IntegrationGpuConvAotCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 
 /// @file IntegrationGpuConvFwdAot.hpp
 /// The GPU suites of the forward AOT-instance engines (hipkernel:Gfx950ConvFwdAot and
@@ -222,23 +224,30 @@ inline std::string servedKernel(const LogRecorderBase& recorder)
 /// Every kernel of the shipped <descriptorPrefix>_<dtype>_*.kdp.json shards, as
 /// winner-record entries, read from the product tree main() loads
 /// (HIPDNN_DESCRIPTOR_RUNTIME_DIR). Empty when they are not there. Read once per prefix and
-/// dtype: the shards together hold every instance of the dtype, each entry under its own
-/// shard's pack.
-inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::string& descriptorPrefix,
-                                                                DataType dtype)
+/// dtype: the shards together hold every instance of the dtype's catalog, each entry under
+/// its own shard's pack. With @p withPacks, also every kernel of the dtype's label-carried
+/// packs (<descriptorPrefix>_<pack>_<dtype>.kdp.json), which the engine serves beside the
+/// catalog.
+inline const std::vector<ingestor::RankedEntry>&
+    shippedCatalog(const std::string& descriptorPrefix, DataType dtype, bool withPacks = false)
 {
-    static std::map<std::pair<std::string, DataType>, std::vector<ingestor::RankedEntry>>
+    static std::map<std::tuple<std::string, DataType, bool>, std::vector<ingestor::RankedEntry>>
         s_catalogs;
-    auto& entries = s_catalogs[{descriptorPrefix, dtype}];
+    auto& entries = s_catalogs[{descriptorPrefix, dtype, withPacks}];
     if(!entries.empty())
     {
         return entries;
     }
     const std::filesystem::path root
         = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    const std::string prefix
-        = descriptorPrefix + "_" + (dtype == DataType::HALF ? "fp16" : "bf16") + "_";
+    const std::string token = dtype == DataType::HALF ? "fp16" : "bf16";
+    const std::string prefix = descriptorPrefix + "_" + token + "_";
     const std::string suffix = ".kdp.json";
+    const std::string packSuffix = "_" + token + suffix;
+    const auto endsWith = [](const std::string& name, const std::string& tail) {
+        return name.size() > tail.size()
+               && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+    };
     std::error_code error;
     if(root.empty() || !std::filesystem::is_directory(root, error))
     {
@@ -248,9 +257,11 @@ inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::strin
     for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
     {
         const auto name = file.path().filename().string();
-        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
-           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0
-           || !read.insert(name).second)
+        const bool shard = name.size() > prefix.size() + suffix.size() && name.rfind(prefix, 0) == 0
+                           && endsWith(name, suffix);
+        const bool pack = withPacks && !shard && name.rfind(descriptorPrefix + "_", 0) == 0
+                          && endsWith(name, packSuffix);
+        if(!(shard || pack) || !read.insert(name).second)
         {
             continue;
         }
@@ -274,6 +285,76 @@ inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::strin
         return lhs.kernelId < rhs.kernelId;
     });
     return entries;
+}
+
+/// The kernel_family of every kernel of the dtype's label-carried packs
+/// (<descriptorPrefix>_<pack>_<dtype>.kdp.json, shippedCatalog's withPacks share), by
+/// canonical kernel id: its metadata's value, else the KMD default. Read once per prefix and
+/// dtype from HIPDNN_DESCRIPTOR_RUNTIME_DIR; empty when the tree is not there.
+inline const std::map<std::string, int64_t>&
+    shippedPackFamilies(const std::string& descriptorPrefix, DataType dtype)
+{
+    static std::map<std::pair<std::string, DataType>, std::map<std::string, int64_t>> s_families;
+    const auto key = std::pair{descriptorPrefix, dtype};
+    if(const auto found = s_families.find(key); found != s_families.end())
+    {
+        return found->second;
+    }
+    auto& families = s_families[key];
+    const std::filesystem::path root
+        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
+    std::error_code error;
+    if(root.empty() || !std::filesystem::is_directory(root, error))
+    {
+        return families;
+    }
+    const std::string token = dtype == DataType::HALF ? "fp16" : "bf16";
+    const std::string shardPrefix = descriptorPrefix + "_" + token + "_";
+    const std::string packSuffix = "_" + token + ".kdp.json";
+    std::optional<int64_t> kmdDefault;
+    std::vector<std::filesystem::path> packs;
+    std::set<std::string> read;
+    for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
+    {
+        const auto name = file.path().filename().string();
+        if(name == descriptorPrefix + ".kmd.json")
+        {
+            std::ifstream stream(file.path());
+            // Held by name: a range over a member of a temporary would dangle.
+            const auto kmd = nlohmann::json::parse(stream);
+            for(const auto& field : kmd.at("fields"))
+            {
+                if(field.at("name") == KERNEL_FAMILY_KNOB && field.contains("default_value"))
+                {
+                    kmdDefault = field.at("default_value").get<int64_t>();
+                }
+            }
+        }
+        else if(name.rfind(descriptorPrefix + "_", 0) == 0 && name.rfind(shardPrefix, 0) != 0
+                && name.size() > packSuffix.size()
+                && name.compare(name.size() - packSuffix.size(), packSuffix.size(), packSuffix) == 0
+                && read.insert(name).second)
+        {
+            packs.push_back(file.path());
+        }
+    }
+    for(const auto& path : packs)
+    {
+        std::ifstream stream(path);
+        const auto document = nlohmann::json::parse(stream);
+        for(const auto& kernel : document.at("kernelDescriptors"))
+        {
+            const auto& metadata = kernel.at("metadata");
+            const auto family = metadata.contains(KERNEL_FAMILY_KNOB)
+                                    ? std::optional{metadata.at(KERNEL_FAMILY_KNOB).get<int64_t>()}
+                                    : kmdDefault;
+            EXPECT_TRUE(family) << path.filename().string() << ": no kernel_family";
+            families[ingestor::toString(
+                hipdnn_flatbuffers_sdk::utilities::parseUuid(kernel.at("id").get<std::string>()))]
+                = family.value_or(-1);
+        }
+    }
+    return families;
 }
 
 /// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
@@ -933,9 +1014,104 @@ class IntegrationGpuConvFwdAotCatalog : public IntegrationGpuConvFwdAotBase
 protected:
     using IntegrationGpuConvFwdAotBase::IntegrationGpuConvFwdAotBase;
 
-    const std::vector<ingestor::RankedEntry>& shipped(DataType dtype) const
+    const std::vector<ingestor::RankedEntry>& shipped(DataType dtype, bool withPacks = false) const
     {
-        return shippedCatalog(_target.descriptorPrefix, dtype);
+        return shippedCatalog(_target.descriptorPrefix, dtype, withPacks);
+    }
+
+    /// The engine's candidates for @p problem in @p dtype under @p scope, split into the
+    /// instances of the dtype's catalog shards (what the graph tables count) and those of
+    /// the label-carried packs, which add to them. Every other id is a failure: an
+    /// enumerated kernel is a shipped kernel of the graph's dtype. Under a kernel_family
+    /// @p scope, each pack candidate carries that family in its metadata, and the pack
+    /// share is exactly the unscoped pack candidates of that family (so an engine whose
+    /// knob filter drops or over-matches pack kernels fails here, not only the catalog's).
+    struct EnumeratedCandidates
+    {
+        size_t catalog = 0;
+        size_t packs = 0;
+    };
+    EnumeratedCandidates enumerateCandidates(DataType dtype,
+                                             const ConvProblem& problem,
+                                             const std::vector<KnobSetting>& scope = {})
+    {
+        EnumeratedCandidates counts;
+        const auto graph = buildGraph(dtype, problem);
+        const auto result = graph->build_operation_graph(_handle);
+        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        if(result.code != ErrorCode::OK)
+        {
+            return counts;
+        }
+        std::set<std::string> catalog;
+        for(const auto& entry : shipped(dtype))
+        {
+            catalog.insert(ingestor::toString(entry.kernelId));
+        }
+        const auto& packs = shippedPackFamilies(_target.descriptorPrefix, dtype);
+        std::optional<int64_t> family;
+        for(const auto& setting : scope)
+        {
+            if(setting.knobId() == KERNEL_FAMILY_KNOB)
+            {
+                family = std::get<int64_t>(setting.value());
+            }
+        }
+        const auto canonicalOf = [](const std::string& id) {
+            return ingestor::toString(hipdnn_flatbuffers_sdk::utilities::parseUuid(id));
+        };
+        for(const auto& id : enumeratedKernelIds(*graph, engineId(), scope))
+        {
+            const auto canonical = canonicalOf(id);
+            if(catalog.count(canonical) != 0)
+            {
+                ++counts.catalog;
+                continue;
+            }
+            const auto pack = packs.find(canonical);
+            if(pack == packs.end())
+            {
+                ADD_FAILURE() << "enumerated kernel " << canonical
+                              << " is in no shipped catalog shard or pack of the graph's dtype";
+                continue;
+            }
+            EXPECT_TRUE(!family || pack->second == *family)
+                << "pack kernel " << canonical << " of kernel_family " << pack->second
+                << " enumerated under kernel_family " << *family;
+            ++counts.packs;
+        }
+        if(family)
+        {
+            size_t expected = 0;
+            for(const auto& id : enumeratedKernelIds(*graph, engineId()))
+            {
+                const auto pack = packs.find(canonicalOf(id));
+                expected += pack != packs.end() && pack->second == *family ? 1 : 0;
+            }
+            EXPECT_EQ(counts.packs, expected) << "pack candidates of kernel_family " << *family;
+        }
+        return counts;
+    }
+
+    /// The parameter's candidates under @p scope, the packs' ones included.
+    size_t candidates(const std::vector<KnobSetting>& scope = {})
+    {
+        const auto& variant = GetParam();
+        const auto enumerated = enumerateCandidates(variant.dtype, variant.problem, scope);
+        return enumerated.catalog + enumerated.packs;
+    }
+
+    /// How many of the dtype's catalog instances the cold-refusal table lists: the engine
+    /// drops them on 3x3 stride-1 NHWC graphs, so a graph's catalog share can fall that far
+    /// below its table count.
+    size_t refusedCatalogInstances(DataType dtype) const
+    {
+        size_t refused = 0;
+        for(const auto& entry : shipped(dtype))
+        {
+            refused += conv_cold_refusal::refusedIds().count(ingestor::toString(entry.kernelId));
+        }
+        return refused;
     }
 
     /// Builds @p problem in @p dtype with @p knobs on a fresh handle, checks that the last
@@ -994,7 +1170,13 @@ protected:
         const auto& variant = GetParam();
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto enumerated = enumerateCandidates(variant.dtype, variant.problem);
+        // The catalog shards' share is the table's, less what the cold-refusal table drops;
+        // the label-carried packs add the rest.
+        const auto table = variant.directArms + variant.implicitArms;
+        EXPECT_LE(enumerated.catalog, table);
+        EXPECT_GE(enumerated.catalog + refusedCatalogInstances(variant.dtype), table);
+        const auto catalog = enumerated.catalog + enumerated.packs;
 
         auto graph = buildGraph(variant.dtype, variant.problem);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
@@ -1006,9 +1188,17 @@ protected:
         ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 53));
         graph.reset();
 
-        for(const auto& [family, count] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
-                                           std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
+        for(const auto& [family, arms] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
+                                          std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
         {
+            // The family's catalog share is its table's (less the cold refusals); its pack
+            // share is checked against the packs' own kernel_family by enumerateCandidates.
+            const auto forcedShare
+                = enumerateCandidates(variant.dtype, variant.problem, {kernelFamilyKnob(family)});
+            EXPECT_LE(forcedShare.catalog, arms) << "family " << family;
+            EXPECT_GE(forcedShare.catalog + refusedCatalogInstances(variant.dtype), arms)
+                << "family " << family;
+            const auto count = forcedShare.catalog + forcedShare.packs;
             if(count == 0)
             {
                 continue;
@@ -1029,7 +1219,7 @@ protected:
     void sampledSelectedInstancesMatchCpuReference()
     {
         const auto& variant = GetParam();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto catalog = candidates();
         const std::vector<KnobSetting> knobs{enableBenchmarkingKnob()};
         std::vector<std::string> pinned;
         // A graph with fewer selected instances than TOP_BY_SCORE measures all of them.
@@ -1069,7 +1259,8 @@ protected:
         // serves the first instance in its order that is selected for the graph: in a seeded
         // shuffle, a random selected instance. Instances already served move to the back.
         _candidateLimit.setValue("");
-        auto shard = shipped(variant.dtype);
+        // With the packs: a record must cover every candidate, the packs' ones included.
+        auto shard = shipped(variant.dtype, true);
         ASSERT_GE(shard.size(), catalog)
             << "the shipped " << _target.arch << " shards for this dtype were not found";
         for(const auto& entry : top)
@@ -1115,7 +1306,7 @@ protected:
         const auto& variant = GetParam();
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto catalog = candidates();
         const auto capped = std::min(BENCHMARK_LIMIT, catalog);
         _candidateLimit.setValue(std::to_string(BENCHMARK_LIMIT));
 

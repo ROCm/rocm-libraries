@@ -58,11 +58,12 @@ transpose tiles (square and tall) that replace a scalar or 2-wide tile on extent
 vector does not divide. Its launch contract (`ConvNchwPrepContract.hpp`) is copied the same
 way and must stay byte-identical across those bundles (`test_conv_nchw_prep_copies.py`);
 a bundle without the pack keeps its separate launches. The gfx950 and gfx942 fwd and wgrad
-bundles also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
-`ConvNchwTail.cpp`, contract `ConvNchwTailContract.hpp`, copies byte-identical) folds the
-fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad reduce), casts
-them and stores them transposed into the graph's NCHW tensor in one launch, replacing the
-fold or cast launch and the output transpose on outputs of at most 2^21 elements.
+bundles and the gfx950 dgrad bundle also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail`
+(from the bundle's own `ConvNchwTail.cpp`, contract `ConvNchwTailContract.hpp`, copies
+byte-identical) folds the fp32 partial sums of an NHWC output (a forward split-C fold, a
+two-stage wgrad reduce, a dgrad split-C fold into dX), casts them and stores them transposed
+into the graph's NCHW tensor in one launch, replacing the fold or cast launch and the output
+transpose on outputs of at most 2^21 elements.
 The gfx950 and gfx942 conv fwd and dgrad bundles and the gfx950 wgrad bundle also carry
 native NCHW catalogs (`<bundle>_nchw_native[_<tag>][_split_c]_<dtype>.kdp.json`, and for
 wgrad the multi-launch packs `_fold`, `_ts`, `_pwts`, `_pwfts` and `_stemts`, in the bundle's
@@ -86,6 +87,30 @@ or XCDs (e.g. 228 CUs / 6 XCDs) those kernels still compute every output tile ex
 (the persistent loop strides over all tiles; the chiplet remap only permutes workgroups), but
 the grid is oversized and the XCD remap assumes 8 XCDs, so they can run slower there. No
 per-part catalog is shipped.
+The two gfx950 bundles' hand-made packs, `<bundle>_<kind>_<dtype>.kdp.json`, are in `artifacts/` too, each
+generated from a committed list of rocKE labels by a tool in
+`projects/hipdnn/tools/IngestorGenerator/tools/`:
+
+| Packs | Kernels | Tool |
+|---|---|---|
+| `fx`, `fx_split` (fwd) | direct instances in the engine's own catalog form (with the dgrad helpers they launch); `fx_split` holds fwd split-C ones | `make_conv_direct_kdp.py` |
+| `ig` (fwd, dgrad), `ig_sk` (fwd) | implicit-GEMM labels, `ig_sk` at a split-K degree (`label @split_k=N`) | `make_conv_implicit_label_kdp.py` |
+| `label`, `label_rr` | direct labels; `label_rr` holds the two-launch (`wfmt`, `conv`) ones | `make_conv_direct_label_kdp.py` |
+| `nchw_flex[_<variant>]`, `nhwc_flex[_<variant>]` | flex direct labels (`_split_c`, `_rtc`, `_fm`, `_dvb`) | `make_conv_flex_kdp.py` |
+
+A pack whose kernels need their own launch sequence names a UDD of its own, in git beside the
+bundle's:
+`<bundle>_split_c.udd.json` (fwd `fx_split`, `ig_sk`, `*_split_c`), `<bundle>_label_rr.udd.json`
+and, for dgrad, `<bundle>_nchw_flex_rtc.udd.json` and `<bundle>_nchw_flex_split_c.udd.json`.
+The label lists and each pack's command line are in
+`projects/hipdnn/tools/IngestorGenerator/tests/fixtures/conv_label_packs/` (`runs.json`), and
+`tests/test_conv_label_packs_regenerate.py` checks that rerunning them writes the shipped packs
+byte for byte: a rerun keeps every shipped kernel's ordinal and order and appends new ones
+(`--renumber` starts afresh); instances whose knob tuples collide carry an ordinal in
+`block_q`. The tools write into the bundle's `artifacts/` (run `dvc add artifacts` after
+them) and refuse a bundle whose DVC outputs have not been pulled. `tools/direct_label_harness.py`,
+`tools/nchw_flex_harness.py` and `tools/implicit_label_harness.py` check the packs' geometry
+against rocKE's launch plans (`tests/test_conv_label_harnesses.py`).
 Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and

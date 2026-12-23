@@ -33,7 +33,13 @@ sys.path.insert(0, str(_TOOLS))
 import enumerate_conv_dgrad_aot_instances as enumerate_tool  # noqa: E402
 from catalog_fingerprint import kdp_files_fingerprint  # noqa: E402
 import launch_surface  # noqa: E402
-from tests.helpers import is_native_nchw_pack, native_nchw_packs  # noqa: E402
+from tests.helpers import (  # noqa: E402
+    hand_made_pack_kind,
+    hand_made_packs,
+    is_hand_made_pack,
+    is_native_nchw_pack,
+    native_nchw_packs,
+)
 import conv_aot_common  # noqa: E402
 import make_conv_dgrad_aot_config as tool  # noqa: E402
 
@@ -161,11 +167,12 @@ def load_specs(arch):
 
 def catalog_kdps(arch):
     """``arch``'s shipped AOT catalog shards: its artifacts/ KDPs less the native
-    NCHW packs (make_conv_nchw_native_kdp.py), which are not catalog instances."""
+    NCHW packs (make_conv_nchw_native_kdp.py) and the hand-made packs
+    (is_hand_made_pack), which are not catalog instances."""
     return sorted(
         kdp
         for kdp in (shipped_dir(arch) / "artifacts").glob("*.kdp.json")
-        if not is_native_nchw_pack(kdp)
+        if not is_native_nchw_pack(kdp) and not is_hand_made_pack(kdp)
     )
 
 
@@ -305,6 +312,48 @@ def test_the_shipped_bundle_is_its_catalog_with_instance_derived_ids(
         )
 
 
+#: gfx950's hand-made packs (tests/helpers.py is_hand_made_pack: make_conv_direct_kdp.py,
+#: make_conv_direct_label_kdp.py, make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py):
+#: DVC content under artifacts/.
+_GFX950_DGRAD_ARTIFACT_PACKS = [
+    f"gfx950_conv_dgrad_aot_{name}.kdp.json"
+    for name in (
+        "fx_bf16",
+        "fx_fp16",
+        "ig_bf16",
+        "ig_fp16",
+        "label_bf16",
+        "label_fp16",
+        "label_rr_bf16",
+        "label_rr_fp16",
+        "nchw_flex_bf16",
+        "nchw_flex_dvb_fp16",
+        "nchw_flex_fp16",
+        "nchw_flex_rtc_bf16",
+        "nchw_flex_rtc_fp16",
+        "nchw_flex_split_c_bf16",
+        "nchw_flex_split_c_fp16",
+    )
+]
+#: gfx950's extra bundle files: the fused NCHW tail and the dispatches of the
+#: multi-launch hand-made kernels in git, their packs in artifacts/.
+_GFX950_DGRAD_EXTRA_FILES = [
+    "ConvNchwTail.cpp",
+    "ConvNchwTailContract.hpp",
+    "gfx950_conv_dgrad_aot_nchw_tail.kdp.json",
+    "gfx950_conv_dgrad_aot_label_rr.udd.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json",
+] + _GFX950_DGRAD_ARTIFACT_PACKS
+#: The dispatch (``<slug>_<name>.udd.json``) a gfx950 dgrad hand-made pack of each kind
+#: launches through; every other kind launches through the bundle's own UDD.
+_GFX950_DGRAD_HAND_MADE_DISPATCH = {
+    "label_rr": "label_rr",
+    "nchw_flex_rtc": "nchw_flex_rtc",
+    "nchw_flex_split_c": "nchw_flex_split_c",
+}
+
+
 def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs):
     # The generated KDPs (one per shard) and a promoted model packet's heuristics/
     # both live under DVC, each pinned by its own top-level pointer; the bundle's
@@ -317,10 +366,16 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
         for path in folder.iterdir()
         if path.name not in ("artifacts", "heuristics")
     ]
-    # The native NCHW packs are DVC content: under artifacts/, never beside it.
-    assert not [name for name in top_level_names if is_native_nchw_pack(Path(name))]
+    # The native NCHW packs and the hand-made label / flex / implicit-GEMM packs are
+    # DVC content: under artifacts/, never beside it.
+    assert not [
+        name
+        for name in top_level_names
+        if is_native_nchw_pack(Path(name)) or is_hand_made_pack(Path(name))
+    ]
     native_names = [path.name for path in native_nchw_packs(folder)]
-    names = sorted(top_level_names + native_names)
+    extra_names = [path.name for path in hand_made_packs(folder)]
+    names = sorted(top_level_names + native_names + extra_names)
     shards = {tool.shard_name(spec) for spec in specs}
     assert shards == {
         f"{dtype}_{p}"
@@ -364,6 +419,11 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             if _NATIVE_NCHW_PACKS[arch][1]
             else []
         )
+        # gfx950 also ships the fused NCHW tail (a split-C fold into an NCHW dX) and
+        # the hand-made packs of the direct label, flex and implicit-GEMM families
+        # (make_conv_direct_label_kdp.py, make_conv_flex_kdp.py) with the dispatches of
+        # their multi-launch kernels.
+        + (_GFX950_DGRAD_EXTRA_FILES if arch == "gfx950" else [])
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     top_level = [path for path in folder.iterdir() if path.is_file()]
@@ -373,6 +433,14 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
         kdp_document = json.loads(kdp.read_text())
         assert kdp_document["matchers"] == [matcher["id"]]
         assert kdp_document["engine"] == document(arch, "ued")["id"]
+        if is_hand_made_pack(kdp):
+            # A hand-made pack launches through the dispatch of its kind.
+            name = _GFX950_DGRAD_HAND_MADE_DISPATCH.get(hand_made_pack_kind(kdp))
+            udd = f"{slug(arch)}_{name}.udd.json" if name else f"{slug(arch)}.udd.json"
+            assert (
+                kdp_document["dispatch"] == json.loads((folder / udd).read_text())["id"]
+            ), kdp.name
+            continue
         # A native split-C pack launches through the split-C dispatch.
         split_c = kdp.name.startswith(f"{slug(arch)}_nchw_native_") and (
             "_split_c_" in kdp.name

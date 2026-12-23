@@ -1,15 +1,20 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCHW direct conv instances for the gfx950 and gfx942 conv AOT engines.
+"""Native-NCHW and flex direct conv instances for the gfx950 and gfx942 conv AOT
+engines.
 
-The engines ``hipkernel:Gfx9{50,42}Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` and
+``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
-This module packages rocKE's native-NCHW direct kernels (the
-``direct_nchw_*`` families of ``kernels/conv/direct_variants.py``) next to
-those plans: X, dY and Y stay NCHW. The filter is re-staged per call (the
-engines' own NCHW transposes; see ``ConvNchwNativeGeometry.hpp``) unless the
-instance reads it as is (``w_kcyx``, or a layout that needs no transpose and no
-channel padding).
+This module packages rocKE direct kernels next to those plans by their label:
+the native-NCHW families (the ``direct_nchw_*`` families of
+``kernels/conv/direct_variants.py``: X, dY and Y stay NCHW; the filter is
+re-staged per call by the engines' own NCHW transposes, see
+``ConvNchwNativeGeometry.hpp``, unless the instance reads it as is: ``w_kcyx``,
+or a layout that needs no transpose and no channel padding) and the flex
+families (``direct_fwd_flex_mfma`` / ``direct_dgrad_flex_mfma``, rocKE's NHWC
+flattened-pixel MFMA kernels, which the engines run between their NCHW
+transposes, or on an NHWC graph's own tensors; see ``ConvFlexGeometry.hpp``).
 
 One instance is one rocKE direct ``KernelIdentity``. Its descriptor carries the
 identity's label as ``instance_id``; the label is the whole build recipe, so
@@ -22,9 +27,11 @@ features.
 * :func:`build_gfx950_conv_nchw_native_aot` -- the kernel of the instance:
   ``direct_kernel_for_job`` of its identity's job, as rocKE's AOT cache builds it.
 * :func:`build_gfx950_conv_nchw_native_aot_split_reduce` -- the second launch
-  of a split-C forward instance (rocKE's ``direct_split_reduce`` for the
-  instance's dtype and ``split_c``), also of the stride-1 dgrad through the
-  forward kernel.
+  of a split-C instance (rocKE's ``direct_split_reduce`` for the instance's
+  dtype and ``split_c``): native forward, the stride-1 dgrad through the
+  forward kernel, flex forward and flex dgrad.
+* :func:`build_gfx950_conv_nchw_native_aot_flex_transpose` -- the first launch
+  of a flex dgrad instance that reads the transposed filter (no ``wt``).
 * wgrad: :func:`build_gfx950_conv_nchw_native_aot_subsample2` (the first launch
   of a ``pw:`` / ``pwf:`` 1x1 stride-2 wgrad: ``Xs = X[:, :, ::2, ::2]``, then the
   label's 1x1 stride-1 kernel over the subsampled image),
@@ -75,6 +82,26 @@ _DTYPES = ("fp16", "bf16")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 #: ``layout`` of a native-NCHW instance.
 NATIVE_LAYOUT = "NCHW"
+#: The ``kernel_family`` value of a flex instance (layout NCHW too): rocKE's NHWC
+#: flattened-pixel MFMA kernel, run by the engines between their NCHW transposes
+#: (``ConvFlexGeometry.hpp``). The generic direct label family shares the value
+#: (``convolution_direct_label.KERNEL_FAMILY_DIRECT_LABEL``, layout NHWC): the engines
+#: tell the two apart by ``layout``.
+KERNEL_FAMILY_FLEX = 3
+#: Packaged flex algorithms, by the cache direction of their identity (the dgrad
+#: engine also runs a forward one with ``wt``: the stride-1 dgrad as a forward
+#: over dY reading the dgrad's own filter).
+FLEX_ALGORITHMS = {
+    "direct_fwd": ("direct_fwd_flex_mfma",),
+    "direct_dgrad": ("direct_dgrad_flex_mfma",),
+}
+
+
+def is_flex_algorithm(algorithm: str) -> bool:
+    """Whether ``algorithm`` is a packaged flex family (:data:`FLEX_ALGORITHMS`)."""
+    return any(algorithm in algs for algs in FLEX_ALGORITHMS.values())
+
+
 #: Packaged native algorithms, by the cache direction of their identity.
 NATIVE_ALGORITHMS = {
     "direct_fwd": (
@@ -94,6 +121,11 @@ NATIVE_ALGORITHMS = {
         "direct_nchw_patch_wgrad",
     ),
 }
+
+#: The cache directions whose native families stay gfx950 only (``ARCHES`` names
+#: the archs of the forward and dgrad families; the flex families are gfx950 only
+#: too): ``_NCHW_ARCH_PORTED`` in direct_aot_jobs.py.
+_ARCH_ONLY_DIRECTIONS = ("direct_wgrad",)
 
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
@@ -191,10 +223,22 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         )
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
-    if identity.algorithm not in NATIVE_ALGORITHMS.get(identity.direction, ()):
+    if identity.algorithm not in NATIVE_ALGORITHMS.get(
+        identity.direction, ()
+    ) + FLEX_ALGORITHMS.get(identity.direction, ()):
         return (
             f"{identity.direction}/{identity.algorithm} is not a packaged native family"
         )
+    if arch != _ARCH and (
+        identity.direction in _ARCH_ONLY_DIRECTIONS
+        or is_flex_algorithm(identity.algorithm)
+    ):
+        # The gfx942 grid ports the native forward and dgrad families only; its
+        # engines decode no wgrad or flex label (ConvWgradAotNative.cpp,
+        # ConvFlexGeometry.hpp are gfx950 only).
+        return f"{identity.algorithm} instances are packaged for {_ARCH} only"
+    if recipe and is_flex_algorithm(identity.algorithm):
+        return "a flex instance runs no recipe"
     if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
         return "mixed operand dtypes"
     if identity.dtype_a not in _DTYPES:
@@ -234,7 +278,11 @@ def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
     if why is not None:
         return why
     identity = spec.identity()
-    family = KERNEL_FAMILY_NATIVE_NCHW
+    family = (
+        KERNEL_FAMILY_FLEX
+        if is_flex_algorithm(identity.algorithm)
+        else KERNEL_FAMILY_NATIVE_NCHW
+    )
     if spec.layout != NATIVE_LAYOUT or spec.kernel_family != family:
         return (
             f"layout {spec.layout!r} / kernel_family {spec.kernel_family} is not "
@@ -293,14 +341,20 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for
     :func:`build_gfx950_conv_nchw_native_aot_split_reduce`: a packageable
-    split-C forward instance (native forward or the dgrad through it)."""
+    split-C instance (native forward or the dgrad through it, flex forward or
+    flex dgrad)."""
     why = _spec_reason(spec, arch)
     if why:
         return False, why
     if spec.recipe:
         return False, f"a {spec.recipe}: instance has no split-C reduction"
-    if spec.identity().algorithm not in ("direct_nchw_fwd", "direct_nchw_dgrad_fprop"):
-        return False, "only a native forward kernel has a split-C reduction"
+    if spec.identity().algorithm not in (
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad_fprop",
+        "direct_fwd_flex_mfma",
+        "direct_dgrad_flex_mfma",
+    ):
+        return False, "only a native forward or a flex kernel has a split-C reduction"
     if spec.split_c < 2:
         return False, "only a split-C instance has a split reduction"
     return True, "ok"
@@ -602,6 +656,70 @@ def build_gfx950_conv_nchw_native_aot_wgrad_cast(
     if not ok:
         raise ValueError(f"invalid native-NCHW two-stage wgrad instance: {why}")
     identity = wgrad_cast_identity(spec)
+    kernel, _meta = direct_kernel_for_job(
+        direct_job_for_identity(identity), arch, identity.dtype_a
+    )
+    return kernel
+
+
+# ---------------------------------------------------------------------------
+# Flex dgrad helpers
+# ---------------------------------------------------------------------------
+
+
+def flex_transpose_identity(spec: Gfx950ConvNchwNativeAotSpec) -> KernelIdentity:
+    """The runtime-channel filter transpose a flex dgrad instance without ``wt``
+    launches first (``_dgrad_flex_plan`` / ``dgrad_via_fwd_plans`` in
+    ``benchmarks/common/direct_kernel_sweep.py``, the tiled form): the flipped,
+    C/K-swapped filter its kernel reads. It bakes the filter alone."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_aot_jobs import _helper_identity, dgrad_transpose_rtc_caps
+    from kernels.conv.direct_variants import DIRECT_DGRAD_TRANSPOSE_RTC
+
+    identity = spec.identity()
+    caps = dgrad_transpose_rtc_caps(
+        SimpleNamespace(KH=identity.filter_h, KW=identity.filter_w)
+    )
+    return _helper_identity(
+        identity.arch,
+        64,
+        DIRECT_DGRAD_TRANSPOSE_RTC,
+        caps,
+        {"tiled": True},
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_flex_transpose`: a flex instance
+    that reads the transposed filter (no ``wt``).
+
+    It accepts a forward flex label too: whether the transpose runs depends on
+    the engine, not the instance. The dgrad engine runs a forward flex label
+    without ``wt`` as the stride-1 dgrad over dY after the transpose; the forward
+    engine reads the forward filter and its packs list no transpose launch
+    (``make_conv_flex_kdp.py`` adds one for ``--direction dgrad`` only)."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if not is_flex_algorithm(spec.identity().algorithm) or spec.knobs().get("wt"):
+        return False, "only a flex instance without wt reads the transposed filter"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``transpose`` launch of a flex dgrad instance without ``wt``."""
+    ok, why = supports_gfx950_conv_nchw_native_aot_flex_transpose(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid flex transpose instance: {why}")
+    identity = flex_transpose_identity(spec)
     kernel, _meta = direct_kernel_for_job(
         direct_job_for_identity(identity), arch, identity.dtype_a
     )

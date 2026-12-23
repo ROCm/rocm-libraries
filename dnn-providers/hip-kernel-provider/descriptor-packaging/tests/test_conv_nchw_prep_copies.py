@@ -13,7 +13,8 @@ bundle without the pack (gfx1250) keeps its separate transposes.
 
 `ConvNchwTail.cpp` folds the fp32 partial sums of an NHWC output, casts them and
 stores them transposed into the graph's NCHW tensor in one launch (a forward
-split-C fold, a two-stage wgrad cast); the fwd and wgrad bundles ship it.
+split-C fold, a two-stage wgrad cast, a dgrad split-C fold); the fwd and wgrad
+bundles ship it, and so does the gfx950 dgrad bundle.
 """
 
 import json
@@ -98,6 +99,7 @@ def test_the_bundles_without_the_prep_pack_ship_none_of_its_files():
 
 _TAIL_BUNDLES = (
     "gfx950_conv_fwd_aot",
+    "gfx950_conv_dgrad_aot",
     "gfx950_conv_wgrad_aot",
     "gfx942_conv_fwd_aot",
     "gfx942_conv_wgrad_aot",

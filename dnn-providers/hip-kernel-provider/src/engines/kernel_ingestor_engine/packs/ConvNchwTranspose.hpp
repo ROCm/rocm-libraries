@@ -88,6 +88,12 @@ struct Operand
     int64_t channels;
     int64_t spatial;
     int64_t bytes;
+    /// A dgrad filter whose NHWC copy is the filter of the forward problem over dY (taps
+    /// reversed, channels swapped: prep::Kind::FLIP_SWAP) instead of the plain transpose.
+    bool flipFilter = false;
+    /// With flipFilter: the graph's filter is NHWC (KYXC), so the NHWC copy is made from it
+    /// (an NCHW operand's copy is made from KCYX); the one operand of an NHWC graph staged.
+    bool flipFromNhwc = false;
 
     /// The transpose between the graph's NCHW tensor and its NHWC copy: NCHW to NHWC for
     /// an input, NHWC to NCHW for an output.
@@ -106,6 +112,11 @@ struct StagedOperand
     Transpose transpose;
     int64_t offset;
     int64_t bytes;
+    /// The copy is the flipped, channel-swapped filter (Operand::flipFilter); only the
+    /// merged ConvNchwPrep launch makes it.
+    bool flip = false;
+    /// With flip: the source filter is NHWC (KYXC).
+    bool flipFromNhwc = false;
 };
 
 /// The NHWC copies of a convolution's NCHW operands. The convolution's own workspace keeps
@@ -137,12 +148,18 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
     for(size_t i = 0; i < operands.size(); ++i)
     {
         const auto& operand = operands[i];
-        if(operand.layout != Layout::NCHW)
+        if(operand.layout != Layout::NCHW && !operand.flipFromNhwc)
         {
             continue;
         }
         const auto offset = alignStaging(end);
-        staging.operands.push_back({i, operand.input, operand.transpose(), offset, operand.bytes});
+        staging.operands.push_back({i,
+                                    operand.input,
+                                    operand.transpose(),
+                                    offset,
+                                    operand.bytes,
+                                    operand.flipFilter,
+                                    operand.flipFromNhwc});
         end = offset + operand.bytes;
     }
     staging.workspaceBytes = end;
@@ -544,6 +561,12 @@ inline std::optional<std::vector<Variant>>
     std::vector<Variant> chosen;
     for(const auto& operand : staging.operands)
     {
+        if(operand.flip)
+        {
+            // No transpose kernel: ConvNchwPrep makes the copy (placeholder, never launched).
+            chosen.push_back(Variant{Shape::TILE, 1});
+            continue;
+        }
         const auto variant = selectVariant(operand.transpose, available);
         if(!variant)
         {
@@ -594,6 +617,10 @@ inline std::vector<PreparedTranspose>
     for(size_t i = 0; i < staging.operands.size(); ++i)
     {
         const auto& operand = staging.operands[i];
+        if(operand.flip)
+        {
+            continue;
+        }
         const auto& variant = (*variants)[i];
         const auto kernel
             = transposeRegistry().find(TransposeKey{std::string(engine), archive, variant});
@@ -673,6 +700,29 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             continue;
         }
+        if(operand.flip)
+        {
+            const auto& f = operand.transpose;
+            constexpr int64_t PER_BLOCK = int64_t{prep::BLOCK_THREADS} * 8;
+            const auto total = f.batch * f.rows * f.cols;
+            if(total < 1 || total > I32_MAX || f.batch > I32_MAX || f.rows > I32_MAX
+               || f.cols > I32_MAX)
+            {
+                return std::nullopt;
+            }
+            auto* task = add(prep::Kind::FLIP_SWAP,
+                             std::clamp<int64_t>((total + PER_BLOCK - 1) / PER_BLOCK, 1, 4096));
+            if(task == nullptr)
+            {
+                return std::nullopt;
+            }
+            task->batch = static_cast<int32_t>(f.batch);
+            task->rows = static_cast<int32_t>(f.rows);
+            task->cols = static_cast<int32_t>(f.cols);
+            task->variant = operand.flipFromNhwc ? 1 : 0;
+            plan.transposes.push_back(operand);
+            continue;
+        }
         // The tall 16-byte tile is no task shape of ConvNchwPrep: the square one instead.
         const auto variant
             = variants[i].shape == SHAPE_TILE_U_TALL ? Variant{SHAPE_TILE_U, 8} : variants[i];
@@ -727,7 +777,10 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         std::copy(table.begin(), table.end(), plan.args.words);
         plan.tableTask = count - 1;
     }
-    if(count < 2)
+    // An NHWC graph's only task is its filter's flipped copy: nothing to merge, one launch.
+    const bool nhwcFlipOnly
+        = count == 1 && !plan.transposes.empty() && plan.transposes[0].flipFromNhwc;
+    if(count < 2 && !nhwcFlipOnly)
     {
         return std::nullopt;
     }
@@ -741,6 +794,13 @@ struct PreparedPrep
     IngestorKernelCode code;
     PrepPlan plan;
 };
+
+/// Whether @p engine can make a flipped filter copy in @p archive: it ships ConvNchwPrep
+/// there (the copy has no separate launch).
+inline bool flipFilterServed(std::string_view engine, const std::string& archive)
+{
+    return prepRegistry().find(BundleKey{std::string(engine), archive}).has_value();
+}
 
 /// The prepared ConvNchwPrep launch of @p staging's inputs, a zero fill of @p zeroBytes
 /// and @p table, when @p engine ships ConvNchwPrep in @p archive and planPrep merges them;
@@ -837,6 +897,33 @@ inline std::optional<TailSource> wgradFoldTailSource(
         return std::nullopt;
     }
     return TailSource{replicas, wgM * wgN, wgM, replicas * wgM * wgN, wgN, bf16};
+}
+
+/// The fp32 partial sums of a split-C fold into a staged NHWC output, as ConvNchwTail reads
+/// them: @p splitBytes of whole [slabs][output elements] fp32 slabs. Served only when
+/// @p staging holds the output (operand 2) as an output copy and the bytes are a whole,
+/// nonzero number of its slabs; nullopt otherwise (the plan keeps its fold and the output's
+/// transpose). The dgrad engine's split-C flex kernels fold through it.
+inline std::optional<TailSource>
+    splitFoldTailSource(const Staging& staging, int64_t splitBytes, bool bf16)
+{
+    const auto* output = staging.find(2);
+    if(output == nullptr || output->input)
+    {
+        return std::nullopt;
+    }
+    const auto& t = output->transpose;
+    const int64_t elems = t.batch * t.rows * t.cols;
+    if(elems < 1 || splitBytes < elems * 4 || splitBytes % (elems * 4) != 0)
+    {
+        return std::nullopt;
+    }
+    return TailSource{splitBytes / (elems * 4),
+                      elems,
+                      std::numeric_limits<int32_t>::max(),
+                      0,
+                      t.rows * t.cols,
+                      bf16};
 }
 
 /// A ConvNchwTail launch's arguments but the pointers, its grid and the operand it writes.
