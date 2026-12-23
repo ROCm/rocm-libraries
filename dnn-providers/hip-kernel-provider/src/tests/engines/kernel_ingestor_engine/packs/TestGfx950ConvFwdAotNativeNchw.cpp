@@ -330,13 +330,41 @@ TEST(TestGfx950ConvFwdAotNativeNchw, PwKernelsRouteToTheirOwnHandler)
     const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
     ASSERT_TRUE(bound);
     ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
+    // A 1x1 KCYX filter is KRSC already, and C 64 needs no padding: Xs alone.
     constexpr size_t XS_BYTES = 2U * 2 * 64 * 16 * 16;
-    EXPECT_GE(pw->workspaceBytes(fixture.context(), *bound, kernel), XS_BYTES);
+    EXPECT_EQ(pw->workspaceBytes(fixture.context(), *bound, kernel), XS_BYTES);
     EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
     EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
     expectContractRefusal(single, fixture, *bound, kernel);
     expectContractRefusal(split, fixture, *bound, kernel);
     expectReachesCodeLoading(*pw, fixture, *bound, kernel);
+}
+
+/// A pw: kernel padding C to 8 (c_mask) over a flat W that is no multiple of 8 (w_tail).
+const std::string PW_C_MASK
+    = "pw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-"
+      "lds_pad=0-stage_group=4-tile_k=32-w_tail=true-waves_m=1-waves_n=4-wave64-gfx950-llvm24";
+
+// A pw: kernel's filter staging follows Xs at the next 256-byte boundary: on 1 x 3 x 10x10
+// (Xs 1 x 3 x 5x5: 150 bytes, no multiple of 16) the filter, C padded from 3 to 8, starts at
+// 256 (2 * 64 * 8 = 1024 bytes).
+TEST(TestGfx950ConvFwdAotNativeNchw, PwFilterStagingFollowsAnUnalignedXs)
+{
+    const std::string archive = "test_gfx950_conv_fwd_native_pw_c_mask.kpack";
+    fileTransposes(archive);
+    const auto* pw = DispatchRegistry<Handle>::tryResolve(PW_DISPATCH);
+    ASSERT_NE(pw, nullptr) << PW_DISPATCH << " is not registered";
+    auto kernel = nativeKernel(PW_C_MASK, archive);
+    kernel.sources = {{"subsample", kernel.source}, {"conv", kernel.source}};
+    auto shape = denseShape(3, 64, 10, 10, 2);
+    shape.n = 1;
+    shape.y = shape.x = 1;
+    shape.pH = shape.pW = 0;
+    const auto fixture = fixtureOf(shape);
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
+    EXPECT_EQ(pw->workspaceBytes(fixture.context(), *bound, kernel), 256U + 2U * 64 * 8);
 }
 
 /// A label-carried implicit-GEMM fwd instance whose label carries @p tags (e.g.
