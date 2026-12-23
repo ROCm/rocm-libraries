@@ -7,14 +7,20 @@
 #include "bunnies_cdna4.hpp"
 #include "conv_kernel.h"
 #include "direct_conv_kernel.h"
+#include "direction_view.h"
+#include "layer_work.h"
 #include "mathutil.h"
 #include "launch_params.h"
+#include "../../mfma_flops.h"
+#include "../../resident_waves.h"
 #include "types.h"
 #include "hipconv/conv_params.hpp"
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 #include <limits>
@@ -260,11 +266,22 @@ conv2d_direct_cdna4_nhwc_impl(const ToType<cfg.type>* __restrict__ in,
 
     using weights_swizzle_t = std::
         conditional_t<is_dgrad, WeightsSwizzleDgrad<tile_size_k_part>, Swizzle<cfg.tile_size_c>>;
-    auto weights_ptr  = wei + tile_k * wei_stride.k + tile_g * wei_stride.g;
-    auto weights_buf  = arch::make_buffer(weights_ptr, wei_stride.g);
-    auto weights_view = bn::make_view<4>(0,
-                                         {k_per_group - tile_k, 3, 3, c_per_group},
-                                         {wei_stride.k, wei_stride.r, wei_stride.s, wei_stride.c});
+    auto weights_ptr = wei + tile_k * wei_stride.k + tile_g * wei_stride.g;
+    auto weights_buf = arch::make_buffer(weights_ptr, wei_stride.g);
+    // A byte offset no buffer holds. The range check compares voffset + soffset against
+    // NUM_RECORDS without wrapping, so the largest unsigned offset is past the end of every
+    // buffer: its load reads zero and its store is dropped. The offset maps below use it to null a
+    // lane rather than branch.
+    constexpr uint32_t OOB = ~uint32_t{0};
+
+    // Unsigned, as the buffer offsets below are (see out_view).
+    auto weights_view = bn::make_view<4, uint32_t>(
+        0u,
+        {static_cast<uint32_t>(k_per_group - tile_k), 3u, 3u, static_cast<uint32_t>(c_per_group)},
+        {static_cast<uint32_t>(wei_stride.k),
+         static_cast<uint32_t>(wei_stride.r),
+         static_cast<uint32_t>(wei_stride.s),
+         static_cast<uint32_t>(wei_stride.c)});
     constexpr auto weights_load_config =
         bn::buffer_load_to_lds_config{.rows           = tile_size_k_part,
                                       .cols           = cfg.tile_size_c,
@@ -280,17 +297,17 @@ conv2d_direct_cdna4_nhwc_impl(const ToType<cfg.type>* __restrict__ in,
             return {r, s};
         }();
         const auto k0           = tile_size_k_part * k_part;
-        auto const vsoffset_map = [&](auto kk, auto cc) -> std::array<int, 2> {
-            constexpr int scale_factor = sizeof(conv_dtype);
-            auto v_offset              = weights_view(kk, 0, 0, cc) * scale_factor;
-            const auto s_offset        = weights_view(k0, rp, sp, c) * scale_factor;
-            if(k0 + kk >= weights_view.shape[0])
+        auto const vsoffset_map = [&](auto kk, auto cc) -> std::array<uint32_t, 2> {
+            constexpr uint32_t scale_factor = sizeof(conv_dtype);
+            auto v_offset                   = weights_view(kk, 0, 0, cc) * scale_factor;
+            const auto s_offset             = weights_view(k0, rp, sp, c) * scale_factor;
+            if(static_cast<uint32_t>(k0 + kk) >= weights_view.shape[0])
             {
-                v_offset = -1;
+                v_offset = OOB;
             }
             if(cc + c >= c_per_group)
             {
-                v_offset = -1;
+                v_offset = OOB;
             }
             return {v_offset, s_offset};
         };
@@ -584,23 +601,34 @@ conv2d_direct_cdna4_nhwc_impl(const ToType<cfg.type>* __restrict__ in,
                    tile_g * out_stride_g + tile_k;
     auto out_buf = arch::make_buffer(out_ptr, std::min(N - tile_n, cfg.tile_size_n) * out_stride_n);
     // Safe to narrow out_stride_n as we reject if out_stride_n is larger than 32 bit
-    auto out_view =
-        bn::make_view<4>(0,
-                         {N - tile_n, ho - tile_h, wo - tile_w, k_per_group - tile_k},
-                         {static_cast<int>(out_stride_n), out_stride_h, out_stride_w, 1});
+    //
+    // The view indexes in uint32_t because the offset it produces is a byte offset for the store,
+    // which the buffer instructions read as unsigned 32-bit. An output of 2^32 elements puts both
+    // the element offset and its scale to bytes past 2^31, where an int overflows. Every index
+    // below is non-negative, so comparing them against shape as unsigned is exact.
+    auto out_view = bn::make_view<4, uint32_t>(0u,
+                                               {static_cast<uint32_t>(N - tile_n),
+                                                static_cast<uint32_t>(ho - tile_h),
+                                                static_cast<uint32_t>(wo - tile_w),
+                                                static_cast<uint32_t>(k_per_group - tile_k)},
+                                               {static_cast<uint32_t>(out_stride_n),
+                                                static_cast<uint32_t>(out_stride_h),
+                                                static_cast<uint32_t>(out_stride_w),
+                                                1u});
 
-    auto const out_vsoffset_map = [&](int m, int k) -> std::array<int, 2> {
-        constexpr int scale_factor = sizeof(conv_dtype);
-        const int w                = m % cfg.tile_size_w;
-        const int h                = m / cfg.tile_size_w % cfg.tile_size_h;
-        const int n                = m / (cfg.tile_size_w * cfg.tile_size_h);
-        int voffset                = out_view(n, h, w, k) * scale_factor;
+    auto const out_vsoffset_map = [&](int m, int k) -> std::array<uint32_t, 2> {
+        constexpr uint32_t scale_factor = sizeof(conv_dtype);
+        const uint32_t w                = m % cfg.tile_size_w;
+        const uint32_t h                = m / cfg.tile_size_w % cfg.tile_size_h;
+        const uint32_t n                = m / (cfg.tile_size_w * cfg.tile_size_h);
+        uint32_t voffset                = out_view(n, h, w, k) * scale_factor;
         // No need to check for n, buffer_store will handle OOB
-        if(h >= out_view.shape[1] || w >= out_view.shape[2] || k >= out_view.shape[3])
+        if(h >= out_view.shape[1] || w >= out_view.shape[2] ||
+           static_cast<uint32_t>(k) >= out_view.shape[3])
         {
-            voffset = -1;
+            voffset = OOB;
         }
-        return {voffset, 0};
+        return {voffset, 0u};
     };
 
     bn::buffer_store_from_lds<arch,
@@ -635,29 +663,25 @@ __launch_bounds__(cfg.tiles() * arch::wave_size, 2) __global__
                                   int py,
                                   int px)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16))
-    {
-        conv2d_direct_cdna4_nhwc_impl<cfg>(in,
-                                           wei,
-                                           alpha,
-                                           beta,
-                                           out,
-                                           N,
-                                           groups,
-                                           c_per_group,
-                                           k_per_group,
-                                           hi,
-                                           wi,
-                                           ho,
-                                           wo,
-                                           sy,
-                                           sx,
-                                           dy,
-                                           dx,
-                                           py,
-                                           px);
-    }
+    conv2d_direct_cdna4_nhwc_impl<cfg>(in,
+                                       wei,
+                                       alpha,
+                                       beta,
+                                       out,
+                                       N,
+                                       groups,
+                                       c_per_group,
+                                       k_per_group,
+                                       hi,
+                                       wi,
+                                       ho,
+                                       wo,
+                                       sy,
+                                       sx,
+                                       dy,
+                                       dx,
+                                       py,
+                                       px);
 }
 
 template <Config cfg>
@@ -670,32 +694,8 @@ void launch_impl(const LaunchParams& lp,
                  void* /*workspace*/,
                  hipStream_t stream)
 {
-    using dtype = ToType<cfg.type>;
-    const auto [gc, gk, h, w, p, q, pad_h, pad_w] =
-        [](const hipconv::ConvParams& par) -> std::array<int, 8> {
-        if(par.direction == hipconv::Direction::Dgrad)
-        {
-            return {par.filters_per_group(),
-                    par.channels_per_group(),
-                    par.p,
-                    par.q,
-                    par.h,
-                    par.w,
-                    (par.kh - 1) * par.dilation_h - par.pad_h,
-                    (par.kw - 1) * par.dilation_w - par.pad_w};
-        }
-        else
-        {
-            return {par.channels_per_group(),
-                    par.filters_per_group(),
-                    par.h,
-                    par.w,
-                    par.p,
-                    par.q,
-                    par.pad_h,
-                    par.pad_w};
-        }
-    }(par);
+    using dtype           = ToType<cfg.type>;
+    const DirectionView v = direction_view<cfg.direction>(par);
 
     conv2d_direct_nhwc_cdna4<cfg><<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
         static_cast<const dtype*>(in),
@@ -705,18 +705,25 @@ void launch_impl(const LaunchParams& lp,
         static_cast<dtype*>(out),
         par.n,
         par.groups,
-        gc,
-        gk,
-        h,
-        w,
-        p,
-        q,
+        v.in_channels,
+        v.out_channels,
+        v.h,
+        v.w,
+        v.p,
+        v.q,
         par.stride_h,
         par.stride_w,
         par.dilation_h,
         par.dilation_w,
-        pad_h,
-        pad_w);
+        v.pad_h,
+        v.pad_w);
+}
+
+// The kernel launch_impl<cfg> launches.
+template <Config cfg>
+KernelHandles kernel_handles(const hipconv::Device&, const hipconv::ConvParams&)
+{
+    return {.main = kernel_handle(conv2d_direct_nhwc_cdna4<cfg>)};
 }
 
 class Direct_F16_ConvKernel : public DirectConvKernel
@@ -743,21 +750,22 @@ public:
     bool is_valid_config(const hipconv::Device& /*dev*/,
                          const hipconv::ConvParams& par) const override
     {
-        const auto [p, q, h, w, gk, gc] = problem_shape(par);
+        const DirectionView v = direction_view(par);
 
         const int64_t in_size_per_batch =
-            sizeof_data_type(par.input_type) * h * w * par.groups * gc;
+            sizeof_data_type(par.input_type) * v.h * v.w * par.groups * v.in_channels;
         const int64_t out_size_per_batch =
-            sizeof_data_type(par.output_type) * p * q * par.groups * gk;
-        const int64_t weights_size_per_group =
-            static_cast<int64_t>(gk) * par.kh * par.kw * gc * sizeof_data_type(par.weight_type);
-        // We have ">=" in the following because num_records = all 1's disables OOB check
+            sizeof_data_type(par.output_type) * v.p * v.q * par.groups * v.out_channels;
+        const int64_t weights_size_per_group = static_cast<int64_t>(v.out_channels) * par.kh *
+                                               par.kw * v.in_channels *
+                                               sizeof_data_type(par.weight_type);
+        // num_records is 32 bits: a window holds at most 0xFFFFFFFF bytes.
         constexpr int64_t record_limit = (int64_t{1} << 32) - 1;
-        if(in_size_per_batch * cfg_.tile_size_n >= record_limit)
+        if(in_size_per_batch * cfg_.tile_size_n > record_limit)
             return false;
-        if(out_size_per_batch * cfg_.tile_size_n >= record_limit)
+        if(out_size_per_batch * cfg_.tile_size_n > record_limit)
             return false;
-        if(weights_size_per_group >= record_limit)
+        if(weights_size_per_group > record_limit)
             return false;
 
         if(par.direction != cfg_.direction)
@@ -772,16 +780,38 @@ public:
         return block_count(par) * cfg_.tiles() * arch::wave_size <= UINT32_MAX;
     }
 
-    auto get_weighted_throughput_index(const hipconv::Device& /*dev*/,
-                                       const hipconv::ConvParams& par) const -> float override
+    // Returns the launch cost for one pass of one tile per workgroup.
+    // Each C(tile_size_c) step of a tile reads its input window and its K tile's weights.
+    LaunchCost get_launch_cost(const hipconv::Device& dev,
+                               const hipconv::ConvParams& par) const override
     {
-        const auto [p, q, h, w, gk, gc] = problem_shape(par);
+        const DirectionView v = direction_view(par);
+        const LaunchParams lp = get_launch_params(dev, par);
+        const double c_steps  = divup(v.in_channels, cfg_.tile_size_c);
+        const double tile_pixels =
+            static_cast<double>(cfg_.tile_size_n) * cfg_.tile_size_h * cfg_.tile_size_w;
+        const double elem = sizeof_data_type(par.input_type);
 
-        auto const throughput_factor = [](int size, int tile_size) -> float {
-            return static_cast<float>(size) / make_divisible(size, tile_size);
-        };
-        return throughput_factor(par.n, cfg_.tile_size_n) * throughput_factor(p, cfg_.tile_size_h) *
-               throughput_factor(q, cfg_.tile_size_w) * throughput_factor(gk, cfg_.tile_size_k);
+        // In-bounds rows and columns of X, or of dY in dgrad, summed over the tiles.
+        const double rows = tiled_window_inputs(v.p, cfg_.tile_size_h, par.kh, v.pad_h, v.h);
+        const double cols = tiled_window_inputs(v.q, cfg_.tile_size_w, par.kw, v.pad_w, v.w);
+        const Blocks b    = blocks(par);
+        const double input_reads =
+            static_cast<double>(b.k) * par.groups * par.n * rows * cols * v.in_channels * elem;
+        const double weight_reads = static_cast<double>(b.spatial) * par.groups *
+                                    static_cast<double>(v.out_channels) * par.kh * par.kw *
+                                    v.in_channels * elem;
+        const double flops = 2.0 * lp.grid.x * tile_pixels * cfg_.tile_size_k * c_steps *
+                             cfg_.tile_size_c * par.kh * par.kw;
+
+        PassCost conv = conv_pass(lp, resources_of(launched_kernels(dev, par).main), dev.cu_count);
+        conv.matrix_flops  = flops;
+        conv.matrix_cycles = mfma_cycles(flops, MFMA_16X16X32);
+        conv.bytes_read    = input_reads + weight_reads;
+        conv.bytes_written = result_bytes(par);
+        LaunchCost cost;
+        cost.add(conv);
+        return cost;
     }
 
     LaunchParams get_launch_params(const hipconv::Device& /*dev*/,
@@ -794,28 +824,26 @@ public:
     }
 
 private:
-    int64_t block_count(const hipconv::ConvParams& par) const
+    // Tiles of one group's output channels, and of the batch and output plane.
+    struct Blocks
     {
-        auto [gk, p, q] = [](const hipconv::ConvParams& par) -> std::array<int, 3> {
-            if(par.direction == hipconv::Direction::Dgrad)
-            {
-                return {par.channels_per_group(), par.h, par.w};
-            }
-            return {par.filters_per_group(), par.p, par.q};
-        }(par);
-        const auto blocks = [](int64_t size, int64_t tile) { return (size + tile - 1) / tile; };
-        return blocks(gk, cfg_.tile_size_k) * par.groups * blocks(q, cfg_.tile_size_w) *
-               blocks(p, cfg_.tile_size_h) * blocks(par.n, cfg_.tile_size_n);
+        int64_t k;
+        int64_t spatial;
+    };
+
+    Blocks blocks(const hipconv::ConvParams& par) const
+    {
+        const DirectionView v = direction_view(par);
+        const auto tiles      = [](int64_t size, int64_t tile) { return (size + tile - 1) / tile; };
+        return {tiles(v.out_channels, cfg_.tile_size_k),
+                tiles(v.q, cfg_.tile_size_w) * tiles(v.p, cfg_.tile_size_h) *
+                    tiles(par.n, cfg_.tile_size_n)};
     }
 
-    static auto problem_shape(const hipconv::ConvParams& par) -> std::array<int, 6>
+    int64_t block_count(const hipconv::ConvParams& par) const
     {
-        const bool is_dgrad = par.direction == hipconv::Direction::Dgrad;
-        const auto gc       = par.channels_per_group();
-        const auto gk       = par.filters_per_group();
-        if(is_dgrad)
-            return {par.h, par.w, par.p, par.q, gc, gk};
-        return {par.p, par.q, par.h, par.w, gk, gc};
+        const Blocks b = blocks(par);
+        return b.k * par.groups * b.spatial;
     }
 
     const Config& cfg_;
