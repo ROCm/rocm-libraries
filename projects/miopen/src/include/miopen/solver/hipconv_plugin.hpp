@@ -31,6 +31,8 @@ public:
 
     std::string_view ConfigVersion() const;
     std::optional<hipconv::ArchHandle> ResolveArch(const std::string& name) const;
+    /// Whether the plugin holds device code that HIP device `hip_device` can load.
+    bool HasDeviceCode(int hip_device) const;
     hipconv::ConvParams Unfolded(const hipconv::ConvParams& par) const;
     std::vector<hipconv::ConvKernelHandle> GetValidConfigs(const hipconv::Device& device,
                                                            const hipconv::ConvParams& par,
@@ -78,6 +80,7 @@ private:
     std::string config_version;
     decltype(&hipconv_plugin_last_error) last_error                 = nullptr;
     decltype(&hipconv_plugin_resolve_arch) resolve_arch             = nullptr;
+    decltype(&hipconv_plugin_has_device_code) has_device_code       = nullptr;
     decltype(&hipconv_plugin_unfold) unfold                         = nullptr;
     decltype(&hipconv_plugin_get_valid_configs) get_valid_configs   = nullptr;
     decltype(&hipconv_plugin_find_config) find_config               = nullptr;
