@@ -220,7 +220,13 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ExpandPointerSwap: [false]
         - GroupLoadStore: [False]
-        - ClusterDim: [[1, 1],[2, 2],[4,4]]
+        # ClusterAIDMapping -2: the cluster remap in a kernel whose PrefetchGL2 / LDS address setup follows the first TDM load
+        - Groups:
+          - - {ClusterDim: [1, 1], ClusterAIDMapping: -1}
+            - {ClusterDim: [2, 2], ClusterAIDMapping: -1}
+            - {ClusterDim: [2, 2], ClusterAIDMapping: -2}
+            - {ClusterDim: [4, 4], ClusterAIDMapping: -1}
+            - {ClusterDim: [4, 4], ClusterAIDMapping: -2}
         - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
@@ -230,6 +236,9 @@ BenchmarkProblems:
           - Exact: [768, 1280, 1, 2304]
           - Exact: [1280, 768, 1, 2304]
           - Exact: [800, 992, 1, 1056]
+          # whole clusters, a multiple of 8 of them (2x2: 16 / 32, 4x4: 4 / 8): the -2 remap runs instead of being skipped
+          - Exact: [2048, 2048, 1, 2304]
+          - Exact: [4096, 2048, 1, 512]
         - ActivationArgs:
           - [Enum: none]
   -
