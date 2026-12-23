@@ -3,24 +3,27 @@
 #include <array>
 
 using hipconv::ConvAlgorithm;
-using hipconv::ConvKernelSpan;
+using hipconv::ConvKernelGroup;
 using hipconv::ConvParams;
 
 // Symbols defined by autoshard
-extern const ConvKernelSpan direct_cdna5_kernels;
-extern const ConvKernelSpan direct_wgrad_cdna5_kernels;
+extern const ConvKernelGroup direct_cdna5_kernels;
+extern const ConvKernelGroup direct_wgrad_cdna5_kernels;
+extern const ConvKernelGroup stem_cdna5_kernels;
 
 namespace
 {
 
-bool is_applicable(const ConvParams& par)
+// Each kernel checks the dilation it supports itself.
+bool is_applicable(const ConvParams&)
 {
-    return par.dilation_h == 1 && par.dilation_w == 1;
+    return true;
 }
 
-constexpr std::array<const ConvKernelSpan*, 2> kernel_groups = {
+constexpr std::array<const ConvKernelGroup*, 3> kernel_groups = {
     &direct_cdna5_kernels,
     &direct_wgrad_cdna5_kernels,
+    &stem_cdna5_kernels,
 };
 
 } // namespace

@@ -94,7 +94,156 @@ rocke_status_t rocke_coalesced_tile_loader_from_tile(int tile_rows,
         out->vector_axis_row = false; /* vector_axis="col" default */
         out->has_inner_dim = false; /* inner_dim default None */
         out->inner_dim = 0;
+        out->has_col_xor = false; /* col_xor default None */
+        memset(out->col_xor, 0, sizeof(out->col_xor));
         out->elem_dtype = NULL; /* elem_dtype default F16 */
+    }
+    return ROCKE_OK;
+}
+
+rocke_status_t rocke_lds_col_xor_params(int tile_cols, int chunk, int out[4])
+{
+    int c;
+    int rows_per_cycle;
+    int row_shift;
+    int chunk_log2;
+
+    /* Python:
+     *   c = tile_cols // chunk
+     *   if chunk < 1 or chunk & (chunk - 1): raise ValueError
+     *   if c < 2 or tile_cols % chunk or c & (c - 1) or c > 16: raise ValueError
+     *   rows_per_cycle = max(1, 8 // c)
+     *   return rows_per_cycle.bit_length() - 1, c - 1, chunk.bit_length() - 1, 3
+     */
+    if(out == NULL || chunk < 1 || (chunk & (chunk - 1)) != 0 || tile_cols < 0)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    c = tile_cols / chunk;
+    if(c < 2 || tile_cols % chunk != 0 || (c & (c - 1)) != 0 || c > 16)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    rows_per_cycle = 8 / c > 1 ? 8 / c : 1;
+    row_shift = 0;
+    while((1 << (row_shift + 1)) <= rows_per_cycle)
+    {
+        ++row_shift;
+    }
+    chunk_log2 = 0;
+    while((1 << (chunk_log2 + 1)) <= chunk)
+    {
+        ++chunk_log2;
+    }
+    out[0] = row_shift;
+    out[1] = c - 1;
+    out[2] = chunk_log2;
+    out[3] = 3;
+    return ROCKE_OK;
+}
+
+rocke_value_t* rocke_swizzle_lds_col(rocke_ir_builder_t* b,
+                                     rocke_value_t* row,
+                                     rocke_value_t* col,
+                                     const int col_xor[4])
+{
+    rocke_value_t* r;
+    rocke_value_t* sel;
+    rocke_value_t* flip;
+    rocke_value_t* shifted;
+
+    if(b != NULL && b->status != ROCKE_OK)
+    {
+        return NULL;
+    }
+    if(col_xor == NULL)
+    {
+        return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "swizzle_lds_col: NULL col_xor");
+    }
+    /* Python (each const_i32 is created right before the op that takes it):
+     *   r = b.lshr(row, b.const_i32(row_shift)) if row_shift else row
+     *   sel = b.land(r, b.const_i32(chunk_mask))
+     *   flip = b.land(b.lshr(row, b.const_i32(flip_shift)), b.const_i32(1))
+     *   sel = b.xor(sel, flip)
+     *   return b.xor(col, b.shl(sel, b.const_i32(chunk_log2)))
+     */
+    r = row;
+    if(col_xor[0] != 0)
+    {
+        rocke_value_t* c_shift = rocke_b_const_i32(b, col_xor[0]);
+        r = rocke_b_lshr(b, row, c_shift);
+    }
+    {
+        rocke_value_t* c_mask = rocke_b_const_i32(b, col_xor[1]);
+        sel = rocke_b_land(b, r, c_mask);
+    }
+    {
+        rocke_value_t* c_flip = rocke_b_const_i32(b, col_xor[3]);
+        rocke_value_t* hi = rocke_b_lshr(b, row, c_flip);
+        rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+        flip = rocke_b_land(b, hi, c_one);
+    }
+    sel = rocke_b_xor(b, sel, flip);
+    {
+        rocke_value_t* c_log2 = rocke_b_const_i32(b, col_xor[2]);
+        shifted = rocke_b_shl(b, sel, c_log2);
+    }
+    return rocke_b_xor(b, col, shifted);
+}
+
+rocke_status_t rocke_coalesced_tile_loader_set_col_xor(rocke_coalesced_tile_loader_t* self,
+                                                       const int col_xor[4])
+{
+    int i;
+    int chunk;
+    int chunks;
+    long long group;
+
+    if(self == NULL || col_xor == NULL)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    /* Python __post_init__:
+     *   four non-negative ints;
+     *   row_shift <= 31, flip_shift <= 31, chunk_log2 <= 30 (i32 shifts);
+     *   chunk = 1 << chunk_log2; chunks = tile_cols // chunk
+     *   group = 1 << (chunk_mask | 1).bit_length()
+     *   tile_cols % chunk == 0, chunks >= group, chunks % group == 0;
+     *   vector_axis == "col" -> chunk % load_vec == 0. */
+    for(i = 0; i < 4; ++i)
+    {
+        if(col_xor[i] < 0)
+        {
+            return ROCKE_ERR_VALUE;
+        }
+    }
+    /* rocke_swizzle_lds_col shifts i32 values by these: 32 or more is poison. */
+    if(col_xor[0] > 31 || col_xor[3] > 31 || col_xor[2] > 30)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    /* The chunk index is XORed with values below `group` (chunk_mask and the
+     * flip bit), which permutes aligned groups of `group` chunks: each row must
+     * hold whole groups, or a store leaves its row. */
+    chunk = 1 << col_xor[2];
+    chunks = self->tile_cols / chunk;
+    group = 2;
+    while(group <= (long long)(col_xor[1] | 1))
+    {
+        group <<= 1;
+    }
+    if(self->tile_cols % chunk != 0 || chunks < group || chunks % group != 0)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    if(!self->vector_axis_row && (self->load_vec <= 0 || chunk % self->load_vec != 0))
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    self->has_col_xor = true;
+    for(i = 0; i < 4; ++i)
+    {
+        self->col_xor[i] = col_xor[i];
     }
     return ROCKE_OK;
 }
@@ -161,24 +310,23 @@ static int loads_elem_bytes(const rocke_type_t* dtype)
     return 0;
 }
 
-/* True on the historical fp16 path (elem_dtype None/F16), which keeps its
- * f16-specific builder calls; any other element type takes the dtype-generic
- * builder calls the Python loader makes. */
-static bool ctl_is_f16(const rocke_coalesced_tile_loader_t* self)
+/* Python `elem_dtype: Type = F16`: the loader's element type, NULL read as F16.
+ * Every element type, f16 included, takes the dtype-generic builder calls the
+ * Python loader makes, so both engines build the same ops. */
+static const rocke_type_t* ctl_elem_dtype(const rocke_coalesced_tile_loader_t* self)
 {
-    return self->elem_dtype == NULL || self->elem_dtype == rocke_f16();
+    return self->elem_dtype != NULL ? self->elem_dtype : rocke_f16();
 }
 
 /* Python: raise ValueError(f"CoalescedTileLoader: unsupported elem_dtype ...").
  * Returns the element byte width, or 0 after setting the builder error. */
 static int ctl_elem_bytes_or_err(rocke_ir_builder_t* b, const rocke_coalesced_tile_loader_t* self)
 {
-    int eb = loads_elem_bytes(self->elem_dtype);
+    const rocke_type_t* dtype = ctl_elem_dtype(self);
+    int eb = loads_elem_bytes(dtype);
     if(eb == 0)
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "CoalescedTileLoader: unsupported elem_dtype '%s'",
-                        self->elem_dtype->name);
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "CoalescedTileLoader: unsupported elem_dtype '%s'", dtype->name);
     return eb;
 }
 
@@ -191,13 +339,9 @@ static rocke_value_t* ctl_buffer_read(rocke_ir_builder_t* b,
                                       rocke_value_t* safe,
                                       rocke_value_t* c0)
 {
-    if(ctl_is_f16(self))
-        return (self->load_vec == 1)
-                   ? rocke_b_buffer_load_f16(b, rsrc, safe, c0)
-                   : rocke_b_buffer_load_vN_f16(b, rsrc, safe, c0, self->load_vec / 2);
-    return (self->load_vec == 1)
-               ? rocke_b_buffer_load(b, rsrc, safe, c0, self->elem_dtype)
-               : rocke_b_buffer_load_vN(b, rsrc, safe, c0, self->elem_dtype, self->load_vec);
+    const rocke_type_t* dtype = ctl_elem_dtype(self);
+    return (self->load_vec == 1) ? rocke_b_buffer_load(b, rsrc, safe, c0, dtype)
+                                 : rocke_b_buffer_load_vN(b, rsrc, safe, c0, dtype, self->load_vec);
 }
 
 /* One chunk read through a raw global pointer: Python
@@ -207,13 +351,10 @@ static rocke_value_t* ctl_global_read(rocke_ir_builder_t* b,
                                       rocke_value_t* ptr,
                                       rocke_value_t* off_elems)
 {
-    if(ctl_is_f16(self))
-        return (self->load_vec == 1)
-                   ? rocke_b_global_load_f16(b, ptr, off_elems, 0)
-                   : rocke_b_global_load_vN_f16(b, ptr, off_elems, self->load_vec, 0);
+    const rocke_type_t* dtype = ctl_elem_dtype(self);
     return (self->load_vec == 1)
-               ? rocke_b_global_load(b, ptr, off_elems, self->elem_dtype, 0)
-               : rocke_b_global_load_vN(b, ptr, off_elems, self->elem_dtype, self->load_vec, 0);
+               ? rocke_b_global_load(b, ptr, off_elems, dtype, 0)
+               : rocke_b_global_load_vN(b, ptr, off_elems, dtype, self->load_vec, 0);
 }
 
 /* Python CoalescedTileLoader._decode_row_col: map vec_idx -> (row, col).
@@ -246,8 +387,10 @@ static void ctl_decode_row_col(rocke_ir_builder_t* b,
 }
 
 /* Python CoalescedTileLoader._store_tile: write a loaded chunk to LDS.
- *   row mode + load_vec>1: scatter load_vec f16 elements to [row+i, col].
- *   otherwise: one smem_store (f16 scalar for load_vec==1, else vN). */
+ *   row mode + load_vec>1: scatter the load_vec elements to [row+i, col].
+ *   otherwise: one smem_store_vN of the load_vec-wide value.
+ * With col_xor the LDS column goes through rocke_swizzle_lds_col first (per
+ * scattered element in row mode). */
 static void ctl_store_tile(rocke_ir_builder_t* b,
                            const rocke_coalesced_tile_loader_t* self,
                            rocke_value_t* smem_dst,
@@ -261,34 +404,27 @@ static void ctl_store_tile(rocke_ir_builder_t* b,
         for(i = 0; i < self->load_vec; ++i)
         {
             rocke_value_t* r = (i != 0) ? rocke_b_add(b, row, rocke_b_const_i32(b, i)) : row;
+            /* col_xor: each scattered element takes its own row's XOR. */
+            rocke_value_t* c
+                = self->has_col_xor ? rocke_swizzle_lds_col(b, r, col, self->col_xor) : col;
             rocke_value_t* el = rocke_b_vec_extract(b, v, i);
             rocke_value_t* indices[2];
             indices[0] = r;
-            indices[1] = col;
-            if(ctl_is_f16(self))
-                rocke_b_smem_store_f16(b, smem_dst, indices, 2, el);
-            else
-                rocke_b_smem_store_vN(b, smem_dst, indices, 2, el, 1);
+            indices[1] = c;
+            rocke_b_smem_store_vN(b, smem_dst, indices, 2, el, 1);
         }
     }
     else
     {
         rocke_value_t* indices[2];
+        if(self->has_col_xor)
+        {
+            col = rocke_swizzle_lds_col(b, row, col, self->col_xor);
+        }
         indices[0] = row;
         indices[1] = col;
-        if(!ctl_is_f16(self))
-        {
-            /* b.smem_store_vN(smem_dst, [row, col], v, load_vec) */
-            rocke_b_smem_store_vN(b, smem_dst, indices, 2, v, self->load_vec);
-        }
-        else if(self->load_vec == 1)
-        {
-            rocke_b_smem_store_f16(b, smem_dst, indices, 2, v);
-        }
-        else
-        {
-            rocke_b_smem_store_vN_f16(b, smem_dst, indices, 2, v, self->load_vec);
-        }
+        /* b.smem_store_vN(smem_dst, [row, col], v, load_vec) */
+        rocke_b_smem_store_vN(b, smem_dst, indices, 2, v, self->load_vec);
     }
 }
 
@@ -713,36 +849,61 @@ void rocke_coalesced_tile_loader_load_async_to_lds(rocke_ir_builder_t* b,
                         "(the copy cannot transpose on store)");
         return;
     }
-    /* This port loads 16-bit elements (see slot_offsets). */
-    const int width = self->load_vec * 2;
+    if(self->has_col_xor)
+    {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "CoalescedTileLoader.load_async_to_lds does not support col_xor");
+        return;
+    }
+    const int elem_bytes = ctl_elem_bytes_or_err(b, self);
+    if(elem_bytes == 0)
+        return;
+    const int width = self->load_vec * elem_bytes;
     if(width != 4 && width != 8 && width != 16)
     {
         rocke_i_set_err(b,
                         ROCKE_ERR_VALUE,
                         "global_load_async_to_lds moves 4, 8 or 16 bytes per lane; a "
-                        "%d x 2 B chunk is %d B",
+                        "%d x %d B chunk is %d B",
                         self->load_vec,
+                        elem_bytes,
                         width);
         return;
     }
-
-    /* Python: zero = b.zero_vec(self.elem_dtype, self.load_vec). This port
-     * takes the zero's type from the destination LDS tile (f16 or bf16: the
-     * 16-bit elements this port loads). */
-    const rocke_type_t* lds_elem
-        = (smem_dst->type != NULL && smem_dst->type->kind == ROCKE_TYPE_SMEM) ? smem_dst->type->elem
-                                                                              : NULL;
-    if(lds_elem == NULL
-       || (strcmp(lds_elem->name, "f16") != 0 && strcmp(lds_elem->name, "bf16") != 0))
+    /* The copy reads ptr[off_elems] and lands at smem_dst[row, col], each
+     * addressed in its own element type, while the slot plan, the copy width
+     * and the range check count elem_dtype elements: an operand of another
+     * width would scatter the chunks. */
+    const rocke_type_t* tile_type = smem_dst->type;
+    const rocke_type_t* ptr_type = ptr->type;
+    const struct
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "load_async_to_lds: the LDS tile must hold f16 or bf16 (got %s)",
-                        lds_elem != NULL ? lds_elem->name : "a non-LDS value");
-        return;
+        const char* role;
+        const rocke_type_t* elem;
+    } operands[] = {
+        {"smem_dst",
+         (tile_type != NULL && tile_type->kind == ROCKE_TYPE_SMEM) ? tile_type->elem : NULL},
+        {"ptr", (ptr_type != NULL && ptr_type->kind == ROCKE_TYPE_PTR) ? ptr_type->pointee : NULL},
+    };
+    for(const auto& operand : operands)
+    {
+        if(operand.elem == NULL || rocke_i_type_bits(operand.elem) != 8 * elem_bytes)
+        {
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "CoalescedTileLoader.load_async_to_lds: %s must hold %d-byte "
+                            "elements to match elem_dtype '%s' (got %s)",
+                            operand.role,
+                            elem_bytes,
+                            ctl_elem_dtype(self)->name,
+                            operand.elem != NULL ? operand.elem->name : "no element type");
+            return;
+        }
     }
-    rocke_value_t* zero = rocke_b_zero_vec(b, lds_elem, self->load_vec);
-    rocke_value_t* c_elem_bytes = rocke_b_const_i32(b, 2);
+
+    /* Python: zero = b.zero_vec(self.elem_dtype, self.load_vec) */
+    rocke_value_t* zero = rocke_b_zero_vec(b, ctl_elem_dtype(self), self->load_vec);
+    rocke_value_t* c_elem_bytes = rocke_b_const_i32(b, elem_bytes);
     rocke_ctl_staged_t slots;
     rocke_coalesced_tile_loader_plan_slots(b, self, tid, &slots);
     for(int e = 0; e < slots.count; ++e)
@@ -764,7 +925,7 @@ void rocke_coalesced_tile_loader_load_async_to_lds(rocke_ir_builder_t* b,
         rocke_b_global_load_async_to_lds(b, ptr, off_elems, smem_dst, idx, 2, width, coherency, 0);
         rocke_b_region_leave(b);
         rocke_b_region_enter(b, ie.else_region);
-        rocke_b_smem_store_vN_f16(b, smem_dst, idx, 2, zero, self->load_vec);
+        rocke_b_smem_store_vN(b, smem_dst, idx, 2, zero, self->load_vec);
         rocke_b_region_leave(b);
     }
 }

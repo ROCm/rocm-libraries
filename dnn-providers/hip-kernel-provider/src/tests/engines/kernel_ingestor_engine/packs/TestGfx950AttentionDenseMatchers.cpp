@@ -34,6 +34,13 @@
  * One case per applicability rule the matcher must decline, in severity order:
  * silent-wrong-answer cases first, then faults, then declined features.
  *
+ * Rules the gfx942 pack shares belong in TestAttentionDenseMatchers.cpp, which runs them
+ * on both arches. What stays here turns on a field of this arch's AttentionDenseArch:
+ * servesWindows (gfx950 declines every window), candidateWritesLse (null here, so every
+ * softmax-statistics output is declined), candidateGrid and isSupportedTile, which the
+ * tile, ranking and work-order cases read. candidateAddsBias is non-null on both arches,
+ * so the bias cases are shared.
+ *
  * These are matcher-only: no device, no compile, no launch.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
@@ -42,14 +49,8 @@ namespace
 {
 
 using namespace attention_dense_graphs;
-using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
 
 constexpr std::string_view SCORE_SYMBOL = "hipkernel.gfx950_attention_dense.score";
-/// The mask type graph_match derives and kernel_match compares, as the engine names it.
-constexpr std::string_view CAUSAL_TOKEN = "gfx950_attention_dense.causal";
-
-/// The bound token prepare() reads the softmax scale from, as an IEEE-754 bit pattern.
-constexpr std::string_view SCALE_BITS_TOKEN = "gfx950_attention_dense.scale_bits";
 
 /// graph_match over @p spec. This suite's base graph is GraphSpec's default: bf16, D128,
 /// B=2, Hq=Hkv=4, Sq=Skv=256, top-left causal.
@@ -64,14 +65,16 @@ struct KernelSpec
 {
     std::string dtype = "BF16";
     int64_t headSize = HEAD_SIZE;
-    int64_t numQueryHeads = HEADS;
-    int64_t numKvHeads = HEADS;
     int64_t seqLenQ = SEQ;
     int64_t seqLenKv = SEQ;
     int64_t batch = BATCH;
     int64_t causal = 1;
     int64_t slidingWindow = 0;
     int64_t ragged = 0;
+    /// The persistent body and its work order. The KMD declares neither field (no shipped kernel is
+    /// persistent), so a record carries them only where a case sets them.
+    std::optional<int64_t> persistent;
+    std::optional<std::string> persistDecode;
     int64_t blockM = 256;
     int64_t blockN = 64;
     /// The descriptor id's final byte. Only the ranking cases vary it.
@@ -100,8 +103,6 @@ hipdnn_plugin_sdk::ingestor::KernelDefinition makeKernel(const KernelSpec& spec)
     kernel.metadata = {
         {std::string("dtype"), spec.dtype},
         {std::string("head_size"), spec.headSize},
-        {std::string("num_query_heads"), spec.numQueryHeads},
-        {std::string("num_kv_heads"), spec.numKvHeads},
         {std::string("seqlen_q"), spec.seqLenQ},
         {std::string("seqlen_kv"), spec.seqLenKv},
         {std::string("batch"), spec.batch},
@@ -111,6 +112,16 @@ hipdnn_plugin_sdk::ingestor::KernelDefinition makeKernel(const KernelSpec& spec)
         {std::string("block_m"), spec.blockM},
         {std::string("block_n"), spec.blockN},
     };
+    if(spec.persistent.has_value())
+    {
+        kernel.metadata[std::string("persistent")] = *spec.persistent;
+    }
+    if(spec.persistDecode.has_value())
+    {
+        kernel.metadata[std::string("persist_decode")] = *spec.persistDecode;
+    }
+    // No use_additive_bias: the bias cases live in TestAttentionDenseMatchers.cpp, where
+    // they run on both arches, so every candidate here is a plain record.
     return kernel;
 }
 
@@ -129,14 +140,6 @@ bool matchesKernel(const GraphSpec& graphSpec, const KernelSpec& kernelSpec)
 /// Runs kernel_match alone on @p graphSpec with @p bound, the binding a well-formed graph
 /// produced. kernel_match is reached here without graph_match having accepted this graph,
 /// which is the only way to exercise its own guards.
-bool kernelMatchesWithBinding(const GraphSpec& graphSpec,
-                              const BoundTokens& bound,
-                              const KernelSpec& kernelSpec)
-{
-    const Graph graph(GFX950_ATTENTION_DENSE, graphSpec);
-    return hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(std::string(
-        GFX950_ATTENTION_DENSE.kernelMatchSymbol))(graph.context(), bound, makeKernel(kernelSpec));
-}
 
 double scoreOf(const KernelSpec& kernelSpec)
 {
@@ -209,8 +212,6 @@ KernelSpec canonicalD128H9()
 {
     KernelSpec spec = canonicalAligned();
     spec.headSize = 128;
-    spec.numQueryHeads = 9;
-    spec.numKvHeads = 9;
     spec.causal = 0;
     return spec;
 }
@@ -239,8 +240,6 @@ std::vector<KernelSpec> d64H32Cohort()
 {
     KernelSpec spec = canonicalAligned();
     spec.headSize = 64;
-    spec.numQueryHeads = 32;
-    spec.numKvHeads = 32;
     spec.causal = 0;
     return cohortOf(spec, d64Tiles());
 }
@@ -278,8 +277,6 @@ KernelSpec raggedRecord2016()
 {
     KernelSpec spec;
     spec.headSize = 64;
-    spec.numQueryHeads = 64;
-    spec.numKvHeads = 8;
     spec.causal = 1;
     spec.ragged = 1;
     spec.batch = 1;
@@ -294,8 +291,6 @@ std::vector<KernelSpec> d64H64Kv8Cohort()
 {
     KernelSpec spec = canonicalAligned();
     spec.headSize = 64;
-    spec.numQueryHeads = 64;
-    spec.numKvHeads = 8;
     spec.causal = 1;
     return cohortOf(spec, d64Tiles());
 }
@@ -322,8 +317,6 @@ KernelSpec vitSemantic()
     KernelSpec spec = canonicalAligned();
     spec.dtype = "FP16";
     spec.headSize = 64;
-    spec.numQueryHeads = 12;
-    spec.numKvHeads = 12;
     spec.causal = 0;
     return spec;
 }
@@ -394,83 +387,6 @@ std::vector<Tile> coldOrder(const GraphSpec& graph, const std::vector<KernelSpec
 }
 
 // ---------------------------------------------------------------------------
-// Positive controls. Every negative below is only meaningful because these pass.
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsDenseBshdCausalGraph)
-{
-    EXPECT_TRUE(matchGraph(GraphSpec{}).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsNoMaskGraph)
-{
-    GraphSpec spec;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsGroupedQueryAttention)
-{
-    GraphSpec spec;
-    spec.numQueryHeads = 8;
-    spec.numKvHeads = 2;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsHeadSize64)
-{
-    GraphSpec spec;
-    spec.headSize = 64;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// Silent-wrong-answer cases first
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBhsdLayout)
-{
-    // The kernel bakes BSHD strides and takes no stride kernargs; BHSD is wrong elements.
-    // One operand at a time runs on both arches in TestAttentionDenseMatchers.cpp.
-    GraphSpec spec;
-    spec.setEveryLayout(SdpaLayout::BHSD);
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsSingleHeadUnderEitherStrideSpelling)
-{
-    // A single-head tensor is byte-identically BSHD and BHSD; strict compare would
-    // decline a graph the kernel serves perfectly and empty the whole catalog.
-    GraphSpec bshd;
-    bshd.numQueryHeads = 1;
-    bshd.numKvHeads = 1;
-    EXPECT_TRUE(matchGraph(bshd).has_value());
-
-    GraphSpec bhsd = bshd;
-    bhsd.setEveryLayout(SdpaLayout::BHSD);
-    EXPECT_TRUE(matchGraph(bhsd).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesPaddedSequenceStride)
-{
-    // Far likelier in a real graph than a full transpose: BSHD axis ORDER, but token rows
-    // padded past heads * headSize. The kernel bakes heads * headSize as the row stride,
-    // so every row after the first is read off by the accumulated padding.
-    //
-    // batch = 1 makes the batch axis unit-extent and therefore exempt from the stride
-    // compare, which leaves the sequence-stride clause as the only thing that can catch
-    // this. Heads and sequence both stay above 1 so neither of those is exempted away.
-    GraphSpec packed;
-    packed.batch = 1;
-    EXPECT_TRUE(matchGraph(packed).has_value());
-
-    GraphSpec padded = packed;
-    padded.operand(Q_UID).layout = SdpaLayout::PADDED_BSHD;
-    EXPECT_FALSE(matchGraph(padded).has_value());
-}
-
-// ---------------------------------------------------------------------------
 // Decline logging. hipDNN tells the caller only "No engine configurations available for
 // the graph", so the engine's INFO line is the one place the cause shows. Each line
 // carries a cause key in brackets; these tests check the key and the operand named, not
@@ -480,26 +396,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, DeclinesPaddedSequenceStride)
 LoggedDecline loggedDecline(const GraphSpec& spec)
 {
     return attention_dense_graphs::loggedDecline(GFX950_ATTENTION_DENSE, spec);
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, LogsTheOperandAndTheBakedStridesWhenQIsNotBshd)
-{
-    GraphSpec spec;
-    spec.operand(Q_UID).layout = SdpaLayout::BHSD;
-    const auto decline = loggedDecline(spec);
-    EXPECT_EQ(decline.cause, "layout");
-    EXPECT_NE(decline.detail.find("Q (uid 1)"), std::string::npos) << decline.detail;
-    // The BSHD strides for dims [2, 4, 256, 128].
-    EXPECT_NE(decline.detail.find("131072, 128, 512, 1"), std::string::npos) << decline.detail;
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, LogsTheOutputWhenOnlyOIsNotBshd)
-{
-    GraphSpec spec;
-    spec.operand(O_UID).layout = SdpaLayout::BHSD;
-    const auto decline = loggedDecline(spec);
-    EXPECT_EQ(decline.cause, "layout");
-    EXPECT_NE(decline.detail.find("O (uid 4)"), std::string::npos) << decline.detail;
 }
 
 TEST(TestGfx950AttentionDenseGraphMatch, LogsTheCauseOfEachOtherDecline)
@@ -555,543 +451,9 @@ TEST(TestGfx950AttentionDenseGraphMatch, LogsTheCauseOfEachOtherDecline)
     }
 }
 
-TEST(TestGfx950AttentionDenseGraphMatch, LogsNoDeclineForAGraphItServes)
-{
-    const auto recorder
-        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    EXPECT_TRUE(matchGraph(GraphSpec{}).has_value());
-    EXPECT_FALSE(recorder.hasLogContaining(std::string(GFX950_ATTENTION_DENSE_ENGINE_NAME)
-                                           + " declined the graph"));
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, LogsNoDeclineForAGraphWithNoSdpaForwardNode)
-{
-    // graph_match sees every graph the catalog misses on. One with no SDPA-forward node
-    // was never this engine's, so it declines without a line.
-    GraphSpec spec;
-    spec.pointwiseOnly = true;
-    const auto decline = loggedDecline(spec);
-    EXPECT_TRUE(decline.cause.empty()) << "[" << decline.cause << "]" << decline.detail;
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesPaddedOutputSequenceStride)
-{
-    // Exact-equality rule, same as the inputs: a dense-but-padded row stride is not the
-    // layout the epilogue bakes. Batch is 1 so the batch axis is unit-extent and exempt,
-    // leaving the sequence stride as the only clause that can reject this graph.
-    GraphSpec spec;
-    spec.batch = 1;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec padded = spec;
-    padded.operand(O_UID).layout = SdpaLayout::PADDED_BSHD;
-    EXPECT_FALSE(matchGraph(padded).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// One stride axis at a time. hasBshdStrides ANDs four per-axis clauses, and the layouts
-// above each break two at once (BHSD: head and sequence; padded: sequence and batch).
-// Each case below perturbs exactly one axis of one operand at B=2, H=4, so no axis is
-// unit-extent and exempt, and that axis's clause is the only one that can decline it.
-// ---------------------------------------------------------------------------
-
-/// Indices into a (B, H, S, D) stride vector.
-constexpr std::size_t BATCH_STRIDE = 0;
-constexpr std::size_t HEAD_STRIDE = 1;
-constexpr std::size_t ELEMENT_STRIDE = 3;
-
-/// The packed BSHD strides of the base shape with the stride at @p axis replaced.
-std::vector<int64_t> packedStridesWith(std::size_t axis, int64_t stride)
-{
-    auto strides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, HEAD_SIZE);
-    strides.at(axis) = stride;
-    return strides;
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAPaddedBatchStrideAlone)
-{
-    // A query sliced out of a larger allocation: rows and heads packed, batches spaced one
-    // row further apart. The kernel bakes S * H * D as the batch pitch, so every batch
-    // after the first is read one row early.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec padded = spec;
-    padded.operand(Q_UID).strides
-        = packedStridesWith(BATCH_STRIDE, SEQ * HEADS * HEAD_SIZE + HEADS * HEAD_SIZE);
-    EXPECT_FALSE(matchGraph(padded).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAKeyValueCacheViewByItsBatchStride)
-{
-    // K and V as views of a cache allocated for twice the sequence: each batch's rows are
-    // packed, but batches sit a whole cache length apart.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    const auto cacheView = packedStridesWith(BATCH_STRIDE, 2 * SEQ * HEADS * HEAD_SIZE);
-    GraphSpec keyView = spec;
-    keyView.operand(K_UID).strides = cacheView;
-    EXPECT_FALSE(matchGraph(keyView).has_value());
-
-    GraphSpec valueView = spec;
-    valueView.operand(V_UID).strides = cacheView;
-    EXPECT_FALSE(matchGraph(valueView).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesABroadcastBatchStride)
-{
-    // Batch stride 0: one K broadcast across the batch. The kernel would read a distinct
-    // K per batch from memory that holds one.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec broadcast = spec;
-    broadcast.operand(K_UID).strides = packedStridesWith(BATCH_STRIDE, 0);
-    EXPECT_FALSE(matchGraph(broadcast).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAHeadStrideAlone)
-{
-    // Rows packed at H * D, heads at a 2 * D pitch: the heads overlap one another.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec overlapping = spec;
-    overlapping.operand(K_UID).strides = packedStridesWith(HEAD_STRIDE, 2 * HEAD_SIZE);
-    EXPECT_FALSE(matchGraph(overlapping).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesABroadcastHeadStride)
-{
-    // Head stride 0: the MQA-expanded view, one KV head presented as H of them. The
-    // kernel would read H distinct heads from memory that holds one.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec expanded = spec;
-    expanded.operand(K_UID).strides = packedStridesWith(HEAD_STRIDE, 0);
-    EXPECT_FALSE(matchGraph(expanded).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesANonUnitElementStrideAlone)
-{
-    // head_size stride 2 with every other axis packed: legal as a stride vector, and read
-    // by the kernel as if contiguous.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec strided = spec;
-    strided.operand(Q_UID).strides = packedStridesWith(ELEMENT_STRIDE, 2);
-    EXPECT_FALSE(matchGraph(strided).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBsdhLayout)
-{
-    // Token-major like BSHD but head fastest-varying: same row and batch pitch, with the
-    // head and element strides exchanged.
-    GraphSpec spec;
-    spec.operand(Q_UID).layout = SdpaLayout::BSDH;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBottomRightCausalWhenSeqLensDiffer)
-{
-    // Top-left causal clamp != bottom-right when Sq != Skv: serving it is a wrong answer.
-    GraphSpec spec;
-    spec.seqLenKv = SEQ * 2;
-    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsBottomRightCausalWhenSeqLensMatch)
-{
-    // The complement: every shipped quick/SdpaFwd causal bundle sets BOTTOM_RIGHT at
-    // Sq == Skv; declining it outright declines all of them.
-    GraphSpec spec;
-    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesTheDeprecatedBottomRightBooleanAtUnequalSeqLens)
-{
-    // causal_mask_bottom_right alone, no bounds: bottom-right causal, which the top-left
-    // kernel serves only at Sq == Skv. Read as top-left instead, Sq != Skv would be
-    // served with the other corner's mask.
-    GraphSpec spec;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    spec.causalMaskBottomRightDeprecated = true;
-    spec.seqLenKv = SEQ * 2;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, ServesTheDeprecatedBottomRightBooleanAtEqualSeqLens)
-{
-    // The positive neighbour: at Sq == Skv the corners coincide, and the graph is served
-    // by the causal candidate and refused by the unmasked one.
-    GraphSpec spec;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    spec.causalMaskBottomRightDeprecated = true;
-
-    KernelSpec causal;
-    causal.causal = 1;
-    EXPECT_TRUE(matchesKernel(spec, causal));
-
-    KernelSpec unmasked;
-    unmasked.causal = 0;
-    EXPECT_FALSE(matchesKernel(spec, unmasked));
-}
-
-// ---------------------------------------------------------------------------
-// Faults and malformed input
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesGraphWithNoStrides)
-{
-    GraphSpec spec;
-    spec.omitStrides = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesMultiNodeGraph)
-{
-    GraphSpec spec;
-    spec.twoNodes = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAnOperandWithNoDims)
-{
-    // dims is optional in the schema, so a verified graph can carry an operand without
-    // one. Every extent the matcher reads comes from it.
-    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
-    {
-        SCOPED_TRACE(uid);
-        GraphSpec spec;
-        spec.omitDimsUid = uid;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesARaggedOperand)
-{
-    // A ragged offset tensor packs the sequences back to back; the kernel indexes every
-    // operand as dense (B, S, H, D).
-    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
-    {
-        SCOPED_TRACE(uid);
-        GraphSpec spec;
-        spec.raggedUid = uid;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAGraphMissingAnOperandTensor)
-{
-    // The node names a uid the graph holds no tensor for: there is nothing to read a shape
-    // from, and nothing for that operand's pointer argument to address.
-    for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
-    {
-        SCOPED_TRACE(uid);
-        GraphSpec spec;
-        spec.omitTensorUid = uid;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesANonSdpaNode)
-{
-    // One node, but not an SDPA one. DeclinesMultiNodeGraph covers the node count; this
-    // covers the node's type, without which its attributes would be read as SDPA's.
-    GraphSpec spec;
-    spec.pointwiseOnly = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesAGraphWithoutASingleSdpaNode)
-{
-    // kernel_match re-reads the node instead of trusting graph_match to have vetted it.
-    // The binding is the well-formed graph's, so only the node can refuse.
-    const auto bound = matchGraph(GraphSpec{});
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_TRUE(kernelMatchesWithBinding(GraphSpec{}, *bound, KernelSpec{}));
-
-    {
-        SCOPED_TRACE("two nodes");
-        GraphSpec spec;
-        spec.twoNodes = true;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-    {
-        SCOPED_TRACE("non-SDPA node");
-        GraphSpec spec;
-        spec.pointwiseOnly = true;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-}
-
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesAGraphMissingTheQueryOrKeyTensor)
-{
-    // kernel_match reads the problem's extents from Q and K itself, so it must find both.
-    const auto bound = matchGraph(GraphSpec{});
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_TRUE(kernelMatchesWithBinding(GraphSpec{}, *bound, KernelSpec{}));
-
-    for(const int64_t uid : {Q_UID, K_UID})
-    {
-        SCOPED_TRACE(uid);
-        GraphSpec spec;
-        spec.omitTensorUid = uid;
-        EXPECT_FALSE(kernelMatchesWithBinding(spec, *bound, KernelSpec{}));
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAnOperandOfAnotherRank)
-{
-    // Every axis index the matcher reads assumes rank 4. A rank-5 K carries all four of
-    // them and more, so only the rank check stands between it and a match; rank 3 would
-    // have its missing axis read out of bounds.
-    const auto packed = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, HEAD_SIZE);
-    const std::vector<int64_t> rank4Dims{BATCH, HEADS, SEQ, HEAD_SIZE};
-    const std::vector<int64_t> rank5Dims{BATCH, HEADS, SEQ, HEAD_SIZE, 1};
-    const std::vector<int64_t> rank5Strides{packed.at(0), packed.at(1), packed.at(2), 1, 1};
-
-    GraphSpec control;
-    control.operand(K_UID).dims = rank4Dims;
-    control.operand(K_UID).strides = packed;
-    EXPECT_TRUE(matchGraph(control).has_value());
-
-    GraphSpec bothRank5 = control;
-    bothRank5.operand(K_UID).dims = rank5Dims;
-    bothRank5.operand(K_UID).strides = rank5Strides;
-    EXPECT_FALSE(matchGraph(bothRank5).has_value());
-
-    GraphSpec dimsRank5 = control;
-    dimsRank5.operand(K_UID).dims = rank5Dims;
-    EXPECT_FALSE(matchGraph(dimsRank5).has_value());
-
-    GraphSpec stridesRank5 = control;
-    stridesRank5.operand(K_UID).strides = rank5Strides;
-    EXPECT_FALSE(matchGraph(stridesRank5).has_value());
-
-    GraphSpec rank3 = control;
-    rank3.operand(K_UID).dims = std::vector<int64_t>{BATCH, HEADS, SEQ};
-    rank3.operand(K_UID).strides = std::vector<int64_t>{packed.at(0), packed.at(1), packed.at(2)};
-    EXPECT_FALSE(matchGraph(rank3).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAZeroExtent)
-{
-    // A zero batch or a zero-length KV sequence. The fixture's strides stay consistent
-    // with the zero and no bound is approached, so the extent check is the only one that
-    // fails.
-    GraphSpec noBatch;
-    noBatch.batch = 0;
-    EXPECT_FALSE(matchGraph(noBatch).has_value());
-
-    GraphSpec noKeys;
-    noKeys.seqLenKv = 0;
-    EXPECT_FALSE(matchGraph(noKeys).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAVirtualOperand)
-{
-    // A virtual tensor has no device buffer for the launch to hand the kernel.
-    GraphSpec spec;
-    spec.virtualUid = K_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAPassByValueOperand)
-{
-    // A runtime pass-by-value tensor is a scalar, not a buffer the ABI takes a pointer to.
-    GraphSpec spec;
-    spec.passByValueUid = V_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesUnsupportedHeadSize)
-{
-    GraphSpec spec;
-    spec.headSize = 256;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// Cross-operand shape agreement.
-//
-// The kernel derives ONE problem shape from Q and K and addresses every operand from
-// it -- there are no per-tensor extent kernargs. An operand whose dims disagree is
-// therefore walked with the wrong bounds: in-bounds wrong elements where the operand
-// is larger, an out-of-bounds write where the output is smaller. One axis of one operand
-// at a time runs on both arches in TestAttentionDenseMatchers.cpp; the case here has
-// extents too large to derive strides from at all.
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesOverflowingOutputExtents)
-{
-    // O's extents here are positive and rank-4, so the well-formedness predicate passes
-    // them through, but S * H * D for those extents is 2^63 -- one past INT64_MAX, and that
-    // product is what hasBshdStrides derives O's batch stride from. As ordered, the
-    // head-count compare rejects the graph before O's layout is read; the case exists to
-    // keep the overflow-capable domain reachable and declined. O's strides are written out
-    // as the ordinary dense BSHD spelling of the PROBLEM shape, so no stride value is what
-    // rejects this graph.
-    const GraphSpec spec;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    GraphSpec overflowing = spec;
-    overflowing.operand(O_UID).dims
-        = std::vector<int64_t>{BATCH, int64_t{1} << 16, int64_t{1} << 31, int64_t{1} << 16};
-    overflowing.operand(O_UID).strides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, HEAD_SIZE);
-    EXPECT_FALSE(matchGraph(overflowing).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AbsentAttentionScaleBindsOne)
-{
-    // cuDNN's default: no attn_scale_value and no scale tensor means no scaling, at every
-    // head size.
-    for(const int64_t headSize : {int64_t{64}, int64_t{128}})
-    {
-        SCOPED_TRACE(headSize);
-        GraphSpec spec;
-        spec.headSize = headSize;
-        spec.attnScaleValue = std::nullopt;
-        const auto bound = matchGraph(spec);
-        ASSERT_TRUE(bound.has_value());
-        EXPECT_EQ(
-            hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, SCALE_BITS_TOKEN).value_or(-1),
-            ieee754Bits(1.0F));
-    }
-
-    // An explicit scale still wins over the default.
-    GraphSpec explicitScale;
-    explicitScale.attnScaleValue = 0.5F;
-    const auto bound = matchGraph(explicitScale);
-    ASSERT_TRUE(bound.has_value());
-    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, SCALE_BITS_TOKEN).value_or(-1),
-              ieee754Bits(0.5F));
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBothDeprecatedCausalBooleans)
-{
-    GraphSpec spec;
-    spec.causalMaskDeprecated = true;
-    spec.causalMaskBottomRightDeprecated = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// Extents whose products do not fit in int64_t. Every one is declined, and every one
-// would be accepted by an unchecked product that wrapped modulo 2^64: the wrapped value
-// is 0 or INT64_MIN, which is under any bound and equals the strides written below. The
-// fixture forms none of these products either -- strides are written out wherever
-// deriving them would overflow. The 32-bit bounds, and K/V and Q/O counts past int64_t,
-// run on both arches in TestAttentionDenseMatchers.cpp.
-// ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAQueryBatchStrideOf2To67)
-{
-    // Q dims {2, 2^30, 2^30, 128}: S * H * D = 2^67, which does not fit in int64_t, and Q
-    // and O carry the batch stride 0 it would wrap to beside packed head, row and element
-    // strides. hasBshdStrides forms that product through checkedProduct, which removes the
-    // undefined behaviour but is not observable in any verdict: every graph whose S * H * D
-    // overflows also overflows B * S * H * D, which the Q bound declines.
-    const std::vector<int64_t> wrappedStrides{0, HEAD_SIZE, (int64_t{1} << 30) * HEAD_SIZE, 1};
-    GraphSpec spec;
-    spec.numQueryHeads = int64_t{1} << 30;
-    spec.seqLenQ = int64_t{1} << 30;
-    spec.numKvHeads = 1;
-    spec.operand(Q_UID).strides = wrappedStrides;
-    spec.operand(O_UID).strides = wrappedStrides;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesKeyValueExtentsOf2To97Bytes)
-{
-    // B = S = H = 2^30 on every operand, D64: K/V is 2^97 bytes and Q is 2^96 elements,
-    // and S * H * D = 2^66 would wrap to the batch stride 0 every operand carries. As
-    // above, the Q and K/V bounds decline before that product is observable in any verdict.
-    constexpr int64_t EXTENT = int64_t{1} << 30;
-    const std::vector<int64_t> wrappedStrides{0, 64, EXTENT * 64, 1};
-    GraphSpec spec;
-    spec.batch = EXTENT;
-    spec.numQueryHeads = EXTENT;
-    spec.numKvHeads = EXTENT;
-    spec.seqLenQ = EXTENT;
-    spec.seqLenKv = EXTENT;
-    spec.headSize = 64;
-    spec.operand(Q_UID).strides = wrappedStrides;
-    spec.operand(K_UID).strides = wrappedStrides;
-    spec.operand(V_UID).strides = wrappedStrides;
-    spec.operand(O_UID).strides = wrappedStrides;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesTheGraphMatchGateCounterexample)
-{
-    // A graph whose bound products wrap to 0 is declined. Packed BSHD, bf16, H8, D128,
-    // unmasked, Q {2^20, 8, 2^34, 128} and K/V {2^20, 8, 2^33, 128}: every stride fits,
-    // and both bound products are exactly 2^64, which wraps to 0. Every length is a
-    // multiple of every tile, so unchecked the whole catalog would admit it.
-    GraphSpec spec;
-    spec.batch = int64_t{1} << 20;
-    spec.numQueryHeads = 8;
-    spec.numKvHeads = 8;
-    spec.seqLenQ = int64_t{1} << 34;
-    spec.seqLenKv = int64_t{1} << 33;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
 // ---------------------------------------------------------------------------
 // Declined optional features
 // ---------------------------------------------------------------------------
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAdditiveAttentionMask)
-{
-    GraphSpec spec;
-    spec.attnMaskUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesDeviceResidentScaleTensor)
-{
-    GraphSpec spec;
-    spec.scaleTensorUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesVarlen)
-{
-    GraphSpec spec;
-    spec.seqLenQUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesPagedKv)
-{
-    GraphSpec spec;
-    spec.pageTableKUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAttentionSinks)
-{
-    GraphSpec spec;
-    spec.sinkTokenUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBlockSparseMask)
-{
-    GraphSpec spec;
-    spec.blockMaskUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
 
 TEST(TestGfx950AttentionDenseGraphMatch, DeclinesSoftmaxStatsBothSpellings)
 {
@@ -1110,132 +472,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, AcceptsExplicitlyDisabledStats)
     GraphSpec spec;
     spec.generateStats = false;
     EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesDropout)
-{
-    GraphSpec spec;
-    spec.dropoutProbability = 0.1F;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesFp8Descale)
-{
-    GraphSpec spec;
-    spec.descaleQUid = EXTRA_UID;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesEveryOtherSpellingOfEachDeclinedFeature)
-{
-    // The cases above decline each feature through one spelling. Every other uid that
-    // requests the same feature is set here on its own, so dropping any one of them from
-    // its decline is seen.
-    using UidField = std::optional<int64_t> GraphSpec::*;
-    const std::vector<std::pair<const char*, UidField>> spellings{
-        {"seq_len_kv", &GraphSpec::seqLenKvUid},
-        {"seed", &GraphSpec::seedUid},
-        {"offset", &GraphSpec::offsetUid},
-        {"dropout_mask", &GraphSpec::dropoutMaskUid},
-        {"dropout_scale", &GraphSpec::dropoutScaleUid},
-        {"page_table_v", &GraphSpec::pageTableVUid},
-        {"descale_k", &GraphSpec::descaleKUid},
-        {"descale_v", &GraphSpec::descaleVUid},
-        {"descale_s", &GraphSpec::descaleSUid},
-        {"scale_s", &GraphSpec::scaleSUid},
-        {"scale_o", &GraphSpec::scaleOUid},
-        {"amax_s", &GraphSpec::amaxSUid},
-        {"amax_o", &GraphSpec::amaxOUid},
-        {"max", &GraphSpec::maxUid},
-        {"sum_exp", &GraphSpec::sumExpUid},
-        {"rng_dump", &GraphSpec::rngDumpUid},
-    };
-    for(const auto& [name, field] : spellings)
-    {
-        SCOPED_TRACE(name);
-        GraphSpec spec;
-        spec.*field = EXTRA_UID;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-
-    // Paged KV's scalar spelling.
-    GraphSpec maxSeqLenKv;
-    maxSeqLenKv.maxSeqLenKv = static_cast<int32_t>(SEQ);
-    EXPECT_FALSE(matchGraph(maxSeqLenKv).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesAlibiMask)
-{
-    GraphSpec spec;
-    spec.alibiMask = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesPaddingMask)
-{
-    GraphSpec spec;
-    spec.paddingMask = true;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesNonAutoImplementationHint)
-{
-    GraphSpec spec;
-    spec.implementation = data_objects::AttentionImplementation::COMPOSITE;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, AcceptsTheSixteenBitMmaCoreModes)
-{
-    // mma_core_mode is the MMA operand precision, and this kernel's operands are the
-    // graph's fp16/bf16 inputs. HALF is also what the cuDNN-compat shim sets whenever the
-    // caller leaves the field unset, so declining it would decline every shim graph.
-    // Each graph is matched against the kernel built for its own dtype.
-    for(const auto dataType : {data_objects::DataType::BFLOAT16, data_objects::DataType::HALF})
-    {
-        for(const auto mode : {data_objects::DataType::UNSET,
-                               data_objects::DataType::HALF,
-                               data_objects::DataType::BFLOAT16})
-        {
-            SCOPED_TRACE(std::string("graph ") + data_objects::EnumNameDataType(dataType)
-                         + ", mma_core_mode " + data_objects::EnumNameDataType(mode));
-            GraphSpec spec;
-            spec.dataType = dataType;
-            spec.mmaCoreMode = mode;
-            KernelSpec kernel;
-            kernel.dtype = dataType == data_objects::DataType::HALF ? "FP16" : "BF16";
-            EXPECT_TRUE(matchesKernel(spec, kernel));
-        }
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesMmaCoreModeFloat)
-{
-    // An fp32-operand MMA is a computation this kernel never performs.
-    for(const auto dataType : {data_objects::DataType::BFLOAT16, data_objects::DataType::HALF})
-    {
-        SCOPED_TRACE(std::string("graph ") + data_objects::EnumNameDataType(dataType)
-                     + ", mma_core_mode FLOAT");
-        GraphSpec spec;
-        spec.dataType = dataType;
-        spec.mmaCoreMode = data_objects::DataType::FLOAT;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesEveryFp8MmaCoreMode)
-{
-    for(const auto mode : {data_objects::DataType::FP8_E4M3,
-                           data_objects::DataType::FP8_E5M2,
-                           data_objects::DataType::FP8_E8M0,
-                           data_objects::DataType::FP8_E4M3_FNUZ,
-                           data_objects::DataType::FP8_E5M2_FNUZ})
-    {
-        SCOPED_TRACE(data_objects::EnumNameDataType(mode));
-        GraphSpec spec;
-        spec.mmaCoreMode = mode;
-        EXPECT_FALSE(matchGraph(spec).has_value());
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1277,73 +513,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, DeclinesWhenDeprecatedBoolIsSetAlongsid
     EXPECT_FALSE(matchGraph(spec).has_value());
 }
 
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesDeprecatedCausalWithRightBoundBelowMinusOne)
-{
-    GraphSpec spec;
-    spec.causalMaskDeprecated = true;
-    spec.rightBound = -5;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, StillServesPlainDeprecatedCausalWithNoBound)
-{
-    // The control: bound-wins must not over-fire and decline ordinary deprecated-causal.
-    GraphSpec spec;
-    spec.causalMaskDeprecated = true;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-}
-
-/// Both spellings of one causal mask must bind identically, as causal, so neither reaches a
-/// candidate the other would not: served by the causal kernel, refused by the unmasked one.
-void expectOneCausalMask(const GraphSpec& bounds, const GraphSpec& flag)
-{
-    const auto boundsBinding = matchGraph(bounds);
-    const auto flagBinding = matchGraph(flag);
-    ASSERT_TRUE(boundsBinding.has_value());
-    ASSERT_TRUE(flagBinding.has_value());
-    EXPECT_EQ(tryGetBoundInt(*boundsBinding, CAUSAL_TOKEN), std::optional<int64_t>{1});
-    EXPECT_EQ(tryGetBoundInt(*flagBinding, CAUSAL_TOKEN), std::optional<int64_t>{1});
-    EXPECT_TRUE(*boundsBinding == *flagBinding);
-
-    KernelSpec causal;
-    causal.causal = 1;
-    KernelSpec unmasked;
-    unmasked.causal = 0;
-    for(const GraphSpec* spec : std::initializer_list<const GraphSpec*>{&bounds, &flag})
-    {
-        SCOPED_TRACE(spec == &bounds ? "bounds" : "deprecated flag");
-        EXPECT_TRUE(matchesKernel(*spec, causal));
-        EXPECT_FALSE(matchesKernel(*spec, unmasked));
-    }
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, BoundsAndTheDeprecatedFlagSpellTheSameTopLeftCausalMask)
-{
-    // left -1 / right 0 / TOP_LEFT and causal_mask=true with no bounds are one mask.
-    const GraphSpec bounds;
-    GraphSpec flag;
-    flag.causalMaskDeprecated = true;
-    flag.leftBound = std::nullopt;
-    flag.rightBound = std::nullopt;
-    expectOneCausalMask(bounds, flag);
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch,
-     BoundsAndTheDeprecatedFlagSpellTheSameBottomRightCausalMask)
-{
-    // left -1 / right 0 / BOTTOM_RIGHT and causal_mask_bottom_right=true with no bounds are
-    // one mask. At the default Sq == Skv the corners coincide, so both are served as causal.
-    GraphSpec bounds;
-    bounds.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    GraphSpec flag;
-    flag.causalMaskBottomRightDeprecated = true;
-    flag.leftBound = std::nullopt;
-    flag.rightBound = std::nullopt;
-    expectOneCausalMask(bounds, flag);
-}
-
 TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBidirectionalSlidingWindow)
 {
     // A graph with both left_bound and a non-zero right_bound is a bidirectional window.
@@ -1351,17 +520,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, DeclinesBidirectionalSlidingWindow)
     // serving it would produce silent wrong numerics.
     GraphSpec spec;
     spec.leftBound = 127;
-    spec.rightBound = 64;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesCausalWithNonZeroRightBound)
-{
-    // A graph with causal_mask=true and right_bound > 0 also describes a shape the kernel
-    // cannot serve correctly. The right_bound wins over the deprecated causal boolean.
-    GraphSpec spec;
-    spec.causalMaskDeprecated = true;
-    spec.leftBound = std::nullopt;
     spec.rightBound = 64;
     EXPECT_FALSE(matchGraph(spec).has_value());
 }
@@ -1377,24 +535,105 @@ TEST(TestGfx950AttentionDenseGraphMatch, ServesDeprecatedCausalWithCausalBounds)
     EXPECT_TRUE(matchesKernel(spec, causal));
 }
 
-TEST(TestGfx950AttentionDenseGraphMatch, ReadsDeprecatedCausalWithBottomRightAlignmentAsBottomRight)
-{
-    // causal_mask keeps the stored alignment, so this is bottom-right causal: served at
-    // Sq == Skv, declined where the corners differ.
-    GraphSpec spec;
-    spec.causalMaskDeprecated = true;
-    spec.leftBound = std::nullopt;
-    spec.rightBound = std::nullopt;
-    spec.alignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    spec.seqLenKv = SEQ * 2;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
 // ---------------------------------------------------------------------------
 // kernel_match
 // ---------------------------------------------------------------------------
+
+// The grid body and the persistent body in a work order that decodes through the shape parameters
+// read the strides; the gqa_pair orders (their workgroup count is a formula of the baked shape)
+// keep packed addressing and ignore them, so a graph whose operands are not packed BSHD is refused
+// through the fields that select them, while a packed graph still matches. The KMD declares neither
+// field today (no shipped kernel is persistent): a record carries them only where the catalog gains
+// such a kernel, and a record without them is the grid body.
+TEST(TestGfx950AttentionDenseKernelMatch, ServesAStridedGraphFromEveryBodyThatReadsTheStrides)
+{
+    GraphSpec headMajor;
+    headMajor.setEveryLayout(SdpaLayout::BHSD);
+
+    const KernelSpec grid;
+    EXPECT_TRUE(matchesKernel(headMajor, grid)) << "the grid body reads the strides";
+    KernelSpec notPersistent;
+    notPersistent.persistent = 0;
+    EXPECT_TRUE(matchesKernel(headMajor, notPersistent));
+
+    // Persistent, in every work order that decodes through the shape parameters, and the one that
+    // names none (`auto` never picks a gqa_pair order).
+    KernelSpec unnamed;
+    unnamed.persistent = 1;
+    EXPECT_TRUE(matchesKernel(headMajor, unnamed));
+    for(const char* decode : {"auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    {
+        SCOPED_TRACE(decode);
+        KernelSpec persistent;
+        persistent.persistent = 1;
+        persistent.persistDecode = decode;
+        EXPECT_TRUE(matchesKernel(GraphSpec{}, persistent)) << "a packed graph is served";
+        EXPECT_TRUE(matchesKernel(headMajor, persistent)) << "a strided graph is served";
+    }
+}
+
+TEST(TestGfx950AttentionDenseKernelMatch, RefusesAStridedGraphFromAGqaPairPersistentBody)
+{
+    GraphSpec headMajor;
+    headMajor.setEveryLayout(SdpaLayout::BHSD);
+    GraphSpec oneOperand;
+    oneOperand.operand(O_UID).layout = SdpaLayout::BHSD;
+
+    for(const char* decode : {"gqa_pair", "gqa_pair_2phase"})
+    {
+        SCOPED_TRACE(decode);
+        KernelSpec persistent;
+        persistent.persistent = 1;
+        persistent.persistDecode = decode;
+        EXPECT_TRUE(matchesKernel(GraphSpec{}, persistent)) << "a packed graph is served";
+        EXPECT_FALSE(matchesKernel(headMajor, persistent)) << "a strided graph is refused";
+        EXPECT_FALSE(matchesKernel(oneOperand, persistent)) << "one operand off packed is enough";
+    }
+
+    // A malformed field is not assumed to be a body that reads the strides.
+    for(const char* field : {"persistent", "persist_decode"})
+    {
+        SCOPED_TRACE(field);
+        auto mistyped = makeKernel(KernelSpec{});
+        mistyped.metadata[std::string("persistent")] = int64_t{1};
+        mistyped.metadata[std::string(field)] = std::string("1");
+        EXPECT_TRUE(matchesKernelDefinition(GraphSpec{}, mistyped));
+        EXPECT_FALSE(matchesKernelDefinition(headMajor, mistyped));
+    }
+    auto unknownDecode = makeKernel(KernelSpec{});
+    unknownDecode.metadata[std::string("persistent")] = int64_t{1};
+    unknownDecode.metadata[std::string("persist_decode")] = std::string("diagonal");
+    EXPECT_FALSE(matchesKernelDefinition(headMajor, unknownDecode));
+}
+
+// A ragged record is never matched (the engine serves shape-generic candidates only), and a
+// record without its ragged field is malformed: it serves packed graphs and not strided ones.
+TEST(TestGfx950AttentionDenseKernelMatch, DoesNotAssumeAMalformedRecordReadsTheStrides)
+{
+    GraphSpec headMajor;
+    headMajor.setEveryLayout(SdpaLayout::BHSD);
+    auto erased = makeKernel(KernelSpec{});
+    erased.metadata.erase("ragged");
+    EXPECT_FALSE(matchesKernelDefinition(GraphSpec{}, erased)) << "kernel_match needs ragged 0";
+    EXPECT_FALSE(matchesKernelDefinition(headMajor, erased));
+
+    KernelSpec ragged;
+    ragged.ragged = 1;
+    EXPECT_FALSE(matchesKernel(GraphSpec{}, ragged));
+    EXPECT_FALSE(matchesKernel(headMajor, ragged));
+}
+
+// Strided layouts keep matching on the graph's own dims: the head counts reach the kernel from
+// the graph, so the one candidate of a (dtype, head size, mask, tile) serves a grouped
+// head-major graph too.
+TEST(TestGfx950AttentionDenseKernelMatch, ServesAGroupedHeadMajorGraphFromTheOneCandidate)
+{
+    GraphSpec grouped;
+    grouped.numQueryHeads = 8;
+    grouped.numKvHeads = 2;
+    grouped.setEveryLayout(SdpaLayout::BHSD);
+    EXPECT_TRUE(matchesKernel(grouped, KernelSpec{}));
+}
 
 TEST(TestGfx950AttentionDenseKernelMatch, AcceptsTheCandidateBakedForThisGraph)
 {
@@ -1444,11 +683,19 @@ TEST(TestGfx950AttentionDenseKernelMatch, RefusesACandidateBakedForAnotherHeadSi
     EXPECT_FALSE(matchesKernel(d128Graph, d64Candidate));
 }
 
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesACandidateBakedForAnotherHeadCount)
+TEST(TestGfx950AttentionDenseKernelMatch, OneCandidateServesEveryHeadCount)
 {
-    KernelSpec kernel;
-    kernel.numQueryHeads = HEADS * 2;
-    EXPECT_FALSE(matchesKernel(GraphSpec{}, kernel));
+    // The metadata carries no head counts: the kernel reads them as kernargs from the
+    // graph, so one candidate matches MHA, GQA, MQA and non-power-of-two head counts.
+    const KernelSpec kernel;
+    for(const auto& [queryHeads, kvHeads] : std::vector<std::pair<int64_t, int64_t>>{
+            {1, 1}, {6, 3}, {64, 8}, {9, 9}, {HEADS * 2, HEADS}})
+    {
+        GraphSpec graph;
+        graph.numQueryHeads = queryHeads;
+        graph.numKvHeads = kvHeads;
+        EXPECT_TRUE(matchesKernel(graph, kernel)) << "Hq=" << queryHeads << " Hkv=" << kvHeads;
+    }
 }
 
 TEST(TestGfx950AttentionDenseKernelMatch, RefusesACandidateBakedForTheOtherMask)
@@ -1562,8 +809,6 @@ TEST(TestGfx950AttentionDenseTileMatch, D128GqaCausalRuntimeBatchAdmitsAllSixTil
     graph.seqLenKv = 1536;
 
     KernelSpec semantic = canonicalAligned();
-    semantic.numQueryHeads = 32;
-    semantic.numKvHeads = 8;
     semantic.causal = 1;
 
     EXPECT_EQ(admittedTiles(graph, cohortOf(semantic, d128Tiles())), tileSetOf(d128Tiles()));
@@ -1637,9 +882,11 @@ TEST(TestGfx950AttentionDenseTileMatch, AlternativeTilesKeepTheSemanticFieldComp
     otherDtype.dtype = "FP16";
     EXPECT_FALSE(matchesKernel(graph, otherDtype));
 
-    KernelSpec otherHeads = match;
+    // Head counts are not metadata: another head configuration still matches.
+    GraphSpec otherHeads = graph;
+    otherHeads.numQueryHeads = 12;
     otherHeads.numKvHeads = 3;
-    EXPECT_FALSE(matchesKernel(graph, otherHeads));
+    EXPECT_TRUE(matchesKernel(otherHeads, match));
 
     KernelSpec otherMask = match;
     otherMask.causal = 1;
@@ -1796,46 +1043,6 @@ TEST(TestGfx950AttentionDenseTileMatch, EachLengthIsJudgedAgainstEachCandidateTi
 // consumes it: the order a cold (unbenchmarked) plan build tries candidates in.
 // ---------------------------------------------------------------------------
 
-TEST(TestGfx950AttentionDenseScore, BaselineFirstThenAscendingTilesWhateverTheIdOrder)
-{
-    // D64 S1024 admits all seven tiles. Ids are assigned twice -- ascending with the
-    // expected order, then descending -- so an order the id tie-break decided would
-    // differ between the two runs.
-    const std::vector<Tile> expected{
-        {256, 64}, {128, 32}, {128, 64}, {128, 128}, {256, 32}, {256, 128}, {256, 256}};
-    const GraphSpec graph = d64H32Noncausal(1024, 1024);
-
-    for(const bool descendingIds : {false, true})
-    {
-        SCOPED_TRACE(descendingIds ? "descending ids" : "ascending ids");
-        auto cohort = d64H32Cohort();
-        for(std::size_t i = 0; i < cohort.size(); ++i)
-        {
-            const auto& tile = expected.at(i);
-            auto& candidate = cohort.at(i);
-            candidate.blockM = tile.first;
-            candidate.blockN = tile.second;
-            candidate.idByte = static_cast<unsigned>(descendingIds ? std::size_t{0x70} - i
-                                                                   : std::size_t{0x10} + i);
-        }
-        EXPECT_EQ(coldOrder(graph, cohort), expected);
-    }
-}
-
-TEST(TestGfx950AttentionDenseScore, BestApplicableAlternativeLeadsWhenTheBaselineCannotServe)
-{
-    // Sq 384 rules out every block_m 256 tile, the baseline included. Ids descend against
-    // the authoring order, so the selector's ascending-id tie-break alone would put
-    // 128/128 first.
-    auto cohort = d128H9Cohort();
-    for(std::size_t i = 0; i < cohort.size(); ++i)
-    {
-        cohort.at(i).idByte = static_cast<unsigned>(std::size_t{0x80} - i);
-    }
-    EXPECT_EQ(coldOrder(d128H9Noncausal(1, 384, 512), cohort),
-              (std::vector<Tile>{{128, 32}, {128, 64}, {128, 128}}));
-}
-
 TEST(TestGfx950AttentionDenseScore, ScoresEveryTileDeterministicallyAsAPositiveFiniteWeight)
 {
     // The properties the selector relies on beyond the order itself: a scorer that drifts
@@ -1853,7 +1060,102 @@ TEST(TestGfx950AttentionDenseScore, ScoresEveryTileDeterministicallyAsAPositiveF
     }
 }
 
+/// One shape and the tile order the scorer must produce for it.
+///
+/// The orders are the measured rule's: closeness to `preferredTile` for the shape's
+/// cohort, block_m weighted above block_n, then ascending (block_m, block_n) as the
+/// remainder. Both cohorts here carry `causal = 0`, so both take the non-causal
+/// thresholds.
+///
+/// A table rather than one test each, so adding a case is a data edit.
+struct ColdOrderCase
+{
+    const char* name;
+    GraphSpec graph;
+    std::vector<KernelSpec> cohort;
+    std::vector<Tile> expected;
+};
+
+std::vector<ColdOrderCase> coldOrderCases()
+{
+    return {
+        // All seven D64 tiles are legal at S1024, so this pins the full order. D64
+        // non-causal takes block_m 256 from 1024, and block_n 128 everywhere outside
+        // D128 causal, so 256/128 leads and the rest fall back lexicographically.
+        {"d64 s1024 non-causal, every tile legal",
+         d64H32Noncausal(1024, 1024),
+         d64H32Cohort(),
+         {{256, 128}, {256, 32}, {256, 64}, {256, 256}, {128, 128}, {128, 32}, {128, 64}}},
+        // Sq 384 rules out every block_m 256 tile, the preferred one included, so only
+        // the block_n bonus separates what is left: 128/128 leads on that alone.
+        {"d128 sq384 non-causal, preferred block_m cannot serve",
+         d128H9Noncausal(1, 384, 512),
+         d128H9Cohort(),
+         {{128, 128}, {128, 32}, {128, 64}}},
+        // The causal cohort, which is the one the rule treats differently: D128 causal is
+        // the only cohort preferring block_n 64, and below its 4096 threshold it wants the
+        // narrow query tile too. Both halves of the preference show here as 128/64 first.
+        {"d128 s256 causal, both preferences differ from the non-causal cohorts",
+         GraphSpec{},
+         cohortOf(canonicalAligned(), d128Tiles()),
+         {{128, 64}, {128, 32}, {128, 128}, {256, 64}, {256, 32}, {256, 128}}},
+    };
+}
+
+TEST(TestGfx950AttentionDenseScore, RanksEachShapeInItsExpectedOrderWhateverTheIdOrder)
+{
+    // Ids are assigned twice -- ascending with the expected order, then descending --
+    // so an order the selector's descriptor-id tie-break decided would differ between
+    // the two runs and fail here rather than looking like a ranking.
+    for(const auto& testCase : coldOrderCases())
+    {
+        SCOPED_TRACE(testCase.name);
+        ASSERT_FALSE(testCase.expected.empty());
+        // Only the ids move. The cohort keeps its authored tiles, so a case may expect
+        // fewer tiles than the cohort holds: kernelMatches drops the ones the shape
+        // cannot use before anything is ranked.
+        for(const bool descendingIds : {false, true})
+        {
+            SCOPED_TRACE(descendingIds ? "descending ids" : "ascending ids");
+            auto cohort = testCase.cohort;
+            for(std::size_t i = 0; i < cohort.size(); ++i)
+            {
+                cohort.at(i).idByte = static_cast<unsigned>(descendingIds ? std::size_t{0x70} - i
+                                                                          : std::size_t{0x10} + i);
+            }
+            EXPECT_EQ(coldOrder(testCase.graph, cohort), testCase.expected);
+        }
+    }
+}
+
+TEST(TestGfx950AttentionDenseScore, NeverRanksATileThatCannotServeTheShape)
+{
+    // Holds whatever `tilePreference` becomes. Scoring runs after kernelMatches, so a
+    // tile in the ranking is a tile the engine will launch: one that does not divide
+    // both lengths would read past the operands or drop the remainder, and no ordering
+    // is a defence against that. Shapes chosen so each rules out a different slice of
+    // the tile set rather than all or nothing.
+    const std::vector<std::pair<const char*, GraphSpec>> shapes{
+        {"d128 sq384: no block_m 256", d128H9Noncausal(1, 384, 512)},
+        {"d128 skv192: only block_n 32 and 64", d128H9Noncausal(1, 1024, 192)},
+        {"d64 skv128: every tile but block_n 256", d64H32Noncausal(1024, 128)},
+    };
+    for(const auto& [name, graph] : shapes)
+    {
+        SCOPED_TRACE(name);
+        const auto cohort = graph.headSize == 64 ? d64H32Cohort() : d128H9Cohort();
+        const auto ranked = coldOrder(graph, cohort);
+        EXPECT_FALSE(ranked.empty()) << "a servable shape must rank at least one tile";
+        for(const auto& [blockM, blockN] : ranked)
+        {
+            EXPECT_EQ(graph.seqLenQ % blockM, 0) << blockM << "/" << blockN;
+            EXPECT_EQ(graph.seqLenKv % blockN, 0) << blockM << "/" << blockN;
+        }
+    }
+}
+
 } // namespace
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

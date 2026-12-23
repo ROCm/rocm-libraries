@@ -15,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -33,7 +34,11 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionDenseLaunchValues.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseLaunchValues.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
@@ -61,8 +66,13 @@ inline constexpr int64_t K_UID = 2;
 inline constexpr int64_t V_UID = 3;
 inline constexpr int64_t O_UID = 4;
 inline constexpr int64_t STATS_UID = 5;
+/// The additive bias (attn_mask) tensor of a bias graph.
+inline constexpr int64_t BIAS_UID = 6;
 /// A uid no tensor carries.
 inline constexpr int64_t EXTRA_UID = 99;
+/// What tensor_attributes.fbs gives a tensor that declares no alignment, and what the dense
+/// packs require. Spelled out here so a graph that under-declares is visibly the exception.
+inline constexpr int64_t DEFAULT_ALIGNMENT_BYTES = 16;
 
 /// The default shape: bf16, D128, B2, Hq = Hkv = 4, Sq = Skv = 256.
 inline constexpr int64_t BATCH = 2;
@@ -96,6 +106,9 @@ struct OperandSpec
     /// the matcher's per-operand clauses exist to catch.
     SdpaLayout layout = SdpaLayout::BSHD;
     std::optional<data_objects::DataType> dataType;
+    /// The byte alignment the tensor declares for its device pointer; unset, the schema's
+    /// default of 16.
+    std::optional<int64_t> alignment;
 };
 
 /// A tensor beside Q, K, V and O: the stats output, or one the node does not name.
@@ -108,6 +121,9 @@ struct TensorSpec
     std::vector<int64_t> strides;
     data_objects::DataType dataType = data_objects::DataType::FLOAT;
     bool isVirtual = false;
+    bool passByValue = false;
+    /// The ragged offset tensor the tensor names (packed sequences), if any.
+    std::optional<int64_t> raggedOffsetUid;
 };
 
 /// An SDPA-forward graph. The defaults are a top-left causal graph both arches serve; each
@@ -136,6 +152,10 @@ struct GraphSpec
     std::optional<int64_t> virtualUid;
     // The one operand that names a ragged offset tensor (packed sequences).
     std::optional<int64_t> raggedUid;
+    // The one operand that declares a base alignment of its own, and the value it declares.
+    // Every other operand keeps DEFAULT_ALIGNMENT_BYTES.
+    std::optional<int64_t> alignmentUid;
+    int64_t alignmentBytes = 8;
     std::optional<int64_t> passByValueUid;
 
     /// Tensors the node does not name, after the operands.
@@ -157,6 +177,8 @@ struct GraphSpec
     std::optional<int64_t> scaleTensorUid;
     std::optional<int64_t> seqLenQUid;
     std::optional<int64_t> seqLenKvUid;
+    std::optional<int64_t> cuSeqLenQUid;
+    std::optional<int64_t> cuSeqLenKvUid;
     std::optional<int64_t> seedUid;
     std::optional<int64_t> offsetUid;
     std::optional<int64_t> dropoutMaskUid;
@@ -254,6 +276,28 @@ struct GraphSpec
     }
 };
 
+/// The base graph with an fp32 bias of @p dims, packed unless @p strides is given: a tensor
+/// beside Q, K, V and O (the first of `unnamedTensors`) that the node names as its attn_mask.
+/// Only an arch that serves a bias (AttentionDenseTestArch::servesBias) matches one.
+inline GraphSpec withBias(std::vector<int64_t> dims,
+                          const std::optional<std::vector<int64_t>>& strides = {})
+{
+    GraphSpec spec;
+    TensorSpec bias;
+    bias.uid = BIAS_UID;
+    bias.strides = strides.value_or(packedStrides(dims));
+    bias.dims = std::move(dims);
+    spec.unnamedTensors.push_back(bias);
+    spec.attnMaskUid = BIAS_UID;
+    return spec;
+}
+
+/// The bias tensor of a graph made by withBias.
+inline TensorSpec& biasTensor(GraphSpec& spec)
+{
+    return spec.unnamedTensors.at(0);
+}
+
 /// @p spec with the stats output the frontend builds: a stats uid, generate_stats true,
 /// and a packed [B, Hq, Sq, 1] FLOAT tensor.
 inline GraphSpec withStats(GraphSpec spec, int64_t uid = STATS_UID)
@@ -292,7 +336,10 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
             0,
             spec.passByValueUid == uid,
             spec.raggedUid == uid ? ::flatbuffers::Optional<int64_t>(EXTRA_UID)
-                                  : ::flatbuffers::Optional<int64_t>()));
+                                  : ::flatbuffers::Optional<int64_t>(),
+            spec.alignmentUid == uid
+                ? spec.alignmentBytes
+                : spec.operands.at(slot).alignment.value_or(DEFAULT_ALIGNMENT_BYTES)));
     }
 
     const auto addTensor = [&](const TensorSpec& tensor) {
@@ -301,8 +348,18 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                   ? std::vector<int64_t>{spec.batch, spec.numQueryHeads, spec.seqLenQ, 1}
                   : tensor.dims;
         const auto strides = tensor.strides.empty() ? packedStrides(dims) : tensor.strides;
-        tensors.push_back(data_objects::CreateTensorAttributesDirect(
-            builder, tensor.uid, nullptr, tensor.dataType, &strides, &dims, tensor.isVirtual));
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       tensor.uid,
+                                                       nullptr,
+                                                       tensor.dataType,
+                                                       &strides,
+                                                       &dims,
+                                                       tensor.isVirtual,
+                                                       data_objects::TensorValue::NONE,
+                                                       0,
+                                                       tensor.passByValue,
+                                                       tensor.raggedOffsetUid));
     };
     for(const auto& tensor : spec.unnamedTensors)
     {
@@ -351,6 +408,14 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
         if(spec.seqLenKvUid.has_value())
         {
             attributesBuilder.add_seq_len_kv_tensor_uid(*spec.seqLenKvUid);
+        }
+        if(spec.cuSeqLenQUid.has_value())
+        {
+            attributesBuilder.add_cu_seq_len_q_tensor_uid(*spec.cuSeqLenQUid);
+        }
+        if(spec.cuSeqLenKvUid.has_value())
+        {
+            attributesBuilder.add_cu_seq_len_kv_tensor_uid(*spec.cuSeqLenKvUid);
         }
         if(spec.seedUid.has_value())
         {
@@ -489,9 +554,9 @@ inline flatbuffers::FlatBufferBuilder buildGraph(const GraphSpec& spec)
                                                        attributesFor().Union()));
     }
 
-    auto name = builder.CreateString("attention_dense_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("attention_dense_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
 
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
@@ -622,26 +687,85 @@ inline constexpr uint32_t POINTER_BYTES = 8;
 
 inline constexpr uint32_t SCALAR_BYTES = 4;
 
-/// The argument list attention_dense_signature declares, under the names it gives them.
-inline std::vector<KernelArgument> pythonAbi()
+/// The argument list @p arch's attention_dense_signature declares for the runtime-shape grid
+/// form, under the names it gives them (generated from rocKE: RockeKernelSignatures.hpp):
+/// the four pointers, scale, the five shape values, then the twelve stride arguments.
+inline std::vector<KernelArgument> pythonAbi(const AttentionDenseTestArch& arch)
 {
-    return {KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "q_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "k_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "v_ptr"},
-            KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "o_ptr"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "scale"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "batch"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_q"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "seqlen_kv"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_query_heads"},
-            KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, "num_kv_heads"}};
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense");
 }
 
-/// The emit_lse form: the same ten arguments, then lse_ptr, the FP32 stats output.
-inline std::vector<KernelArgument> pythonLseAbi()
+/// The emit_lse form: lse_ptr, the FP32 stats output, before the strides.
+inline std::vector<KernelArgument> pythonLseAbi(const AttentionDenseTestArch& arch)
 {
-    auto signature = pythonAbi();
-    signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.lse");
+}
+
+/// The use_additive_bias form: the bias tail (kernels/common/_attention_additive_bias.py)
+/// before the strides. A bias kernel's body addresses packed tensors, but it declares the
+/// strides all the same, so one argument list serves the plain and the bias kernels.
+inline std::vector<KernelArgument> pythonBiasAbi(const AttentionDenseTestArch& arch)
+{
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.bias");
+}
+
+/// The emit_lse form of a bias kernel: lse_ptr, the bias tail, then the strides.
+inline std::vector<KernelArgument> pythonLseBiasAbi(const AttentionDenseTestArch& arch)
+{
+    return rockeKernelSignature(std::string(arch.gcnArchName) + ".dense.lse.bias");
+}
+
+/// How many stride arguments every dense form ends with: a batch, head and token stride
+/// for each of Q, K, V and O.
+inline constexpr std::size_t DENSE_STRIDE_COUNT = 12;
+
+/// How many arguments every dense form starts with: the four pointers, scale and the five
+/// shape values. Every kernel built before the strides took exactly these.
+inline constexpr std::size_t DENSE_SHAPE_COUNT = 10;
+
+/// The twelve stride arguments @p arch's grid form ends with.
+inline std::vector<KernelArgument> pythonStrideAbi(const AttentionDenseTestArch& arch)
+{
+    const auto abi = pythonAbi(arch);
+    return {abi.end() - static_cast<std::ptrdiff_t>(DENSE_STRIDE_COUNT), abi.end()};
+}
+
+/// @p signature without its trailing strides: the form a kernel built before them takes.
+inline std::vector<KernelArgument> withoutStrides(std::vector<KernelArgument> signature)
+{
+    signature.resize(signature.size() - DENSE_STRIDE_COUNT);
+    return signature;
+}
+
+/// @p signature with @p arch's twelve strides appended, the way the builder declares them last.
+inline std::vector<KernelArgument> withStrides(const AttentionDenseTestArch& arch,
+                                               std::vector<KernelArgument> signature)
+{
+    const auto strides = pythonStrideAbi(arch);
+    signature.insert(signature.end(), strides.begin(), strides.end());
+    return signature;
+}
+
+/// The ten shape arguments of the grid form, without the strides.
+inline std::vector<KernelArgument> pythonShapeAbi(const AttentionDenseTestArch& arch)
+{
+    return withoutStrides(pythonAbi(arch));
+}
+
+/// The ten shape arguments then lse_ptr: the emit_lse form before the strides.
+inline std::vector<KernelArgument> pythonLseShapeAbi(const AttentionDenseTestArch& arch)
+{
+    return withoutStrides(pythonLseAbi(arch));
+}
+
+/// @p signature with @p arch's bias tail appended: the arguments the bias form adds between
+/// the shape values and the strides.
+inline std::vector<KernelArgument> withBiasTail(const AttentionDenseTestArch& arch,
+                                                std::vector<KernelArgument> signature)
+{
+    const auto bias = withoutStrides(pythonBiasAbi(arch));
+    signature.insert(
+        signature.end(), bias.begin() + static_cast<std::ptrdiff_t>(DENSE_SHAPE_COUNT), bias.end());
     return signature;
 }
 
@@ -669,8 +793,8 @@ inline KernelDefinition kpackKernel(const AttentionDenseTestArch& arch,
     kernel.source.tocKey = "toc#0";
     kernel.source.symbol = "attention_dense";
     kernel.source.signature = signature;
-    kernel.originDirectory = "/nonexistent";
-    kernel.treeRoot = "/nonexistent";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     kernel.metadata = completedAttentionDenseMetadata(arch, HEAD_SIZE, blockM, blockN);
     return kernel;
 }
@@ -681,6 +805,16 @@ inline const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>*
     registerNativeIngestorSymbols();
     return hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::resolve(
         std::string(arch.dispatchSymbol));
+}
+
+/// The launch state prepare() builds for @p kernel over @p graph (attention_dense::resolveLaunch
+/// of @p graph's arch): the bindings, the canonical strides, the tile and the grid, which no
+/// code archive is needed to read. Throws what prepare() throws.
+inline AttentionDenseLaunchInputs
+    resolveLaunchOf(const Graph& graph, const BoundTokens& bound, const KernelDefinition& kernel)
+{
+    return attention_dense::resolveLaunch(
+        graph.context(), bound, kernel, graph.arch().engineArch());
 }
 
 /// The message prepare() throws for @p bound and @p kernel over @p graph, or empty if it

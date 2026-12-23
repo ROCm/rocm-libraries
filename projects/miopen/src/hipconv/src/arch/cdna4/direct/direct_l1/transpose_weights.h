@@ -7,6 +7,7 @@
 #include "memory.h"
 #include "packed_ops.h"
 #include "types.h"
+#include "bunnies_cdna4.hpp"
 #include "hipconv/conv_params.hpp"
 #include <hip/hip_runtime.h>
 
@@ -20,29 +21,6 @@ constexpr int BLOCK_SIZE = 256;
 
 constexpr int C_divisor = 64;
 
-// LDS row stride (fp16), chosen bank-conflict-free for the b128 store read.
-//
-// The store reads each row with ds_read_b128, whose lanes fall into 4 irregular
-// phases of 16. Modeling an access by its 16-byte quad q =
-// ((L%16)*(stride/8) + L/16) % 16, stride 144 (stride/8 == 2 mod 16) is verified
-// conflict-free across all four phases, where stride 136 still collided. 288-byte
-// rows stay 16-B aligned (b128 requirement).
-constexpr int LDS_K_STRIDE = 144;
-
-// LDS row stride (fp32) for the tf32 K x C tile.
-//
-// 68 pads the 64-channel row by one 16-byte quad, so 68 % 64 == 4 and the 16 k-rows
-// a consecutive-lane group reads land on 16 disjoint 4-bank quads. 272-byte rows stay
-// 16-B aligned for the b128 halves the store reads.
-constexpr int LDS_K_STRIDE_FP32 = 68;
-
-// LDS row pitch of the fprop [K][C] tile, in source elements.
-template <typename T>
-constexpr int lds_k_stride()
-{
-    return sizeof(T) == 4 ? LDS_K_STRIDE_FP32 : LDS_K_STRIDE;
-}
-
 // 16-byte slots one K(16) x C(32) operand tile occupies (1024 bytes).
 constexpr int TILE_SLOTS = 64;
 
@@ -55,27 +33,6 @@ constexpr int store_planes()
 
 // The formatter splits tf32 once, so the workspace holds bf16, as does DirectL1's input LDS.
 using ::ToSplitType;
-
-// Read 8 contiguous source elements as one operand fragment, split if tf32.
-//
-// The 16-bit case is a single b128 straight out of LDS. tf32 reads two b128 halves
-// (32 bytes cannot be assumed 32-B aligned at this row pitch) and decomposes them.
-template <hipconv::DataType DT>
-__device__ inline auto load_frag(const ToType<DT>* p)
-{
-    using T = ToType<DT>;
-    if constexpr(DT == hipconv::DataType::tf32)
-    {
-        const auto lo = *reinterpret_cast<const fp32x4_t*>(p);
-        const auto hi = *reinterpret_cast<const fp32x4_t*>(p + 4);
-        return fp32xN_to_bf16_pair<8>(__builtin_shufflevector(lo, hi, 0, 1, 2, 3, 4, 5, 6, 7));
-    }
-    else
-    {
-        using fragx8_t = std::conditional_t<DT == hipconv::DataType::bf16, bf16x8_t, fp16x8_t>;
-        return *reinterpret_cast<const fragx8_t*>(reinterpret_cast<const T*>(p));
-    }
-}
 
 // Write one operand fragment to the formatted workspace. tile_slot is already scaled
 // by store_planes(); tf32 puts its small plane in the tile after the big one.
@@ -98,22 +55,22 @@ __device__ inline void store_frag(ToSplitType<DT>* dst_v8_raw, int tile_slot, in
     }
 }
 
-// Transpose one K(Kwg) x C(64) source tile into a wavegroup's DirectL1 sub-tensor.
+// Format one K(Kwg) × C(64) block of a filter tap into a wavegroup's DirectL1 sub-tensor.
 //
-// One workgroup handles all k16 sub-tiles of one (kq, c64, kh, kw). The full-Kwg
-// K span (vs one k16 tile per workgroup) keeps 4x the loads in flight and cuts the
-// workgroup count 4x, hiding the HBM latency the tiny old workgroups exposed.
+// Wave w writes the block's K(16) sub-tile w as two K(16) × C(32) operand tiles. Lane L's
+// fragment, K row L%16 and channels (L/16)*8 .. +8, is contiguous in the channels-last
+// filter, so the lane loads it into registers and stores it, tf32 split into bf16 planes.
 //
-//   Load: 4 waves x 16 dword buffer_load_lds, one K-row each. 32 active lanes cover
-//         the 64-fp16 row; lanes 32..63 are OOB and write zeros to the LDS pad.
-//         K-OOB rows skip (LDS pre-zeroed); num_bytes also guards C-OOB lanes.
-//   Store: wave w stores its k16 = w sub-tile. Lane L writes one b128 per c32 strip
-//         straight to dst slot L (the operand: lane L holds K-row L%16, c8-group
-//         L/16 = 8 contiguous fp16), a per-lane copy with no swizzle.
+// The wave's buffer window ends after its last K row in range, so rows past K read zeros.
+// A fragment that extends past C loads by dword; each dword past C loads from the
+// window's end, which reads zero.
 //
 // blockIdx.z (0 .. WavesK-1) selects the K partition; all sub-tensors share shape,
 // so it is a pure offset on src (+wg*Kwg) and dst (+wg*sub-tensor).
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT>
+//
+// blockIdx.y carries (group, depth tap) as g*Kd + kd. Both axes are pure base
+// shifts on src and dst, so one flat index addresses them both.
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int Kd = 1>
 __device__ void transpose_weights_subtensor_impl(const ToType<DT>* __restrict__ src,
                                                  ToSplitType<DT>* __restrict__ dst,
                                                  int K,
@@ -122,32 +79,36 @@ __device__ void transpose_weights_subtensor_impl(const ToType<DT>* __restrict__ 
                                                  int Kq,
                                                  int Kwg_total)
 {
-    using T = ToType<DT>;
+    using T    = ToType<DT>;
+    using arch = bunnies::arch_cdna4;
     static_assert(sizeof(T) == 2 || DT == hipconv::DataType::tf32,
                   "transpose_weights supports 2-byte element types and tf32");
     static_assert(Kwg % 16 == 0 && Kwg <= 64, "Kwg must be a multiple of 16, <= 64");
 
-    constexpr int k16_count = Kwg / 16;
-    constexpr int planes    = store_planes<DT>();
-    constexpr int K_STRIDE  = lds_k_stride<T>();
+    constexpr int planes      = store_planes<DT>();
+    constexpr int frag_dwords = 8 * (int)sizeof(T) / 4;
+    constexpr int dword_chans = 4 / (int)sizeof(T);
 
     // K partition (blockIdx.z): a source K offset (wg*Kwg) and a dest sub-tensor.
     //
     // The dest base is the layout's wave_group axis (stride = one sub-tensor), scaled
     // by planes (see weights_loader.h).
-    using DstSubLayout               = WeightsLayout<Kh, Kw, Kwg, 1>;
+    using DstSubLayout               = WeightsLayout<Kh, Kw, Kwg, 1, Kd>;
     const int wg                     = blockIdx.z;
     const int src_k_offset_in_stripe = wg * Kwg;
     ToSplitType<DT>* sub_dst =
         dst + static_cast<size_t>(planes * DstSubLayout(Kq * Kwg, C_padded).wave_group(wg).offset);
 
-    // Group (blockIdx.y): a base-pointer shift on both src and dst (each contiguous).
-    const int g = blockIdx.y;
-    src += static_cast<size_t>(g) * K * Kh * Kw * C;
+    // Group and depth tap (blockIdx.y = g*Kd + kd): base-pointer shifts on both
+    // src and dst. The tap is a kd step on the dest, which sits inside kq.
+    const int g     = blockIdx.y / Kd;
+    const int wg_kd = blockIdx.y % Kd;
+    src += static_cast<size_t>(g) * K * Kd * Kh * Kw * C;
     sub_dst += static_cast<size_t>(g) * planes * (static_cast<size_t>(Kq) * Kwg_total) * C_padded *
-               Kh * Kw;
+               Kd * Kh * Kw;
+    sub_dst += static_cast<size_t>(planes * DstSubLayout(Kq * Kwg, C_padded).kd(wg_kd).offset);
 
-    // Decode (c64, kh, kw, kq) from blockIdx.x, c64 fastest (k16 is a wave axis now).
+    // Decode (c64, kh, kw, kq) from blockIdx.x, c64 fastest (k16 is a wave axis).
     const int c64_count = C_padded / 64;
     int b               = blockIdx.x;
     const int wg_c64    = b % c64_count;
@@ -158,102 +119,88 @@ __device__ void transpose_weights_subtensor_impl(const ToType<DT>* __restrict__ 
     b /= Kw;
     const int wg_kq = b;
 
-    const int tid  = threadIdx.x;
-    const int wave = tid / 64;
-    const int lane = tid & 63;
-
-    // K(Kwg=64) rows x K_STRIDE source elements.
-    __shared__ T lds[64 * K_STRIDE];
-    auto* lds_u4               = reinterpret_cast<uint4*>(lds);
-    constexpr int lds_u4_count = (64 * K_STRIDE * (int)sizeof(T)) / 16;
-    for(int i = tid; i < lds_u4_count; i += BLOCK_SIZE)
-        lds_u4[i] = uint4{0, 0, 0, 0};
-    __syncthreads();
+    const int k16  = bunnies::wave_id();
+    const int lane = bunnies::lane_id();
 
     const int c_base = wg_c64 * 64;
+    const int k_base = wg_kq * Kwg_total + src_k_offset_in_stripe + k16 * 16;
 
-    // Load phase: 16 instructions per wave, K(1) each, covering the Kwg K-rows.
-    constexpr int data_format = 1 << 15;
-    const int valid_c         = C - c_base;
-    const int valid_bytes     = valid_c > 0 ? valid_c * (int)sizeof(T) : 0;
-    // Cap at the 64-channel row so the lanes past it are OOB and zero the LDS pad.
-    // At 2 bytes that is 128 (lanes 32..63 idle); at 4 it is 256 (all 64 lanes active).
-    constexpr int row_bytes   = 64 * (int)sizeof(T);
-    const int c_vec_num_bytes = valid_bytes < row_bytes ? valid_bytes : row_bytes;
+    auto src_layout =
+        ChannelsLastWeightsLayout<Kh, Kw, Kd>(K, C).kd(wg_kd).kh(wg_kh).kw(wg_kw).c(c_base);
+    const int row_bytes = src_layout.strides().k() * (int)sizeof(T);
+    const int rows      = min(max(K - k_base, 0), 16);
+    // The clamp compiles to VALU; readfirstlane keeps the buffer resource in SGPRs.
+    // rows * row_bytes fits in an int: K_padded >= 32, so kernel.h's check
+    // formatted_weights_per_group <= INT32_MAX (2-byte units) bounds 16 rows' bytes.
+    const int end     = __builtin_amdgcn_readfirstlane(rows * row_bytes);
+    const auto rsrc   = arch::make_buffer(src + src_layout.k(k_base).offset, end / sizeof(T));
+    const int row_off = (lane % 16) * row_bytes;
 
-    // Source canonical layout positioned at (kh, kw, c_base); k advances per row.
-    auto src_layout         = ChannelsLastWeightsLayout<Kh, Kw>(K, C).kh(wg_kh).kw(wg_kw).c(c_base);
-    const int k_stripe_base = wg_kq * Kwg_total + src_k_offset_in_stripe;
-
-    // Strength-reduce the per-row source offset to a running scalar add.
-    //
-    // Consecutive K-rows differ by a constant stride (Kh*Kw*C). readfirstlane pins
-    // the base and stride in SGPRs so the add stays scalar; without it the compiler
-    // re-emits the full multiply for all 16 unrolled rows.
-    const int row_stride = __builtin_amdgcn_readfirstlane(src_layout.strides().k());
-    int src_k_off = __builtin_amdgcn_readfirstlane(src_layout.k(k_stripe_base + wave * 16).offset);
-
-    for(int k_iter = 0; k_iter < 16; ++k_iter, src_k_off += row_stride)
+    bunnies::uint32x4 frag[2][frag_dwords / 4];
+#pragma unroll
+    for(int c32_idx = 0; c32_idx < 2; ++c32_idx)
     {
-        const int k_local = wave * 16 + k_iter;
-        if(k_stripe_base + k_local >= K)
-            continue;
-
-        const T* src_k_ptr = src + src_k_off;
-
-        auto rsrc = __builtin_amdgcn_make_buffer_rsrc(
-            const_cast<T*>(src_k_ptr), /*stride=*/0, c_vec_num_bytes, data_format);
-
-        T* lds_row = &lds[k_local * K_STRIDE];
-        __builtin_amdgcn_raw_ptr_buffer_load_lds(
-            rsrc, lds_row, /*bytes_per_lane=*/4, lane * 4, 0, 0, 0);
+        const int c   = c32_idx * 32 + lane / 16 * 8;
+        const int off = row_off + c * (int)sizeof(T);
+        if(c_base + c + 8 <= C)
+        {
+#pragma unroll
+            for(int q = 0; q < frag_dwords / 4; ++q)
+                arch::buffer_load<16>::load(rsrc, &frag[c32_idx][q], off + 16 * q, 0);
+        }
+        else
+        {
+#pragma unroll
+            for(int j = 0; j < frag_dwords; ++j)
+            {
+                uint32_t v;
+                arch::buffer_load<4>::load(
+                    rsrc, &v, c_base + c + j * dword_chans < C ? off + 4 * j : end, 0);
+                frag[c32_idx][j / 4][j % 4] = v;
+            }
+        }
     }
 
-    wait_vmcnt<0>();
-    __syncthreads();
-
-    // Store phase: wave w handles k16 = w.
-    //
-    // Lane L holds K-row = L%16 and c8-group = L/16; its 8 operand elements are the 8
-    // contiguous channels lds[(k16*16 + L%16)][c32*32 + (L/16)*8 ..].
-    if(wave >= k16_count)
-        return;
-    const int k16 = wave;
-
-    auto base = WeightsLayout<Kh, Kw, Kwg, 8>(Kq * Kwg, C_padded)
+    // sub_dst already carries the tap, so this steps only within one tap's slice.
+    auto base = WeightsLayout<Kh, Kw, Kwg, 8, Kd>(Kq * Kwg, C_padded)
                     .kq(wg_kq)
                     .c64(wg_c64)
                     .kw(wg_kw)
                     .kh(wg_kh)
                     .k16(k16);
 
-    const int k_row = k16 * 16 + (lane % 16);
-    const int c8grp = lane / 16; // 0..3
-
 #pragma unroll
     for(int c32_idx = 0; c32_idx < 2; ++c32_idx)
     {
-        const int c = c32_idx * 32 + c8grp * 8;
-        store_frag<DT>(sub_dst,
-                       planes * base.c32(c32_idx).offset,
-                       lane,
-                       load_frag<DT>(&lds[k_row * K_STRIDE + c]));
+        const int tile_slot = planes * base.c32(c32_idx).offset;
+        if constexpr(DT == hipconv::DataType::tf32)
+        {
+            const auto v =
+                __builtin_bit_cast(fp32x8_t,
+                                   __builtin_shufflevector(
+                                       frag[c32_idx][0], frag[c32_idx][1], 0, 1, 2, 3, 4, 5, 6, 7));
+            store_frag<DT>(sub_dst, tile_slot, lane, fp32xN_to_bf16_pair<8>(v));
+        }
+        else
+        {
+            using fragx8_t = std::conditional_t<DT == hipconv::DataType::bf16, bf16x8_t, fp16x8_t>;
+            store_frag<DT>(
+                sub_dst, tile_slot, lane, __builtin_bit_cast(fragx8_t, frag[c32_idx][0]));
+        }
     }
 }
 
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT>
-__global__ void transpose_weights_kernel(const ToType<DT>* __restrict__ src,
-                                         ToSplitType<DT>* __restrict__ dst,
-                                         int K,
-                                         int C,
-                                         int C_padded,
-                                         int Kq,
-                                         int Kwg_total)
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int Kd = 1>
+__launch_bounds__(Kwg / 16 * 64) __global__
+    void transpose_weights_kernel(const ToType<DT>* __restrict__ src,
+                                  ToSplitType<DT>* __restrict__ dst,
+                                  int K,
+                                  int C,
+                                  int C_padded,
+                                  int Kq,
+                                  int Kwg_total)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_raw_ptr_buffer_load_lds))
-    {
-        transpose_weights_subtensor_impl<Kh, Kw, Kwg, DT>(src, dst, K, C, C_padded, Kq, Kwg_total);
-    }
+    transpose_weights_subtensor_impl<Kh, Kw, Kwg, DT, Kd>(src, dst, K, C, C_padded, Kq, Kwg_total);
 }
 
 // Dgrad weights pre-format: fprop format with operand axes swapped, filter flipped.
@@ -267,8 +214,8 @@ __global__ void transpose_weights_kernel(const ToType<DT>* __restrict__ src,
 //      load it into LDS then DS_READ_B64_TR_B16 reads it back with din as the
 //      operand M and dout as the reduction (as grouped_32c's dgrad does). The
 //      8-per-lane tr-read fragment IS the operand, stored straight to dest slot lane*8.
-//   2. Spatial 180-degree tap flip. Dgrad needs tap (Kh-1-kh, Kw-1-kw); baked in at
-//      the source read so the compute loop's tap pairing is unchanged.
+//   2. Tap flip in every filter axis. Dgrad needs tap (Kd-1-kd, Kh-1-kh, Kw-1-kw);
+//      baked in at the source read so the compute loop's tap pairing is unchanged.
 //
 // The dest is WeightsLayout with its "K" (output) bound to din and "C" (reduction)
 // to dout. The wavegroup split is over din; dout is shared by both wavegroups.
@@ -277,7 +224,7 @@ __global__ void transpose_weights_kernel(const ToType<DT>* __restrict__ src,
 //
 // Absorbs a full 64-lane buffer_load_lds (256 bytes) so one row's OOB lanes land
 // in pad, not the next row; the +8-fp16 over 128 also staggers rows across banks
-// for the tr-read (as in LDS_K_STRIDE).
+// for the tr-read.
 constexpr int DGRAD_LDS_DOUT_STRIDE = 136;
 
 // LDS dout-row pitch (fp32) for the tf32 [dout][din] tile.
@@ -293,7 +240,7 @@ constexpr int dgrad_lds_dout_stride()
     return sizeof(T) == 4 ? DGRAD_LDS_DOUT_STRIDE_FP32 : DGRAD_LDS_DOUT_STRIDE;
 }
 
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT>
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int Kd = 1>
 __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restrict__ src,
                                                        ToSplitType<DT>* __restrict__ dst,
                                                        int K_dout,
@@ -319,18 +266,22 @@ __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restr
     //
     // The dest base is the layout's wave_group axis (stride = one sub-tensor), scaled
     // by planes (see weights_loader.h).
-    using DstSubLayout                 = WeightsLayout<Kh, Kw, Kwg, 1>;
+    using DstSubLayout                 = WeightsLayout<Kh, Kw, Kwg, 1, Kd>;
     const int wg                       = blockIdx.z;
     const int src_din_offset_in_stripe = wg * Kwg;
     ToSplitType<DT>* sub_dst =
         dst +
         static_cast<size_t>(planes * DstSubLayout(Kq * Kwg, C_padded_dout).wave_group(wg).offset);
 
-    // Group (blockIdx.y): a base-pointer shift on both src and dst (each contiguous).
-    const int g = blockIdx.y;
-    src += static_cast<size_t>(g) * K_dout * Kh * Kw * C_din;
+    // Group and depth tap (blockIdx.y = g*Kd + kd): base-pointer shifts on both src
+    // and dst, as in the fprop formatter. The tap is a kd step on the dest, which sits
+    // inside kq.
+    const int g     = blockIdx.y / Kd;
+    const int wg_kd = blockIdx.y % Kd;
+    src += static_cast<size_t>(g) * K_dout * Kd * Kh * Kw * C_din;
     sub_dst += static_cast<size_t>(g) * planes * (static_cast<size_t>(Kq) * Kwg_total) *
-               C_padded_dout * Kh * Kw;
+               C_padded_dout * Kd * Kh * Kw;
+    sub_dst += static_cast<size_t>(planes * DstSubLayout(Kq * Kwg, C_padded_dout).kd(wg_kd).offset);
 
     // Decode (c64, kh, kw, kq) from blockIdx.x, c64 fastest (k16 is a wave axis now).
     //
@@ -365,11 +316,12 @@ __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restr
     const int dout_base = wg_c64 * 64;
 
     // Flipped filter taps.
+    const int src_kd = Kd - 1 - wg_kd;
     const int src_kh = Kh - 1 - wg_kh;
     const int src_kw = Kw - 1 - wg_kw;
 
-    // Source canonical layout: w[K=dout][Kh][Kw][C=din], din innermost.
-    auto src_layout = ChannelsLastWeightsLayout<Kh, Kw>(K_dout, C_din);
+    // Source canonical layout: w[K=dout][Kd][Kh][Kw][C=din], din innermost.
+    auto src_layout = ChannelsLastWeightsLayout<Kh, Kw, Kd>(K_dout, C_din);
 
     // Load phase: one buffer_load_lds per dout row, 32 lanes over the din(Kwg) run.
     //
@@ -387,7 +339,7 @@ __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restr
     // din base are fixed, so only the dout term advances. readfirstlane keeps it scalar.
     const int row_stride = __builtin_amdgcn_readfirstlane(src_layout.strides().k());
     int src_off          = __builtin_amdgcn_readfirstlane(
-        src_layout.k(dout_base + wave * 16).kh(src_kh).kw(src_kw).c(din_base).offset);
+        src_layout.k(dout_base + wave * 16).kd(src_kd).kh(src_kh).kw(src_kw).c(din_base).offset);
 
     // Each of four waves loads 16 of the 64 dout rows.
     for(int d_iter = 0; d_iter < 16; ++d_iter, src_off += row_stride)
@@ -416,7 +368,8 @@ __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restr
         return;
     const int k16 = wave;
 
-    using DstLayout = WeightsLayout<Kh, Kw, Kwg, 8>;
+    // sub_dst already carries the tap, so this steps only within one tap's slice.
+    using DstLayout = WeightsLayout<Kh, Kw, Kwg, 8, Kd>;
     auto base =
         DstLayout(Kq * Kwg, C_padded_dout).kq(wg_kq).c64(wg_c64).kw(wg_kw).kh(wg_kh).k16(k16);
 
@@ -473,7 +426,7 @@ __device__ void transpose_weights_dgrad_subtensor_impl(const ToType<DT>* __restr
     }
 }
 
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT>
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int Kd = 1>
 __global__ void transpose_weights_dgrad_kernel(const ToType<DT>* __restrict__ src,
                                                ToSplitType<DT>* __restrict__ dst,
                                                int K_dout,
@@ -482,11 +435,8 @@ __global__ void transpose_weights_dgrad_kernel(const ToType<DT>* __restrict__ sr
                                                int Kq,
                                                int Kwg_total)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
-    {
-        transpose_weights_dgrad_subtensor_impl<Kh, Kw, Kwg, DT>(
-            src, dst, K_dout, C_din, C_padded_dout, Kq, Kwg_total);
-    }
+    transpose_weights_dgrad_subtensor_impl<Kh, Kw, Kwg, DT, Kd>(
+        src, dst, K_dout, C_din, C_padded_dout, Kq, Kwg_total);
 }
 
 inline constexpr int make_divisible(int n, int divisor)
@@ -508,16 +458,31 @@ get_padded_channels(int K, int C, int& K_padded, int& C_padded, int k_padded_ove
     C_padded = make_divisible(C, C_divisor);
 }
 
+// The grid of both transpose kernels over K(k_padded) × C(c_padded) per group.
+//
+// x = Kq × C/64 × Kw × Kh (c64 fastest), y = group × Kd + depth tap, z = K partition.
+inline dim3
+transpose_grid(int k_padded, int c_padded, int kh, int kw, int kd, int groups, int waves_k, int kwg)
+{
+    return dim3(k_padded / (waves_k * kwg) * (c_padded / 64) * kw * kh, groups * kd, waves_k);
+}
+
+// Threads per fprop transpose workgroup: one wave per K(16) sub-tile of its K(kwg) block.
+constexpr int fprop_transpose_block(int kwg)
+{
+    return kwg / 16 * bunnies::arch_cdna4::wave_size;
+}
+
 // Host launch wrapper (fprop).
 //
 // Caller owns device allocations:
-//   src: K * Kh * Kw * C elements, channels-last (raw, unpadded).
-//   dst: >= WavesK * sub_elts (sub_elts = Kq*Kwg*Kh*Kw*C_padded,
+//   src: K * Kd * Kh * Kw * C elements, channels-last (raw, unpadded).
+//   dst: >= WavesK * sub_elts (sub_elts = Kq*Kwg*Kd*Kh*Kw*C_padded,
 //        Kq = ceil(K / (WavesK*Kwg))). OOB src coords land 0 in dst.
 // The WavesK sub-tensors live adjacently, partition i owning K rows
-// [q*WavesK*Kwg + i*Kwg, +Kwg). K/C are per-group; groups format via blockIdx.y.
-// WavesK defaults to 2; 4 packs K(256).
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int WavesK = 2>
+// [q*WavesK*Kwg + i*Kwg, +Kwg). K/C are per-group; groups and depth taps format
+// together via blockIdx.y as g*Kd + kd. WavesK defaults to 2; 4 packs K(256).
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int WavesK = 2, int Kd = 1>
 inline void launch_transpose_weights(const ToType<DT>* d_src,
                                      ToSplitType<DT>* d_dst,
                                      int K,
@@ -535,24 +500,24 @@ inline void launch_transpose_weights(const ToType<DT>* d_src,
     get_padded_channels<Kwg, WavesK>(K, C, K_padded, C_padded, k_padded_override);
     const int Kq = K_padded / Kwg_total;
 
-    const dim3 block(BLOCK_SIZE);
-    // x = Kq * (C/64) * Kw * Kh (c64 fastest); y = group; z = K partition (WavesK).
-    const int total = Kq * (C_padded / 64) * Kw * Kh;
-
-    transpose_weights_kernel<Kh, Kw, Kwg, DT><<<dim3(total, groups, WavesK), block, 0, stream>>>(
-        d_src, d_dst, K, C, C_padded, Kq, Kwg_total);
+    transpose_weights_kernel<Kh, Kw, Kwg, DT, Kd>
+        <<<transpose_grid(K_padded, C_padded, Kh, Kw, Kd, groups, WavesK, Kwg),
+           dim3(fprop_transpose_block(Kwg)),
+           0,
+           stream>>>(d_src, d_dst, K, C, C_padded, Kq, Kwg_total);
 }
 
 // Dgrad host launch wrapper.
 //
 // Mirrors launch_transpose_weights but binds the dest "K" axis to din and "C" to
 // dout, and runs the dgrad kernel (C<->K swap + tap flip).
-//   d_src: canonical K_dout x Kh x Kw x C_din (raw, unpadded).
-//   d_dst: >= WavesK * sub_elts (sub_elts = Kq*Kwg*Kh*Kw*C_padded_dout,
+//   d_src: canonical K_dout x Kd x Kh x Kw x C_din (raw, unpadded).
+//   d_dst: >= WavesK * sub_elts (sub_elts = Kq*Kwg*Kd*Kh*Kw*C_padded_dout,
 //          Kq = ceil(C_din / (WavesK*Kwg))). din-OOB / dout padding land 0.
 //   Kwg: din output channels per K-partition wave.
-// K_dout/C_din are per-group. WavesK defaults to 2; 4 packs din(256).
-template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int WavesK = 2>
+// K_dout/C_din are per-group; groups and depth taps format together via blockIdx.y as
+// g*Kd + kd. WavesK defaults to 2; 4 packs din(256).
+template <int Kh, int Kw, int Kwg, hipconv::DataType DT, int WavesK = 2, int Kd = 1>
 inline void launch_transpose_weights_dgrad(const ToType<DT>* d_src,
                                            ToSplitType<DT>* d_dst,
                                            int K_dout,
@@ -573,13 +538,11 @@ inline void launch_transpose_weights_dgrad(const ToType<DT>* d_src,
     get_padded_channels<Kwg, WavesK>(C_din, K_dout, din_padded, dout_padded, k_padded_override);
     const int Kq = din_padded / Kwg_total;
 
-    const dim3 block(BLOCK_SIZE);
-    // x = Kq * (dout/64) * Kw * Kh (c64 fastest); y = group; z = K partition (WavesK).
-    const int total = Kq * (dout_padded / 64) * Kw * Kh;
-
-    transpose_weights_dgrad_kernel<Kh, Kw, Kwg, DT>
-        <<<dim3(total, groups, WavesK), block, 0, stream>>>(
-            d_src, d_dst, K_dout, C_din, dout_padded, Kq, Kwg_total);
+    transpose_weights_dgrad_kernel<Kh, Kw, Kwg, DT, Kd>
+        <<<transpose_grid(din_padded, dout_padded, Kh, Kw, Kd, groups, WavesK, Kwg),
+           dim3(BLOCK_SIZE),
+           0,
+           stream>>>(d_src, d_dst, K_dout, C_din, dout_padded, Kq, Kwg_total);
 }
 
 } // namespace hipconv::cdna4::direct_transpose_weights

@@ -28,6 +28,7 @@ needed:
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -385,12 +386,85 @@ class ComparatorTest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
 
     def test_a_malformed_arch_field_is_rejected(self):
-        for archs in ("942", "gfx942,", "all,gfx942", "GFX942"):
+        for archs in (
+            "942",
+            "gfx942,",
+            "all,gfx942",
+            "GFX942",
+            "optional",
+            "optional,",
+        ):
             with self.subTest(archs=archs):
                 listing = KNOWN_LINE.replace("gfx942", archs)
                 rc, _, err = self.compare(suite(SERVED), suite(DECLINED), known=listing)
                 self.assertEqual(rc, 1)
                 self.assertIn("archs field", err)
+
+    def test_an_optional_line_is_tolerated_and_announced_when_it_diverges(self):
+        listing = KNOWN_LINE.replace("gfx942", "all,optional")
+        rc, out, err = self.compare(suite(SERVED), suite(DECLINED), known=listing)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 known divergence tolerated", out)
+        self.assertIn("Shim.A [optional]", out)
+        self.assertNotIn("did not occur", out)
+
+    def test_an_optional_line_that_did_not_diverge_passes_and_says_so(self):
+        # Both modes agree, as on a build without the plugin. The run must pass,
+        # and the log must show the listed gap was not open.
+        listing = KNOWN_LINE.replace("gfx942", "all,optional")
+        rc, out, err = self.compare(suite(DECLINED), suite(DECLINED), known=listing)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 optional known divergence did not occur on gfx942", out)
+        self.assertIn("Shim.A", out)
+        self.assertIn("parity_served_case=false", out)
+        self.assertIn("1 optional known divergence did not occur", out.splitlines()[-1])
+
+    def test_an_optional_line_does_not_tolerate_a_different_divergence(self):
+        listing = KNOWN_LINE.replace("gfx942", "all,optional")
+        rc, _, err = self.compare(suite(SERVED), suite(("A", "failed")), known=listing)
+        self.assertEqual(rc, 1)
+        self.assertIn("update or delete that line", err)
+
+    def test_an_optional_line_for_another_arch_is_not_reported_on_this_one(self):
+        listing = KNOWN_LINE.replace("gfx942", "gfx90a,optional")
+        rc, out, err = self.compare(suite(DECLINED), suite(DECLINED), known=listing)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("did not occur", out)
+
+    def test_a_required_line_and_an_optional_line_for_one_test_each_apply(self):
+        # The required line pins the devices where the gap does not depend on the build;
+        # the optional line leaves the others loose.
+        listing = "\n".join((KNOWN_LINE, KNOWN_LINE.replace("gfx942", "all,optional")))
+        cases = (
+            ("gfx942", SERVED, DECLINED, 0),
+            ("gfx942", DECLINED, DECLINED, 1),
+            ("gfx90a", SERVED, DECLINED, 0),
+            ("gfx90a", DECLINED, DECLINED, 0),
+        )
+        for device, disabled, enabled, expected in cases:
+            with self.subTest(device=device, diverges=disabled is SERVED):
+                rc, _, err = self.compare(
+                    suite(disabled, device=device),
+                    suite(enabled, device=device),
+                    known=listing,
+                )
+                self.assertEqual(rc, expected, err)
+
+    def test_a_run_with_a_tolerated_and_an_unoccurred_optional_line_reports_both(self):
+        listing = "\n".join(
+            (
+                KNOWN_LINE,
+                "Shim.B | all,optional | passed | passed | needs a plugin",
+            )
+        )
+        rc, out, err = self.compare(
+            suite(SERVED, ("B", "passed")),
+            suite(DECLINED, ("B", "passed")),
+            known=listing,
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 known divergence tolerated", out)
+        self.assertIn("1 optional known divergence did not occur", out)
 
     def test_a_listed_test_absent_from_the_run_is_not_stale(self):
         # The discrete build registers the harness against several binaries, and only
@@ -444,6 +518,145 @@ class ComparatorTest(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertIn("cannot be shown to be current", err)
+
+    def test_all_skipped_shard_exits_77_when_allowed(self):
+        xml = suite(("A", "gtest_skipped"), ("B", "gtest_skipped"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, cmp.SKIP_RETURN_CODE)
+        self.assertIn("skipped identically under both modes", out.getvalue())
+        self.assertEqual(err.getvalue(), "")
+
+    def test_zero_reported_tests_still_fails_even_when_all_skipped_allowed(self):
+        xml = suite()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_vs_passed_still_fails_even_when_all_skipped_allowed(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suite(("A", "gtest_skipped"))),
+                self.write("enabled.xml", suite(("A", "passed"))),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("disabled=skipped enabled=passed", err.getvalue())
+
+    def test_suppressed_only_xml_fails_even_when_all_skipped_allowed(self):
+        suppressed = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="DISABLED_A" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suppressed),
+                self.write("enabled.xml", suppressed),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_with_parity_property_is_not_counted_as_executed(self):
+        skipped_with_prop = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped">'
+            '<properties><property name="parity_x" value="y"/></properties>'
+            "<skipped/></testcase>"
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc_unsharded = cmp.main(
+                self.write("d1.xml", skipped_with_prop),
+                self.write("e1.xml", skipped_with_prop),
+                allow_all_skipped=False,
+            )
+        self.assertEqual(rc_unsharded, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            rc_sharded = cmp.main(
+                self.write("d2.xml", skipped_with_prop),
+                self.write("e2.xml", skipped_with_prop),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc_sharded, cmp.SKIP_RETURN_CODE)
+
+    def test_swapped_runtime_skip_and_suppressed_fails_even_when_all_skipped_allowed(
+        self,
+    ):
+        disabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped"><skipped/></testcase>'
+            '<testcase classname="S" name="B" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        enabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="notrun" result="suppressed"/>'
+            '<testcase classname="S" name="B" status="run" result="skipped"><skipped/></testcase>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("swap_d.xml", disabled_xml),
+                self.write("swap_e.xml", enabled_xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("S.A", err.getvalue())
+        self.assertIn("S.B", err.getvalue())
+        self.assertIn("suppressed vs runtime-skipped mismatch", err.getvalue())
+
+
+GTEST_DIR = Path(__file__).resolve().parents[1] / "test" / "gtest"
+
+
+@unittest.skipUnless(GTEST_DIR.is_dir(), "the gtest sources are not beside the scripts")
+class CommittedListTest(unittest.TestCase):
+    """The list that ships, not a fixture: nothing else reads it before a GPU parity run."""
+
+    def test_every_line_parses(self):
+        known = cmp.load_known_divergences(
+            GTEST_DIR / "known_forwarding_divergences.txt"
+        )
+        self.assertTrue(known)
+
+    def test_every_line_names_a_test_that_exists(self):
+        """A renamed or misspelled test leaves its line matching nothing, silently."""
+        sources = "".join(
+            path.read_text(encoding="utf-8", errors="replace")
+            for path in GTEST_DIR.glob("*.cpp")
+        )
+        known = cmp.load_known_divergences(
+            GTEST_DIR / "known_forwarding_divergences.txt"
+        )
+        for entry in known:
+            suite_name, test_name = entry.name.split(".", 1)
+            declared = re.search(
+                r"\bTEST(?:_F|_P)?\(\s*{}\s*,\s*{}\s*\)".format(
+                    re.escape(suite_name), re.escape(test_name)
+                ),
+                sources,
+            )
+            self.assertTrue(declared, entry.name)
 
 
 if __name__ == "__main__":

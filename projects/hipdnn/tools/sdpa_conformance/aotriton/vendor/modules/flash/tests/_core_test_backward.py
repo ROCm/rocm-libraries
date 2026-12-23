@@ -49,7 +49,7 @@ USE_ADIFFS_TXT = os.getenv('USE_ADIFFS_TXT', default=None)
 # CPUREF validates the test against the CPU reference instead of the GPU one,
 # which is the same thing as saying the GPU reference is not trustworthy for it.
 # No writer emits CPUREF -- the recorder below prints `utname TAB json` and
-# .tune/bin/append_oom_to_adiffs.sh prints `utname (call) TAB OOM` -- so every
+# .tune/container/append_oom_to_adiffs.sh prints `utname (call) TAB OOM` -- so every
 # such line is hand-added.
 #
 # Comments and blank lines are allowed because the file is hand-edited.
@@ -176,6 +176,9 @@ def remove_larger_than(data_list, threshold):
 def remove_not_larger_than(data_list, threshold):
     return [x for x in data_list if x > threshold]
 
+def remove_outside(data_list, low, high):
+    return [x for x in data_list if low <= x <= high]
+
 def cdiv(x, div):
     return (x + div - 1) // div
 
@@ -205,6 +208,15 @@ if AOTRITON_UT_ARCH in ('gfx1250', 'gfx1250-strict'):
     NPOT_HEADDIMS = remove_larger_than(NPOT_HEADDIMS, 256)
     PRIME_HEADDIMS = remove_larger_than(PRIME_HEADDIMS, 256)
     M8_HEADDIMS = remove_larger_than(M8_HEADDIMS, 256)
+
+# gfx1100's 0.15b retune covers head dims 64, 80 and 128 only, so its level-3
+# run tests head dims 48 to 128: those padded up to 64, 80 or 128, plus 48 as
+# the boundary below them.
+if AOTRITON_UT_ARCH in ('gfx1100@0.15b',):
+    POT_HEADDIMS = remove_outside(POT_HEADDIMS, low=48, high=128)
+    NPOT_HEADDIMS = remove_outside(NPOT_HEADDIMS, low=48, high=128)
+    PRIME_HEADDIMS = remove_outside(PRIME_HEADDIMS, low=48, high=128)
+    M8_HEADDIMS = remove_outside(M8_HEADDIMS, low=48, high=128)
 
 ALL_INT_HEADDIMS = POT_HEADDIMS + NPOT_HEADDIMS + M8_HEADDIMS
 ALL_INT_HEADDIMS = sorted(list(set(ALL_INT_HEADDIMS)))
@@ -322,12 +334,17 @@ def _do_test_op_bwd(request, args, device_str='cuda'):
         pytest.skip("_scaled_dot_product_attention: Explicit attn_mask should not be set when is_causal=True")
     if SMALL_VRAM and seqlen_q * seqlen_k * HDIM_MAX * dtype.itemsize > 4096 * 8192 * 256 * 2:
         pytest.skip("Skip large tests (qkd > 4096 * 8192 * 256) due to low VRAM.")
+    gcn_arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+    if (SMALL_VRAM and gcn_arch.startswith("gfx117")
+            and seqlen_q * seqlen_k >= 2048 * 8192):
+        pytest.skip("Skip large PyTorch reference tests on low-VRAM gfx117x.")
     if seqlen_q * seqlen_k * HDIM_MAX * dtype.itemsize > 2048 * 2048 * 64 * 2:
         gc.collect()
         torch.cuda.empty_cache()
-    if 'gfx11' in torch.cuda.get_device_properties(0).gcnArchName:
+    if any(arch in torch.cuda.get_device_properties(0).gcnArchName
+           for arch in ('gfx110', 'gfx115')):
         if HDIM_MAX > 256:
-            pytest.skip("Skip hdim > 256 on gfx11 arch due to register pressure.")
+            pytest.skip("Skip hdim > 256 on RDNA 3/3.5 due to register pressure.")
     utname = os.environ.get('PYTEST_CURRENT_TEST')
     use_adiff_entry = adiffs.get(utname, None)
     if use_adiff_entry == "OOM":
@@ -671,7 +688,7 @@ def core_test_sm_scale_magnitude(BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, cau
     At `sm_scale = 1/sqrt(hdim)` the same cases run 0.0016 - 0.0089 (bf16) and
     0.0002 - 0.0010 (f16) either way: the fold is free where `|S|` is O(1).
 
-    Guarded implementation: modules/flash/flyc/fmha_dualwave_gfx950.py, where
+    Guarded implementation: modules/flash/flyc/gfx950/dualwave_helpers.py, where
     `ParityQLoader.scale_all` refuses the fold and
     `ParityGemmHelper.scale_scores` applies the scale to the f32 scores,
     matching modules/flash/kernel/fwd_kernel_inner.py's
@@ -722,13 +739,15 @@ def core_test_sm_scale_magnitude(BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, cau
     irrelevant to it, and `_do_test_op_fwd` lives in test_forward.py, which
     conftest.py excludes from directory collection.
     '''
-    # Same bound core_test_op_bwd applies, for the same reason: gfx11 has no
-    # kernel above hdim 256. Coverage survives it -- the bf16 hdim 256 cases
+    # Same bound core_test_op_bwd applies: RDNA 3/3.5 has no kernel above
+    # hdim 256. gfx117x is RDNA 4m and supports the full hdim axis. Coverage
+    # survives the bound -- the bf16 hdim 256 cases
     # are 0.1165 and 0.1246 Q-folded against a 0.03 bound, so the defect is
     # still caught on a chip that never reaches 512.
-    if 'gfx11' in torch.cuda.get_device_properties(0).gcnArchName:
+    if any(arch in torch.cuda.get_device_properties(0).gcnArchName
+           for arch in ('gfx110', 'gfx115')):
         if D_HEAD > 256:
-            pytest.skip("Skip hdim > 256 on gfx11 arch due to register pressure.")
+            pytest.skip("Skip hdim > 256 on RDNA 3/3.5 due to register pressure.")
     if sm_scale == 'l1':
         sm_scale = 1.0 / D_HEAD
     elif sm_scale == 'l2':
@@ -904,3 +923,66 @@ def core_test_large_bf16_nan_values(hdim):
 
     print(tri_out)
     assert not torch.isnan(tri_out).any(), "Output should not contain NaNs!"
+
+def core_test_head_dim_slices(D_HEAD, dtype):
+    """Every head-dim slice of a row sees the same softmax, and dB is deterministic.
+
+    A wide head is split over waves that each contract a slice of the head dim
+    and then add their partial S (and dP) up; if they add in different orders,
+    one row's waves hold S values a last bit apart. A reference tolerance
+    cannot see that, so this checks invariants that hold bitwise:
+
+    - V with all columns equal: every column of a row of O is the row's P
+      against one vector, so columns 32 apart are equal;
+    - K with all columns equal: the same for dQ = dS.K;
+    - the same forward and backward three times: O, dQ, dK, dV and dB bitwise
+      identical. dB = dS is stored once per element only if one wave owns it;
+      waves that store the same element with different bits make it depend on
+      which store lands last.
+
+    SKIP_BWD=1 runs the forward only and checks O: finite, periodic, bitwise.
+    """
+    BATCH, N_HEADS, seqlen_q, seqlen_k = 2, 4, 1000, 517
+    g = torch.Generator(device='cuda').manual_seed(D_HEAD)
+
+    def equal_columns(seqlen):
+        col = torch.randn((BATCH, N_HEADS, seqlen, 1), generator=g, device='cuda', dtype=dtype)
+        return col.expand(BATCH, N_HEADS, seqlen, D_HEAD).contiguous()
+
+    q = torch.randn((BATCH, N_HEADS, seqlen_q, D_HEAD), generator=g, device='cuda', dtype=dtype)
+    k = equal_columns(seqlen_k)
+    v = equal_columns(seqlen_k)
+    b = torch.randn((BATCH, N_HEADS, seqlen_q, seqlen_k), generator=g, device='cuda', dtype=dtype)
+    dout = torch.randn((BATCH, N_HEADS, seqlen_q, D_HEAD), generator=g, device='cuda', dtype=dtype)
+    sm_scale = 1.0 / math.sqrt(D_HEAD)
+    ext = AttentionExtraArgs(return_encoded_softmax=False,
+                             autotune=False,
+                             return_autotune=False)
+
+    # Columns 32 apart, not all against column 0: a matrix core need not round
+    # one sum identically in every row of its output tile (gfx1201's f16 WMMA
+    # rows 0-7 and 8-15 differ by an ulp on rare rows), but columns a multiple
+    # of the widest tile (the 32x32 MFMA) apart take the same hardware path.
+    def ragged_rows(t):
+        tiles = t.unflatten(-1, (t.shape[-1] // 32, 32))
+        return int((tiles != tiles[..., :1, :]).flatten(-2).any(dim=-1).sum())
+
+    # SKIP_BWD=1: the forward only; the checks below then see O alone.
+    runs = []
+    for _ in range(3):
+        leaves = [t.detach().clone().requires_grad_(True) for t in (q, k, v, b)]
+        out, _, _ = attention(*leaves, False, sm_scale, 0.0, ext)
+        grads = () if SKIP_BWD else torch.autograd.grad(out, leaves, dout)
+        runs.append((out.detach(),) + tuple(grads))
+    names = ('O',) if SKIP_BWD else ('O', 'dQ', 'dK', 'dV', 'dB')
+    for name, t in zip(names, runs[0]):
+        assert bool(torch.isfinite(t).all()), f'{name} has non-finite elements'
+    assert ragged_rows(runs[0][0]) == 0, \
+        f'{ragged_rows(runs[0][0])} rows of O differ along the head dim although V\'s columns are equal'
+    if not SKIP_BWD:
+        assert ragged_rows(runs[0][1]) == 0, \
+            f'{ragged_rows(runs[0][1])} rows of dQ differ along the head dim although K\'s columns are equal'
+    for i, run in enumerate(runs[1:], start=1):
+        for name, a, c in zip(names, runs[0], run):
+            ndiff = int((a.view(torch.int16) != c.view(torch.int16)).sum())
+            assert ndiff == 0, f'run {i}: {ndiff} elements of {name} differ from run 0'

@@ -38,6 +38,7 @@ from rocke.helpers.mma_io import (
     storage_ir_type,
     storage_vector_type,
 )
+from rocke.tests.engines import ENGINES, assert_engine_rejects_hip
 
 
 CASES = [
@@ -306,8 +307,8 @@ def test_bare_hip_keeps_required_vector_declarations(route, tmp_path):
         source = actual
     assert "#include" not in source
     assert source.count("using i8x12 =") == 1
-    if not shutil.which("hipcc"):
-        pytest.skip("hipcc not in PATH")
+    if not shutil.which("amdclang++"):
+        pytest.skip("amdclang++ not in PATH")
     path = tmp_path / "composed.hip"
     path.write_text(
         HIP_PROLOGUE
@@ -316,10 +317,12 @@ def test_bare_hip_keeps_required_vector_declarations(route, tmp_path):
     )
     subprocess.run(
         [
-            "hipcc",
-            "--offload-arch=gfx950",
-            "--cuda-device-only",
+            "amdclang++",
+            "--offload-device-only",
             "-fsyntax-only",
+            "-x",
+            "hip",
+            "--offload-arch=gfx950",
             str(path),
         ],
         check=True,
@@ -362,11 +365,11 @@ def test_hip_rejects_unsupported_vector_element(elem_type):
 )
 def test_hip_compiler_preserves_fragment_load_alignment(dtype, copy_bytes, alignment):
     """Inspect compiler IR: source parity cannot detect a shared alignment bug."""
-    if not shutil.which("hipcc"):
-        pytest.skip("hipcc not in PATH")
-    from rocke.helpers.compile import emit_device_llvm_ir_via_hipcc
+    if not shutil.which("amdclang++"):
+        pytest.skip("amdclang++ not in PATH")
+    from rocke.helpers.compile import emit_device_llvm_ir_via_hip
 
-    llvm = emit_device_llvm_ir_via_hipcc(
+    llvm = emit_device_llvm_ir_via_hip(
         build_transport(dtype), arch="gfx950", extra_flags=["-O0"]
     )
     source_alignments = [
@@ -383,15 +386,36 @@ def test_hip_compiler_preserves_fragment_load_alignment(dtype, copy_bytes, align
     assert all(value <= alignment for value in source_alignments), source_alignments
 
 
-@pytest.mark.parametrize("alignment", [0, -1, -16, 3, 24])
-def test_hip_rejects_invalid_vector_load_alignment(alignment):
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("alignment", "error_type", "refusal"),
+    [
+        *(
+            (value, ValueError, f"align={value}, expected a positive power of two")
+            for value in (0, -1, -16, 3, 24)
+        ),
+        (True, TypeError, "align=bool, expected an integer"),
+        (16.0, TypeError, "align=float, expected an integer"),
+    ],
+)
+def test_hip_rejects_invalid_vector_load_alignment(
+    engine, alignment, error_type, refusal
+):
+    """Each engine's HIP lowering refuses the same ``align`` values with the
+    same text and status, and never reads a bool or a float as an integer
+    alignment."""
     b = IRBuilder("invalid_alignment")
     ptr = b.param("A", PtrType(I8, "global"))
     value = b.global_load_vN(ptr, b.const_i32(0), I8, 16)
     # Serialized/custom IR can bypass the builder's default alignment handling.
     value.op.attrs["align"] = alignment
-    with pytest.raises(ValueError, match="alignment must be a positive power of two"):
-        lower_kernel_to_hip(b.kernel, arch="gfx1250")
+    assert_engine_rejects_hip(
+        b.kernel,
+        "gfx1250",
+        engine=engine,
+        error_type=error_type,
+        message=f"memref.global_load_vN failed - {refusal}",
+    )
 
 
 def test_e4m3_alias_serialization_matches_native():
@@ -453,11 +477,11 @@ def test_96bit_loads_copy_exact_payload(dtype):
         )
     hip = lower_kernel_to_hip(kernel, arch="gfx1250")
     assert len(re.findall(r"__builtin_memcpy\([^\n]*, 12\);", hip)) == 3
-    if not shutil.which("hipcc"):
-        pytest.skip("hipcc not in PATH")
-    from rocke.helpers.compile import emit_device_llvm_ir_via_hipcc
+    if not shutil.which("amdclang++"):
+        pytest.skip("amdclang++ not in PATH")
+    from rocke.helpers.compile import emit_device_llvm_ir_via_hip
 
-    compiled = emit_device_llvm_ir_via_hipcc(kernel, arch="gfx950", extra_flags=["-O0"])
+    compiled = emit_device_llvm_ir_via_hip(kernel, arch="gfx950", extra_flags=["-O0"])
     # Clang's vector object is 16 bytes; the source copy must remain 12 bytes.
     compiled = compiled.split("define protected amdgpu_kernel void @transport(", 1)[
         1

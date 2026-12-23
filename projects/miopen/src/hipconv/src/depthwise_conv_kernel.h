@@ -11,17 +11,21 @@ namespace hipconv
 // Only checks the data invariants every depthwise kernel requires: a supported dtype
 // combination and NHWC layout. The depthwise-shape gate (groups == C == K) lives in the
 // backend's is_applicable; everything else is checked by the concrete kernel that overrides
-// this -- including whether it implements tf32, which the CDNA4 and CDNA5 1D Toeplitz ones do.
+// this -- including whether it implements tf32, which the CDNA4 and CDNA5 1D Toeplitz ones and
+// the CDNA4 Hankel wgrad one do.
 class DepthwiseConvKernel : public ConvKernel
 {
 public:
     using ConvKernel::ConvKernel;
 
-    std::string_view name() const override { return "depthwise"; }
+    static constexpr std::string_view FAMILY = "depthwise";
+
+    std::string_view name() const override { return FAMILY; }
 
     hipconv::Algorithm algorithm() const override { return hipconv::Algorithm::Depthwise; }
 
-    bool is_applicable(const hipconv::ConvParams& par) const override
+    bool is_applicable(const hipconv::Device& /*dev*/,
+                       const hipconv::ConvParams& par) const override
     {
         using namespace hipconv;
         const bool ok_fp16bf16 =
@@ -35,26 +39,24 @@ public:
             return false;
         return true;
     }
-
-    // A valid depthwise config is the dedicated 1c path for this shape.
-    float get_weighted_throughput_index(const hipconv::ConvParams& /*par*/) const override
-    {
-        return 1.0f;
-    }
 };
 
 // Shared base for depthwise weights-gradient kernels. The two contraction
-// operands remain fp16/bf16, while dW is accumulated and returned as fp32.
+// operands remain fp16/bf16 and dW is accumulated in fp32; dW is returned as fp32
+// or in the operands' type.
 class DepthwiseWgradConvKernel : public ConvKernel
 {
 public:
     using ConvKernel::ConvKernel;
 
-    std::string_view name() const override { return "depthwise_wgrad_hankel"; }
+    static constexpr std::string_view FAMILY = "depthwise_wgrad_hankel";
+
+    std::string_view name() const override { return FAMILY; }
 
     hipconv::Algorithm algorithm() const override { return hipconv::Algorithm::Depthwise; }
 
-    bool is_applicable(const hipconv::ConvParams& par) const override
+    bool is_applicable(const hipconv::Device& /*dev*/,
+                       const hipconv::ConvParams& par) const override
     {
         using namespace hipconv;
         if(par.direction != Direction::Wgrad)
@@ -63,7 +65,7 @@ public:
             return false;
         if(par.output_grad_type() != par.input_type)
             return false;
-        if(par.weight_grad_type != DataType::fp32)
+        if(par.weight_grad_type != DataType::fp32 && par.weight_grad_type != par.input_type)
             return false;
         if(par.order != TensorOrder::NHWC)
             return false;
@@ -73,11 +75,8 @@ public:
             return false;
         if(par.pad_h > par.kh - 1 || par.pad_w > par.kw - 1)
             return false;
-        ConvSize sz(par);
-        return sz.input_bytes() <= INT32_MAX && sz.output_grad_bytes() <= INT32_MAX;
+        return true;
     }
-
-    float get_weighted_throughput_index(const hipconv::ConvParams&) const override { return 1.0f; }
 };
 
 } // namespace hipconv

@@ -312,7 +312,7 @@
 #define CK_TILE_BUFFER_RESOURCE_3RD_DWORD 0x0
 #elif defined(__SPIRV__) // SPIR-V: dynamically select via ZCFS at runtime
 #define CK_TILE_BUFFER_RESOURCE_3RD_DWORD                                                          \
-    (__builtin_amdgcn_processor_is("gfx1250")                                                      \
+    ((__builtin_amdgcn_processor_is("gfx1250") || __builtin_amdgcn_processor_is("gfx1251"))        \
          ? 0u                                                                                      \
          : ((__builtin_amdgcn_processor_is("gfx1100") ||                                           \
              __builtin_amdgcn_processor_is("gfx1101") ||                                           \
@@ -322,11 +322,14 @@
              __builtin_amdgcn_processor_is("gfx1151") ||                                           \
              __builtin_amdgcn_processor_is("gfx1152") ||                                           \
              __builtin_amdgcn_processor_is("gfx1153") ||                                           \
+             __builtin_amdgcn_processor_is("gfx1170") ||                                           \
+             __builtin_amdgcn_processor_is("gfx1171") ||                                           \
              __builtin_amdgcn_processor_is("gfx1200") || __builtin_amdgcn_processor_is("gfx1201")) \
                 ? 0x31004000u                                                                      \
                 : ((__builtin_amdgcn_processor_is("gfx1030") ||                                    \
                     __builtin_amdgcn_processor_is("gfx1031") ||                                    \
                     __builtin_amdgcn_processor_is("gfx1032") ||                                    \
+                    __builtin_amdgcn_processor_is("gfx1033") ||                                    \
                     __builtin_amdgcn_processor_is("gfx1034") ||                                    \
                     __builtin_amdgcn_processor_is("gfx1035") ||                                    \
                     __builtin_amdgcn_processor_is("gfx1036"))                                      \
@@ -381,7 +384,7 @@
 
 #ifndef CK_TILE_USE_OCP_FP8
 #if defined(__HIP_DEVICE_COMPILE__)
-#if defined(__gfx950__) || defined(__gfx12__)
+#if defined(__gfx950__) || defined(__gfx12__) || defined(__gfx117__)
 #define CK_TILE_USE_OCP_FP8 1
 #else
 #define CK_TILE_USE_OCP_FP8 0

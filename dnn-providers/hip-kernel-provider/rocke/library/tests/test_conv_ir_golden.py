@@ -46,6 +46,7 @@ fixture.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -57,11 +58,15 @@ _LIB_ROOT = str(Path(__file__).resolve().parent.parent)
 if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
 
+from rocke.core.golden_file import rerecord_hint
 from rocke.core.ir_golden import (  # noqa: E402 -- library root pinned above
     GOLDEN_FLAVORS,
     check_golden_flavors,
+    drift_hint,
     golden_document,
     golden_main,
+    golden_subdocument,
+    load_golden,
     lower_golden_case,
     run_golden_cases,
     write_golden_shards,
@@ -70,6 +75,8 @@ from rocke.core.ir_golden import check_golden as _check_golden  # noqa: E402
 from rocke.tests.arch_marks import arch_specific  # noqa: E402
 
 _GOLDEN = Path(__file__).resolve().parent / "golden" / "conv_representative_ir"
+# This corpus's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "conv"
 
 
 # The platform harness's lowering, (record, llvm), so
@@ -225,6 +232,8 @@ def build_dgrad(
     tap_outer_k=False,
     halo=None,
     tf32=False,
+    epilogue="default",
+    vector_size_c=None,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -256,6 +265,8 @@ def build_dgrad(
             wave_size=wave_size,
             split_k=split_k,
             tap_outer_k=tap_outer_k,
+            epilogue=epilogue,
+            vector_size_c=vector_size_c,
             **(halo or {}),
         )
         return build_implicit_gemm_conv_dgrad(spec, arch=arch)
@@ -2026,6 +2037,28 @@ def cases():
             tile_k=64,
         ),
     )
+    # Split-K with the cshuffle epilogue: the staged tile atomic-added into dX
+    # through the tilde address function, one packed fp16 pair per lane.
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle",
+        "gfx950",
+        build_dgrad(
+            "irhash_dgrad_950_s2_sk4_cshuffle",
+            "gfx950",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=16,
+            tile_m=64,
+            tile_n=64,
+            tile_k=64,
+            split_k=4,
+            epilogue="cshuffle",
+            vector_size_c=2,
+        ),
+    )
     # gfx1151 WMMA (wave32) -- stride=1 only; WMMA dgrad supports only 16x16x16.
     add(
         "conv_dgrad",
@@ -3562,6 +3595,97 @@ def cases():
             build_fwd_small_mfma_case(_kind, _prob, **_over),
         )
 
+    # --- conv_direct_fwd_pp_mfma: LDS-DMA ping-pong MFMA forward (gfx950) ---
+    # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
+    # per-buffer LDS alias scopes. The C++ twin is gated (every knob, both
+    # dtypes) by library/tests/parity/conv_direct_fwd_pp_mfma_emit.*.
+    def build_fwd_pp_mfma_case(dtype, KH, block_k):
+        def _build():
+            from kernels.common.conv_direct_fwd_pp_mfma import (
+                FwdPpMfmaSpec,
+                build_fwd_pp_mfma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=72,
+                kpg=96,
+                KH=KH,
+                KW=KH,
+                PAD=(KH - 1) // 2,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_fwd_pp_mfma(
+                FwdPpMfmaSpec(problem=p, block_k=block_k), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _KH, _bk in (
+        ("bf16_k3_bk64", "bf16", 3, 64),
+        ("fp16_k3_bk128", "fp16", 3, 128),
+        ("bf16_k3_bk256", "bf16", 3, 256),
+    ):
+        add(
+            "conv_direct_fwd_pp_mfma",
+            f"conv_direct_fwd_pp_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_fwd_pp_mfma_case(_dtype, _KH, _bk),
+        )
+
+    # --- conv_direct_fwd_flex_mfma: flattened-pixel implicit-GEMM forward
+    # (gfx950). LDS-DMA staging of both operands, two ping-pong wave groups
+    # over a persistent grid, tap skipping and the split-C fp32 slabs. The C++
+    # twin is gated (every knob, both dtypes) by
+    # library/tests/parity/conv_direct_fwd_flex_mfma_emit.*.
+    def build_fwd_flex_mfma_case(dtype, geom, bk, split_c):
+        def _build():
+            from kernels.common.conv_direct_fwd_flex_mfma import (
+                FwdFlexMfmaSpec,
+                build_fwd_flex_mfma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            KH, KW, PAD, pad_w, stride, dil = geom
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=512,
+                kpg=96,
+                KH=KH,
+                KW=KW,
+                PAD=PAD,
+                pad_w=pad_w,
+                stride=stride,
+                dil_h=dil,
+                dil_w=dil,
+                dtype=dtype,
+            )
+            return build_fwd_flex_mfma(
+                FwdFlexMfmaSpec(problem=p, bk=bk, split_c=split_c), arch="gfx950"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _geom, _bk, _sc in (
+        ("bf16_k3s2_bk256_sc1", "bf16", (3, 3, 1, -1, 2, 1), 256, 1),
+        ("fp16_k1x7_bk128_sc2", "fp16", (1, 7, 0, 3, 1, 1), 128, 2),
+        ("bf16_k3d12_bk256_sc4", "bf16", (3, 3, 12, -1, 1, 12), 256, 4),
+    ):
+        add(
+            "conv_direct_fwd_flex_mfma",
+            f"conv_direct_fwd_flex_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_fwd_flex_mfma_case(_dtype, _geom, _bk, _sc),
+        )
+
     # --- conv_direct_fwd_tapouter_wmma: tap-outer forward of large dilations
     # (gfx1250). TDM tap windows + wave32 WMMA; every case needs llvm23 (TDM),
     # so the other flavors record them as expected failures. The C++ twin is
@@ -3761,6 +3885,52 @@ def cases():
             f"conv_direct_dgrad_wmma/gfx1250/{_case_id}",
             "gfx1250",
             build_direct_dgrad_wmma_case(_dtype, **_over),
+        )
+
+    # --- conv_direct_dgrad_pp_mfma: LDS-DMA ping-pong MFMA dgrad (gfx950) ---
+    # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
+    # per-buffer LDS alias scopes, in-kernel transposed weights read with
+    # ds_read_b64_tr_b16. The C++ twin is gated (every knob, both dtypes) by
+    # library/tests/parity/conv_direct_dgrad_pp_mfma_emit.*.
+    def build_direct_dgrad_pp_mfma_case(dtype, KH, block_k):
+        def _build():
+            from kernels.common.conv_direct_dgrad_pp_mfma import (
+                DgradPpMfmaSpec,
+                build_dgrad_pp_mfma,
+                dgrad_pp_mfma_problem,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=72,
+                kpg=96,
+                KH=KH,
+                KW=KH,
+                PAD=(KH - 1) // 2,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_dgrad_pp_mfma(
+                DgradPpMfmaSpec(problem=dgrad_pp_mfma_problem(p), block_k=block_k),
+                arch="gfx950",
+            )
+
+        return _build
+
+    for _case_id, _dtype, _KH, _bk in (
+        ("bf16_k3_bk128", "bf16", 3, 128),
+        ("fp16_k3_bk256", "fp16", 3, 256),
+        ("bf16_k5_bk128", "bf16", 5, 128),
+    ):
+        add(
+            "conv_direct_dgrad_pp_mfma",
+            f"conv_direct_dgrad_pp_mfma/gfx950/{_case_id}",
+            "gfx950",
+            build_direct_dgrad_pp_mfma_case(_dtype, _KH, _bk),
         )
 
     # --- conv_direct_fwd_wmma: wave32 WMMA direct forward (gfx1250) ---
@@ -4249,10 +4419,29 @@ def cases():
             ),
         ),
         (
+            "tiled_pingpong_halves",
+            "tiled",
+            dict(H=30),
+            dict(pingpong=True, row_unroll=4, rows_per_seg=12),
+        ),
+        (
             "tiled_fp16_unfold4",
             "tiled",
             dict(N=4, H=15, W=40, dtype="fp16"),
             dict(unfold_n=4, rows_per_seg=15, row_unroll=3),
+        ),
+        (
+            "tiled_auto_launch",
+            "tiled",
+            dict(H=30),
+            dict(
+                waves_k=2,
+                wave_c16=1,
+                prefetch=3,
+                row_unroll=4,
+                rows_per_seg=0,
+                target_blocks=512,
+            ),
         ),
         ("fold_t9", "fold", {}, dict(taps=9)),
         (
@@ -4739,10 +4928,26 @@ def cases():
     return out
 
 
+# The refusal this corpus pins: a TDM or cluster op the LLVM flavor lowers only
+# from llvm23 on (the lowerer's ValueError). Any other exception fails the
+# check and the bless; a ValueError with another message is caught by
+# test_conv_ir_golden_expected_failures_are_the_llvm23_refusal.
+EXPECTED_FAILURES = (ValueError,)
+# The one refusal the committed golden may hold, as the lowerer words it.
+_LLVM23_REFUSAL = re.compile(r"^\S+ requires LLVM flavor llvm23, got llvm2[0-2]$")
+
+
 def run(flavor: str, shards: set[str] | None = None):
     """One flavor's golden sub-document, computed as the platform harness
-    computes it: a case that raises is recorded as an expected failure."""
-    return run_golden_cases(cases(), flavor, lower=lower_case, shards=shards)
+    computes it: a case that raises one of ``EXPECTED_FAILURES`` is recorded
+    as an expected failure."""
+    return run_golden_cases(
+        cases(),
+        flavor,
+        expected_failures=EXPECTED_FAILURES,
+        lower=lower_case,
+        shards=shards,
+    )
 
 
 def build_golden(shards: set[str] | None = None) -> dict:
@@ -4790,8 +4995,35 @@ def pytest_generate_tests(metafunc):
     # One test per LLVM flavor, as the platform golden test does, so each
     # flavor gets its own timeout. A hook rather than a decorator keeps pytest
     # out of the --check / --write script path.
+    # Each flavor's check costs a few seconds; the cost mark lets the CI
+    # shards share them (rocke.tests.ctest_shard).
     if "flavor" in metafunc.fixturenames:
-        metafunc.parametrize("flavor", GOLDEN_FLAVORS)
+        import pytest
+
+        cost = pytest.mark.rocke_shard_cost(4)
+        metafunc.parametrize(
+            "flavor", [pytest.param(flavor, marks=cost) for flavor in GOLDEN_FLAVORS]
+        )
+
+
+def test_conv_ir_golden_expected_failures_are_the_llvm23_refusal():
+    """``ValueError`` is a broad type to pin: every expected failure the golden
+    holds must be the flavor refusal of a TDM or cluster op, below llvm23 only,
+    so a spec bug that raises a ``ValueError`` is never blessed as a record."""
+    import pytest
+
+    if not _GOLDEN.is_dir():
+        pytest.skip("conv golden fixture missing; generate with --write")
+    golden = load_golden(_GOLDEN)
+    found = 0
+    for flavor in GOLDEN_FLAVORS:
+        sub = golden_subdocument(golden, flavor)
+        for case_id, failure in sub.get("expected_failures", {}).items():
+            found += 1
+            assert failure["type"] == "ValueError", (flavor, case_id, failure)
+            assert _LLVM23_REFUSAL.match(failure["message"]), (flavor, case_id)
+            assert flavor in ("llvm20", "llvm22"), (flavor, case_id)
+    assert found, "the conv golden holds no expected failure to check"
 
 
 def test_conv_ir_golden_holds_every_llvm_flavor():
@@ -4802,7 +5034,12 @@ def test_conv_ir_golden_holds_every_llvm_flavor():
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     errors = check_golden_flavors(_GOLDEN)
-    assert not errors, "conv golden flavor set is wrong:\n  " + "\n  ".join(errors)
+    assert not errors, (
+        "conv golden flavor set is wrong:\n  "
+        + "\n  ".join(errors)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
+    )
 
 
 def test_conv_ir_matches_golden(flavor):
@@ -4811,11 +5048,17 @@ def test_conv_ir_matches_golden(flavor):
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     drift = check_golden(_GOLDEN, flavor)
-    assert not drift, f"conv IR drift vs golden at {flavor}:\n  " + "\n  ".join(drift)
+    assert not drift, (
+        f"conv IR drift vs golden at {flavor}:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + drift_hint(_GOLDEN_NAME, drift)
+    )
 
 
 def main():
     golden_main(
+        golden_name=_GOLDEN_NAME,
         cases=cases,
         write_golden=write_golden,
         check_golden=check_golden,

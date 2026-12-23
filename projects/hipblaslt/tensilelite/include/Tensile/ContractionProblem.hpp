@@ -34,6 +34,7 @@
 
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/ContractionSolution_fwd.hpp>
+#include <Tensile/FusedA2A.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
 
 #include <Tensile/TensorDescriptor.hpp>
@@ -163,7 +164,9 @@ namespace TensileLite
         //   0 = OFF  (default; SK3 static unless smCountTarget() > 0, then
         //             the origami hybrid heuristic runs like AUTO),
         //   1 = ON   (SK4 dynamic per-XCD work-queue),
-        //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode).
+        //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode;
+        //             with smCountTarget() <= 0 contention is unknown, so the
+        //             heuristic judges all CUs instead of answering static).
         // Ignored when the chosen solution is not a StreamK=5 hybrid kernel.
         void setStreamKTileSchedulingMode(int streamKTileSchedulingMode)
         {
@@ -173,6 +176,13 @@ namespace TensileLite
         int streamKTileSchedulingMode() const
         {
             return m_streamKTileSchedulingMode;
+        }
+
+        // AUTO without a CU hint: other work may share the device
+        // (origami::problem_t::contention_unknown).
+        bool cuContentionUnknown() const
+        {
+            return m_streamKTileSchedulingMode == 2 && m_smCountTarget <= 0;
         }
 
         // HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT.
@@ -485,6 +495,16 @@ namespace TensileLite
         using BoundIndices = std::vector<BoundIndex>;
 
         virtual std::string description() const;
+
+        /**
+         * Create a single, non-transposed 1-by-k times k-by-1 GEMM with packed
+         * operands and scalar C/D. A/B and their compute-input types use
+         * inputType; C/D use outputType. Alpha/beta types are set separately.
+         */
+        static ContractionProblemGemm GEMM_InnerProduct(rocisa::DataType inputType,
+                                                        rocisa::DataType outputType,
+                                                        size_t           k,
+                                                        double           beta);
 
         /**
         * Create a ContractionProblemGemm representing a batched GEMM, specifying
@@ -836,6 +856,11 @@ namespace TensileLite
             m_outputAmaxD = outputAmaxD;
         }
 
+        void setOutputPeerD(bool outputPeerD)
+        {
+            m_outputPeerD = outputPeerD;
+        }
+
         void setUseBias(int useBias)
         {
             m_useBias = useBias;
@@ -936,6 +961,11 @@ namespace TensileLite
         bool outputAmaxD() const
         {
             return m_outputAmaxD;
+        }
+
+        bool outputPeerD() const
+        {
+            return m_outputPeerD;
         }
 
         int useBias() const
@@ -1333,6 +1363,10 @@ namespace TensileLite
                          bool                padScaleTensorFreeDim = true,
                          int                 mxBlockFree           = 1);
 
+        /// Scales per row of an MX scale tensor: K in blocks of mxBlock, padded as
+        /// setMXScaleA and setMXScaleB pad the bound dimension.
+        static size_t mxScaleKBlocks(size_t k, int mxBlock, bool padScaleTensorFreeDim);
+
         rocisa::DataType mxTypeA() const
         {
             return m_mxTypeA;
@@ -1369,14 +1403,26 @@ namespace TensileLite
             m_swizzleTensorB = swizzle;
         }
 
-        bool fusedGemmA2A() const
+        // MXScaleFormat id of the host scale layout (see Contractions.py).
+        // 0 for every layout the host does not tell apart.
+        int mxScaleFormat() const
         {
-            return m_fusedGemmA2A;
+            return m_mxScaleFormat;
         }
 
-        void setFusedGemmA2A(bool fusedGemmA2A)
+        void setMXScaleFormat(int format)
         {
-            m_fusedGemmA2A = fusedGemmA2A;
+            m_mxScaleFormat = format;
+        }
+
+        FusedA2A fusedA2A() const
+        {
+            return m_fusedA2A;
+        }
+
+        void setFusedA2A(FusedA2A mode)
+        {
+            m_fusedA2A = mode;
         }
 
         int64_t fusedA2AExtent() const
@@ -1389,17 +1435,37 @@ namespace TensileLite
             m_fusedA2AExtent = extent;
         }
 
-        // recv[W][N][AM/W] in D's type.
+        bool a2aStagingKeep() const
+        {
+            return m_a2aStagingKeep;
+        }
+
+        void setA2AStagingKeep(bool keep)
+        {
+            m_a2aStagingKeep = keep;
+        }
+
+        // GemmA2A: [W][N][extent/W] recv in D's type. A2AGemm: [N][extent] gathered B in B's type.
         void setA2ABuf()
         {
-            const size_t world  = m_world;
-            const size_t nShard = m_fusedA2AExtent / world;
             const size_t tokens = freeSizeB(0);
+            if(m_fusedA2A == FusedA2A::A2AGemm)
+            {
+                const size_t k = m_fusedA2AExtent;
+                m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]
+                    = {"a2aBuf",
+                       m_tensors[ContractionProblemGemm::TENSOR::B].dataType(),
+                       {k, tokens},
+                       {1, k}};
+                return;
+            }
+            const size_t world = m_world;
+            const size_t shard = m_fusedA2AExtent / world;
             m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF]
                 = {"a2aBuf",
                    m_tensors[ContractionProblemGemm::TENSOR::D].dataType(),
-                   {nShard, tokens, world},
-                   {1, nShard, nShard * tokens}};
+                   {shard, tokens, world},
+                   {1, shard, shard * tokens}};
         }
 
         size_t mxBlockA() const
@@ -1720,10 +1786,13 @@ namespace TensileLite
         bool             m_useE                    = false;
         rocisa::DataType m_auxType                 = rocisa::DataType::None;
         bool             m_outputAmaxD             = false;
+        bool             m_outputPeerD             = false;
         bool             m_swizzleTensorA          = false;
         bool             m_swizzleTensorB          = false;
-        bool             m_fusedGemmA2A            = false;
+        int              m_mxScaleFormat           = 0;
+        FusedA2A         m_fusedA2A                = FusedA2A::Disabled;
         int64_t          m_fusedA2AExtent          = 0;
+        bool             m_a2aStagingKeep          = false;
         int              m_useBias                 = 0;
         bool             m_useGateResidual         = false;
         rocisa::DataType m_gateType               = rocisa::DataType::None;
@@ -1867,6 +1936,9 @@ namespace TensileLite
         void*       d     = nullptr;
         void*       e     = nullptr;
         void*       amaxD = nullptr;
+        // Second D buffer (OutputPeerD). `d` and `peerD` are the two buffers' batch 0, with or
+        // without batch pointer arrays: the kernel gets the distance between them.
+        void*       peerD = nullptr;
 
         void const* const* batchA    = nullptr;
         void const* const* batchB    = nullptr;
@@ -1899,11 +1971,11 @@ namespace TensileLite
         ConstantVariant              beta  = static_cast<float>(0);
         std::vector<ConstantVariant> activationArgs;
 
-        std::vector<FusedA2APeerFields> fusedA2APeers;
-        void*                           fusedA2ACounter = nullptr;
-        uint32_t                        fusedA2AMyRank  = 0;
-        uint32_t                        fusedA2ADrain   = 0;
-        void*                           a2aBuf          = nullptr;
+        FusedA2APeerTable fusedA2APeers   = {};
+        void*             fusedA2ACounter = nullptr;
+        uint32_t          fusedA2AMyRank  = 0;
+        uint32_t          fusedA2ADrain   = 0;
+        void*             a2aBuf          = nullptr;
 
         // Workspace
         void* ws = nullptr;

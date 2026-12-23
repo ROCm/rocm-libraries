@@ -41,7 +41,6 @@
 #  include <thrust/system/hip/config.h>
 
 #  include <thrust/detail/alignment.h>
-#  include <thrust/detail/integer_math.h>
 #  include <thrust/detail/temporary_array.h>
 #  include <thrust/detail/trivial_sequence.h>
 #  include <thrust/distance.h>
@@ -49,11 +48,14 @@
 #  include <thrust/sequence.h>
 #  include <thrust/sort.h>
 #  include <thrust/system/hip/detail/execution_policy.h>
-#  include <thrust/system/hip/detail/par_to_seq.h>
 #  include <thrust/system/hip/detail/util.h>
 #  include <thrust/type_traits/is_contiguous_iterator.h>
 
-#  include <cstdint>
+#  include _THRUST_STD_INCLUDE(__functional/operations.h)
+#  include _THRUST_STD_INCLUDE(__iterator/distance.h)
+#  include _THRUST_STD_INCLUDE(__type_traits/integral_constant.h)
+#  include _THRUST_STD_INCLUDE(cstdint)
+
 #  include <functional>
 #  include <type_traits>
 
@@ -125,7 +127,7 @@ THRUST_HIP_RUNTIME_FUNCTION void merge_sort(
 {
   using size_type = thrust::detail::it_difference_t<KeysIt>;
 
-  size_type count = static_cast<size_type>(thrust::distance(keys_first, keys_last));
+  size_type count = static_cast<size_type>(_THRUST_STD::distance(keys_first, keys_last));
 
   if (count == 0)
   {
@@ -162,7 +164,7 @@ struct dispatch;
 
 // sort keys in ascending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::false_type, thrust::less<KeyOrVoid>>
+struct dispatch<_THRUST_STD::false_type, _THRUST_STD::less<KeyOrVoid>>
 {
   template <class KeysIt, class ItemsIt, class Size>
   static hipError_t THRUST_HIP_RUNTIME_FUNCTION doit(
@@ -190,7 +192,7 @@ struct dispatch<thrust::detail::false_type, thrust::less<KeyOrVoid>>
 
 // sort keys in descending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::false_type, thrust::greater<KeyOrVoid>>
+struct dispatch<_THRUST_STD::false_type, _THRUST_STD::greater<KeyOrVoid>>
 {
   template <class KeysIt, class ItemsIt, class Size>
   static hipError_t THRUST_HIP_RUNTIME_FUNCTION doit(
@@ -218,7 +220,7 @@ struct dispatch<thrust::detail::false_type, thrust::greater<KeyOrVoid>>
 
 // sort pairs in ascending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::true_type, thrust::less<KeyOrVoid>>
+struct dispatch<_THRUST_STD::true_type, _THRUST_STD::less<KeyOrVoid>>
 {
   template <class KeysIt, class ItemsIt, class Size>
   static hipError_t THRUST_HIP_RUNTIME_FUNCTION doit(
@@ -248,7 +250,7 @@ struct dispatch<thrust::detail::true_type, thrust::less<KeyOrVoid>>
 
 // sort pairs in descending order
 template <class KeyOrVoid>
-struct dispatch<thrust::detail::true_type, thrust::greater<KeyOrVoid>>
+struct dispatch<_THRUST_STD::true_type, _THRUST_STD::greater<KeyOrVoid>>
 {
   template <class KeysIt, class ItemsIt, class Size>
   static hipError_t THRUST_HIP_RUNTIME_FUNCTION doit(
@@ -276,13 +278,36 @@ struct dispatch<thrust::detail::true_type, thrust::greater<KeyOrVoid>>
   }
 }; // struct dispatch -- sort pairs in descending order;
 
+// __smart_sort::can_use_primitive_sort also selects radix sort for the ::std
+// comparators. Those are distinct types from the _THRUST_STD ones whenever
+// _THRUST_STD is not ::std (e.g. ::cuda::std with libhipcxx), so map them to the
+// _THRUST_STD comparators that dispatch is specialized for. When _THRUST_STD is
+// ::std, this maps each comparator to itself.
+template <class CompareOp>
+struct dispatch_compare
+{
+  using type = CompareOp;
+};
+
+template <class KeyOrVoid>
+struct dispatch_compare<::std::less<KeyOrVoid>>
+{
+  using type = _THRUST_STD::less<KeyOrVoid>;
+};
+
+template <class KeyOrVoid>
+struct dispatch_compare<::std::greater<KeyOrVoid>>
+{
+  using type = _THRUST_STD::greater<KeyOrVoid>;
+};
+
 template <typename SORT_ITEMS, typename Derived, typename KeysIt, typename ItemsIt, typename CompareOp>
 THRUST_HIP_RUNTIME_FUNCTION void
 radix_sort(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_last, ItemsIt items_first, CompareOp)
 {
   using size_type = thrust::detail::it_difference_t<KeysIt>;
 
-  const size_type count = static_cast<size_type>(thrust::distance(keys_first, keys_last));
+  const size_type count = static_cast<size_type>(_THRUST_STD::distance(keys_first, keys_last));
 
   if (count == 0)
   {
@@ -293,17 +318,18 @@ radix_sort(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_las
   hipStream_t stream  = hip_rocprim::stream(policy);
   bool debug_sync     = THRUST_HIP_DEBUG_SYNC_FLAG;
 
+  using dispatch_t = dispatch<SORT_ITEMS, typename dispatch_compare<CompareOp>::type>;
+
   hipError_t status;
 
-  status =
-    dispatch<SORT_ITEMS, CompareOp>::doit(nullptr, storage_size, keys_first, items_first, count, stream, debug_sync);
+  status = dispatch_t::doit(nullptr, storage_size, keys_first, items_first, count, stream, debug_sync);
   hip_rocprim::throw_on_error(status, "radix_sort: failed on 1st step");
 
   // Allocate temporary storage.
   thrust::detail::temporary_array<std::uint8_t, Derived> tmp(policy, storage_size);
   void* ptr = static_cast<void*>(tmp.data().get());
 
-  status = dispatch<SORT_ITEMS, CompareOp>::doit(ptr, storage_size, keys_first, items_first, count, stream, debug_sync);
+  status = dispatch_t::doit(ptr, storage_size, keys_first, items_first, count, stream, debug_sync);
   hip_rocprim::throw_on_error(status, "radix_sort: failed on 2nd step");
   hip_rocprim::throw_on_error(hip_rocprim::synchronize_optional(policy), "radix sort: failed to synchronize");
 }
@@ -316,15 +342,16 @@ radix_sort(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_las
 namespace __smart_sort
 {
 
-// TODO(bgruber): we can drop thrust::less etc. when they truly alias to the ::std ones
+// TODO(bgruber): we can drop _THRUST_STD::less etc. when they truly alias to the ::std ones
 template <class Key, class CompareOp>
 using can_use_primitive_sort = ::std::integral_constant<
   bool,
   ::std::is_arithmetic<Key>::value
-    && (::std::is_same<CompareOp, thrust::less<Key>>::value || ::std::is_same<CompareOp, ::std::less<Key>>::value
-        || ::std::is_same<CompareOp, thrust::less<void>>::value || ::std::is_same<CompareOp, ::std::less<void>>::value
-        || ::std::is_same<CompareOp, thrust::greater<Key>>::value || ::std::is_same<CompareOp, ::std::greater<Key>>::value
-        || ::std::is_same<CompareOp, thrust::greater<void>>::value
+    && (::std::is_same<CompareOp, _THRUST_STD::less<Key>>::value || ::std::is_same<CompareOp, ::std::less<Key>>::value
+        || ::std::is_same<CompareOp, _THRUST_STD::less<void>>::value || ::std::is_same<CompareOp, ::std::less<void>>::value
+        || ::std::is_same<CompareOp, _THRUST_STD::greater<Key>>::value
+        || ::std::is_same<CompareOp, ::std::greater<Key>>::value
+        || ::std::is_same<CompareOp, _THRUST_STD::greater<void>>::value
         || ::std::is_same<CompareOp, ::std::greater<void>>::value)>;
 
 template <class SORT_ITEMS,
@@ -369,8 +396,7 @@ void THRUST_HOST_DEVICE stable_sort(execution_policy<Derived>& policy, ItemsIt f
     {
       using item_t  = thrust::detail::it_value_t<ItemsIt>;
       item_t* null_ = nullptr;
-      __smart_sort::smart_sort<thrust::detail::false_type, thrust::detail::false_type>(
-        policy, first, last, null_, compare_op);
+      __smart_sort::smart_sort<_THRUST_STD::false_type, _THRUST_STD::false_type>(policy, first, last, null_, compare_op);
     }
 #  if defined(__HIP_DEVICE_COMPILE__)
     THRUST_DEVICE static void seq(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, CompareOp compare_op)
@@ -404,7 +430,7 @@ void THRUST_HOST_DEVICE stable_sort_by_key(
     THRUST_HOST static void
     par(execution_policy<Derived>& policy, KeysIt keys_first, KeysIt keys_last, ValuesIt values, CompareOp compare_op)
     {
-      __smart_sort::smart_sort<thrust::detail::true_type, thrust::detail::false_type>(
+      __smart_sort::smart_sort<_THRUST_STD::true_type, _THRUST_STD::false_type>(
         policy, keys_first, keys_last, values, compare_op);
     }
 #  if defined(__HIP_DEVICE_COMPILE__)

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the gfx942 ``attention_dense`` dispatcher wiring.
 
-Required by ``library/dispatch/AGENTS.md`` step 4. Covers:
+Required by ``library/dispatch/AGENTS.md`` step 5 of "How to add a new
+specialized candidate". Covers:
   - the candidate is registered and discoverable, with the right spec_id/algorithm
   - OPT-IN ONLY: nothing short of pinning ``algorithm`` + ``spec_id`` selects it,
     despite priority 3 outranking every other attention candidate
@@ -36,6 +37,10 @@ from dispatch.attention import (
     tuning_spec_with_knobs,
 )
 from dispatch.attention.gfx942_dense import tuned_base_spec
+from kernels.common._attention_dense_strides import (
+    DENSE_STRIDE_NAMES,
+    packed_launch_strides,
+)
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec,
     attention_dense_cache_key,
@@ -48,6 +53,7 @@ from kernels.gfx942.attention_dense import (
     supports_attention_dense,
 )
 from rocke.helpers.magic_division import calculate_magic_numbers
+from rocke.tests.host_arrays import HostArray
 
 _NAME = "attention_gfx942_dense"
 _SPEC_ID = "gfx942_dense"
@@ -247,12 +253,16 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
         # The default tile depends on the shape (128 rows when the 256-row grid
         # would leave CUs idle), so the expected tile is read from the default spec
         # the factory builds (dispatch refuses it, so it cannot come from dispatch).
-        # 1152 is a block_n multiple, so only the query length is named there.
+        # 1088 is a block_n multiple, so only the query length is named there. It is
+        # partial at either row count (1152 = 9 x 128 is whole at 128 rows and would
+        # stop pinning the tile if the pick moved). 500 takes the 128-row tile.
+        tiles = set()
         with _Gfx942Arch():
-            for seqlen in (1152, 1000):
+            for seqlen in (1088, 1000, 500):
                 with self.subTest(seqlen=seqlen):
                     req = _req(seqlen_q=seqlen, seqlen_k=seqlen)
                     spec = tuned_base_spec(req)
+                    tiles.add((spec.block_m, spec.block_n))
                     self.assertNotEqual(seqlen % spec.block_m, 0)
                     ok, why = _candidate().admits(req)
                     self.assertFalse(ok)
@@ -271,6 +281,9 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
                         self.assertIn(kv_part, why)
                     else:
                         self.assertNotIn("seqlen_kv", why)
+        # The lengths must reach more than one tile, or a helper that always names
+        # one registered pair would pass.
+        self.assertGreater(len(tiles), 1, tiles)
 
 
 class TestGfx942BottomRightSafety(unittest.TestCase):
@@ -453,7 +466,14 @@ class TestGfx942DenseIngestorGrids(unittest.TestCase):
         "gfx942_dense_btminor_aot": "bt_hkv_minor",
         "gfx942_dense_hqswz_aot": "hq_minor_swz",
     }
-    _RUNTIME_DECODES = {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"}
+    # xcd_local: the ingestor launches it with its nqb/heads/gqa fast-division pairs.
+    _RUNTIME_DECODES = {
+        "qb_major",
+        "hkv_major",
+        "bt_hkv_minor",
+        "hq_minor_swz",
+        "xcd_local",
+    }
 
     def _specs(self, spec_id, level, **kw):
         req = _req(
@@ -674,6 +694,7 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
             "num_kv_heads",
         ]
         ptrs_and_scale = ["q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale"]
+        strides = list(DENSE_STRIDE_NAMES)
         shapes = [
             {"batch": b, "nhead_q": hq, "nhead_k": hk}
             for b in (1, 2, 4)
@@ -719,9 +740,13 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
                         )
                         self.assertIn("persist304", name)
                     names = [p["name"] for p in attention_dense_signature(specs[0])]
-                    self.assertEqual(names, ptrs_and_scale + shape_args + tail)
                     self.assertEqual(
-                        names[len(ptrs_and_scale) :],
+                        names, ptrs_and_scale + shape_args + tail + strides
+                    )
+                    # The shape kernargs, then the 12 strides, which are not shape
+                    # kernargs of the spec.
+                    self.assertEqual(
+                        names[len(ptrs_and_scale) : -len(strides)],
                         list(specs[0].runtime_kernarg_fields),
                     )
 
@@ -771,8 +796,9 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
         for i, a in enumerate(name_sets):
             for other in name_sets[i + 1 :]:
                 self.assertFalse(a & other)
+        # No shape params, but every dense body ends with the 12 strides.
         self.assertEqual(
-            [p["name"] for p in gfx950_signature(baked[0])], ptrs_and_scale
+            [p["name"] for p in gfx950_signature(baked[0])], ptrs_and_scale + strides
         )
 
     def test_support_implies_the_dispatched_spec_builds(self):
@@ -834,13 +860,22 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
                         list(spec.runtime_param_fields) + fastdiv_fields,
                     )
 
+                    # The 12 strides close the ABI; they are not shape kernargs.
+                    strides = list(DENSE_STRIDE_NAMES)
                     sig = [p["name"] for p in attention_dense_signature(spec)]
-                    self.assertEqual(sig[5:], list(spec.runtime_kernarg_fields))
+                    self.assertEqual(
+                        sig[5:], list(spec.runtime_kernarg_fields) + strides
+                    )
                     kd = build_attention_dense(spec, arch="gfx942")
                     self.assertEqual([p.name for p in kd.params], sig)
 
                     args = attention_dense_runtime_args(spec)
-                    self.assertEqual(list(args), list(spec.runtime_kernarg_fields))
+                    self.assertEqual(
+                        list(args), list(spec.runtime_kernarg_fields) + strides
+                    )
+                    self.assertEqual(
+                        {f: args[f] for f in strides}, packed_launch_strides(spec)
+                    )
                     for f in spec.runtime_param_fields:
                         self.assertEqual(args[f], getattr(spec, f))
                     nqb = spec.seqlen_q // spec.block_m
@@ -874,7 +909,7 @@ class TestGfx942DensePersistentRuntimeShape(unittest.TestCase):
             self.assertEqual(spec.runtime_kernarg_fields, spec.runtime_param_fields)
             self.assertEqual(
                 list(attention_dense_runtime_args(spec)),
-                list(spec.runtime_param_fields),
+                list(spec.runtime_param_fields) + list(DENSE_STRIDE_NAMES),
             )
 
     def test_auto_decode_is_keyed_by_its_resolved_order(self):
@@ -1192,11 +1227,9 @@ class TestGfx942Sinks(unittest.TestCase):
 
 class TestGfx942SinksValidation(unittest.TestCase):
     """run_attention_dense_torch validates ``sinks`` before compiling anything, so
-    these run on CPU with duck-typed stand-ins for the tensors."""
+    these run on CPU with host-only stand-ins for the device arrays."""
 
     def _run(self, *, use_sinks, sinks):
-        from types import SimpleNamespace
-
         from kernels.gfx942.attention_dense import (
             AttentionDenseSpec,
             run_attention_dense_torch,
@@ -1213,8 +1246,8 @@ class TestGfx942SinksValidation(unittest.TestCase):
             use_sinks=use_sinks,
         )
         qshape = (1, 512, 8, 64)
-        q = SimpleNamespace(shape=qshape, dtype="bfloat16")
-        kv = SimpleNamespace(shape=qshape)
+        q = HostArray(qshape, "bf16")
+        kv = HostArray(qshape, "bf16")
         with self.assertRaises(ValueError) as cm:
             run_attention_dense_torch(
                 spec=spec, q=q, k=kv, v=kv, out=q, scale=0.125, sinks=sinks
@@ -1222,14 +1255,12 @@ class TestGfx942SinksValidation(unittest.TestCase):
         return str(cm.exception)
 
     @staticmethod
-    def _sinks(shape=(8,), dtype="bfloat16", contiguous=True, cuda=True):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            shape=shape,
-            dtype=dtype,
-            is_contiguous=lambda: contiguous,
-            is_cuda=cuda,
+    def _sinks(shape=(8,), dtype="bf16", contiguous=True, on_gpu=True):
+        return HostArray(
+            shape,
+            dtype,
+            strides=None if contiguous else (2,),
+            device=0 if on_gpu else None,
         )
 
     def test_sinks_rejected_when_use_sinks_false(self):
@@ -1245,19 +1276,18 @@ class TestGfx942SinksValidation(unittest.TestCase):
         self.assertIn("sinks must have shape (8,), got (16,)", msg)
 
     def test_sinks_wrong_dtype_rejected(self):
-        msg = self._run(use_sinks=True, sinks=self._sinks(dtype="float16"))
+        msg = self._run(use_sinks=True, sinks=self._sinks(dtype="fp16"))
         self.assertIn("must match q dtype", msg)
 
     def test_sinks_non_contiguous_rejected(self):
         msg = self._run(use_sinks=True, sinks=self._sinks(contiguous=False))
         self.assertIn("sinks must be contiguous", msg)
 
-    def test_sinks_cpu_tensor_rejected(self):
-        msg = self._run(use_sinks=True, sinks=self._sinks(cuda=False))
-        self.assertEqual(msg, "sinks must be a CUDA tensor")
+    def test_sinks_host_array_rejected(self):
+        msg = self._run(use_sinks=True, sinks=self._sinks(on_gpu=False))
+        self.assertEqual(msg, "sinks must be a GPU array")
 
     def test_valid_sinks_pass_validation_and_reach_compile(self):
-        from types import SimpleNamespace
         from unittest import mock
 
         import kernels.gfx942.attention_dense as ad
@@ -1273,8 +1303,8 @@ class TestGfx942SinksValidation(unittest.TestCase):
             dtype="bf16",
             use_sinks=True,
         )
-        q = SimpleNamespace(shape=(1, 256, 16, 128), dtype="bfloat16")
-        kv = SimpleNamespace(shape=(1, 256, 4, 128))
+        q = HostArray((1, 256, 16, 128), "bf16")
+        kv = HostArray((1, 256, 4, 128), "bf16")
         sentinel = RuntimeError("reached-compile")
 
         ad._DENSE_LAUNCHER_CACHE.clear()
@@ -1302,17 +1332,9 @@ class TestGfx942SinksBinding(unittest.TestCase):
     _NHEAD_Q = 16
 
     def _sinks(self, shape=None):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
-            shape=shape or (self._NHEAD_Q,),
-            dtype="bfloat16",
-            is_contiguous=lambda: True,
-            is_cuda=True,
-        )
+        return HostArray(shape or (self._NHEAD_Q,), "bf16")
 
     def _launch(self, *, use_sinks=True, tensor_sinks=None, launch_sinks=None):
-        from types import SimpleNamespace
         from unittest import mock
 
         import kernels.gfx942.attention_dense as ad
@@ -1322,8 +1344,8 @@ class TestGfx942SinksBinding(unittest.TestCase):
                 _req(nhead_q=self._NHEAD_Q, nhead_k=4, use_sinks=use_sinks)
             )
         self.assertEqual(r.candidate.name, _NAME)
-        q = SimpleNamespace(shape=(1, 2048, self._NHEAD_Q, 128), dtype="bfloat16")
-        kv = SimpleNamespace(shape=(1, 2048, 4, 128))
+        q = HostArray((1, 2048, self._NHEAD_Q, 128), "bf16")
+        kv = HostArray((1, 2048, 4, 128), "bf16")
         tensors = {"q": q, "k": kv, "v": kv, "out": q}
         if tensor_sinks is not None:
             tensors["sinks"] = tensor_sinks

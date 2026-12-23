@@ -53,7 +53,16 @@ from kernels.common._lse_store import (
     lse_store,
     unified_lse_offset,
 )
-from kernels.common.attention_mask_type import band_mask_type
+from kernels.common.attention_mask_type import (
+    band_mask_type,
+    is_unified_band_below_i32_far,
+)
+from kernels.common.attention_tiled_2d_rules import (
+    validate_grouped_kv2_and_early_v,
+    validate_skip_legacy_qreg,
+    validate_transposed_softmax_valu_opts,
+    validate_transposed_sub_knobs,
+)
 
 from rocke.core.ir import (
     BF16,
@@ -84,8 +93,10 @@ from rocke.helpers.attention import (
     warp_xor_reduce_sum,
     warp_xor_reduce_sum_32lane,
 )
+from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     TensorDescriptor,
@@ -94,9 +105,26 @@ from rocke.helpers.transforms import (
     unmerge,
 )
 
+from kernels.common._attention_paged_kv_copies import PagedKVCopies
+from kernels.common._attention_kv_seq_tail import (
+    block_table_max_idx as block_table_max_idx_of,
+    last_row_in_sequence,
+    tile_page_id,
+    VTileBound,
+)
 
+
+# Most pages per tile whose ids the KV loop carries (C twin: ROCKE_GFX950_ATTN2D_MAX_PREFETCH_PAGES).
+MAX_PREFETCH_PAGES = 16
 MFMA_M = 16
 MFMA_N = 16
+
+# Bytes one wave writes per async-DMA LDS copy: 64 lanes x the widest gfx950
+# LDS-DMA width from the attention capability table (4 dwords = 16 B).
+_ASYNC_DMA_WAVE_SLAB_BYTES = 64 * attn_arch_caps("gfx950").max_lds_dma_dwords * 4
+# bf16 elements in one wave's async-DMA K slab (2 B per element). The KQ LDS
+# pad goes between these slabs, so a padded K row never straddles one.
+_KQ_PAD_SLAB_HALVES = _ASYNC_DMA_WAVE_SLAB_BYTES // 2
 
 
 # CK-Tile C-accumulator warp distribution for the 32x32x16 MFMA atom. The
@@ -134,6 +162,16 @@ def _mfma_32x32_c_row(b, lane, elem_idx: int):
     return row
 
 
+def _mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
+    """Lane-invariant MFMA-local output row offset for ``32x32x16`` C element ``elem_idx`` (0..15).
+
+    Matches ``_mfma_32x32_c_row(b, lane, elem_idx) - _mfma_32x32_c_row(b, lane, 0)``.
+    """
+    if not (0 <= elem_idx < 16):
+        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
+    return (elem_idx // 4) * 8 + (elem_idx % 4)
+
+
 def _mfma_32x32_c_col(b, lane, n_tile32: int = 0):
     """MFMA-local output col for ``32x32x16`` C elements in N-tile ``n_tile32``.
 
@@ -164,6 +202,29 @@ _warp_xor_reduce_max = warp_xor_reduce_max
 _warp_xor_reduce_max_32lane = warp_xor_reduce_max_32lane
 _warp_xor_reduce_sum = warp_xor_reduce_sum
 _warp_xor_reduce_sum_32lane = warp_xor_reduce_sum_32lane
+
+
+# The additive-bias refusals of the spec, one per knob (the C++ validator,
+# rocke_gfx950_attention_tiled_2d_validate_spec, has the same texts).
+_BIAS_REFUSAL = "gfx950 tiled 2D additive bias failed"
+_BIAS_SCORE_PATHS = (
+    "the bias is added on the 16x16 and plain transposed 32x32 score paths only"
+)
+
+
+def score_path_adds_bias(
+    *, use_mfma_32x32: bool, use_transposed_qk_32x32: bool
+) -> bool:
+    """Whether the QK score path these atom knobs select adds the additive bias.
+
+    The 16x16 path and the transposed 32x32 path have a bias site; the
+    non-transposed 32x32 path has none, so a bias there would be dropped. The
+    spec refuses ``use_additive_bias`` where this is False (the C++ twin is the
+    additive-bias check in ``rocke_gfx950_attention_tiled_2d_validate_spec``),
+    and dispatch declares the ``attn_bias`` feature on a 2D geometry only where
+    it is True.
+    """
+    return not use_mfma_32x32 or use_transposed_qk_32x32
 
 
 @dataclass(frozen=True)
@@ -344,11 +405,11 @@ class UnifiedAttention2DTiledSpec:
     # over ``REGS_PER_LANE = block_m_per_warp / 4`` register slots
     # per lane instead of 4. The LDS budget grows with ``BLOCK_M``
     # (``Q_lds``, ``P_lds``, ``Acc_lds``), so ``block_m_per_warp=32``
-    # crosses MI355X's 3 → 2 WGs/CU threshold for the prefill workload.
+    # crosses gfx950's 3 → 2 WGs/CU threshold for the prefill workload.
     # Only ``{16, 32}`` are supported; 32 requires ``num_warps``
     # in ``{1, 2, 4}`` so total threads stay within the 1024 CTA cap.
     #
-    # **Measured (MI355X, bf16, HD=64, BS=32, T=64)**: ``block_m_per_warp=32``
+    # **Measured (gfx950, bf16, HD=64, BS=32, T=64)**: ``block_m_per_warp=32``
     # with ``num_warps=4`` (BLOCK_M=128) was 1.6-2.0× SLOWER than the
     # default on every prefill shape we tested, because the doubled
     # ``Q_lds`` + ``P_lds`` + ``Acc_lds`` push the kernel from 3 → 2
@@ -389,8 +450,8 @@ class UnifiedAttention2DTiledSpec:
     # (``kq_lds_pad_halves=16``) for a ~25% Sq8192 latency win.
     use_kq_lds_pad: bool = False
     # Pad width in halves for the slab-granularity K_lds pad (must be a multiple
-    # of 8 to keep ds_read/ds_write b128 16-byte alignment). Only used when
-    # ``use_kq_lds_pad`` is set.
+    # of 8 to keep ds_read/ds_write b128 16-byte alignment; 0 lays out no pad).
+    # Only used when ``use_kq_lds_pad`` is set.
     kq_lds_pad_halves: int = 8
     # Transposed 32x32 softmax has one online-softmax state per query lane,
     # not one per output-dimension accumulator register. Keep a single m/l
@@ -537,10 +598,9 @@ class UnifiedAttention2DTiledSpec:
     lse_layout: str = field(default="token_major", kw_only=True)
 
     def __post_init__(self):
-        if type(self.emit_lse) is not bool:
-            raise ValueError(
-                f"emit_lse must be a bool, got {type(self.emit_lse).__name__}"
-            )
+        # Every flag changes the kernel or its ABI: a truthy non-bool such as
+        # "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:
             raise ValueError(
                 f"lse_layout must be one of {UNIFIED_LSE_LAYOUTS}, "
@@ -548,15 +608,25 @@ class UnifiedAttention2DTiledSpec:
             )
         if self.lse_layout != "token_major" and not self.emit_lse:
             raise ValueError(f"lse_layout={self.lse_layout!r} requires emit_lse")
-        if type(self.use_additive_bias) is not bool:
+        if self.kq_lds_pad_halves < 0:
             raise ValueError(
-                "use_additive_bias must be a bool, got "
-                f"{type(self.use_additive_bias).__name__}"
+                "KQ LDS pad width failed - "
+                f"kq_lds_pad_halves={self.kq_lds_pad_halves}, expected >= 0 "
+                "(0 lays out no pad)"
             )
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal and
+        # first_allowed_key. Relies on KV lengths < I32_FAR (unchecked).
+        ok, why = is_unified_band_below_i32_far(
+            sliding_window=self.sliding_window, right_bound=self.right_bound
+        )
+        if not ok:
+            raise ValueError(why)
         if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
             raise ValueError(
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
@@ -568,7 +638,7 @@ class UnifiedAttention2DTiledSpec:
                 f"Other counts would need new MFMA distribution logic. "
                 f"num_warps=8 (BLOCK_M=128, THREADS=512) matches the BLOCK_M "
                 f"the production Triton 2D kernel uses for high-q prefill "
-                f"shapes; both are well within MI355X's 1024-thread CTA cap."
+                f"shapes; both are well within gfx950's 1024-thread CTA cap."
             )
         if self.block_m_per_warp not in (16, 32):
             raise ValueError(
@@ -583,109 +653,64 @@ class UnifiedAttention2DTiledSpec:
         if self.use_mfma_32x32:
             if self.block_m_per_warp != 32:
                 raise ValueError(
-                    "use_mfma_32x32 requires block_m_per_warp=32: "
-                    "one 32-row MFMA atom per warp"
+                    "use_mfma_32x32 requires one 32-row MFMA atom per warp - "
+                    f"block_m_per_warp={self.block_m_per_warp}, expected 32"
                 )
             if self.tile_size_eff % 32 != 0:
                 raise ValueError(
-                    "use_mfma_32x32 requires tile_size to be a multiple of 32"
+                    "use_mfma_32x32 requires whole 32-row tiles - "
+                    f"tile_size={self.tile_size_eff} (block_size when unset), "
+                    "expected a multiple of 32"
                 )
             if self.head_size % 16 != 0:
                 raise ValueError(
-                    "use_mfma_32x32 requires head_size to be a multiple of 16"
+                    "use_mfma_32x32 requires whole 16-element head steps - "
+                    f"head_size={self.head_size}, expected a multiple of 16"
                 )
         if self.use_transposed_qk_32x32 and not self.use_mfma_32x32:
-            raise ValueError("use_transposed_qk_32x32 requires use_mfma_32x32")
-        if self.use_transposed_scalar_state and not self.use_transposed_qk_32x32:
             raise ValueError(
-                "use_transposed_scalar_state requires use_transposed_qk_32x32"
+                "use_transposed_qk_32x32 requires the 32x32 MFMA atom - "
+                "use_mfma_32x32=False, expected True"
             )
-        if self.use_transposed_invariant_hoist and not self.use_transposed_qk_32x32:
-            raise ValueError(
-                "use_transposed_invariant_hoist requires use_transposed_qk_32x32"
-            )
-        if self.use_transposed_mask_once and not self.use_transposed_qk_32x32:
-            raise ValueError(
-                "use_transposed_mask_once requires use_transposed_qk_32x32"
-            )
-        if self.use_transposed_half_local_pv and not self.use_transposed_qk_32x32:
-            raise ValueError(
-                "use_transposed_half_local_pv requires use_transposed_qk_32x32"
-            )
-        if self.use_mfma32_skip_legacy_qreg and not self.use_mfma_32x32:
-            raise ValueError("use_mfma32_skip_legacy_qreg requires use_mfma_32x32")
-        if self.use_transposed_mask_limit:
-            if not (
-                self.use_mfma_32x32
-                and self.use_transposed_qk_32x32
-                and self.use_transposed_scalar_state
-                and self.use_transposed_mask_once
+        ok, reason = validate_transposed_sub_knobs(self)
+        if not ok:
+            raise ValueError(reason)
+        ok, reason = validate_skip_legacy_qreg(self)
+        if not ok:
+            raise ValueError(reason)
+        ok, reason = validate_transposed_softmax_valu_opts(self)
+        if not ok:
+            raise ValueError(reason)
+        # The additive bias is added only on the 16x16 and the plain transposed
+        # 32x32 score paths, outside the transposed softmax VALU opts and the
+        # grouped-KV2 softmax; one refusal per knob that leaves those paths.
+        if self.use_additive_bias:
+            for knob in (
+                "use_transposed_mask_limit",
+                "use_transposed_invariant_hoist",
+                "use_transposed_mask_once",
+            ):
+                if getattr(self, knob):
+                    raise ValueError(
+                        f"{_BIAS_REFUSAL} - {knob}=True, expected False "
+                        f"({_BIAS_SCORE_PATHS})"
+                    )
+            if not score_path_adds_bias(
+                use_mfma_32x32=self.use_mfma_32x32,
+                use_transposed_qk_32x32=self.use_transposed_qk_32x32,
             ):
                 raise ValueError(
-                    "transposed softmax VALU opts require the R4_s1mask path"
+                    f"{_BIAS_REFUSAL} - use_transposed_qk_32x32=False with "
+                    f"use_mfma_32x32=True, expected True ({_BIAS_SCORE_PATHS})"
                 )
-            if self.sliding_window > 0:
-                raise ValueError(
-                    "transposed softmax VALU opts require no sliding window"
-                )
-            if (
-                self.has_softcap
-                or self.use_alibi
-                or self.use_qq_bias
-                or self.use_additive_bias
-            ):
-                raise ValueError(
-                    "transposed softmax VALU opts do not support softcap, ALiBi, "
-                    "QQ bias, or additive bias"
-                )
-            if self.use_grouped_kv2_softmax:
-                raise ValueError(
-                    "transposed softmax VALU opts do not support grouped_kv2"
-                )
-        # Additive bias is emitted only on the score paths the selectors route a
-        # bias problem to (16x16 and the plain transposed 32x32 path); the hoisted
-        # and mask-once query-head variants and non-transposed 32x32 are not.
-        if self.use_additive_bias and (
-            self.use_transposed_invariant_hoist
-            or self.use_transposed_mask_once
-            or (self.use_mfma_32x32 and not self.use_transposed_qk_32x32)
-        ):
+        ok, reason = validate_grouped_kv2_and_early_v(self)
+        if not ok:
+            raise ValueError(reason)
+        if self.use_grouped_kv2_softmax and self.use_additive_bias:
             raise ValueError(
-                "use_additive_bias does not support use_transposed_invariant_hoist, "
-                "use_transposed_mask_once, or the non-transposed 32x32 path"
+                f"{_BIAS_REFUSAL} - use_grouped_kv2_softmax=True, expected False "
+                "(the grouped-KV2 softmax does not add the bias)"
             )
-        if self.use_grouped_kv2_softmax:
-            if self.dtype != "bf16":
-                raise ValueError(
-                    "use_grouped_kv2_softmax v1 is restricted to dtype='bf16'"
-                )
-            if not (self.use_mfma_32x32 and self.use_transposed_qk_32x32):
-                raise ValueError(
-                    "use_grouped_kv2_softmax requires the transposed 32x32 R4 path"
-                )
-            if self.block_m_per_warp != 32:
-                raise ValueError("use_grouped_kv2_softmax requires block_m_per_warp=32")
-            if self.sliding_window > 0:
-                raise ValueError(
-                    "use_grouped_kv2_softmax v1 requires no sliding window"
-                )
-            if (
-                self.has_softcap
-                or self.use_alibi
-                or self.use_qq_bias
-                or self.use_additive_bias
-            ):
-                raise ValueError(
-                    "use_grouped_kv2_softmax v1 does not support softcap, ALiBi, "
-                    "QQ bias, or additive bias"
-                )
-            if self.kv_storage_dtype is not None:
-                raise ValueError("use_grouped_kv2_softmax v1 does not support FP8 KV")
-        if self.use_early_v_schedule:
-            if self.use_grouped_kv2_softmax:
-                raise ValueError("use_early_v_schedule does not support grouped_kv2")
-            if self.kv_storage_dtype is not None:
-                raise ValueError("use_early_v_schedule v1 does not support FP8 KV")
         if self.use_v_double_buffer:
             # v1 wires the V[i+1] prefetch through both the early-V and the
             # post-QK issue sites + the 2x partial-wait before PV. Grouped-KV2
@@ -706,6 +731,10 @@ class UnifiedAttention2DTiledSpec:
                 raise ValueError("use_staggered_iter_wait does not support grouped_kv2")
             if self.kv_storage_dtype is not None:
                 raise ValueError("use_staggered_iter_wait v1 does not support FP8 KV")
+            if self.use_early_v_schedule:
+                raise ValueError(
+                    "use_staggered_iter_wait does not support use_early_v_schedule"
+                )
         if self.use_q_reread:
             # The re-read path is wired only through the transposed-32x32 QK
             # MFMA (the combo). It reads Q from the dedicated Q_lds.
@@ -833,6 +862,18 @@ class UnifiedAttention2DTiledSpec:
                     f"tile_size={self.tile_size_eff}). Set use_q_direct_reg to "
                     "lift this (Q is then gathered to VGPRs, never to the K slot)."
                 )
+            # Q staged in this K slot is written and read with unpadded
+            # (row, col) addressing, which does not match a laid-out K slab
+            # pad. A pad the kernel does not lay out is inert, so only a
+            # laid-out one is refused.
+            if self.kq_lds_pad_slab_rows and self.q_staged_in_k_lds:
+                raise ValueError(
+                    "KQ LDS pad failed - "
+                    f"use_q_reread={self.use_q_reread}, "
+                    f"use_q_direct_reg={self.use_q_direct_reg}, expected one "
+                    "of them True (transposed 32x32 path) or use_kq_lds_pad=False "
+                    "(Q staged in the padded single K slot is read unpadded)"
+                )
         if self.use_fast_paged_kv_desc:
             if not (
                 self.dtype == "bf16"
@@ -931,6 +972,69 @@ class UnifiedAttention2DTiledSpec:
     def n_blocks_per_tile(self) -> int:
         """How many paged-KV cache blocks one kernel iter consumes."""
         return self.tile_size_eff // self.block_size
+
+    @property
+    def fp8_k_in_lds(self) -> bool:
+        """True when K_lds holds raw fp8 K, dequantized in registers on read.
+
+        ``__post_init__`` refuses ``use_fp8_mfma_qk`` without an fp8 KV cache,
+        so the flag alone decides it.
+        """
+        return self.use_fp8_mfma_qk
+
+    @property
+    def q_staged_in_k_lds(self) -> bool:
+        """True when Q is staged in K_lds instead of its own slab or registers.
+
+        Q shares K_lds only when K_lds holds the kernel dtype (not raw fp8 K),
+        Q is neither re-read from a dedicated Q_lds nor gathered straight to
+        registers, and Q fits in the two K slots: rows 0..block_m of slot 0,
+        spilling into slot 1 when block_m > tile size.
+        """
+        if self.fp8_k_in_lds or self.use_q_reread or self.use_q_direct_reg:
+            return False
+        q_bytes = self.block_m * self.head_size * 2
+        k_slots_bytes = 2 * self.tile_size_eff * self.head_size * 2
+        return q_bytes <= k_slots_bytes
+
+    @property
+    def _kq_pad_whole_slab_rows(self) -> int:
+        """K rows per async-DMA slab, or 0 when a K row does not divide it."""
+        if _KQ_PAD_SLAB_HALVES % self.head_size:
+            return 0
+        return _KQ_PAD_SLAB_HALVES // self.head_size
+
+    @property
+    def kq_lds_pad_off_reason(self) -> str | None:
+        """Why a set ``use_kq_lds_pad`` would be laid out as no pad, or None
+        when it would be laid out. It does not read ``use_kq_lds_pad`` itself:
+        ``kq_lds_pad_slab_rows`` combines the two.
+
+        The pad is laid out only for a bf16 K read from a single K slot, with
+        whole async-DMA slabs tiling the KV tile and a nonzero pad width that
+        keeps the 16-byte LDS access alignment.
+        """
+        if self.fp8_k_in_lds:
+            return "the KQ LDS pad is off under native-FP8 K LDS"
+        if self.kq_lds_pad_halves == 0:
+            return "the KQ LDS pad width is 0"
+        slab_rows = self._kq_pad_whole_slab_rows
+        if not slab_rows:
+            return "the KQ LDS pad needs a K row that divides the async-DMA slab"
+        if self.tile_size_eff % slab_rows:
+            return "the KQ LDS pad needs whole async-DMA slabs to tile the KV tile"
+        if self.kq_lds_pad_halves % 8:
+            return "the KQ LDS pad width needs to be a multiple of 8 halves (16 bytes)"
+        if not self.use_k_single_buffer:
+            return "the KQ LDS pad is only laid out for a single-K schedule"
+        return None
+
+    @property
+    def kq_lds_pad_slab_rows(self) -> int:
+        """K rows per padded K_lds slab when the KQ pad is laid out, else 0."""
+        if not self.use_kq_lds_pad or self.kq_lds_pad_off_reason is not None:
+            return 0
+        return self._kq_pad_whole_slab_rows
 
     @property
     def dtype_ir(self) -> Type:
@@ -1041,7 +1145,6 @@ def supports_tiled_2d(
     num_queries_per_kv: int,
     use_alibi: bool,
     use_qq_bias: bool,
-    use_additive_bias: bool = False,
     use_fp8: bool = False,
     q_dtype=None,
     num_warps: int = 1,
@@ -1062,7 +1165,8 @@ def supports_tiled_2d(
     # for signature parity with the shared dispatch caller
     # (``supports_native_unified_attention_tiled``) and the gfx942 gate; they
     # select the gfx942 flash pipeline, so the gfx950 path does not key
-    # admission on them.
+    # admission on them. The gate judges the problem; whether a geometry adds
+    # an additive bias is the spec's rule (``score_path_adds_bias``).
     # The tiled 2D kernel's QK/PV math uses gfx950's wide-K MFMA atoms and
     # LDS transpose reads; reject other targets up front with a structured
     # reason rather than letting comgr abort at lower time. See
@@ -1241,7 +1345,7 @@ def build_unified_attention_2d_tiled(
     # populates the same LDS slabs as the bf16 path. ``KV_BYTES`` flips
     # the byte-stride math for the paged-KV descriptor.
     KV_FP8 = spec.kv_storage_dtype == "fp8e4m3"
-    FP8_MFMA_QK = KV_FP8 and spec.use_fp8_mfma_qk
+    FP8_MFMA_QK = spec.fp8_k_in_lds
     FP8_MFMA_PV = KV_FP8 and spec.use_fp8_mfma_pv
     # Native fp8 QK (32x32 combo with raw fp8 K, fp8-quantized Q, native fp8
     # MFMA) was implemented and measured: a LOSE-LOSE here -- slower AND less
@@ -1258,24 +1362,11 @@ def build_unified_attention_2d_tiled(
     # SLAB_ROWS*HD*2) contiguous slab per wave per call, so padding BETWEEN slabs
     # keeps the write contiguous while breaking the row-aliased bank conflict on
     # the QK read. Correct (write+read consistent) -> numerics preserved.
-    KQ_LDS_PAD = int(spec.kq_lds_pad_halves) if spec.use_kq_lds_pad else 0
-    # SLAB_ROWS = rows filled by one wave's 1024-B (WAVE=64 lanes x 16 B) slab.
-    KQ_SLAB_ROWS = (512 // HD) if KQ_LDS_PAD else 0
-    # The slab pad's remap is only implemented for the non-fp8 K read (see the K
-    # read path below). The async-DMA write pads whenever KQ_LDS_PAD is set, but
-    # the fp8 K read does NOT remap -- an fp8+pad combo would address different
-    # slots -> silent numeric corruption. So disable the pad under fp8 (and under
-    # unsupported geometry) so write and read stay consistent. Byte-identical for
-    # the supported bf16 D256 path (FP8_MFMA_QK is False there).
-    if KQ_LDS_PAD and (
-        FP8_MFMA_QK
-        or 512 % HD != 0
-        or KQ_SLAB_ROWS == 0
-        or T % KQ_SLAB_ROWS != 0
-        or KQ_LDS_PAD % 8 != 0
-    ):
-        KQ_LDS_PAD = 0
-        KQ_SLAB_ROWS = 0
+    # SLAB_ROWS = rows filled by one wave's 1024-B (WAVE=64 lanes x 16 B) slab;
+    # 0 when the spec does not lay the pad out (see kq_lds_pad_off_reason), so
+    # the K write and every K read stay on the same layout.
+    KQ_SLAB_ROWS = spec.kq_lds_pad_slab_rows
+    KQ_LDS_PAD = int(spec.kq_lds_pad_halves) if KQ_SLAB_ROWS else 0
     KV_BYTES = 1 if KV_FP8 else 2
     kv_io_dtype = FP8E4M3 if KV_FP8 else dtype
 
@@ -1369,7 +1460,7 @@ def build_unified_attention_2d_tiled(
     softcap_p = b.param("softcap", F32)
     num_seqs_p = b.param("num_seqs", I32)
     bt_stride_p = b.param("block_table_stride", I32)
-    qq_bias_stride0_p = b.param("qq_bias_stride_0", I32)
+    qq_bias_stride0_p = b.param("qq_bias_stride0", I32)
     # Shape values this body reads as kernargs (``RUNTIME_KERNARG_FIELDS``),
     # after every fixed param so the shared launch signature can append them.
     rt = {f: b.param(f, I32) for f in spec.RUNTIME_KERNARG_FIELDS}
@@ -1468,7 +1559,7 @@ def build_unified_attention_2d_tiled(
     # MFMA_N`` consecutive PV N-tiles). Two regimes:
     #
     # 1. ``HD <= 64``: use 32-col stripes. The big LDS savings (e.g. NW=4
-    #    T=64 HD=64 drops 16 KiB → 2 KiB) crosses MI355X's 2 → 3 WGs/CU
+    #    T=64 HD=64 drops 16 KiB → 2 KiB) crosses gfx950's 2 → 3 WGs/CU
     #    threshold and is worth a couple of extra sync barriers per CTA.
     #
     # 2. ``HD >= 128``: use full-HD stripes. The old F32 Acc_lds was
@@ -1500,7 +1591,7 @@ def build_unified_attention_2d_tiled(
     # ``(r * (HD/2 + 4)) % 32`` cycles every ~8 rows instead of every 1.
     # That converts the worst case from 16-way to 2-way bank conflict.
     # An internal conv kernel optimization study measured +43% throughput on
-    # MI355X gfx950 from this same trick.
+    # gfx950 from this same trick.
     #
     # We pad by exactly 16 bytes (8 halves) -- not 4 -- to preserve
     # 16-byte alignment for ``ds_write_b128``/``ds_read_b128`` (vec8).
@@ -1550,28 +1641,14 @@ def build_unified_attention_2d_tiled(
     K_LDS_DTYPE = FP8E4M3 if FP8_MFMA_QK else dtype
     V_LDS_DTYPE = FP8E4M3 if FP8_MFMA_PV else dtype
     P_LDS_DTYPE = FP8E4M3 if FP8_MFMA_PV else dtype
-    Q_BYTES = BLOCK_M * HD * 2
-    # K_BUF_BYTES depends on the K_LDS_DTYPE (1 byte for fp8, 2 for bf16).
-    K_LDS_ELEM_BYTES = 1 if K_LDS_DTYPE == FP8E4M3 else 2
-    K_BUF_BYTES = T * HD * K_LDS_ELEM_BYTES
-    K_TOTAL_BYTES = 2 * K_BUF_BYTES  # K_lds has 2 double-buffer slots
-    # Q can alias K_lds when (a) the dtypes match and (b) it fits in the
-    # full K_lds region (both slots). When ``BLOCK_M <= T`` Q fits in one
-    # slot (rows 0..BLOCK_M of K_lds[0]); when ``BLOCK_M > T`` Q spills
-    # into K_lds[1] (rows T..2T map to K_lds[1, row-T, :]). The gather +
-    # store use ``(buf, row, col)`` indexing in both cases.
-    # Aliasing requires same dtype because the Q_lds writes use bf16 stores;
-    # for the fp8-MFMA path K_lds is fp8 so a dedicated Q_lds slab is needed.
-    Q_ALIAS_K = (K_LDS_DTYPE == dtype) and Q_BYTES <= K_TOTAL_BYTES
-    # Q re-read needs a dedicated Q_lds that survives the K prefetch (aliased Q
-    # gets overwritten by K[0]), so it cannot share K_lds.
-    if spec.use_q_reread:
-        Q_ALIAS_K = False
-    # direct-to-register Q gather: Q never touches LDS (no Q_lds at all),
-    # so it cannot alias K either.
+    # Whether Q is staged in K_lds is the spec's rule (q_staged_in_k_lds). When
+    # ``BLOCK_M <= T`` Q fits in one slot (rows 0..BLOCK_M of K_lds[0]); when
+    # ``BLOCK_M > T`` Q spills into K_lds[1] (rows T..2T map to
+    # K_lds[1, row-T, :]). The gather + store use ``(buf, row, col)`` indexing
+    # in both cases. The fp8-MFMA path, Q re-read and direct-to-register Q keep
+    # Q out of K_lds.
+    Q_ALIAS_K = spec.q_staged_in_k_lds
     Q_DIRECT_REG = bool(spec.use_q_direct_reg)
-    if Q_DIRECT_REG:
-        Q_ALIAS_K = False
     Q_USES_DUAL_SLOT = Q_ALIAS_K and BLOCK_M > T
     # Deep K prefetch ring. kv_ring_depth=3 allocates K_lds as 3 slots
     # so K[i], K[i+1], K[i+2] are resident simultaneously (vs the depth-2
@@ -1584,10 +1661,6 @@ def build_unified_attention_2d_tiled(
     # with the ring (>2) and V-double-buffer paths in __post_init__.
     K_SINGLE_BUFFER = bool(spec.use_k_single_buffer)
     K_BUFS = 1 if K_SINGLE_BUFFER else (KV_RING_DEPTH if KV_RING_DEPTH > 2 else 2)
-    if KQ_LDS_PAD and K_BUFS != 1:
-        # Slab pad only wired for the single-buffer K path; disable otherwise.
-        KQ_LDS_PAD = 0
-        KQ_SLAB_ROWS = 0
     if KQ_LDS_PAD:
         # Slab-granularity layout: [K_BUFS, T/SLAB_ROWS, SLAB_ROWS*HD + PAD].
         # Each DMA wave-slab (SLAB_ROWS contiguous rows) lands in one padded
@@ -1697,7 +1770,7 @@ def build_unified_attention_2d_tiled(
     # know about FP8. Only allocate the fp8 staging slabs when actually
     # using the async-FP8 path (round 2 v1) -- otherwise they'd waste LDS
     # and starve occupancy on the round-1 sync FP8 path.
-    if KV_FP8 and spec.use_fp8_mfma_qk:
+    if FP8_MFMA_QK:
         K_fp8_lds = b.smem_alloc(FP8E4M3, [2, T, HD], name_hint="Kfp8lds")
         V_fp8_lds = b.smem_alloc(FP8E4M3, [1, T, HD], name_hint="Vfp8lds")
     if Q_DIRECT_REG:
@@ -2029,11 +2102,19 @@ def build_unified_attention_2d_tiled(
     key_rsrc = b.buffer_rsrc(key, big_bytes)
     value_rsrc = b.buffer_rsrc(value, big_bytes)
 
-    # Async load contract (bf16 K/V path): dwords=4 means each lane writes
-    # 16 bytes lane-contiguous in LDS. One call writes 64 * 8 halfs = 512
-    # halfs = 1024 bytes, i.e. a contiguous slice of the natural [T, HD] tile.
-    # This works for HD=128 and HD=256 without changing the LDS layout.
-    KV_HALVES_PER_CALL = THREADS * 8
+    # Async load contract (bf16 K/V path): each lane copies the widest gfx950
+    # LDS-DMA width (from the attention capability table: 4 dwords), i.e.
+    # writes 16 bytes lane-contiguous in LDS. One call writes 64 * 8 halfs =
+    # 512 halfs = 1024 bytes, i.e. a contiguous slice of the natural [T, HD]
+    # tile. This works for HD=128 and HD=256 without changing the LDS layout.
+    KV_DMA_DWORDS = attn_arch_caps("gfx950").max_lds_dma_dwords
+    # lane_half_base (tid * 8 halves) below is written for 4-dword lanes.
+    if KV_DMA_DWORDS != 4:
+        raise RuntimeError(
+            "gfx950 tiled 2D attention lane addressing assumes a 4-dword LDS-DMA "
+            f"width; the capability table gives {KV_DMA_DWORDS}"
+        )
+    KV_HALVES_PER_CALL = THREADS * KV_DMA_DWORDS * 2
     assert (T * HD) % KV_HALVES_PER_CALL == 0
     kv_calls_per_tile = (T * HD) // KV_HALVES_PER_CALL
     bytes_per_call = KV_HALVES_PER_CALL * 2
@@ -2052,7 +2133,8 @@ def build_unified_attention_2d_tiled(
         # nw=4 -> 2048 bytes/tile vs 4096 bytes/full-call), drop to a
         # narrower per-lane payload so the loader still tiles cleanly.
         tile_bytes = T * HD  # 1 byte per fp8 element
-        for dwords_try, bytes_per_lane in [(4, 16), (3, 12), (1, 4)]:
+        for dwords_try in sorted(attn_arch_caps("gfx950").lds_dma_dwords, reverse=True):
+            bytes_per_lane = dwords_try * 4
             payload = THREADS * bytes_per_lane
             if tile_bytes >= payload and tile_bytes % payload == 0:
                 K_FP8_DWORDS = dwords_try
@@ -2067,8 +2149,8 @@ def build_unified_attention_2d_tiled(
         K_BYTES_PER_CALL = K_ELEMS_PER_CALL  # 1 byte per fp8 element
         k_fp8_calls_per_tile = tile_bytes // K_ELEMS_PER_CALL
     else:
-        K_FP8_DWORDS = 4
-        K_BYTES_PER_LANE = 16
+        K_FP8_DWORDS = KV_DMA_DWORDS
+        K_BYTES_PER_LANE = KV_DMA_DWORDS * 4
         k_fp8_calls_per_tile = 0  # unused
     # Byte strides for the paged-KV cache. ``KV_BYTES`` is 2 for bf16, 1
     # for fp8e4m3. The async DMA reads bytes verbatim (no implicit cast),
@@ -2094,7 +2176,7 @@ def build_unified_attention_2d_tiled(
     # the wave-uniform `lds_dst`. Each wave issues its own instruction
     # but they share the LDS pointer unless we add a wave offset; with
     # NUM_WARPS=1 this collapses to zero.
-    WAVE_BYTES = WAVE * 16  # dwords=4 → 16 bytes per lane × 64 lanes
+    WAVE_BYTES = _ASYNC_DMA_WAVE_SLAB_BYTES
     if NUM_WARPS == 1:
         wave_lds_offset_i64 = b.const_i64(0)
     else:
@@ -2167,39 +2249,58 @@ def build_unified_attention_2d_tiled(
     # ``indirect()`` table lookup inside the paged-KV descriptor doesn't
     # re-materialise the base into a VGPR.
     seq_base = b.to_sgpr_u32(b.mul(seq_idx, bt_stride_p))
-    # Block-table bounds. The paged-KV descriptor over-fetches
-    # ``N_BLOCKS_PER_TILE`` entries per tile from ``block_tables`` (one
-    # ``tile_idx`` worth, regardless of how many of those entries the
-    # current seq actually owns). For short ``kv_len[i]`` (e.g.
-    # decode with ``kv_len = 1`` and ``T = 64``) the over-fetched
-    # indices land past the end of ``block_tables`` -- the values read
-    # are uninitialised memory that, with bad luck, are >= num_blocks
-    # and route the downstream ``buffer_load`` to an unmapped page,
-    # crashing with "Memory access fault by GPU". GUARD the indirect
-    # lookup with the total block-table footprint so OOB lookups
-    # return ``0`` (a guaranteed-valid block id). Downstream causal /
-    # in_prefix masks already discard the bogus tokens.
-    block_table_max_idx = b.to_sgpr_u32(b.mul(num_seqs_p, bt_stride_p))
-    # When a copy covers COPY_TOKENS whole tokens and they fit in one page, the
-    # bf16/fp16 loaders build the page base, the in-page token offset and the
-    # lane part separately (see ``_paged_copy``). A copy that ends mid-row
-    # (head_size 192 with one warp: 512 halves are 2 2/3 rows) or spans pages
-    # keeps the paged-KV descriptor, which addresses each lane's own row.
-    COPY_TOKENS = KV_HALVES_PER_CALL // HD
+    # A tile's block-table entries past the sequence's own read block 0
+    # (_attention_kv_seq_tail): with short sequences (decode, kv_len = 1,
+    # T = 64) they lie past the table's end, where a stale id faulted.
+    block_table_max_idx = block_table_max_idx_of(
+        b, seq_base, seq_len, BS, num_seqs_p, bt_stride_p
+    )
+    # The loop carries the page ids of the current and the next tile and reads
+    # the ids of the tile after next one iteration ahead, so no copy waits on a
+    # table read issued just before it; with carried ids a copy's page base goes
+    # in ``soffset`` (a 64-bit cache: one resource per page). Reading a
+    # multi-page tile's ids in place instead keeps them live across the loop,
+    # which spills on specs that also hold Q in registers. The schedules that
+    # load two tiles ahead (the K ring, grouped KV2) and tiles of more than
+    # MAX_PREFETCH_PAGES pages read in place, with the base in ``voffset``.
+    page_copies = PagedKVCopies(
+        b,
+        block_size=BS,
+        head_size=HD,
+        halves_per_call=KV_HALVES_PER_CALL,
+        num_warps=NUM_WARPS,
+        blocks_per_tile=N_BLOCKS_PER_TILE,
+        calls_per_tile=kv_calls_per_tile,
+        kv_bytes=KV_BYTES,
+        head_stride_b=kv_stride_h_b,
+        lane_half_base=lane_half_base,
+        wave_id=wave_id if NUM_WARPS > 1 else None,
+        kv_head=kv_head_idx,
+        token_stride_b=kv_stride_tok_b,
+        page_stride_b=kv_stride_blk_b,
+        page_bytes=kv_block_bytes_c,
+        zero_soff=zero_soff,
+        i64=I64_KV_ADDR,
+        page_base_in_soffset=True,
+    )
+    # The bf16/fp16 loaders address a K/V copy by its page (_attention_paged_kv_copies)
+    # when every wave's part of each copy lies in the same page; otherwise the
+    # paged-KV descriptor addresses each lane's own row. Copies that span pages
+    # stay on the descriptor: with the page taken from the wave they spilled more
+    # (D192 with 16-token pages, the copies ending mid-row).
     PAGE_COPIES = (
         not FAST_PAGED_KV_DESC
         and not KV_FP8
-        and KV_HALVES_PER_CALL % HD == 0
-        and BS % COPY_TOKENS == 0
+        and page_copies.wave_part_in_page
+        and page_copies.uniform_blocks
     )
-    # With page copies, the loop carries the page ids of the current and the
-    # next tile and reads the ids of the tile after next one iteration ahead,
-    # so no copy waits on a table read issued just before it. The schedules
-    # that load two tiles ahead (the K ring, grouped KV2) read in place, and so
-    # do tiles of more than 16 pages, which the C++ twin's carry arrays bound.
     PAGE_PREFETCH = (
-        PAGE_COPIES and not RING3 and not GROUPED_KV2 and N_BLOCKS_PER_TILE <= 16
+        PAGE_COPIES
+        and not RING3
+        and not GROUPED_KV2
+        and N_BLOCKS_PER_TILE <= MAX_PREFETCH_PAGES
     )
+    page_copies.page_base_in_soffset = PAGE_PREFETCH or N_BLOCKS_PER_TILE == 1
     # Page ids already read for a tile, by the tile index value.
     tile_pages = {}
     if FAST_PAGED_KV_DESC:
@@ -2214,27 +2315,19 @@ def build_unified_attention_2d_tiled(
         )
 
         def _fast_paged_kv_blocks(kv_tile_idx: Value) -> tuple[Value, Value]:
-            logical_block0 = b.mul(kv_tile_idx, b.const_i32(2))
-            logical_block1 = b.add(logical_block0, b.const_i32(1))
-            idx0 = b.add(seq_base, logical_block0)
-            idx1 = b.add(seq_base, logical_block1)
-            block0 = b.masked_global_load(
-                block_tables,
-                idx0,
-                b.cmp_lt(idx0, block_table_max_idx),
-                b.const_i32(0),
-                dtype=I32,
-                align=4,
+            block0, block1 = (
+                tile_page_id(
+                    b,
+                    block_tables,
+                    seq_base,
+                    block_table_max_idx,
+                    kv_tile_idx,
+                    blk,
+                    2,
+                )
+                for blk in range(2)
             )
-            block1 = b.masked_global_load(
-                block_tables,
-                idx1,
-                b.cmp_lt(idx1, block_table_max_idx),
-                b.const_i32(0),
-                dtype=I32,
-                align=4,
-            )
-            return b.to_sgpr_u32(block0), b.to_sgpr_u32(block1)
+            return block0, block1
 
         def _fast_paged_kv_voff(call: int, block0: Value, block1: Value):
             # Each call covers one full block. ``physical`` is uniform.
@@ -2292,76 +2385,29 @@ def build_unified_attention_2d_tiled(
                 ),
             )
         if PAGE_COPIES:
-            # When a copy's tokens sit in one page, the bf16/fp16 loaders address
-            # it as its page's base, its first token's offset in the page and
-            # the lane's own part. The token stride is a kernarg, so build the
-            # lane part and the per-copy token offsets once here rather than
-            # multiplying the token index in every copy of every tile.
-            lane_tok = b.div(lane_half_base, b.const_i32(HD))
-            lane_dim = b.mod(lane_half_base, b.const_i32(HD))
-            lane_within_b = b.add(
-                b.add(
-                    b.mul(lane_tok, kv_stride_tok_b),
-                    b.mul(kv_head_idx, b.const_i32(kv_stride_h_b)),
-                ),
-                b.mul(lane_dim, b.const_i32(KV_BYTES)),
-            )
-            copy_tok_b = {}
-            for call in range(kv_calls_per_tile):
-                tok0 = (call * COPY_TOKENS) % BS
-                if tok0 and tok0 not in copy_tok_b:
-                    copy_tok_b[tok0] = b.mul(kv_stride_tok_b, b.const_i32(tok0))
-            if I64_KV_ADDR:
-                kv_stride_blk_i64 = b.zext(kv_stride_blk_b, I64)
+            page_copies.emit_offsets()
 
-    def _tile_page_id(kv_tile_idx: Value, blk: int) -> Value:
-        """The paged-KV descriptor's indirect lookup for page ``blk`` of a tile:
-        one guarded block-table read, wave-uniform."""
-        idx = b.add(
-            seq_base,
-            (
-                kv_tile_idx
-                if N_BLOCKS_PER_TILE == 1
-                else b.add(
-                    b.mul(kv_tile_idx, b.const_i32(N_BLOCKS_PER_TILE)),
-                    b.const_i32(blk),
-                )
-            ),
-        )
-        page = b.masked_global_load(
+    def _tile_page_id(kv_tile_idx: Value, blk) -> Value:
+        return tile_page_id(
+            b,
             block_tables,
-            idx,
-            b.cmp_lt(idx, block_table_max_idx),
-            b.const_i32(0),
-            dtype=I32,
-            align=4,
+            seq_base,
+            block_table_max_idx,
+            kv_tile_idx,
+            blk,
+            N_BLOCKS_PER_TILE,
         )
-        return b.to_sgpr_u32(page)
 
     def _tile_page_ids(kv_tile_idx: Value) -> list:
         return [_tile_page_id(kv_tile_idx, j) for j in range(N_BLOCKS_PER_TILE)]
 
-    if PAGE_COPIES:
-
-        def _paged_copy(src: Value, src_rsrc: Value, kv_tile_idx: Value, call, pages):
-            """(rsrc, voffset, soffset) of one bf16/fp16 K/V copy. ``pages``
-            caches this tile's page ids by block within the tile when the
-            loop does not carry them."""
-            blk = (call * COPY_TOKENS) // BS
-            tok0 = (call * COPY_TOKENS) % BS
-            carried = tile_pages.get(id(kv_tile_idx))
-            if carried is not None:
-                pages = carried
-            elif blk not in pages:
-                pages[blk] = _tile_page_id(kv_tile_idx, blk)
-            voff = lane_within_b
-            if tok0:
-                voff = b.add(voff, copy_tok_b[tok0])
-            if I64_KV_ADDR:
-                base_i64 = b.mul(b.zext(pages[blk], I64), kv_stride_blk_i64)
-                rsrc = b.buffer_rsrc(b.global_ptr_add(src, base_i64), kv_block_bytes_c)
-                return rsrc, voff, zero_soff
-            return src_rsrc, voff, b.mul(pages[blk], kv_stride_blk_b)
+    def _tile_copy_pages(kv_tile_idx: Value):
+        """Each copy's block and the tile's page ids: carried by the loop, or
+        read once before the copies."""
+        return page_copies.tile_pages(
+            lambda blk: _tile_page_id(kv_tile_idx, blk),
+            tile_pages.get(id(kv_tile_idx)),
+        )
 
     def _issue_k_load_runtime(kv_tile_idx: Value, buf_idx: Value) -> None:
         """Issue async K loads for one tile into K_lds[buf_idx].
@@ -2384,7 +2430,8 @@ def build_unified_attention_2d_tiled(
         K_wave_base = b.smem_ptr_add(K_buf_base, wave_lds_offset_K_i64)
         if FAST_PAGED_KV_DESC:
             fast_block0, fast_block1 = _fast_paged_kv_blocks(kv_tile_idx)
-        pages = {}
+        elif PAGE_COPIES:
+            blocks, pages = _tile_copy_pages(kv_tile_idx)
         for call in range(kv_calls_per_tile):
             k_rsrc = key_rsrc
             soff = zero_soff
@@ -2395,8 +2442,8 @@ def build_unified_attention_2d_tiled(
                         b.global_ptr_add(key, base_i64), kv_block_bytes_c
                     )
             elif PAGE_COPIES:
-                k_rsrc, voff, soff = _paged_copy(
-                    key, key_rsrc, kv_tile_idx, call, pages
+                _, k_rsrc, voff, soff = page_copies.copy(
+                    call, blocks, pages, key, key_rsrc
                 )
             else:
                 linear_half = b.add(
@@ -2426,10 +2473,12 @@ def build_unified_attention_2d_tiled(
             # ``dsl_docs/primitives/intrinsics_and_primitives.md`` as the
             # right hint for K-loop streaming tile loads.
             b.async_buffer_load_lds_addr(
-                k_rsrc, k_dst, voff, soff, 4, coherency=CACHE_STREAM
+                k_rsrc, k_dst, voff, soff, KV_DMA_DWORDS, coherency=CACHE_STREAM
             )
 
-    def _issue_v_load_runtime(kv_tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_v_load_runtime(
+        kv_tile_idx: Value, buf_idx: Value, v_tail: bool = True
+    ) -> None:
         """Issue async V loads for one tile into V_lds[0] (single-buffered).
 
         When V is single-buffered, ``buf_idx`` is ignored (always slot 0):
@@ -2448,10 +2497,20 @@ def build_unified_attention_2d_tiled(
             V_wave_base = b.smem_ptr_add(V_lds_addr, wave_lds_offset_i64)
         if FAST_PAGED_KV_DESC:
             fast_block0, fast_block1 = _fast_paged_kv_blocks(kv_tile_idx)
-        pages = {}
+        elif PAGE_COPIES:
+            blocks, pages = _tile_copy_pages(kv_tile_idx)
+        # Rows past the sequence load zero: see _attention_kv_seq_tail.
+        v_bound = (
+            VTileBound(
+                b, seq_len, kv_tile_idx, T, HD, KV_HALVES_PER_CALL, lane_half_base
+            )
+            if v_tail
+            else None
+        )
         for call in range(kv_calls_per_tile):
             v_rsrc = value_rsrc
             soff = zero_soff
+            linear_half = None
             if FAST_PAGED_KV_DESC:
                 base_i64, voff = _fast_paged_kv_voff(call, fast_block0, fast_block1)
                 if base_i64 is not None:
@@ -2459,8 +2518,8 @@ def build_unified_attention_2d_tiled(
                         b.global_ptr_add(value, base_i64), kv_block_bytes_c
                     )
             elif PAGE_COPIES:
-                v_rsrc, voff, soff = _paged_copy(
-                    value, value_rsrc, kv_tile_idx, call, pages
+                _, v_rsrc, voff, soff = page_copies.copy(
+                    call, blocks, pages, value, value_rsrc
                 )
             else:
                 linear_half = b.add(
@@ -2484,12 +2543,14 @@ def build_unified_attention_2d_tiled(
                         linear_half=linear_half,
                         kv_head=kv_head_idx,
                     )
+            if v_bound is not None:
+                voff = v_bound(voff, call, linear_half=linear_half)
             v_dst = b.smem_ptr_add(V_wave_base, b.const_i64(call * bytes_per_call))
             # CACHE_STREAM (SLC): V is consumed once per iter and never
             # re-read within this kernel; see _issue_k_load_runtime for
             # the rationale.
             b.async_buffer_load_lds_addr(
-                v_rsrc, v_dst, voff, soff, 4, coherency=CACHE_STREAM
+                v_rsrc, v_dst, voff, soff, KV_DMA_DWORDS, coherency=CACHE_STREAM
             )
 
     # ---------------- FP8 K/V cache: async DMA loader (round 2) ----------------
@@ -2513,7 +2574,7 @@ def build_unified_attention_2d_tiled(
     # 9-17 kv-tiles per CTA, the sync stall was the dominant cost
     # (5000 µs vs Triton's 50 µs measured on
     # `n254q5880k10999_fp8kv` in round 1).
-    if KV_FP8 and spec.use_fp8_mfma_qk:
+    if FP8_MFMA_QK:
         # The async FP8 loader is gated on use_fp8_mfma_qk. We pick the
         # largest dwords (and per-lane payload) that the tile bytes
         # support, mirroring the K_FP8_DWORDS / K_BYTES_PER_LANE pick
@@ -2716,6 +2777,8 @@ def build_unified_attention_2d_tiled(
             f"{fp8_elems_per_chunk}); the packed-cvt path needs the chunk "
             f"to split cleanly into 2× <4 x fp8> sub-chunks."
         )
+        if lds_token == "V":  # V rows past the sequence read its last row instead
+            v_last_row = last_row_in_sequence(b, seq_len, kv_tile_idx, T)
         for call in range(fp8_chunks_per_thread):
             chunk_id = b.add(
                 b.mul(b.const_i32(call), b.const_i32(THREADS)),
@@ -2726,8 +2789,10 @@ def build_unified_attention_2d_tiled(
                 b.mod(chunk_id, b.const_i32(HD // fp8_elems_per_chunk)),
                 b.const_i32(fp8_elems_per_chunk),
             )
+            # V: the global row it is read from; the LDS row stays ``row``.
+            src_row = b.smin(row, v_last_row) if lds_token == "V" else row
             linear_half_first = b.add(
-                b.mul(row, b.const_i32(HD)),
+                b.mul(src_row, b.const_i32(HD)),
                 col,
             )
             if I64_KV_ADDR:
@@ -2907,6 +2972,8 @@ def build_unified_attention_2d_tiled(
         row), col%16 is always 0 or 8 — both 8-byte-aligned, so the LDS
         vec store stays b64 and there is no scalar-byte regression.
         """
+        # Rows past the sequence read its last row instead.
+        last_row = last_row_in_sequence(b, seq_len, kv_tile_idx, T)
         for call in range(fp8_chunks_per_thread):
             chunk_id = b.add(
                 b.mul(b.const_i32(call), b.const_i32(THREADS)),
@@ -2917,7 +2984,9 @@ def build_unified_attention_2d_tiled(
                 b.mod(chunk_id, b.const_i32(HD // fp8_elems_per_chunk)),
                 b.const_i32(fp8_elems_per_chunk),
             )
-            linear_first = b.add(b.mul(token, b.const_i32(HD)), col)
+            # The global row it is read from; the LDS row stays ``token``.
+            src_token = b.smin(token, last_row)
+            linear_first = b.add(b.mul(src_token, b.const_i32(HD)), col)
             voff, _ = paged_kv_desc.offset(
                 b,
                 tile_idx=kv_tile_idx,
@@ -2956,7 +3025,7 @@ def build_unified_attention_2d_tiled(
         else:
             _issue_k_load_runtime(tile_idx, buf_idx)
 
-    def _issue_v(tile_idx: Value, buf_idx: Value) -> None:
+    def _issue_v(tile_idx: Value, buf_idx: Value, v_tail: bool = True) -> None:
         """Issue a V load (single-buffered). See `_issue_k` for FP8 notes.
 
         ``V_lds`` is allocated with ``V_BUFS=1`` so only slot 0 is valid.
@@ -2979,7 +3048,7 @@ def build_unified_attention_2d_tiled(
         elif KV_FP8:
             _issue_fp8_dequant_loads(tile_idx, b.const_i32(0), "V")
         else:
-            _issue_v_load_runtime(tile_idx, buf_idx)
+            _issue_v_load_runtime(tile_idx, buf_idx, v_tail)
 
     def _read_k8_mfma_operand(buf_idx: Value, k_row: Value, k_off: Value) -> Value:
         """Read 8 K elements from K_lds as the bf16 MFMA operand.
@@ -2989,9 +3058,10 @@ def build_unified_attention_2d_tiled(
         ``cvt_pk_f32_fp8`` + ``* k_scale`` + cast -- to the exact 8 bf16 the
         bf16 K_lds path would have held (bit-identical), then feed the
         standard bf16 MFMA. (Unfused cvt + explicit f32 multiply: the fused
-        ``cvt_scalef32`` truncates non-pow2 scales; see the 16x16 path.)
-        Otherwise read bf16 directly. Shared by the 16x16 and 32x32 QK
-        paths so both get the fp8 LDS-footprint win.
+        ``cvt_scalef32`` truncates non-pow2 scales; see
+        ``dequant_fp8x8_to_dtype``.) Otherwise read bf16 directly. Every QK
+        path (16x16, 32x32 and transposed 32x32) reads K through here, so
+        each reads K in the type and layout the K copy wrote.
         """
         if KQ_XOR_SWIZZLE:
             # Measurement-only vanilla XOR swizzle: permute the read column by
@@ -3000,7 +3070,7 @@ def build_unified_attention_2d_tiled(
             # aligned + in [0, HD)). Read-only -> numerically wrong; used solely
             # to measure the SQ_LDS_BANK_CONFLICT delta.
             k_off = b.xor(k_off, b.mul(b.mod(k_row, b.const_i32(8)), b.const_i32(8)))
-        if KQ_LDS_PAD and not K_FP8_MFMA:
+        if KQ_LDS_PAD:
             # Slab-granularity padded layout: K_lds is
             # [K_BUFS, T/SLAB_ROWS, SLAB_ROWS*HD + PAD]. Map the logical
             # (row, col) to (slab, row_in_slab*HD + col) so the read hits the
@@ -3353,7 +3423,7 @@ def build_unified_attention_2d_tiled(
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
     # change makes the kernel throughput-bound.
-    def _emit_kv_body(kv_tile_iv, carry, skip_mask):
+    def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
         m_vals = [carry[2 * r] for r in range(SOFTMAX_STATE_SLOTS)]
         l_vals = [carry[2 * r + 1] for r in range(SOFTMAX_STATE_SLOTS)]
         ml_count = 2 * SOFTMAX_STATE_SLOTS
@@ -3517,12 +3587,12 @@ def build_unified_attention_2d_tiled(
                 # and is now drained-ready by the iter-start wait above. Prefetch
                 # V[i+1] into the alternate slot so it overlaps this whole iter
                 # (QK + softmax + PV) and is ready at the next iter-start drain.
-                _issue_v(safe_next_tile, nxt_buf)
+                _issue_v(safe_next_tile, nxt_buf, v_tail)
             else:
                 # V_lds is single-buffered. The iter-start full drain guarantees
                 # the previous PV's V reads retired, so current V can be issued
                 # before QK and overlap with QK + softmax.
-                _issue_v(kv_tile_iv, cur_buf)
+                _issue_v(kv_tile_iv, cur_buf, v_tail)
         if GROUPED_KV2:
             # Prototype schedule: while QK0 reads cur_buf, prefetch QK1 into
             # nxt_buf. This keeps the two K tiles resident simultaneously but
@@ -3903,6 +3973,9 @@ def build_unified_attention_2d_tiled(
                 # Non-transposed 32x32 QK: ``S32_n[n] = vec_f32(16)``,
                 # one 32x32x16 C tile per warp. Downstream softmax/PV
                 # consume this via the non-transposed mask block below.
+                # K goes through the shared K reader, like the transposed
+                # path: when K_lds holds raw fp8 bytes it reads them as fp8
+                # and dequantizes with k_scale before the bf16 MFMA.
                 S32_n = [None] * QK_N_TILES
                 for n in range(QK_N_TILES):
                     acc32 = b.zero_vec_f32(16)
@@ -3911,9 +3984,7 @@ def build_unified_attention_2d_tiled(
                         kc_off32 = b.add(
                             b.const_i32(k * 16), b.mul(lane_half, b.const_i32(8))
                         )
-                        B32_v = b.smem_load_vN(
-                            K_lds, cur_buf, k_row32, kc_off32, dtype=dtype, n=8
-                        )
+                        B32_v = _read_k8_mfma_operand(cur_buf, k_row32, kc_off32)
                         q32_op = _read_q32(k) if Q_REREAD else Q32_reg[k]
                         acc32 = _mfma_32x32x16(b, dtype, q32_op, B32_v, acc32)
                     S32_n[n] = acc32
@@ -3924,44 +3995,13 @@ def build_unified_attention_2d_tiled(
                 for k in range(QK_K_ITERS):
                     kc_off = b.add(b.const_i32(k * 32), b.mul(lane_rg, b.const_i32(8)))
                     k_row = b.add(b.const_i32(n * 16), lane_col)
-                    if K_FP8_MFMA:
-                        # K_lds holds raw fp8 bytes. Dequant in register to
-                        # bf16 (bit-identical to what the bf16 K_lds path
-                        # would have written) then run the standard bf16
-                        # MFMA.
-                        #
-                        # Uses gfx950's fused ``v_cvt_scalef32_pk_f32_fp8``
-                        # which folds the per-element scale multiply into
-                        # the cvt: 2 fused scaled cvts + 2 packed bf16
-                        # cvts = 4 instructions per 8-element load (vs the
-                        # old 2 cvt_pk_f32_fp8 + 8 fmul + 2 cvt_pk_bf16_f32
-                        # = 12 instructions). Triton uses the same fused
-                        # intrinsic in its long-prefill FP8 kernel.
-                        B_fp8 = b.smem_load_vN(
-                            K_lds,
-                            cur_buf,
-                            k_row,
-                            kc_off,
-                            dtype=FP8E4M3,
-                            n=8,
+                    # The shared K reader, as on the 32x32 paths: fp8 K in
+                    # K_lds is read as fp8 and dequantized with k_scale.
+                    B_v = _read_k8_mfma_operand(cur_buf, k_row, kc_off)
+                    for atom in range(M_ATOMS_PER_WARP):
+                        acc_per_atom[atom] = _mfma_16x16x32(
+                            b, dtype, A_kits[atom][k], B_v, acc_per_atom[atom]
                         )
-                        # See FP8 dequant note in dequant_fp8x8_to_dtype:
-                        # cvt_scalef32_pk_f32_fp8 uses E8M0-only scale,
-                        # silently truncating non-pow2 scales. The helper uses
-                        # the unfused cvt_pk_f32_fp8 + explicit f32 multiply.
-                        B_v = dequant_fp8x8_to_dtype(b, B_fp8, k_scale_p, dtype)
-                        for atom in range(M_ATOMS_PER_WARP):
-                            acc_per_atom[atom] = _mfma_16x16x32(
-                                b, dtype, A_kits[atom][k], B_v, acc_per_atom[atom]
-                            )
-                    else:
-                        B_v = b.smem_load_vN(
-                            K_lds, cur_buf, k_row, kc_off, dtype=dtype, n=8
-                        )
-                        for atom in range(M_ATOMS_PER_WARP):
-                            acc_per_atom[atom] = _mfma_16x16x32(
-                                b, dtype, A_kits[atom][k], B_v, acc_per_atom[atom]
-                            )
                 for atom in range(M_ATOMS_PER_WARP):
                     S_n[atom][n] = acc_per_atom[atom]
 
@@ -3981,10 +4021,10 @@ def build_unified_attention_2d_tiled(
             # (ring_pf_buf == (cur_buf+2)%3) so 3 K tiles stay resident. V[i] is
             # issued BEFORE the K prefetch so it is the older op in the queue and
             # the PV partial-wait can drain it while K[i+2] streams.
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail)
             _issue_k(ring_pf_tile, ring_pf_buf)
         elif GROUPED_KV2:
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail)
             # Both K buffers have been consumed by QK0/QK1. Refill cur_buf
             # with the next group's first K tile and carry cur_buf forward.
             _issue_k(safe_next_tile, cur_buf)
@@ -3995,11 +4035,11 @@ def build_unified_attention_2d_tiled(
             # op at the next iter-start (lets the staggered partial wait drain
             # only K and leave V streaming). PV reads V[i] from cur_buf.
             _issue_k(safe_next_tile, nxt_buf)
-            _issue_v(safe_next_tile, nxt_buf)
+            _issue_v(safe_next_tile, nxt_buf, v_tail)
         elif V_DOUBLE_BUF:
             # V[i] (cur_buf) already prefetched; prefetch V[i+1] + K[i+1] into
             # the alternate slot to overlap this iter (PV reads V[i] from cur_buf).
-            _issue_v(safe_next_tile, nxt_buf)
+            _issue_v(safe_next_tile, nxt_buf, v_tail)
             _issue_k(safe_next_tile, nxt_buf)
         elif K_SINGLE_BUFFER:
             # single K slot: issue V[i] now (overlaps softmax), but DEFER the
@@ -4007,9 +4047,9 @@ def build_unified_attention_2d_tiled(
             # WAR-race QK[i]'s ds_reads (the documented gfx942 naive-single-buffer
             # race). K[i+1] is re-issued after the PV-wait s_barrier below, where
             # all QK[i] reads are guaranteed retired. K[i+1] then overlaps PV[i].
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail)
         else:
-            _issue_v(kv_tile_iv, cur_buf)
+            _issue_v(kv_tile_iv, cur_buf, v_tail)
             _issue_k(safe_next_tile, nxt_buf)
 
         # ---- mask / scale / softcap / alibi / qq-bias ----
@@ -4140,7 +4180,7 @@ def build_unified_attention_2d_tiled(
                         score = b.fadd(score, add_term)
                     if USE_QQ_BIAS:
                         # qq_bias[qp_r, key_rel_pos] with key_rel_pos = col - ctx.
-                        # Valid range 0 <= key_rel_pos < qq_bias_stride_0 AND
+                        # Valid range 0 <= key_rel_pos < qq_bias_stride0 AND
                         # qp_r is a non-padding query position. The padding-row
                         # guard is required because qb_start_pos can exceed
                         # cur_batch_query_len for the last Q-block of a sequence;
@@ -4430,7 +4470,7 @@ def build_unified_attention_2d_tiled(
                     # accumulate tile1's PV into the already scaled block acc.
                     b.s_waitcnt(lgkmcnt=0)
                     b.sync()
-                    _issue_v(safe_tile1, nxt_buf)
+                    _issue_v(safe_tile1, nxt_buf, v_tail)
                     b.s_waitcnt(vmcnt=0, lgkmcnt=0)
                     b.sync()
                     for n in range(ACC_N_TILES):
@@ -4687,6 +4727,8 @@ def build_unified_attention_2d_tiled(
     # softmax/acc/buffer carry is threaded from one phase into the next via
     # ``scf_for_iter`` results so the second loop resumes exactly where the
     # first left off (same K/V double-buffer slot, same online-softmax state).
+    # 1 when the body also loads the next tile's V, which may reach past the sequence.
+    v_lookahead = 1 if (GROUPED_KV2 or V_DOUBLE_BUF) else 0
     MASK_PHASE_SPLIT = (
         bool(spec.use_mask_phase_split)
         and TRANSPOSED_MASK_LIMIT
@@ -4722,7 +4764,9 @@ def build_unified_attention_2d_tiled(
             tile_start, split, kv_step, iter_args, iv_name="kv_tile_f"
         )
         with loop1 as (kv_tile_iv, carry):
-            _emit_kv_body(kv_tile_iv, carry, True)
+            # Its tiles lie inside the sequence: V needs no tail handling there
+            # unless the body also loads the next tile's V.
+            _emit_kv_body(kv_tile_iv, carry, True, v_tail=v_lookahead > 0)
         # thread loop1 results into loop2's iter_args. The iter_arg NAMES seed the
         # minted SSA value names, so loop2 MUST use distinct names or the two
         # loops collide ("multiple definition of local value 'm0'"). Suffix them.
@@ -4943,7 +4987,7 @@ def build_unified_attention_2d_tiled(
     # ``Acc_lds`` is only [BLOCK_M, OUT_STRIPE_COLS] of the working dtype,
     # so the per-CTA epilogue LDS is ``BLOCK_M * 32 * 2`` bytes -- a 75-87%
     # reduction vs the previous ``BLOCK_M * HD * 4`` F32 buffer. That LDS
-    # savings is what gives MI355X room for 3 WGs/CU on prefill workloads
+    # savings is what gives gfx950 room for 3 WGs/CU on prefill workloads
     # (the documented Triton ``num_warps=4`` BLOCK_M=128 configuration runs
     # at 3-4 WGs/CU; we now match that occupancy class).
     N_TILES_PER_STRIPE = OUT_STRIPE_COLS // MFMA_N
@@ -5040,7 +5084,7 @@ def build_unified_attention_2d_tiled(
         # After the O stripes, not before: emitted ahead of them, the LSE store
         # let LLVM fuse the O multiply and FP16 convert into v_fma_mixlo_f16
         # (one rounding; LSE-off rounds twice), moving FP16 O by 1 ulp versus
-        # LSE-off on MI300X/MI355X (ROCm 10). Here the O ISA matches LSE-off.
+        # LSE-off on gfx942 / gfx950 (ROCm 10). Here the O ISA matches LSE-off.
         # Slot r's row is wave_row_base + _in_warp_row(r) (= hoist_row[r]); the
         # 16 lanes of a row group agree, lane_col == 0 (one per lane_rg) writes.
         lse_writer16 = b.cmp_eq(lane_col, b.const_i32(0))

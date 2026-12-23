@@ -11,6 +11,7 @@ endif()
 if(MIOPEN_USE_HIPCONV)
     # MIOpen provides its own 1x1/pointwise path, so drop hipconv's hipBLASLt-backed ones.
     set(HIPCONV_ENABLE_EXPLICIT_GEMM OFF CACHE BOOL "" FORCE)
+    # Builds a static hipconv_<gpu> per supported GPU; hipconv_impl makes each a plugin.
     add_subdirectory(hipconv)
 endif()
 
@@ -192,6 +193,7 @@ set( MIOpen_Source
     op_args.cpp
     operator.cpp
     performance_config.cpp
+    plugin_library.cpp
     pooling/problem_description.cpp
     pooling_api.cpp
     prelu/problem_description.cpp
@@ -409,6 +411,9 @@ if(MIOPEN_ENABLE_SQLITE)
 endif()
 
 list(APPEND MIOpen_Source solver/conv/conv_hipconv.cpp)
+if(MIOPEN_USE_HIPCONV)
+    list(APPEND MIOpen_Source solver/conv/hipconv_plugin.cpp)
+endif()
 
 if(MIOPEN_ENABLE_SQLITE AND MIOPEN_ENABLE_SQLITE_KERN_CACHE)
     list(APPEND MIOpen_Source kern_db.cpp bz2.cpp)
@@ -451,6 +456,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         ${GPU_GENERAL_TENSOR_REORDER_KERNEL_HIP_INCLUDE}
         kernels/vector_types.hpp
         kernels/static_unroll.hpp
+        kernels/MIOpenRNNBiasReduction.hpp
         kernels/activation_functions.hpp
         kernels/batchnorm_functions.hpp
         kernels/bnorm_spatial_activation_functions.hpp
@@ -665,6 +671,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/MIOpenConvFwd_LxL_11.cpp
 
         kernels/MIOpenConvFFT.cpp
+        kernels/MIOpenRNNBiasReduction.cpp
         kernels/MIOpenRNNHiddenStateUpdate.cpp
         kernels/MIOpenRNNFusedInference.cpp
         kernels/bugzilla_34765_detect.s
@@ -954,27 +961,41 @@ endif()
 miopen_embed_version_resource(${_MIOPEN_IMPL_TARGET} "MIOpen Library" "${_MIOPEN_IMPL_TARGET}")
 
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
-    # Rename the private library's public C entry points to their _impl form by
+    # Rename the private library's C entry points to their _impl form by
     # force-including the redefinition header into every private source. The
     # header is pure preprocessor #defines and is guarded by
     # MIOPEN_BUILDING_PRIVATE, so the MIOpen source tree stays untouched. The
     # option is restricted to CXX and the path is quoted, so neither a checkout
     # path containing a space nor the generated .S sources added under
-    # MIOPEN_INCBIN can be handed a C++ header.
-    target_compile_definitions(${_MIOPEN_IMPL_TARGET} PRIVATE MIOPEN_BUILDING_PRIVATE)
-    target_compile_options(${_MIOPEN_IMPL_TARGET} PRIVATE
-        "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${PROJECT_SOURCE_DIR}/src/private/miopen_private_rename.h\">")
+    # MIOPEN_INCBIN can be handed a C++ header. clang-cl takes /FI and ignores
+    # -include with only a warning, which would leave the _impl names unrenamed.
+    #
+    # Code built against the private library's internals that calls a renamed
+    # entry point needs the same rename, or it would reference a plain name that
+    # only the public wrapper defines. The CK grouped-convolution plugins
+    # (src/ck_impl) do, through implicitgemm_ck_util_common.hpp.
+    function(miopen_apply_private_rename TARGET)
+        target_compile_definitions(${TARGET} PRIVATE MIOPEN_BUILDING_PRIVATE)
+        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            set(_miopen_force_include "/FI")
+        else()
+            set(_miopen_force_include "-include")
+        endif()
+        target_compile_options(${TARGET} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:SHELL:${_miopen_force_include} \"${PROJECT_SOURCE_DIR}/src/private/miopen_private_rename.h\">")
+    endfunction()
+    miopen_apply_private_rename(${_MIOPEN_IMPL_TARGET})
 
     # Public wrapper library. src/private/wrapper_passthrough.cpp (generated from
-    # <miopen/miopen.h> by script/generate_wrapper_sources.py) and
-    # src/private/wrapper.cpp (the stubs that do more than pass a call through)
-    # define an extern "C" stub for every MIOPEN_EXPORT entry point in the header,
-    # each routing through src/private/routing.cpp to either hipDNN or its
-    # renamed _impl symbol in MIOpen_private. PUBLIC linkage
-    # propagates the implementation's include directories and link interface to
-    # consumers of the wrapper, so existing consumers (driver, tests, CK plugins)
-    # that link MIOpen keep resolving MIOpen's internal C++ symbols against
-    # libMIOpen_private.so.
+    # <miopen/miopen.h> and <miopen/miopen_internal.h> by
+    # script/generate_wrapper_sources.py) and src/private/wrapper.cpp (the stubs
+    # that do more than pass a call through) define an extern "C" stub for every
+    # MIOPEN_EXPORT entry point in those headers, each routing through
+    # src/private/routing.cpp to either hipDNN or its renamed _impl symbol in
+    # MIOpen_private. PUBLIC linkage propagates the implementation's include
+    # directories and link interface to consumers of the wrapper, so existing
+    # consumers (driver, tests) that link MIOpen keep resolving
+    # MIOpen's internal C++ symbols against libMIOpen_private.so.
     add_library(MIOpen
         ${PROJECT_SOURCE_DIR}/src/private/wrapper.cpp
         ${PROJECT_SOURCE_DIR}/src/private/wrapper_passthrough.cpp
@@ -997,16 +1018,19 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
         set_target_properties(hipdnn_frontend_dynamic PROPERTIES SYSTEM TRUE)
     endif()
     target_sources(MIOpen PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_batchnorm.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_conv.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_tensor.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
     target_link_libraries(MIOpen PRIVATE hipdnn_frontend_dynamic)
 
-    # The wrapper is meant to see only the public header and its own _impl
-    # declarations: a stub that included an internal C++ header would re-couple
-    # the public shim to types that live behind libMIOpen_private.so. This
-    # target adds no src/include, but the PUBLIC link to the private target above
-    # brings it in, so the build does not enforce that rule.
+    # The wrapper is meant to see only C declarations (miopen.h,
+    # miopen_internal.h and its own _impl declarations): a stub that included an
+    # internal C++ header would re-couple the public shim to types that live
+    # behind libMIOpen_private.so. This target adds no src/include, but the PUBLIC
+    # link to the private target above brings it in, so the build does not
+    # enforce that rule.
     # CMAKE_BINARY_DIR/include holds the generated export.h and is listed here
     # rather than relied on from miopen_generate_export_header() further down,
     # so the target is complete at its point of definition even in a superbuild
@@ -1026,7 +1050,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
     # references must resolve at link time. This turns a stub that calls an _impl
     # function the private library does not define (a hand-written stub for a
     # name missing from the rename list, say) from a runtime failure into a link
-    # error. A miopen.h entry point whose generated files are stale is not caught
+    # error. An entry point whose generated files are stale is not caught
     # here, because no stub refers to it; generate_wrapper_sources.py --check and
     # check_public_abi.py check-wrapper catch that.
     if(NOT WIN32 AND NOT APPLE)
@@ -1070,9 +1094,13 @@ endif()
 if(MIOPEN_DISABLE_DEVICE_UBSAN)
     target_compile_options(${_MIOPEN_IMPL_TARGET} PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xarch_device -fno-sanitize=undefined>")
-    foreach(_miopen_lib IN LISTS _MIOPEN_INSTALL_TARGETS)
-        target_link_options(${_miopen_lib} PRIVATE "SHELL:-Xarch_device -fno-sanitize=undefined")
-    endforeach()
+    # Only the HIPOC and HIP backends link hip::device, which adds --hip-link; without --hip-link
+    # clang rejects the option as unused.
+    if(MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP")
+        foreach(_miopen_lib IN LISTS _MIOPEN_INSTALL_TARGETS)
+            target_link_options(${_miopen_lib} PRIVATE "SHELL:-Xarch_device -fno-sanitize=undefined")
+        endforeach()
+    endif()
 endif()
 
 # Add dependency on inlined rocrand header if it was created
@@ -1120,18 +1148,27 @@ if(MIOPEN_USE_COMPOSABLEKERNEL)
     add_subdirectory(ck_impl)
 endif()
 
+if(MIOPEN_USE_HIPCONV)
+    add_subdirectory(hipconv_impl)
+endif()
+
 # Proxy target that bundles MIOpen linkage with build-order dependencies on the
-# CK plugin shared libraries (MIOpenCKGroupedConv_*.so).  Internal consumers
-# (tests, driver, speedtests) link this instead of MIOpen directly so that
-# building any single executable also builds the plugins it loads via dlopen.
-# When CK is disabled, CK_PLUGIN_TARGETS is empty and this is a plain
-# pass-through to MIOpen. MIOpen is the public wrapper; consumers that need
-# MIOpen's internal C++ symbols resolve them transitively against
-# libMIOpen_private.so via the wrapper's PUBLIC link to MIOpen_private.
+# CK and hipconv plugin shared libraries (MIOpenCKGroupedConv_*.so and
+# MIOpenCKHipConv_*.so).  Internal consumers (tests, driver, speedtests) link
+# this instead of MIOpen directly so that building any single executable also
+# builds the plugins it loads via dlopen.
+# CK_PLUGIN_TARGETS is empty when CK is disabled, and HIPCONV_PLUGIN_TARGETS
+# when hipconv is; with both empty this is a plain pass-through to MIOpen.
+# MIOpen is the public wrapper; consumers that need MIOpen's internal C++ symbols
+# resolve them transitively against libMIOpen_private.so via the wrapper's PUBLIC
+# link to MIOpen_private.
 add_library(MIOpen_with_plugins INTERFACE)
 target_link_libraries(MIOpen_with_plugins INTERFACE MIOpen)
 if(CK_PLUGIN_TARGETS)
     add_dependencies(MIOpen_with_plugins ${CK_PLUGIN_TARGETS})
+endif()
+if(HIPCONV_PLUGIN_TARGETS)
+    add_dependencies(MIOpen_with_plugins ${HIPCONV_PLUGIN_TARGETS})
 endif()
 
 if(WIN32)
@@ -1144,7 +1181,8 @@ target_include_directories(${_MIOPEN_IMPL_TARGET} SYSTEM PUBLIC $<BUILD_INTERFAC
 #               We can remove ${CMAKE_DL_LIBS} once root cause is identified.
 target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE ${CMAKE_DL_LIBS} Threads::Threads BZip2::BZip2)
 if(MIOPEN_USE_HIPCONV)
-    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE hipconv)
+    # hipconv's types only: the solver calls hipconv through the plugins.
+    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE $<BUILD_INTERFACE:hipconv_headers>)
     target_compile_definitions(${_MIOPEN_IMPL_TARGET} PRIVATE MIOPEN_USE_HIPCONV=1)
 endif()
 miopen_generate_export_header(MIOpen)
@@ -1173,16 +1211,31 @@ if(MIOPEN_ENABLE_AI_KERNEL_TUNING OR MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK)
     endif()
     file(GLOB MODEL_FILES CONFIGURE_DEPENDS
         kernels/*.model
+        kernels/*_kernel_config_embeddings.bin
         kernels/lgbm_model_meta.json
         kernels/lgbm_rank.bin
         kernels/lgbm_pcfg.bin)
+    if(MIOPEN_FDEEP_MODEL_FORMAT STREQUAL "keras2")
+        # frugally-deep 0.15.x: replace the Keras 3 models with their Keras 2 copies (same names).
+        # The config-embedding *.bin tables carry an md5 of the input encoder they were generated
+        # alongside, so the Keras 2 table (stamped to the Keras 2 encoder) must replace the Keras 3
+        # one whenever the Keras 2 encoder is installed, else the loader rejects it (md5 mismatch).
+        file(GLOB KERAS2_MODEL_FILES CONFIGURE_DEPENDS
+            kernels/keras2/*.model
+            kernels/keras2/*_kernel_config_embeddings.bin)
+        foreach(KERAS2_MODEL_FILE ${KERAS2_MODEL_FILES})
+            get_filename_component(KERAS2_MODEL_FILENAME "${KERAS2_MODEL_FILE}" NAME)
+            list(REMOVE_ITEM MODEL_FILES "${CMAKE_CURRENT_SOURCE_DIR}/kernels/${KERAS2_MODEL_FILENAME}")
+        endforeach()
+        list(APPEND MODEL_FILES ${KERAS2_MODEL_FILES})
+    endif()
     if(NOT ENABLE_ASAN_PACKAGING )
         install(FILES ${MODEL_FILES} DESTINATION ${DATABASE_INSTALL_DIR})
     endif()
     # Test-only golden-vector fixtures for the LGBM forest walker parity gates
     # (test/gtest/lgbm_picker.cpp, lgbm_pcfg_picker.cpp). Copied next to the
-    # model assets so the tests find them via GetSystemDbPath(), but NOT
-    # installed into the package.
+    # model assets so the tests find them via GetSystemDbPath() in the build
+    # tree. test/gtest/CMakeLists.txt installs them with miopen_gtest.
     if(BUILD_TESTING)
         configure_file("kernels/lgbm_rank_golden.json"
             "${KERNELS_BINARY_DIR}/lgbm_rank_golden.json" COPYONLY)

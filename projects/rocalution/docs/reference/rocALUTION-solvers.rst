@@ -216,7 +216,7 @@ The Bi-Conjugate Gradient Stabilized (l) method is a generalization of BiCGStab 
 Chebyshev iteration scheme
 ==========================
 
-The Chebyshev Iteration scheme (also known as acceleration scheme) is similar to the CG method but requires minimum and maximum eigenvalues of the operator.
+The Chebyshev Iteration scheme (also known as acceleration scheme) is similar to the CG method but requires minimum and maximum eigenvalues of the operator. With a preconditioner, these are the eigenvalues of the preconditioned operator. The bounds can be given in either order. For real bounds, which includes complex values with an imaginary part of exactly 0, if the maximum eigenvalue is positive, a minimum eigenvalue that is not positive, such as the lower bound of :cpp:func:`rocalution::LocalMatrix::Gershgorin`, is replaced by the maximum eigenvalue divided by 30, which assumes that the operator is positive definite. Likewise, a maximum eigenvalue of 0 with a negative minimum eigenvalue is replaced by the minimum eigenvalue divided by 30. Bounds with a nonzero imaginary part are used as they are. If a bound is not finite or the segment between the bounds still contains 0, the program is terminated. The iteration can diverge if the maximum eigenvalue is underestimated.
 
 :cpp:class:`rocalution::Chebyshev`
 
@@ -245,7 +245,7 @@ Geometric multiGrid
 
 The MultiGrid method can be used with external data, such as externally computed restriction, prolongation and operator hierarchy. The user need to pass all this information for each level and for its construction. This includes smoothing step, prolongation/restriction, grid traversing and coarse grid solver. This data need to be passed to the solver.
 
-- Restriction and prolongation operations can be performed in two ways, based on Restriction() and Prolongation() of the LocalVector class, or by matrix-vector multiplication. This is configured by a set function.
+- Restriction and prolongation are performed by matrix-vector multiplication with the restriction and prolongation operators of each level, set with SetRestrictOperator() and SetProlongOperator().
 - Smoothers can be of any iterative linear solver. Valid options are Jacobi, Gauss-Seidel, ILU, etc. using a FixedPoint iteration scheme with pre-defined number of iterations. The smoothers could also be a solver such as CG, BiCGStab, etc.
 - Coarse grid solver could be of any iterative linear solver type. The class also provides mechanisms to specify, where the coarse grid solver has to be performed, on the host or on the accelerator. The coarse grid solver can be preconditioned.
 - Grid scaling based on a :math:`L_2` norm ratio.

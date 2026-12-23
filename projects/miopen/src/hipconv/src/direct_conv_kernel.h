@@ -16,11 +16,13 @@ public:
 
     // Default family name; leaves that want a distinct name (e.g. direct_l1)
     // override this.
-    std::string_view name() const override { return "direct"; }
+    static constexpr std::string_view FAMILY = "direct";
+    std::string_view name() const override { return FAMILY; }
 
     hipconv::Algorithm algorithm() const override { return hipconv::Algorithm::Direct; }
 
-    bool is_applicable(const hipconv::ConvParams& par) const override
+    bool is_applicable(const hipconv::Device& /*dev*/,
+                       const hipconv::ConvParams& par) const override
     {
         using namespace hipconv;
 
@@ -38,18 +40,9 @@ public:
             return false;
         if(par.stride_h != 1 || par.stride_w != 1)
             return false;
+        if(par.dilation_h != 1 || par.dilation_w != 1)
+            return false;
         return true;
-    }
-
-    // Full utilization at 128+ channels per group, discounted below.
-    //
-    // Direct is almost certainly the fastest kernel at 128+ channels per group;
-    // below that it is a coverage fallback whose speed we can't vouch for, so a
-    // different provider may beat it.
-    float get_weighted_throughput_index(const hipconv::ConvParams& par) const override
-    {
-        constexpr int confident_channels = 128;
-        return par.channels_per_group() >= confident_channels ? 1.0f : 0.5f;
     }
 };
 

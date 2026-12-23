@@ -20,6 +20,24 @@ Definitions:
     - { transA: T, transB: T }
 
 Tests:
+# Leak regression for worker shutdown: under LeakSanitizer the process exits
+# nonzero if workers outlive GoogleTest's thread-local trace storage.
+- name: matmul_thread_trace_cleanup_smoke
+  category: smoke
+  function:
+    matmul: *hpa_half_precision
+  M: 8
+  N: 8
+  K: 8
+  transA: N
+  transB: N
+  alpha: 5
+  beta: 0
+  threads: 3
+  streams: 3
+  unit_check: 1
+  requested_solution_num: 1
+
 - name: matmul_mx_scale_padding_smoke
   category: smoke
   function:
@@ -217,6 +235,24 @@ Tests:
   unit_check: 1
   gpu_arch: '9(42|50)|1250'
 
+# Same extension setup for complex fp16/bf16 (gfx1251 kernels only).
+- name: matmul_ext_complex_lowp_support_smoke
+  category: smoke
+  function:
+    matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 128, N: 128, K: 128 }
+  transA_transB:
+    - { transA: N, transB: N }
+    - { transA: C, transB: N }
+    - { transA: N, transB: C }
+  alpha_beta: *alpha_beta_range_small
+  use_ext: true
+  use_ext_setproblem: true
+  algo_method: 1
+  unit_check: 1
+  gpu_arch: '1251'
+
 - name: matmul_smoke
   category: smoke
   function:
@@ -355,7 +391,7 @@ Tests:
   bias_type: bf16_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_fp16_gfx117x_gfx12_smoke
   category: smoke
@@ -371,7 +407,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_bf16_gfx117x_gfx12_smoke
   category: smoke
@@ -387,7 +423,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_dst_f8_SCDInt1_gfx117x_gfx12_smoke
   category: smoke
@@ -405,7 +441,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_dst_f8_SCDNotInt_gfx117x_gfx12_smoke
   category: smoke
@@ -423,7 +459,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_integer_precisions_i8_gfx117x_gfx12_smoke
   category: smoke
@@ -433,7 +469,7 @@ Tests:
   transA_transB: *transA_transB_range
   alpha: [ 0.0, 1.0 ]
   beta: [ 0.0, 2.0 ]
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_fnuz_dst_f8_fnuz_SCDInt1_smoke
   category: smoke
@@ -555,7 +591,7 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '(942|1250)'
+  gpu_arch: '(942|125[01])'
 
 - name: matmul_gemm_double_smoke
   category: smoke
@@ -640,7 +676,7 @@ Tests:
   initialization: uniform_low_precision
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_gemm_tn_mxf4_dst_s_1250_smoke
   category: smoke
@@ -648,6 +684,7 @@ Tests:
     matmul:
       - { a_type: f4_r, b_type: f4_r, c_type: f32_r, d_type: f32_r, compute_type: c_f32_r, scaleA: 3, scaleB: 3, scale_type: f32_r}
       - { a_type: f4_r, b_type: f4_r, c_type: f32_r, d_type: f32_r, compute_type: c_f32_r, scaleA: 6, scaleB: 6, scale_type: f32_r}
+      - { a_type: f4_r, b_type: f4_r, c_type: f32_r, d_type: f32_r, compute_type: c_f32_r, scaleA: 8, scaleB: 8, scale_type: f32_r}
   matrix_size:
     - { M:  128,  N:  128,  K:  512  }
     - { M:  128,  N:  128,  K:  544  }
@@ -660,7 +697,7 @@ Tests:
   initialization: uniform_low_precision
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_gemm_tn_mxf8f4_dst_s_1250_bias_smoke
   category: smoke
@@ -699,6 +736,28 @@ Tests:
   batch_count: [1, 16]
   unit_check: 0
   norm_check: 1
+  gpu_arch: '125[01]'
+
+# MXFP8 with one E8M0 scale per 128 elements along K (scale mode 1019,
+# HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT). K is a multiple of 128; 640 is not a
+# multiple of the 256 DepthU, so it runs a partial last iteration.
+- name: matmul_gemm_tn_mxf8_b128_dst_bf16_1250_smoke
+  category: smoke
+  function:
+    matmul:
+      - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1019, scaleB: 1019, scale_type: f32_r}
+  matrix_size:
+    - { M:  128,  N:  128,  K:  512  }
+    - { M:  128,  N:  128,  K:  640  }
+    - { M:  129,  N:  128,  K:  512  }
+    - { M:  128,  N:  129,  K:  512  }
+  transA: T
+  transB: N
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  batch_count: [1, 16]
+  unit_check: 0
+  norm_check: 1
   gpu_arch: '1250'
 
 - name: matmul_gemm_tn_mxf8_dst_s_1250_smoke
@@ -716,5 +775,5 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 ...

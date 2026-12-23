@@ -119,7 +119,7 @@ def UpdateLogic(filename, logicPath, outputPath):
     if outputPath != "":
         filename = filename.replace(logicPath, outputPath)
     ensurePath(os.path.dirname(filename))
-    LibraryIO.writeYAML(filename, libYaml, explicit_start=False, explicit_end=False)
+    LibraryIO.writeLogicYAML(filename, libYaml)
 
 def TensileUpdateLibrary(userArgs):
     print1("")

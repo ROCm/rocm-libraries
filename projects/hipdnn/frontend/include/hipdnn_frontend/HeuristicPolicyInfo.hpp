@@ -77,7 +77,7 @@ struct HeuristicPolicyInfo
  * auto [handle, err] = createHipdnnHandle();
  * auto [policies, err2] = getLoadedHeuristicPolicyInfos(*handle);
  * if (err2.is_bad()) {
- *     std::cerr << "Failed to query policies: " << err2.what() << std::endl;
+ *     std::cerr << "Failed to query policies: " << err2.get_message() << std::endl;
  * } else {
  *     std::cout << "Loaded " << policies.size() << " heuristic policies" << std::endl;
  *     for (const auto& policy : policies) {
@@ -95,7 +95,7 @@ inline std::pair<std::vector<HeuristicPolicyInfo>, Error>
         return {{}, {ErrorCode::INVALID_VALUE, "Cannot query policies from null handle"}};
     }
 
-    auto backend = detail::hipdnnBackend();
+    const auto backend = detail::hipdnnBackend();
 
     using hipdnn_data_sdk::utilities::bufferToString;
 

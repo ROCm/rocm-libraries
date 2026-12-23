@@ -7,22 +7,18 @@
 #include <miopen/conv_solution.hpp>
 #include <miopen/execution_context.hpp>
 #include <miopen/conv/problem_description.hpp>
+#include <miopen/conv/heuristics/default_config_cache.hpp>
 #include <miopen/env.hpp>
 #include <miopen/logger.hpp>
 
 #include <miopen/filesystem.hpp>
+#include <miopen/plugin_library.hpp>
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
+#include <string>
 #include <type_traits>
-
-#ifdef _WIN32
-// clang-format off
-#include <windows.h>
-// clang-format on
-#else
-#include <dlfcn.h>
-#endif
 
 MIOPEN_DECLARE_ENV_VAR_STR(MIOPEN_CK_LIB_PATH)
 
@@ -31,133 +27,13 @@ namespace solver {
 
 namespace {
 
-/// Strip architecture-specific suffixes like ":sramecc+:xnack-" from a device
-/// name, returning only the base GPU identifier (e.g. "gfx90a").
-std::string StripDeviceSuffix(const std::string& device_name)
-{
-    auto pos = device_name.find(':');
-    if(pos != std::string::npos)
-        return device_name.substr(0, pos);
-    return device_name;
-}
+using plugin_library::StripDeviceSuffix;
 
 /// Build the expected shared library filename for a given device.
 std::string MakeLibraryFilename(const std::string& device_name)
 {
     return std::string(miopen::library_prefix) + "MIOpenCKGroupedConv_" +
            StripDeviceSuffix(device_name) + std::string(miopen::dynamic_library_postfix);
-}
-
-/// Resolve the directory containing the loaded MIOpen shared library.
-/// Canonicalizes symlinks so per-arch CK libraries are found even when
-/// MIOpen is accessed through a symlink.
-miopen::fs::path GetOwningModuleDirectory()
-{
-#ifdef _WIN32
-    HMODULE hmod = nullptr;
-    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          reinterpret_cast<LPCWSTR>(miopenCreate),
-                          &hmod) != 0)
-    {
-        // Windows paths top out at 32767 wide characters even with long-path support, so the
-        // buffer never needs to grow past that. Capping it keeps a misbehaving
-        // GetModuleFileNameW (one that keeps reporting "buffer too small") from looping until
-        // the allocation fails, at the cost of giving up on a path that cannot exist.
-        constexpr size_t max_module_path = 32768;
-        std::wstring module_path(MAX_PATH, L'\0');
-        while(true)
-        {
-            const auto len = GetModuleFileNameW(
-                hmod, module_path.data(), static_cast<DWORD>(module_path.size()));
-            if(len == 0)
-                break;
-            if(len < module_path.size())
-            {
-                module_path.resize(len);
-                return miopen::weakly_canonical(miopen::fs::path{module_path}).parent_path();
-            }
-            if(module_path.size() >= max_module_path)
-            {
-                MIOPEN_LOG_W("Module path exceeds " << max_module_path << " characters");
-                break;
-            }
-            // Not std::min: this TU pulls in windows.h without NOMINMAX, so its min() macro
-            // breaks the std:: call.
-            const auto grown = module_path.size() * 2;
-            module_path.resize(grown < max_module_path ? grown : max_module_path);
-        }
-    }
-#else
-    Dl_info info;
-    if(dladdr(reinterpret_cast<void*>(miopenCreate), &info) != 0 && info.dli_fname != nullptr &&
-       info.dli_fname[0] != '\0')
-    {
-        return miopen::weakly_canonical(miopen::fs::path{info.dli_fname}).parent_path();
-    }
-#endif
-    return {};
-}
-
-void* OpenDynamicLibrary(const miopen::fs::path& library_path)
-{
-    MIOPEN_LOG_I("Loading Composable Kernel dynamic library: " << library_path.string());
-#ifdef _WIN32
-    const auto native_path = library_path.wstring();
-    return static_cast<void*>(LoadLibraryW(native_path.c_str()));
-#else
-    // Keep symbols local to avoid accidental global symbol collisions and
-    // preserve RTLD_NODELETE to match the existing unload behavior.
-    constexpr int flags    = RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE;
-    const auto native_path = library_path.string();
-    return dlopen(native_path.c_str(), flags);
-#endif
-}
-
-void CloseDynamicLibrary(void* handle)
-{
-#ifdef _WIN32
-    FreeLibrary(static_cast<HMODULE>(handle));
-#else
-    // RTLD_NODELETE keeps the library mapped, so dlclose only decrements the
-    // reference count without unmapping. We still call it for correctness.
-    dlclose(handle);
-#endif
-}
-
-std::string GetDynamicLoadError()
-{
-#ifdef _WIN32
-    const DWORD err = GetLastError();
-    char* msg       = nullptr;
-    FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                       FORMAT_MESSAGE_IGNORE_INSERTS,
-                   nullptr,
-                   err,
-                   0,
-                   reinterpret_cast<LPSTR>(&msg),
-                   0,
-                   nullptr);
-    std::string result = msg ? msg : "unknown error";
-    LocalFree(msg);
-    return result;
-#else
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    const char* err = dlerror();
-    return err != nullptr ? err : "unknown error";
-#endif
-}
-
-void* ResolveDynamicSymbol(void* handle, const char* symbol_name)
-{
-    if(handle == nullptr)
-        return nullptr;
-#ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), symbol_name));
-#else
-    dlerror();                         // NOLINT(concurrency-mt-unsafe)
-    return dlsym(handle, symbol_name); // NOLINT(concurrency-mt-unsafe)
-#endif
 }
 
 miopenStatus_t toMiopenStatus(ck_impl_status_t status)
@@ -215,7 +91,7 @@ CkImplLibLoader::CkImplLibLoader(const std::string& device_name)
 CkImplLibLoader::~CkImplLibLoader()
 {
     if(lib_handle_ != nullptr)
-        CloseDynamicLibrary(lib_handle_);
+        plugin_library::Close(lib_handle_);
 }
 
 // -- Library loading ----------------------------------------------------------
@@ -223,50 +99,12 @@ CkImplLibLoader::~CkImplLibLoader()
 void CkImplLibLoader::OpenRuntimeLibraryForDevice(const std::string& device_name)
 {
     const miopen::fs::path filename{MakeLibraryFilename(device_name)};
-
-    // 1. Try MIOPEN_CK_LIB_PATH environment variable
-    const auto env_path = env::value(MIOPEN_CK_LIB_PATH);
-    if(!env_path.empty())
-    {
-        const auto full_path = miopen::fs::path{env_path} / filename;
-        lib_handle_          = OpenDynamicLibrary(full_path);
-        if(lib_handle_ != nullptr)
-        {
-            MIOPEN_LOG_I2("Loaded CK grouped conv library from env path: " << full_path.string());
-        }
-    }
-
-    // 2. Try the directory containing the MIOpen shared library
-    if(lib_handle_ == nullptr)
-    {
-        const auto lib_dir = GetOwningModuleDirectory();
-        if(!lib_dir.empty())
-        {
-            const auto full_path = lib_dir / filename;
-            lib_handle_          = OpenDynamicLibrary(full_path);
-            if(lib_handle_ != nullptr)
-            {
-                MIOPEN_LOG_I2(
-                    "Loaded CK grouped conv library from lib dir: " << full_path.string());
-            }
-        }
-    }
-
-    // 3. Fall back to default search path
-    if(lib_handle_ == nullptr)
-    {
-        lib_handle_ = OpenDynamicLibrary(filename);
-        if(lib_handle_ != nullptr)
-        {
-            MIOPEN_LOG_I2(
-                "Loaded CK grouped conv library from default path: " << filename.string());
-        }
-    }
+    lib_handle_ = plugin_library::OpenFromSearchPath(filename, env::value(MIOPEN_CK_LIB_PATH));
 
     if(lib_handle_ == nullptr)
     {
         MIOPEN_LOG_W("CK grouped conv library not found for device "
-                     << StripDeviceSuffix(device_name) << ": " << GetDynamicLoadError());
+                     << StripDeviceSuffix(device_name) << ": " << plugin_library::GetLastError());
         return;
     }
 
@@ -296,7 +134,7 @@ void CkImplLibLoader::OpenRuntimeLibraryForDevice(const std::string& device_name
 
 void* CkImplLibLoader::ResolveRawSymbol(const char* symbol_name) const
 {
-    return ResolveDynamicSymbol(lib_handle_, symbol_name);
+    return plugin_library::Resolve(lib_handle_, symbol_name);
 }
 
 void CkImplLibLoader::BindRequiredCommonSymbols(std::vector<std::string>& missing)
@@ -463,10 +301,11 @@ ConvSolution CkImplLibLoader::ExtractSolution(ck_impl_status_t status,
 
 // -- Solver-parameterized wrappers --------------------------------------------
 
-std::vector<std::string> CkImplLibLoader::FillValidKernels(CKSolverType solver,
-                                                           const conv::ProblemDescription& problem,
-                                                           miopenDataType_t dtype,
-                                                           bool use_tf32) const
+std::vector<std::string>
+CkImplLibLoader::FillValidKernels(CKSolverType solver,
+                                  const miopen::conv::ProblemDescription& problem,
+                                  miopenDataType_t dtype,
+                                  bool use_tf32) const
 {
     if(!IsLoaded())
         return {};
@@ -478,7 +317,7 @@ std::vector<std::string> CkImplLibLoader::FillValidKernels(CKSolverType solver,
 
 std::vector<std::string>
 CkImplLibLoader::FillValidKernelsWithTf32Fallback(CKSolverType solver,
-                                                  const conv::ProblemDescription& problem,
+                                                  const miopen::conv::ProblemDescription& problem,
                                                   miopenDataType_t dtype,
                                                   bool& use_tf32) const
 {
@@ -492,7 +331,7 @@ CkImplLibLoader::FillValidKernelsWithTf32Fallback(CKSolverType solver,
 }
 
 bool CkImplLibLoader::IsApplicable(CKSolverType solver,
-                                   const conv::ProblemDescription& problem,
+                                   const miopen::conv::ProblemDescription& problem,
                                    miopenDataType_t dtype,
                                    bool use_tf32) const
 {
@@ -506,7 +345,7 @@ bool CkImplLibLoader::IsApplicable(CKSolverType solver,
 }
 
 bool CkImplLibLoader::IsArgsSupported(CKSolverType solver,
-                                      const conv::ProblemDescription& problem,
+                                      const miopen::conv::ProblemDescription& problem,
                                       const std::string& kernel_id,
                                       miopenDataType_t dtype,
                                       bool use_tf32) const
@@ -521,7 +360,7 @@ bool CkImplLibLoader::IsArgsSupported(CKSolverType solver,
 }
 
 size_t CkImplLibLoader::GetWorkspaceSize(CKSolverType solver,
-                                         const conv::ProblemDescription& problem,
+                                         const miopen::conv::ProblemDescription& problem,
                                          miopenDataType_t dtype,
                                          bool use_tf32) const
 {
@@ -536,7 +375,7 @@ size_t CkImplLibLoader::GetWorkspaceSize(CKSolverType solver,
 
 ConvSolution CkImplLibLoader::GetSolution(CKSolverType solver,
                                           const ExecutionContext& ctx,
-                                          const conv::ProblemDescription& problem,
+                                          const miopen::conv::ProblemDescription& problem,
                                           const std::string& kernel_id,
                                           bool use_tf32) const
 {
@@ -549,7 +388,7 @@ ConvSolution CkImplLibLoader::GetSolution(CKSolverType solver,
 }
 
 bool CkImplLibLoader::IsArgsSupportedTf32Aware(CKSolverType solver,
-                                               const conv::ProblemDescription& problem,
+                                               const miopen::conv::ProblemDescription& problem,
                                                const std::string& kernel_id) const
 {
     const auto dtype = problem.GetInDataType();
@@ -565,7 +404,7 @@ bool CkImplLibLoader::IsArgsSupportedTf32Aware(CKSolverType solver,
 
 ConvSolution CkImplLibLoader::GetSolutionTf32Aware(CKSolverType solver,
                                                    const ExecutionContext& ctx,
-                                                   const conv::ProblemDescription& problem,
+                                                   const miopen::conv::ProblemDescription& problem,
                                                    const std::string& kernel_id) const
 {
     const auto dtype = problem.GetInDataType();
@@ -573,16 +412,33 @@ ConvSolution CkImplLibLoader::GetSolutionTf32Aware(CKSolverType solver,
     // A perf-db-restored config carries only kernel_id; if it was chosen via the FP32 fallback (no
     // TF32 instance for this problem) a TF32 build would fail and log a spurious error. Decide
     // before building: use TF32 only if kernel_id is in the TF32 valid set -- the same predicate
-    // the config build used in FillValidKernelsWithTf32Fallback.
+    // the config build used in FillValidKernelsWithTf32Fallback. IsArgsSupported cannot decide it:
+    // with use_tf32 it falls back to the FP32 instances. Building the TF32 valid set asks CK about
+    // every TF32 instance, and this runs on every solution query of an FP32 problem with TF32 on,
+    // so the answer is memoized per solver and (problem, kernel_id); the problem part of the key is
+    // DefaultConfigKey's, which covers everything the valid set depends on.
     if(use_tf32)
     {
-        // bwd-data/wrw solvers store kernel_id as "<type>+<split_k>", but FillValidKernels returns
-        // the bare type string; strip the suffix before the membership test, as the invoker does.
-        const auto pos          = kernel_id.find_last_of('+');
-        const auto type_string  = (pos == std::string::npos) ? kernel_id : kernel_id.substr(0, pos);
-        const auto tf32_kernels = FillValidKernels(solver, problem, dtype, true);
+        auto key = conv::DefaultConfigKey({}, ctx, problem, false);
+        key += '\n';
+        key += kernel_id;
         use_tf32 =
-            std::find(tf32_kernels.begin(), tf32_kernels.end(), type_string) != tf32_kernels.end();
+            tf32_kernel_ids_[ToSolverIndex(solver)]
+                .GetOrCompute(
+                    key,
+                    [&] {
+                        // bwd-data/wrw solvers store kernel_id as "<type>+<split_k>", but
+                        // FillValidKernels returns the bare type string; strip the suffix before
+                        // the membership test, as the invoker does.
+                        const auto pos = kernel_id.find_last_of('+');
+                        const auto type_string =
+                            (pos == std::string::npos) ? kernel_id : kernel_id.substr(0, pos);
+                        const auto tf32_kernels = FillValidKernels(solver, problem, dtype, true);
+                        return std::optional<bool>{std::find(tf32_kernels.begin(),
+                                                             tf32_kernels.end(),
+                                                             type_string) != tf32_kernels.end()};
+                    })
+                .value_or(false);
     }
     return GetSolution(solver, ctx, problem, kernel_id, use_tf32);
 }

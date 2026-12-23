@@ -12,6 +12,17 @@ project(hipdnn_samples VERSION 0.1.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 set(CMAKE_CXX_STANDARD 17)
 
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Standalone and superbuilds keep link paths enabled to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_samples_default_rpath_use_link_path FALSE)
+else()
+    set(_hipdnn_samples_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_hipdnn_samples_default_rpath_use_link_path}
+    CACHE BOOL "Add paths to linker search and installed rpath"
+)
+
 option(ALLOW_FETCH_DEPS
        "Allow fetching third-party dependencies the build environment does not provide"
        OFF
@@ -22,6 +33,7 @@ option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)
 option(BUILD_THREAD_SANITIZER "Build with Thread Sanitizer enabled" OFF)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Sanitizers.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WindowsDllStaging.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/LongPathManifest.cmake)
 
 option(ENABLE_CLANG_TIDY "Enable Clang-Tidy checks" ON)
 if(NOT ENABLE_CLANG_TIDY)
@@ -109,9 +121,21 @@ macro(add_hipdnn_sample NAME SOURCE)
     # (brings in hipdnn_flatbuffers_sdk as well).
     target_link_libraries(${NAME} PRIVATE hip::host Threads::Threads hipdnn_frontend hipdnn_test_sdk)
     target_compile_options(${NAME} PRIVATE ${HIPDNN_SAMPLE_NO_RTTI_OPTIONS} ${HIPDNN_SAMPLE_WARNING_OPTIONS})
+    # Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+    # wheel-bundled hipDNN libraries cannot shadow freshly built dependencies. Under TheRock,
+    # leave BUILD_WITH_INSTALL_RPATH off so installed artifacts get TheRock's $ORIGIN-only RPATH.
+    set(_hipdnn_sample_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_hipdnn_sample_build_with_install_rpath TRUE)
+    endif()
     set_target_properties(
-        ${NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+        ${NAME}
+        PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+            INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+            BUILD_WITH_INSTALL_RPATH ${_hipdnn_sample_build_with_install_rpath}
     )
+    unset(_hipdnn_sample_build_with_install_rpath)
     clang_tidy_check(${NAME})
     disable_container_size_empty_check(${NAME})
     list(APPEND HIPDNN_ALL_SAMPLES ${NAME})
@@ -124,14 +148,12 @@ add_executable(hipdnn_sample_dynamic_backend_loading dynamic/DynamicBackendLoadi
 target_link_libraries(hipdnn_sample_dynamic_backend_loading
     PRIVATE Threads::Threads hipdnn_frontend_dynamic)
 target_compile_options(hipdnn_sample_dynamic_backend_loading PRIVATE ${HIPDNN_SAMPLE_NO_RTTI_OPTIONS} ${HIPDNN_SAMPLE_WARNING_OPTIONS})
-set_target_properties(hipdnn_sample_dynamic_backend_loading PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
-)
 # The dynamic sample does not link libhipdnn_backend. In build trees, point its
 # runtime search path at the backend target directory. In installed Linux/ELF
 # layouts, keep the search relative from bin/ to lib/.
 set_target_properties(hipdnn_sample_dynamic_backend_loading PROPERTIES
-    INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+    INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
     BUILD_RPATH "$<TARGET_FILE_DIR:hipdnn_backend>"
 )
 clang_tidy_check(hipdnn_sample_dynamic_backend_loading)
@@ -157,6 +179,8 @@ add_hipdnn_sample(hipdnn_sample_conv_fprop_deterministic convolution/ConvFpropDe
 if(HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample(hipdnn_sample_sdpa_fprop sdpa/SdpaFprop.cpp)
     add_hipdnn_sample(hipdnn_sample_sdpa_ragged_fprop sdpa/SdpaRaggedFprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_bprop sdpa/SdpaBprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_ragged_bprop sdpa/SdpaRaggedBprop.cpp)
 endif()
 
 add_hipdnn_sample(hipdnn_sample_serialization_roundtrip serialization/SerializationRoundTrip.cpp)
@@ -290,13 +314,6 @@ function(add_hipdnn_sample_test TARGET_NAME)
     endif()
     add_hipdnn_sample_command_test(${TARGET_NAME} ${TARGET_NAME} ${_forwarded})
 
-    set_target_properties(
-        ${TARGET_NAME}
-        PROPERTIES
-            INSTALL_RPATH_USE_LINK_PATH TRUE
-            BUILD_RPATH_USE_ORIGIN TRUE
-    )
-
     install(TARGETS ${TARGET_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
     # On Windows, stage the shadowed ROCm DLLs before this sample is built so a partial build
@@ -348,6 +365,8 @@ add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_variance_activ)
 # check properly gates on architecture, data type, and head dimension.
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_fprop)
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_fprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_bprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_bprop)
 
 # Register serialization samples as tests
 add_hipdnn_sample_test(hipdnn_sample_serialization_roundtrip)
@@ -401,9 +420,10 @@ if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     add_hipdnn_cudnn_v8_sample_test(matmul_bias_act_v8 0)
     add_hipdnn_cudnn_v8_sample_test(layernorm_v8 0)
     add_hipdnn_cudnn_v8_sample_test(resample_v8 0)
-    # No provider implements reduction, so this sample always reports Skipped; it starts checking
-    # results when a provider claims the reduction operation.
-    add_hipdnn_cudnn_v8_sample_test(reduction_v8 0)
+    # The sample writes y in fp32, and the MIOpen provider needs x and y in one data type, so it
+    # runs the fp32 reductions only; the fp16 and bf16 variants are skipped.
+    add_hipdnn_cudnn_v8_sample_test(reduction_v8 4
+        "reduction add fp32 [NCHW]" "reduction max fp32 [NCHW]")
 
     # The v8 samples run the heuristics' first engine config, so an engine preference must be
     # refused rather than ignored.
@@ -682,6 +702,7 @@ ExternalProject_Add(example_engine_plugin
         "-DCMAKE_RC_COMPILER:FILEPATH=${CMAKE_RC_COMPILER}"
         "-DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}"
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=${CMAKE_MAKE_PROGRAM}"
+        "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=${CMAKE_INSTALL_RPATH_USE_LINK_PATH}"
         "-DALLOW_FETCH_DEPS:BOOL=${ALLOW_FETCH_DEPS}"
         "-DEXAMPLEPROVIDER_BUILD_UNIT_TESTS:BOOL=ON"
         "-DEXAMPLEPROVIDER_BUILD_SAMPLE:BOOL=ON"
@@ -764,3 +785,4 @@ block(SCOPE_FOR VARIABLES)
             PROPERTIES FIXTURES_REQUIRED hipdnn_clear_miopen_test_cache)
     endif()
 endblock()
+hipdnn_apply_long_path_manifest()

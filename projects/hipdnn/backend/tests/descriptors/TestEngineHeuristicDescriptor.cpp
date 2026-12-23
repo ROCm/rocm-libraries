@@ -92,9 +92,8 @@ public:
                                                          &_mockGraphWrapper));
     }
 
-    void setHeuristicMode() const
+    void setHeuristicMode(hipdnnBackendHeurMode_t mode = HIPDNN_HEUR_MODE_FALLBACK) const
     {
-        const hipdnnBackendHeurMode_t mode = HIPDNN_HEUR_MODE_FALLBACK;
         ASSERT_NO_THROW(getEngineHeuristicDescriptor()->setAttribute(
             HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, &mode));
     }
@@ -248,7 +247,7 @@ protected:
 
 TEST_F(TestEngineHeuristicDescriptor, CreateEngineHeuristicDescriptor)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     ASSERT_NE(heur, nullptr);
     ASSERT_FALSE(heur->isFinalized());
     ASSERT_EQ(heur->getType(), HIPDNN_BACKEND_ENGINEHEUR_DESCRIPTOR);
@@ -256,7 +255,7 @@ TEST_F(TestEngineHeuristicDescriptor, CreateEngineHeuristicDescriptor)
 
 TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorGraph)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     EXPECT_CALL(*getMockGraphBadType(), isFinalized()).Times(1);
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillOnce(Return(false)).WillOnce(Return(true));
@@ -311,7 +310,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorGraph)
 
 TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorHeurMode)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     hipdnnBackendHeurMode_t mode = HIPDNN_HEUR_MODE_FALLBACK;
     auto unsupportedMode = static_cast<hipdnnBackendHeurMode_t>(999);
 
@@ -331,13 +330,19 @@ TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorHeurMode)
         heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, &unsupportedMode),
         HIPDNN_STATUS_NOT_SUPPORTED);
 
-    ASSERT_NO_THROW(
-        heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, &mode));
+    for(const auto accepted : {HIPDNN_HEUR_MODE_FALLBACK,
+                               HIPDNN_HEUR_MODE_A,
+                               HIPDNN_HEUR_MODE_INSTANT,
+                               HIPDNN_HEUR_MODE_B})
+    {
+        ASSERT_NO_THROW(
+            heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_MODE, HIPDNN_TYPE_HEUR_MODE, 1, &accepted));
+    }
 }
 
 TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorUnsupportedAttr)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     int32_t dummy = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -347,7 +352,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetEngineHeuristicDescriptorUnsupportedAtt
 
 TEST_F(TestGpuEngineHeuristicDescriptor, SetAttrOnFinalizedEngineHeuristicDescriptor)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
 
     ASSERT_THROW_HIPDNN_STATUS(heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH,
@@ -359,7 +364,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, SetAttrOnFinalizedEngineHeuristicDescri
 
 TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptor)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds)
         .Times(AnyNumber()); //Uninteresting call
 
@@ -376,7 +381,7 @@ TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptor)
 
 TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptorReverseOrder)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds)
         .Times(AnyNumber()); //Uninteresting call
 
@@ -393,7 +398,7 @@ TEST_F(TestEngineHeuristicDescriptor, FinalizeEngineHeuristicDescriptorReverseOr
 
 TEST_F(TestEngineHeuristicDescriptor, GetAttrOnUnfinalizedEngineHeuristicDescriptor)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     hipdnnBackendDescriptor_t dummyGraph = nullptr;
 
     ASSERT_THROW_HIPDNN_STATUS(heur->getAttribute(HIPDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH,
@@ -406,7 +411,7 @@ TEST_F(TestEngineHeuristicDescriptor, GetAttrOnUnfinalizedEngineHeuristicDescrip
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorUnsupportedAttr)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     hipdnnBackendHeurMode_t dummy;
 
     makeEngineHeuristicFinalized();
@@ -418,7 +423,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorUnsupported
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorGraph)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     ScopedDescriptor graph;
     ScopedDescriptor graph2;
 
@@ -461,7 +466,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorGraph)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorEngineConfigs)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
 
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillRepeatedly(Return(true));
@@ -494,7 +499,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorEngineConfi
     }
     std::vector<hipdnnBackendDescriptor_t> configs;
     configs.reserve(ownedConfigs.size());
-    for(auto& owned : ownedConfigs)
+    for(const auto& owned : ownedConfigs)
     {
         configs.push_back(owned.get());
     }
@@ -522,9 +527,36 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorEngineConfi
     ASSERT_EQ(count, 1);
 }
 
+TEST_F(TestEngineHeuristicDescriptor, GetEngineConfigsRejectsNegativeCount)
+{
+    const auto heur = getEngineHeuristicDescriptor();
+    const bool findFirst = true;
+    ASSERT_NO_THROW(heur->setAttribute(
+        HIPDNN_ATTR_ENGINEHEUR_FIND_FIRST_EXT, HIPDNN_TYPE_BOOLEAN, 1, &findFirst));
+    setGraph();
+    setHeuristicMode();
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, true))
+        .WillOnce(Return(std::vector<int64_t>{42}));
+    ASSERT_NO_THROW(heur->finalize());
+
+    const auto config = createDescriptor<EngineConfigDescriptor>();
+    const auto initialConfig = config->asDescriptor<EngineConfigDescriptor>()->toString();
+    std::array<hipdnnBackendDescriptor_t, 1> configs{config.get()};
+    int64_t count = 17;
+    ASSERT_THROW_HIPDNN_STATUS(heur->getAttribute(HIPDNN_ATTR_ENGINEHEUR_RESULTS,
+                                                  HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                  -1,
+                                                  &count,
+                                                  configs.data()),
+                               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(count, 17);
+    EXPECT_EQ(configs.front(), config.get());
+    EXPECT_EQ(config->asDescriptor<EngineConfigDescriptor>()->toString(), initialConfig);
+}
+
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsWithNullConfig)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
 
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillRepeatedly(Return(true));
@@ -543,7 +575,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsWithNullConfig)
 
     std::vector<hipdnnBackendDescriptor_t> configs;
     configs.reserve(ownedConfigs.size());
-    for(auto& owned : ownedConfigs)
+    for(const auto& owned : ownedConfigs)
     {
         configs.push_back(owned.get());
     }
@@ -560,7 +592,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsWithNullConfig)
 
 TEST_F(TestEngineHeuristicDescriptor, GetEngineConfigsWithNoEngineIds)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
 
@@ -576,7 +608,7 @@ TEST_F(TestEngineHeuristicDescriptor, GetEngineConfigsWithNoEngineIds)
     }
     std::vector<hipdnnBackendDescriptor_t> configs;
     configs.reserve(ownedConfigs.size());
-    for(auto& owned : ownedConfigs)
+    for(const auto& owned : ownedConfigs)
     {
         configs.push_back(owned.get());
     }
@@ -592,7 +624,7 @@ TEST_F(TestEngineHeuristicDescriptor, GetEngineConfigsWithNoEngineIds)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsRequestMoreThanAvailable)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
 
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillRepeatedly(Return(true));
@@ -611,7 +643,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsRequestMoreThanAvailabl
     }
     std::vector<hipdnnBackendDescriptor_t> configs;
     configs.reserve(ownedConfigs.size());
-    for(auto& owned : ownedConfigs)
+    for(const auto& owned : ownedConfigs)
     {
         configs.push_back(owned.get());
     }
@@ -627,7 +659,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsRequestMoreThanAvailabl
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsCountOnly)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
 
     EXPECT_CALL(*getMockGraph(), isFinalized()).WillRepeatedly(Return(true));
@@ -640,7 +672,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineConfigsCountOnly)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorHeurMode)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     hipdnnBackendHeurMode_t mode = HIPDNN_HEUR_MODE_FALLBACK;
 
     makeEngineHeuristicFinalized();
@@ -671,15 +703,15 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetEngineHeuristicDescriptorHeurMode)
 
 TEST_F(TestEngineHeuristicDescriptor, GetGraphThrowsIfNotFinalized)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(heur->getGraph(), HIPDNN_STATUS_INTERNAL_ERROR);
 }
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetGraphReturnsPointerIfFinalized)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     makeEngineHeuristicFinalized();
-    auto graphPtr = heur->getGraph();
+    const auto graphPtr = heur->getGraph();
     ASSERT_NE(graphPtr, nullptr);
     ASSERT_EQ(static_cast<const IBackendDescriptor*>(graphPtr.get()),
               static_cast<const IBackendDescriptor*>(getMockGraph().get()));
@@ -687,7 +719,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetGraphReturnsPointerIfFinalized)
 
 TEST_F(TestEngineHeuristicDescriptor, SetFindFirst)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     bool findFirst = true;
     ASSERT_NO_THROW(heur->setAttribute(
         HIPDNN_ATTR_ENGINEHEUR_FIND_FIRST_EXT, HIPDNN_TYPE_BOOLEAN, 1, &findFirst));
@@ -695,7 +727,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetFindFirst)
 
 TEST_F(TestEngineHeuristicDescriptor, SetFindFirstInvalidType)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     bool findFirst = true;
     ASSERT_THROW_HIPDNN_STATUS(
         heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_FIND_FIRST_EXT, HIPDNN_TYPE_INT64, 1, &findFirst),
@@ -704,7 +736,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetFindFirstInvalidType)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetFindFirstAfterFinalize)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     bool findFirst = true;
     ASSERT_NO_THROW(heur->setAttribute(
         HIPDNN_ATTR_ENGINEHEUR_FIND_FIRST_EXT, HIPDNN_TYPE_BOOLEAN, 1, &findFirst));
@@ -725,7 +757,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetFindFirstAfterFinalize)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithFindFirstPassesToPluginManager)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     bool findFirst = true;
     ASSERT_NO_THROW(heur->setAttribute(
         HIPDNN_ATTR_ENGINEHEUR_FIND_FIRST_EXT, HIPDNN_TYPE_BOOLEAN, 1, &findFirst));
@@ -741,7 +773,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithFindFirstPassesToPluginMana
 
 TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderValid)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> policyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("Policy1"),
@@ -757,7 +789,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderValid)
 
 TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderInvalidType)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     const char dummy = '\0';
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -767,57 +799,83 @@ TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderInvalidType)
 
 TEST_F(TestEngineHeuristicDescriptor, SetPolicyOrderNullPointer)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(
         heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 1, nullptr),
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
-TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderWhenNotSet)
+// With neither HIPDNN_HEUR_POLICY_ORDER nor the descriptor attribute set, the heuristic mode
+// selects the policy list. Keep in step with resolveHeuristicPolicyOrder.
+class TestGpuHeuristicModePolicyOrder : public TestGpuEngineHeuristicDescriptor
 {
-    // Make sure no env-var override leaks in from the surrounding shell.
-    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter envGuard(
-        "HIPDNN_HEUR_POLICY_ORDER", "");
+protected:
+    void expectModePolicyOrder(hipdnnBackendHeurMode_t mode, const char* predictionPolicy)
+    {
+        // Make sure no env-var override leaks in from the surrounding shell.
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter envGuard(
+            "HIPDNN_HEUR_POLICY_ORDER", "");
 
-    auto heur = getEngineHeuristicDescriptor();
-    setGraph();
-    setHeuristicMode();
-    EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
-        .WillRepeatedly(Return(std::vector<int64_t>{1}));
-    ASSERT_NO_THROW(heur->finalize());
+        const auto heur = getEngineHeuristicDescriptor();
+        setGraph();
+        setHeuristicMode(mode);
+        EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
+            .WillRepeatedly(Return(std::vector<int64_t>{1}));
+        ASSERT_NO_THROW(heur->finalize());
 
-    // With no descriptor-level override and no env var, resolveHeuristicPolicyOrder
-    // returns the built-in default, Config then StaticOrdering; a heuristic mode adds
-    // nothing. Keep in step with EngineHeuristicDescriptor::resolveHeuristicPolicyOrder.
-    int64_t count = 999;
-    ASSERT_NO_THROW(heur->getAttribute(
-        HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 0, &count, nullptr));
-    ASSERT_EQ(count, 2);
+        using hipdnn_data_sdk::utilities::policyNameToId;
+        std::vector<int64_t> expected{policyNameToId("SelectionHeuristic::Config")};
+        if(predictionPolicy != nullptr)
+        {
+            expected.push_back(policyNameToId(predictionPolicy));
+        }
+        expected.push_back(policyNameToId("SelectionHeuristic::StaticOrdering"));
 
-    std::vector<int64_t> buffer(2);
-    ASSERT_NO_THROW(heur->getAttribute(
-        HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 2, &count, buffer.data()));
-    ASSERT_EQ(count, 2);
-    EXPECT_EQ(buffer[0], hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::Config"));
-    EXPECT_EQ(buffer[1],
-              hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"));
+        int64_t count = 999;
+        ASSERT_NO_THROW(heur->getAttribute(
+            HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 0, &count, nullptr));
+        ASSERT_EQ(count, static_cast<int64_t>(expected.size()));
+
+        std::vector<int64_t> buffer(expected.size());
+        ASSERT_NO_THROW(heur->getAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT,
+                                           HIPDNN_TYPE_INT64,
+                                           static_cast<int64_t>(buffer.size()),
+                                           &count,
+                                           buffer.data()));
+        ASSERT_EQ(count, static_cast<int64_t>(expected.size()));
+        EXPECT_EQ(buffer, expected);
+    }
+};
+
+TEST_F(TestGpuHeuristicModePolicyOrder, FallbackModeIsModelFree)
+{
+    expectModePolicyOrder(HIPDNN_HEUR_MODE_FALLBACK, nullptr);
 }
 
-// The backend never synthesizes prediction policies from a heuristic mode.
-TEST_F(TestGpuEngineHeuristicDescriptor, PredictionPoliciesTravelThroughPolicyOrderAttribute)
+TEST_F(TestGpuHeuristicModePolicyOrder, ModeASelectsModeAPolicy)
+{
+    expectModePolicyOrder(HIPDNN_HEUR_MODE_A, hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME);
+}
+
+TEST_F(TestGpuHeuristicModePolicyOrder, ModeBSelectsModeBPolicy)
+{
+    expectModePolicyOrder(HIPDNN_HEUR_MODE_B, hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME);
+}
+
+// An explicit policy order overrides the mode's list, prediction policies included.
+TEST_F(TestGpuEngineHeuristicDescriptor, PolicyOrderAttributeOverridesTheModeList)
 {
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter envGuard(
         "HIPDNN_HEUR_POLICY_ORDER", "");
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
-    setHeuristicMode();
+    setHeuristicMode(HIPDNN_HEUR_MODE_A);
 
     using hipdnn_data_sdk::utilities::policyNameToId;
     const std::vector<int64_t> requested{
         policyNameToId("SelectionHeuristic::Config"),
         policyNameToId(hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME),
-        policyNameToId(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME),
         policyNameToId("SelectionHeuristic::StaticOrdering"),
     };
     ASSERT_NO_THROW(heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT,
@@ -842,7 +900,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, PredictionPoliciesTravelThroughPolicyOr
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderCountOnly)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // Caller-provided policy list is preserved verbatim; nothing is prepended.
     const std::vector<int64_t> policyIds = {
@@ -868,7 +926,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderCountOnly)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderInvalidType)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
@@ -885,7 +943,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderInvalidType)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNullPointer)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> policyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
@@ -910,7 +968,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNullPointer)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNegativeRequestedCount)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> policyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
@@ -937,7 +995,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNegativeRequestedCount)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderBufferTooSmall)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // The caller-supplied list is stored verbatim; no dedup, no prepend.
     const int64_t firstId
@@ -967,7 +1025,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderBufferTooSmall)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderRoundTrip)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // The descriptor stores the caller-supplied list verbatim, including
     // duplicates and unknown policies — nothing is prepended or dedup'd.
@@ -1007,7 +1065,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderRoundTrip)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithAllPoliciesFailing)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
 
@@ -1025,7 +1083,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithAllPoliciesFailing)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithPolicyThrowingException)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
 
@@ -1048,7 +1106,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithSetDevicePropertiesThrowing
     // setDeviceProperties failure for a plugin must disable that plugin's slots
     // (mirroring the policy loop's fail-soft contract). With the only available
     // policy disabled, finalize falls through to the "no policy succeeded" throw.
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
 
@@ -1074,7 +1132,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor,
         = hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering");
 
     auto failingHandle = reinterpret_cast<hipdnnHeuristicHandle_t>(0xABCD);
-    auto failingPlugin = std::make_shared<NiceMock<MockHeuristicPlugin>>();
+    const auto failingPlugin = std::make_shared<NiceMock<MockHeuristicPlugin>>();
 
     // Wire the failing policy to a distinct plugin/handle. Registering after
     // setupMockHeuristicPlugin's catch-all (LIFO match) routes failingPolicyId
@@ -1088,7 +1146,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor,
         .WillRepeatedly(Throw(
             HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR, "Mock setDeviceProperties failure")));
 
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // Failing policy first, then StaticOrdering. The failing slot is disabled
     // by setDeviceProperties throwing; StaticOrdering succeeds.
@@ -1110,7 +1168,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor,
 
 TEST_F(TestEngineHeuristicDescriptor, ToStringBeforeFinalize)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     const std::string str = heur->toString();
     ASSERT_NE(str.find("EngineHeuristicDescriptor"), std::string::npos);
     ASSERT_NE(str.find("unset"), std::string::npos);
@@ -1118,7 +1176,7 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringBeforeFinalize)
 
 TEST_F(TestEngineHeuristicDescriptor, ToStringAfterSetHeurMode)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setHeuristicMode();
     const std::string str = heur->toString();
     ASSERT_NE(str.find("EngineHeuristicDescriptor"), std::string::npos);
@@ -1127,7 +1185,7 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringAfterSetHeurMode)
 
 TEST_F(TestEngineHeuristicDescriptor, ToStringAfterSetGraph)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     const std::string str = heur->toString();
     ASSERT_NE(str.find("graph="), std::string::npos);
@@ -1136,7 +1194,7 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringAfterSetGraph)
 
 TEST_F(TestEngineHeuristicDescriptor, ToStringWithPolicyOrder)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> policyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("Policy1"),
@@ -1160,7 +1218,7 @@ TEST_F(TestEngineHeuristicDescriptor, ToStringWithPolicyOrder)
 
 TEST_F(TestEngineHeuristicDescriptor, SetEmptyPolicyOrder)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // Setting an empty policy order is allowed at the attribute level; finalize()
     // would later fail because no policy can be selected, but that is exercised by
@@ -1171,7 +1229,7 @@ TEST_F(TestEngineHeuristicDescriptor, SetEmptyPolicyOrder)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNullElementCount)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> policyIds = {
         hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
@@ -1199,7 +1257,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, GetPolicyOrderNullElementCount)
 
 TEST_F(TestGpuEngineHeuristicDescriptor, MultipleSetPolicyOrderCalls)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     // First set
     {
@@ -1249,20 +1307,25 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentVariablePolicyOrderIsRespect
 {
     // The mock setup in setupMockHeuristicPlugin() makes the catch-all return a
     // null handle for any unknown policy and StaticOrdering succeed. With no
-    // descriptor-level override, the default order [StaticOrdering] therefore
+    // descriptor-level override, every mode's list ends in StaticOrdering and therefore
     // succeeds. Restricting the env-var order to a policy nothing maps to should
-    // make finalize() throw, proving the env var supersedes the default.
+    // make finalize() throw in every mode, proving the env var supersedes the mode's list.
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
         "HIPDNN_HEUR_POLICY_ORDER", "Vendor::Unregistered");
-
-    auto heur = getEngineHeuristicDescriptor();
-    setGraph();
-    setHeuristicMode();
 
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
         .WillRepeatedly(Return(std::vector<int64_t>{1, 2}));
 
-    ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_INTERNAL_ERROR);
+    for(const auto mode : {HIPDNN_HEUR_MODE_FALLBACK, HIPDNN_HEUR_MODE_A, HIPDNN_HEUR_MODE_B})
+    {
+        SCOPED_TRACE(static_cast<int>(mode));
+        _engineHeuristicWrapper = createDescriptor<EngineHeuristicDescriptor>();
+        const auto heur = getEngineHeuristicDescriptor();
+        setGraph();
+        setHeuristicMode(mode);
+
+        ASSERT_THROW_HIPDNN_STATUS(heur->finalize(), HIPDNN_STATUS_INTERNAL_ERROR);
+    }
 }
 
 TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentPolicyOrderTakesPrecedenceOverDescriptor)
@@ -1274,7 +1337,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentPolicyOrderTakesPrecedenceOv
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
         "HIPDNN_HEUR_POLICY_ORDER", "SelectionHeuristic::StaticOrdering");
 
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     const std::vector<int64_t> descriptorOrder = {
         hipdnn_data_sdk::utilities::policyNameToId("Vendor::Unregistered"),
@@ -1306,7 +1369,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EnvironmentPolicyOrderAcceptsRawIds)
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
         "HIPDNN_HEUR_POLICY_ORDER", envValue);
 
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setGraph();
     setHeuristicMode();
     EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
@@ -1325,7 +1388,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, FinalizeWithEmptyPolicyListThrows)
     // Empty policy list reaches the "no policy succeeded" path via a different
     // route from FinalizeWithAllPoliciesFailing: the outer loop never executes
     // because there are no slots to try. Both paths must produce the same throw.
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
 
     ASSERT_NO_THROW(
         heur->setAttribute(HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 0, nullptr));
@@ -1373,7 +1436,7 @@ TEST_F(TestEngineHeuristicDescriptor, RankingMetricResolvesEnvThenAttributeThenD
         const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
             "HIPDNN_HEUR_RANKING_METRIC", env);
         _engineHeuristicWrapper = createDescriptor<EngineHeuristicDescriptor>();
-        auto heur = getEngineHeuristicDescriptor();
+        const auto heur = getEngineHeuristicDescriptor();
         if(attribute != nullptr)
         {
             setRankingMetric(*heur, attribute);
@@ -1394,7 +1457,7 @@ TEST_F(TestEngineHeuristicDescriptor, RankingMetricResolvesEnvThenAttributeThenD
 // Refused at set (RFC 0019 §4.4).
 TEST_F(TestEngineHeuristicDescriptor, UnregisteredRankingMetricAttributeIsRejected)
 {
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(setRankingMetric(*heur, "flops"), HIPDNN_STATUS_BAD_PARAM);
 }
 
@@ -1403,7 +1466,7 @@ TEST_F(TestGpuEngineHeuristicDescriptor, EveryResultConfigCarriesTheRankingMetri
 {
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
         "HIPDNN_HEUR_RANKING_METRIC", "");
-    auto heur = getEngineHeuristicDescriptor();
+    const auto heur = getEngineHeuristicDescriptor();
     setRankingMetric(*heur, "time");
     makeEngineHeuristicFinalized();
 
@@ -1465,10 +1528,22 @@ protected:
     hipdnn_data_sdk::utilities::ScopedResource<hipdnnHeuristicHandle_t> _predictionHandle;
     flatbuffers::DetachedBuffer _serializedGraph;
 
-    // Finalizes under the built-in prediction policy and checks that every candidate is
+    // Finalizes under a built-in prediction policy and checks that every candidate is
     // predicted in the descriptor's metric and that the predictions decide the order. Any
     // prediction request outside the expectations (another metric, engine or kind) fails.
-    void expectRankedByPredictions(const char* policyName, bool requestsConfigurations)
+    // With @p viaMode the policy order is left unset and the heuristic mode must reach the
+    // policy before StaticOrdering, which this fixture always lets succeed; otherwise the
+    // policy is requested through the policy order attribute. A missing predicted time is
+    // an UNAVAILABLE engine prediction. @p expectedStaticFallback says whether the
+    // prediction policy declines, leaving StaticOrdering to decide.
+    void expectRankedByPredictions(
+        const char* policyName,
+        bool requestsConfigurations,
+        std::optional<hipdnnBackendHeurMode_t> viaMode = std::nullopt,
+        const std::vector<std::pair<int64_t, std::optional<double>>>& predictedTimes
+        = {{1, 30.0}, {2, 10.0}, {3, 20.0}},
+        const std::vector<int64_t>& expectedOrder = {2, 3, 1},
+        bool expectedStaticFallback = false)
     {
         namespace fb = hipdnn_flatbuffers_sdk::data_objects;
         const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter policyGuard(
@@ -1492,28 +1567,28 @@ protected:
         _serializedGraph = graphBuilder.Release();
         const hipdnnPluginConstData_t graphBytes{_serializedGraph.data(), _serializedGraph.size()};
 
-        auto heur = getEngineHeuristicDescriptor();
+        const auto heur = getEngineHeuristicDescriptor();
         setRankingMetric(*heur, "time");
         setGraph();
-        setHeuristicMode();
+        setHeuristicMode(viaMode.value_or(HIPDNN_HEUR_MODE_FALLBACK));
         EXPECT_CALL(*getMockGraph(), getSerializedGraph()).WillRepeatedly(Return(graphBytes));
         EXPECT_CALL(*_mockHeuristicPluginResourceManager, getPluginForPolicyId(policyId))
             .WillRepeatedly(Return(_predictionPlugin.get()));
         EXPECT_CALL(*_mockHeuristicPluginResourceManager, getHeuristicHandleForPolicyId(policyId))
             .WillRepeatedly(Return(_predictionHandle.get()));
-        ASSERT_NO_THROW(heur->setAttribute(
-            HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 1, &policyId));
+        if(!viaMode.has_value())
+        {
+            ASSERT_NO_THROW(heur->setAttribute(
+                HIPDNN_ATTR_ENGINEHEUR_POLICY_ORDER_EXT, HIPDNN_TYPE_INT64, 1, &policyId));
+        }
         EXPECT_CALL(*_mockEnginePluginResourceManager, getApplicableEngineIds(_, _))
             .WillRepeatedly(Return(std::vector<int64_t>{1, 2, 3}));
 
         EXPECT_CALL(*_mockEnginePluginResourceManager, getEnginePrediction(_, _, _, _)).Times(0);
-        // Static order is 1, 2, 3; the predicted times rank 2, 3, 1.
-        const std::vector<std::pair<int64_t, double>> predictedTimes{
-            {1, 30.0}, {2, 10.0}, {3, 20.0}};
         for(const auto& predictedTime : predictedTimes)
         {
             const int64_t engineId = predictedTime.first;
-            const double time = predictedTime.second;
+            const std::optional<double> time = predictedTime.second;
             EXPECT_CALL(*_mockEnginePluginResourceManager,
                         getEnginePrediction(isPredictionRequestFor(engineId, "time"),
                                             _,
@@ -1526,8 +1601,9 @@ protected:
                     fb::EnginePredictionT prediction;
                     prediction.engine_id = engineId;
                     prediction.kind = fb::PredictionKind::ENGINE;
-                    prediction.status = fb::PredictionStatus::AVAILABLE;
-                    prediction.value = time;
+                    prediction.status = time.has_value() ? fb::PredictionStatus::AVAILABLE
+                                                         : fb::PredictionStatus::UNAVAILABLE;
+                    prediction.value = time.value_or(0.0);
                     prediction.metric = "time";
                     return prediction;
                 }));
@@ -1554,7 +1630,7 @@ protected:
 
         ASSERT_NO_THROW(heur->finalize());
 
-        std::vector<ScopedDescriptor> ownedConfigs(predictedTimes.size());
+        std::vector<ScopedDescriptor> ownedConfigs(expectedOrder.size());
         std::vector<hipdnnBackendDescriptor_t> configs;
         configs.reserve(ownedConfigs.size());
         for(auto& owned : ownedConfigs)
@@ -1568,7 +1644,7 @@ protected:
                                            static_cast<int64_t>(configs.size()),
                                            &count,
                                            static_cast<void*>(configs.data())));
-        ASSERT_EQ(count, 3);
+        ASSERT_EQ(count, static_cast<int64_t>(expectedOrder.size()));
         std::vector<int64_t> order;
         order.reserve(configs.size());
         for(auto* config : configs)
@@ -1577,7 +1653,10 @@ protected:
                 = config->asDescriptor<EngineConfigDescriptor>()->getSerializedEngineConfig();
             order.push_back(fb::GetEngineConfig(bytes.ptr)->engine_id());
         }
-        EXPECT_EQ(order, (std::vector<int64_t>{2, 3, 1}));
+        EXPECT_EQ(order, expectedOrder);
+        // The fixture's StaticOrdering mock records the candidates it is given, which
+        // happens only when the prediction policy declines.
+        EXPECT_EQ(!_mockStoredEngineIds.empty(), expectedStaticFallback);
     }
 };
 
@@ -1589,4 +1668,40 @@ TEST_F(TestGpuPredictionPolicyWiring, ModeAPredictsEachCandidateInTheRankingMetr
 TEST_F(TestGpuPredictionPolicyWiring, ModeBPredictsEachCandidateInTheRankingMetric)
 {
     expectRankedByPredictions(hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME, true);
+}
+
+// Mode A with no policy order selects ModeA ahead of the static fallback.
+TEST_F(TestGpuPredictionPolicyWiring, ModeAHeuristicModeRanksByEnginePredictions)
+{
+    expectRankedByPredictions(
+        hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME, false, HIPDNN_HEUR_MODE_A);
+}
+
+// Mode B with no policy order selects ModeB ahead of the static fallback.
+TEST_F(TestGpuPredictionPolicyWiring, ModeBHeuristicModeRanksByPredictions)
+{
+    expectRankedByPredictions(
+        hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME, true, HIPDNN_HEUR_MODE_B);
+}
+
+// Scored engines come first, then the unscored ones in static order.
+TEST_F(TestGpuPredictionPolicyWiring, ModeAPutsUnscoredEnginesAfterScoredOnesInStaticOrder)
+{
+    expectRankedByPredictions(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME,
+                              false,
+                              HIPDNN_HEUR_MODE_A,
+                              {{1, std::nullopt}, {2, 10.0}, {3, std::nullopt}},
+                              {2, 1, 3});
+}
+
+// With no usable prediction ModeA declines and StaticOrdering decides, so a system without
+// models selects as FALLBACK does.
+TEST_F(TestGpuPredictionPolicyWiring, ModeAWithoutPredictionsFallsBackToStaticOrdering)
+{
+    expectRankedByPredictions(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME,
+                              false,
+                              HIPDNN_HEUR_MODE_A,
+                              {{1, std::nullopt}, {2, std::nullopt}, {3, std::nullopt}},
+                              {1, 2, 3},
+                              true);
 }

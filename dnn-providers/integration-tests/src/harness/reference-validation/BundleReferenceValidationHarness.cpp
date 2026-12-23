@@ -63,12 +63,12 @@ void BundleReferenceValidationHarness::SetUp()
 
 OutputTensors BundleReferenceValidationHarness::allocateOutputs() const
 {
-    auto wrapper = _bundle->graphWrapper();
+    const auto wrapper = _bundle->graphWrapper();
     return detail::allocateSentinelOutputs(
         wrapper.getTensorMap(),
         _bundle->outputTensorUids,
         _tensors,
-        hipdnn_test_sdk::utilities::raggedLengthUids(wrapper.getGraph()),
+        hipdnn_test_sdk::utilities::raggedLengthSpecs(wrapper.getGraph()),
         useDevice());
 }
 
@@ -83,7 +83,7 @@ bool BundleReferenceValidationHarness::useDevice() const
 std::unordered_map<int64_t, void*>
     BundleReferenceValidationHarness::buildVariantPack(OutputTensors& outputs)
 {
-    auto wrapper = _bundle->graphWrapper();
+    const auto wrapper = _bundle->graphWrapper();
     return detail::buildVariantPack(
         _tensors, outputs, wrapper.getTensorMap(), _bundle->outputTensorUids, useDevice());
 }
@@ -229,10 +229,10 @@ void BundleReferenceValidationHarness::TestBody()
     const auto toleranceFor
         = [&wrapper, &sdpaStatsLabels](const std::string& label,
                                        hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
-              const float value = tolerance::defaultTolerance(wrapper, dataType);
+              const auto value = tolerance::defaultTolerance(wrapper, dataType);
               return sdpaStatsLabels.count(label) != 0
-                         ? ComparisonTolerance::allCloseMatchingInfinities(value, value)
-                         : ComparisonTolerance::allClose(value, value);
+                         ? ComparisonTolerance::allCloseMatchingInfinities(value.atol, value.rtol)
+                         : ComparisonTolerance::allClose(value.atol, value.rtol);
           };
 
     const std::string contextLine = "Golden data validation ("

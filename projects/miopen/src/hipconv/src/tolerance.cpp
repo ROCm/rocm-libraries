@@ -18,9 +18,11 @@ float get_unit_roundoff(DataType dtype)
         return 0x1p-8f; // 2^{-(7+1)},  7 mantissa bits
     case DataType::fp32:
         return 0x1p-24f; // 2^{-(23+1)}, 23 mantissa bits
-    default:
-        throw std::invalid_argument("unsupported data type");
+    case DataType::fp8:
+    case DataType::bf8:
+        break;
     }
+    throw std::invalid_argument("unsupported data type");
 }
 
 size_t get_accumulation_depth(const ConvParams& par)
@@ -63,10 +65,18 @@ size_t get_accumulation_depth(const ConvParams& par)
 // |C-C_low| <= |C-C_high| + |C_high-C_low|
 //           <= gamma(n, u_high) conv(|A|,|B|) + u_low |C_high|
 //
-// With |C_high| <= |C| + |C_high-C| <= (1 + gamma(n, u_high)) conv(|A|,|B|)
+// With |C_high| <= |C| + |C_high-C| <= |C| + gamma(n, u_high) conv(|A|,|B|)
 // we arrive at the final estimate
 //
+// |C-C_low| <= gamma(n, u_fp32) * (1 + u_low) conv(|A|,|B|) + u_low |C|
+//
+// The two coefficients are Tolerance::rtol and Tolerance::rtol_result. The second scales
+// |C| = |conv(A,B)|, not conv(|A|,|B|): over m zero-mean products |C| grows as sqrt(m),
+// conv(|A|,|B|) as m. Bounding |C| by conv(|A|,|B|) instead gives the single coefficient
+//
 // |C-C_low| <= (u_low + gamma(n, u_fp32) * (1 + u_low)) conv(|A|,|B|)
+//
+// which folded_rtol reports.
 //
 // TF32
 // ====
@@ -115,12 +125,30 @@ size_t get_accumulation_depth(const ConvParams& par)
 // giving the final error bound
 // |C-Ctilde| = (3*u_low^2 + (1 + 2*u_low) gamma(3*n, u_high)) (1 + 2*u_low) conv(|A|, |B|)
 //
-void get_mixed_precision_tolerance(const ConvParams& par, size_t depth, float& atol, float& rtol)
+namespace
 {
+
+// The relative error of rounding an fp32 result to its storage type; 0 for fp32 and tf32.
+float get_result_rounding(const ConvParams& par)
+{
+    // A tf32 result is stored as fp32, which the accumulation already is.
+    const DataType result = par.result_type();
+    if(result == DataType::fp32 || result == DataType::tf32)
+        return 0.0f;
+    return get_unit_roundoff(result);
+}
+
+} // namespace
+
+Tolerance get_mixed_precision_tolerance(const ConvParams& par, size_t chain_depth, size_t partials)
+{
+    Tolerance tol;
+    float& atol     = tol.atol;
+    float& rtol     = tol.rtol;
+    tol.rtol_result = get_result_rounding(par);
     // u_high is the per-multiply error of the MFMA/WMMA pipeline. This is the fp32 accumulation
     // roundoff (2^{-24}).
     auto u_high = get_unit_roundoff(DataType::fp32);
-    auto n      = depth;
     // gamma(n, u) = nu/(1 - nu) holds only under nu < 1, assumed throughout the paper cited above.
     //
     // Past that the denominator crosses zero and the expression turns negative. Infinity stands in,
@@ -129,40 +157,68 @@ void get_mixed_precision_tolerance(const ConvParams& par, size_t depth, float& a
         const double nu = static_cast<double>(n) * u;
         return nu < 1.0 ? nu / (1.0 - nu) : std::numeric_limits<double>::infinity();
     };
-    atol = 0.0f;
+    // fp16 rounding below 2^-14 errs by up to 2^-25, half the subnormal spacing; no rtol bounds it.
+    atol = par.result_type() == DataType::fp16 ? 0x1p-25f : 0.0f;
 
     if(par.input_type == DataType::tf32)
     {
         const auto u_low  = get_unit_roundoff(DataType::bf16);
         const auto u_drop = u_low * u_low;
-        rtol              = 3 * u_drop + (1 + 2 * u_low) * gamma(3 * n, u_high);
-        rtol              = rtol * (1 + 2 * u_low);
+        rtol = 3 * u_drop + (1 + 2 * u_low) * gamma(3 * chain_depth + partials, u_high);
+        rtol = rtol * (1 + 2 * u_low);
     }
     else
     {
-        const auto u_low = get_unit_roundoff(par.result_type());
-        rtol             = gamma(n, u_high);
-        if(u_low != u_high)
-        {
-            rtol = u_low + rtol * (1 + u_low);
-        }
+        rtol = gamma(chain_depth + partials, u_high) * (1 + tol.rtol_result);
     }
 
     // Past the hypothesis there is no bound to report.
     //
     // A bound that survives it can still be too loose to check anything against, which is the
-    // caller's judgement to make; see docs/algorithms/direct/direct-wgrad-tolerance.md.
+    // caller's judgement to make; see docs/tolerance.md.
     if(!std::isfinite(rtol))
     {
         rtol = TOLERANCE_UNAVAILABLE;
     }
+    return tol;
 }
 
-void get_mixed_precision_tolerance(const ConvParams& par, float& atol, float& rtol)
+Tolerance get_mixed_precision_tolerance(const ConvParams& par)
 {
     // Recursive summation over the whole contraction, which is the depth a kernel has unless it
     // says otherwise.
-    get_mixed_precision_tolerance(par, get_accumulation_depth(par), atol, rtol);
+    return get_mixed_precision_tolerance(par, get_accumulation_depth(par));
+}
+
+ReductionShape get_default_reduction_shape(const ConvParams& par)
+{
+    return {.instruction_k = 1, .chain = get_accumulation_depth(par), .partials = 0};
+}
+
+Tolerance get_worst_case_tolerance(const ConvParams& par, const ReductionShape& shape)
+{
+    return get_mixed_precision_tolerance(
+        par, static_cast<size_t>(shape.instruction_k) * shape.chain, shape.partials);
+}
+
+float folded_rtol(const Tolerance& tol)
+{
+    return has_tolerance(tol.rtol) ? tol.rtol + tol.rtol_result : tol.rtol;
+}
+
+void get_recursive_summation_tolerance(const ConvParams& par, Tolerance& tol)
+{
+    if(!par.is_valid() || !par.output_size_matches())
+        throw std::invalid_argument("invalid ConvParams");
+    tol = get_mixed_precision_tolerance(par);
+}
+
+void get_recursive_summation_tolerance(const ConvParams& par, float& atol, float& rtol)
+{
+    Tolerance tol;
+    get_recursive_summation_tolerance(par, tol);
+    atol = tol.atol;
+    rtol = folded_rtol(tol);
 }
 
 } // namespace hipconv
