@@ -154,11 +154,11 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:flydsl_sdpa_gfx1250_prefill``.
 - Pure-HIP gfx1250 SDPA kernel ingestor engines: ``hipkernel:gfx1250_sdpa_split_kv`` and
   ``hipkernel:gfx1250_sdpa_grouped_bwd``.
-- HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
-  ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
-  ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,
-  ``hipkernel:BatchnormInference``, ``hipkernel:BatchnormTraining``, and
-  ``hipkernel:BatchnormBackward``.
+- HIP kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
+  ``hipkernel:StandalonePointwise``, ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``,
+  ``hipkernel:LayernormFwd``, ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``,
+  ``hipkernel:RmsNormBwd``, ``hipkernel:BatchnormInference``, ``hipkernel:BatchnormTraining``,
+  ``hipkernel:BatchnormBackward``, and ``hipkernel:PRelu``.
 - ``ASM_SDPA_ENGINE``. The forward pass was verified on gfx950 and the backward pass on gfx942.
 - ``HIPBLASLT_ENGINE``. Its first ``execute()`` loads the kernel code object, which allocates
   device memory. Capturing that first ``execute()`` succeeds, but it is not allocation-free. A fix
