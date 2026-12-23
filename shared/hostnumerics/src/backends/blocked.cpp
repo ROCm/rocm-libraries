@@ -22,8 +22,7 @@ using detail::GemmSupportInfo;
 
 constexpr size_t outputBlockRows = 64;
 constexpr size_t outputBlockColumns = 32;
-constexpr size_t reductionBlockElements = 16;
-constexpr size_t selectedReductionBlockElements = 64;
+constexpr size_t reductionBlockElements = 64;
 
 struct SelectedOutputLocation {
     size_t blockRow;
@@ -192,15 +191,14 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         const size_t column =
             selected.blockColumn * outputBlockColumns + selected.localIndex % outputBlockColumns;
         Accumulator accumulator = Accumulator(0);
-        std::array<Accumulator, selectedReductionBlockElements> aValues;
-        std::array<Accumulator, selectedReductionBlockElements> bValues;
+        std::array<Accumulator, reductionBlockElements> aValues;
+        std::array<Accumulator, reductionBlockElements> bValues;
 
         const auto accumulateRange = [&](Accumulator& destination, size_t reductionBegin,
                                          size_t reductionEnd) {
-            for (size_t reductionBase = reductionBegin; reductionBase < reductionEnd;
-                 reductionBase += selectedReductionBlockElements) {
+            for (size_t reductionBase = reductionBegin; reductionBase < reductionEnd;) {
                 const size_t reductions =
-                    std::min(selectedReductionBlockElements, reductionEnd - reductionBase);
+                    std::min(reductionBlockElements, reductionEnd - reductionBase);
                 const std::span<Accumulator> aBlock(aValues.data(), reductions);
                 const std::span<Accumulator> bBlock(bValues.data(), reductions);
                 a.loadBlock(row, reductionBase, 1, reductions, aBlock, multiply);
@@ -210,6 +208,7 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
                     const Accumulator product = multiply(aBlock[reduction], bBlock[reduction]);
                     destination = add(destination, product);
                 }
+                reductionBase += reductions;
             }
         };
 
@@ -236,7 +235,13 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         const size_t columns = std::min(outputBlockColumns, n - columnBase);
         const size_t accumulatorElements = rows * columns;
         const size_t maximumReductions = std::min(reductionBlockElements, k);
-        const size_t aBlockElements = columns == 1 ? rows : rows * maximumReductions;
+        // Full rows fit the fixed-width accumulator. For a narrower tail,
+        // keep the longer of the two output dimensions contiguous.
+        const bool columnMajor = columns < outputBlockColumns && rows > columns;
+        const auto tileIndex = [&](size_t row, size_t column) {
+            return columnMajor ? column * rows + row : row * columns + column;
+        };
+        const size_t aBlockElements = columnMajor ? rows : rows * maximumReductions;
         const size_t bBlockElements = maximumReductions * columns;
         const size_t partialElements = hasBlockScale ? accumulatorElements : 0;
         // Reuse one buffer per worker so a matrix with many output tiles does not allocate for
@@ -252,13 +257,15 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         const auto accumulateTile = [&](std::span<Accumulator> destination, size_t reductionBase,
                                         size_t reductions) {
             b.loadBlock(reductionBase, columnBase, reductions, columns, bBlock, multiply);
-            if (columns == 1) {
-                // With a single output column, adjacent rows are the independent sums.
+            if (columnMajor) {
                 for (size_t reduction = 0; reduction < reductions; ++reduction) {
                     a.loadBlock(rowBase, reductionBase + reduction, rows, 1, aBlock, multiply);
-                    const Accumulator bValue = bBlock[reduction];
-                    for (size_t row = 0; row < rows; ++row)
-                        accumulateProduct(destination[row], aBlock[row], bValue);
+                    for (size_t column = 0; column < columns; ++column) {
+                        const Accumulator bValue = bBlock[reduction * columns + column];
+                        for (size_t row = 0; row < rows; ++row)
+                            accumulateProduct(destination[column * rows + row], aBlock[row],
+                                              bValue);
+                    }
                 }
                 return;
             }
@@ -269,20 +276,20 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
                                            accumulateProduct);
         };
 
-        if (!hasBlockScale) {
-            for (size_t reductionBase = 0; reductionBase < k;
-                 reductionBase += reductionBlockElements) {
-                const size_t reductions = std::min(reductionBlockElements, k - reductionBase);
-                accumulateTile(accumulator, reductionBase, reductions);
+        const auto accumulateRange = [&](std::span<Accumulator> destination, size_t begin,
+                                         size_t end) {
+            while (begin < end) {
+                const size_t count = std::min(reductionBlockElements, end - begin);
+                accumulateTile(destination, begin, count);
+                begin += count;
             }
+        };
+        if (!hasBlockScale) {
+            accumulateRange(accumulator, 0, k);
         } else {
             forEachScaleSegment([&](size_t begin, size_t end) {
                 std::fill(partial.begin(), partial.end(), Accumulator(0));
-                for (size_t reduction = begin; reduction < end;) {
-                    const size_t count = std::min(reductionBlockElements, end - reduction);
-                    accumulateTile(partial, reduction, count);
-                    reduction += count;
-                }
+                accumulateRange(partial, begin, end);
                 std::array<Accumulator, outputBlockColumns> bScales;
                 for (size_t column = 0; column < columns; ++column)
                     bScales[column] =
@@ -291,7 +298,7 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
                     const Accumulator aScale =
                         blockScaleA ? (*blockScaleA)(rowBase + row, begin) : Accumulator(1);
                     for (size_t column = 0; column < columns; ++column) {
-                        const size_t index = row * columns + column;
+                        const size_t index = tileIndex(row, column);
                         accumulateProduct(accumulator[index], partial[index],
                                           multiply(aScale, bScales[column]));
                     }
@@ -303,14 +310,14 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
             for (size_t row = 0; row < rows; ++row) {
                 for (size_t column = 0; column < columns; ++column) {
                     output.store(rowBase + row, columnBase + column,
-                                 accumulator[row * columns + column]);
+                                 accumulator[tileIndex(row, column)]);
                 }
             }
         } else {
             for (const SelectedOutputLocation& selected : selectedOutputs) {
                 const size_t row = selected.localIndex / outputBlockColumns;
                 const size_t column = selected.localIndex % outputBlockColumns;
-                const Accumulator value = accumulator[row * columns + column];
+                const Accumulator value = accumulator[tileIndex(row, column)];
                 output.store(rowBase + row, columnBase + column, value);
             }
         }
