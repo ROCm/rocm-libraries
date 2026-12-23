@@ -691,102 +691,86 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
     const auto hipconv_ws_off = wt.GetOffset(3);
     const auto workspace_sz   = result.workspace_sz;
 
+    // hipconv's inputs are trans[0] (in) and trans[1] (wei); its output is trans[2] (out).
+    auto run = [=](const Handle& handle,
+                   const std::vector<Kernel>& kernels,
+                   ConstData_t in,
+                   ConstData_t wei,
+                   Data_t out,
+                   Data_t workspace,
+                   std::size_t workspace_size,
+                   const char* direction) mutable {
+        if(workspace_sz > 0 && (workspace == nullptr || workspace_size < workspace_sz))
+            MIOPEN_THROW(std::string{"ConvHipConv: not enough workspace for "} + direction + ".");
+
+        handle.ResetKernelTime();
+
+        for(auto& t : trans)
+            if(t.has_value())
+                t->AssignBuffer(handle, workspace);
+
+        if(trans[0].has_value())
+            trans[0]->ConvertFrom(handle, kernels, in);
+        if(trans[1].has_value())
+            trans[1]->ConvertFrom(handle, kernels, wei);
+
+        const auto hipconv_ws =
+            hipconv_ws_sz != 0 ? handle.CreateSubBuffer(workspace, hipconv_ws_off, hipconv_ws_sz)
+                               : shared<Data_t>{};
+
+        RunProfiled(handle, kernel_label, [&] {
+            if(const auto status =
+                   plugin->Launch(kernel,
+                                  device,
+                                  par,
+                                  trans[0].has_value() ? trans[0]->GetBufferPtr() : in,
+                                  trans[1].has_value() ? trans[1]->GetBufferPtr() : wei,
+                                  trans[2].has_value() ? trans[2]->GetBufferPtr() : out,
+                                  hipconv_ws.get(),
+                                  handle.GetStream());
+               status != hipSuccess)
+                MIOPEN_THROW_HIP_STATUS(status,
+                                        std::string{"ConvHipConv: "} + direction +
+                                            " launch failed: " + plugin->LastError());
+        });
+
+        // Transpose hipconv's NHWC output to the caller's NCHW.
+        if(trans[2].has_value())
+            trans[2]->ConvertTo(handle, kernels, out);
+    };
+
     if(problem.IsDirectionBackwardWrW())
     {
-        result.invoker_factory = [=](const std::vector<Kernel>& kernels) mutable {
+        result.invoker_factory = [=](const std::vector<Kernel>& kernels) {
             return [=](const Handle& handle, const AnyInvokeParams& primitive_parameters) mutable {
-                decltype(auto) wrw_ctx =
-                    primitive_parameters.CastTo<miopen::conv::WrWInvokeParams>();
-                const auto& tensors   = wrw_ctx.tensors;
-                const auto& workSpace = wrw_ctx.workSpace;
-
-                if(workspace_sz > 0 &&
-                   (workSpace == nullptr || wrw_ctx.workSpaceSize < workspace_sz))
-                    MIOPEN_THROW("ConvHipConv: not enough workspace for wgrad.");
-
-                handle.ResetKernelTime();
-
-                for(auto& t : trans)
-                    if(t.has_value())
-                        t->AssignBuffer(handle, workSpace);
-
-                if(trans[0].has_value())
-                    trans[0]->ConvertFrom(handle, kernels, tensors.x);
-                if(trans[1].has_value())
-                    trans[1]->ConvertFrom(handle, kernels, tensors.dy);
-
-                const auto hipconv_ws =
-                    hipconv_ws_sz != 0
-                        ? handle.CreateSubBuffer(workSpace, hipconv_ws_off, hipconv_ws_sz)
-                        : shared<Data_t>{};
-
-                RunProfiled(handle, kernel_label, [&] {
-                    if(const auto status = plugin->Launch(
-                           kernel,
-                           device,
-                           par,
-                           trans[0].has_value() ? trans[0]->GetBufferPtr() : tensors.x,
-                           trans[1].has_value() ? trans[1]->GetBufferPtr() : tensors.dy,
-                           trans[2].has_value() ? trans[2]->GetBufferPtr() : tensors.dw,
-                           hipconv_ws.get(),
-                           handle.GetStream());
-                       status != hipSuccess)
-                        MIOPEN_THROW_HIP_STATUS(
-                            status, "ConvHipConv: wgrad launch failed: " + plugin->LastError());
-                });
-
-                // hipconv wrote dw as NHWC; hand MIOpen back the NCHW it asked for.
-                if(trans[2].has_value())
-                    trans[2]->ConvertTo(handle, kernels, tensors.dw);
+                const auto& params  = primitive_parameters.CastTo<miopen::conv::WrWInvokeParams>();
+                const auto& tensors = params.tensors;
+                run(handle,
+                    kernels,
+                    tensors.x,
+                    tensors.dy,
+                    tensors.dw,
+                    params.workSpace,
+                    params.workSpaceSize,
+                    "wgrad");
             };
         };
     }
     else
     {
-        result.invoker_factory = [=](const std::vector<Kernel>& kernels) mutable {
+        const char* const direction = problem.IsDirectionForward() ? "fprop" : "dgrad";
+        result.invoker_factory      = [=](const std::vector<Kernel>& kernels) {
             return [=](const Handle& handle, const AnyInvokeParams& primitive_parameters) mutable {
-                decltype(auto) data_ctx =
-                    primitive_parameters.CastTo<miopen::conv::DataInvokeParams>();
-                const auto& tensors   = data_ctx.tensors;
-                const auto& workSpace = data_ctx.workSpace;
-
-                if(workspace_sz > 0 &&
-                   (workSpace == nullptr || data_ctx.workSpaceSize < workspace_sz))
-                    MIOPEN_THROW("ConvHipConv: not enough workspace for direct kernel.");
-
-                handle.ResetKernelTime();
-
-                for(auto& t : trans)
-                    if(t.has_value())
-                        t->AssignBuffer(handle, workSpace);
-
-                if(trans[0].has_value())
-                    trans[0]->ConvertFrom(handle, kernels, tensors.in);
-                if(trans[1].has_value())
-                    trans[1]->ConvertFrom(handle, kernels, tensors.w);
-
-                const auto hipconv_ws =
-                    hipconv_ws_sz != 0
-                        ? handle.CreateSubBuffer(workSpace, hipconv_ws_off, hipconv_ws_sz)
-                        : shared<Data_t>{};
-
-                RunProfiled(handle, kernel_label, [&] {
-                    if(const auto status = plugin->Launch(
-                           kernel,
-                           device,
-                           par,
-                           trans[0].has_value() ? trans[0]->GetBufferPtr() : tensors.in,
-                           trans[1].has_value() ? trans[1]->GetBufferPtr() : tensors.w,
-                           trans[2].has_value() ? trans[2]->GetBufferPtr() : tensors.out,
-                           hipconv_ws.get(),
-                           handle.GetStream());
-                       status != hipSuccess)
-                        MIOPEN_THROW_HIP_STATUS(
-                            status, "ConvHipConv: direct launch failed: " + plugin->LastError());
-                });
-
-                if(trans[2].has_value())
-                    trans[2]->ConvertTo(handle, kernels, tensors.out);
+                const auto& params  = primitive_parameters.CastTo<miopen::conv::DataInvokeParams>();
+                const auto& tensors = params.tensors;
+                run(handle,
+                    kernels,
+                    tensors.in,
+                    tensors.w,
+                    tensors.out,
+                    params.workSpace,
+                    params.workSpaceSize,
+                    direction);
             };
         };
     }
