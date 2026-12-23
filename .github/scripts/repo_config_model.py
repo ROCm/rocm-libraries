@@ -17,7 +17,8 @@ Structure of the expected JSON:
             "category": "projects",
             "auto_subtree_pull": false,
             "auto_subtree_push": true,
-            "monorepo_source_of_truth": true
+            "monorepo_source_of_truth": true,
+            "verify_tree_parity": false
         },
         ...
     ]
@@ -41,6 +42,7 @@ class RepoEntry(BaseModel):
         auto_subtree_pull       : Whether to automatically pull updates from the individual repo to the monorepo.
         auto_subtree_push       : Whether to automatically push changes from the monorepo to the individual repo.
         monorepo_source_of_truth : Whether the monorepo is the source of truth for this project.
+        verify_tree_parity       : Whether this destination uses durable verified mirror state.
     """
 
     name: str
@@ -50,6 +52,7 @@ class RepoEntry(BaseModel):
     auto_subtree_pull: bool
     auto_subtree_push: bool
     monorepo_source_of_truth: bool
+    verify_tree_parity: bool = False
 
 
 class RepoConfig(BaseModel):

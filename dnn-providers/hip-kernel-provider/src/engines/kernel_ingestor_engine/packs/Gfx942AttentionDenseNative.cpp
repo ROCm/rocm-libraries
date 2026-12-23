@@ -141,7 +141,9 @@ std::optional<bool> candidateWritesLse(const KernelDefinition& kernel)
  *
  * rocKE's `body_serves_strides` (`_reads_dense_strides`, kernels/gfx942/attention_dense.py): a
  * runtime-shape body (not ragged), not two K LDS buffers (KDB, lds_num_buffers 2) and not the
- * next-tile V prefetch (VPF, v_reg_prefetch 1). The additive-bias bodies do not read them either,
+ * next-tile V prefetch (VPF, v_reg_prefetch 1). The fp8 K/V-cache bodies do not read them either,
+ * but no fp8 K/V reaches this predicate: the graph match admits only BFLOAT16 and HALF operands
+ * of one data type. The additive-bias bodies do not read them either,
  * but this rule does not read use_additive_bias: for a bias record it answers as for the body
  * without the bias, which may be true. AttentionDenseArch::readsStrides, its only caller, answers
  * for the bias bodies before it asks this rule. A record without
@@ -298,6 +300,22 @@ int64_t armRank(int64_t value, int64_t policy, int64_t step, int64_t span)
     return std::min(span - 1, 1 + value / step);
 }
 
+/// gridRank's rank counts: the three one-CTA-per-block orders (the AttentionDenseGridOrder
+/// values before PERSISTENT), and the persistent decode ranks, 0 for the policy decode, then
+/// 1 + each runtime decode's AttentionDensePersistDecode value (RUNTIME_PERSIST_DECODES, the
+/// decodes candidateGrid() can parse, lists them in that order).
+constexpr int64_t ORDERS = 3;
+constexpr int64_t DECODE_RANKS = 6;
+constexpr auto PERSIST_DECODE_COUNT
+    = static_cast<int64_t>(attention_dense::RUNTIME_PERSIST_DECODES.size());
+static_assert(ORDERS == static_cast<int64_t>(attention_dense::AttentionDenseGridOrder::PERSISTENT),
+              "ORDERS must count the block orders before PERSISTENT");
+static_assert(DECODE_RANKS == 1 + PERSIST_DECODE_COUNT,
+              "DECODE_RANKS must be 1 + the runtime persistent decode count");
+static_assert(static_cast<int64_t>(attention_dense::RUNTIME_PERSIST_DECODES.back())
+                  == PERSIST_DECODE_COUNT - 1,
+              "a decode's rank 1 + value must stay below DECODE_RANKS");
+
 /**
  * @brief The rank of a candidate's grid among the grids of one tile, 0 first.
  *
@@ -323,9 +341,6 @@ int64_t gridRank(const attention_dense::AttentionDenseGrid& grid,
     const bool persistentFirst
         = headSize == PERSISTENT_HEAD_SIZE && (window == 0 || window > NARROW_WINDOW)
           && multiProcessorCount > 0 && CATALOG_NUM_PERSISTENT % multiProcessorCount == 0;
-    // The three block orders, and up to five persistent decode ranks (0, then 1 + index).
-    constexpr int64_t ORDERS = 3;
-    constexpr int64_t DECODE_RANKS = 5;
     if(!grid.persistent())
     {
         const auto orderRank = static_cast<int64_t>(grid.order);
@@ -424,7 +439,9 @@ double scoreKernel(const MatchContext& context,
     }
 
     // block_m <= 512 and block_n <= block_m, both multiples of 32: at most 17 * 17 tiles.
-    constexpr int64_t GRID_SPAN = 8;
+    // ORDERS + DECODE_RANKS = 9 grid ranks, held in the next power of two.
+    constexpr int64_t GRID_SPAN = 16;
+    static_assert(ORDERS + DECODE_RANKS <= GRID_SPAN, "GRID_SPAN must hold every grid rank");
     constexpr int64_t TILE_SPAN = 512;
     constexpr int64_t PAD_SPAN = 16;
     constexpr int64_t PRIORITY_SPAN = 8;

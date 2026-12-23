@@ -28,6 +28,7 @@
 #include "datatype_interface.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "solution_uid.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 void hipblaslt_bench_options::apply_to(Arguments& arg)
@@ -112,6 +114,7 @@ void Arguments::init()
 
     algo                   = 0;
     solution_index         = -1;
+    solution_uid           = 0;
     requested_solution_num = 1;
 
     a_type              = HIP_R_16F;
@@ -216,6 +219,20 @@ hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os, const Arg
 {
     // delim starts as "{ " and becomes ", " afterwards
     auto print_pair = [&, delim = "{ "](const char* name, const auto& value) mutable {
+        // A SolutionUID is printed as the text --solution_uid and the YAML test data
+        // read, so a printed case can be run again; 0 is the search, not 0u0.
+        if constexpr(std::is_same_v<std::decay_t<decltype(value)>, uint64_t>)
+        {
+            if(std::strcmp(name, "solution_uid") == 0)
+            {
+                os << delim
+                   << std::make_pair(name,
+                                     value == 0 ? std::string("0")
+                                                : hipblaslt_client::format_solution_uid(value));
+                delim = ", ";
+                return;
+            }
+        }
         os << delim << std::make_pair(name, value);
         delim = ", ";
     };

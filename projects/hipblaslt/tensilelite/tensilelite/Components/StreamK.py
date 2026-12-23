@@ -782,7 +782,8 @@ class StreamK(TileProcessingStrategy):
         # Always reset pointers to handle odd-exit case which moves LRO to the upper bank.
         # Skipped when PAP calls this before the NLL body: the current
         # tile's local read pointers must stay intact for the remaining MACs.
-        if kernel["PrefetchGlobalRead"] and not skipLroReset:
+        # deferLdsAddrs rebuilds them from scratch at ShadowInitStart instead.
+        if kernel["PrefetchGlobalRead"] and not skipLroReset and not writer.states.deferLdsAddrs:
             if not kernel["UseSubtileImpl"]:
                 module.add(writer.localReadResetOffsets(kernel, tPA))
                 if kernel["ProblemType"]["MXBlockA"] and "MX" in tPA:
@@ -797,7 +798,11 @@ class StreamK(TileProcessingStrategy):
 
         # sTmp = tile index
         sMagicNum = writer.acquirePersistentConstSgpr(kernel, "MagicNumberItersPerTile")
-        sMagicShift = writer.acquirePersistentConstSgpr(kernel, "MagicShiftItersPerTile")
+        # Every caller hands in four temps and only sTmp..sTmp+2 are written here, so a
+        # parked shift reads back into sTmp+3: PAP's next-tile setup runs this at the
+        # kernel's SGPR peak and cannot always spare another register.
+        sMagicShift = sTmp + 3 if writer.isPersistentConstantsToVgprEnabled(kernel, "MagicShiftItersPerTile") \
+                      else "MagicShiftItersPerTile"
         if skConstsInVgprs:
             module.add(VReadfirstlaneB32(dst=sgpr(sMagicNum), src=vgpr(writer.states.persistentConstVgprs["MagicNumberItersPerTile"])))
             module.add(VReadfirstlaneB32(dst=sgpr(sMagicShift), src=vgpr(writer.states.persistentConstVgprs["MagicShiftItersPerTile"])))
@@ -820,7 +825,6 @@ class StreamK(TileProcessingStrategy):
         if sMaskedShift is not None:
             writer.sgprPool.checkIn(sMaskedShift)
         writer.releasePersistentConstSgpr(sMagicNum)
-        writer.releasePersistentConstSgpr(sMagicShift)
         # sTmp+1 = tile start, sTmp+2 = tile end
         sIpt = writer.acquirePersistentConstSgpr(kernel, "ItersPerTile")
         if skConstsInVgprs:
