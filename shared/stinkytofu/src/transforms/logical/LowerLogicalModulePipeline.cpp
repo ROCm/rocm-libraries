@@ -54,50 +54,83 @@ namespace stinkytofu {
 
 namespace {
 
-// gfx1250 logical-IR migration (Step B): asm-layer port of rocisa's
-// removeDuplicateAssignment (rocisa/src/pass/graph.cpp). On the native path that
-// pass runs on the rocisa tree inside rocIsaPass, before toStinkyTofuModule; a
-// mixed-tree logical leaf is converted from rocisa eagerly at build time, before
-// rocIsaPass, so its s_mov_b32 opcodes never see that dedup and a redundant move
-// survives into the leaf. Re-running the identical algorithm here, over the whole
-// asm function once operands are concrete (after resolveSymbolicOperands above),
-// drops exactly those leftover leaf duplicates. It is idempotent on code rocisa
-// already deduplicated (native parts), so a kernel with no logical leaves is left
-// byte-identical.
-//
-// Faithful transcription of rocisa's per-sgpr-lane tracking, linearised:
-//   * a branch / call / label / s_wait resets every lane (value becomes unknown);
-//   * s_mov_b32 s[i], V -> if lane i already holds V, drop the move (replacing it
-//     with the same " (dup assign opt.)" comment line rocisa leaves when the move
-//     carried a comment); either way lane i now holds V, and (as in rocisa) the
-//     source lane of a reg-to-reg move is recorded as holding its own value;
-//   * any other instruction that writes an sgpr invalidates those lanes.
-// s_mov_b64 and every non-s_mov_b32 opcode are plain writers here, exactly as
-// rocisa classifies them (only SMovB32 is the dedup-eligible kind).
+// rocISA resets its SGPR graph for legacy _SWaitCnt / _SWaitCntVscnt, not for
+// separate load/store/DS/KM waits. A legacy wait can legalize to the same opcode
+// as a split wait, so consult the original wait data when it is available.
+bool isSgprDedupWaitBoundary(const StinkyInstruction& inst) {
+    if (!isWaitCnt(inst)) return false;
+    if (const auto* wait = inst.getModifier<SWaitCntData>()) return !wait->splitCounterWait;
+    return inst.getUnifiedOpcode() == GFX::s_waitcnt;
+}
+
+// Logical lowering is the only dedup stage on this route. Work after spelling
+// symbolic SGPRs as physical indices so it makes the same decisions for both
+// native instructions and eager leaves. Direct conversion still uses rocISA's
+// own graph pass.
 void removeDuplicateSgprAssignment(Function& func) {
-    // Value last written into each sgpr lane by an s_mov_b32; absent == unknown.
-    std::unordered_map<uint32_t, StinkyRegister> assignValue;
+    struct Assignment {
+        StinkyRegister value;
+        size_t sourceVersion;
+    };
+    std::unordered_map<uint32_t, Assignment> assignValue;
+    std::unordered_map<uint32_t, size_t> writeVersion;
+
+    auto reset = [&] {
+        assignValue.clear();
+        writeVersion.clear();
+    };
+    auto isSgpr = [](const StinkyRegister& r) {
+        return r.isRegister() && r.reg.type == RegType::S;
+    };
+    auto knownLane = [&](const StinkyRegister& r) {
+        return isSgpr(r) && r.reg.num == 1 && !r.isVirtualReg();
+    };
 
     auto invalidateLanes = [&](const StinkyRegister& r) {
-        if (!r.isRegister() || r.reg.type != RegType::S) return;
-        for (uint32_t k = 0; k < r.reg.num; ++k) assignValue.erase(r.reg.idx + k);
+        if (!isSgpr(r)) return;
+        if (r.isVirtualReg()) {
+            // Includes unresolved .set names (the all-ones index). An unknown
+            // write can clobber any tracked lane; do not delete a restore.
+            reset();
+            return;
+        }
+        for (uint32_t k = 0; k < r.reg.num; ++k) {
+            assignValue.erase(r.reg.idx + k);
+            ++writeVersion[r.reg.idx + k];
+        }
     };
 
     for (BasicBlock& bb : func) {
         for (auto it = bb.begin(); it != bb.end();) {
             auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
-            // Directives (.set / textblock / .if) carry no sgpr dataflow, matching
-            // rocisa, which records neither in its graph.
             if (inst == nullptr) {
+                // A symbolic immediate can change value after a .set. Numeric
+                // immediates and resolved register indices are not affected.
+                const auto* dir = dyn_cast<AsmDirective>(it.getNodePtr());
+                if (dir && dir->kind == AsmDirectiveKind::SET) {
+                    for (auto held = assignValue.begin(); held != assignValue.end();) {
+                        if (held->second.value.dataType == StinkyRegister::Type::LiteralString)
+                            held = assignValue.erase(held);
+                        else
+                            ++held;
+                    }
+                }
                 ++it;
                 continue;
             }
 
-            // rocisa's Reset kind: control transfer and wait barriers clear every
-            // tracked lane. (Call is added over rocisa's set purely as a safe
-            // superset -- it only ever drops a would-be removal, never adds one.)
-            if (isBranch(*inst) || isCall(*inst) || isLabel(*inst) || isWaitCnt(*inst)) {
-                assignValue.clear();
+            if (isBranch(*inst) || isCall(*inst) || isLabel(*inst) ||
+                isSgprDedupWaitBoundary(*inst)) {
+                reset();
+                ++it;
+                continue;
+            }
+
+            if (inst->getModifier<NoSgprDedupData>()) {
+                // rocISA marks all SGPR operands of a NoOpt instruction as
+                // resets, even read-only operands. Preserve the instruction.
+                for (const auto& reg : inst->getDestRegs()) invalidateLanes(reg);
+                for (const auto& reg : inst->getSrcRegs()) invalidateLanes(reg);
                 ++it;
                 continue;
             }
@@ -107,12 +140,15 @@ void removeDuplicateSgprAssignment(Function& func) {
                 // Copy operands out before any erase below invalidates `inst`.
                 const StinkyRegister dst = inst->getDestReg(0);
                 const StinkyRegister src = inst->getSrcReg(0);
-                bool erased = false;
+                const bool sgprSource = knownLane(src);
+                const size_t sourceVersion = sgprSource ? writeVersion[src.reg.idx] : 0;
+                const bool trackable =
+                    knownLane(dst) && (sgprSource || (src.isValid() && !src.isRegister()));
 
-                if (dst.isRegister() && dst.reg.type == RegType::S) {
-                    const uint32_t lane = dst.reg.idx;
-                    const auto held = assignValue.find(lane);
-                    if (held != assignValue.end() && held->second == src) {
+                if (trackable) {
+                    const auto held = assignValue.find(dst.reg.idx);
+                    if (held != assignValue.end() && held->second.value == src &&
+                        held->second.sourceVersion == sourceVersion) {
                         // Lane already holds this exact value: drop the duplicate move.
                         const CommentData* c = inst->getModifier<CommentData>();
                         if (c != nullptr && !c->comment.empty()) {
@@ -124,16 +160,18 @@ void removeDuplicateSgprAssignment(Function& func) {
                             bb.insertIR(it, dir);
                         }
                         it = bb.eraseIR(it);
-                        erased = true;
+                        if (sgprSource) assignValue[src.reg.idx] = {src, sourceVersion};
+                        continue;
                     }
-                    assignValue[lane] = src;
                 }
-                // rocisa records the source lane of a reg-to-reg move as holding
-                // its own value too; mirror it for exactness.
-                if (src.isRegister() && src.reg.type == RegType::S)
-                    for (uint32_t k = 0; k < src.reg.num; ++k) assignValue[src.reg.idx + k] = src;
-
-                if (!erased) ++it;
+                invalidateLanes(dst);
+                if (trackable) assignValue[dst.reg.idx] = {src, sourceVersion};
+                if (sgprSource) {
+                    // Track the source lane like the native graph, but only
+                    // reuse a register copy while its source has not changed.
+                    assignValue[src.reg.idx] = {src, writeVersion[src.reg.idx]};
+                }
+                ++it;
                 continue;
             }
 
@@ -278,14 +316,8 @@ void runLogicalLoweringPipeline(Function& func, const GemmTileConfig& config,
     std::vector<SymbolicOperandFix> symbolicFixes;
     resolveSymbolicOperands(func, symbolicFixes, /*resolveUnresolvedSentinel=*/true);
 
-    // gfx1250 logical-IR migration (Step B): with operands now concrete, drop the
-    // duplicate s_mov_b32 assignments a logical leaf carried in (the rocisa dedup
-    // pass could not see into the leaf). No-op on code rocisa already deduplicated,
-    // so a leaf-free kernel stays byte-identical. Runs after resolveSymbolicOperands
-    // so value comparisons see resolved indices, mirroring rocisa's pass order
-    // (convertTextVariablesToRegisters before removeDuplicateAssignment). Gated on
-    // removeDupAssign so a kernel where rocisa skips its own dedup (ActivationType
-    // =="all") is not deduplicated here either.
+    // Dedup after resolveSymbolicOperands, mirroring the native pass order.
+    // The writer defers native dedup when selecting logical lowering.
     if (removeDupAssign) removeDuplicateSgprAssignment(func);
 }
 
@@ -544,14 +576,18 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
             // Process group markers at this instruction position.
             processGroupMarkers(i, SIZE_MAX);
 
+            auto* instruction = instructions[i].get();
+            // An intrusive node can occupy only one position. Lower a reused
+            // leaf at each occurrence so its writes see the surrounding .set
+            // bindings rather than moving the first occurrence to the last.
+            if (instruction->isInList()) instruction = instruction->cloneLogical();
+
             // An instruction inside the noDsSpread group keeps that fact on its asm form (see
             // NoDsSpreadData); the group is a nested rocisa Module, not a stored range.
-            if (std::find(activeGroups.begin(), activeGroups.end(), kNoDsSpreadGroupName) !=
-                activeGroups.end()) {
-                instructions[i]->noDsSpread = true;
-            }
+            instruction->noDsSpread = std::find(activeGroups.begin(), activeGroups.end(),
+                                                kNoDsSpreadGroupName) != activeGroups.end();
             const auto instsCountBefore = currentBB->size();
-            currentBB->appendIR(static_cast<IRBase*>(instructions[i].get()));
+            currentBB->appendIR(instruction);
             if (currentBB == entryBB) {
                 asmModule->updateInstructionGroups(buildGroupPtrs(), instsCountBefore);
             }

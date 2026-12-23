@@ -179,9 +179,7 @@
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
     X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
     X(VgprMsbUnusedSlotsDontCare, bool, true)                                                      \
-    /* gfx1250 logical-IR migration: mirror rocIsaPassOption::removeDupAssign (true     */         \
-    /* except ActivationType=="all") so the Step-B dedup of leaf-carried duplicate      */         \
-    /* s_mov_b32 runs exactly when rocisa's own removeDuplicateAssignment would.        */         \
+    /* Enable SGPR dedup in logical lowering. Direct conversion uses rocISA's pass. */             \
     X(RemoveDupAssign, bool, true)
 
 namespace stinkytofu {

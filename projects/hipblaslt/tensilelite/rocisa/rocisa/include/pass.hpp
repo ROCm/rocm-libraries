@@ -34,6 +34,9 @@ namespace rocisa
         bool removeDupAssign = true;
         bool getCycles       = true;
         int  numWaves        = 0; // is used when getCycles is true
+        // Keep register resolution and graph statistics, but let logical lowering
+        // remove duplicate assignments once it can see both native ops and leaves.
+        bool deferDupAssign = false;
 
         bool doOpt() const
         {

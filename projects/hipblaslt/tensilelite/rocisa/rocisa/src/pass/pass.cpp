@@ -45,7 +45,7 @@ namespace rocisa
             auto vgprMax = kernel->totalVgprs;
             auto sgprMax = kernel->totalSgprs;
             auto graph   = resolveRegistersAndBuildGraph(kernel->body, vgprMax, sgprMax);
-            if(option.removeDupAssign)
+            if(option.removeDupAssign && !option.deferDupAssign)
             {
                 removeDuplicateAssignment(graph);
             }
@@ -91,6 +91,7 @@ void init_pass(nb::module_ m)
         .def_rw("insertDelayAlu", &rocisa::rocIsaPassOption::insertDelayAlu)
         .def_rw("removeDupFunc", &rocisa::rocIsaPassOption::removeDupFunc)
         .def_rw("removeDupAssign", &rocisa::rocIsaPassOption::removeDupAssign)
+        .def_rw("deferDupAssign", &rocisa::rocIsaPassOption::deferDupAssign)
         .def_rw("getCycles", &rocisa::rocIsaPassOption::getCycles)
         .def_rw("numWaves", &rocisa::rocIsaPassOption::numWaves);
 

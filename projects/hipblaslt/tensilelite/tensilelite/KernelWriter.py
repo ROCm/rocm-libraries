@@ -7960,20 +7960,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # recompute) can access both A and B outside their own call context.
     self.tPA = tensorParametersA
     self.tPB = tensorParametersB
-    # logical-IR migration (Phase 4): remapMXScaleInterleave's register rewrite is
-    # now ported to a StinkyTofu asm-layer pass (remapMxScaleInterleaveSymbols, fed
-    # the MxScaleInterleavePlan built in getSourceFileString), so a mxsInterleave
-    # kernel no longer has to stay pure rocisa -- its leaves are remapped after
-    # conversion exactly like the lazy path. Clear any stale disable from a prior
-    # kernel, BUT force-disable the logical flip when this build will not lower via
-    # logical IR (StinkyTofuLowerViaLogicalIR=False): the eager leaf flip (ir.py,
-    # trial-gated) and the converter choice are otherwise two independent gates, and
-    # emitting leaves that the direct rocisa->asm converter cannot lower would
-    # silently drop them. Tying the flip to LowerViaLogicalIR -- trial-on only means
-    # something when we actually lower -- makes the mismatch impossible: the flip is
-    # a no-op when not lowering, so the direct converter only ever sees pure rocisa.
-    _set_kernel_logical_disabled(
-        not bool(globalParameters.get("StinkyTofuLowerViaLogicalIR", True)))
+    # Use the same effective option for leaf creation, dedup ownership, and conversion.
+    stinky_overrides = applyStinkyTofuOverrides(
+        {}, globalParameters.get("StinkyTofuModuleOptions") or {},
+        kernel.get("_StinkyTofuParameters") or {})
+    stinky_opt_level = kernel.get("_StinkyTofuOptLevel")
+    stinky_supported = (stinky_opt_level is not None
+                        and rocisa.isSupportedByStinkyTofu(self.states.version))
+    lower_via_logical_ir = bool(stinky_overrides.get(
+        "LowerViaLogicalIR", globalParameters.get("StinkyTofuLowerViaLogicalIR", True)))
+    _set_kernel_logical_disabled(not (stinky_supported and lower_via_logical_ir))
     expand = kernel["ExpandPointerSwap"]
     self.dontAppendCode = False
     self._mx2dSplatGen = {}
@@ -8789,6 +8785,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if kernel["ProblemType"]["ActivationType"] == "all":
       ripo.removeDupAssign = False
+    run_stinky = stinky_supported and self.states.overflowedResources == 0
+    # Both lazy and eager logical lowering dedup the complete stream once.
+    # Keep rocISA's register resolution and statistics. The direct/rocISA-only
+    # paths still use the native dedup.
+    ripo.deferDupAssign = run_stinky and lower_via_logical_ir
     if self.states.archCaps["HasSchedMode"]:
       ripo.insertDelayAlu = True
       # logical-IR migration: delay-alu insertion is owned by StinkyTofu's lowering
@@ -8835,14 +8836,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Initialize stModule as None (will be set for supported architectures)
     stModule = None
 
-    # A code recorded by now is final: the resolver runs only when it is 0.
-    rejected = self.states.overflowedResources != 0
-
     # Run StinkyTofu conversion for supported architectures
     t0_start = time.perf_counter()
-    stinky_opt_level = kernel.get("_StinkyTofuOptLevel")
-    if not rejected and stinky_opt_level is not None \
-       and rocisa.isSupportedByStinkyTofu(self.states.version):
+    if run_stinky:
       print2(f"StinkyTofu: Converting kernel to stinkytofu IR for gfx{self.states.version[0]}{self.states.version[1]}{self.states.version[2]}...")
 
       moduleKernelBody.body.setParent()
@@ -8867,16 +8863,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                 or not globalParameters.get("DisableSTWaitCnt", True))
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
-                               # gfx1250 logical-IR migration: forward the same removeDupAssign
-                               # verdict rocIsaPass uses (above) so StinkyTofu's Step-B dedup of
-                               # leaf-carried duplicate s_mov_b32 runs exactly when the native
-                               # rocisa removeDuplicateAssignment would, and is skipped in lockstep
-                               # for ActivationType=="all".
+                               # Keep the activation policy when lowering owns SGPR dedup.
                                "RemoveDupAssign": bool(ripo.removeDupAssign),
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.
                                # import rocisa stays the native module; only this
                                # conversion target changes.
-                               "LowerViaLogicalIR": bool(globalParameters.get("StinkyTofuLowerViaLogicalIR", True)),
+                               "LowerViaLogicalIR": lower_via_logical_ir,
                                # gfx1250 v0/v1 share ISA (12,5,0); this build-wide name (empty unless a
                                # colliding stepping is targeted) tells StinkyTofu which cost table to use.
                                "ArchName": str(globalParameters.get("StinkyTofuArchName") or ""),
@@ -9029,9 +9021,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                    for tc in ("A", "B") for (bi, iui) in mxsPlan["blocks"][tc]]
         stinky_module_options["MxScaleInterleavePlan"] = ";".join(entries)
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
-      applyStinkyTofuOverrides(stinky_module_options,
-                               globalParameters.get("StinkyTofuModuleOptions") or {},
-                               kernel.get("_StinkyTofuParameters") or {})
+      stinky_module_options.update(stinky_overrides)
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only

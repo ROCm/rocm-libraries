@@ -105,7 +105,8 @@ class LogicalInstruction : public IRBase {
     std::optional<True16Modifiers> true16;          ///< True16 (.l/.h half-select) modifier
     std::optional<std::vector<int>> memtoken;  ///< Memory token IDs for LDS dependency tracking
     std::optional<std::array<int, 7>>
-        swaitcnt;  ///< {vlcnt,vscnt,dlcnt,dscnt,kmcnt,maxLgkmcnt,maxVmcnt}
+        swaitcnt;                   ///< {vlcnt,vscnt,dlcnt,dscnt,kmcnt,maxLgkmcnt,maxVmcnt}
+    bool splitCounterWait = false;  ///< Separate counter wait at rocISA dedup time
     std::optional<SDelayAluData>
         sdelayalu;  ///< s_delay_alu data (instid0/instskip/instid1) carried from the adaptor
     std::optional<std::string>
@@ -116,7 +117,8 @@ class LogicalInstruction : public IRBase {
                       ///< analysis only, not CFG edges) -- mirrors rocisa SSwapPCB64::calleeFuncs
     std::optional<GirActionData>
         giraction;  ///< Complete finalized GIR action facts carried through logical lowering
-    bool noDsSpread = false;  ///< Inside kNoDsSpreadGroupName: lowered with NoDsSpreadData
+    bool noDsSpread = false;   ///< Inside kNoDsSpreadGroupName: lowered with NoDsSpreadData
+    bool noSgprDedup = false;  ///< The containing rocISA module is NoOpt
 
     /// LLVM-style casting support
     static bool classof(const IRBase* ir) {
@@ -391,6 +393,7 @@ class LogicalInstruction : public IRBase {
         copy->dests = dests;
         copy->srcs = srcs;
         copy->comment = comment;
+        copy->hexExpCoeff = hexExpCoeff;
         copy->dpp = dpp;
         copy->sdwa = sdwa;
         copy->ds = ds;
@@ -404,10 +407,13 @@ class LogicalInstruction : public IRBase {
         copy->true16 = true16;
         copy->memtoken = memtoken;
         copy->swaitcnt = swaitcnt;
+        copy->splitCounterWait = splitCounterWait;
         copy->sdelayalu = sdelayalu;
         copy->longBranchLabel = longBranchLabel;
         copy->callTargets = callTargets;
         copy->giraction = giraction;
+        copy->noDsSpread = noDsSpread;
+        copy->noSgprDedup = noSgprDedup;
         copy->setSpecialData(cloneSpecialData());
         return copy;
     }

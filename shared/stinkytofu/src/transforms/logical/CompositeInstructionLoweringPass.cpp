@@ -115,6 +115,7 @@ class CompositeInstructionLoweringPassImpl : public Pass {
                     if (expanded[0] != logicalInst) {
                         // Insert expanded instructions before the composite
                         for (auto* expandedInst : expanded) {
+                            expandedInst->noSgprDedup = logicalInst->noSgprDedup;
                             bb.insertIR(it, static_cast<IRBase*>(expandedInst));
                         }
 

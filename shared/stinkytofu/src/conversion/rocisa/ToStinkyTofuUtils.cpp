@@ -1635,6 +1635,11 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
         counts[1] = wait->vscnt;
         counts[3] = wait->dscnt;
         counts[4] = wait->kmcnt;
+        // Native dedup sees SWaitCnt after setupInstructions(). Eager leaves
+        // still carry the composite, so use the same counter capability here.
+        logical->splitCounterWait = !asmCap(asmCaps, "SeparateVscnt") &&
+                                    asmCap(asmCaps, "SeparateVMcnt") &&
+                                    asmCap(asmCaps, "SeparateLGKMcnt");
         hasWait = true;
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitCnt*>(inst)) {
         counts[2] = wait->getLgkmcnt();
@@ -1643,13 +1648,16 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitLoadcnt*>(inst)) {
         const int cap = asmCap(asmCaps, "MaxLoadcnt");
         counts[0] = cap > 0 ? std::min(wait->getLoadcnt(), cap) : wait->getLoadcnt();
+        logical->splitCounterWait = true;
         hasWait = true;
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitDscnt*>(inst)) {
         const int cap = asmCap(asmCaps, "MaxDscnt");
         counts[3] = cap > 0 ? std::min(wait->getDscnt(), cap) : wait->getDscnt();
+        logical->splitCounterWait = true;
         hasWait = true;
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitKMcnt*>(inst)) {
         counts[4] = wait->getKmcnt();
+        logical->splitCounterWait = true;
         hasWait = true;
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitCntVscnt*>(inst)) {
         counts[1] = wait->getVscnt();
@@ -1657,6 +1665,7 @@ void applyLogicalPayload(LogicalInstruction* logical, const rocisa::Instruction*
     } else if (const auto* wait = dynamic_cast<const rocisa::_SWaitStorecnt*>(inst)) {
         // gfx12 legalizeWaitCnt emits s_wait_storecnt from the vscnt slot.
         counts[1] = wait->getStorecnt();
+        logical->splitCounterWait = true;
         hasWait = true;
     }
     if (hasWait) logical->swaitcnt = counts;
@@ -1818,7 +1827,8 @@ struct LogicalLowerCtx {
     int64_t* actionTags = nullptr;
 };
 
-void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx);
+void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx,
+                       bool noSgprDedup);
 
 void appendLogicalModule(PyLogicalModule& lm, const rocisa::Module& module, bool root,
                          const LogicalLowerCtx& ctx) {
@@ -1848,7 +1858,7 @@ void appendLogicalModule(PyLogicalModule& lm, const rocisa::Module& module, bool
             lm.addTextBlock("");
         }
         if (hasPgr && i == pgrStart) lm.beginGroup("loopWithPrefetch");
-        appendLogicalItem(lm, module.itemList[i].get(), ctx);
+        appendLogicalItem(lm, module.itemList[i].get(), ctx, module.isNoOpt());
         if (hasPgr && i == loopBody) lm.endGroup("loopWithPrefetch");
         if (hasEpi && i == epiEnd) {
             lm.addTextBlock("");
@@ -1857,7 +1867,8 @@ void appendLogicalModule(PyLogicalModule& lm, const rocisa::Module& module, bool
     }
 }
 
-void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx) {
+void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const LogicalLowerCtx& ctx,
+                       bool noSgprDedup) {
     if (const auto* text = dynamic_cast<const rocisa::TextBlock*>(item)) {
         lm.addTextBlock(text->text);
         return;
@@ -1916,7 +1927,13 @@ void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const Logi
     // in LowerLogicalModulePipeline fills in the stream-correct index before any
     // consumer (e.g. SetMatrixReusePass) keys on it.
     if (const auto* leaf = dynamic_cast<const rocisa::LogicalLeaf*>(item)) {
-        lm.add(leaf->logical());
+        auto logical = leaf->logical();
+        if (noSgprDedup) {
+            // NoOpt is a property of this occurrence, not of the source leaf.
+            logical = makeLogicalInstructionShared(logical->cloneLogical());
+            logical->noSgprDedup = true;
+        }
+        lm.add(std::move(logical));
         return;
     }
     const auto* inst = dynamic_cast<const rocisa::Instruction*>(item);
@@ -1924,7 +1941,9 @@ void appendLogicalItem(PyLogicalModule& lm, const rocisa::Item* item, const Logi
         throw std::runtime_error("rocisa item has no logical-IR form: " + item->toString());
     }
     if (ctx.actionTags != nullptr && inst->getGirActionData()) ++*ctx.actionTags;
-    lm.add(createLogicalFromRocisa(*inst, ctx.asmCaps, ctx.hasVgprMsb, ctx.archId));
+    auto logical = createLogicalFromRocisa(*inst, ctx.asmCaps, ctx.hasVgprMsb, ctx.archId);
+    logical->noSgprDedup = noSgprDedup;
+    lm.add(std::move(logical));
 }
 
 std::shared_ptr<StinkyAsmModule> lowerRocisaModuleViaLogical(

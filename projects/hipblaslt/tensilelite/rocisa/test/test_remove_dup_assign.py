@@ -5,17 +5,32 @@ import pytest
 
 import rocisa
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
-from rocisa.code import KernelBody, Label, LogicalLeaf, Module, RegSet, TextBlock, ValueSet
+from rocisa.code import (
+    KernelBody,
+    Label,
+    LogicalLeaf,
+    Module,
+    RegSet,
+    SignatureBase,
+    TextBlock,
+    ValueSet,
+)
 from rocisa.container import Holder, mgpr, sgpr, vgpr
 from rocisa.instruction import (
     SAddU32,
     SBranch,
+    SEndpgm,
     SMovB32,
     SMovB64,
     SNop,
+    SWaitCnt,
     VMovB32,
     _SWaitCnt,
     _SWaitCntVscnt,
+    _SWaitDscnt,
+    _SWaitKMcnt,
+    _SWaitLoadcnt,
+    _SWaitStorecnt,
 )
 
 # Only already-lowered instructions here: the pass lowers composites such as
@@ -24,7 +39,7 @@ from rocisa.instruction import (
 # whatever an earlier test in the process left behind.
 
 
-def _run(*items, totalSgprs=16, totalVgprs=8):
+def _run(*items, totalSgprs=16, totalVgprs=8, deferDupAssign=False):
     body = Module("body")
     for item in items:
         body.add(item)
@@ -36,6 +51,8 @@ def _run(*items, totalSgprs=16, totalVgprs=8):
     options.insertDelayAlu = False
     options.removeDupFunc = False
     options.removeDupAssign = True
+    if deferDupAssign:
+        options.deferDupAssign = True
     options.getCycles = False
     result = rocIsaPass(kernel, options)
     return body, result
@@ -276,3 +293,137 @@ def test_unresolved_sgpr_write_by_a_logical_leaf_resets_tracking(_gfx1250_isa, r
     body, _ = _run(*items)
 
     assert body.items() == items
+
+
+def _emit(body, *, lower_via_logical=True, remove_dup_assign=True):
+    body.add(SEndpgm())
+    body.setParent()
+    signature = SignatureBase(
+        kernelName="sgpr_dedup", kernArgsVersion=1, codeObjectVersion="4",
+        groupSegmentSize=0, sgprWorkGroup=(1, 1, 0), vgprWorkItem=0,
+        flatWorkGroupSize=32, numSgprPreload=0,
+    )
+    module = rocisa.toStinkyTofuModule(
+        body, _F3_ISA, "sgpr_dedup", signature=signature,
+        options={"OptLevel": 0, "wavefrontSize": 32, "LowerViaLogicalIR": lower_via_logical,
+                 "RemoveDupAssign": remove_dup_assign},
+    )
+    return module.emitAssembly()
+
+
+def _moves(assembly):
+    return [line.split("//", 1)[0].strip() for line in assembly.splitlines()
+            if line.lstrip().startswith("s_mov_b32 ")]
+
+
+@pytest.mark.parametrize(
+    "wait, keep_duplicate",
+    [
+        pytest.param(lambda: _SWaitLoadcnt(loadcnt=0), False, id="split-load"),
+        pytest.param(lambda: _SWaitStorecnt(storecnt=0), False, id="split-store"),
+        pytest.param(lambda: _SWaitDscnt(dscnt=0), False, id="split-ds"),
+        pytest.param(lambda: _SWaitKMcnt(kmcnt=0), False, id="split-km"),
+        pytest.param(lambda: SWaitCnt(vlcnt=0), False, id="composite"),
+        pytest.param(lambda: _SWaitCnt(vmcnt=0), True, id="legacy-load"),
+        pytest.param(lambda: _SWaitCntVscnt(vscnt=0), True, id="legacy-store"),
+    ],
+)
+def test_logical_dedup_matches_native_wait_boundaries(_gfx1250_isa, wait, keep_duplicate):
+    # On gfx1250, the legacy and split counter waits can emit the same
+    # mnemonic. Test both representations, not just the printed wait.
+    def move():
+        return SMovB32(sgpr(8), 7)
+
+    native, _ = _run(move(), wait(), move())
+    expected = _emit(native, remove_dup_assign=False)
+
+    for eager in (False, True):
+        body = Module("body")
+        for inst in (move(), wait(), move()):
+            body.add(_make_leaf(inst) if eager else inst)
+        actual = _emit(body)
+        assert _moves(actual) == _moves(expected)
+        assert len(_moves(actual)) == (2 if keep_duplicate else 1)
+
+
+def test_defer_dedup_preserves_native_register_analysis(_gfx1250_isa):
+    def kernel_items():
+        return [
+            RegSet("v", "vgprTmp", 5),
+            VMovB32(vgpr("Tmp"), 0),
+            SMovB32(sgpr(8), 1),
+            SMovB32(sgpr(8), 1),
+        ]
+
+    native, native_result = _run(*kernel_items())
+    deferred, deferred_result = _run(*kernel_items(), deferDupAssign=True)
+    assert _names(native) == ["RegSet", "VMovB32", "SMovB32"]
+    assert _names(deferred) == ["RegSet", "VMovB32", "SMovB32", "SMovB32"]
+    assert native_result.maxVgpr == deferred_result.maxVgpr == 6
+    assert _moves(_emit(native, lower_via_logical=False)) == _moves(_emit(deferred))
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_logical_dedup_honors_remove_dup_assign(_gfx1250_isa, removed):
+    body, _ = _run(SMovB32(sgpr(8), 7), SMovB32(sgpr(8), 7), deferDupAssign=True)
+    assert len(_moves(_emit(body, remove_dup_assign=removed))) == (1 if removed else 2)
+
+
+@pytest.mark.parametrize("kind", ["numeric", "set", "holder", "unresolved"])
+def test_logical_dedup_keeps_restore_after_leaf_clobber(_gfx1250_isa, kind):
+    bindings = []
+    if kind == "holder":
+        dst = sgpr(Holder(idx=1))
+        dst.setResolveBase(7)
+    elif kind == "set":
+        bindings = [RegSet("s", "sgprBase", 7), RegSet("s", "sgprTmp", "sgprBase", 1)]
+        dst = sgpr("Tmp")
+    elif kind == "unresolved":
+        bindings = [ValueSet("sgprTmp", "UNDEF", format=-1)]
+        dst = sgpr("Tmp")
+    else:
+        dst = sgpr(8)
+    restore = SMovB32(sgpr(8), 1)
+    body, _ = _run(
+        *bindings, SMovB32(sgpr(8), 1), SMovB32(sgpr(1), 7),
+        _make_leaf(SMovB32(dst, 2)), _SWaitLoadcnt(loadcnt=0), restore,
+        SMovB32(sgpr(1), 7), deferDupAssign=True,
+    )
+    moves = _moves(_emit(body))
+    assert moves.count("s_mov_b32 s8, 1") == 2
+    assert moves.count("s_mov_b32 s1, 7") == (2 if kind == "unresolved" else 1)
+
+
+def test_logical_dedup_resolves_reused_leaf_at_each_set_binding(_gfx1250_isa):
+    leaf = _make_leaf(SMovB64(sgpr("Tmp+1", 2), 0))
+
+    def moves():
+        return [SMovB32(sgpr(i), 1) for i in range(8, 12)]
+
+    body, _ = _run(
+        RegSet("s", "sgprBase", 5, 1), RegSet("s", "sgprTmp", "sgprBase", 1), *moves(),
+        leaf, *moves(), RegSet("s", "sgprBase", 7, 1), leaf, *moves(), deferDupAssign=True,
+    )
+    asm = _emit(body)
+    assert sum(line.lstrip().startswith("s_mov_b64 ") for line in asm.splitlines()) == 2
+    for i in range(8, 12):
+        assert _moves(asm).count(f"s_mov_b32 s{i}, 1") == 2
+
+
+@pytest.mark.parametrize("eager", [False, True])
+def test_logical_dedup_honors_no_opt_module(_gfx1250_isa, eager):
+    no_opt = Module("no_opt")
+    no_opt.setNoOpt(True)
+    move = SMovB32(sgpr(8), 7)
+    no_opt.add(_make_leaf(move) if eager else move)
+    body, _ = _run(SMovB32(sgpr(8), 7), no_opt, SMovB32(sgpr(8), 7), deferDupAssign=True)
+    assert _moves(_emit(body)).count("s_mov_b32 s8, 7") == 3
+
+
+def test_logical_dedup_does_not_reuse_a_stale_sgpr_copy(_gfx1250_isa):
+    body, _ = _run(
+        SMovB32(sgpr(8), sgpr(9)), _make_leaf(SAddU32(sgpr(9), sgpr(9), 1)),
+        _SWaitLoadcnt(loadcnt=0), SMovB32(sgpr(8), sgpr(9)), SMovB32(sgpr(8), sgpr(9)),
+        deferDupAssign=True,
+    )
+    assert _moves(_emit(body)).count("s_mov_b32 s8, s9") == 2

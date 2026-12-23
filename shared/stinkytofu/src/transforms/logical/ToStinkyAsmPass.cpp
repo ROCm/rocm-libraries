@@ -471,6 +471,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
         asmInst->addModifier<MemTokenData>(MemTokenData{irInst->memtoken.value()});
     }
     if (irInst->noDsSpread) asmInst->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+    if (irInst->noSgprDedup) asmInst->addModifier<NoSgprDedupData>(NoSgprDedupData{});
     if (irInst->longBranchLabel.has_value()) {
         // s_setpc_b64 long-branches jump to a compile-time-known label via a
         // computed address (register operand only, no label operand). Attach the
@@ -514,7 +515,9 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
         // lgkmcnt/vmcnt only when a max is present. Typed loadcnt/dscnt are
         // already clamped to MaxLoadcnt/MaxDscnt before they arrive here.
         const auto& w = irInst->swaitcnt.value();
-        asmInst->addModifier<SWaitCntData>(SWaitCntData{w[0], w[1], w[2], w[3], w[4], w[5], w[6]});
+        SWaitCntData wait{w[0], w[1], w[2], w[3], w[4], w[5], w[6]};
+        wait.splitCounterWait = irInst->splitCounterWait;
+        asmInst->addModifier<SWaitCntData>(wait);
     }
     if (irInst->sdelayalu.has_value()) {
         // s_delay_alu data carried from the adaptor's SDelayAlu shim. The
