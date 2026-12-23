@@ -32,10 +32,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphContentKey.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/RankingMetric.hpp>
 #include <hipdnn_plugin_sdk/ingestor/BenchmarkPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
@@ -109,9 +111,10 @@ struct IngestorSettings
     KnobFilter knobFilter;
     bool benchmarkingEnabled = false;
     std::optional<int64_t> workspaceLimit;
-    /// How many of the best-ranked knob-filtered candidates buildPlan() considers; unset
-    /// considers all of them. Applied with benchmarking on or off, so a record benchmarked
-    /// under a limit covers the same candidates a later build under it walks.
+    /// How many of the best-ranked knob-filtered candidates buildPlan() (or, for a slotted
+    /// engine, slotCandidates()'s ranked path) considers; unset considers all of them.
+    /// Applied with benchmarking on or off, so a record benchmarked under a limit covers
+    /// the same candidates a later build under it walks.
     std::optional<size_t> shortlistLimit;
 };
 
@@ -1150,7 +1153,7 @@ private:
     /// Only consulted when @p shortlistLimit is set: without a limit, a record that
     /// covers the request is already reflected in the catalog's own measuredRecord
     /// (sortedCatalog/measuredCatalog), and one that does not cover it is ignored rather
-    /// than partially trusted -- see WinnerCache.hpp's recordCovers.
+    /// than partially trusted -- see WinnerCache.hpp's orderIfFullyCovered.
     std::optional<WinnerRecord>
         perGraphRecordOrderingShortlist(const std::vector<const KernelDefinition*>& filtered,
                                         const std::optional<size_t>& shortlistLimit,
@@ -1390,6 +1393,13 @@ private:
                             + std::to_string(selection.alignedSharedBytes) + " bytes)");
                 }
             }
+            // Only the ranked path feeds plan selection (buildSlottedPlan, predictSlotted):
+            // getMaxWorkspaceSize calls this unranked and must keep reporting the largest
+            // scratch any surviving kernel could need, not just the top-`limit` ranked ones.
+            if(ranked)
+            {
+                applyShortlistLimit(kept, settings.shortlistLimit);
+            }
             if(slot == 0)
             {
                 selection.bound = std::move(catalog.bound);
@@ -1481,6 +1491,20 @@ private:
         return stages;
     }
 
+    std::shared_ptr<const std::vector<uint8_t>> graphForSlotSerialization(const IGraph& graph) const
+    {
+        if(!_engine.retainGraphForSlotSerialization)
+        {
+            return {};
+        }
+        const auto bytes = graph.bytes();
+        if(bytes.data == nullptr || bytes.size == 0)
+        {
+            return {};
+        }
+        return std::make_shared<const std::vector<uint8_t>>(bytes.data, bytes.data + bytes.size);
+    }
+
     void buildSlottedPlan(const IGraph& opGraph,
                           const MatchContext& context,
                           const IngestorSettings& settings,
@@ -1492,14 +1516,17 @@ private:
         {
             return;
         }
-        executionContext.setPlan(std::make_unique<SlotProgramPlan<THandle>>(
-            buildSlotStages(context, selection), selection.alignedSharedBytes));
+        executionContext.setPlan(
+            std::make_unique<SlotProgramPlan<THandle>>(buildSlotStages(context, selection),
+                                                       selection.alignedSharedBytes,
+                                                       graphForSlotSerialization(opGraph)));
     }
 
     /// Plans the benchmark of a slotted engine's program (RFC 0021 §7) when one is due: some
     /// slot's catalog is not covered by a winner record, or the program record is not valid.
-    /// While a knob filter or workspace limit is active only an uncovered slot makes it due, and
-    /// nothing is recorded, since the records would describe a narrowed catalog.
+    /// While a knob filter, workspace limit or shortlist limit is active only an uncovered slot
+    /// makes it due, and nothing is recorded, since the records would describe a narrowed
+    /// catalog.
     /// @return false, leaving @p executionContext untouched, when nothing needs measuring.
     bool setSlotProgramBenchmark(const IGraph& opGraph,
                                  const MatchContext& context,
@@ -1507,7 +1534,8 @@ private:
                                  const SlotCandidates& selection,
                                  TContext& executionContext) const
     {
-        const bool narrowed = !settings.knobFilter.empty() || settings.workspaceLimit.has_value();
+        const bool narrowed = !settings.knobFilter.empty() || settings.workspaceLimit.has_value()
+                              || settings.shortlistLimit.has_value();
         const WinnerKey baseKey{
             hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphContentKey{opGraph},
             DeviceKey{context.deviceProperties}};
@@ -1582,8 +1610,8 @@ private:
         HIPDNN_PLUGIN_LOG_INFO("ingestor: engine '"
                                << _engine.name << "' will benchmark its slot program: "
                                << timedKernels << " kernel(s) in uncovered slot(s)"
-                               << (narrowed ? "; a knob filter or workspace limit is active, "
-                                              "so no records will be written"
+                               << (narrowed ? "; a knob filter, workspace limit or shortlist "
+                                              "limit is active, so no records will be written"
                                             : ""));
 
         typename SlotProgramBenchmark<THandle>::RecordFn record;
@@ -1613,7 +1641,8 @@ private:
                                                             _timer,
                                                             std::move(record),
                                                             detail::toHex(baseKey.graph.hash()),
-                                                            detail::toHex(baseKey.device.hash())));
+                                                            detail::toHex(baseKey.device.hash()),
+                                                            graphForSlotSerialization(opGraph)));
         return true;
     }
 
@@ -1662,7 +1691,7 @@ private:
         {
             const auto& name = field.first;
             const auto value = field.second;
-            auto existing
+            const auto existing
                 = std::find_if(exact->knobs.begin(), exact->knobs.end(), [&](const auto& setting) {
                       return setting->knob_id == name;
                   });
@@ -1715,6 +1744,8 @@ private:
         }
         page.problem_features = problem.dump();
         page.device_features = device.dump();
+        // The revision these features were computed at, so catalog rows record it.
+        page.feature_semantics_revision = heuristics::FEATURE_SEMANTICS_REVISION;
     }
 
     /// A slotted engine's enumeration (RFC 0021 §5): every combination of per-slot kernels, in

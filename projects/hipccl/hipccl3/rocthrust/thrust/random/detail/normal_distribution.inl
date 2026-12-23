@@ -29,16 +29,14 @@
 #include <thrust/random/normal_distribution.h>
 #include <thrust/random/uniform_real_distribution.h>
 
+#include _THRUST_STD_INCLUDE(cstdint)
 // Use rocprim::numeric_limits if thrust/detail/type_traits.h uses rocprim::arithmetic
 #include _THRUST_STD_INCLUDE(limits)
-
-#include <cstdint>
 
 THRUST_NAMESPACE_BEGIN
 
 namespace random
 {
-
 template <typename RealType>
 THRUST_HOST_DEVICE normal_distribution<RealType>::normal_distribution(RealType a, RealType b)
     : super_t()
@@ -185,7 +183,6 @@ std::basic_istream<CharT, Traits>& operator>>(std::basic_istream<CharT, Traits>&
 {
   return thrust::random::detail::random_core_access::stream_in(is, d);
 }
-
 } // namespace random
 
 THRUST_NAMESPACE_END

@@ -719,31 +719,18 @@ TYPED_TEST(matrix_csr, replace_column_vector)
         expect_same(csr_of(*A), from_dense(ref.n, ref.n, D));
     };
 
-    auto checks = [&] {
-        // Rows 1 and 3 hold column 2 and lose it, row 2 keeps it with a new value
-        std::vector<T> column(ref.n, T(0));
-        column[2] = 70;
-        {
-            SCOPED_TRACE("removed and replaced entries");
-            expect_replaced(column);
-        }
-
-        KNOWN_BUG("inserting an entry drops the next entry of its row");
-
-        // Row 4 does not hold column 2 and gains it before its column 3
-        column[4] = 90;
-        SCOPED_TRACE("an inserted entry");
-        expect_replaced(column);
-    };
-
-    if(TypeParam::backend == Backend::Accelerator)
+    // Rows 1 and 3 hold column 2 and lose it, row 2 keeps it with a new value
+    std::vector<T> column(ref.n, T(0));
+    column[2] = 70;
     {
-        KNOWN_BUG("the scan does not write the last row offset, so a garbage nnz leads to an "
-                  "illegal memory access that ends the process");
-        expect_in_child(checks);
-        return;
+        SCOPED_TRACE("removed and replaced entries");
+        expect_replaced(column);
     }
-    checks();
+
+    // Row 4 does not hold column 2 and gains it before its column 3
+    column[4] = 90;
+    SCOPED_TRACE("an inserted entry");
+    expect_replaced(column);
 }
 
 TYPED_TEST(matrix_csr, replace_row_vector)
@@ -789,42 +776,88 @@ TYPED_TEST(matrix_csr, lu_solve)
         values_of(*out), upper_solve(D, ref.n, lower_solve(D, ref.n, b, true), false), tol<T>());
 }
 
-// The matrix is the lower triangle L of L L^T, with the diagonal last in each row
-TYPED_TEST(matrix_csr, ll_solve)
+// Both factors have rows longer than a 64-wide wavefront, so that the device solves walk
+// each row in more than one pass on wave32 and wave64. The off-diagonals do not decay with
+// the distance from the diagonal, so that the entries of a row beyond its first 64 change
+// the result by far more than the float tolerance.
+TYPED_TEST(matrix_csr, lu_solve_of_factors_with_long_rows)
 {
-    using T                = typename TypeParam::value_type;
-    const Csr<T>         L = filtered(spd<T>(8), [](int i, int j, T) { return j <= i; });
-    const std::vector<T> b = rhs<T>(L.n);
-    const std::vector<T> D = dense(L);
+    using T              = typename TypeParam::value_type;
+    const int n          = 200;
+    const int half_width = 80;
 
-    std::vector<T> Lt(D.size());
-    std::vector<T> inv_diag(L.n);
-    for(int i = 0; i < L.n; ++i)
+    Csr<T> ref(n);
+    for(int i = 0; i < n; ++i)
     {
-        inv_diag[i] = T(1) / D[i * L.n + i];
-        for(int j = 0; j < L.n; ++j)
+        for(int j = std::max(0, i - half_width); j <= std::min(n - 1, i + half_width); ++j)
         {
-            Lt[j * L.n + i] = D[i * L.n + j];
+            const double off
+                = j < i ? 0.002 * (1 + (i + 2 * j) % 7) : 0.003 * (1 + (2 * i + j) % 5);
+            ref.add(j, static_cast<T>(i == j ? 2.0 : off));
         }
+        ref.end_row();
     }
-    const std::vector<T> expected = upper_solve(Lt, L.n, lower_solve(D, L.n, b, false), false);
+    const std::vector<T> b = rhs<T>(n);
+    const std::vector<T> D = dense(ref);
 
-    auto A = this->make(L);
+    auto A = this->make(ref);
     ASSERT_NE(A, nullptr);
     auto in  = make_vector(TypeParam::backend, b);
-    auto inv = make_vector(TypeParam::backend, inv_diag);
+    auto out = make_vector(TypeParam::backend, std::vector<T>(n, T(-7)));
 
-    A->LLAnalyse();
+    A->LUAnalyse();
+    ASSERT_TRUE(A->LUSolve(*in, out.get()));
+    A->LUAnalyseClear();
 
-    auto out = make_vector(TypeParam::backend, std::vector<T>(L.n, T(0)));
-    ASSERT_TRUE(A->LLSolve(*in, out.get()));
-    expect_near(values_of(*out), expected, tol<T>());
+    expect_near(values_of(*out), upper_solve(D, n, lower_solve(D, n, b, true), false), tol<T>());
+}
 
-    auto out_inv = make_vector(TypeParam::backend, std::vector<T>(L.n, T(0)));
-    ASSERT_TRUE(A->LLSolve(*in, *inv, out_inv.get()));
-    expect_near(values_of(*out_inv), expected, tol<T>());
+// The matrix is the lower triangle L of L L^T, with the diagonal last in each row. The
+// lower triangle of a 10 x 10 five-point Laplacian has 100 rows with entries ten columns
+// before the diagonal, and is large enough that the HIP analysis of the L^T solve needs a
+// larger rocSPARSE buffer than the analysis of the L solve.
+TYPED_TEST(matrix_csr, ll_solve)
+{
+    using T             = typename TypeParam::value_type;
+    const auto   lower  = [](int i, int j, T) { return j <= i; };
+    const Csr<T> spd8   = filtered(spd<T>(8), lower);
+    const Csr<T> grid10 = filtered(grid<T>(10, 10, 1.0, 1.0, true), lower);
+    for(const Csr<T>* L : {&spd8, &grid10})
+    {
+        SCOPED_TRACE("n " + std::to_string(L->n));
+        const std::vector<T> b = rhs<T>(L->n);
+        const std::vector<T> D = dense(*L);
 
-    A->LLAnalyseClear();
+        std::vector<T> Lt(D.size());
+        std::vector<T> inv_diag(L->n);
+        for(int i = 0; i < L->n; ++i)
+        {
+            inv_diag[i] = T(1) / D[i * L->n + i];
+            for(int j = 0; j < L->n; ++j)
+            {
+                Lt[j * L->n + i] = D[i * L->n + j];
+            }
+        }
+        const std::vector<T> expected
+            = upper_solve(Lt, L->n, lower_solve(D, L->n, b, false), false);
+
+        auto A = this->make(*L);
+        ASSERT_NE(A, nullptr);
+        auto in  = make_vector(TypeParam::backend, b);
+        auto inv = make_vector(TypeParam::backend, inv_diag);
+
+        A->LLAnalyse();
+
+        auto out = make_vector(TypeParam::backend, std::vector<T>(L->n, T(0)));
+        ASSERT_TRUE(A->LLSolve(*in, out.get()));
+        expect_near(values_of(*out), expected, tol<T>());
+
+        auto out_inv = make_vector(TypeParam::backend, std::vector<T>(L->n, T(0)));
+        ASSERT_TRUE(A->LLSolve(*in, *inv, out_inv.get()));
+        expect_near(values_of(*out_inv), expected, tol<T>());
+
+        A->LLAnalyseClear();
+    }
 }
 
 // Only the triangle of the solve is read from the full matrix
@@ -897,6 +930,133 @@ TYPED_TEST(matrix_csr, iterative_triangular_solves)
     }
 }
 
+// The iterative L and U analyses of one matrix are alive together, in either order. A
+// unit diagonal needs a smaller buffer, so a second analysis may have to grow it. On HIP,
+// only the assert of a Debug build sees a buffer that was not grown: at 8 rows the
+// overrun stays inside the allocation.
+TYPED_TEST(matrix_csr, iterative_l_and_u_analyses_of_one_matrix_keep_their_solves)
+{
+    using T                  = typename TypeParam::value_type;
+    const int            it  = 100;
+    const Csr<T>         ref = dominant<T>(8);
+    const std::vector<T> b   = rhs<T>(ref.n);
+    const std::vector<T> D   = dense(ref);
+
+    auto A = this->make(ref);
+    ASSERT_NE(A, nullptr);
+    auto in = make_vector(TypeParam::backend, b);
+
+    for(bool lower_first : {true, false})
+    {
+        for(bool unit_l : {false, true})
+        {
+            for(bool unit_u : {false, true})
+            {
+                SCOPED_TRACE(std::string(lower_first ? "U after L" : "L after U")
+                             + (unit_l ? ", unit L" : "") + (unit_u ? ", unit U" : ""));
+                if(lower_first)
+                {
+                    A->ItLAnalyse(unit_l);
+                    A->ItUAnalyse(unit_u);
+                }
+                else
+                {
+                    A->ItUAnalyse(unit_u);
+                    A->ItLAnalyse(unit_l);
+                }
+
+                auto x = make_vector(TypeParam::backend, std::vector<T>(ref.n, T(3)));
+                ASSERT_IN_LOOP(A->ItLSolve(it, 0.0, false, *in, x.get()));
+                expect_near(values_of(*x), lower_solve(D, ref.n, b, unit_l), iterative_tol<T>());
+
+                auto y = make_vector(TypeParam::backend, std::vector<T>(ref.n, T(3)));
+                ASSERT_IN_LOOP(A->ItUSolve(it, 0.0, false, *in, y.get()));
+                expect_near(values_of(*y), upper_solve(D, ref.n, b, unit_u), iterative_tol<T>());
+
+                A->ItLAnalyseClear();
+                A->ItUAnalyseClear();
+            }
+        }
+    }
+
+    // Analysing a triangle again with the other diagonal type, without a clear in
+    // between, replaces its analysis while the other triangle's analysis is alive
+    const auto expect_reanalysis_replaces = [&] {
+        for(bool lower_again : {true, false})
+        {
+            for(bool unit_first : {true, false})
+            {
+                SCOPED_TRACE(std::string(lower_again ? "L" : "U") + " analysed again "
+                             + (unit_first ? "without" : "with") + " a unit diagonal");
+                auto M = this->make(ref);
+                if(lower_again)
+                {
+                    M->ItLAnalyse(unit_first);
+                    M->ItUAnalyse(false);
+                    M->ItLAnalyse(!unit_first);
+                }
+                else
+                {
+                    M->ItUAnalyse(unit_first);
+                    M->ItLAnalyse(false);
+                    M->ItUAnalyse(!unit_first);
+                }
+                const bool unit_l = lower_again && !unit_first;
+                const bool unit_u = !lower_again && !unit_first;
+
+                auto v = make_vector(TypeParam::backend, b);
+                auto x = make_vector(TypeParam::backend, std::vector<T>(ref.n, T(3)));
+                ASSERT_IN_LOOP(M->ItLSolve(it, 0.0, false, *v, x.get()));
+                expect_near(values_of(*x), lower_solve(D, ref.n, b, unit_l), iterative_tol<T>());
+
+                auto y = make_vector(TypeParam::backend, std::vector<T>(ref.n, T(3)));
+                ASSERT_IN_LOOP(M->ItUSolve(it, 0.0, false, *v, y.get()));
+                expect_near(values_of(*y), upper_solve(D, ref.n, b, unit_u), iterative_tol<T>());
+
+                M->ItLAnalyseClear();
+                M->ItUAnalyseClear();
+            }
+        }
+    };
+    if(TypeParam::backend == Backend::Host)
+    {
+        expect_reanalysis_replaces();
+    }
+    else
+    {
+        KNOWN_BUG("HIP ItLAnalyse and ItUAnalyse analyse into the rocSPARSE info without "
+                  "clearing it, which keeps the first analysis of the triangle");
+        expect_in_child(expect_reanalysis_replaces);
+    }
+
+    KNOWN_BUG("ItLAnalyseClear and ItUAnalyseClear free the buffer that the iterative analysis "
+              "of the other triangle still uses");
+    for(bool clear_lower : {true, false})
+    {
+        SCOPED_TRACE(clear_lower ? "U after clearing L" : "L after clearing U");
+        expect_in_child([&] {
+            auto M = this->make(ref);
+            auto x = make_vector(TypeParam::backend, std::vector<T>(ref.n, T(3)));
+            M->ItLAnalyse(false);
+            M->ItUAnalyse(false);
+            if(clear_lower)
+            {
+                M->ItLAnalyseClear();
+                ASSERT_TRUE(
+                    M->ItUSolve(it, 0.0, false, *make_vector(TypeParam::backend, b), x.get()));
+                expect_near(values_of(*x), upper_solve(D, ref.n, b, false), iterative_tol<T>());
+            }
+            else
+            {
+                M->ItUAnalyseClear();
+                ASSERT_TRUE(
+                    M->ItLSolve(it, 0.0, false, *make_vector(TypeParam::backend, b), x.get()));
+                expect_near(values_of(*x), lower_solve(D, ref.n, b, false), iterative_tol<T>());
+            }
+        });
+    }
+}
+
 // The unit lower solve converges in one iteration, the upper solve needs more
 TYPED_TEST(matrix_csr, iterative_lu_solve_of_an_upper_triangular_matrix)
 {
@@ -909,58 +1069,66 @@ TYPED_TEST(matrix_csr, iterative_lu_solve_of_an_upper_triangular_matrix)
     auto in  = make_vector(TypeParam::backend, b);
     auto out = make_vector(TypeParam::backend, std::vector<T>(U.n, T(0)));
 
-    if(TypeParam::backend == Backend::Host)
-    {
-        KNOWN_BUG("the iteration count of the L solve becomes the limit of the U solve");
-    }
-
     A->ItLUAnalyse();
     ASSERT_TRUE(A->ItLUSolve(100, 1e-14, true, *in, out.get()));
     A->ItLUAnalyseClear();
     expect_near(values_of(*out), upper_solve(dense(U), U.n, b, false), iterative_tol<T>());
 }
 
+// The second matrix is the lower triangle of a 10 x 10 five-point Laplacian, with entries
+// ten columns before the diagonal
 TYPED_TEST(matrix_csr, iterative_ll_solve)
 {
-    using T                = typename TypeParam::value_type;
-    const Csr<T>         L = filtered(spd<T>(8), [](int i, int j, T) { return j <= i; });
-    const std::vector<T> b = rhs<T>(L.n);
-    const std::vector<T> D = dense(L);
-
-    std::vector<T> Lt(D.size());
-    std::vector<T> inv_diag(L.n);
-    for(int i = 0; i < L.n; ++i)
+    using T             = typename TypeParam::value_type;
+    const auto   lower  = [](int i, int j, T) { return j <= i; };
+    const Csr<T> spd8   = filtered(spd<T>(8), lower);
+    const Csr<T> grid10 = filtered(grid<T>(10, 10, 1.0, 1.0, true), lower);
+    for(const Csr<T>* L : {&spd8, &grid10})
     {
-        inv_diag[i] = T(1) / D[i * L.n + i];
-        for(int j = 0; j < L.n; ++j)
+        SCOPED_TRACE("n " + std::to_string(L->n));
+        const std::vector<T> b = rhs<T>(L->n);
+        const std::vector<T> D = dense(*L);
+
+        std::vector<T> Lt(D.size());
+        std::vector<T> inv_diag(L->n);
+        for(int i = 0; i < L->n; ++i)
         {
-            Lt[j * L.n + i] = D[i * L.n + j];
+            inv_diag[i] = T(1) / D[i * L->n + i];
+            for(int j = 0; j < L->n; ++j)
+            {
+                Lt[j * L->n + i] = D[i * L->n + j];
+            }
         }
+        const std::vector<T> expected
+            = upper_solve(Lt, L->n, lower_solve(D, L->n, b, false), false);
+
+        auto A = this->make(*L);
+        ASSERT_NE(A, nullptr);
+        auto in  = make_vector(TypeParam::backend, b);
+        auto inv = make_vector(TypeParam::backend, inv_diag);
+
+        A->ItLLAnalyse();
+
+        auto out = make_vector(TypeParam::backend, std::vector<T>(L->n, T(0)));
+        ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, out.get()));
+        expect_near(values_of(*out), expected, iterative_tol<T>());
+
+        auto out_inv = make_vector(TypeParam::backend, std::vector<T>(L->n, T(0)));
+        ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, *inv, out_inv.get()));
+        expect_near(values_of(*out_inv), expected, iterative_tol<T>());
+
+        // A nonzero out converges too. Only the L^T sweep starts from out: the L sweep
+        // starts from the L solution of the previous solve, which ItLLSolve keeps. After
+        // the solve to the tolerance just before, the L sweep stops after one iteration,
+        // and the L^T sweep has to converge from out on its own.
+        auto warm_up = make_vector(TypeParam::backend, std::vector<T>(L->n, T(0)));
+        ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, warm_up.get()));
+        auto from_guess = make_vector(TypeParam::backend, std::vector<T>(L->n, T(3)));
+        ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, from_guess.get()));
+        expect_near(values_of(*from_guess), expected, iterative_tol<T>());
+
+        A->ItLLAnalyseClear();
     }
-    const std::vector<T> expected = upper_solve(Lt, L.n, lower_solve(D, L.n, b, false), false);
-
-    auto A = this->make(L);
-    ASSERT_NE(A, nullptr);
-    auto in  = make_vector(TypeParam::backend, b);
-    auto inv = make_vector(TypeParam::backend, inv_diag);
-
-    // Float does not reach 1e-14, so both solves run to the limit and the bug does not show
-    if(TypeParam::backend == Backend::Host && !std::is_same_v<T, float>)
-    {
-        KNOWN_BUG("the iteration count of the L solve becomes the limit of the L^T solve");
-    }
-
-    A->ItLLAnalyse();
-
-    auto out = make_vector(TypeParam::backend, std::vector<T>(L.n, T(0)));
-    ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, out.get()));
-    expect_near(values_of(*out), expected, iterative_tol<T>());
-
-    auto out_inv = make_vector(TypeParam::backend, std::vector<T>(L.n, T(0)));
-    ASSERT_TRUE(A->ItLLSolve(100, 1e-14, true, *in, *inv, out_inv.get()));
-    expect_near(values_of(*out_inv), expected, iterative_tol<T>());
-
-    A->ItLLAnalyseClear();
 }
 
 TYPED_TEST(matrix_csr, ilu0_factorize)
@@ -1094,8 +1262,6 @@ TYPED_TEST(matrix_csr, connectivity_order_sorts_the_rows_by_their_non_zeros)
     std::vector<int> p = values_of(*perm);
     ASSERT_TRUE(is_permutation(p));
 
-    KNOWN_BUG("it returns perm[new] = old instead of the perm[old] = new that Permute takes");
-
     Csr<T> sorted = permuted(ref, p);
     for(int i = 1; i < sorted.n; ++i)
     {
@@ -1123,6 +1289,35 @@ TYPED_TEST(matrix_csr, multi_coloring)
 
     std::vector<int> p = values_of(*perm);
     ASSERT_TRUE(is_permutation(p));
+    expect_valid_coloring(ref, num_colors, sizes, p);
+}
+
+// Row i holds only (i, (i + 1) % n). Without a diagonal, the search for a free color
+// needs every entry of the row and the column, and the odd cycle needs three colors.
+TYPED_TEST(matrix_csr, multi_coloring_of_a_matrix_without_a_diagonal)
+{
+    using T     = typename TypeParam::value_type;
+    const int n = 11;
+    Csr<T>    ref(n);
+    for(int i = 0; i < n; ++i)
+    {
+        ref.add((i + 1) % n, static_cast<T>(1));
+        ref.end_row();
+    }
+    auto A = this->make(ref);
+    ASSERT_NE(A, nullptr);
+
+    int  num_colors  = 0;
+    int* size_colors = nullptr;
+    auto perm        = make_vector(TypeParam::backend, std::vector<int>());
+    ASSERT_TRUE(A->MultiColoring(num_colors, &size_colors, perm.get()));
+
+    std::vector<int> sizes(size_colors, size_colors + num_colors);
+    rocalution::free_host(&size_colors);
+
+    std::vector<int> p = values_of(*perm);
+    ASSERT_TRUE(is_permutation(p));
+    EXPECT_EQ(num_colors, 3);
     expect_valid_coloring(ref, num_colors, sizes, p);
 }
 
@@ -1185,6 +1380,51 @@ TYPED_TEST(matrix_csr, maximal_independent_set)
     }
 }
 
+// On a nonsymmetric pattern a row can couple to a member of the set that is not coupled to
+// it. The set is independent and maximal in the pattern of A + A^T, and its members take the
+// first size positions. Row i + 1 of the lower bidiagonal matrix couples to row i only, and
+// the lower triangle of general(8) also couples row 6 to row 1.
+TYPED_TEST(matrix_csr, maximal_independent_set_of_a_nonsymmetric_pattern)
+{
+    using T = typename TypeParam::value_type;
+    const Csr<T> matrices[]
+        = {filtered(general<T>(6), [](int i, int j, T) { return j == i || j == i - 1; }),
+           filtered(general<T>(8), [](int i, int j, T) { return j <= i; })};
+
+    for(const Csr<T>& ref : matrices)
+    {
+        SCOPED_TRACE("n " + std::to_string(ref.n));
+        auto A = this->make(ref);
+        ASSERT_IN_LOOP(A != nullptr);
+
+        int  size = 0;
+        auto perm = make_vector(TypeParam::backend, std::vector<int>());
+        ASSERT_IN_LOOP(A->MaximalIndependentSet(size, perm.get()));
+
+        std::vector<int> p = values_of(*perm);
+        ASSERT_IN_LOOP(is_permutation(p));
+        EXPECT_EQ(size, ref.n / 2);
+
+        const Csr<T> At = transposed(ref);
+        for(int i = 0; i < ref.n; ++i)
+        {
+            bool in_set  = p[i] < size;
+            bool coupled = false;
+            for(const Csr<T>* B : {&ref, &At})
+            {
+                for(PtrType j = B->row_offset[i]; j < B->row_offset[i + 1]; ++j)
+                {
+                    if(B->col[j] != i && p[B->col[j]] < size)
+                    {
+                        coupled = true;
+                    }
+                }
+            }
+            EXPECT_NE(in_set, coupled) << "row " << i;
+        }
+    }
+}
+
 // Rows without a diagonal entry move to the end, both groups keep their order
 TYPED_TEST(matrix_csr, zero_block_permutation)
 {
@@ -1214,11 +1454,6 @@ TYPED_TEST(matrix_csr, symbolic_power)
     for(int p = 2; p <= 10; ++p)
     {
         SCOPED_TRACE("power " + std::to_string(p));
-
-        if(p > 8 && TypeParam::backend == Backend::Host)
-        {
-            KNOWN_BUG("above 8 it gives the pattern of A^(p+1)");
-        }
 
         auto A = this->make(ref);
         ASSERT_IN_LOOP(A != nullptr);
@@ -1296,22 +1531,7 @@ TYPED_TEST(matrix_csr, create_from_map)
     }
 
     SCOPED_TRACE("unassigned nodes");
-    const std::vector<int> map         = {0, 2, -1, 1, 0, 2, 1, -1, 0};
-    const int              n           = static_cast<int>(map.size());
-    const Csr<T>           restriction = restriction_of(map);
-
-    // The rows are counted over all nodes, so the sizes and the row offsets are right
-    auto R = this->empty();
-    ASSERT_TRUE(R->CreateFromMap(*make_vector(TypeParam::backend, map), n, m));
-    const Csr<T> created = csr_of(*R);
-    EXPECT_EQ(created.n, m);
-    EXPECT_EQ(created.m, n);
-    EXPECT_EQ(created.row_offset, restriction.row_offset);
-
-    KNOWN_BUG("with unassigned nodes the fill loop stops at nnz and indexes by node");
-
-    expect_same(created, restriction);
-    expect_created(map);
+    expect_created({0, 2, -1, 1, 0, 2, 1, -1, 0});
 }
 
 // Into an empty matrix and into one of the same size
@@ -1723,6 +1943,17 @@ TYPED_TEST(host_matrix_csr, check_accepts_valid_and_unsorted_matrices)
     std::swap(ref.col[0], ref.col[1]);
     std::swap(ref.val[0], ref.val[1]);
     EXPECT_TRUE(ref.host_csr()->Check());
+
+    // A last row without entries starts at nnz, so its first column index would be past
+    // the column indices. Only a build with ASAN reports a Check that reads it
+    Csr<T> trailing(3);
+    trailing.add(0, T(1));
+    trailing.add(2, T(2));
+    trailing.end_row();
+    trailing.add(1, T(3));
+    trailing.end_row();
+    trailing.end_row();
+    EXPECT_TRUE(trailing.host_csr()->Check());
 }
 
 TYPED_TEST(host_matrix_csr, check_rejects_invalid_column_indices)
@@ -1735,8 +1966,6 @@ TYPED_TEST(host_matrix_csr, check_rejects_invalid_column_indices)
     Csr<T> negative = general<T>(8);
     negative.col[0] = -1;
     EXPECT_FALSE(negative.host_csr()->Check());
-
-    KNOWN_BUG("a column index equal to the number of columns passes");
 
     Csr<T> outside                      = general<T>(8);
     outside.col[outside.col.size() - 1] = outside.m;
@@ -1762,8 +1991,6 @@ TYPED_TEST(host_matrix_csr, check_rejects_invalid_row_offsets_and_values)
         EXPECT_FALSE(A.host_csr()->Check()) << bad;
     }
 
-    KNOWN_BUG("Check compares the values with +infinity only");
-
     Csr<T> A = general<T>(8);
     A.val[3] = -std::numeric_limits<T>::infinity();
     EXPECT_FALSE(A.host_csr()->Check());
@@ -1783,6 +2010,45 @@ TYPED_TEST(host_matrix_csr, check_accepts_matrices_without_entries)
 
     HostMatrixCSR<T> unallocated(descriptor());
     EXPECT_TRUE(unallocated.Check());
+}
+
+namespace
+{
+    template <typename P>
+    class host_matrix_csr_values : public TypedBackendTest<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(host_matrix_csr_values, HostOnly<FloatingTypes>, TypedName);
+
+// A stored zero is valid, an infinite or NaN real or imaginary part is not
+TYPED_TEST(host_matrix_csr_values, check_accepts_zeros_and_rejects_nan_and_infinity)
+{
+    using T     = typename TypeParam::value_type;
+    using R     = real_t<T>;
+    const R inf = std::numeric_limits<R>::infinity();
+    const R nan = std::numeric_limits<R>::quiet_NaN();
+
+    Csr<T> A(2);
+    A.add(0, T(1));
+    A.add(1, T(0));
+    A.end_row();
+    A.add(1, T(2));
+    A.end_row();
+    EXPECT_TRUE(A.host_csr()->Check());
+
+    std::vector<T> bad = {T(inf), T(-inf), T(nan)};
+    if constexpr(is_complex_v<T>)
+    {
+        bad.insert(bad.end(), {T(0, inf), T(0, -inf), T(0, nan)});
+    }
+    for(const T& v : bad)
+    {
+        Csr<T> B = A;
+        B.val[1] = v;
+        EXPECT_FALSE(B.host_csr()->Check()) << v;
+    }
 }
 
 TYPED_TEST(host_matrix_csr, info_names_the_class)
@@ -1842,8 +2108,6 @@ TYPED_TEST(host_matrix_csr, transpose_of_a_matrix_without_entries_swaps_the_size
 {
     using T = typename TypeParam::value_type;
 
-    KNOWN_BUG("the transpose of a matrix without entries keeps the sizes");
-
     HostMatrixCSR<T> A(descriptor());
     A.AllocateCSR(0, 3, 5);
     HostMatrixCSR<T> At(descriptor());
@@ -1859,8 +2123,6 @@ TYPED_TEST(host_matrix_csr, rows_and_columns_of_a_matrix_without_entries)
 {
     using T     = typename TypeParam::value_type;
     const int n = 4;
-
-    KNOWN_BUG("rows and columns of a matrix without entries are neither extracted nor replaced");
 
     HostMatrixCSR<T> A(descriptor());
     A.AllocateCSR(0, n, n);
@@ -1889,11 +2151,9 @@ TYPED_TEST(host_matrix_csr, rows_and_columns_of_a_matrix_without_entries)
     expect_same(csr_of(B), from_dense(n, n, D));
 }
 
-// The iterative analyses share one buffer. A unit diagonal needs less of it, so an
-// analysis after one with a unit diagonal grows the buffer, and one after an
-// analysis with the same need reuses it.
-// The iterative L, U, LU and LL analyses share one buffer, which is not visible from
-// outside. Interleaved analyses and clears must keep every solve right.
+// The iterative L, LU and LL analyses share one buffer, which is not visible from
+// outside. A unit diagonal needs less of it, so an LU or LL analysis after a unit L
+// analysis grows the buffer, and one after a non-unit L analysis reuses it.
 TYPED_TEST(host_matrix_csr, iterative_analyses_in_any_order_keep_their_solves)
 {
     using T                  = typename TypeParam::value_type;
@@ -1901,38 +2161,11 @@ TYPED_TEST(host_matrix_csr, iterative_analyses_in_any_order_keep_their_solves)
     const Csr<T>         ref = dominant<T>(8);
     const std::vector<T> b   = rhs<T>(ref.n);
     const std::vector<T> D   = dense(ref);
-    const std::vector<T> l   = lower_solve(D, ref.n, b, false);
-    const std::vector<T> u   = upper_solve(D, ref.n, b, false);
     const std::vector<T> lu  = upper_solve(D, ref.n, lower_solve(D, ref.n, b, true), false);
 
     auto A  = ref.host_csr();
     auto in = host_vector(b);
 
-    auto expect_solves = [&](bool lower, const std::vector<T>& expected) {
-        auto out = host_vector(std::vector<T>(ref.n, T(0)));
-        ASSERT_TRUE(lower ? A->ItLSolve(it, 0.0, false, *in, out.get())
-                          : A->ItUSolve(it, 0.0, false, *in, out.get()));
-        expect_near(values_of(*out), expected, iterative_tol<T>());
-    };
-
-    {
-        SCOPED_TRACE("U after L");
-        A->ItLAnalyse(true);
-        A->ItUAnalyse(false);
-        A->ItLAnalyse(false);
-        expect_solves(true, l);
-        expect_solves(false, u);
-        A->ItLAnalyseClear();
-    }
-    {
-        SCOPED_TRACE("L after U");
-        A->ItUAnalyse(true);
-        A->ItLAnalyse(false);
-        A->ItUAnalyse(false);
-        expect_solves(true, l);
-        expect_solves(false, u);
-        A->ItUAnalyseClear();
-    }
     for(bool unit : {true, false})
     {
         SCOPED_TRACE(unit ? "LU after a unit L" : "LU after L");
@@ -2084,5 +2317,25 @@ TEST(host_matrix_csr_DeathTest, ic_factorize_of_a_row_without_a_diagonal_ends_th
         auto A        = from_dense(3, 3, D).host_csr();
         auto inv_diag = host_vector(std::vector<double>(3, 0.0));
         EXPECT_FATAL_ERROR(A->ICFactorize(inv_diag.get()), "host_matrix_csr\\.cpp");
+    }
+}
+
+// Without the inverse diagonal, LLSolve divides by the diagonal of every row
+TEST(host_matrix_csr_DeathTest, ll_solve_of_a_row_without_a_diagonal_asserts)
+{
+    for(double upper : {-1.0, 0.0})
+    {
+        SCOPED_TRACE(upper != 0.0 ? "an entry above the diagonal" : "only an entry below it");
+        // clang-format off
+        const std::vector<double> D = {
+             4, -1,     0,
+            -1,  0, upper,
+             0, upper,  4,
+        };
+        // clang-format on
+        auto A   = from_dense(3, 3, D).host_csr();
+        auto in  = host_vector(std::vector<double>(3, 1.0));
+        auto out = host_vector(std::vector<double>(3, 0.0));
+        EXPECT_ASSERT_DEATH(A->LLSolve(*in, out.get()), "col\\[diag_idx\\] == ai");
     }
 }

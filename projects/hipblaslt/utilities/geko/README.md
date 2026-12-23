@@ -413,13 +413,14 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 ### `--search` options
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--duration SEC` | `0.04` | Target dense-search benchmark duration per GEMM. |
+| `--search-profile {fast,balanced,thorough}` | `thorough` | Search profile bundling the `hipblaslt-bench --adaptive` timing knobs: `fast` (single dense pass, cheapest), `balanced` (two-stage: cheap screen + strict re-verify of its top-K candidates), or `thorough` (tightest convergence/ceiling knobs, most expensive). See `geko.search.SEARCH_PROFILES`. |
 | `--custom-lib-src PATH` | _none_ | Optional source logic directory used to build a reference custom library (`workdir/ref_build`) for summarize/search/analyze comparisons. |
 
 ### `--bench` options
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--benchmark-duration SEC` | `0.5` | Target seconds per cold and per timed phase of `hipblaslt-bench`. |
+| `--benchmark-duration SEC` | `0.5` | Measurement time of each GEMM benchmark using `hipblaslt-bench --adaptive`. About 2.4x faster than a 1 s fixed-iteration run, with ratios about 3.8x more repeatable. With `--no-benchmark-adaptive`, the target seconds per cold and per timed phase instead. |
+| `--no-benchmark-adaptive` | _off_ | Disable adaptive timing and use fixed iteration counts scaled from a probe run. |
 | `--custom-lib-src PATH` | _none_ | Optional source logic directory used to build a reference custom library (`workdir/ref_build`) and benchmark against it. |
 | `--custom-lib-dir PATH` | _none_ | Optional pre-built custom library directory containing `library/**/TensileLibrary_lazy_gfx*.dat` (or `.dat.zlib`). If set together with `--custom-lib-src`, this flag wins. |
 
@@ -597,6 +598,8 @@ invoke build --install-deps --clients --architecture gfx950 --skip-rocroller
 
 `TensileMergeLibrary` arguments: `--no_eff` skips efficiency calculations; `--force_merge True` forces merge on conflicts; the three positional args are original dir, new libs dir, output dir (same as original to update in place).
 
+`final_libs` and `full_libs` give every solution a new `SolutionUID`, including one copied from Origami. `merge_solutions`, which tune runs and which can also be run on its own, makes UIDs unique in the libraries it returns. After it merges solutions with the same `SolutionNameMin`, it keeps a unique, non-zero UID and replaces a missing, zero, malformed, or repeated one. It does not edit its input files. All three use `tensilelite.SolutionIdGen` from the installed `tensilelite` package. If that package cannot be imported, the step fails instead of keeping a copied UID. Tune and `prune_library` check for it before they start, so a missing package fails before any benchmark. `TensileMergeLibrary` matches `SolutionNameMin`. An existing Equality solution keeps its UID when that UID is unique and non-zero, and the incoming UID is ignored. A missing, zero, malformed, or duplicate base UID is replaced in the merged file. A new name, including an Origami copy, keeps its UID unless that value is already used in that merged file.
+
 **Verify:**
 ```bash
 "${HIPBLASLT_PATH}/build/release/clients/staging/hipblaslt-bench" \
@@ -638,7 +641,7 @@ Equivalent to Option A but takes the workload log as a positional argument and u
 | `--keep_thr` | Filter threshold (% of total time) | 0.1 |
 | `--up_thr` | Performance uplift threshold | 1.03 (3%) |
 | `-w, --workdir` | Working directory | workdir |
-| `--duration` | Target benchmark duration per GEMM (seconds) | 0.04 |
+| `--search-profile {fast,balanced,thorough}` | Search profile bundling the adaptive timing knobs | thorough |
 | `--custom-lib-src` | Source logic directory for building reference custom library | None |
 | `-v, --verbose` | Logging verbosity (0=WARNING, 1=INFO, 2=DEBUG) | 1 |
 | `--bench-freq` | Enable `HIPBLASLT_BENCH_FREQ` during benchmark runs | False |
@@ -825,7 +828,7 @@ df = pd.DataFrame([
 
 configs = search.configure(
     df=df,
-    duration=0.04,  # Target 40ms benchmark duration
+    profile="thorough",  # "fast", "balanced", or "thorough" (see geko.search.SEARCH_PROFILES)
     iters=100,
     cold_iters=20,
     rotating=512
@@ -861,7 +864,7 @@ summary_df, uniq_df = bench.log.summarize(
 )
 
 # 2. Configure and run search
-configs = search.configure(summary_df, duration=0.04)
+configs = search.configure(summary_df, profile="thorough")
 winners = search.run(
     hipblaslt_path="/path/to/hipblaslt",
     configs=configs,
@@ -1090,7 +1093,7 @@ summary_df, uniq_df = bench.log.summarize(
 )
 
 # Phase 2: Configure and run search
-configs = search.configure(summary_df, duration=0.04)
+configs = search.configure(summary_df, profile="thorough")
 winners = search.run(
     hipblaslt_path,
     configs=configs,

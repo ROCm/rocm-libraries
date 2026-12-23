@@ -23,6 +23,7 @@
 
 #include "common/PlatformUtils.hpp"
 #include "common/Utilities.hpp"
+#include "harness/ArchVerificationGate.hpp"
 #include "harness/Benchmark.hpp"
 #include "harness/Capture.hpp"
 #include "harness/CaptureReport.hpp"
@@ -94,19 +95,11 @@ private:
 
 int main(int argc, char** argv) noexcept
 {
-    // Shared hipdnn handle + HIP stream are created below before any fixture
-    // runs, so per-fixture SKIP_IF_NO_DEVICES is too late. Bail early on a
-    // no-GPU runner so ctest reports PASS.
-    int deviceCount = 0;
-    auto deviceStatus = hipGetDeviceCount(&deviceCount);
-    if(deviceStatus == hipErrorNoDevice || deviceCount == 0)
-    {
-        std::cout << "No HIP devices available; skipping " << argv[0] << "\n";
-        return 0;
-    }
-
     try
     {
+        // Parse and validate custom CLI arguments before checking HIP devices so
+        // pure CLI-argument refusals and --help exit cleanly on host-only runners
+        // without invoking HIP.
         // Parse custom arguments before InitGoogleTest to avoid unknown flag warnings
         argparse::ArgumentParser parser(
             "hipdnn_integration_tests", "", argparse::default_arguments::help);
@@ -116,6 +109,9 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--te", "--test-engine")
             .help("Engine name to test against (e.g., MIOPEN_ENGINE). "
                   "Omit to let hipDNN select the engine.");
+        parser.add_argument("--require-verified-on-arch")
+            .help("Fail on the named base GPU architecture if no bundle has a numerical "
+                  "oracle comparison, or if capture is enabled and no replay is verified.");
         parser.add_argument("--fail-on-unsupported")
             .default_value(false)
             .implicit_value(true)
@@ -131,6 +127,13 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--reference-executor")
             .help("Reference executor for validation: 'cpu' (default) or 'gpu'. "
                   "Can also be set via HIPDNN_TEST_REFERENCE_EXECUTOR env var.");
+        parser.add_argument("--reference-compute")
+            .help("Precision the reference executors compute in for nodes whose compute type is "
+                  "a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): "
+                  "'float' (default; computed in float, the references being the oracle the "
+                  "engines are compared against) or 'graph' (the node's own compute type). "
+                  "Float, double, integer, boolean and unset compute types are never changed. "
+                  "Can also be set via HIPDNN_TEST_REFERENCE_COMPUTE env var.");
         parser.add_argument("--generate-support-matrix")
             .default_value(std::string("support_matrix.md"))
             .implicit_value(std::string("support_matrix.md"))
@@ -194,6 +197,13 @@ int main(int argc, char** argv) noexcept
                   "change = zero git diff. Run one at a time: concurrent "
                   "--write-support-claims runs against the same bundle tree race "
                   "on the sidecars and the last writer wins.");
+        parser.add_argument("--benchmark-reference")
+            .default_value(false)
+            .implicit_value(true)
+            .help("Measure each bundle test's reference preparation, CPU/GPU compute or "
+                  "golden-output loading, and expected-output transfers, excluding engine "
+                  "execution and comparison (both still run). Print per-test wall times and "
+                  "reference_benchmark_* properties.");
         parser.add_argument("--benchmark")
             .default_value(false)
             .implicit_value(true)
@@ -213,9 +223,32 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. Engines that do not report the SUPPORTS_GRAPH_CAPTURE "
-                  "behavior note are skipped. Needs a GPU; cannot be combined with "
-                  "--benchmark.");
+                  "same oracle. The captured plan has already executed once. The "
+                  "capture does not stage a bundle's start_offsets: the eager run is "
+                  "staged, but its capture and replays use aligned (unstaged) buffers. "
+                  "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
+                  "are skipped. Needs a GPU; cannot be combined with --benchmark or "
+                  "--graph-capture-first-execute.");
+        parser.add_argument("--graph-capture-first-execute")
+            .default_value(false)
+            .implicit_value(true)
+            .help("Build a plan for the bundle's graph and capture its first execute (no "
+                  "eager run beforehand) into a HIP graph in the Global stream capture "
+                  "mode. That capture is the verified run: its replay supplies the "
+                  "outputs the test is graded on. After verification, a fresh plan for "
+                  "the same graph is captured in the ThreadLocal mode and in the Relaxed "
+                  "mode, and each replay is verified against the same oracle. A change in "
+                  "free device memory across execute() fails the test; the check reads "
+                  "the whole device, so another process on the same GPU can fail it. The "
+                  "three captures run in one process, so the free-memory check is "
+                  "meaningful for the first capture that loads each kernel code object "
+                  "in the process; the ThreadLocal and Relaxed captures verify "
+                  "capturability and replay. This lane does not stage a bundle's "
+                  "start_offsets: bundles that have them are captured on aligned "
+                  "(unstaged) buffers. A decline or failure of the Global-mode "
+                  "capture shows as a skipped or failed test. Engines that do not report "
+                  "the SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; "
+                  "cannot be combined with --graph-capture or --benchmark.");
 
         std::vector<std::string> remainingArgs;
         try
@@ -235,13 +268,24 @@ int main(int argc, char** argv) noexcept
         {
             engineName = parser.get<std::string>("--test-engine");
         }
-        auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
-        auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
+        std::optional<std::string> requireVerifiedOnArch;
+        if(parser.is_used("--require-verified-on-arch"))
+        {
+            requireVerifiedOnArch = parser.get<std::string>("--require-verified-on-arch");
+            if(hipdnn_integration_tests::bundle::baseArchToken(*requireVerifiedOnArch).empty())
+            {
+                std::cerr << "Error: --require-verified-on-arch requires a non-empty "
+                             "architecture\n";
+                return 1;
+            }
+        }
+        const auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
+        const auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
 
         std::optional<std::filesystem::path> configPath;
         if(parser.is_used("--test-config"))
         {
-            auto configPathArg = parser.get<std::string>("--test-config");
+            const auto configPathArg = parser.get<std::string>("--test-config");
             try
             {
                 configPath = std::filesystem::canonical(configPathArg);
@@ -276,9 +320,22 @@ int main(int argc, char** argv) noexcept
             }
         }
 
+        // Parse --reference-compute (case-insensitive); invalid value -> exit 1.
+        std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> refComputePolicy;
+        if(parser.is_used("--reference-compute"))
+        {
+            refComputePolicy = hipdnn_test_sdk::utilities::parseReferenceComputePolicy(
+                parser.get<std::string>("--reference-compute"));
+            if(!refComputePolicy.has_value())
+            {
+                std::cerr << "Error: --reference-compute must be 'float' or 'graph'\n";
+                return 1;
+            }
+        }
+
         // Bundles are on by default; --no-bundles is the explicit opt-out.
         // HIPDNN_TEST_ALLOW_BUNDLES (handled in TestConfig) overrides.
-        auto allowBundles = !parser.get<bool>("--no-bundles");
+        const auto allowBundles = !parser.get<bool>("--no-bundles");
 
         std::optional<std::filesystem::path> goldenDataDir;
         if(parser.is_used("--golden-data-dir"))
@@ -342,7 +399,7 @@ int main(int argc, char** argv) noexcept
         if(parser.is_used("--test-article"))
         {
             // Validate and canonicalize article path (resolves relative paths)
-            auto articlePathArg = parser.get<std::string>("--test-article");
+            const auto articlePathArg = parser.get<std::string>("--test-article");
             try
             {
                 articlePath = std::filesystem::canonical(articlePathArg);
@@ -352,24 +409,12 @@ int main(int argc, char** argv) noexcept
                 std::cerr << "Error: Article path does not exist: " << articlePathArg << '\n';
                 return 1;
             }
-
-            // Set engine plugin path to the plugin file (not the directory)
-            const std::string articlePathStr = articlePath->string();
-            const char* pluginPath = articlePathStr.c_str();
-            if(hipdnnSetEnginePluginPaths_ext(1, &pluginPath, HIPDNN_PLUGIN_LOADING_ABSOLUTE)
-               != HIPDNN_STATUS_SUCCESS)
-            {
-                std::cerr << "Error: Failed to set engine plugin path\n";
-                return 1;
-            }
         }
 
-        // Enable support matrix generation if requested
+        std::optional<std::string> supportMatrixOutputFile;
         if(parser.is_used("--generate-support-matrix"))
         {
-            auto outputFile = parser.get<std::string>("--generate-support-matrix");
-            hipdnn_integration_tests::SupportMatrixCollector::get().setEnabled(true);
-            hipdnn_integration_tests::SupportMatrixCollector::get().setOutputPath(outputFile);
+            supportMatrixOutputFile = parser.get<std::string>("--generate-support-matrix");
         }
 
         const bool writeSupportClaims = parser.get<bool>("--write-support-claims");
@@ -389,6 +434,13 @@ int main(int argc, char** argv) noexcept
         if(claimMode.error.has_value())
         {
             std::cerr << *claimMode.error;
+            return 1;
+        }
+
+        if(parser.is_used("--require-verified-on-arch") && writeSupportClaims)
+        {
+            std::cerr << "Error: --require-verified-on-arch cannot be combined with "
+                         "--write-support-claims\n";
             return 1;
         }
 
@@ -428,27 +480,103 @@ int main(int argc, char** argv) noexcept
 
         hipdnn_integration_tests::CaptureRequest captureRequest;
         captureRequest.enabled = parser.get<bool>("--graph-capture");
+        captureRequest.firstExecute = parser.get<bool>("--graph-capture-first-execute");
         captureRequest.benchmark = benchmarkRequest.enabled;
         captureRequest.skipGraphValidation = skipGraphValidation;
         captureRequest.captureBundles = captureDir.has_value();
         captureRequest.writeSupportClaims = writeSupportClaims;
-        // TestConfig applies the same env override later; it wins over --no-bundles.
+        // TestConfig applies the same env override later; it wins over --no-bundles,
+        // and --write-support-claims forces bundles on.
+        bool resolvedAllowBundles = allowBundles;
         {
             const auto bundlesEnv = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_ALLOW_BUNDLES");
             if(bundlesEnv == "0" || bundlesEnv == "false")
             {
-                captureRequest.bundlesDisabled = true;
+                resolvedAllowBundles = false;
             }
-            else if(bundlesEnv != "1" && bundlesEnv != "true")
+            else if(bundlesEnv == "1" || bundlesEnv == "true")
             {
-                captureRequest.bundlesDisabled = !allowBundles;
+                resolvedAllowBundles = true;
             }
         }
+        if(writeSupportClaims)
+        {
+            resolvedAllowBundles = true;
+        }
+        captureRequest.bundlesDisabled = !resolvedAllowBundles;
         auto graphCapture = hipdnn_integration_tests::resolveCapture(captureRequest);
         if(graphCapture.error.has_value())
         {
             std::cerr << "Error: " << *graphCapture.error << "\n";
             return 1;
+        }
+
+        const bool benchmarkReference = parser.get<bool>("--benchmark-reference");
+        hipdnn_integration_tests::ReferenceBenchmarkRequest referenceRequest;
+        referenceRequest.enabled = benchmarkReference;
+        referenceRequest.skipGraphValidation = skipGraphValidation;
+        referenceRequest.captureBundles = captureDir.has_value();
+        referenceRequest.writeSupportClaims = writeSupportClaims;
+        referenceRequest.bundlesDisabled = !resolvedAllowBundles;
+        const auto referenceError
+            = hipdnn_integration_tests::validateReferenceBenchmark(referenceRequest);
+        if(referenceError.has_value())
+        {
+            std::cerr << "Error: " << *referenceError << '\n';
+            return 1;
+        }
+
+        if(parser.is_used("--require-verified-on-arch"))
+        {
+            if(skipGraphValidation)
+            {
+                std::cerr << "Error: --require-verified-on-arch cannot be combined with "
+                             "--skip-graph-validation\n";
+                return 1;
+            }
+            if(!resolvedAllowBundles)
+            {
+                std::cerr << "Error: --require-verified-on-arch cannot be combined with "
+                             "--no-bundles / HIPDNN_TEST_ALLOW_BUNDLES=0\n";
+                return 1;
+            }
+            if(captureDir.has_value())
+            {
+                std::cerr << "Error: --require-verified-on-arch cannot be combined with "
+                             "--capture-bundles\n";
+                return 1;
+            }
+        }
+
+        // Shared hipdnn handle + HIP stream are created below before any fixture
+        // runs, so per-fixture SKIP_IF_NO_DEVICES is too late. Bail early on a
+        // no-GPU runner so ctest reports PASS.
+        int deviceCount = 0;
+        const auto deviceStatus = hipGetDeviceCount(&deviceCount);
+        if(deviceStatus == hipErrorNoDevice || deviceCount == 0)
+        {
+            std::cout << "No HIP devices available; skipping " << argv[0] << "\n";
+            return 0;
+        }
+
+        if(articlePath.has_value())
+        {
+            // Set engine plugin path to the plugin file (not the directory)
+            const std::string articlePathStr = articlePath->string();
+            const char* pluginPath = articlePathStr.c_str();
+            if(hipdnnSetEnginePluginPaths_ext(1, &pluginPath, HIPDNN_PLUGIN_LOADING_ABSOLUTE)
+               != HIPDNN_STATUS_SUCCESS)
+            {
+                std::cerr << "Error: Failed to set engine plugin path\n";
+                return 1;
+            }
+        }
+
+        if(supportMatrixOutputFile.has_value())
+        {
+            hipdnn_integration_tests::SupportMatrixCollector::get().setEnabled(true);
+            hipdnn_integration_tests::SupportMatrixCollector::get().setOutputPath(
+                *supportMatrixOutputFile);
         }
 
         hipdnn_integration_tests::TestConfigOptions opts;
@@ -458,6 +586,7 @@ int main(int argc, char** argv) noexcept
         opts.skipGraphValidation = skipGraphValidation;
         opts.configPath = std::move(configPath);
         opts.referenceExecutorType = refExecType;
+        opts.referenceComputePolicy = refComputePolicy;
         opts.allowBundles = allowBundles;
         opts.goldenDataDir = std::move(goldenDataDir);
         opts.verificationMode = verificationMode;
@@ -466,10 +595,12 @@ int main(int argc, char** argv) noexcept
         opts.writeSupportClaims = writeSupportClaims;
         opts.benchmark = benchmark.settings;
         opts.graphCapture = graphCapture.settings;
+        opts.benchmarkReference = benchmarkReference;
         opts.enforceSupportClaims
             = claimMode.mode == hipdnn_integration_tests::bundle::ClaimMode::ENFORCE;
 
         hipdnn_integration_tests::TestConfig::initialize(std::move(opts));
+        const auto& initializedConfig = hipdnn_integration_tests::TestConfig::get();
 
         // Reconstruct argc/argv for GTest from remaining (unknown) args.
         // argv[0] (program name) must be first — GTest requires it.
@@ -483,6 +614,35 @@ int main(int argc, char** argv) noexcept
         gtestArgv.push_back(nullptr);
         auto gtestArgc = static_cast<int>(remainingArgs.size()) + 1;
         ::testing::InitGoogleTest(&gtestArgc, gtestArgv.data());
+
+        // Fast path: when --test-config unconditionally skips every test ("*") on the
+        // current arch/platform (e.g. per-arch FlyDSL CTest shards running on another SKU),
+        // exit 0 before loading plugins, initializing rocRAND, or parsing bundle JSON files
+        // (matching the no-GPU early exit above). When GTest XML/JSON/stream output is
+        // requested, run GTest with "-*" so a valid empty report is written while preserving
+        // the same exit status and fast path.
+        if(!initializedConfig.writeSupportClaims()
+           && !hipdnn_integration_tests::SupportMatrixCollector::get().isEnabled()
+           && !GTEST_FLAG_GET(list_tests))
+        {
+            if(const auto skipReason = initializedConfig.findUnconditionalSkip();
+               skipReason.has_value())
+            {
+                std::cout << "Skipping entire run on " << initializedConfig.getCurrentArch() << " ("
+                          << hipdnn_integration_tests::currentPlatform() << "): " << *skipReason
+                          << "\n";
+                if(!GTEST_FLAG_GET(output).empty() || !GTEST_FLAG_GET(stream_result_to).empty())
+                {
+                    GTEST_FLAG_SET(filter, "-*");
+                    (void)RUN_ALL_TESTS();
+                }
+                std::cerr << "\n==== TEST COVERAGE SUMMARY ====\n"
+                          << "Passed:  0 / 0 (0.0%)\n"
+                          << "Skipped: all (unconditional config skip)\n"
+                          << "Failed:  0\n";
+                return 0;
+            }
+        }
 
         // Initialize test logging infrastructure to forward logs to std::cerr based
         // on the current environment HIPDNN_LOG_LEVEL value when this function is called.
@@ -501,6 +661,10 @@ int main(int argc, char** argv) noexcept
         // iteration too.
         listeners.Append(new hipdnn_integration_tests::bundle::VerifierTallyIterationReset);
         listeners.Append(new hipdnn_integration_tests::CaptureTallyIterationReset);
+        if(initializedConfig.benchmarkReference())
+        {
+            listeners.Append(new hipdnn_integration_tests::ReferenceBenchmarkSummary);
+        }
 
         // Create shared handle (triggers engine loading). The guards below own
         // teardown for every exit path from here on, including the outer catch,
@@ -614,7 +778,8 @@ int main(int argc, char** argv) noexcept
 
         if(hipdnn_integration_tests::TestConfig::get().writeSupportClaims())
         {
-            auto& observationLog = hipdnn_integration_tests::bundle::SupportObservationLog::get();
+            const auto& observationLog
+                = hipdnn_integration_tests::bundle::SupportObservationLog::get();
 
             // Named field assignment, not designated initializers: this is C++17.
             hipdnn_integration_tests::bundle::AuthoringRunSummary runSummary;
@@ -737,32 +902,25 @@ int main(int argc, char** argv) noexcept
                           << ", rejected " << verifiers.rejected << ", none " << verifiers.none
                           << "\n";
             }
-
+            hipdnn_integration_tests::CaptureTally::Counts captures{};
             if(graphCapture.settings.has_value())
             {
-                const auto captures = hipdnn_integration_tests::CaptureTally::get().counts();
+                captures = hipdnn_integration_tests::CaptureTally::get().counts();
                 std::cerr << "Graph capture: replayed " << captures.replayed << ", mismatch "
                           << captures.mismatch << ", declined " << captures.declined << ", failed "
-                          << captures.failed << "\n";
+                          << captures.failed << ", allocated " << captures.allocated << "\n";
+            }
 
-                // A pass that never reached the capture step (an enforcement-level rung,
-                // or a C++ graph test) checks nothing --graph-capture asked for. A run
-                // whose passes were all of that kind would otherwise report success
-                // having captured nothing. A run where every test skipped is left
-                // alone: on another architecture an engine-pinned lane skips by design.
-                //
-                // An expected rejection passes for any engine that declines the graph and
-                // has nothing to capture, so it does not count: an engine that serves none
-                // of the selected cases would otherwise fail on the rejection cases alone.
-                const auto rejected = static_cast<int>(verifiers.rejected);
-                const int capturablePasses = passed > rejected ? passed - rejected : 0;
-                if(capturablePasses > 0 && captures.replayed == 0)
-                {
-                    std::cerr << "\nFATAL: --graph-capture is active and " << capturablePasses
-                              << " test(s) passed other than expected rejections, but not one "
-                                 "graph was captured and replayed.\n";
-                    exitCode = 1;
-                }
+            hipdnn_integration_tests::ArchVerificationGateRequest gateRequest;
+            gateRequest.requireVerifiedOnArch = std::move(requireVerifiedOnArch);
+            gateRequest.currentArch = hipdnn_integration_tests::TestConfig::get().getCurrentArch();
+            gateRequest.verifiers = verifiers;
+            gateRequest.graphCapture = graphCapture.settings;
+            gateRequest.captures = captures;
+            gateRequest.passedTests = passed;
+            if(hipdnn_integration_tests::evaluateArchVerificationGate(gateRequest, std::cerr) != 0)
+            {
+                exitCode = 1;
             }
         }
 

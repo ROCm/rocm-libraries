@@ -30,6 +30,7 @@
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
 #include <Tensile/SolutionLibrary.hpp>
+#include <Tensile/Utils.hpp>
 
 #include <tensilelitehost/export.h>
 
@@ -97,6 +98,13 @@ namespace TensileLite
         int solutionIndex() const
         {
             return solution ? solution->index : m_index;
+        }
+
+        /// The blob cache a lazy leaf resolves through, or nullptr for an eager
+        /// or empty leaf.
+        SolutionBlobCache<MySolution> const* blobCache() const
+        {
+            return solution ? nullptr : m_cache.get();
         }
 
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
@@ -182,6 +190,15 @@ namespace TensileLite
                 }
 
                 if(!(*solution->hardwarePredicate)(hardware))
+                {
+                    if(debug)
+                        PredicateDebugger::printFooter(std::cout, false);
+                    return std::shared_ptr<MySolution>();
+                }
+
+                // Workspace sizing throws for clustered StreamK on grouped GEMM.
+                // Reject the solution so that throw cannot abort the search.
+                if(solution->usesStreamKSpatialCluster())
                 {
                     if(debug)
                         PredicateDebugger::printFooter(std::cout, false);
@@ -301,7 +318,13 @@ namespace TensileLite
                 if((*solution->hardwarePredicate)(hardware))
                     useSolution = true;
 
-                if(searchType == SolutionLibrarySearchType::DEFAULT)
+                // Same rejection as findBestSolution(): do not size workspace for a
+                // clustered StreamK solution, which throws on grouped GEMM.
+                // DEFAULT search sizes workspace even when the hardware predicate
+                // failed, so this has to win over that call.
+                if(solution->usesStreamKSpatialCluster())
+                    useSolution = false;
+                else if(searchType == SolutionLibrarySearchType::DEFAULT)
                 {
                     size_t ws = (*solution).requiredWorkspaceSizeGroupedGemm(problems, hardware);
 
@@ -384,4 +407,3 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> m_cache;
     };
 } // namespace TensileLite
-

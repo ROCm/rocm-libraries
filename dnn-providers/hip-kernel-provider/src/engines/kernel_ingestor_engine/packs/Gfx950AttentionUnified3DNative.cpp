@@ -39,10 +39,13 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
+#include "engines/kernel_ingestor_engine/helpers/UnifiedAttentionMetadataSections.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGraphMatch.hpp"
 
@@ -60,7 +63,7 @@
  * segment kernel, then always the reduce. Every shipped kernel is built for DECODE (one
  * query token per sequence, the decode grid); prefill is Unified2D's. Like Unified2D, a
  * graph's contiguous BSHD K/V is served as a paged cache with an identity block table,
- * staged in the workspace ahead of the segment scratch (see
+ * written by the metadata fill kernel into the workspace ahead of the segment scratch (see
  * Gfx950AttentionUnified3DGeometry.hpp).
  *
  * Three registry candidates share the pack: head_size 64 and 128, both data types, at 16,
@@ -102,6 +105,8 @@ constexpr std::string_view MASK_TYPE_FIELD = "mask_type";
 constexpr std::string_view SLIDING_WINDOW_FIELD = "sliding_window";
 constexpr std::string_view NUM_SEGMENTS_FIELD = "num_segments";
 constexpr std::string_view USE_DECODE_GRID_FIELD = "use_decode_grid";
+/// 1 for an LSE-on kernel, whose reduce also writes the stats output.
+constexpr std::string_view EMIT_LSE_FIELD = "emit_lse";
 
 /// head_size 256 is rocKE's d256_decode cohort: bf16 only.
 constexpr int64_t D256_HEAD_SIZE = 256;
@@ -117,6 +122,8 @@ constexpr std::string_view MASK_TOKEN = "gfx950_attention_unified_3d.mask_type";
 constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx950_attention_unified_3d.sliding_window";
 /// The softmax scale, f32, bound as its bit pattern (BoundTokens carry int64_t).
 constexpr std::string_view SCALE_BITS_TOKEN = "gfx950_attention_unified_3d.scale_bits";
+/// The stats output's uid, or NO_STATS for a graph that asks for none.
+constexpr std::string_view STATS_TOKEN = "gfx950_attention_unified_3d.stats.uid";
 
 // ---------------------------------------------------------------------------
 // Matching helpers
@@ -127,12 +134,12 @@ using unified_attention::hasBshdStrides;
 using unified_attention::integerMetadata;
 using unified_attention::isWellFormedOperand;
 using unified_attention::MaskType;
-using unified_attention::problemFor;
+using unified_attention::readProblem;
 using unified_attention::sdpaNode;
+using unified_attention::SdpaShape;
 using unified_attention::stringMetadata;
 using unified_attention::supportedDataTypeName;
 using unified_attention::UnifiedAttentionBinding;
-using unified_attention::UnifiedAttentionProblem;
 
 // ---------------------------------------------------------------------------
 // Decline logging
@@ -178,14 +185,23 @@ MaskType decodeMaskKey(MaskType mask)
     return mask == MaskType::NO_MASK ? MaskType::BOTTOM_RIGHT_CAUSAL : mask;
 }
 
-constexpr unified_attention::BoundTokenNames TOKEN_NAMES{Q_TOKEN,
-                                                         K_TOKEN,
-                                                         V_TOKEN,
-                                                         O_TOKEN,
-                                                         MASK_TOKEN,
-                                                         SLIDING_WINDOW_TOKEN,
-                                                         SCALE_BITS_TOKEN,
-                                                         "gfx950 attention_unified_3d"};
+/// The engine's bound-token names, field by field.
+constexpr unified_attention::BoundTokenNames tokenNames()
+{
+    unified_attention::BoundTokenNames names;
+    names.q = Q_TOKEN;
+    names.k = K_TOKEN;
+    names.v = V_TOKEN;
+    names.o = O_TOKEN;
+    names.maskType = MASK_TOKEN;
+    names.slidingWindow = SLIDING_WINDOW_TOKEN;
+    names.scaleBits = SCALE_BITS_TOKEN;
+    names.stats = STATS_TOKEN;
+    names.dispatchLabel = "gfx950 attention_unified_3d";
+    return names;
+}
+
+constexpr unified_attention::BoundTokenNames TOKEN_NAMES = tokenNames();
 
 /**
  * @brief Graph-scoped applicability for the whole engine.
@@ -249,16 +265,22 @@ std::optional<BoundTokens> gfx950AttentionUnified3DGraphMatches(const MatchConte
         return std::nullopt;
     }
 
-    const auto matched = unified_attention::matchAttributes(
-        *operands->attributes, problem, GFX950_ATTENTION_UNIFIED_3D_ENGINE_NAME);
+    const auto matched = unified_attention::matchAttributes(context,
+                                                            *operands->attributes,
+                                                            problem,
+                                                            GFX950_ATTENTION_UNIFIED_3D_ENGINE_NAME,
+                                                            GFX950_UNIFIED_ATTENTION_TRAITS);
     if(!matched.has_value())
     {
         return std::nullopt;
     }
     // All three mask kinds are served; NO_MASK by the bottom-right causal kernel (see
     // decodeMaskKey), which the bind records as the key kernelMatches compares.
-    return unified_attention::bindGraph(
-        *operands->attributes, decodeMaskKey(matched->mask), matched->scale, TOKEN_NAMES);
+    return unified_attention::bindGraph(*operands->attributes,
+                                        decodeMaskKey(matched->mask),
+                                        matched->scale,
+                                        matched->stats,
+                                        TOKEN_NAMES);
 }
 
 /// What a candidate bakes, read from its completed metadata and judged buildable.
@@ -271,6 +293,8 @@ struct AttentionUnified3DCandidate
     int64_t maskType = 0;
     int64_t slidingWindow = 0;
     int64_t numSegments = 0;
+    /// The reduce also writes the stats output; its kernarg list ends in lse_ptr.
+    bool emitLse = false;
 };
 
 /**
@@ -298,8 +322,13 @@ std::optional<AttentionUnified3DCandidate> candidateFor(const KernelDefinition& 
     const auto slidingWindow = integerMetadata(kernel, SLIDING_WINDOW_FIELD);
     const auto numSegments = integerMetadata(kernel, NUM_SEGMENTS_FIELD);
     const auto useDecodeGrid = integerMetadata(kernel, USE_DECODE_GRID_FIELD);
+    const auto emitLse = integerMetadata(kernel, EMIT_LSE_FIELD);
     if(!headSize || !numQueryHeads || !numKvHeads || !blockSize || !maskType || !slidingWindow
-       || !numSegments || !useDecodeGrid)
+       || !numSegments || !useDecodeGrid || !emitLse)
+    {
+        return std::nullopt;
+    }
+    if(*emitLse != 0 && *emitLse != 1)
     {
         return std::nullopt;
     }
@@ -325,15 +354,16 @@ std::optional<AttentionUnified3DCandidate> candidateFor(const KernelDefinition& 
                                        *blockSize,
                                        *maskType,
                                        *slidingWindow,
-                                       *numSegments};
+                                       *numSegments,
+                                       *emitLse != 0};
 }
 
 /**
  * @brief Kernel-scoped applicability: does THIS candidate's baked metadata fit?
  *
  * One binary serves any batch and key length for its head/dtype/mask configuration: both
- * reach the kernels at runtime and in the staged tables. What a candidate does bake, and
- * what this checks against the graph:
+ * reach the kernels at runtime and in the metadata the fill kernel writes. What a candidate
+ * does bake, and what this checks against the graph:
  *
  *   - dtype, head_size, num_query_heads, num_kv_heads, the mask key and sliding window;
  *   - block_size, which must divide seqlen_kv (the identity cache is whole blocks);
@@ -350,15 +380,13 @@ bool kernelMatches(const MatchContext& context,
     }
     const auto& attributes = *attributesPtr;
 
-    const auto* q = findTensor(context, attributes.q_tensor_uid());
-    const auto* k = findTensor(context, attributes.k_tensor_uid());
-    // problemFor reads dims without checking them, so a direct caller (not behind
-    // graph_match) must not reach it with a malformed operand.
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    // Checked, since a direct caller (not behind graph_match) may pass a malformed operand.
+    const auto read = readProblem(context, attributes.q_tensor_uid(), attributes.k_tensor_uid());
+    if(!read.has_value())
     {
         return false;
     }
-    const auto problem = problemFor(*q, *k);
+    const auto& problem = *read;
 
     // Before any comparison that could divide by it.
     const auto candidate = candidateFor(kernel);
@@ -404,6 +432,14 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
 
+    // Only an LSE-on kernel serves a graph that asks for stats, and only such a graph: the
+    // reduce's LSE store is baked in, with its trailing lse_ptr.
+    const auto stats = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, STATS_TOKEN);
+    if(!stats.has_value() || candidate->emitLse != (*stats != unified_attention::NO_STATS))
+    {
+        return false;
+    }
+
     // The identity cache must be whole blocks of THIS candidate's size, and the scratch
     // small enough for the kernels' 32-bit indexing.
     return gfx950Unified3DWorkspaceLayout(problem.batch,
@@ -417,8 +453,9 @@ bool kernelMatches(const MatchContext& context,
 }
 
 /// Scores for the cold ranking. Every legal candidate scores in (0, 1]; a record
-/// kernelMatches already declined gets UNSUPPORTED_SCORE.
-constexpr double SEGMENT_SPAN = 8192.0; // 2^13, above every legal num_segments
+/// kernelMatches already declined gets UNSUPPORTED_SCORE. The span is one past the
+/// segment cap, so even the widest legal candidate scores above UNSUPPORTED_SCORE.
+constexpr double SEGMENT_SPAN = static_cast<double>(GFX950_UNIFIED_3D_MAX_SEGMENTS) + 1.0;
 constexpr double UNSUPPORTED_SCORE = 0.0;
 
 /**
@@ -448,14 +485,16 @@ double scoreKernel(const MatchContext& /*context*/,
 // ---------------------------------------------------------------------------
 
 /// The segment kernel's signature: 12 pointers (the three scratch outputs first), 4 f32
-/// scalars, three i32 and the runtime shape kernargs (`_tiled_3d_signatures`: head counts and
+/// scalars, three i32 and the runtime shape kernargs (`tiled_3d_signatures`: head counts and
 /// window).
 ///
 /// NAMES ARE LOAD-BEARING. requireSignatureMatch compares kind and size always, but names
 /// only when BOTH sides carry one; kind and size alone cannot tell the twelve pointers
 /// apart, so without names an operand permutation passes and the kernel reads the wrong
 /// buffers. Keep these spellings identical to build_unified_attention_3d_tiled's `b.param`
-/// calls. Offsets are printed in a mismatch diagnostic and never compared.
+/// calls; TestGfx950AttentionUnified3DSignature checks this list against the one rocKE
+/// declares, generated from rocKE at build time (tests/.../packs/RockeKernelSignatures.hpp).
+/// Offsets are printed in a mismatch diagnostic and never compared.
 std::vector<KernelArgument> unified3DSegmentSignature()
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
@@ -480,26 +519,35 @@ std::vector<KernelArgument> unified3DSegmentSignature()
             KernelArgument{"by_value", F32, 108, "softcap"},
             KernelArgument{"by_value", I32, 112, "num_seqs"},
             KernelArgument{"by_value", I32, 116, "block_table_stride"},
-            KernelArgument{"by_value", I32, 120, "qq_bias_stride_0"},
+            KernelArgument{"by_value", I32, 120, "qq_bias_stride0"},
             KernelArgument{"by_value", I32, 124, "num_query_heads"},
             KernelArgument{"by_value", I32, 128, "num_kv_heads"},
             KernelArgument{"by_value", I32, 132, "sliding_window"}};
 }
 
 /// The reduce kernel's signature: the output then the three scratch arrays it folds,
-/// seq_lens and the runtime query head count (`_tiled_3d_signatures`). Names load-bearing as
-/// above; keep them identical to build_unified_attention_reduce_tiled's `b.param` calls.
-std::vector<KernelArgument> unified3DReduceSignature()
+/// seq_lens and the runtime query head count (`tiled_3d_signatures`). Names load-bearing as
+/// above; keep them identical to build_unified_attention_reduce_tiled's `b.param` calls. An
+/// LSE-on reduce (@p emitLse) appends lse_ptr.
+std::vector<KernelArgument> unified3DReduceSignature(bool emitLse = false)
 {
     constexpr auto PTR = static_cast<uint32_t>(sizeof(void*));
     constexpr auto I32 = static_cast<uint32_t>(sizeof(int32_t));
 
-    return {KernelArgument{"global_buffer", PTR, 0, "output_ptr"},
-            KernelArgument{"global_buffer", PTR, 8, "segm_output_ptr"},
-            KernelArgument{"global_buffer", PTR, 16, "segm_max_ptr"},
-            KernelArgument{"global_buffer", PTR, 24, "segm_expsum_ptr"},
-            KernelArgument{"global_buffer", PTR, 32, "seq_lens_ptr"},
-            KernelArgument{"by_value", I32, 40, "num_query_heads"}};
+    std::vector<KernelArgument> arguments{
+        KernelArgument{"global_buffer", PTR, 0, "output_ptr"},
+        KernelArgument{"global_buffer", PTR, 8, "segm_output_ptr"},
+        KernelArgument{"global_buffer", PTR, 16, "segm_max_ptr"},
+        KernelArgument{"global_buffer", PTR, 24, "segm_expsum_ptr"},
+        KernelArgument{"global_buffer", PTR, 32, "seq_lens_ptr"},
+        KernelArgument{"by_value", I32, 40, "num_query_heads"}};
+    if(emitLse)
+    {
+        // The LSE-on reduce (UnifiedAttentionReduceTiledSpec.emit_lse) appends it after the
+        // runtime head count, 8-byte aligned (read off the compiled LSE reduce).
+        arguments.push_back(KernelArgument{"global_buffer", PTR, 48, "lse_ptr"});
+    }
+    return arguments;
 }
 
 /// Both compiled kernels plus everything launch() needs, owning nothing that points back
@@ -510,16 +558,18 @@ public:
     PreparedGfx950AttentionUnified3D(IngestorKernelCode segment,
                                      IngestorKernelCode reduce,
                                      UnifiedAttentionBinding binding,
-                                     UnifiedAttentionProblem problem,
+                                     SdpaShape problem,
                                      Gfx950Unified3DWorkspaceLayout layout,
-                                     std::vector<unsigned char> workspaceImage,
+                                     MetadataFillPlan fillPlan,
+                                     std::string fillArch,
                                      int64_t slidingWindow)
         : _segment(std::move(segment))
         , _reduce(std::move(reduce))
         , _binding(binding)
         , _problem(problem)
         , _layout(layout)
-        , _workspaceImage(std::move(workspaceImage))
+        , _fillPlan(fillPlan)
+        , _fillArch(std::move(fillArch))
         , _slidingWindow(slidingWindow)
     {
     }
@@ -539,7 +589,7 @@ public:
         return _binding;
     }
 
-    const UnifiedAttentionProblem& problem() const
+    const SdpaShape& problem() const
     {
         return _problem;
     }
@@ -549,9 +599,17 @@ public:
         return _layout;
     }
 
-    const std::vector<unsigned char>& workspaceImage() const
+    /// What the metadata fill kernel writes on every launch. Immutable, so concurrent launches
+    /// of one plan share it.
+    const MetadataFillPlan& fillPlan() const
     {
-        return _workspaceImage;
+        return _fillPlan;
+    }
+
+    /// The architecture name the fill kernel was prepared under, as the device reports it.
+    const std::string& fillArch() const
+    {
+        return _fillArch;
     }
 
     /// The variant's window, which the kernel reads as a kernarg.
@@ -564,26 +622,25 @@ private:
     IngestorKernelCode _segment;
     IngestorKernelCode _reduce;
     UnifiedAttentionBinding _binding;
-    UnifiedAttentionProblem _problem;
+    SdpaShape _problem;
     Gfx950Unified3DWorkspaceLayout _layout;
-    std::vector<unsigned char> _workspaceImage;
+    MetadataFillPlan _fillPlan;
+    std::string _fillArch;
     int64_t _slidingWindow = 0;
 };
 
 /// The graph's problem, read from the bound Q and K uids. A null tensor means a bound uid
 /// names no tensor: refused by name, since everything after indexes dims.
-UnifiedAttentionProblem boundProblem(const MatchContext& context,
-                                     const UnifiedAttentionBinding& binding)
+SdpaShape boundProblem(const MatchContext& context, const UnifiedAttentionBinding& binding)
 {
-    const auto* q = findTensor(context, binding.q);
-    const auto* k = findTensor(context, binding.k);
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    const auto problem = readProblem(context, binding.q, binding.k);
+    if(!problem.has_value())
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             "gfx950 attention_unified_3d: the bound Q or K tensor is missing or malformed");
     }
-    return problemFor(*q, *k);
+    return *problem;
 }
 
 /// The candidate, or a refusal that names the kernel: kernel_match declines a candidate it
@@ -605,7 +662,7 @@ AttentionUnified3DCandidate requireCandidate(const KernelDefinition& kernel)
 
 /// The layout for @p candidate over @p problem, or a refusal that says which rule failed.
 Gfx950Unified3DWorkspaceLayout requireLayout(const AttentionUnified3DCandidate& candidate,
-                                             const UnifiedAttentionProblem& problem,
+                                             const SdpaShape& problem,
                                              const KernelDefinition& kernel)
 {
     if(problem.seqLenQ != 1)
@@ -684,20 +741,29 @@ public:
         }
 
         const auto candidate = requireCandidate(kernel);
-        const auto problem = boundProblem(context, binding);
-        const auto layout = requireLayout(candidate, problem, kernel);
-
-        // The host-side metadata is built before either code object is loaded, so a graph
-        // the tables cannot describe is refused by name without touching an archive.
-        auto image = gfx950Unified3DWorkspaceImage(
-            problem.batch, problem.seqLenQ, problem.seqLenKv, candidate.blockSize);
-        if(!image.has_value() || image->size() != layout.segmOutputOffset)
+        // kernelMatches pairs them; a caller that skipped it would launch the wrong reduce
+        // kernarg list.
+        if(candidate.emitLse != (binding.stats != unified_attention::NO_STATS))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 "gfx950 attention_unified_3d: kernel '" + toString(kernel.kernelId)
-                    + "' cannot stage paged-KV metadata for this graph");
+                    + (candidate.emitLse ? "' writes stats, but the graph asks for none"
+                                         : "' writes no stats, but the graph asks for them"));
         }
+        const auto problem = boundProblem(context, binding);
+        const auto layout = requireLayout(candidate, problem, kernel);
+
+        // The fill sections are checked before either code object is loaded, so a graph the
+        // metadata cannot describe is refused by name without touching an archive. Their
+        // offsets come from the same layout the kernels read, and the scratch starts where the
+        // identity sections end, so none can lie outside the workspace.
+        const auto fillPlan = unifiedAttentionIdentityFillPlan(
+            layout.identity,
+            problem.batch,
+            problem.seqLenQ,
+            problem.seqLenKv,
+            "gfx950 attention_unified_3d: kernel '" + toString(kernel.kernelId) + "' ");
 
         // Each launch is loaded through the same adapter and checked against its own
         // signature; both resolve out of the one module the descriptor names. The reduce
@@ -710,7 +776,7 @@ public:
         if(reduceDefinition.source.kind == hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK)
         {
             requireSignatureMatch(reduceDefinition.source.signature,
-                                  unified3DReduceSignature(),
+                                  unified3DReduceSignature(candidate.emitLse),
                                   reduceDefinition.source.symbol,
                                   hipdnn_plugin_sdk::ingestor::describeDescriptor(
                                       "kernel",
@@ -720,7 +786,7 @@ public:
         auto segment = buildIngestorKernelCode(
             _kpackLoader, context, segmentDefinition, unified3DSegmentSignature());
         auto reduce = buildIngestorKernelCode(
-            _kpackLoader, context, reduceDefinition, unified3DReduceSignature());
+            _kpackLoader, context, reduceDefinition, unified3DReduceSignature(candidate.emitLse));
 
         const auto geometry = gfx950Unified3DLaunchGeometry(problem.numQueryHeads,
                                                             problem.numKvHeads,
@@ -733,12 +799,19 @@ public:
         reduce.setBlockSize(geometry.blockX, 1, 1);
         reduce.setGridSize(geometry.reduceGridX, geometry.reduceGridY, 1);
 
+        // The fill kernel is compiled and loaded here, at plan build, after both attention
+        // kernels' loaders, so launch() never compiles and never allocates; a build that
+        // cannot compile it is refused with the reason.
+        std::string fillArch = context.deviceProperties.gcnArchName;
+        static_cast<void>(metadataFillPrograms().prepare(context.deviceId, fillArch));
+
         return std::make_unique<PreparedGfx950AttentionUnified3D>(std::move(segment),
                                                                   std::move(reduce),
                                                                   binding,
                                                                   problem,
                                                                   layout,
-                                                                  std::move(*image),
+                                                                  fillPlan,
+                                                                  std::move(fillArch),
                                                                   candidate.slidingWindow);
     }
 
@@ -752,7 +825,7 @@ public:
             = dynamic_cast<const PreparedGfx950AttentionUnified3D&>(prepared);
         const auto& binding = preparedUnified.binding();
         const auto& layout = preparedUnified.layout();
-        const auto& image = preparedUnified.workspaceImage();
+        hipStream_t stream = handle.getStream();
 
         if(workspace == nullptr)
         {
@@ -772,19 +845,29 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // One copy of the identity metadata, on the handle's stream so both kernels launched
-        // after it see it. The scratch after it is written by the segment kernel before the
-        // reduce reads it, all in stream order.
-        hipStream_t stream = handle.getStream();
-        const hipError_t copied
-            = hipMemcpyAsync(workspace, image.data(), image.size(), hipMemcpyHostToDevice, stream);
-        if(copied != hipSuccess)
+        // Both attention kernels and the stats buffer are resolved first: that is where a
+        // handle from another architecture is refused, before anything is enqueued, and it
+        // loads this device's attention module on first use. The fill function for the same
+        // device then comes from bytes prepare() compiled.
+        const auto& segmentKernel = preparedUnified.segmentForStream(stream);
+        const auto& reduceKernel = preparedUnified.reduceForStream(stream);
+        void* statsPtr = nullptr;
+        if(binding.stats != unified_attention::NO_STATS)
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                std::string("gfx950 attention_unified_3d: staging the paged-KV metadata failed: ")
-                    + hipGetErrorString(copied));
+            statsPtr = hipdnn_plugin_sdk::findDeviceBuffer(
+                           binding.stats, deviceBuffers, numDeviceBuffers)
+                           .ptr;
         }
+
+        // The identity metadata is written by one fill launch on the handle's stream, so both
+        // kernels launched after it see it. It reads no host memory, so a captured replay needs
+        // nothing the plan owns. The scratch after it is written by the segment kernel before
+        // the reduce reads it, all in stream order.
+        launchMetadataFillOnStream(device::launchDeviceOrdinal(stream),
+                                   preparedUnified.fillArch(),
+                                   preparedUnified.fillPlan(),
+                                   workspace,
+                                   stream);
 
         auto* const base = static_cast<unsigned char*>(workspace);
         void* const blockTables = base + layout.identity.blockTablesOffset;
@@ -802,37 +885,49 @@ public:
         const int32_t noQqBiasStride = 0;
 
         const auto& p = preparedUnified.problem();
-        preparedUnified.segmentForStream(stream).launch(
-            stream,
-            segmOutput,
-            segmMax,
-            segmExpsum,
-            q.ptr,
-            k.ptr,
-            v.ptr,
-            unused,
-            blockTables,
-            seqLens,
-            unused,
-            unused,
-            queryStartLen,
-            binding.scale,
-            neutralScale,
-            neutralScale,
-            noSoftcap,
-            static_cast<int32_t>(p.batch),
-            static_cast<int32_t>(layout.identity.blocksPerSeq),
-            noQqBiasStride,
-            static_cast<int32_t>(p.numQueryHeads),
-            static_cast<int32_t>(p.numKvHeads),
-            static_cast<int32_t>(preparedUnified.slidingWindow()));
-        preparedUnified.reduceForStream(stream).launch(stream,
-                                                       o.ptr,
-                                                       segmOutput,
-                                                       segmMax,
-                                                       segmExpsum,
-                                                       seqLens,
-                                                       static_cast<int32_t>(p.numQueryHeads));
+        segmentKernel.launch(stream,
+                             segmOutput,
+                             segmMax,
+                             segmExpsum,
+                             q.ptr,
+                             k.ptr,
+                             v.ptr,
+                             unused,
+                             blockTables,
+                             seqLens,
+                             unused,
+                             unused,
+                             queryStartLen,
+                             binding.scale,
+                             neutralScale,
+                             neutralScale,
+                             noSoftcap,
+                             static_cast<int32_t>(p.batch),
+                             static_cast<int32_t>(layout.identity.blocksPerSeq),
+                             noQqBiasStride,
+                             static_cast<int32_t>(p.numQueryHeads),
+                             static_cast<int32_t>(p.numKvHeads),
+                             static_cast<int32_t>(preparedUnified.slidingWindow()));
+        if(binding.stats != unified_attention::NO_STATS)
+        {
+            // The LSE-on reduce: the same arguments, then the stats output.
+            reduceKernel.launch(stream,
+                                o.ptr,
+                                segmOutput,
+                                segmMax,
+                                segmExpsum,
+                                seqLens,
+                                static_cast<int32_t>(p.numQueryHeads),
+                                statsPtr);
+            return;
+        }
+        reduceKernel.launch(stream,
+                            o.ptr,
+                            segmOutput,
+                            segmMax,
+                            segmExpsum,
+                            seqLens,
+                            static_cast<int32_t>(p.numQueryHeads));
     }
 
 private:

@@ -35,10 +35,12 @@ using namespace ck;
 
 using srcDataType =
     typename get_datatype_from_enum<static_cast<DataTypeEnum_t>(CK_PARAM_SRC_DATATYPE)>::type;
-using dstDataType =
-    typename get_datatype_from_enum<static_cast<DataTypeEnum_t>(CK_PARAM_DST_DATATYPE)>::type;
 using compType =
     typename get_datatype_from_enum<static_cast<DataTypeEnum_t>(CK_PARAM_REDUCE_COMPTYPE)>::type;
+
+// the partial results of the blocks are stored in the compute type (not in the type of the input
+// tensor, whose range and precision are too small) and read back by the second pass
+using wsDataType = compType;
 
 constexpr index_t BlockSize = CK_PARAM_BLOCKSIZE; // tunable
 
@@ -232,23 +234,24 @@ extern "C" __global__ void gridwise_generic_reduce_1(int origReduceLen,
                                                      const void* __restrict__ p_src_global,
                                                      float beta,
                                                      void* __restrict__ p_dst_global,
-                                                     const void CONSTANT* ws_global,
+                                                     void* ws_global,
                                                      long ws_buf2_bytes_offset,
                                                      void* __restrict__ indices_global)
 {
     (void)p_dst_global;
     (void)indices_global;
 
-    const void* p_src2dDesc = cast_pointer_to_generic_address_space(ws_global);
+    // The workspace holds read-only descriptors followed by writable partial results.
+    const void* p_src2dDesc = ws_global;
     const void* p_dst1dDesc = static_cast<const char*>(p_src2dDesc) + 2048;
-    void* ws_buf1_global    = const_cast<char*>(static_cast<const char*>(p_src2dDesc) + 4096);
+    void* ws_buf1_global    = static_cast<char*>(ws_global) + 4096;
 
     const auto src2dDesc = get_reduction_src2d_descriptor<src2d_need_padding>(p_src2dDesc);
     const auto dst1dDesc = get_reduction_dst1d_descriptor<dst1d_need_padding>(p_dst1dDesc);
 
     using gridwise_2d_reduce = GridwiseReduction_xy_to_x_multiblock<BlockSize,
                                                                     srcDataType,
-                                                                    dstDataType,
+                                                                    wsDataType,
                                                                     compType,
                                                                     decltype(src2dDesc),
                                                                     decltype(dst1dDesc),
@@ -271,6 +274,6 @@ extern "C" __global__ void gridwise_generic_reduce_1(int origReduceLen,
         alpha,
         static_cast<const srcDataType* const __restrict__>(p_src_global),
         beta,
-        static_cast<srcDataType* const __restrict__>(ws_buf1_global),
+        static_cast<wsDataType* const __restrict__>(ws_buf1_global),
         static_cast<int* const __restrict__>(ws_buf2_global));
 };

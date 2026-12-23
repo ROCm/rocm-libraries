@@ -36,15 +36,37 @@ except ImportError:
 testdir = os.path.dirname(__file__)
 moddir = os.path.dirname(testdir)
 rootdir = os.path.dirname(moddir)
+if testdir not in sys.path:
+    sys.path.insert(0, testdir)
 sys.path.append(rootdir)
+
+
+def pytest_report_header(config):
+    # pytest captures the workers' "Launching N threads" lines; show each worker's pool budget.
+    import importlib
+
+    # One --tx entry per pytest-xdist worker, after -n auto and --maxprocesses are applied.
+    workers = len(getattr(config.option, "tx", None) or []) or 1
+    try:
+        parallel = importlib.import_module("tensilelite.Common.Parallel")
+        return parallel.describePoolSizeBudget(workers)
+    except Exception as e:  # a header must never fail the session
+        return "TensileLite pool budget: unavailable (%s)" % e
+
 
 def pytest_addoption(parser):
     parser.addoption("--tensile-options")
     parser.addoption("--global-parameters")
     parser.addoption("--prebuilt-client")
+    parser.addoption("--client-lock-scope", choices=("gpu", "worker"), default=None,
+        help="Serialize clients per physical GPU (gpu) or per worker (worker, "
+             "emulators only). Default: worker under an emulator, else gpu.")
     parser.addoption("--no-common-build", action="store_true")
     parser.addoption("--builddir", "--client-dir")
     parser.addoption("--timing-file", default=None)
+    parser.addoption("--client-timeout", type=int, default=0,
+        help="Seconds one client run may take before it is killed and its test fails "
+             "(Tensile's ClientTimeout). 0, the default, means no limit.")
     parser.addoption("--gpu-targets", default=None,
         help="Semicolon-separated GPU targets (e.g. gfx942). "
              "Overrides hardware auto-detection.")
@@ -140,27 +162,21 @@ def worker_gpu_id(worker_id):
     return str(worker_num % detectAvailableGpus())
 
 @pytest.fixture(scope="session")
-def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id):
+def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id, pytestconfig):
     if not worker_id:
         return None
+    from client_lock import client_lock_path
 
-    # Under FFM each worker gets its own emulator instance, so there is
-    # no GPU contention — give each worker a private lock so client
-    # invocations can run in parallel across workers.
-    if os.environ.get("HSA_MODEL_MEMFILE"):
-        return tmp_path_factory.getbasetemp().parent / f"client_execution_{worker_id}.lock"
-
-    # On real hardware, workers only avoid GPU contention when
-    # assign_gpu_to_worker() gave them *distinct* physical GPUs. If the
-    # worker count exceeds the number of visible GPUs (e.g. a single GPU
-    # pinned via ROCR_VISIBLE_DEVICES), multiple workers wrap around onto
-    # the same physical device. Key the lock by GPU id rather than worker
-    # id so those workers still serialize their client subprocesses
-    # instead of racing unsynchronized on the same GPU.
-    if worker_gpu_id is not None:
-        return tmp_path_factory.getbasetemp().parent / f"client_execution_gpu{worker_gpu_id}.lock"
-
-    return tmp_path_factory.getbasetemp().parent / f"client_execution_{worker_id}.lock"
+    # On real hardware, workers avoid GPU contention only when
+    # assign_gpu_to_worker() gave them distinct GPUs; with more workers than
+    # GPUs (e.g. one GPU pinned via ROCR_VISIBLE_DEVICES) several workers share
+    # one, so the lock is keyed by GPU id.
+    return client_lock_path(
+        tmp_path_factory.getbasetemp().parent,
+        worker_id,
+        worker_gpu_id,
+        pytestconfig.getoption("--client-lock-scope"),
+    )
 
 @pytest.fixture(scope="session", autouse=True)
 def assign_gpu_to_worker(worker_id, worker_gpu_id):
@@ -188,6 +204,57 @@ def assign_gpu_to_worker(worker_id, worker_gpu_id):
         print(f"Worker {worker_id} assigned to GPU {worker_gpu_id}")
     else:
         print(f"Warning: Could not parse worker_id '{worker_id}' for GPU assignment")
+
+@pytest.fixture(scope="session", autouse=True)
+def _clean_rocisa_collection_cache():
+    """Drop empty rocIsa cache entries inserted during collection before tests run."""
+    from rocisa_test_state import drop_empty_rocisa_cache_entries
+
+    drop_empty_rocisa_cache_entries()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolate_rocisa_state_module():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+def _needs_class_rocisa_guard(request):
+    if request.cls is not None:
+        return True
+    item = getattr(request, "_pyfuncitem", None)
+    finfo = getattr(item, "_fixtureinfo", None)
+    name2defs = getattr(finfo, "name2fixturedefs", None)
+    if name2defs is None:
+        return True
+    return any(
+        fd.scope == "class"
+        for name in request.fixturenames
+        if name != "_isolate_rocisa_state_class"
+        for fd in name2defs.get(name, ())
+    )
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _isolate_rocisa_state_class(request):
+    if not _needs_class_rocisa_guard(request):
+        yield
+        return
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rocisa_state():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
 
 @pytest.fixture(autouse=True)
 def _restore_valid_parameters_isa():
@@ -244,28 +311,9 @@ def worker_lock_instance(worker_lock_path):
 
 @pytest.fixture
 def tensile_args(request, pytestconfig, builddir, worker_lock_path):
-    rv = []
-    if worker_lock_path:
-        rv += ["--client-lock", str(worker_lock_path)]
-
-    extraOptions = pytestconfig.getoption("--tensile-options")
-    if extraOptions is not None:
-        rv += extraOptions.split(",")
-    if pytestconfig.getoption("--global-parameters"):
-        rv += ["--global-parameters", pytestconfig.getoption("--global-parameters")]
+    from tensile_args import tensileArgs
     world = request.node.get_closest_marker("world")
-    if world:
-        rv += ["--global-parameters", f"WorldFilter={list(world.args)}"]
-    if not pytestconfig.getoption("--no-common-build"):
-        if pytestconfig.getoption("--prebuilt-client"):
-            rv += ["--prebuilt-client", pytestconfig.getoption("--prebuilt-client")]
-
-    # Forward --gpu-targets to tensilelite. Do NOT forward --build-only or
-    # --use-cache here — those are hardcoded in each test function's args.
-    if pytestconfig.getoption("--gpu-targets"):
-        rv += ["--gpu-targets", pytestconfig.getoption("--gpu-targets")]
-
-    return rv
+    return tensileArgs(pytestconfig.getoption, worker_lock_path, world.args if world else None)
 
 def visibleDeviceCount():
     """
@@ -285,6 +333,9 @@ def visibleDeviceCount():
     from tensilelite.ParallelExecution import detectAvailableGpus
     return detectAvailableGpus()
 
+_UNSET = object()
+
+
 def commSkipMark(config, devices):
     """Mark to apply to a `comm` test that needs `devices` devices, or None when it can run here."""
     if config.getoption("--build-only", default=False):
@@ -301,84 +352,28 @@ def commSkipMark(config, devices):
             reason=f"comm tests need {devices} visible HIP devices, found {count}")
     return None
 
-def _host_sees_gfx1250():
-    """True when ``rocm_agent_enumerator`` reports a gfx1250 GPU.
 
-    Same probe ``rocisa`` uses to auto-select the stinkytofu backend. A missing
-    enumerator or a failed probe does not count as seeing gfx1250. Cached: the
-    answer cannot change during a session.
+def dpxSkipMark(config):
+    """Mark to apply to a `dpx` test, or None when this machine has a GPU in DPX mode.
+
+    `dpx` tests need the two partitions of one GPU, which can reach each other's memory. Two
+    separate cards (SPX) are not enough, so the number of devices is not what is checked; see
+    gpu_detection.dpx_pairs.
     """
-    cached = getattr(_host_sees_gfx1250, "_cached", None)
-    if cached is not None:
-        return cached
-    import subprocess
-    rocmpath = os.environ.get(
-        "TENSILE_ROCM_PATH", os.environ.get("ROCM_PATH", "/opt/rocm")
-    )
-    enumerator = os.path.join(rocmpath, "bin", "rocm_agent_enumerator")
-    seen = False
-    if os.path.exists(enumerator):
-        try:
-            output = subprocess.check_output(
-                [enumerator, "-t", "GPU"], timeout=5, stderr=subprocess.DEVNULL,
-            )
-            seen = "gfx1250" in output.decode()
-        except (OSError, subprocess.SubprocessError):
-            seen = False
-    _host_sees_gfx1250._cached = seen
-    return seen
+    if config.getoption("--build-only", default=False):
+        return None
 
+    if hasattr(config, "workerinput"):
+        return pytest.mark.skip(
+            reason="dpx tests need two partitions of one GPU; assign_gpu_to_worker pins each "
+                   "xdist worker to one")
 
-def _gfx1250_native_guard(exc):
-    """The unset-env guard refusing to emit a gfx1250 kernel on native rocisa.
-
-    Matches both ``loaded=True`` and ``loaded=False``. An explicit
-    ``ROCISA_BACKEND`` mismatch uses a different message and stays a failure.
-    """
-    if not isinstance(exc, RuntimeError):
-        return False
-    text = str(exc)
-    return "gfx1250 kernel" in text and "expected the stinkytofu backend" in text
-
-
-def _skip_gfx1250_codegen_on_this_host(exc):
-    """Skip gfx1250 codegen when this process auto-selected native rocisa.
-
-    ``ROCISA_BACKEND`` left unset means the backend followed hardware detection.
-    Coverage and ``tox -e unit`` set it to ``stinkytofu``, so those lanes still
-    emit. A host that reports gfx1250 keeps the guard as a failure.
-    """
-    if os.environ.get("ROCISA_BACKEND", "").strip():
-        return False
-    if _host_sees_gfx1250():
-        return False
-    return _gfx1250_native_guard(exc)
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):
-    """Skip gfx1250 codegen on a non-gfx1250 host using native rocisa.
-
-    TheRock's gfx94X tensilelite job runs ``Tests/unit`` in one native process.
-    Characterization tests still ask for gfx1250 assembly. The guard in
-    ``create_library/run.py`` raises because that host did not select the
-    stinkytofu backend. Skipping here leaves the guard a hard error when
-    ``ROCISA_BACKEND`` is set and on hosts that report gfx1250.
-    """
-    outcome = yield
-    report = outcome.get_result()
-    if report.when == "teardown" or not report.failed:
-        return
-    excinfo = getattr(call, "excinfo", None)
-    if excinfo is None or not _skip_gfx1250_codegen_on_this_host(excinfo.value):
-        return
-    filename, lineno, _name = item.location
-    report.outcome = "skipped"
-    report.longrepr = (
-        filename,
-        lineno,
-        "Skipped: gfx1250 codegen uses the stinkytofu backend; this host is not gfx1250 and ROCISA_BACKEND is unset",
-    )
+    from gpu_detection import has_dpx
+    if not has_dpx():
+        return pytest.mark.skip(
+            reason="dpx tests need a GPU in DPX mode: two visible HIP devices that are the two "
+                   "partitions of one GPU (same PCI domain, bus and device, different function)")
+    return None
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -414,6 +409,7 @@ def pytest_collection_modifyitems(config, items):
     need: the largest world they are marked with, or two.
     """
     commSkips = {}
+    dpxSkip = _UNSET
 
     for item in items:
 
@@ -430,6 +426,12 @@ def pytest_collection_modifyitems(config, items):
                 commSkips[devices] = commSkipMark(config, devices)
             if commSkips[devices] is not None:
                 item.add_marker(commSkips[devices])
+
+        if item.get_closest_marker("dpx"):
+            if dpxSkip is _UNSET:
+                dpxSkip = dpxSkipMark(config)
+            if dpxSkip is not None:
+                item.add_marker(dpxSkip)
 
 @pytest.fixture
 def useGlobalParameters(tensile_args):

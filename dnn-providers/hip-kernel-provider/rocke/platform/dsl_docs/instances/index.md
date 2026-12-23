@@ -55,8 +55,13 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 | `conv_dgrad_patch_wmma.py` | `DgradPatchWmmaSpec` (gfx1250 patch-embedding dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_dgrad_smallc_wmma.py` | `DgradSmallcWmmaSpec` (gfx1250 small-C stem dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dgrad_wmma.py` | `DirectDgradWmmaSpec` (gfx1250 dgrad) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_dgrad_pp_mfma.py` | `DgradPpMfmaSpec` (gfx950 LDS-DMA ping-pong dgrad) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_wmma.py` | `DirectFwdWmmaSpec` (gfx1250 forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_small_wmma.py` | `FwdSmallcWmmaSpec`, `FwdSmallkWmmaSpec` (gfx1250 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
+| `conv_fwd_small_mfma.py` | `FwdSmallcMfmaSpec`, `FwdSmallkMfmaSpec` (gfx950 forward, tiny C / K) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_pp_mfma.py` | `FwdPpMfmaSpec` (gfx950 LDS-DMA ping-pong forward) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_pp_mfma.py` | `PpMfmaSpec` (the ping-pong pipeline the two specs above share) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_fwd_flex_mfma.py` | `FwdFlexMfmaSpec` (gfx950 flattened-pixel implicit-GEMM forward, any filter/stride/dilation/padding) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dw_fwd_wmma.py` | `DwFwdWmmaSpec` (gfx1250 Toeplitz WMMA depthwise forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_gstream_wmma.py` | `FwdGstreamWmmaSpec` (gfx1250 small-group forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_tapouter_wmma.py` | `DirectFwdTapOuterSpec` (gfx1250 forward of large dilations) | `library/kernels/conv/docs/convolution.md` |
@@ -124,7 +129,7 @@ row above is a separate, older scalar backward.
 | `common/attention_bwd_dq.py` | `AttnBwdDqSpec`, `build_attn_bwd_dq` (split dQ kernel) | `instances/attention_bwd.md` |
 | `common/attention_bwd_aux.py` | `AttnBwdAuxSpec`, `build_attn_bwd_prep`, `build_attn_bwd_convert`, `build_attn_bwd_reduce`, `build_attn_bwd_page_zero`, `build_attn_bwd_page_convert` | `instances/attention_bwd.md` |
 | `common/attention_bwd_plan.py` | `AttnBwdRequest`, `attn_bwd_support`, `attn_bwd_plan`, `attn_bwd_declaration`, `AttnBwdPolicy` | `instances/attention_bwd.md` |
-| `common/attention_bwd_run.py`, `attention_bwd_cache.py`, `attention_bwd_comgr.py` | launch glue, the on-disk code-object cache, the torch-free production comgr pin | `instances/attention_bwd.md` |
+| `common/attention_bwd_run.py`, `attention_bwd_cache.py`, `attention_bwd_comgr.py` | launch glue, the on-disk code-object cache, the process-tree comgr cache directory | `instances/attention_bwd.md` |
 | `common/attention_dense_bwd_spec.py`, `attention_dense_bwd_plan.py`, `attention_dense_bwd_dq.py`; `gfx942/attention_dense_bwd.py`, `gfx950/attention_dense_bwd.py` | `AttentionDenseBwdSpec`, `ArchAttentionDenseBwdSpec` (bound per target by `Gfx942AttentionDenseBwdSpec`, `Gfx950AttentionDenseBwdSpec`), `build_attention_dense_bwd`, `AttentionDenseBwdDqSpec`, `attn_dense_bwd_plan` (dense family) | `instances/attention_bwd.md` (8.2) |
 | `common/attention_bwd_unified.py`, `attention_bwd_unified_plan.py`, `attention_bwd_unified_run.py` | `AttnBwdUnifiedSpec`, `build_attn_bwd_unified_main`, `AttnBwdUnifiedRequest`, `attn_bwd_unified_support`, `attn_bwd_unified_plan` (paged KV) | `instances/attention_bwd_unified.md` |
 | `common/_attention_bwd_*.py`, `_attention_dense_bwd_shell.py`, `_lse_store.py` | family glue (tile step, LDS planner, rings, schedules, addressing, sinks, refusals); the forward LSE store | `instances/attention_bwd.md` (0.2) |
@@ -223,6 +228,7 @@ one D_I vector per token).
 | File | Spec | Doc |
 |-----------------------------------|-------------------------------------------------------------------|------------------------------|
 | `common/lightning_indexer.py` | `IndexerSpec`, `IndexerTileSpec` | `instances/dsa.md` |
+| `common/dsa_topk.py` | `TopkSpec`, `TopkTileSpec` | `instances/dsa_topk.md` |
 
 Arch-neutral kernel on gfx942 and gfx950 (bf16), runtime seqlen_q/seqlen_k, with
 two bodies: a scalar reduction (sub-tile seqlen_q and single-query decode
@@ -230,6 +236,15 @@ fallback, correctness oracle) and an MFMA matrix-core body (tail-masked for any
 seqlen_q/seqlen_k; index_head_dim 16-aligned). fp8 is a later phase. Dispatch is
 `library/dispatch/dsa/` (`dispatch_lightning_indexer`) in its own registry, so a
 DSA request never selects a standard-attention kernel and vice versa.
+
+DSA stage two is `common/dsa_topk.py`, the selection that turns those scores
+into the per-query list of key positions the subset attention gathers against.
+It is a counting-only radix select with an order-preserving compaction, so the
+output is sorted ascending without a sort step and ties at the threshold resolve
+to the lower position. `seqlen_q`, `seqlen_k` and `k` are runtime arguments, so
+one binary per tile serves every shape and every k. It takes its own registry
+again (`dispatch_dsa_topk`), and `seqlen_k <= k` is refused by the dispatch relation as the dense-fallback
+shape.
 
 ## Cross-Family Capability Matrix
 
@@ -251,8 +266,12 @@ From `helpers/README.md`:
 | conv_dgrad_patch_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `ds_read_tr16_b128` |
 | conv_dgrad_smallc_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `ds_read_tr16_b128` |
 | conv_direct_dgrad_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `ds_read_tr16_b128` |
+| conv_direct_dgrad_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `ds_read_tr16_b64`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_fwd_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, split barriers, `permlane16` |
 | conv_fwd_small_wmma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds` |
+| conv_fwd_small_mfma (smallc / smallk) | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), buffer loads with sentinel offsets |
+| conv_direct_fwd_pp_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
+| conv_direct_fwd_flex_mfma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), `async_buffer_load_lds`, `permlane32_swap`, `s_setprio`, `sched_barrier`, `lds_alias_scopes` |
 | conv_direct_dw_fwd_wmma | - | - | - | - | - | yes | - | the windowed depthwise Toeplitz builder of `conv_direct_grouped` (wave32 `fwd` form): `emit_direct_params` (AOT kernargs), buffer loads / stores with sentinel offsets |
 | conv_direct_fwd_gstream_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` halo ring, `s_setprio` |
 | conv_direct_fwd_tapouter_wmma | - | - | - | - | - | yes | - | `emit_direct_params` (AOT kernargs), TDM `tensor_load_to_lds` / `tensor_store_from_lds`, `s_setprio` |
@@ -266,6 +285,7 @@ From `helpers/README.md`:
 | attention_tiled_3d | - | Q + workspace + paged-KV| - | - | - | yes | - | `TransposeLdsReader`, `OnlineSoftmaxState`, MFMA helpers |
 | kda_chunkwise | - | - | - | - | yes (grouped cumsum) | yes | - | `MfmaAtom` (bf16 16x16x16 / 32x32x8), `SignatureBuilder` |
 | lightning_indexer | - | - | - | - | yes (dot + head sum) | yes | - | scalar FMA reduction (bf16), `SignatureBuilder` |
+| dsa_topk | - | - | - | - | yes (histogram + prefix scan) | yes | - | `lds_zero_i32` / `block_exclusive_scan_i32`, `SignatureBuilder` |
 
 ## Building Any Instance
 

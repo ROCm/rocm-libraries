@@ -21,6 +21,7 @@
  */
 #include "rocke/arch_domain.h"
 #include "rocke/arch_target.h"
+#include "rocke/ir_internal.h"
 #include "rocke/lower_llvm_internal.h"
 #include "rocke/tf32_internal.h"
 
@@ -86,14 +87,14 @@ static rocke_llvm_flavor_t ll_resolve_flavor(void)
     .has_async_lds_counter = false, .emits_legacy_s_waitcnt = true,                           \
     .emit_lds_barrier_drain = rocke_ll_emit_lds_barrier_drain_legacy
 
-static const rocke_isa_backend_t LL_BACKEND_GFX950
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX950
     = {.gfx = "gfx950", LL_BACKEND_CDNA_DEFAULTS, .has_fp8_scale_conversion = true};
-static const rocke_isa_backend_t LL_BACKEND_GFX942 = {.gfx = "gfx942", LL_BACKEND_CDNA_DEFAULTS};
-static const rocke_isa_backend_t LL_BACKEND_GFX908 = {.gfx = "gfx908", LL_BACKEND_CDNA_DEFAULTS};
-static const rocke_isa_backend_t LL_BACKEND_GFX90A = {.gfx = "gfx90a", LL_BACKEND_CDNA_DEFAULTS};
-static const rocke_isa_backend_t LL_BACKEND_GFX11_GENERIC
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX942 = {.gfx = "gfx942", LL_BACKEND_CDNA_DEFAULTS};
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX908 = {.gfx = "gfx908", LL_BACKEND_CDNA_DEFAULTS};
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX90A = {.gfx = "gfx90a", LL_BACKEND_CDNA_DEFAULTS};
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX11_GENERIC
     = {.gfx = "gfx11-generic", LL_BACKEND_RDNA_DEFAULTS};
-static const rocke_isa_backend_t LL_BACKEND_GFX12_GENERIC
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX12_GENERIC
     = {.gfx = "gfx12-generic", LL_BACKEND_RDNA_DEFAULTS};
 
 /* gfx1250 (Python Gfx1250Backend, which derives from Gfx12RdnaBackend). It is a
@@ -108,7 +109,7 @@ static const rocke_isa_backend_t LL_BACKEND_GFX12_GENERIC
  * (llvm.amdgcn.s.waitcnt is not selectable, and the pre-barrier drain is
  * s_wait_loadcnt / s_wait_dscnt), a dedicated async-DMA counter, and the
  * element-typed ds_load_tr16_b128 opcodes. */
-static const rocke_isa_backend_t LL_BACKEND_GFX1250
+static const rocke_ll_isa_backend_t LL_BACKEND_GFX1250
     = {.gfx = "gfx1250",
        .datalayout = NULL,
        .triple = NULL,
@@ -126,7 +127,7 @@ static const rocke_isa_backend_t LL_BACKEND_GFX1250
 
 /* One backend per target whose arch_specs.json row holds facts of its own
  * (Python BACKEND_REGISTRY). */
-static const rocke_isa_backend_t* const LL_BACKENDS[] = {
+static const rocke_ll_isa_backend_t* const LL_BACKENDS[] = {
     &LL_BACKEND_GFX908,
     &LL_BACKEND_GFX90A,
     &LL_BACKEND_GFX942,
@@ -136,9 +137,9 @@ static const rocke_isa_backend_t* const LL_BACKENDS[] = {
     &LL_BACKEND_GFX12_GENERIC,
 };
 
-static const rocke_isa_backend_t* ll_registered_backend(const char* gfx)
+static const rocke_ll_isa_backend_t* ll_registered_backend(const char* gfx)
 {
-    for(const rocke_isa_backend_t* backend : LL_BACKENDS)
+    for(const rocke_ll_isa_backend_t* backend : LL_BACKENDS)
     {
         if(strcmp(backend->gfx, gfx) == 0)
         {
@@ -154,27 +155,27 @@ static const rocke_isa_backend_t* ll_registered_backend(const char* gfx)
  * stay its own. These backends are derived from the arch registry once, on first
  * use; a function-local static is initialised exactly once even when lowerers
  * start on several threads. */
-static const rocke_isa_backend_t* ll_member_backend(const char* gfx)
+static const rocke_ll_isa_backend_t* ll_member_backend(const char* gfx)
 {
-    static const std::vector<rocke_isa_backend_t> member_backends = [] {
-        std::vector<rocke_isa_backend_t> backends;
+    static const std::vector<rocke_ll_isa_backend_t> member_backends = [] {
+        std::vector<rocke_ll_isa_backend_t> backends;
         int count = 0;
         const char* const* arches = rocke_known_arches(&count);
         for(int i = 0; i < count; ++i)
         {
             const char* generic = rocke_arch_facts_of(arches[i]);
-            const rocke_isa_backend_t* shared
+            const rocke_ll_isa_backend_t* shared
                 = generic != NULL ? ll_registered_backend(generic) : NULL;
             if(shared != NULL)
             {
-                rocke_isa_backend_t backend = *shared;
+                rocke_ll_isa_backend_t backend = *shared;
                 backend.gfx = arches[i]; /* static storage */
                 backends.push_back(backend);
             }
         }
         return backends;
     }();
-    for(const rocke_isa_backend_t& backend : member_backends)
+    for(const rocke_ll_isa_backend_t& backend : member_backends)
     {
         if(strcmp(backend.gfx, gfx) == 0)
         {
@@ -184,7 +185,7 @@ static const rocke_isa_backend_t* ll_member_backend(const char* gfx)
     return NULL;
 }
 
-const rocke_isa_backend_t* rocke_ll_backend_for(const char* arch, rocke_status_t* st)
+const rocke_ll_isa_backend_t* rocke_ll_backend_for(const char* arch, rocke_status_t* st)
 {
     /* No default. A NULL arch used to resolve to gfx950 silently, so a caller
      * that forgot the target lowered for one arch and compiled for another.
@@ -197,7 +198,7 @@ const rocke_isa_backend_t* rocke_ll_backend_for(const char* arch, rocke_status_t
         }
         return NULL;
     }
-    const rocke_isa_backend_t* base = ll_registered_backend(arch);
+    const rocke_ll_isa_backend_t* base = ll_registered_backend(arch);
     if(base == NULL)
     {
         base = ll_member_backend(arch);
@@ -762,7 +763,7 @@ const char* rocke_ll_smem_storage_type(rocke_lower_t* L, const rocke_type_t* sme
 }
 
 /* ====================================================================== */
-/* FP hex constants (Python _fp64_hex / _fp32_hex / _fp16_hex)            */
+/* FP hex constants (Python _fp64_hex / llvm_f32_literal / _fp16_hex)     */
 /* ====================================================================== */
 
 const char* rocke_ll_fp64_hex(rocke_lower_t* L, double x)
@@ -1297,45 +1298,66 @@ static void
     }
 }
 
-/* Size of one smem allocation in bytes (Python _seg_size).
- * No packed-only type has an entry: rocke_i_refuse_packed_only_value refuses
- * its LDS tiles. */
+/* Size of one smem allocation in bytes (Python _seg_size), measured with
+ * the same element width the accesses claim (rocke_i_type_bytes). */
 static int ll_smem_seg_size(const rocke_type_t* stype)
 {
     if(!stype || !stype->elem || !stype->elem->name)
         return 0;
-    const char* n = stype->elem->name;
-    int eb;
-    if(strcmp(n, "i8") == 0 || strcmp(n, "u8") == 0 || strcmp(n, "fp8e4m3") == 0
-       || strcmp(n, "bf8e5m2") == 0)
-        eb = 1;
-    else if(strcmp(n, "f16") == 0 || strcmp(n, "bf16") == 0)
-        eb = 2;
-    else if(strcmp(n, "i32") == 0 || strcmp(n, "tf32") == 0 || strcmp(n, "f32") == 0)
-        eb = 4;
-    else if(strcmp(n, "i64") == 0 || strcmp(n, "f64") == 0)
-        eb = 8;
-    else
-        eb = 2; /* default */
-    int seg = eb;
+    int seg = rocke_i_type_bytes(stype->elem);
     for(int d = 0; d < stype->rank; d++)
         seg *= stype->shape[d];
     return seg;
 }
 
-/* Alignment for one smem allocation (Python _align). A packed-only type never
- * reaches here: rocke_i_refuse_packed_only_value refuses its LDS tiles. */
-static int ll_smem_align(const rocke_type_t* stype)
+/* Record, per smem global, the widest alignment any access to it claims
+ * (Python _collect_smem_access_align). widest[] is parallel to smem_globals
+ * and starts at 0 ("no aligned access"). */
+static void
+    ll_collect_smem_access_align(rocke_lower_t* L, const rocke_region_t* region, int* widest)
 {
-    if(!stype || !stype->elem || !stype->elem->name)
-        return 4;
-    const char* n = stype->elem->name;
-    if(strcmp(n, "f64") == 0)
-        return 8;
-    if(strcmp(n, "i8") == 0 || strcmp(n, "u8") == 0 || strcmp(n, "fp8e4m3") == 0
-       || strcmp(n, "bf8e5m2") == 0)
-        return 16;
-    return 4;
+    if(!region)
+        return;
+    for(int i = 0; i < region->num_ops; i++)
+    {
+        const rocke_op_t* op = region->ops[i];
+        if(!op)
+            continue;
+        int align = rocke_ll_lds_access_align(op);
+        if(align > 0 && op->num_operands > 0 && op->operands[0])
+        {
+            const char* gn = ll_val_to_gname(L, op->operands[0]->name);
+            for(size_t g = 0; gn && g < L->smem_globals.len; g++)
+            {
+                if(strcmp(L->smem_globals.data[g].gname, gn) == 0)
+                {
+                    if(align > widest[g])
+                        widest[g] = align;
+                    break;
+                }
+            }
+        }
+        for(int r = 0; r < op->num_regions; r++)
+            ll_collect_smem_access_align(L, op->regions[r], widest);
+    }
+}
+
+/* Alignment for one smem allocation (Python _align): the larger of the
+ * element rule and the widest alignment its accesses claim. A packed-only
+ * type never reaches here: rocke_i_refuse_packed_only_value refuses its LDS
+ * tiles.
+ *
+ * The element rule is not redundant with `widest`: it is the only alignment
+ * for accesses that print no `align` and so are absent from `widest` -- the
+ * transpose reads, the async global-to-LDS copies and the LDS atomic.
+ * Byte-element segments get 16 bytes because ds_read_b64_tr_b8 on i8 / fp8
+ * tiles needs a 16-byte aligned base. Any other element gets at least the
+ * 4-byte LDS word, and an 8-byte element (f64, i64) its own width. */
+static int ll_smem_align(const rocke_type_t* stype, int widest)
+{
+    int elem_bytes = (stype && stype->elem) ? rocke_i_type_bytes(stype->elem) : 4;
+    int elem_align = elem_bytes == 1 ? 16 : (elem_bytes > 4 ? elem_bytes : 4);
+    return (widest > elem_align) ? widest : elem_align;
 }
 
 void rocke_ll_compute_smem_layout(rocke_lower_t* L)
@@ -1376,6 +1398,11 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
     ctx.num_intervals = n;
     ctx.counter = 0;
     ll_liveness_walk(&ctx, L->kernel ? L->kernel->body : NULL, -1);
+
+    int* access_align = (int*)rocke_arena_calloc(&L->arena, n * sizeof(int));
+    if(!access_align)
+        rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: access_align alloc");
+    ll_collect_smem_access_align(L, L->kernel ? L->kernel->body : NULL, access_align);
 
     /* Fix up allocations with no uses: first_seq = last_seq = 0. */
     for(size_t i = 0; i < n; i++)
@@ -1447,7 +1474,7 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         const rocke_type_t* stype = L->smem_globals.data[gi].stype;
         int seg = ll_smem_seg_size(stype);
         sizes[gi] = seg;
-        int aln = ll_smem_align(stype);
+        int aln = ll_smem_align(stype, access_align[gi]);
         int first_seq = intervals[gi].first_seq;
         int last_seq = intervals[gi].last_seq;
         /* Exclusive (cshuffle no-alias) allocations must not reuse another
@@ -1532,7 +1559,7 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         if(e > pool_size)
             pool_size = e;
     }
-    L->smem_pool_size = (pool_size + 15) & ~15;
+    L->smem_pool_size = (pool_size + ROCKE_SMEM_POOL_ALIGN - 1) & ~(ROCKE_SMEM_POOL_ALIGN - 1);
 
     /* Populate L->smem_offsets in declaration order. */
     for(size_t i = 0; i < n; i++)
@@ -1749,6 +1776,11 @@ void rocke_ll_lower_op(rocke_lower_t* L, const rocke_op_t* op)
     const char* tf32_error = rocke_tf32_op_error(op);
     if(tf32_error)
         rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", tf32_error);
+    char operand_error[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t operand_status
+        = rocke_i_operand_rules_error(op, operand_error, sizeof operand_error);
+    if(operand_status != ROCKE_OK)
+        rocke_ll_fail(L, operand_status, "%s", operand_error);
     rocke_opcode_t oc = op->opcode;
     rocke_ll_op_fn fn = NULL;
     if(oc > ROCKE_OP_INVALID && oc < ROCKE_OP__COUNT)
@@ -2035,15 +2067,16 @@ void rocke_ll_finalize(rocke_lower_t* L, rocke_strbuf_t* out)
     rocke_strbuf_append(out, "\n");
 
     /* smem pool: a single unified addrspace(3) global backing all smem allocations.
-     * align 16 satisfies all segment alignments (strictest: 16 B for ds_read_b64_tr_b8
-     * on i8/fp8 tiles). */
+     * The pool alignment bounds every segment alignment (an access claims at
+     * most the pool alignment; see rocke_ll_lds_access_align). */
     if(L->smem_globals.len > 0 && L->smem_pool_name && L->smem_pool_size > 0)
     {
         rocke_strbuf_appendf(out,
                              "%s = internal unnamed_addr addrspace(3) "
-                             "global [%d x i8] poison, align 16\n",
+                             "global [%d x i8] poison, align %d\n",
                              L->smem_pool_name,
-                             L->smem_pool_size);
+                             L->smem_pool_size,
+                             ROCKE_SMEM_POOL_ALIGN);
         rocke_strbuf_append(out, "\n");
     }
 
@@ -2245,15 +2278,12 @@ static void ll_lower_into(rocke_lower_t* L,
 
     /* Resolve ISA backend. */
     rocke_status_t bst = ROCKE_OK;
-    const rocke_isa_backend_t* row = rocke_ll_backend_for(arch, &bst);
+    const rocke_ll_isa_backend_t* row = rocke_ll_backend_for(arch, &bst);
     if(row == NULL || bst != ROCKE_OK)
     {
         if(arch == NULL)
         {
-            rocke_ll_fail(L,
-                          ROCKE_ERR_VALUE,
-                          "lowering requires an explicit gfx target "
-                          "(there is no default)");
+            rocke_ll_fail(L, ROCKE_ERR_VALUE, ROCKE_NO_TARGET_REASON);
         }
         rocke_ll_fail(L, bst != ROCKE_OK ? bst : ROCKE_ERR_KEY, "unknown arch backend %s", arch);
     }

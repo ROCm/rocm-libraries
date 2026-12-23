@@ -1,8 +1,8 @@
 {
   "version": "1.0",
-  "id": "f973e1f2-9d17-5672-a0c6-0289c50b59d0",
+  "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
   "name": "hipkernel:flydsl_sdpa_rdna_decode",
-  "sdk_version": "1.4.0",
+  "sdk_version": "1.6.0",
   "graph_match": {
     "native": "hipkernel.flydsl_sdpa_rdna_decode.graph_match"
   },
@@ -10,15 +10,29 @@
     "default": "5c419b88-8ce4-5bb5-89c0-c572c5849290"
   },
   "predict_engine": {
-    "default": "d9ea0851-b585-536e-8e0f-8ea0d00971c2"
+    "default": "d9ea0851-b585-536e-8e0f-8ea0d00971c2",
+    "gfx1100": [
+      "7a9e91ea-a92f-47cc-a6e0-92e47f608296"
+    ],
+    "gfx1101": [
+      "6b80b01d-a809-462e-8792-a6f0321db7f1"
+    ],
+    "gfx1151": [
+      "6c171a49-e6e2-4f47-a996-fb5d5122a20a"
+    ],
+    "gfx1201": [
+      "0614499c-5fab-4d58-8a81-8a257d213810"
+    ]
   },
   "metadata": "8dc88fc8-9501-5c69-b49c-1a45e312639e",
   "knobs": [
+    "head_dim",
     "block_m",
     "block_n",
     "dv_split"
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "numerical_notes": []
 }

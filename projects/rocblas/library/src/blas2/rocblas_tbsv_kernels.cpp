@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -22,15 +22,8 @@
 
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_tbsv.hpp"
-
-template <bool UPPER, bool TRANS>
-ROCBLAS_KERNEL_ILF inline size_t rocblas_banded_matrix_index(
-    rocblas_int n, int64_t lda, rocblas_int k, rocblas_int row, rocblas_int col)
-{
-    return UPPER ? (TRANS ? ((row * lda + col + (k - row))) : (col * lda + row + (k - col)))
-                 : (TRANS ? ((row * lda + (col - row))) : (col * lda + (row - col)));
-}
 
 // Uses forward substitution to solve Ax = b. Used for a non-transposed lower-triangular matrix
 // or a transposed upper-triangular matrix.
@@ -40,6 +33,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_forward_substitution_calc(
 {
     __shared__ T xshared[BLK_SIZE];
     int          tx = threadIdx.x;
+
+    // Forward substitution solves a lower op(A): A is lower when not transposed, upper when transposed
+    constexpr bool is_upper = TRANS;
 
     // main loop - iterate forward in BLK_SIZE chunks
     for(rocblas_int i = 0; i < n; i += BLK_SIZE)
@@ -63,8 +59,8 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_forward_substitution_calc(
             {
                 rocblas_int colA = j + i;
                 rocblas_int rowA = j + i;
-                size_t indexA    = rocblas_banded_matrix_index<TRANS, TRANS>(n, lda, k, rowA, colA);
-                xshared[tx]      = xshared[tx] / (CONJ ? conj(A[indexA]) : A[indexA]);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
+                xshared[tx]    = xshared[tx] / (CONJ ? conj(A[indexA]) : A[indexA]);
             }
 
             __syncthreads();
@@ -74,7 +70,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_forward_substitution_calc(
             {
                 rocblas_int colA = j + i;
                 rocblas_int rowA = tx + i;
-                size_t indexA    = rocblas_banded_matrix_index<TRANS, TRANS>(n, lda, k, rowA, colA);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
 
                 // Ensure row is in range, and subtract
                 if(rowA < n && colA >= rowA - k)
@@ -97,7 +93,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_forward_substitution_calc(
             {
                 rocblas_int colA = i + p;
                 rocblas_int rowA = tx + j;
-                size_t indexA    = rocblas_banded_matrix_index<TRANS, TRANS>(n, lda, k, rowA, colA);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
 
                 if(is_unit_diag && colA == rowA)
                     val += xshared[p];
@@ -125,6 +121,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_backward_substitution_calc(
     __shared__ T xshared[BLK_SIZE];
     int          tx = threadIdx.x;
 
+    // Backward substitution solves an upper op(A): A is upper when not transposed, lower when transposed
+    constexpr bool is_upper = !TRANS;
+
     // main loop - Start at end of array and iterate backwards in BLK_SIZE chunks
     for(rocblas_int i = n - BLK_SIZE; i > -BLK_SIZE; i -= BLK_SIZE)
     {
@@ -147,8 +146,8 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_backward_substitution_calc(
             {
                 rocblas_int colA = j + i;
                 rocblas_int rowA = j + i;
-                size_t indexA = rocblas_banded_matrix_index<!TRANS, TRANS>(n, lda, k, rowA, colA);
-                xshared[tx]   = xshared[tx] / (CONJ ? conj(A[indexA]) : A[indexA]);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
+                xshared[tx]    = xshared[tx] / (CONJ ? conj(A[indexA]) : A[indexA]);
             }
 
             __syncthreads();
@@ -158,7 +157,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_backward_substitution_calc(
             {
                 rocblas_int colA = j + i;
                 rocblas_int rowA = tx + i;
-                size_t indexA = rocblas_banded_matrix_index<!TRANS, TRANS>(n, lda, k, rowA, colA);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
 
                 // Ensure row is in range, and subtract
                 if(rowA >= 0 && colA <= rowA + k)
@@ -181,7 +180,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tbsv_backward_substitution_calc(
             {
                 rocblas_int colA = i + p;
                 rocblas_int rowA = tx + j;
-                size_t indexA = rocblas_banded_matrix_index<!TRANS, TRANS>(n, lda, k, rowA, colA);
+                int64_t indexA = rocblas_banded_triangle_index(is_upper, TRANS, lda, k, rowA, colA);
 
                 if(is_unit_diag && colA == rowA)
                     val += xshared[p];

@@ -17,15 +17,17 @@
 * the declaration (version 2, ABI tags, classes, statuses, decline kinds);
 * predicate-accept implies the plan builds (a refused instance or an
   untakeable tuned value declines ``INSTANCE_UNAVAILABLE``);
-* request flags are bools and extents ints (``TypeError``);
+* request flags are bools and extents ints (``ValueError``);
 * the main kernel's ``page_rows`` is ``num_blocks * page`` in both modes.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
 
 from kernels.common.attention_bwd_plan import DECLINE_KINDS
 from kernels.common.attention_bwd_unified import (
@@ -83,6 +85,7 @@ CODE_REQUESTS = {
     "DETERMINISTIC": ("gfx942", dict(deterministic=True)),
     "UNSUPPORTED_FEATURE": ("gfx942", dict(qq_bias=True)),
     "SCALE_DEVICE_TENSOR": ("gfx942", dict(scale_is_device_tensor=True)),
+    "SCALE_RANGE": ("gfx942", dict(scale=float("inf"))),
     "DTYPE": ("gfx942", dict(k_dtype="fp16")),
     "OUT_DTYPE": ("gfx942", dict(dq_dtype="fp32")),
     "LSE_FORMAT": ("gfx942", dict(lse_dtype="fp16")),
@@ -481,16 +484,62 @@ def test_decline_kinds(kw, code, prefixed):
 
 
 @pytest.mark.parametrize(
-    "name,bad",
+    "scale,match",
     [
-        ("block_table_injective", 1),
-        ("bottom_right", 0),
-        ("sinks", "no"),
-        ("page", 16.0),
-        ("num_blocks", True),
-        ("bt_stride", 2.5),
+        (float("nan"), r"SCALE_RANGE: scale nan is not finite"),
+        (float("inf"), r"SCALE_RANGE: scale inf is not finite"),
+        (float("-inf"), r"SCALE_RANGE: scale -inf is not finite"),
+        (16.5, r"SCALE_RANGE: \|scale\| 16\.5 exceeds 16\.0"),
+        (-1024.0, r"SCALE_RANGE: \|scale\| 1024\.0 exceeds 16\.0"),
     ],
 )
-def test_request_types(name, bad):
-    with pytest.raises(TypeError, match=f"{name} must be"):
+def test_scale_outside_the_validated_range_is_refused(scale, match):
+    v = attn_bwd_unified_support(_req(scale=scale), "gfx942", policy=_ALL)
+    assert (v.ok, v.code) == (False, "SCALE_RANGE")
+    assert re.search(match, f"{v.code}: {v.detail}"), v
+    with pytest.raises(ValueError, match=match):
+        attn_bwd_unified_plan(_req(scale=scale), "gfx942", policy=_ALL)
+
+
+@pytest.mark.parametrize("scale", [0.0, -0.0, -1.2, 1e-40, 16.0, -16.0])
+def test_scale_inside_the_validated_range_plans(scale):
+    assert attn_bwd_unified_support(_req(scale=scale), "gfx942", policy=_ALL).ok
+
+
+@pytest.mark.parametrize(
+    "scale,expected",
+    [
+        (True, "None or a real"),
+        ("2", "None or a real"),
+        (10**400, "out of float range"),
+    ],
+)
+def test_scale_must_be_a_real_that_fits_a_float(scale, expected):
+    with pytest.raises(
+        ValueError, match=f"AttnBwdUnifiedRequest failed - scale=.*{expected}"
+    ):
+        _req(scale=scale)
+
+
+@pytest.mark.parametrize(
+    "name,bad",
+    [("block_table_injective", 1), ("bottom_right", 0), ("sinks", "no")],
+)
+def test_request_flag_types(name, bad):
+    message = bool_flag_refusal(name, bad, what="AttnBwdUnifiedRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _req(**{name: bad})
+
+
+@pytest.mark.parametrize(
+    "name,bad,expected",
+    [
+        ("page", 16.0, "an int"),
+        ("num_blocks", True, "an int"),
+        ("bt_stride", 2.5, "None or an int"),
+    ],
+)
+def test_request_extent_types(name, bad, expected):
+    message = f"AttnBwdUnifiedRequest failed - {name}={bad!r}, expected {expected}"
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{name: bad})

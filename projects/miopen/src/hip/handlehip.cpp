@@ -89,14 +89,16 @@ std::size_t GetAvailableMemory()
     return free;
 }
 
-void* default_allocator(void*, size_t sz)
+} // namespace
+
+// MIOPEN_INTERNALS_EXPORT set here because the function isn't present in headers
+// but called from test/gtest/default_allocator.cpp, which passes a device_malloc that fails.
+MIOPEN_INTERNALS_EXPORT void*
+allocate_with_host_fallback(size_t sz, hipError_t (*device_malloc)(void**, size_t))
 {
-    const auto available = GetAvailableMemory();
-    MIOPEN_LOG_I2("GetAvailableMemory " << available);
-    if(sz > available)
-        MIOPEN_LOG_I("GetAvailableMemory reports unsufficient memory to allocate " << sz);
+    const bool error_pending = hipPeekAtLastError() != hipSuccess;
     void* ptr;
-    const auto status = hipMalloc(&ptr, sz);
+    const auto status = device_malloc(&ptr, sz);
     if(status == hipSuccess)
     {
         MIOPEN_LOG_I2("hipMalloc " << sz << " at " << ptr << " Ok");
@@ -106,10 +108,26 @@ void* default_allocator(void*, size_t sz)
     if(status_host == hipSuccess)
     {
         MIOPEN_LOG_I2("hipHostMalloc " << sz << " at " << ptr << " Ok");
+        // The request is served, so drop the HIP error the failed device allocation leaves,
+        // unless one was already pending: a kernel launch that reads the last error afterwards
+        // would report this allocation's failure as its own.
+        if(!error_pending)
+            static_cast<void>(hipGetLastError());
         return ptr;
     }
     MIOPEN_LOG_W("hipMalloc " << sz << " status: " << status);
     MIOPEN_THROW_HIP_STATUS(status_host, "hipHostMalloc " + std::to_string(sz));
+}
+
+namespace {
+
+void* default_allocator(void*, size_t sz)
+{
+    const auto available = GetAvailableMemory();
+    MIOPEN_LOG_I2("GetAvailableMemory " << available);
+    if(sz > available)
+        MIOPEN_LOG_I("GetAvailableMemory reports unsufficient memory to allocate " << sz);
+    return allocate_with_host_fallback(sz, hipMalloc);
 }
 
 [[maybe_unused]] inline std::string to_string(void* const ptr)
@@ -1168,10 +1186,28 @@ std::size_t Handle::GetMaxMemoryAllocSize() const
         auto status = hip_mem_get_info_wrapper(&free, &total);
         if(status != hipSuccess)
             MIOPEN_THROW_HIP_STATUS(status, "Failed getting available memory");
-        m_MaxMemoryAllocSizeCached = floor(total * 0.85);
+        m_MaxMemoryAllocSizeCached = floor(total * UsableMemoryFraction);
     }
 
     return m_MaxMemoryAllocSizeCached;
+}
+
+// hipMemGetInfo is read directly: hip_mem_get_info_wrapper substitutes a fixed 16 GiB when the
+// call fails, which is no measure of free memory. A failure reports 0, so a budget taken from it
+// admits nothing.
+std::size_t Handle::GetAvailableMemory() const
+{
+    this->impl->set_ctx();
+    std::size_t free  = 0;
+    std::size_t total = 0;
+    const auto status = hipMemGetInfo(&free, &total);
+    if(status != hipSuccess)
+    {
+        MIOPEN_LOG_I2("hipMemGetInfo failed (" << hipGetErrorString(status)
+                                               << "), reporting no free memory");
+        return 0;
+    }
+    return free;
 }
 
 bool Handle::CooperativeLaunchSupported() const
@@ -1188,6 +1224,8 @@ bool Handle::CooperativeLaunchSupported() const
 std::string Handle::GetDeviceNameImpl() const { return this->impl->get_device_name(); }
 
 std::string Handle::GetDeviceName() const { return this->GetTargetProperties().Name(); }
+
+int Handle::GetDeviceId() const { return this->impl->device; }
 
 const TargetProperties& Handle::GetTargetProperties() const
 {

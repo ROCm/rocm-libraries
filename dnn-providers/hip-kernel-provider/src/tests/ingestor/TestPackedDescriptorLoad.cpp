@@ -16,6 +16,8 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "TestDescriptorRoot.hpp"
+#include "core/Handle.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 
 /**
  * @file TestPackedDescriptorLoad.cpp
@@ -92,7 +94,7 @@ std::vector<std::filesystem::path> packedArchShards()
 
 /// The shards, or a skip explaining that nothing was packed.
 ///
-/// Skipping is correct only for "the packaging rule never ran" -- no hipcc, production
+/// Skipping is correct only for "the packaging rule never ran" -- no HIP compiler, production
 /// source root unset. Once a shard exists everything below is an assertion: a staged tree
 /// that cannot be loaded is the defect this file exists to catch, never a reason to pass
 /// quietly.
@@ -112,7 +114,7 @@ std::vector<std::filesystem::path> packedArchShards()
     {                                                                                     \
         GTEST_SKIP() << "no packed arch shard under " << unitKpackRoot()                  \
                      << " -- the packaging rule did not run. Configure with "             \
-                        "-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON and a discoverable hipcc, "   \
+                        "-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON and a HIP compiler, "         \
                         "then build the descriptor staging targets.";                     \
     }                                                                                     \
     static_assert(true, "swallow the trailing semicolon")
@@ -408,31 +410,22 @@ TEST(TestPackedDescriptorLoad, EveryPackedDescriptorInTheShardIsLoaded)
     }
 }
 
-/// The parsed descriptors resolve into at least one complete engine.
+/// Every packaged engine passes validation against the registered native symbols.
 ///
-/// Distinct from the case above and separately necessary: a catalog can be non-empty and
-/// still resolve to nothing, because `resolveDescriptorSets` drops any engine whose
-/// matcher / dispatch / metadata cross-references do not all resolve. A packer that
-/// renumbered an id or dropped one file of a set would pass the parse check and fail here.
-TEST(TestPackedDescriptorLoad, PackedDescriptorsResolveIntoCompleteSets)
+/// The emptiness check runs first. On a shard with no UED the count check passes
+/// vacuously, so a packer that dropped every engine file would go unnoticed.
+TEST(TestPackedDescriptorLoad, PackedDescriptorsPassNativeAdmission)
 {
     REQUIRE_PACKED_SHARDS(shards);
+    kernel_ingestor_engine::registerNativeIngestorSymbols();
 
     for(const auto& shard : shards)
     {
-        const auto sets = resolveDescriptorSets(loadDescriptorCatalog(shard));
-
-        ASSERT_FALSE(sets.empty())
-            << shard
-            << " parsed, but no engine's references all resolved -- a descriptor set "
-               "is incomplete or its cross-references disagree.";
-
-        for(const auto& set : sets)
-        {
-            EXPECT_FALSE(set.engine.name.empty()) << shard << " resolved an unnamed engine.";
-            EXPECT_FALSE(set.packs.empty())
-                << shard << " resolved engine '" << set.engine.name << "' with no kernel packs.";
-        }
+        const auto catalog = loadDescriptorCatalog(shard);
+        ASSERT_FALSE(catalog.engines.empty()) << shard << " holds no engine descriptor.";
+        const auto sets = hipdnn_plugin_sdk::ingestor::loadValidatedDescriptorSets<Handle>(shard);
+        ASSERT_EQ(sets.size(), catalog.engines.size())
+            << shard << " contains a UED that cannot pass native admission.";
     }
 }
 

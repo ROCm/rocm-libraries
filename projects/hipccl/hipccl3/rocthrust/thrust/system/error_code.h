@@ -44,7 +44,6 @@ THRUST_NAMESPACE_BEGIN
 
 namespace system
 {
-
 /*! \addtogroup system_diagnostics
  *  \{
  */
@@ -55,19 +54,18 @@ class error_code;
 /*! A metafunction returning whether or not the parameter is an \p error_code enum.
  */
 template <typename T>
-struct is_error_code_enum : public thrust::detail::false_type
+struct is_error_code_enum : public _THRUST_STD::false_type
 {};
 
 /*! A metafunction returning whether or not the parameter is an \p error_condition enum.
  */
 template <typename T>
-struct is_error_condition_enum : public thrust::detail::false_type
+struct is_error_condition_enum : public _THRUST_STD::false_type
 {};
 
 // XXX N3092 prefers enum class errc { ... }
 namespace errc
 {
-
 /*! An enum containing common error codes.
  */
 enum errc_t
@@ -151,13 +149,12 @@ enum errc_t
   value_too_large                    = detail::eoverflow,
   wrong_protocol_type                = detail::eprototype
 }; // end errc_t
-
 } // end namespace errc
 
 /*! Specialization of \p is_error_condition_enum for \p errc::errc_t
  */
 template <>
-struct is_error_condition_enum<errc::errc_t> : public thrust::detail::true_type
+struct is_error_condition_enum<errc::errc_t> : public _THRUST_STD::true_type
 {};
 
 // [19.5.1.1] class error_category
@@ -490,7 +487,6 @@ inline bool operator!=(const error_condition& lhs, const error_condition& rhs);
 
 /*! \} // end system_diagnostics
  */
-
 } // namespace system
 
 // import names into thrust::

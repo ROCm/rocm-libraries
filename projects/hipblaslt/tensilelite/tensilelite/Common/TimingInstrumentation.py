@@ -26,6 +26,7 @@ import logging
 import sys
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .GlobalParameters import globalParameters
 
@@ -43,10 +44,21 @@ if not _timing_logger.handlers:
 # (analyze_timing.py) handles overhead subtraction using the hierarchy and
 # the timing_overhead record emitted by the C++ client.
 _timing_buffer = []
+_timing_prefix = ContextVar("tensile_timing_prefix", default="")
 
 
 @contextmanager
-def timing_context(category_name):
+def benchmarkStepTimings():
+    """Tag per-step timers that can overlap work for other groups in the same phase."""
+    token = _timing_prefix.set("benchmark_step.")
+    try:
+        yield
+    finally:
+        _timing_prefix.reset(token)
+
+
+@contextmanager
+def timing_context(category_name, enabled=None):
     """Context manager for timing instrumentation.
 
     Records raw wall-clock time with no overhead subtraction.  Python-side
@@ -54,8 +66,15 @@ def timing_context(category_name):
     tracked because there are only ~a dozen calls per run — the overhead
     is negligible relative to the seconds-scale measurements.  C++ overhead
     is tracked separately via a calibrated timing_overhead record.
+
+    ``enabled`` overrides ``globalParameters["TimingInstrumentation"]``, for code that runs outside
+    a Tensile invocation (e.g. the test harness packing an artifact), where the global parameters
+    do not describe the current run.
     """
-    if globalParameters.get("TimingInstrumentation", False):
+    if enabled is None:
+        enabled = globalParameters.get("TimingInstrumentation", False)
+    if enabled:
+        category_name = _timing_prefix.get() + category_name
         start = time.time_ns()
         try:
             yield
@@ -64,6 +83,18 @@ def timing_context(category_name):
             _timing_buffer.append((category_name, elapsed_ns / 1_000_000))
     else:
         yield
+
+
+def record_timing(category_name, duration_ms):
+    """Record a duration that was computed by hand (e.g. a difference of two measurements).
+
+    Use this for time that cannot be wrapped in a single ``timing_context`` scope, such as the
+    part of an outer call that is not spent inside a callback it makes.
+    Negative differences saturate at zero so they cannot subtract time from report totals;
+    callers must still verify that their nested measurements are subtracted correctly.
+    """
+    if globalParameters.get("TimingInstrumentation", False):
+        _timing_buffer.append((_timing_prefix.get() + category_name, max(0.0, duration_ms)))
 
 
 def flush_timing_buffer():

@@ -35,13 +35,28 @@ from _core_test_backward import (
     core_test_large_bf16_nan_values,
     core_test_bottom_right_fully_masked_rows,
     core_test_sm_scale_magnitude,
+    core_test_head_dim_slices,
 )
 from _core_test_common_mistakes import (
     core_test_common_mistakes,
     COMMON_MISTAKES_CASES,
     COMMON_MISTAKES_DTYPES,
 )
-from _common_test import ALL_LAYOUTS, StorageLayout
+from _common_test import (
+    ALL_LAYOUTS,
+    BIAS_BROADCAST_SPELLINGS,
+    StorageLayout,
+    FA_WINDOWS,
+    FA_WINDOW_IDS,
+    PD_CHOICES,
+    PD_CHOICE_IDS,
+    PD_DENSE_SEQLENS,
+    PD_DENSE_SEQLEN_IDS,
+    PD_WINDOW_IDS,
+    PD_WINDOW_VALUES,
+    fa_window_to_aotriton,
+    pd_causal,
+)
 
 if FOR_RELEASE >= 0:
     @pytest.mark.parametrize('BATCH', [3])
@@ -107,6 +122,34 @@ if FOR_RELEASE > 0 and BWD_IMPL != 'aiter':  # AITER ASM does not support bias A
         '''
         _scaled_dot_product_attention: Explicit attn_mask should not be set when is_causal=True
         '''
+        args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, sm_scale, dropout_p, dtype, storage_flip, bias_type)
+        core_test_op_bwd(request, args, device=gpu_id)
+
+if FOR_RELEASE >= 0:
+    # ROCm/aotriton#281: a key-padding bias broadcast over heads/queries (SDPA's
+    # (B, 1, 1, Sk) mask, stride 0 on those axes) was read as all-zero by the
+    # gfx950 flyc bias-slab bound, silently dropping the mask from the forward
+    # and dQ/dK/dV. Ungated: it guards a silent wrong answer, not a crash. Every
+    # spelling runs against the materialized reference -- the query-broadcast
+    # ones fail before the fix, the rest guard the other axes. All ',nograd': a
+    # mask is never a grad leaf (null dB), so dB is not compared. Sk >> Sq with
+    # ragged Sk is the action-expert cross-attention shape it surfaced at.
+    @pytest.mark.parametrize('BATCH', [3])
+    @pytest.mark.parametrize('N_HEADS', [5])
+    @pytest.mark.parametrize('D_HEAD', [64, 96, 128], ids=fmt_hdim)
+    @pytest.mark.parametrize('seqlen_q', [11])
+    @pytest.mark.parametrize('seqlen_k', [523])
+    @pytest.mark.parametrize('bias_type', [f'{s},nograd' for s in BIAS_BROADCAST_SPELLINGS],
+                             ids=list(BIAS_BROADCAST_SPELLINGS))
+    @pytest.mark.parametrize('dtype', DTYPES)
+    @pytest.mark.parametrize('sm_scale', ['l1'])
+    @pytest.mark.parametrize('storage_flip', [False])
+    @pytest.mark.parametrize('BWDOP', BWDOP_ids)
+    def test_bias_broadcasting(request, gpu_id, BWDOP, BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, sm_scale, dtype, storage_flip, bias_type):
+        if BWD_IMPL == 'aiter':  # AITER ASM does not support bias
+            pytest.skip("Bias is not supported in AITER ASM backend")
+        causal = False
+        dropout_p = 0.0
         args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, sm_scale, dropout_p, dtype, storage_flip, bias_type)
         core_test_op_bwd(request, args, device=gpu_id)
 
@@ -321,6 +364,57 @@ def test_bottom_right_fully_masked_rows(gpu_id):
     with torch.cuda.device(gpu_id):
         core_test_bottom_right_fully_masked_rows(f'cuda:{gpu_id}')
 
+# VarlenBits::principal_diagonal_choice (p), dense calls. With p = 1 a numeric
+# window is measured from the bottom-right diagonal j = i + (seqlen_k -
+# seqlen_q), flash-attention's convention; with p = 0 it is measured from
+# j = i and every existing result is unchanged. Sentinels ignore p.
+#
+# The window rides in the `causal` slot as (left, right, p): see
+# aotriton_flash.split_principal_diagonal. The reference is built from the
+# predicate directly (_common_test.windowed_sdpa_math), not from the kernel's
+# resolver, and a query row that keeps no key must give O = 0 (its LSE is a
+# placeholder and is not compared).
+#
+# Ungated (level 0), moderate on purpose: 4 shape relations x 5 windows x 2
+# choices x 2 dtypes. The BWD_IMPL == 'aiter' ASM backend has no window
+# support exposed here, so it takes none of these.
+#
+# Select with `-k principal_diagonal`; `-k PD1` for the bottom-right ones,
+# `-k Decode` for seqlen_q = 1, `-k FA_` for the flash-attention windows.
+if BWD_IMPL != 'aiter':
+    @pytest.mark.parametrize('BATCH', [2])
+    @pytest.mark.parametrize('N_HEADS', [3, (4, 2)], ids=fmt_nheads)
+    @pytest.mark.parametrize('D_HEAD', [64], ids=fmt_hdim)
+    @pytest.mark.parametrize('seqlen_q,seqlen_k', PD_DENSE_SEQLENS, ids=PD_DENSE_SEQLEN_IDS)
+    @pytest.mark.parametrize('window', PD_WINDOW_VALUES, ids=PD_WINDOW_IDS)
+    @pytest.mark.parametrize('principal_diagonal', PD_CHOICES, ids=PD_CHOICE_IDS)
+    @pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+    @pytest.mark.parametrize('BWDOP', BWDOP_ids)
+    def test_principal_diagonal(request, gpu_id, BWDOP, BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k,
+                                window, principal_diagonal, dtype):
+        causal = pd_causal(window, principal_diagonal)
+        args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, 'l1', 0.0, dtype, False, None)
+        core_test_op_bwd(request, args, device=gpu_id)
+
+    # PyTorch's test_varlen_attention.py windows, translated by the "Matching
+    # flash-attention" table with p = 1. seqlen_q != seqlen_k throughout, which
+    # is where a wrong diagonal shows. max_seqlen_q is seqlen_q for a dense call.
+    @pytest.mark.parametrize('BATCH', [2])
+    @pytest.mark.parametrize('N_HEADS', [3], ids=fmt_nheads)
+    @pytest.mark.parametrize('D_HEAD', [64], ids=fmt_hdim)
+    @pytest.mark.parametrize('seqlen_q,seqlen_k', [PD_DENSE_SEQLENS[0], PD_DENSE_SEQLENS[2]],
+                             ids=[PD_DENSE_SEQLEN_IDS[0], PD_DENSE_SEQLEN_IDS[2]])
+    @pytest.mark.parametrize('fa_window', FA_WINDOWS, ids=FA_WINDOW_IDS)
+    @pytest.mark.parametrize('dtype', [torch.float16])
+    @pytest.mark.parametrize('BWDOP', BWDOP_ids)
+    def test_principal_diagonal_fa_windows(request, gpu_id, BWDOP, BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k,
+                                           fa_window, dtype):
+        window = fa_window_to_aotriton(fa_window[0], fa_window[1], seqlen_q)
+        assert window is not None  # None only for (-1, -1), which FA_WINDOWS does not contain
+        causal = pd_causal(window, 1)
+        args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, 'l1', 0.0, dtype, False, None)
+        core_test_op_bwd(request, args, device=gpu_id)
+
 if FOR_RELEASE >= 0:
     # The forward's precision as a function of `sm_scale`. See
     # core_test_sm_scale_magnitude for what the defect is, what the measured
@@ -351,9 +445,10 @@ if FOR_RELEASE >= 0:
     #     measure a fold that costs it 2**-24, which is nothing.
     #   - (seqlen_q, seqlen_k, causal): the two pairs the torch UT parametrises.
     #
-    # 2 x 3 x 2 x 2 = 24 cases, 16 of them on gfx11, which has no kernel above
-    # hdim 256 and skips that rung in core_test_sm_scale_magnitude. BATCH and
-    # N_HEADS are fixed small -- neither is on the error's axis, and hdim 512
+    # 2 x 3 x 2 x 2 = 24 cases, 16 of them on RDNA 3/3.5, which has no
+    # kernel above hdim 256 and skips that rung in
+    # core_test_sm_scale_magnitude. BATCH and N_HEADS are fixed small --
+    # neither is on the error's axis, and hdim 512
     # is the expensive part of the footprint.
     #
     # The bounds are per dtype and NOT per `sm_scale`, which is the property
@@ -444,3 +539,14 @@ def main():
 if __name__ == '__main__':
     main2()
     # main_npz()
+
+if FOR_RELEASE >= 0 and BWD_IMPL != 'aiter':  # AITER ASM does not support bias
+    # The wide heads, where the forward and dQ split the head dim over waves;
+    # see core_test_head_dim_slices. Level 0: a wrong last bit here is
+    # invisible to every tolerance-based test, and six small cases cost
+    # seconds. triton_fuse stops at 256 (see attn_torch_function.py): 128 only.
+    @pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+    @pytest.mark.parametrize('D_HEAD', [128] if BWD_IMPL == 'triton_fuse' else [128, 384, 512], ids=fmt_hdim)
+    def test_head_dim_slices(gpu_id, D_HEAD, dtype):
+        with torch.cuda.device(gpu_id):
+            core_test_head_dim_slices(D_HEAD, dtype)

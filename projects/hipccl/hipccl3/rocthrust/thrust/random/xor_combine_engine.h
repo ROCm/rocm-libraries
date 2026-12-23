@@ -36,14 +36,15 @@
 #include <thrust/random/detail/random_core_access.h>
 #include <thrust/random/detail/xor_combine_engine_max.h>
 
-#include <cstddef> // for size_t
+#include _THRUST_STD_INCLUDE(__type_traits/type_identity.h)
+#include _THRUST_STD_INCLUDE(cstddef) // for size_t
+
 #include <iostream>
 
 THRUST_NAMESPACE_BEGIN
 
 namespace random
 {
-
 /*! \addtogroup random_number_engine_adaptors
  *  \{
  */
@@ -98,8 +99,8 @@ public:
    */
   using result_type = typename thrust::detail::eval_if<
     (sizeof(typename base2_type::result_type) > sizeof(typename base1_type::result_type)),
-    thrust::detail::identity_<typename base2_type::result_type>,
-    thrust::detail::identity_<typename base1_type::result_type>>::type;
+    _THRUST_STD::type_identity<typename base2_type::result_type>,
+    _THRUST_STD::type_identity<typename base1_type::result_type>>::type;
 
   /*! The size of the first shift used in the generation algorithm.
    */
@@ -242,7 +243,6 @@ operator>>(std::basic_istream<CharT, Traits>& is, xor_combine_engine<Engine1_, s
 
 /*! \} // end random_number_engine_adaptors
  */
-
 } // namespace random
 
 // import names into thrust::

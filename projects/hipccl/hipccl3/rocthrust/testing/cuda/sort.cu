@@ -20,10 +20,10 @@
 #include <thrust/execution_policy.h>
 #include <thrust/functional.h>
 #include <thrust/iterator/counting_iterator.h>
-#include <thrust/iterator/reverse_iterator.h>
 #include <thrust/iterator/transform_iterator.h>
 #include <thrust/sort.h>
 
+#include _THRUST_STD_INCLUDE(iterator)
 #include <cuda/std/limits>
 
 #include <algorithm>
@@ -88,7 +88,7 @@ VariableUnitTest<TestComparisonSortDeviceDevice, unittest::type_list<unittest::i
 template <typename T, typename ExecutionPolicy>
 void TestSortDevice(ExecutionPolicy exec, const size_t n)
 {
-  TestComparisonSortDevice<T>(exec, n, thrust::less<T>());
+  TestComparisonSortDevice<T>(exec, n, _THRUST_STD::less<T>());
 };
 
 template <typename T>
@@ -148,13 +148,13 @@ DECLARE_UNITTEST(TestComparisonSortCudaStreams);
 template <typename T>
 struct TestRadixSortDispatch
 {
-  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, thrust::less<T>>::value, "");
-  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, thrust::greater<T>>::value, "");
+  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, _THRUST_STD::less<T>>::value, "");
+  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, _THRUST_STD::greater<T>>::value, "");
   static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, ::cuda::std::less<T>>::value, "");
   static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, ::cuda::std::greater<T>>::value, "");
 
-  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, thrust::less<>>::value, "");
-  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, thrust::greater<>>::value, "");
+  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, _THRUST_STD::less<>>::value, "");
+  static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, _THRUST_STD::greater<>>::value, "");
   static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, ::cuda::std::less<>>::value, "");
   static_assert(thrust::cuda_cub::__smart_sort::can_use_primitive_sort<T, ::cuda::std::greater<>>::value, "");
 
@@ -254,7 +254,7 @@ void TestSortWithMagnitude(int magnitude)
     thrust::device_vector<std::uint8_t> vec(num_items);
     auto counting_it   = thrust::make_counting_iterator(std::size_t{0});
     auto key_value_it  = thrust::make_transform_iterator(counting_it, index_to_key_value_op<std::uint8_t>{});
-    auto rev_sorted_it = thrust::make_reverse_iterator(key_value_it + num_items);
+    auto rev_sorted_it = _THRUST_STD::make_reverse_iterator(key_value_it + num_items);
     thrust::copy(rev_sorted_it, rev_sorted_it + num_items, vec.begin());
     thrust::sort(vec.begin(), vec.end());
     auto expected_result_it = thrust::make_transform_iterator(
@@ -289,8 +289,8 @@ struct TestSortAscendingKey
     thrust::host_vector<T> h_data   = unittest::random_integers<T>(n);
     thrust::device_vector<T> d_data = h_data;
 
-    std::sort(h_data.begin(), h_data.end(), thrust::less<T>{});
-    thrust::sort(d_data.begin(), d_data.end(), thrust::less<T>{});
+    std::sort(h_data.begin(), h_data.end(), _THRUST_STD::less<T>{});
+    thrust::sort(d_data.begin(), d_data.end(), _THRUST_STD::less<T>{});
 
     ASSERT_EQUAL_QUIET(h_data, d_data);
   }

@@ -278,6 +278,18 @@ Tests:
       - axpy_strided_batched: *half_single_precisions_complex_real
       - axpy_strided_batched_ex: *bfloat_half_single_double_complex_real_precisions
 
+  # Out-of-range increments select the 64-bit launcher even for one element.
+  - name: axpy_ex_wide_increment_ILP64
+    category: pre_checkin
+    function: axpy_ex
+    precision: *single_precision
+    api: C_64
+    os_flags: [ LINUX ]
+    N: 1
+    incx: -2147483649
+    incy: 2147483649
+    alpha: 2
+
   - name: axpy_ILP64
     category: stress
     arguments:

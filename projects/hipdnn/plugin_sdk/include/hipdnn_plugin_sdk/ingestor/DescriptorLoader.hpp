@@ -13,6 +13,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <istream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -36,9 +37,12 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/GpuGenericTargets.hpp>
+#include <hipdnn_plugin_sdk/NumericalNote.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
+#include <hipdnn_plugin_sdk/ingestor/CompiledGraphPattern.hpp>
+#include <hipdnn_plugin_sdk/ingestor/DescriptorJsonRules.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelHeuristic.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelIngestorStateManager.hpp>
@@ -89,8 +93,6 @@
  *  - Every file-backed descriptor must carry `version`, the UMD included (RFC 0018 A.1
  *    makes it optional), since an unversioned type cannot be gated. An inline kernel
  *    gates against its pack's UKD row.
- *  - `graph_match` accepts only the `native` arm (RFC 0020 §4.5); the declarative `nodes`
- *    arm (§4.3) fails as an unknown key, dropping the engine and its packs.
  *  - A UMD's `kernel_fields` (RFC 0018 A.1) fails as an unknown key, dropping its packs.
  *  - Packs and standalone kernels are keyed by (id, arch), not id alone (RFC 0020
  *    §13.2.1): a per-arch shard ships one id per arch.
@@ -111,11 +113,22 @@
  * spelling of its C++ field, and an unrecognized key fails the file naming the path unless
  * it announces itself as extension data (see requireKnownKeys). The KDP's
  * `kernelDescriptors` key is camelCase, the RFCs' own inconsistency, kept as-is rather
- * than silently "fixed".
+ * than silently "fixed". A key repeated within one JSON object, at any depth, fails the
+ * file (see parseDescriptorDocument). A KDP is the exception: its single-pass scan keeps
+ * the last occurrence, as a DOM parse does (see PackScan). hkp_pack is stricter: it
+ * rejects a duplicate key in a KDP at pack time.
  *
- * Only fields Descriptors.hpp models are parsed; the RFCs describe more (declarative
- * `nodes`/`criteria`, `features_signature`) that arrive with follow-up RFCs. This loader
- * mirrors the structs exactly, so a new field is a change in both places and nowhere else.
+ * A UED's `graph_match` carries exactly one of two arms. `native` is stored as a symbol in
+ * EngineDescriptor::graphMatchNativeSymbol and resolved through GraphMatchRegistry when the
+ * set is validated. `nodes` is parsed and compiled against the op-schema registry while the
+ * file is read, into EngineDescriptor::graphMatchPattern. A pattern that fails an
+ * RFC 0020 §4.3.2 or §4.3.3 check fails its file like any other format error, and no
+ * engine is registered.
+ *
+ * Only fields Descriptors.hpp models are parsed. The RFCs describe more, such as
+ * `criteria` beside `nodes` and `features_signature`, which arrive with follow-up RFCs.
+ * This loader mirrors the structs exactly, so a new field is a change in both places and
+ * nowhere else.
  *
  * Nothing here throws to its caller: a malformed file, unresolved cross-reference, or
  * unregistered native symbol is logged at ERROR naming the file, id and name, and
@@ -175,6 +188,32 @@ struct DescriptorCatalog
 namespace detail
 {
 
+/// Every top-level key a UED may carry, excluding extension keys. This is RFC 0020 §4.2's
+/// members and RFC 0021's slot members. The UED JSON Schema's `properties` list the same set.
+inline constexpr std::array<std::string_view, 15> UED_KEYS{"version",
+                                                           "revision",
+                                                           "id",
+                                                           "name",
+                                                           "sdk_version",
+                                                           "sort_kernel_catalog",
+                                                           "predict_engine",
+                                                           "predict_applicable_kernels",
+                                                           "metadata",
+                                                           "knobs",
+                                                           "behavior_notes",
+                                                           "numerical_notes",
+                                                           "graph_match",
+                                                           "slots",
+                                                           "shared_workspace"};
+
+/// The UED keys every file must carry. `metadata` is also required, but only on an unslotted
+/// engine; a slotted engine declares it per slot. The rest of UED_KEYS are optional.
+inline constexpr std::array<std::string_view, 3> UED_REQUIRED_KEYS{"version", "id", "name"};
+
+/// The two arms of a UED's `graph_match`. An object carries exactly one: the declarative
+/// pattern (see CompiledGraphPattern.hpp) or a GraphMatchRegistry symbol.
+inline constexpr std::array<std::string_view, 2> GRAPH_MATCH_KEYS{"nodes", "native"};
+
 /// A descriptor file's type, taken from the suffix of its filename. The stem is free-form
 /// documentation and is never parsed: `pointwise_add.kdp.json` and `a.kdp.json` are read
 /// identically.
@@ -213,79 +252,6 @@ struct FileType
     void (*insert)(DescriptorCatalog&, const DescriptorFile&);
 };
 
-/// Every parse violation leaves through here, so the caller catches one type. The message
-/// carries the file path only because `where` is the path: the caller logs it too, and the
-/// duplication is worth an exception that is readable on its own.
-[[noreturn]] inline void fail(const std::string& message)
-{
-    throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE, message);
-}
-
-inline void requireObject(const nlohmann::json& value, const std::string& where)
-{
-    if(!value.is_object())
-    {
-        fail(where + " must be a JSON object");
-    }
-}
-
-/// The descriptor packager's one unprefixed tracking block.
-inline constexpr std::string_view PROVENANCE_KEY = "provenance";
-
-/// Extension data has to look like extension data: a key starting `x-` or `_`, plus
-/// `provenance`, the one unprefixed block the descriptor packager emits. Those are
-/// ignored, so a descriptor can carry tracking fields the loader has no use for. Prefixed
-/// keys warn; `provenance` does not. The packager keeps it inline only on a KDP header (a
-/// packed UKD's lives in the provenance sidecar), but unpacked and authored trees carry it
-/// on any descriptor, so it is ignored silently rather than warning once per kernel.
-///
-/// Anything else the struct does not spell fails the file, because the alternative is
-/// silent damage. A UED spelling `heuristik` has no heuristic key, and absence is legal:
-/// the engine loads and ranks by the fallback heuristic for the rest of its life. A KDP
-/// spelling `arh` is arch-independent and dispatches its kernels on every GPU. The
-/// default log level is `off` (LogLevel.hpp), so a warning about either reaches nobody.
-/// A producer that wants a key of its own prefixes it -- a one-line change there, against
-/// a descriptor tree that otherwise cannot be trusted to mean what it spells.
-inline bool isExtensionKey(std::string_view key)
-{
-    return key.rfind("x-", 0) == 0 || key.rfind('_', 0) == 0 || key == PROVENANCE_KEY;
-}
-
-inline void requireKnownKeys(const nlohmann::json& object,
-                             std::initializer_list<std::string_view> allowed,
-                             const std::string& where)
-{
-    for(const auto& item : object.items())
-    {
-        if(std::find(allowed.begin(), allowed.end(), item.key()) != allowed.end())
-        {
-            continue;
-        }
-        if(!isExtensionKey(item.key()))
-        {
-            fail("unknown key '" + item.key() + "' in " + where
-                 + "; extension keys must start with 'x-' or '_'");
-        }
-        if(item.key() == PROVENANCE_KEY)
-        {
-            continue;
-        }
-        HIPDNN_PLUGIN_LOG_WARN("descriptor loader: extension key '" << item.key() << "' in "
-                                                                    << where << "; ignoring it");
-    }
-}
-
-inline const nlohmann::json&
-    requireKey(const nlohmann::json& object, std::string_view key, const std::string& where)
-{
-    const auto it = object.find(std::string(key));
-    if(it == object.end())
-    {
-        fail("missing required key '" + std::string(key) + "' in " + where);
-    }
-    return *it;
-}
-
 /// Every string in the format names something -- a descriptor, a symbol, a field, a file
 /// -- so an empty one is an authoring mistake, not a value: it would reach EngineRegistrar
 /// or the runtime compiler as a blank identifier.
@@ -317,12 +283,15 @@ struct DescriptorVersion
 
 /// The UKD version this build reads. Named here as well as in the UKD row, which reads
 /// these, because an inline kernel gates against them from above where FILE_TYPES is
-/// assembled. 1.1 added `sources`: a 1.0 reader skips such a file at the version gate, and
-/// parseKernelDescriptor() refuses the key under a document that still declares 1.0.
+/// assembled. 1.1 added `sources` and 1.2 a packed source's `identity`: an older reader skips
+/// such a file at the version gate, and parseKernelDescriptor() refuses the key under a
+/// document that declares an older minor.
 inline constexpr int UKD_VERSION_MAJOR = 1;
-inline constexpr int UKD_VERSION_MINOR = 1;
+inline constexpr int UKD_VERSION_MINOR = 2;
 /// The first UKD minor that may carry `sources`.
 inline constexpr int UKD_SOURCES_MINOR = 1;
+/// The first UKD minor whose packed sources may carry `identity`.
+inline constexpr int UKD_IDENTITY_MINOR = 2;
 
 /// Parses `<major>.<minor>` as two separate integers, not a decimal fraction: RFC 0020
 /// §11.1 compares them as integers, so `1.10` is newer than `1.9` -- reading the field as
@@ -351,19 +320,20 @@ inline DescriptorVersion parseDescriptorVersion(const std::string& text, const s
     return version;
 }
 
-/// Checks that a `sha256` value has the shape `hashlib.sha256(...).hexdigest()` produces:
+/// Checks that the value of @p key has the shape `hashlib.sha256(...).hexdigest()` produces:
 /// exactly 64 characters of `[0-9a-f]`. Lowercase only -- the packer emits nothing else.
 ///
 /// A maintainability guard, not a security control: descriptor and archive travel together,
 /// so anyone able to substitute one can rewrite the other. What it catches is a truncated,
 /// misspelled, or wrong-algorithm digest, at parse time and with a locator.
-inline void requireSha256Shape(const std::string& text, const std::string& where)
+inline void
+    requireSha256Shape(const std::string& text, const std::string& key, const std::string& where)
 {
     const auto isLowerHex
         = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
     if(text.size() != 64 || !std::all_of(text.begin(), text.end(), isLowerHex))
     {
-        fail("key 'sha256' in " + where
+        fail("key '" + key + "' in " + where
              + " must be 64 lowercase hex characters, as sha256 hexdigest, not '" + text + "'");
     }
 }
@@ -546,6 +516,10 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     {
         return UhdAdapter::CUSTOM_LIBRARY;
     }
+    if(text == "mlp_data")
+    {
+        return UhdAdapter::MLP_DATA;
+    }
     if(text == "linear_data")
     {
         return UhdAdapter::LINEAR_DATA;
@@ -553,7 +527,8 @@ inline UhdAdapter uhdAdapterFromString(const std::string& text, const std::strin
     // `onnx` (RFC 0019 §7) is rejected by name: makeUhdAdapter cannot build it, so a
     // descriptor naming it would silently rank by declared order.
     fail("unknown or unsupported UHD adapter '" + text + "' in " + where
-         + " (expected static_order, native, tree_data, table, linear_data or custom_library)");
+         + " (expected static_order, native, tree_data, table, linear_data, mlp_data or "
+           "custom_library)");
 }
 
 inline MatchScope matchScopeFromString(const std::string& text, const std::string& where)
@@ -605,6 +580,33 @@ inline int32_t behaviorNoteFromString(const std::string& text, const std::string
         return HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE;
     }
     fail("unknown behavior note '" + text + "' in " + where);
+}
+
+/// Numerical notes are authored as names and mapped here to their transport values.
+/// A descriptor may declare any of the ten cuDNN numerical-note names, lowercase and
+/// exact-match; an unknown name is a parse error.
+inline int32_t numericalNoteFromString(const std::string& text, const std::string& where)
+{
+    static constexpr std::array<std::pair<std::string_view, int32_t>, 10> NOTES = {{
+        {"tensor_core", HIPDNN_NUMERICAL_NOTE_TENSOR_CORE},
+        {"down_convert_inputs", HIPDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS},
+        {"reduced_precision_reduction", HIPDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION},
+        {"fft", HIPDNN_NUMERICAL_NOTE_FFT},
+        {"nondeterministic", HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC},
+        {"winograd", HIPDNN_NUMERICAL_NOTE_WINOGRAD},
+        {"winograd_tile_4x4", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_4x4},
+        {"winograd_tile_6x6", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_6x6},
+        {"winograd_tile_13x13", HIPDNN_NUMERICAL_NOTE_WINOGRAD_TILE_13x13},
+        {"strict_nan_prop", HIPDNN_NUMERICAL_NOTE_STRICT_NAN_PROP},
+    }};
+    for(const auto& [name, value] : NOTES)
+    {
+        if(text == name)
+        {
+            return value;
+        }
+    }
+    fail("unknown numerical note '" + text + "' in " + where);
 }
 
 /// nlohmann reports an unsigned literal above INT64_MAX as an integer, and get<int64_t>()
@@ -752,6 +754,8 @@ inline HeuristicDescriptor parseHeuristicDescriptor(const nlohmann::json& root,
         // Validated by the common UHD parser; opaque here and only compared for equality.
         heuristic.trainedAgainstSelectorRevision
             = config.trainedAgainst.value("selector_revision", std::string{});
+        heuristic.trainedAgainstCodegenRevision
+            = config.trainedAgainst.value("codegen_revision", std::string{});
     }
     if(config.trainedAgainst.contains("ued"))
     {
@@ -784,22 +788,6 @@ inline HeuristicDescriptor parseHeuristicDescriptor(const nlohmann::json& root,
         heuristic.trainedAgainst = std::move(provenance);
     }
     return heuristic;
-}
-
-/// Duplicates in any of the UED's three lists are authoring mistakes rather than
-/// redundancies to collapse: a repeated knob is reported twice in EngineDetails, and a
-/// repeated note twice in diagnostics (RFC 0020 §4.2, `uniqueItems`).
-inline void requireNoDuplicates(const std::vector<std::string>& values,
-                                std::string_view what,
-                                const std::string& where)
-{
-    for(auto value = values.begin(); value != values.end(); ++value)
-    {
-        if(std::find(values.begin(), value, *value) != value)
-        {
-            fail(std::string(what) + " '" + *value + "' is listed twice in " + where);
-        }
-    }
 }
 
 /// A gfx base target id: "gfx" then a lowercase base id, and nothing else. A device
@@ -973,25 +961,43 @@ inline std::vector<std::string> requireArchList(const nlohmann::json& object,
     return values;
 }
 
+/// Parses a UED's `graph_match` object, which must carry exactly one arm. `nodes` is
+/// compiled here against the op-schema registry. `native` stays a symbol until the set is
+/// validated.
+/// @param where Locates the object in structural errors.
+/// @param engine Names the UED in pattern errors. RFC 0020 §15 requires a pattern error to
+///        name the UED and the node.
+inline GraphMatch parseGraphMatch(const nlohmann::json& object,
+                                  const std::string& where,
+                                  const std::string& engine)
+{
+    requireObject(object, where);
+    requireKnownKeys(object, GRAPH_MATCH_KEYS, where);
+    const auto nodes = object.find("nodes");
+    const bool hasNodes = nodes != object.end();
+    const bool hasNative = object.contains("native");
+    if(hasNodes && hasNative)
+    {
+        fail(where + " carries both 'nodes' and 'native'; name exactly one");
+    }
+    if(!hasNodes && !hasNative)
+    {
+        fail(where + " carries neither 'nodes' nor 'native'; name exactly one");
+    }
+    if(hasNative)
+    {
+        return NativeGraphMatch{requireString(object, "native", where)};
+    }
+    return compileGraphPattern(*nodes, engine);
+}
+
 inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const std::string& where)
 {
-    requireKnownKeys(root,
-                     {"version",
-                      "revision",
-                      "id",
-                      "name",
-                      "sdk_version",
-                      "sort_kernel_catalog",
-                      "predict_engine",
-                      "predict_applicable_kernels",
-                      "metadata",
-                      "knobs",
-                      "behavior_notes",
-                      "numerical_notes",
-                      "graph_match",
-                      "slots",
-                      "shared_workspace"},
-                     where);
+    requireKnownKeys(root, UED_KEYS, where);
+    for(const auto key : UED_REQUIRED_KEYS)
+    {
+        static_cast<void>(requireKey(root, key, where));
+    }
 
     EngineDescriptor engine;
     engine.id = requireId(root, "id", where);
@@ -1145,12 +1151,20 @@ inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const 
         engine.behaviorNotes.push_back(behaviorNoteFromString(note, where));
     }
 
-    // Carried as authored text, not mapped to an enum like the behavior notes above:
-    // hipDNN has no numerical-note vocabulary yet, so there is nothing to map onto and
-    // nothing reads these. They are parsed because RFC 0020 §4.2 makes them a legal field
-    // and rejecting a conforming UED is worse than holding a string nobody asks for.
-    engine.numericalNotes = optionalStringArray(root, "numerical_notes", where);
-    requireNoDuplicates(engine.numericalNotes, "numerical note", where);
+    // An absent key leaves numericalNotes unset (no claim); an authored list, even an
+    // empty one, is the engine's explicit claim.
+    if(root.contains("numerical_notes"))
+    {
+        const auto numericalNotes = optionalStringArray(root, "numerical_notes", where);
+        requireNoDuplicates(numericalNotes, "numerical note", where);
+        std::vector<int32_t> mapped;
+        mapped.reserve(numericalNotes.size());
+        for(const auto& note : numericalNotes)
+        {
+            mapped.push_back(numericalNoteFromString(note, where));
+        }
+        engine.numericalNotes = std::move(mapped);
+    }
 
     // The graph schema this engine's descriptors were authored against. Absent leaves
     // the struct's baseline default, so an engine declaring nothing behaves as it did
@@ -1169,16 +1183,22 @@ inline EngineDescriptor parseEngineDescriptor(const nlohmann::json& root, const 
         }
     }
 
-    // The graph-topology match this engine declares. Absent leaves the symbol empty,
-    // meaning this engine binds no tokens and is admitted or declined by its UMDs
-    // alone. Only the native arm (RFC 0020 §4.5) is read; the declarative `nodes` arm
-    // fails as an unknown key.
+    // Without `graph_match`, the engine binds nothing and its packs' UMDs alone decide
+    // whether it applies. Parsed last so a pattern error can name the engine.
     if(const auto it = root.find("graph_match"); it != root.end())
     {
-        const std::string graphMatchWhere = where + " graph_match";
-        requireObject(*it, graphMatchWhere);
-        requireKnownKeys(*it, {"native"}, graphMatchWhere);
-        engine.graphMatchNativeSymbol = requireString(*it, "native", graphMatchWhere);
+        const auto described
+            = describeDescriptor("engine", engine.name, engine.id) + " in " + where;
+        auto graphMatch = parseGraphMatch(*it, where + " graph_match", described);
+        if(auto* native = std::get_if<NativeGraphMatch>(&graphMatch))
+        {
+            engine.graphMatchNativeSymbol = std::move(native->symbol);
+        }
+        else if(auto* pattern
+                = std::get_if<std::shared_ptr<const CompiledGraphPattern>>(&graphMatch))
+        {
+            engine.graphMatchPattern = std::move(*pattern);
+        }
     }
 
     // RFC 0021 §6: the bound token holding the shared workspace region's size. Only a slotted
@@ -1303,7 +1323,8 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "toc_key",
                       "symbol",
                       "sha256",
-                      "signature"},
+                      "signature",
+                      "identity"},
                      where);
 
     KernelSource source;
@@ -1326,15 +1347,21 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     else if(source.kind == KernelSourceKind::KPACK)
     {
         // All five are mandatory: the packager emits them together, and an adapter needs
-        // every one of them to name a code object and vouch for it. Only sha256 and
-        // signature are checked past non-empty, and only for shape -- see
+        // every one of them to name a code object and vouch for it. Only sha256, signature
+        // and the optional identity are checked past non-empty, and only for shape -- see
         // requireSha256Shape and requireKernelSignature.
         source.library = requireString(root, "library", where);
         source.tocKey = requireString(root, "toc_key", where);
         source.symbol = requireString(root, "symbol", where);
         source.sha256 = requireString(root, "sha256", where);
-        requireSha256Shape(source.sha256, where);
+        requireSha256Shape(source.sha256, "sha256", where);
         source.signature = requireKernelSignature(root, where);
+        // Optional: the packager stamps it only on a code object it compiled from rocKE IR.
+        if(root.contains("identity"))
+        {
+            source.identity = requireString(root, "identity", where);
+            requireSha256Shape(source.identity, "identity", where);
+        }
     }
     else
     {
@@ -1391,7 +1418,7 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         std::string entryWhere = where;
         entryWhere += " launch '";
         entryWhere += name;
-        entryWhere += "'";
+        entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
         if(source.kind != KernelSourceKind::KPACK)
         {
@@ -1436,21 +1463,34 @@ inline KernelDescriptor parseKernelDescriptor(const nlohmann::json& root,
                "(several launches), "
              + std::string(hasSource ? "not both" : "and carries neither"));
     }
-    if(hasSources)
-    {
+    const auto requireMinor = [&](int minor, const std::string& carried) {
         const auto version
             = parseDescriptorVersion(requireString(root, "version", entryLabel), entryLabel);
-        if(version.minor < UKD_SOURCES_MINOR)
+        if(version.minor < minor)
         {
-            fail(where + " carries 'sources', which needs UKD " + std::to_string(UKD_VERSION_MAJOR)
-                 + "." + std::to_string(UKD_SOURCES_MINOR) + "; its version says "
-                 + std::to_string(version.major) + "." + std::to_string(version.minor));
+            fail(where + " carries " + carried + ", which needs UKD "
+                 + std::to_string(UKD_VERSION_MAJOR) + "." + std::to_string(minor)
+                 + "; its version says " + std::to_string(version.major) + "."
+                 + std::to_string(version.minor));
         }
+    };
+    if(hasSources)
+    {
+        requireMinor(UKD_SOURCES_MINOR, "'sources'");
         kernel.sources = parseKernelSources(root.at("sources"), where + " sources");
     }
     else
     {
         kernel.source = parseKernelSource(root.at("kernel_source"), where + " kernel_source");
+    }
+    const auto identified
+        = !kernel.source.identity.empty()
+          || std::any_of(kernel.sources.begin(), kernel.sources.end(), [](const auto& launch) {
+                 return !launch.second.identity.empty();
+             });
+    if(identified)
+    {
+        requireMinor(UKD_IDENTITY_MINOR, "a source 'identity'");
     }
 
     if(const auto it = root.find("metadata"); it != root.end())
@@ -1602,7 +1642,7 @@ inline void addPackKernelEntry(KernelDescriptorPack& pack,
         message += kernel->name;
         message += "' in ";
         message += where;
-        message += " ";
+        message += ' ';
         message += violation;
         fail(message);
     }
@@ -2120,7 +2160,7 @@ inline constexpr std::array FILE_TYPES{
              }},
     FileType{SUFFIX_UHD,
              1,
-             1,
+             uhd::parser_detail::UHD_VERSION_MINOR,
              false,
              [](DescriptorCatalog& c, const DescriptorFile& f) {
                  insertCatalogEntry(
@@ -2191,6 +2231,20 @@ inline const FileType* findFileType(std::string_view filename)
     return nullptr;
 }
 
+/// @p p as text for a log line; a name not representable in the native encoding (e.g. an
+/// unpaired UTF-16 surrogate on Windows) yields a placeholder instead of throwing.
+inline std::string pathText(const std::filesystem::path& p) noexcept
+{
+    try
+    {
+        return p.string();
+    }
+    catch(...)
+    {
+        return "<unprintable path>";
+    }
+}
+
 /// @brief Appends every descriptor file under @p root to @p files, sorted by path.
 ///
 /// Sorted per root rather than across all of them, so an earlier root's files stay ahead
@@ -2207,99 +2261,101 @@ inline void
     {
         // INFO, not WARN: a root that does not exist is the normal state of an optional
         // drop-in tree, and only the caller knows whether ending with nothing is a fault.
-        HIPDNN_PLUGIN_LOG_INFO("descriptor loader: no descriptor directory at " << root);
+        HIPDNN_PLUGIN_LOG_INFO("descriptor loader: no descriptor directory at " << pathText(root));
         return;
     }
 
     // `arch` prunes at match time only, not here -- the calling device is unknown at
     // load. It is still read at load, as part of a pack's and a standalone kernel's
     // catalog key; what stays irrelevant is the file's folder (the walk is recursive; a
-    // file's directory means nothing to the loader). skip_permission_denied keeps one
-    // unreadable subdirectory from turning the whole iterator into end() and silently
-    // losing every engine after it; iterated with error_code overloads throughout since
-    // this loader promises never to throw.
-    auto walk = std::filesystem::recursive_directory_iterator(
-        root, std::filesystem::directory_options::skip_permission_denied, error);
-    if(error)
+    // file's directory means nothing to the loader). Every directory is opened
+    // separately, so a directory that fails to open or read costs only its own subtree.
+    // The error_code overloads are used throughout since this loader promises never to
+    // throw.
+    std::vector<std::filesystem::path> pending{root};
+    while(!pending.empty())
     {
-        HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: cannot read " << root << ": "
-                                                                  << error.message());
-    }
-    // A failed increment is recovered from rather than ending the walk, so one bad entry
-    // does not cost every file sorting after it. Bounded because recovery assumes the
-    // increment still advanced: libstdc++ moves past the offending entry, but an
-    // implementation that reports an error without advancing would spin here forever.
-    // Consecutive failures only -- any successful step resets the budget.
-    constexpr int MAX_CONSECUTIVE_WALK_ERRORS = 64;
-    int consecutiveErrors = 0;
-    for(; walk != std::filesystem::recursive_directory_iterator(); walk.increment(error))
-    {
+        const std::filesystem::path dir = std::move(pending.back());
+        pending.pop_back();
+        std::filesystem::directory_iterator it(dir, error);
         if(error)
         {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: could not continue walking "
-                                    << root << ": " << error.message());
+            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: cannot read " << pathText(dir) << ": "
+                                                                      << error.message());
             error.clear();
-            if(++consecutiveErrors >= MAX_CONSECUTIVE_WALK_ERRORS)
-            {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: giving up on "
-                                        << root << " after " << MAX_CONSECUTIVE_WALK_ERRORS
-                                        << " consecutive errors; the walk is not advancing");
-                break;
-            }
             continue;
         }
-        consecutiveErrors = 0;
-        try
+        while(it != std::filesystem::directory_iterator())
         {
-            std::error_code entryError;
-            if(walk->is_regular_file(entryError))
+            try
             {
-                // filename()/extension() can throw std::system_error on a name not
-                // representable in the native encoding (e.g. an unpaired UTF-16
-                // surrogate on Windows) -- from a function that promises never to throw,
-                // hence the try around this whole entry rather than an error_code
-                // overload that does not exist for these two calls.
-                const std::string entryName = walk->path().filename().string();
-                if(const auto* fileType = detail::findFileType(entryName))
+                // Valid until the increment below, which runs after the last use.
+                const std::filesystem::directory_entry& entry = *it;
+                std::error_code dirError;
+                // Links (symlinks and Windows junctions) are not followed, so a link cycle
+                // cannot repeat descriptors, matching recursive_directory_iterator's default.
+                if(entry.symlink_status(dirError).type() == std::filesystem::file_type::directory)
                 {
-                    found.emplace_back(walk->path(), fileType);
+                    pending.push_back(entry.path());
                 }
-                else
+                std::error_code entryError;
+                if(entry.is_regular_file(entryError))
                 {
-                    // Lowercased so `pointwise.KDP.JSON` still warns instead of vanishing
-                    // in silence: findFileType() stays case-sensitive on purpose, only
-                    // this "did the author mean a descriptor" check widens. `.jsonc`
-                    // warns too -- it is never a loadable extension, so it always lands
-                    // here.
-                    std::string extension = walk->path().extension().string();
-                    std::transform(extension.begin(),
-                                   extension.end(),
-                                   extension.begin(),
-                                   [](unsigned char c) { return std::tolower(c); });
-                    if(extension == ".json" || extension == ".jsonc")
+                    // filename()/extension() can throw std::system_error on a name not
+                    // representable in the native encoding (e.g. an unpaired UTF-16
+                    // surrogate on Windows) -- from a function that promises never to throw,
+                    // hence the try around this whole entry rather than an error_code
+                    // overload that does not exist for these two calls.
+                    const std::string entryName = entry.path().filename().string();
+                    if(const auto* fileType = detail::findFileType(entryName))
                     {
-                        // A .json naming no descriptor type is skipped before it is
-                        // opened. WARN, not ERROR: an unrelated JSON file under the root
-                        // is legitimate, but a misspelled suffix silently costs an
-                        // engine, and this is the only place that can say so.
-                        HIPDNN_PLUGIN_LOG_WARN(
-                            "descriptor loader: "
-                            << walk->path()
-                            << " is not a descriptor filename (expected "
-                               "<name>.{kmd,uhd,ued,umd,udd,kdp,ukd}.json); skipping");
+                        found.emplace_back(entry.path(), fileType);
+                    }
+                    else
+                    {
+                        // Lowercased so `pointwise.KDP.JSON` still warns instead of vanishing
+                        // in silence: findFileType() stays case-sensitive on purpose, only
+                        // this "did the author mean a descriptor" check widens. `.jsonc`
+                        // warns too -- it is never a loadable extension, so it always lands
+                        // here.
+                        std::string extension = entry.path().extension().string();
+                        std::transform(extension.begin(),
+                                       extension.end(),
+                                       extension.begin(),
+                                       [](unsigned char c) { return std::tolower(c); });
+                        if(extension == ".json" || extension == ".jsonc")
+                        {
+                            // A .json naming no descriptor type is skipped before it is
+                            // opened. WARN, not ERROR: an unrelated JSON file under the root
+                            // is legitimate, but a misspelled suffix silently costs an
+                            // engine, and this is the only place that can say so.
+                            HIPDNN_PLUGIN_LOG_WARN(
+                                "descriptor loader: "
+                                << entry.path()
+                                << " is not a descriptor filename (expected "
+                                   "<name>.{kmd,uhd,ued,umd,udd,kdp,ukd}.json); skipping");
+                        }
                     }
                 }
+                else if(entryError)
+                {
+                    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping " << entry.path() << ": "
+                                                                           << entryError.message());
+                }
             }
-            else if(entryError)
+            catch(const std::exception& filenameError)
             {
-                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping " << walk->path() << ": "
-                                                                       << entryError.message());
+                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping an entry under "
+                                        << pathText(dir) << ": " << filenameError.what());
             }
-        }
-        catch(const std::exception& filenameError)
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping an entry under "
-                                    << root << ": " << filenameError.what());
+            it.increment(error);
+            if(error)
+            {
+                HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: could not continue walking "
+                                        << pathText(dir) << ": " << error.message());
+                error.clear();
+                break;
+            }
         }
     }
     // Sorted before parsing so which file of a conflicting pair is reported as the
@@ -2338,6 +2394,51 @@ inline void settleCatalog(DescriptorCatalog& catalog, const std::filesystem::pat
     settle(catalog.dispatches);
     settle(catalog.packs);
     settle(catalog.kernels);
+}
+
+/// Parses one descriptor file's text.
+///
+/// Comments are allowed, trailing commas are not. RFC 0020 §4.3's authored form strips `//`
+/// and `/* */` comments before validation. That is narrower than common "JSONC" (VS Code,
+/// tsconfig), so a trailing comma is still an nlohmann parse_error.101. Only the parser
+/// sees comments. `insertCatalogEntry` compares parsed documents, so a comment cannot make
+/// two copies of one descriptor look like a collision.
+///
+/// A key repeated within one object fails the parse, naming the key and @p where. nlohmann
+/// silently keeps the last occurrence, so `{"native": "a", "native": "b"}` would load as
+/// `b` while a reviewer reads `a`.
+inline nlohmann::json parseDescriptorDocument(std::istream& input, const std::string& where)
+{
+    // One key set per open object, innermost last. Arrays open no set because a key always
+    // belongs to the nearest enclosing object.
+    std::vector<std::unordered_set<std::string>> openObjects;
+    const nlohmann::json::parser_callback_t rejectDuplicateKeys
+        = [&openObjects,
+           &where](int /*depth*/, nlohmann::json::parse_event_t event, nlohmann::json& parsed) {
+              switch(event)
+              {
+              case nlohmann::json::parse_event_t::object_start:
+                  openObjects.emplace_back();
+                  break;
+              case nlohmann::json::parse_event_t::object_end:
+                  openObjects.pop_back();
+                  break;
+              case nlohmann::json::parse_event_t::key:
+                  if(const auto& key = parsed.get_ref<const std::string&>();
+                     !openObjects.back().insert(key).second)
+                  {
+                      fail("duplicate key '" + key + "' in " + where);
+                  }
+                  break;
+              default:
+                  break;
+              }
+              return true;
+          };
+    return nlohmann::json::parse(input,
+                                 rejectDuplicateKeys,
+                                 /*allow_exceptions=*/true,
+                                 /*ignore_comments=*/true);
 }
 
 /// Parses one root's files into @p catalog, in the order they were collected.
@@ -2391,10 +2492,7 @@ inline void
                 }
                 else
                 {
-                    document = nlohmann::json::parse(file,
-                                                     nullptr,
-                                                     /*allow_exceptions=*/true,
-                                                     /*ignore_comments=*/true);
+                    document = parseDescriptorDocument(file, path.string());
                 }
             }
         }
@@ -3325,10 +3423,11 @@ inline std::vector<DescriptorSet> resolveDescriptorSets(DescriptorCatalog catalo
         const auto provenanceError = [&](const HeuristicDescriptor& model,
                                          const std::string& arch,
                                          const SlotDescriptorSet* slot) {
-            auto reason = slotted ? detail::slottedProvenanceError(
-                                        model, arch, engine, set.slots, slot, set.matchers)
-                                  : detail::provenanceError(
-                                        model, arch, &engine, schema, set.packs, set.matchers);
+            const auto reason = slotted
+                                    ? detail::slottedProvenanceError(
+                                          model, arch, engine, set.slots, slot, set.matchers)
+                                    : detail::provenanceError(
+                                          model, arch, &engine, schema, set.packs, set.matchers);
             return reason.empty() ? uhd::featureSemanticsMismatch(model.featuresSignature,
                                                                   model.trainedAgainstJson)
                                   : reason;
@@ -3908,7 +4007,7 @@ inline std::vector<ValidatedSet<THandle>> loadValidatedDescriptorSets(Descriptor
             // Built to prove the set validates -- Container::copyEngineIds is static and
             // would otherwise advertise an id for a set that fails to construct -- and
             // returned with the set, so an engine constructed from it is not built twice.
-            built = makeStateManager<THandle>(set, set.engine.graphMatchNativeSymbol);
+            built = makeStateManager<THandle>(set, engineGraphMatch(set.engine));
         }
         catch(const std::exception& error)
         {

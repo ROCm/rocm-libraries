@@ -22,7 +22,7 @@ no hipDNN engine produced. With
 with zeros: AOTriton's wrapper rejects NaN in M under ``is_testing``, and ``test_forward.py`` compares
 only O. The reference fallback still fills M with the real LSE.
 
-Two differences from AOTriton's own wrapper, both visible to the vendored tests:
+Three differences from AOTriton's own wrapper, all visible to the vendored tests:
 
 * With dropout, ``encoded_softmax`` is filled from this tool's own Philox mask (``hipdnn_sdpa.philox_mask``,
   ``_keep_mask``): +0.5 where kept, -0.5 where dropped. It is not the value AOTriton's kernel writes, and
@@ -30,6 +30,10 @@ Two differences from AOTriton's own wrapper, both visible to the vendored tests:
 * ``pyaotriton.hipGetLastError`` is a stub that always returns ``hipSuccess``. The vendored
   ``is_testing`` check after each call and the illegal-address handlers therefore never fire; a GPU
   fault surfaces only through the exception hipDNN or torch raises.
+* A sliding window hipDNN's band cannot express declines in both directions before any hipDNN call
+  (``EngineDeclined`` with an ``adapter:`` reason, ``_window_mask``): a negative numeric bound such as
+  ``(-1, 3)``, which leaves the diagonal out, or a numeric left beside a right sentinel of the other
+  diagonal. AOTriton runs both.
 """
 
 import os
@@ -37,6 +41,11 @@ import sys
 
 import conformance_contract as contract
 import torch
+from reference_attention import (
+    band_keep as _band_keep,
+    reference_attention,
+    reference_forward_into,
+)
 
 from pyaotriton import hipError_t, hipGetLastError  # noqa: F401  (re-exported)
 
@@ -88,11 +97,53 @@ def _engine(direction):
 # --------------------------------------------------------------------------- mapping
 
 
-def _mask(causal):
+_SENTINEL_ALIGNMENT = {
+    WindowValue.TOP_LEFT_ALIGNED: "tl",
+    WindowValue.BOTTOM_RIGHT_ALIGNED: "br",
+}
+
+
+def _window_mask(window, direction):
+    """``Mask`` for AOTriton's window ``(left, right)`` or ``(left, right, p)``.
+
+    AOTriton keeps key j for query i iff ``i - L <= j <= i + R`` (``_common_test.resolve_window``).
+    The principal diagonal ``p`` (0 when absent) measures a numeric bound from the top-left
+    diagonal (0) or from the bottom-right one (1), so it picks the alignment. A sentinel left is
+    unbounded; a sentinel right is 0 from the diagonal it names; sentinels ignore ``p``. cuDNN's left
+    bound counts the diagonal, so ``left = L + 1``. hipDNN's band always holds the diagonal and has one
+    alignment, so a negative numeric bound, or a numeric left beside a right sentinel of the other
+    diagonal, declines.
+    """
+    assert len(window) in (2, 3), f"unsupported causal value {window!r}"
+    p = window[2] if len(window) == 3 else 0
+    assert p in (0, 1), f"principal diagonal must be 0 or 1, got {p!r}"
+    sdpa = _sdpa()
+    left, right = int(window[0]), int(window[1])
+    alignment = "br" if p else "tl"
+    if right in _SENTINEL_ALIGNMENT:
+        if left in _SENTINEL_ALIGNMENT:
+            return sdpa.Mask(_SENTINEL_ALIGNMENT[right], None, 0)
+        if _SENTINEL_ALIGNMENT[right] != alignment:
+            raise sdpa.EngineDeclined(
+                direction,
+                f"adapter: window {window!r}: a numeric left and a right sentinel measured from "
+                "different diagonals; a hipDNN mask has one alignment",
+            )
+        right = 0
+    if right < 0 or (left < 0 and left not in _SENTINEL_ALIGNMENT):
+        raise sdpa.EngineDeclined(
+            direction,
+            f"adapter: window {window!r}: a negative bound; hipDNN's band always keeps the diagonal",
+        )
+    return sdpa.Mask(
+        alignment, None if left in _SENTINEL_ALIGNMENT else left + 1, right
+    )
+
+
+def _mask(causal, direction):
     sdpa = _sdpa()
     if isinstance(causal, tuple):
-        left, right = causal
-        return sdpa.Mask("tl", int(left) + 1, int(right))
+        return _window_mask(causal, direction)
     if isinstance(causal, bool):
         return sdpa.Mask("tl", None, 0) if causal else None
     if causal == CausalType.NONE:
@@ -193,74 +244,20 @@ def _varlen(
 # --------------------------------------------------------------------------- reference
 
 
-def _band_keep(mask, sq, sk, device):
-    """Boolean [sq, sk] of positions a ``Mask`` leaves visible (cuDNN band convention)."""
-    i = torch.arange(sq, device=device)[:, None]
-    j = torch.arange(sk, device=device)[None, :]
-    diagonal = j - i - (sk - sq if mask.alignment == "br" else 0)
-    keep = torch.ones(sq, sk, dtype=torch.bool, device=device)
-    if mask.right is not None:
-        keep &= diagonal <= mask.right
-    if mask.left is not None:
-        keep &= diagonal > -mask.left
-    return keep
-
-
-def reference_attention(q, k, v, scale, mask=None, bias=None, keep=None, p=0.0):
-    """Forward attention in FP32 (FP64 for FP32 inputs) over 4-D ``[B, H, S, D]`` tensors.
-
-    Returns ``(O, LSE)`` with O in ``q.dtype`` and LSE ``[B, Hq, Sq]`` natural-log FP32. A query
-    row with no visible key gets O = 0 and LSE = +inf. ``keep`` (``[B, Hq, Sq, Sk]`` bool) is
-    the dropout keep mask; kept probabilities are scaled by ``1 / (1 - p)``.
-    """
-    work = (
-        torch.float32 if q.dtype in (torch.float16, torch.bfloat16) else torch.float64
-    )
-    qf, kf, vf = q.to(work), k.to(work), v.to(work)
-    hq, hk = qf.shape[1], kf.shape[1]
-    if hq != hk:
-        kf = kf.repeat_interleave(hq // hk, dim=1)
-        vf = vf.repeat_interleave(hq // hk, dim=1)
-    s = (qf @ kf.transpose(-1, -2)) * scale
-    if bias is not None:
-        s = s + bias.to(work)
-    if mask is not None:
-        visible = _band_keep(mask, qf.shape[2], kf.shape[2], q.device)
-        s = s.masked_fill(~visible, float("-inf"))
-    lse = torch.logsumexp(s, dim=-1)
-    dead = torch.isneginf(lse)
-    probs = torch.exp(s - torch.where(dead, torch.zeros_like(lse), lse)[..., None])
-    if keep is not None:
-        probs = probs * keep / (1.0 - p)
-    out = (probs @ vf).to(q.dtype)
-    lse = torch.where(dead, torch.full_like(lse, float("inf")), lse)
-    return out, lse.to(torch.float32)
-
-
 def _reference_forward(q, k, v, bias, scale, mask, keep, p, o, stats, varlen):
-    if varlen is None:
-        out, lse = reference_attention(q, k, v, scale, mask, bias, keep, p)
-        o.copy_(out)
-        stats.copy_(lse[..., None])
-        return
-    seq_q = varlen.seq_len_q.tolist()
-    seq_k = varlen.seq_len_kv.tolist()
-    pos_q = None if varlen.pos_q is None else varlen.pos_q.tolist()
-    pos_k = None if varlen.pos_kv is None else varlen.pos_kv.tolist()
-    for z, (sq, sk) in enumerate(zip(seq_q, seq_k)):
-        if pos_q is None:
-            qs, ks = (slice(z, z + 1), slice(None), slice(0, sq)), (
-                slice(z, z + 1),
-                slice(None),
-                slice(0, sk),
-            )
-        else:
-            qs = (slice(None), slice(None), slice(pos_q[z], pos_q[z] + sq))
-            ks = (slice(None), slice(None), slice(pos_k[z], pos_k[z] + sk))
-        kz = None if keep is None else keep[z : z + 1, :, :sq, :sk]
-        out, lse = reference_attention(q[qs], k[ks], v[ks], scale, mask, None, kz, p)
-        o[qs] = out
-        stats[qs] = lse[..., None]
+    reference_forward_into(
+        q,
+        k,
+        v,
+        o=o,
+        stats=stats,
+        scale=scale,
+        bias=bias,
+        mask=mask,
+        keep=keep,
+        p=p,
+        varlen=varlen,
+    )
 
 
 # --------------------------------------------------------------------------- forward
@@ -373,7 +370,7 @@ def attn_fwd(
         scale=float(sm_scale),
         o=o,
         stats=_dense_stats(M, q),
-        mask=_mask(causal),
+        mask=_mask(causal, "fwd"),
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=None,
         seed_out=philox_seed_output,
@@ -428,7 +425,7 @@ def attn_fwd_varlen(
         scale=float(sm_scale),
         o=o,
         stats=_varlen_stats(M, q, varlen_type == "padded", lse_layout),
-        mask=_mask(causal),
+        mask=_mask(causal, "fwd"),
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=varlen,
         seed_out=philox_seed_output,
@@ -502,7 +499,7 @@ def attn_bwd(
         scale=float(sm_scale),
         b=b,
         db=db,
-        mask=_mask(causal),
+        mask=_mask(causal, "bwd"),
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=None,
     )
@@ -562,7 +559,7 @@ def attn_bwd_varlen(
         scale=float(sm_scale),
         b=b,
         db=db,
-        mask=_mask(causal),
+        mask=_mask(causal, "bwd"),
         dropout=_dropout(dropout_p, philox_seed, philox_offset1, philox_offset2),
         varlen=varlen,
     )

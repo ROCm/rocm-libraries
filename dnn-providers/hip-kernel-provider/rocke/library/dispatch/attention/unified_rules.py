@@ -15,11 +15,17 @@ from dataclasses import MISSING, dataclass, fields as _dataclass_fields
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional, Tuple
 
+from kernels.common.attention_split_kv_reduce import (
+    REDUCE_THREADS,
+    scalar_reduce_fits_wave,
+)
 from kernels.common.attention_unified import (
+    _3d_workspace_max_index,
     _enable_gfx942_3d_wide_kv_load,
     _kv_cache_policy_3d,
     _kv_lds_swizzle_3d,
     _wave_page_id_load_3d,
+    _WORKSPACE_I32_INDEX_LIMIT,
 )
 
 from rocke.dispatch.tuning import WavesPerEuSpace
@@ -41,6 +47,7 @@ from .axes import (
 )
 from .common import (
     ATTENTION_ABI_VERSION,
+    DEFAULT_OFF_REDUCE_OPTIONS,
     AttentionRequest,
     AttentionTuningSpec,
     attention_problem,
@@ -153,6 +160,9 @@ def _variant_axes(variant: AttentionGeometryVariant):
     return tuning_axes(variant.arch, variant.path)
 
 
+_LSE_OUTPUT_FIELDS = frozenset({"emit_lse", "lse_layout"})
+
+
 @lru_cache(maxsize=None)
 def _field_defaults(spec_type: type) -> Mapping[str, object]:
     """Declared field defaults (``MISSING`` for required fields)."""
@@ -223,8 +233,9 @@ def _sets_dead_end(spec: AttentionTuningSpec) -> bool:
 
 
 # gfx950 2D LDS rules. The tiled 2D validator does not model LDS, so an
-# over-budget spec only fails at codegen, and the KQ pad has cases the kernel
-# silently disables or computes wrongly. These mirror attention_tiled_2d.py.
+# over-budget spec only fails at codegen. These mirror attention_tiled_2d.py;
+# whether the KQ pad is laid out and whether Q is staged in K_lds come from
+# the spec itself.
 _KQ_PAD_KNOBS = ("use_kq_lds_pad", "kq_lds_pad_halves")
 
 
@@ -235,58 +246,21 @@ def _k_schedule_bufs(spec) -> int:
     return depth if depth > 2 else 2
 
 
-def _fp8_mfma_qk(spec) -> bool:
-    return spec.kv_storage_dtype == "fp8e4m3" and bool(spec.use_fp8_mfma_qk)
-
-
-def _kq_pad_slab_rows(spec) -> int:
-    head = int(spec.head_size)
-    return 512 // head if head and 512 % head == 0 else 0
-
-
-def _kq_pad_off_reason(spec) -> Optional[str]:
-    """Why the kernel emits a set KQ pad as no pad at all, or None."""
-    if _fp8_mfma_qk(spec):
-        return "the KQ LDS pad is off under native-FP8 K LDS"
-    slab_rows = _kq_pad_slab_rows(spec)
-    if (
-        not slab_rows
-        or int(spec.tile_size_eff) % slab_rows
-        or int(spec.kq_lds_pad_halves) % 8
-    ):
-        return "the KQ LDS pad needs an aligned slab layout"
-    if _k_schedule_bufs(spec) != 1:
-        return "the KQ LDS pad is only laid out for a single-K schedule"
-    return None
-
-
-def _q_aliases_k(spec) -> bool:
-    """Whether Q is staged in K_lds rather than its own slab."""
-    if spec.use_q_reread or spec.use_q_direct_reg or _fp8_mfma_qk(spec):
-        return False
-    tile, head = int(spec.tile_size_eff), int(spec.head_size)
-    return int(spec.block_m) * head * 2 <= 2 * tile * head * 2
-
-
-def _kq_pad_active(spec) -> bool:
-    return bool(spec.use_kq_lds_pad) and _kq_pad_off_reason(spec) is None
-
-
 def _gfx950_2d_lds_bytes(spec) -> int:
     """The LDS pool the LLVM lowering packs for one gfx950 tiled 2D spec."""
     tile = int(spec.tile_size_eff)
     head = int(spec.head_size)
     block_m = int(spec.block_m)
     kv_fp8 = spec.kv_storage_dtype == "fp8e4m3"
-    fp8_qk = _fp8_mfma_qk(spec)
+    fp8_qk = spec.fp8_k_in_lds
     fp8_pv = kv_fp8 and bool(spec.use_fp8_mfma_pv)
     k_elem_bytes = 1 if fp8_qk else 2
     v_elem_bytes = 1 if fp8_pv else 2
     k_bufs = _k_schedule_bufs(spec)
     v_bufs = 2 if spec.use_v_double_buffer else 1
 
-    if _kq_pad_active(spec):
-        slab_rows = _kq_pad_slab_rows(spec)
+    slab_rows = spec.kq_lds_pad_slab_rows
+    if slab_rows:
         slab_cols = slab_rows * head + int(spec.kq_lds_pad_halves)
         k_bytes = k_bufs * (tile // slab_rows) * slab_cols * k_elem_bytes
     else:
@@ -299,7 +273,9 @@ def _gfx950_2d_lds_bytes(spec) -> int:
         if spec.use_register_pv or transposed
         else block_m * (tile + (16 if fp8_pv else 8)) * v_elem_bytes
     )
-    q_bytes = 0 if spec.use_q_direct_reg or _q_aliases_k(spec) else block_m * head * 2
+    q_bytes = (
+        0 if spec.use_q_direct_reg or spec.q_staged_in_k_lds else block_m * head * 2
+    )
     acc_bytes = block_m * (32 if head <= 64 else head) * 2
     fp8_staging_bytes = 3 * tile * head if fp8_qk else 0
     loop_bytes = k_bytes + v_bytes + p_bytes + q_bytes + fp8_staging_bytes
@@ -311,8 +287,6 @@ def _gfx950_2d_lds_bytes(spec) -> int:
 
 
 def _gfx950_2d_legality(spec) -> Tuple[bool, str]:
-    if _kq_pad_active(spec) and _q_aliases_k(spec):
-        return False, "padded K LDS does not support aliased Q (wrong output)"
     from rocke.core.arch import ArchTarget
 
     capacity = ArchTarget.from_gfx("gfx950").lds_capacity_bytes
@@ -352,7 +326,7 @@ class UnifiedSpace(WavesPerEuSpace):
         return self.path == "3d" and self.variant.num_segments == 0
 
     def known_knobs(self, base):
-        known = axis_knob_names(self.axes(base))
+        known = axis_knob_names(_variant_axes(self.variant))
         # A rule variant's id records the count the rule resolved to.
         return known | {"num_segments"} if self._rule_segments() else known
 
@@ -382,21 +356,24 @@ class UnifiedSpace(WavesPerEuSpace):
         return UnifiedKernels(_explicit_2d_spec(base, self.variant, knobs, wpe))
 
     def field_value(self, kernel, name):
-        return getattr(kernel.kernel_spec, name, MISSING)
+        value = getattr(kernel.kernel_spec, name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return getattr(kernel.reduce_spec, name, MISSING)
+        return value
 
     def defaults(self, base, kernel):
         reduce = kernel.reduce_spec
         recorded = self.recorded(base)
         return {
             "codepath": dict(self.fixed(base)),
-            # ``emit_lse`` is an output the problem selects, not a default that
-            # knobs are a delta against: keeping it out of both the 2D kernel
-            # and the split-KV reduce defaults leaves every config_key, and so
-            # every stored pin, as before the field existed.
+            # The LSE output fields are outputs the caller selects, not defaults
+            # that knobs are a delta against: keeping them out of the kernel and
+            # the split-KV reduce defaults leaves every config_key, and so every
+            # stored pin, as before the fields existed.
             "kernel": {
                 name: value
                 for name, value in _declared_defaults(type(kernel.kernel_spec))
-                if name not in recorded and name != "emit_lse"
+                if name not in recorded and name not in _LSE_OUTPUT_FIELDS
             },
             "reduce": (
                 None
@@ -404,7 +381,8 @@ class UnifiedSpace(WavesPerEuSpace):
                 else {
                     name: value
                     for name, value in _declared_defaults(type(reduce))
-                    if name != "emit_lse"
+                    if name not in _LSE_OUTPUT_FIELDS
+                    and not (name in DEFAULT_OFF_REDUCE_OPTIONS and value is False)
                 }
             ),
         }
@@ -419,7 +397,10 @@ class UnifiedSpace(WavesPerEuSpace):
         policy = _3D_POLICY_FIELDS.get(name) if self.path == "3d" else None
         if policy is not None:
             return policy(base, arch=self.arch)
-        return _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        value = _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return _field_defaults(type(kernel.reduce_spec)).get(name, MISSING)
+        return value
 
     def _gfx950_2d(self) -> bool:
         return self.arch == "gfx950" and self.path == "2d"
@@ -428,10 +409,36 @@ class UnifiedSpace(WavesPerEuSpace):
         spec = kernel.kernel_spec
         if not self._gfx950_2d() or not spec.use_kq_lds_pad:
             return {}
-        why = _kq_pad_off_reason(spec)
+        why = spec.kq_lds_pad_off_reason
         return {} if why is None else dict.fromkeys(_KQ_PAD_KNOBS, why)
 
     def validate(self, base, kernel):
+        if self.path == "3d":
+            # A fixed-segment variant names its own count, so the split rule's
+            # cap never sees it. Without this the dispatcher would select a
+            # variant whose segment workspace overruns i32 and only find out at
+            # launch, where it raises.
+            segments = getattr(kernel.kernel_spec, "num_segments", 0)
+            if segments and _3d_workspace_max_index(base, segments) >= (
+                _WORKSPACE_I32_INDEX_LIMIT
+            ):
+                return False, (
+                    f"num_segments={segments} puts the split-KV segment workspace "
+                    "past i32 element addressing for this problem"
+                )
+        if (
+            self.arch == "gfx950"
+            and self.path == "3d"
+            and kernel.reduce_spec is not None
+            and getattr(kernel.reduce_spec, "use_scalar_reduce", False)
+            and not scalar_reduce_fits_wave(kernel.reduce_spec.num_segments)
+        ):
+            return (
+                False,
+                f"use_scalar_reduce requires num_segments <= "
+                f"{REDUCE_THREADS} "
+                f"(got {kernel.reduce_spec.num_segments})",
+            )
         if not self._gfx950_2d():
             return True, "ok"
         return _gfx950_2d_legality(kernel.kernel_spec)
