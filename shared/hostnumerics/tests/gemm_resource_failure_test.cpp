@@ -120,10 +120,10 @@ TEST(GemmResourceFailure, ConvertingOneOperandNeedsNoOutputBuffer) {
 
 TEST(GemmResourceFailure, DistinctOffsetsIgnoreAnyNumberOfSingletonAxes) {
     using namespace roc::hostnumerics;
-    constexpr auto bits = std::numeric_limits<size_t>::digits;
+    constexpr size_t bits = std::numeric_limits<size_t>::digits;
     std::vector<size_t> extents(2 * bits, 1);
     std::vector<ptrdiff_t> strides(extents.size());
-    for (int axis = 0; axis < bits - 1; ++axis) {
+    for (size_t axis = 0; axis < bits - 1; ++axis) {
         extents[2 * axis] = 2;
         strides[2 * axis] = ptrdiff_t{1} << (bits - 2 - axis);
     }
