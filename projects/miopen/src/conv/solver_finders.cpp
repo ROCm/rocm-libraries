@@ -21,6 +21,7 @@
 #include <miopen/mlo_internal.hpp>
 #include <miopen/perf_field.hpp>
 #include <miopen/conv/data_invoke_params.hpp>
+#include <miopen/conv/find_recheck.hpp>
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/solution.hpp>
@@ -278,10 +279,9 @@ float NaiveBudgetMs(float best_time)
     return best_time * static_cast<float>(env::value(MIOPEN_NAIVE_TIMEOUT_FACTOR)) / 100.0f;
 }
 
-bool IsNaiveSolution(const solver::ConvSolution& s)
-{
-    return s.solver_id.find("Naive") != std::string::npos;
-}
+bool IsNaiveSolverId(const std::string& id) { return id.find("Naive") != std::string::npos; }
+
+bool IsNaiveSolution(const solver::ConvSolution& s) { return IsNaiveSolverId(s.solver_id); }
 
 } // namespace
 
@@ -717,6 +717,32 @@ FindCoreResult FindCore(const AnyInvokeParams& invoke_ctx,
         ret.solutions.insert(ret.solutions.end(),
                              std::make_move_iterator(evaluated.begin()),
                              std::make_move_iterator(evaluated.end()));
+    }
+
+    const auto* conv_problem = dynamic_cast<const conv::ProblemDescription*>(&problem);
+    if(conv_problem != nullptr && conv_problem->IsDirectionForward() && ret.is_optimal)
+    {
+        const auto can_compare = [](const Solution& a, const Solution& b) {
+            const auto usable = [](const Solution& s) {
+                return s.GetInvoker().has_value() && !IsNaiveSolverId(s.GetSolver().ToString());
+            };
+            return usable(a) && usable(b) && a.GetSolver().GetAlgo() != b.GetSolver().GetAlgo();
+        };
+        const auto measure = [&](const Solution& s) {
+            (*s.GetInvoker())(handle, invoke_ctx);
+            const float elapsed = handle.GetKernelTime();
+            MIOPEN_LOG_I("Find recheck: " << s.GetSolver().ToString() << ": " << elapsed);
+            return elapsed;
+        };
+        try
+        {
+            if(const auto best = conv::detail::RecheckFindPair(ret.solutions, can_compare, measure))
+                ret.find_search_best_time = *best;
+        }
+        catch(const miopen::Exception& ex)
+        {
+            MIOPEN_LOG_W("Keeping original Find timings after recheck failed: " << ex.what());
+        }
     }
 
     return ret;
