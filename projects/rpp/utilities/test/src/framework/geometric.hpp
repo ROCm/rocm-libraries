@@ -114,10 +114,18 @@ inline const char* interp_token(RpptInterpolationType interp) {
     }
 }
 
-// The plain store: round/clamp the sampled value into the dtype and convert.
+// Nearest neighbour keeps the stored value, floats outside [0, 1] included; interpolated values
+// are rounded/clamped into the dtype.
+inline double stored_sample(double v, DType dt, RpptInterpolationType interp) {
+    return interp == NEAREST_NEIGHBOR ? v : quantize_stored(v, dt);
+}
+
+// The plain store: stored_sample() converted to the element type.
 template <typename T>
-inline auto quantizing_store(DType dt) {
-    return [dt](double v, Rpp32u, Rpp32u) { return from_double<T>(quantize_stored(v, dt)); };
+inline auto quantizing_store(DType dt, RpptInterpolationType interp) {
+    return [dt, interp](double v, Rpp32u, Rpp32u) {
+        return from_double<T>(stored_sample(v, dt, interp));
+    };
 }
 
 // For each output pixel of image n's destination region, invMap yields the source coordinate in
@@ -150,7 +158,8 @@ void geometric_reference(const T* src, const RpptDesc& sd, T* dst, const RpptDes
                     invMap(n, static_cast<double>(i), static_cast<double>(j), sx, sy);
                     const double v =
                         sample(src, sd, srcBase, sx, sy, rx0, ry0, rx1, ry1, interp, border);
-                    dst[plane_index(dd, dstBase, j, i)] = from_double<T>(quantize_stored(v, dt));
+                    dst[plane_index(dd, dstBase, j, i)] =
+                        from_double<T>(stored_sample(v, dt, interp));
                 }
         });
 }

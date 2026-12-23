@@ -30,6 +30,7 @@ SOFTWARE.
 #include <cstddef>
 
 #include "framework/config_param.hpp"
+#include "framework/geometric.hpp"
 #include "framework/intensity.hpp"
 #include "framework/interpolation.hpp"
 #include "framework/tensor_setup.hpp"
@@ -78,7 +79,8 @@ void remap_reference(const T* src, const RpptDesc& sd, T* dst, const RpptDesc& d
                     const double sy = rowRemapTable[tblIdx];
                     const double v =
                         sample(src, sd, srcBase, sx, sy, rx0, ry0, rx1, ry1, interp, border);
-                    dst[plane_index(dd, dstBase, j, i)] = from_double<T>(quantize_stored(v, dt));
+                    dst[plane_index(dd, dstBase, j, i)] =
+                        from_double<T>(stored_sample(v, dt, interp));
                 }
         });
 }

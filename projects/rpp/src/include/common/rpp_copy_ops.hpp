@@ -349,12 +349,8 @@ struct CopyValue {
     }
 };
 
-// Value ops that return x unchanged; copies of these with no type or layout change move raw
-// elements.
-template <typename Value>
-struct CopyIdentity : std::false_type {};
 template <>
-struct CopyIdentity<CopyValue> : std::true_type {};
+struct IdentityValue<CopyValue> : std::true_type {};
 template <>
 struct NoClamp<CopyValue> : std::true_type {};
 

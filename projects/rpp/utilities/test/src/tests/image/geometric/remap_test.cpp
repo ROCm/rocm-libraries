@@ -127,6 +127,7 @@ void run_remap(const TestConfig& cfg, const RemapParams& op) {
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    if (op.interp == NEAREST_NEIGHBOR) widen_float_input(input, cfg.dtype);
     golden = input;
     remap_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, rowT.data(),
                        colT.data(), td, roi.data(), XYWH, op.interp);

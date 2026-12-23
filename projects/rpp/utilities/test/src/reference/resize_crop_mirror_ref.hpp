@@ -59,7 +59,7 @@ void resize_crop_mirror_reference(const T* src, const RpptDesc& sd, T* dst, cons
                                   const RpptImagePatch* dstSizes, const Rpp32u* mirror,
                                   RpptInterpolationType interp) {
     resize_driver<T>(src, sd, dst, dd, dt, roi, roiType, dstSizes, mirror, interp,
-                     quantizing_store<T>(dt));
+                     quantizing_store<T>(dt, interp));
 }
 
 }  // namespace rpptest

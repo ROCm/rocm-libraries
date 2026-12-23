@@ -94,7 +94,7 @@ void move_pixels(const void* src, void* dst, int len, bool mirror) {
 
 // Whether span copies from S to D with value op Value can move the elements as they are.
 template <typename S, typename D, typename Value>
-constexpr bool kRawCopy = std::is_same_v<S, D> && CopyIdentity<Value>::value;
+constexpr bool kRawCopy = std::is_same_v<S, D> && IdentityValue<Value>::value;
 
 // Copies len pixels from src to dst through value in float registers, kPx pixels per step; src
 // pixel len - 1 - x goes to dst pixel x when mirrored.
@@ -134,7 +134,7 @@ void copy_pixels_float(const Value value, const S* src, PlaneSteps ss, D* dst, P
                 }
             }
         }
-        if constexpr (!CopyIdentity<Value>::value)
+        if constexpr (!IdentityValue<Value>::value)
             for (int c = 0; c < C; c++)
                 for (int r = 0; r < kRegs; r++) v[c][r] = value(vfloat8{v[c][r]}, c).v;
         for (int j = 0; j < kRegs / kDM; j++) {

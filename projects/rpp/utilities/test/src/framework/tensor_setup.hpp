@@ -288,6 +288,14 @@ void fill_input(T* buf, std::size_t count, DType dt, unsigned salt = 0) {
     }
 }
 
+// Stretches float inputs from [0,1] to [-1,2], for ops that must keep stored values unclamped.
+// Integer types are left as they are.
+template <typename T>
+void widen_float_input(std::vector<T>& v, DType dt) {
+    if (dt != DType::F16 && dt != DType::F32) return;
+    for (T& x : v) x = from_double<T>(to_double(x) * 3.0 - 1.0);
+}
+
 // fill_input()'s pattern addressed by (n, c, y, x) coordinate, so a tensor's logical content does
 // not depend on its stride convention.
 template <typename T>

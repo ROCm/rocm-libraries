@@ -80,6 +80,7 @@ void run_resize(const TestConfig& cfg, const ResizeParams& op) {
 
     std::vector<T> input(srcCount), dstInit(dstCount), golden(dstCount), actual(dstCount);
     fill_input<T>(input.data(), srcCount, cfg.dtype);
+    if (op.interp == NEAREST_NEIGHBOR) widen_float_input(input, cfg.dtype);
     fill_input<T>(dstInit.data(), dstCount, cfg.dtype, /*salt=*/1);
     golden = dstInit;
     resize_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(), XYWH,

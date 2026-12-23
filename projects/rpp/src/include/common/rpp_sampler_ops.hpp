@@ -37,6 +37,7 @@ SOFTWARE.
 #include <utility>
 
 #include "rpp_border.hpp"
+#include "rpp_pixel_traits.hpp"
 
 // Policies and inverse maps shared by the HOST and HIP sampler drivers. Interpolation and border
 // handling are independent: an interpolation policy picks taps and weights along one axis, a border
@@ -122,6 +123,8 @@ struct SampleValue {
         return x;
     }
 };
+template <>
+struct IdentityValue<SampleValue> : std::true_type {};
 
 // Inverse maps. makeMap(b, roi) gives image b's map; map(x, y, sx, sy) gives the ROI-local source
 // coordinate of the output pixels (x .. x + lanes - 1, y), counted from the dst origin. A map with

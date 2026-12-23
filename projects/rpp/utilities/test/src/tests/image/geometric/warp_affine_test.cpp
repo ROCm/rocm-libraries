@@ -82,6 +82,7 @@ void run_warp_affine(const TestConfig& cfg, const WarpAffineParams& op) {
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    if (op.interp == NEAREST_NEIGHBOR) widen_float_input(input, cfg.dtype);
     golden = input;
     warp_affine_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(),
                              XYWH, affine.data(), op.interp);

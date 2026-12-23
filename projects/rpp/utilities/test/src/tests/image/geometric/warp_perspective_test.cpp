@@ -82,6 +82,7 @@ void run_warp_perspective(const TestConfig& cfg, const WarpPerspectiveParams& op
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    if (op.interp == NEAREST_NEIGHBOR) widen_float_input(input, cfg.dtype);
     golden = input;
     warp_perspective_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype,
                                   roi.data(), XYWH, persp.data(), op.interp);

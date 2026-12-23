@@ -93,6 +93,11 @@ RPP_HOST_DEVICE T zero_intensity() {
 template <typename Op>
 struct NoClamp : std::false_type {};
 
+// Value ops that return their input unchanged. Elements read exactly (copies, nearest neighbour)
+// are then stored as they are, floats unclamped.
+template <typename Value>
+struct IdentityValue : std::false_type {};
+
 // One or two source tensors with the same shape and strides, offset together.
 template <typename T, int N>
 struct Srcs {

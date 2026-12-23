@@ -169,7 +169,7 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
     };
 
     using Value = decltype(makeValue(0));
-    if constexpr (std::is_same_v<S, D> && CopyIdentity<Value>::value && SrcPkd == DstPkd) {
+    if constexpr (std::is_same_v<S, D> && IdentityValue<Value>::value && SrcPkd == DstPkd) {
         // Pixel px, channel c of the block is e[at(px, c)].
         auto at = [](int px, int c) { return SrcPkd ? 3 * px + c : c * 8 + px; };
         S e[C * 8];

@@ -321,7 +321,7 @@ RppStatus resample_host(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc
             D* out = dst + b * dstDesc->strides.nStride;
             const auto value = makeValue(b);
             if constexpr (std::is_same_v<S, D> &&
-                          std::is_same_v<std::decay_t<decltype(value)>, SampleValue>) {
+                          IdentityValue<std::decay_t<decltype(value)>>::value) {
                 if (taps.x.picks() && taps.y.picks())
                     return pick_image(roiSrc, s, out, d, channels, r.w, taps, threads);
             }

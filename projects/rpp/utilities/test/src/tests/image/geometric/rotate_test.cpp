@@ -81,6 +81,7 @@ void run_rotate(const TestConfig& cfg, const RotateParams& op) {
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    if (op.interp == NEAREST_NEIGHBOR) widen_float_input(input, cfg.dtype);
     golden = input;
     rotate_reference<T>(input.data(), golden.data(), desc, cfg.dtype, roi.data(), XYWH,
                         angle.data(), op.interp);

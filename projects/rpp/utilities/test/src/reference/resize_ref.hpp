@@ -65,7 +65,7 @@ void resize_reference(const T* src, const RpptDesc& sd, T* dst, const RpptDesc& 
                       const RpptROI* roi, RpptRoiType roiType, const RpptImagePatch* dstSizes,
                       RpptInterpolationType interp) {
     resize_driver<T>(src, sd, dst, dd, dt, roi, roiType, dstSizes, /*mirror=*/nullptr, interp,
-                     quantizing_store<T>(dt));
+                     quantizing_store<T>(dt, interp));
 }
 
 }  // namespace rpptest
