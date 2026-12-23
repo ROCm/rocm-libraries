@@ -68,6 +68,7 @@ extern "C" {
  *      c_mask: bool = False
  *      grouped: bool = False
  *      row_bands: bool = False
+ *      w_kcyx: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_dgrad_spec
 {
@@ -99,6 +100,12 @@ typedef struct rocke_direct_nchw_dgrad_spec
     /* Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i dY
      * rows the taps read instead of the whole dilated row span. */
     bool row_bands; /* default false */
+    /* W read in the graph's KCYX layout (no per-call CYXK repack): a chunk is
+     * ck rows (K) of tile_c * KH * KW contiguous elements, FRAG rows x one
+     * 8-element run per staging unit, transposed in registers into the
+     * fragments of its 8 (c, tap) positions. Not with c_mask / row_bands;
+     * C * KH * KW % 8 == 0. Appended. */
+    bool w_kcyx; /* default false */
 } rocke_direct_nchw_dgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -108,7 +115,7 @@ rocke_direct_nchw_dgrad_spec_t rocke_direct_nchw_dgrad_spec_default(void);
  * f"d{dil_h}x{dil_w}" (if dilated), f"t{tile_i}x{tile_j}x{tile_c}", f"ck{ck}",
  * f"w{waves_m}x{waves_n}", f"a{atom}", f"g{stage_group}", f"lp{lds_pad}",
  * "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if grouped),
- * "rb" (if row_bands), "bf16" (if bf16)). */
+ * "rb" (if row_bands), "wk" (if w_kcyx), "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_dgrad_kernel_name(const rocke_direct_nchw_dgrad_spec_t* spec,
                                                    char* out,
                                                    size_t out_cap);

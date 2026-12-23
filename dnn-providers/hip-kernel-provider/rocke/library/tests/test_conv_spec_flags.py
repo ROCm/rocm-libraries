@@ -107,7 +107,7 @@ def test_the_new_flags_are_covered():
     assert {"xcd", "wt", "sw", "xt8"} <= flags[FwdFlexMfmaSpec]
     assert {"unfold", "xcd", "grp"} <= flags[FwdRrMfmaSpec]
     assert flags[FwdTap1dMfmaSpec] == {"one"}
-    assert flags[FwdRrWfmtSpec] == {"dg"}
+    assert flags[FwdRrWfmtSpec] == {"dg", "t8"}
     assert {"one_split", "dw16", "pk16", "gpack", "slab", "l64"} <= flags[
         DirectWgradTiledSpec
     ]

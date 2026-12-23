@@ -39,7 +39,12 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdGeometry.hpp"
@@ -68,6 +73,9 @@ namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace conv = gfx950_conv_fwd;
 namespace sel = conv_fwd_aot;
 namespace gfx1250 = gfx1250_conv_fwd;
+namespace native = conv_nchw_native;
+namespace flex = conv_flex;
+namespace direct_label = conv_direct_label;
 
 namespace
 {
@@ -83,6 +91,10 @@ struct Engine
     /// Whether the engine launches direct_depthwise_win: its Toeplitz MFMA form is
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW input as
+    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -97,6 +109,11 @@ struct Engine
     /// Private (`_`): the graph features already describe the problem, so it is no feature.
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
+    /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
+    /// "wfmt" and "conv". Empty: the engine ships none. `= {}` lets engines without them
+    /// leave the field out (-Wmissing-field-initializers).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view labelRrDispatchSymbol = {};
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -105,6 +122,7 @@ constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 constexpr Engine GFX950_ENGINE{"gfx950",
                                64,
                                "hipkernel:Gfx950ConvFwdAot",
+                               true,
                                true,
                                "hipkernel.gfx950_conv_fwd_aot.graph_match",
                                "hipkernel.gfx950_conv_fwd_aot.kernel_match",
@@ -115,11 +133,13 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "gfx950_conv_fwd.w.uid",
                                "gfx950_conv_fwd.y.uid",
                                "_gfx950_conv_fwd.problem",
-                               &gfx950ConvFwdAotKpackModuleCache};
+                               &gfx950ConvFwdAotKpackModuleCache,
+                               "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch"};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
                                false,
+                               true,
                                "hipkernel.gfx942_conv_fwd_aot.graph_match",
                                "hipkernel.gfx942_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx942_conv_fwd_aot.score",
@@ -134,6 +154,7 @@ constexpr Engine GFX942_ENGINE{"gfx942",
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
                                 "hipkernel:Gfx1250ConvFwdAot",
+                                false,
                                 false,
                                 "hipkernel.gfx1250_conv_fwd_aot.graph_match",
                                 "hipkernel.gfx1250_conv_fwd_aot.kernel_match",
@@ -189,6 +210,17 @@ struct BatchChunkLaunch
     std::array<int32_t, 3> tensorBytes;
 };
 
+/// The trailing Stage 1 arguments of a label-carried split-K forward kernel (ws_ptr is the
+/// workspace) and Stage 2's (conv_fwd_split_k_reduce: ws_ptr, d_ptr, elems, ws_bytes,
+/// d_bytes, ks_count). Mirrors ConvArgs._split_values and _extras_and_grid in rocKE.
+struct SplitKLaunch
+{
+    int32_t ks;
+    int32_t ksCount;
+    int32_t elems;
+    int32_t wsBytes;
+};
+
 /// Everything a kernel needs at launch beyond the bound device pointers. A split-C
 /// direct kernel launches twice: its conv pass writes fp32 partial sums into a workspace
 /// of workspaceBytes, and the fold (reduce, same kernargs) sums them into the output.
@@ -207,6 +239,22 @@ struct ConvLaunch
     /// partial sums; its workspaceBytes is the launch's whole workspace.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_nchw::Staging staging = {};
+    /// A label-carried split-K implicit-GEMM kernel: Stage 1 into the fp32
+    /// [ksCount][M][K] slabs at the start of the workspace (reduce = Stage 2's grid).
+    std::optional<SplitKLaunch> splitK = std::nullopt;
+    /// An rr label kernel's first launch (direct_fwd_rr_wfmt: W into the formatted weights
+    /// at workspace offset 0), its i32 arguments (C and K per group) and the formatted
+    /// weights' bytes, which the conv then reads as its filter.
+    std::optional<conv::LaunchGeometry> wfmt = std::nullopt;
+    std::array<int32_t, 2> wfmtArgs{};
+    int32_t wfmtBytes = 0;
+    /// A native-NCHW instance's plan (ConvNchwNativeFwdGeometry.hpp) and its filter
+    /// staging; geometry/kernargs/reduce above restate the plan's conv and reduce launches.
+    std::optional<native::FwdPlan> nativePlan = std::nullopt;
+    native::WeightStaging nativeStaging = {};
+    /// The split-C fp32 partial slabs of the output at the start of the workspace, one per
+    /// split, that reduce folds; 0 without a split-C fold.
+    int64_t splitSlabs = 0;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -300,8 +348,8 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     }
     // Each operand packed NHWC or NCHW (W as KYXC or KCYX), the latter through an NHWC
     // copy (conv_nchw).
-    const auto xLayout = packedLayout(x);
-    const auto wLayout = packedLayout(w);
+    auto xLayout = packedLayout(x);
+    auto wLayout = packedLayout(w);
     const auto yLayout = packedLayout(y);
     if(!xLayout || !wLayout || !yLayout)
     {
@@ -323,15 +371,44 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     {
         return std::nullopt;
     }
+    // A filter covering the whole unpadded X is a 1x1 conv on C * H * W channels (a view of
+    // the same bytes, no copy).
+    int64_t channels = xDims->Get(1);
+    int64_t hi = xDims->Get(2);
+    int64_t wi = xDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    if(E.fullWindowView
+       && conv_aot::fullWindowView(channels,
+                                   hi,
+                                   wi,
+                                   channelsPerGroup,
+                                   fy,
+                                   fx,
+                                   attributes.pre_padding()->Get(0),
+                                   attributes.pre_padding()->Get(1),
+                                   attributes.dilation()->Get(0),
+                                   attributes.dilation()->Get(1),
+                                   conv_aot::hasPackedStrides(x, conv_aot::Layout::NCHW),
+                                   conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                   true))
+    {
+        channels *= hi * wi;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        xLayout = wLayout = conv_aot::Layout::NHWC;
+    }
     const conv::Problem problem{xDims->Get(0),
-                                xDims->Get(1),
+                                channels,
                                 wDims->Get(0),
-                                xDims->Get(2),
-                                xDims->Get(3),
-                                wDims->Get(2),
-                                wDims->Get(3),
-                                attributes.stride()->Get(0),
-                                attributes.stride()->Get(1),
+                                hi,
+                                wi,
+                                fy,
+                                fx,
+                                strideH,
+                                strideW,
                                 attributes.pre_padding()->Get(0),
                                 attributes.pre_padding()->Get(1),
                                 attributes.dilation()->Get(0),
@@ -464,6 +541,9 @@ bool hasReviewedPipeline(const KernelDefinition& kernel)
 /// The launches of a split-C kernel's `sources` (make_conv_aot_config.SPLIT_C_LAUNCHES).
 constexpr const char* SPLIT_C_CONV_LAUNCH = "conv";
 constexpr const char* SPLIT_C_REDUCE_LAUNCH = "reduce";
+/// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
+constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
+constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
 
 /// Integer instance fields; supports_gfx950_conv_fwd_aot validated every one at build.
 constexpr std::array<const char*, 13> AOT_INT_FIELDS{"tile_m",
@@ -562,9 +642,15 @@ bool aotDirectVariantUses(conv::DirectVariant variant, std::string_view field)
     }
 }
 
-/// One instance of either family: on gfx950 an implicit-GEMM identity or a direct one, on
+/// One instance of either family: on gfx950 an implicit-GEMM identity, a direct one, a flex
+/// kernel (ConvFlexGeometry.hpp) or a generic label kernel (ConvDirectLabelGeometry.hpp), on
 /// gfx1250 a catalog kernel of either family.
-using AotKernel = std::variant<conv::AotInstance, conv::DirectInstance, gfx1250::CatalogKernel>;
+using AotKernel = std::variant<conv::AotInstance,
+                               conv::DirectInstance,
+                               gfx1250::CatalogKernel,
+                               native::FwdInstance,
+                               flex::Instance,
+                               direct_label::Instance>;
 
 /// The implicit-GEMM instance @p kernel describes: a reviewed pipeline (unroll_k and
 /// async_dma change only the K loop), a default or cshuffle epilogue, and positive
@@ -762,8 +848,103 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// so neither family's checks run on the other's placeholders. Both value sets are closed
 /// and a missing field (the loader completes them from the KMD defaults) is malformed
 /// metadata.
-std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
+std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::string_view arch);
+std::optional<AotKernel> flexInstance(const KernelDefinition& kernel);
+std::optional<AotKernel> directLabelInstance(const KernelDefinition& kernel);
+
+std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::string_view arch)
 {
+    // direct_variant "none" marks a native instance: the engine's NCHW transposes are also
+    // layout NCHW, kernel_family 2 and name a variant of their own.
+    if(metadataEquals(kernel, "layout", std::string("NCHW"))
+       && metadataEquals(kernel, "kernel_family", int64_t{native::KERNEL_FAMILY})
+       && metadataEquals(kernel, "direct_variant", std::string("none")))
+    {
+        return nativeInstance(kernel, arch);
+    }
+    // kernel_family 3, layout NCHW: a flex instance (an NHWC kernel the engine runs between
+    // its NCHW transposes, or on an NHWC graph's own tensors; ConvFlexGeometry.hpp).
+    if(metadataEquals(kernel, "layout", std::string("NCHW"))
+       && metadataEquals(kernel, "kernel_family", int64_t{flex::KERNEL_FAMILY}))
+    {
+        return flexInstance(kernel);
+    }
+    // kernel_family 3, layout NHWC: a generic label instance (ConvDirectLabelGeometry.hpp).
+    if(metadataEquals(kernel, "layout", std::string("NHWC"))
+       && metadataEquals(kernel, "kernel_family", int64_t{direct_label::KERNEL_FAMILY}))
+    {
+        return directLabelInstance(kernel);
+    }
+    // A label-carried implicit-GEMM instance (conv_aot::isLabelCarried) launches exactly as
+    // its base, which must be an implicit-GEMM instance, except a split-K label (two
+    // launches, split_c holds its degree) and a patch label (the width-folded problem).
+    if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
+    {
+        // The label's own tags (a parsed label, not substrings of it), and its tile K is
+        // the tile_k the descriptor states.
+        const auto label = conv_aot::parseImplicitLabel(*stringMetadata(kernel, "instance_id"),
+                                                        conv_aot::FWD_LABEL_PREFIX);
+        // split_c holds a split-K label's launch degree (> 1); 1 otherwise.
+        const auto degree = intMetadata(kernel, "split_c");
+        const auto tileK = intMetadata(kernel, "tile_k");
+        if(!label || !degree || !tileK || *tileK != label->tileK || (*degree > 1) != label->twoStage
+           || *degree < 1 || *degree > 256)
+        {
+            return std::nullopt;
+        }
+        auto base = conv_aot::labelCarriedBase(kernel);
+        if(!base)
+        {
+            return std::nullopt;
+        }
+        base->metadata["split_c"] = int64_t{1};
+        auto decoded = gfx950Instance(*base, arch);
+        if(!decoded || !std::holds_alternative<conv::AotInstance>(*decoded))
+        {
+            return std::nullopt;
+        }
+        if(label->patch)
+        {
+            auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
+            if(gemm == nullptr || gemm->groupMerge != 1 || gemm->grouped || *degree > 1)
+            {
+                return std::nullopt;
+            }
+            gemm->patch = true;
+        }
+        if(*degree > 1)
+        {
+            auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
+            if(gemm == nullptr || gemm->groupMerge != 1 || gemm->asyncDma)
+            {
+                return std::nullopt;
+            }
+            gemm->tileK = *tileK;
+            gemm->splitK = *degree;
+        }
+        return decoded;
+    }
+    // An ordinal-tagged direct instance (convolution_direct_label.py): the engine's own
+    // spec of a direct identity whose enrolled knob tuple another instance takes, told
+    // apart by a catalog ordinal (>= 1) in block_q, which its variant does not read. It
+    // is that spec with block_q 0.
+    if(const auto ordinal = intMetadata(kernel, "block_q");
+       ordinal && *ordinal >= 1
+       && metadataEquals(
+           kernel, "kernel_family", static_cast<int64_t>(conv::KernelFamily::DIRECT_DEPTHWISE)))
+    {
+        const auto* variantName = stringMetadata(kernel, "direct_variant");
+        const auto variant
+            = variantName == nullptr ? std::nullopt : conv::parseDirectVariant(*variantName);
+        // A variant that reads block_q (grouped) states its own value there: decoded as is
+        // below.
+        if(variant && !aotDirectVariantUses(*variant, "block_q"))
+        {
+            auto base = kernel;
+            base.metadata["block_q"] = int64_t{0};
+            return gfx950Instance(base, arch);
+        }
+    }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
     {
@@ -807,6 +988,83 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
         return std::nullopt;
     }
     return aotImplicitGemmInstance(kernel, *groupMerge);
+}
+
+/// The flex instance @p kernel describes (make_conv_flex_kdp.py): prebuilt code, wave
+/// size 64, and an instance_id that is a forward flex label (ConvFlexGeometry.hpp) in the
+/// kernel's dtype.
+std::optional<AotKernel> flexInstance(const KernelDefinition& kernel)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "wave_size", flex::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = flex::parseInstance(*label);
+    // ds, wt and onchw are dgrad forms (the dgrad engine launches them); onchw would store
+    // Y NCHW into the engine's NHWC output.
+    if(!instance || instance->ds || instance->wt || instance->onchw
+       || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping flex kernel " << *label);
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
+}
+
+/// The generic label instance @p kernel describes (make_conv_direct_label_kdp.py):
+/// prebuilt code, wave size 64, and an instance_id that is the rocKE label of a forward
+/// family ConvDirectLabelGeometry.hpp launches, in the kernel's dtype.
+std::optional<AotKernel> directLabelInstance(const KernelDefinition& kernel)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "wave_size", direct_label::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = direct_label::parseInstance(*label);
+    if(!instance || instance->family == direct_label::Family::PP_DGRAD
+       || instance->family == direct_label::Family::WIN_DGRAD
+       || instance->family == direct_label::Family::SMALLC_DGRAD || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping label kernel " << *label);
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
+}
+
+/// The native-NCHW instance @p kernel describes on the engine of @p arch
+/// (make_conv_nchw_native_kdp.py): gfx950 or gfx942, prebuilt code, wave size 64, and an
+/// instance_id that is the rocKE label of a native forward family this pack launches, built
+/// for that arch, in the kernel's dtype.
+std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::string_view arch)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!native::servesArch(arch) || !isPrebuilt(kernel)
+       || !metadataEquals(kernel, "wave_size", native::WAVE_SIZE) || label == nullptr
+       || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = native::parseFwdInstance(*label);
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != arch)
+    {
+        HIPDNN_PLUGIN_LOG_WARN(
+            "ConvFwdAot: skipping native NCHW kernel "
+            << *label << ": "
+            << (!instance
+                    ? std::string("its label does not parse (an unknown knob or a malformed field)")
+                    : "its label names dtype " + instance->label.dtype + " / arch "
+                          + instance->label.arch + ", the kernel " + *dtype + " / "
+                          + std::string(arch)));
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
 }
 
 /// @p kernel's instance_id for a diagnostic ("<unknown>" when it states none).
@@ -864,7 +1122,7 @@ std::optional<AotKernel> aotInstance(const KernelDefinition& kernel)
     }
     else
     {
-        return gfx950Instance(kernel);
+        return gfx950Instance(kernel, E.arch);
     }
 }
 
@@ -1034,6 +1292,206 @@ std::optional<ConvLaunch> gfx1250Launch(const MatchedProblem& matched,
     return std::nullopt;
 }
 
+/// The launch of flex @p instance on @p matched (flex::fwdPlan): an NHWC kernel, so the
+/// engine's NCHW transposes stage its operands as for the NHWC direct kernels
+/// (aotKernelFits); NHWC graphs run it on their own tensors. The whole problem in one
+/// launch.
+std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::Instance& instance)
+{
+    const auto& p = matched.problem;
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
+    {
+        return std::nullopt;
+    }
+    const auto problem = native::problemOf(p);
+    const auto plan = flex::fwdPlan(instance, problem);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    const auto geometry = [](const std::array<int64_t, 3>& grid, int64_t block) {
+        return conv::LaunchGeometry{static_cast<unsigned int>(grid[0]),
+                                    static_cast<unsigned int>(grid[1]),
+                                    static_cast<unsigned int>(grid[2]),
+                                    static_cast<unsigned int>(block)};
+    };
+    conv::DirectKernargs kernargs{};
+    std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+    ConvLaunch launch{geometry(plan->grid, plan->block), kernargs};
+    if(plan->reduceGrid)
+    {
+        launch.reduce = geometry(*plan->reduceGrid, flex::SPLIT_REDUCE_THREADS);
+        launch.workspaceBytes = plan->workspaceBytes;
+        launch.splitSlabs = instance.splitC;
+    }
+    return launch;
+}
+
+/// The launch of generic label @p instance on @p matched (direct_label::fwdPlan): an NHWC
+/// kernel of the direct-conv ABI, so the engine's NCHW transposes stage an NCHW graph's
+/// operands as for its own NHWC direct kernels (aotKernelFits); the whole problem in one
+/// launch.
+std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
+                                             const direct_label::Instance& instance);
+
+std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
+                                            const direct_label::Instance& instance)
+{
+    if(instance.family == direct_label::Family::RR && !matched.batchChunks.empty())
+    {
+        return rrBatchSplitLaunch(matched, instance);
+    }
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
+    {
+        return std::nullopt;
+    }
+    const auto& p = matched.problem;
+    const auto problem = native::problemOf(p);
+    const auto plan = direct_label::fwdPlan(instance, problem);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    conv::DirectKernargs kernargs{};
+    std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+    ConvLaunch launch{conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
+                                           static_cast<unsigned int>(plan->grid[1]),
+                                           static_cast<unsigned int>(plan->grid[2]),
+                                           static_cast<unsigned int>(plan->block)},
+                      kernargs};
+    if(plan->wfmtGrid)
+    {
+        launch.wfmt = conv::LaunchGeometry{static_cast<unsigned int>((*plan->wfmtGrid)[0]),
+                                           static_cast<unsigned int>((*plan->wfmtGrid)[1]),
+                                           static_cast<unsigned int>((*plan->wfmtGrid)[2]),
+                                           static_cast<unsigned int>(plan->wfmtBlock)};
+        launch.wfmtArgs = plan->wfmtArgs;
+        launch.wfmtBytes = static_cast<int32_t>(plan->workspaceBytes);
+        // The formatted weights take the workspace's first bytes; the NCHW copies follow.
+        launch.workspaceBytes = (plan->workspaceBytes + 255) / 256 * 256;
+    }
+    return launch;
+}
+
+/// An rr label kernel on a batch whose activation or output passes the i32 launch ABI
+/// (matched.batchChunks): the weight format once, then one conv launch per batch chunk,
+/// each over its images as a problem of its own (the images are independent, so the
+/// chunks compute exactly what one launch would). An NCHW graph's operands are staged as
+/// for any NHWC kernel (stagingOf): the transposes take each image as one i32 matrix and
+/// address the batch in int64, and the chunks walk the whole NHWC copies, as
+/// rrBatchSplitPlan does for dgrad.
+std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
+                                             const direct_label::Instance& instance)
+{
+    const auto& p = matched.problem;
+    std::vector<BatchChunkLaunch> chunks;
+    chunks.reserve(matched.batchChunks.size());
+    std::optional<direct_label::Plan> first;
+    for(const auto images : matched.batchChunks)
+    {
+        auto sub = p;
+        sub.n = images;
+        const auto geometry = conv::deriveGeometry(sub);
+        if(!geometry)
+        {
+            return std::nullopt;
+        }
+        const auto problem = native::problemOf(sub);
+        const auto plan = direct_label::fwdPlan(instance, problem);
+        if(!plan || !plan->wfmtGrid
+           || (first
+               && (*first->wfmtGrid != *plan->wfmtGrid || first->wfmtArgs != plan->wfmtArgs
+                   || first->workspaceBytes != plan->workspaceBytes)))
+        {
+            return std::nullopt;
+        }
+        if(!first)
+        {
+            first = plan;
+        }
+        conv::DirectKernargs kernargs{};
+        std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+        auto bytes = geometry->tensorBytes;
+        bytes[1] = static_cast<int32_t>(plan->workspaceBytes);
+        chunks.push_back({images,
+                          conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
+                                               static_cast<unsigned int>(plan->grid[1]),
+                                               static_cast<unsigned int>(plan->grid[2]),
+                                               static_cast<unsigned int>(plan->block)},
+                          kernargs,
+                          bytes});
+    }
+    if(!first)
+    {
+        return std::nullopt;
+    }
+    ConvLaunch launch{chunks.front().geometry, chunks.front().kernargs};
+    launch.wfmt = conv::LaunchGeometry{static_cast<unsigned int>((*first->wfmtGrid)[0]),
+                                       static_cast<unsigned int>((*first->wfmtGrid)[1]),
+                                       static_cast<unsigned int>((*first->wfmtGrid)[2]),
+                                       static_cast<unsigned int>(first->wfmtBlock)};
+    launch.wfmtArgs = first->wfmtArgs;
+    launch.wfmtBytes = static_cast<int32_t>(first->workspaceBytes);
+    launch.workspaceBytes = (first->workspaceBytes + 255) / 256 * 256;
+    launch.batchChunks = std::move(chunks);
+    return launch;
+}
+
+/// The launch of native-NCHW @p instance on @p matched: X, W and Y all packed NCHW
+/// (KCYX), the whole problem in one launch, and rocKE's plan for it
+/// (native::fwdPlan). The filter is staged per call (native::weightStaging): the
+/// engine's NCHW transpose turns KCYX into KRSC, and a c_mask binary's copy is
+/// zero-padded along C, after the split-C partial sums in the workspace.
+std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
+                                       const native::FwdInstance& instance)
+{
+    const auto& p = matched.problem;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || native::nhwcIsAlsoNchw(channels, pixels);
+    };
+    if(!matched.wholeGeometry || !matched.batchChunks.empty() || !readsNchw(0, p.c, p.hi * p.wi)
+       || !readsNchw(1, p.c / p.groups, p.y * p.x)
+       || !readsNchw(2, p.k, matched.geometry.ho * matched.geometry.wo))
+    {
+        return std::nullopt;
+    }
+    const auto problem = native::problemOf(p);
+    auto plan = native::fwdPlan(instance, problem);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    const auto geometry = [](const native::Launch& launch) {
+        return conv::LaunchGeometry{static_cast<unsigned int>(launch.grid[0]),
+                                    static_cast<unsigned int>(launch.grid[1]),
+                                    static_cast<unsigned int>(launch.grid[2]),
+                                    static_cast<unsigned int>(launch.block)};
+    };
+    ConvLaunch launch{geometry(plan->conv), plan->convArgs};
+    if(plan->reduce)
+    {
+        launch.reduce = geometry(*plan->reduce);
+    }
+    launch.workspaceBytes = plan->splitWorkspaceBytes;
+    launch.nativeStaging = native::weightStaging(*plan, problem);
+    // The filter's transpose runs through the engine's staging machinery; its padded
+    // copy (c_mask) and the split-C region are this pack's own.
+    const auto& staged = launch.nativeStaging;
+    if(staged.transpose)
+    {
+        launch.staging.operands.push_back(
+            {1,
+             true,
+             conv_nchw::Transpose{staged.batch, staged.rows, staged.cols},
+             staged.transposeOffset,
+             staged.transposeBytes});
+    }
+    launch.staging.workspaceBytes = staged.workspaceBytes;
+    launch.nativePlan = plan;
+    return launch;
+}
+
 /// The launch of @p instance on @p matched, through the family's own capability check
 /// and ABI (conv::aotInstanceLaunch, conv::directInstanceLaunch or gfx1250Launch). A
 /// non-grouped or grouped-halo kernel runs a batch rocKE splits in pieces
@@ -1044,6 +1502,18 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     if(const auto* catalog = std::get_if<gfx1250::CatalogKernel>(&instance))
     {
         return gfx1250Launch(matched, *catalog);
+    }
+    if(const auto* flexInstance = std::get_if<flex::Instance>(&instance))
+    {
+        return flexLaunch(matched, *flexInstance);
+    }
+    if(const auto* label = std::get_if<direct_label::Instance>(&instance))
+    {
+        return directLabelLaunch(matched, *label);
+    }
+    if(const auto* nchw = std::get_if<native::FwdInstance>(&instance))
+    {
+        return nativeLaunch(matched, *nchw);
     }
     const auto* direct = std::get_if<conv::DirectInstance>(&instance);
     if(direct != nullptr && !matched.batchChunks.empty()
@@ -1069,11 +1539,26 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
             convLaunch.reduce = conv::splitReduceLaunch(matched.problem, matched.geometry);
             convLaunch.workspaceBytes
                 = conv::splitWorkspaceBytes(matched.problem, matched.geometry, *direct);
+            convLaunch.splitSlabs = direct->splitC;
         }
         return convLaunch;
     }
-    const auto launch = conv::aotInstanceLaunch(
-        matched.problem, matched.geometry, std::get<conv::AotInstance>(instance));
+    const auto& gemm = std::get<conv::AotInstance>(instance);
+    if(gemm.patch)
+    {
+        // A patch kernel runs the width-folded problem; A runs along C, B along Y * C.
+        const auto patchLaunch = conv::patchInstanceLaunch(matched.problem, matched.geometry, gemm);
+        const auto patchArgs = patchLaunch ? conv::implicitGemmKernargs(patchLaunch->first,
+                                                                        matched.geometry,
+                                                                        patchLaunch->second)
+                                           : std::nullopt;
+        if(!patchArgs)
+        {
+            return std::nullopt;
+        }
+        return ConvLaunch{patchLaunch->second, *patchArgs};
+    }
+    const auto launch = conv::aotInstanceLaunch(matched.problem, matched.geometry, gemm);
     const auto kernargs
         = launch ? conv::implicitGemmKernargs(matched.problem, matched.geometry, *launch)
                  : std::nullopt;
@@ -1081,7 +1566,26 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return ConvLaunch{*launch, *kernargs};
+    if(gemm.splitK <= 1)
+    {
+        return ConvLaunch{*launch, *kernargs};
+    }
+    // Split-K (two-stage): Stage 1 into the fp32 slabs, Stage 2 folds them into Y.
+    const auto split
+        = conv::splitKLaunch(matched.problem, matched.geometry, gemm.tileK, gemm.splitK, *launch);
+    if(!split)
+    {
+        return std::nullopt;
+    }
+    ConvLaunch convLaunch{split->stage1, *kernargs};
+    convLaunch.reduce = split->stage2;
+    convLaunch.workspaceBytes = (split->wsBytes + 255) / 256 * 256;
+    convLaunch.splitSlabs = split->ksCount;
+    convLaunch.splitK = SplitKLaunch{static_cast<int32_t>(split->ks),
+                                     static_cast<int32_t>(split->ksCount),
+                                     static_cast<int32_t>(split->elems),
+                                     static_cast<int32_t>(split->wsBytes)};
+    return convLaunch;
 }
 
 /// One launch per batch chunk, each its images as a problem of its own, as rocKE's
@@ -1159,7 +1663,10 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    launch->staging = stagingOf(matched, launch->workspaceBytes);
+    if(!launch->nativePlan)
+    {
+        launch->staging = stagingOf(matched, launch->workspaceBytes);
+    }
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
     // candidate kernel.
     if(!launch->staging.operands.empty()
@@ -1212,6 +1719,29 @@ double
     {
         return static_cast<double>(kernel.priority);
     }
+    if(std::holds_alternative<direct_label::Instance>(*instance))
+    {
+        // A generic label kernel: unranked here, like the engine's own direct kernels.
+        return -0.5;
+    }
+    if(std::holds_alternative<flex::Instance>(*instance))
+    {
+        // Flex: unranked here, like the grouped and non-grouped direct kernels; chosen by
+        // benchmarking, a recorded winner or where nothing else serves.
+        return -0.5;
+    }
+    if(std::holds_alternative<native::FwdInstance>(*instance))
+    {
+        // Native NCHW: unranked here (the trained ranker orders the catalog). It sits just
+        // above the non-depthwise direct kernels (-0.5), which it would otherwise tie, but
+        // below every implicit-GEMM and pure-depthwise direct plan: without the ranker
+        // an all-NCHW graph that one of those also serves runs it (transposed); only a
+        // graph that the non-depthwise direct kernels alone serve runs the native one.
+        // The dgrad engine has no negative scores, so there the native kernels rank below
+        // every transposed plan. The natives all tie here, so ranking them above every
+        // transposed plan would pick an arbitrary one.
+        return -0.25;
+    }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
     {
         // The score is also called on its own (fallback ranking, tests): refuse here too
@@ -1250,8 +1780,8 @@ double
 /// (conv_fwd_aot_runtime_candidates in convolution_forward.py is the same policy, for both
 /// targets.)
 template <const Engine& E>
-std::vector<bool> aotCandidateFilter(const MatchContext& context,
-                                     const BoundTokens& /*bound*/,
+std::vector<bool> widestVectorFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
     std::vector<bool> keep(candidates.size(), true);
@@ -1274,8 +1804,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
+        // A label-carried instance (instance_id = its rocKE label) stays a candidate and
+        // takes no part in the width selection, so the engine's own candidate set is
+        // exactly what it is without the label-carried catalog.
+        const bool labelCarried
+            = conv_aot::isLabelCarried(*candidates[i], conv_aot::FWD_LABEL_PREFIX);
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
-           gemm != nullptr && gemm->groupMerge == 1)
+           gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
@@ -1293,7 +1828,7 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         return keep;
     }
     // Every candidate was admitted by aotKernelMatches, so the graph matches.
-    const auto matched = matchProblem<E>(context);
+    const auto matched = matchedFromBound<E>(context, bound);
     if(!matched)
     {
         return keep;
@@ -1309,6 +1844,31 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
         keep[implicitGemm[j]] = selected[j];
+    }
+    return keep;
+}
+
+/// The candidate filter: the widest-vector policy above, then, on the gfx950 engine, the
+/// cold-dominance refusal (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    auto keep = widestVectorFilter<E>(context, bound, candidates);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(const auto matched = matchedFromBound<E>(context, bound))
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
     }
     return keep;
 }
@@ -1390,6 +1950,76 @@ const std::vector<KernelArgument>& kernelSignature(const ConvKernargs& kernargs)
     static const auto s_implicitGemm = convFwdKernelSignature(conv::IMPLICIT_GEMM_KERNARG_NAMES);
     static const auto s_direct = convFwdKernelSignature(conv::DIRECT_KERNARG_NAMES);
     return std::holds_alternative<conv::DirectKernargs>(kernargs) ? s_direct : s_implicitGemm;
+}
+
+/// The ABI of direct_fwd_rr_wfmt (conv_direct_transform_signature with runtime channels):
+/// A (W), D (the formatted weights), their byte sizes, then p_cpg and p_kpg as i32s.
+const std::vector<KernelArgument>& rrWfmtSignature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        std::vector<KernelArgument> signature;
+        uint32_t offset = 0;
+        for(const auto* name : {"A", "D"})
+        {
+            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
+            offset += POINTER_BYTES;
+        }
+        for(const auto* name : {"A_bytes", "D_bytes", "p_cpg", "p_kpg"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
+/// Stage 1 of a label-carried split-K forward kernel: the implicit-GEMM ABI, then ws_ptr,
+/// ws_bytes, ks, ks_count (ConvArgs with split_k in rocKE's conv_args.py).
+const std::vector<KernelArgument>& splitKStage1Signature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        auto signature = convFwdKernelSignature(conv::IMPLICIT_GEMM_KERNARG_NAMES);
+        auto offset = signature.back().offset + signature.back().size;
+        offset = (offset + POINTER_BYTES - 1) / POINTER_BYTES * POINTER_BYTES;
+        signature.push_back({"global_buffer", POINTER_BYTES, offset, "ws_ptr"});
+        offset += POINTER_BYTES;
+        for(const auto* name : {"ws_bytes", "ks", "ks_count"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
+/// Stage 2 of a split-K forward kernel (fwd_split_k_reduce_signature in rocKE's
+/// conv_fwd_split_k_reduce.py): ws_ptr, d_ptr, elems, ws_bytes, d_bytes, ks_count.
+const std::vector<KernelArgument>& splitKStage2Signature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        std::vector<KernelArgument> signature;
+        uint32_t offset = 0;
+        for(const auto* name : {"ws_ptr", "d_ptr"})
+        {
+            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
+            offset += POINTER_BYTES;
+        }
+        for(const auto* name : {"elems", "ws_bytes", "d_bytes", "ks_count"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
 }
 
 /// One launch of a batch-split kernel, ready to run: its code with this chunk's grid,
@@ -1479,6 +2109,67 @@ public:
         _staging = std::move(staging);
         _transposes = std::move(transposes);
     }
+    /// The inputs' transposes as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
+    /// The split-C fold and the output transpose as one launch, when fused (the fold is
+    /// then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
+    /// An rr label kernel's weight-format launch, run before the conv; null otherwise.
+    compilation::IRunnableKernel* wfmtKernelForStream(hipStream_t stream) const
+    {
+        return _wfmtCode ? &_wfmtCode->kernelForStream(stream) : nullptr;
+    }
+    const std::array<int32_t, 2>& wfmtArgs() const
+    {
+        return _wfmtArgs;
+    }
+    int32_t wfmtBytes() const
+    {
+        return _wfmtBytes;
+    }
+    void setWfmt(IngestorKernelCode code, std::array<int32_t, 2> args, int32_t bytes)
+    {
+        _wfmtCode = std::move(code);
+        _wfmtArgs = args;
+        _wfmtBytes = bytes;
+    }
+    /// A label-carried split-K kernel's Stage 1 / Stage 2 values; null otherwise.
+    const SplitKLaunch* splitK() const
+    {
+        return _splitK ? &*_splitK : nullptr;
+    }
+    void setSplitK(SplitKLaunch splitK)
+    {
+        _splitK = splitK;
+    }
+    /// A native-NCHW instance's plan and filter staging; null for every other kernel.
+    const native::FwdPlan* nativePlan() const
+    {
+        return _nativePlan ? &*_nativePlan : nullptr;
+    }
+    const native::WeightStaging& nativeStaging() const
+    {
+        return _nativeStaging;
+    }
+    void setNative(native::FwdPlan plan, native::WeightStaging staging)
+    {
+        _nativePlan = plan;
+        _nativeStaging = staging;
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1492,6 +2183,14 @@ private:
     std::array<int64_t, 3> _wholeBytes{};
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
+    std::optional<SplitKLaunch> _splitK;
+    std::optional<IngestorKernelCode> _wfmtCode;
+    std::array<int32_t, 2> _wfmtArgs{};
+    int32_t _wfmtBytes = 0;
+    std::optional<native::FwdPlan> _nativePlan;
+    native::WeightStaging _nativeStaging;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1519,6 +2218,22 @@ void launchConvKernel(compilation::IRunnableKernel& kernel,
                 values);
         },
         kernargs);
+}
+
+/// The launch names of @p launch's `sources`, which the handler serving it declares: none
+/// for a single launch, conv and reduce for split-C and split-K, wfmt and conv for an rr
+/// label kernel.
+std::set<std::string> launchNamesOf(const ConvLaunch& launch)
+{
+    if(launch.wfmt)
+    {
+        return {LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH};
+    }
+    if(launch.reduce)
+    {
+        return {SPLIT_C_CONV_LAUNCH, SPLIT_C_REDUCE_LAUNCH};
+    }
+    return {};
 }
 
 /// The dispatch handler of one engine's packs. A single-launch handler (no @p
@@ -1553,8 +2268,9 @@ public:
         const auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
         // Refused together with prepare: a split-C kernel runs through the split-C
-        // handler only, and every kernel of that pack is split-C.
-        if(!launch || launch->reduce.has_value() != !_launchNames.empty())
+        // handler only, and every kernel of that pack is split-C; likewise an rr label
+        // kernel.
+        if(!launch || launchNamesOf(*launch) != _launchNames)
         {
             return 0;
         }
@@ -1568,8 +2284,8 @@ public:
         const auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
         // A split-C kernel launches through this pack's two-launch handler only, and
-        // every kernel of that pack is split-C.
-        if(!launch || launch->reduce.has_value() != !_launchNames.empty())
+        // every kernel of that pack is split-C; likewise an rr label kernel.
+        if(!launch || launchNamesOf(*launch) != _launchNames)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1591,12 +2307,142 @@ public:
                   code.setSharedMemBytes(0);
                   return code;
               };
-        auto prepared = prepareConv(*matched, *launch, load, kernel);
+        std::unique_ptr<PreparedConvFwd> prepared;
+        if(launch->splitK)
+        {
+            const auto loadAs = [&](const KernelDefinition& definition,
+                                    const std::vector<KernelArgument>& abi,
+                                    const conv::LaunchGeometry& geometry) {
+                auto code = buildIngestorKernelCode(_loader, context, definition, abi);
+                code.setBlockSize(geometry.blockX, 1, 1);
+                code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
+                code.setSharedMemBytes(0);
+                return code;
+            };
+            prepared = std::make_unique<PreparedConvFwd>(
+                loadAs(launchKernelDefinition(kernel, SPLIT_C_CONV_LAUNCH),
+                       splitKStage1Signature(),
+                       launch->geometry),
+                loadAs(launchKernelDefinition(kernel, SPLIT_C_REDUCE_LAUNCH),
+                       splitKStage2Signature(),
+                       *launch->reduce),
+                matched->binding,
+                matched->geometry.tensorBytes,
+                launch->kernargs,
+                launch->workspaceBytes);
+            prepared->setSplitK(*launch->splitK);
+        }
+        else if(launch->wfmt)
+        {
+            // rr: the weight format (its own ABI) and the conv launch of `sources`.
+            auto conv
+                = load(launchKernelDefinition(kernel, LABEL_RR_CONV_LAUNCH), launch->geometry);
+            prepared = std::make_unique<PreparedConvFwd>(std::move(conv),
+                                                         std::nullopt,
+                                                         matched->binding,
+                                                         matched->geometry.tensorBytes,
+                                                         launch->kernargs,
+                                                         launch->workspaceBytes);
+            auto wfmt
+                = buildIngestorKernelCode(_loader,
+                                          context,
+                                          launchKernelDefinition(kernel, LABEL_RR_WFMT_LAUNCH),
+                                          rrWfmtSignature());
+            wfmt.setBlockSize(launch->wfmt->blockX, 1, 1);
+            wfmt.setGridSize(launch->wfmt->gridX, launch->wfmt->gridY, launch->wfmt->gridZ);
+            wfmt.setSharedMemBytes(0);
+            prepared->setWfmt(std::move(wfmt), launch->wfmtArgs, launch->wfmtBytes);
+            if(!launch->batchChunks.empty())
+            {
+                // A batch-split rr: one conv code object per chunk, over consecutive
+                // windows of X and Y; all of them read the formatted weights.
+                const auto& problem = matched->problem;
+                const int64_t activationImage = 2 * problem.hi * problem.wi * problem.c;
+                const int64_t outputImage
+                    = 2 * matched->geometry.ho * matched->geometry.wo * problem.k;
+                std::vector<PreparedBatchChunk> chunks;
+                chunks.reserve(launch->batchChunks.size());
+                int64_t done = 0;
+                for(const auto& chunk : launch->batchChunks)
+                {
+                    chunks.push_back(
+                        {load(launchKernelDefinition(kernel, LABEL_RR_CONV_LAUNCH), chunk.geometry),
+                         done * activationImage,
+                         done * outputImage,
+                         chunk.tensorBytes,
+                         chunk.kernargs});
+                    done += chunk.images;
+                }
+                prepared->setBatchChunks(std::move(chunks),
+                                         {done * activationImage,
+                                          int64_t{matched->geometry.tensorBytes[1]},
+                                          done * outputImage});
+            }
+        }
+        else
+        {
+            prepared = prepareConv(*matched, *launch, load, kernel);
+            if(launch->nativePlan)
+            {
+                prepared->setNative(*launch->nativePlan, launch->nativeStaging);
+            }
+        }
         prepared->setStaging(
             launch->staging,
             conv_nchw::prepareTransposes(
                 _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging));
+        if(!launch->nativePlan)
+        {
+            // NHWC kernels on NCHW operands: X and W transposed in one launch, when the
+            // bundle ships the merged prep kernel; a split-C fold and the output transpose
+            // in another, when it ships the fused tail.
+            prepared->setPrep(conv_nchw::preparePrep(
+                _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging, 0, {}));
+            prepared->setTail(prepareFoldTail(*matched, *launch, kernel, context));
+        }
         return prepared;
+    }
+
+    /// The ConvNchwTail launch replacing a split-C fold and the transpose of an NCHW
+    /// output, when @p launch has such a fold over fp32 slabs at the start of the
+    /// workspace; nullopt otherwise.
+    std::optional<conv_nchw::PreparedTail> prepareFoldTail(const MatchedProblem& matched,
+                                                           const ConvLaunch& launch,
+                                                           const KernelDefinition& kernel,
+                                                           const MatchContext& context) const
+    {
+        if(!launch.reduce || !launch.batchChunks.empty() || launch.wfmt)
+        {
+            return std::nullopt;
+        }
+        const auto* output = launch.staging.find(2);
+        if(output == nullptr || output->input)
+        {
+            return std::nullopt;
+        }
+        const auto& t = output->transpose;
+        const int64_t elems = t.batch * t.rows * t.cols;
+        // Split-K: [ksCount][M][K] fp32 slabs, the workspace rounded up past them.
+        if(launch.splitK && launch.splitK->elems != elems)
+        {
+            return std::nullopt;
+        }
+        const int64_t slabs = launch.splitSlabs;
+        if(elems < 1 || slabs < 1 || slabs * elems * 4 > launch.workspaceBytes)
+        {
+            return std::nullopt;
+        }
+        return conv_nchw::prepareTail(_loader,
+                                      context,
+                                      E.name,
+                                      conv_nchw::archiveOf(kernel),
+                                      launch.staging,
+                                      {slabs,
+                                       elems,
+                                       std::numeric_limits<int32_t>::max(),
+                                       0,
+                                       t.rows * t.cols,
+                                       matched.dtype != data_objects::DataType::HALF});
     }
 
     void launch(const Handle& handle,
@@ -1629,6 +2475,11 @@ public:
         }
         const auto stream = handle.getStream();
         const std::array<void*, 3> tensors{a.ptr, b.ptr, d.ptr};
+        if(convPrepared.nativePlan() != nullptr)
+        {
+            launchNative(convPrepared, stream, tensors, workspace);
+            return;
+        }
         const auto& staging = convPrepared.staging();
         if(!staging.operands.empty()
            && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
@@ -1665,8 +2516,67 @@ public:
         // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
-        conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
-        launchConv(convPrepared, stream, operands, workspace);
+        if(const auto& merged = convPrepared.prep())
+        {
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, nullptr, nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
+        }
+        if(auto* wfmt = convPrepared.wfmtKernelForStream(stream))
+        {
+            // rr: W (or its NHWC copy) formatted into the workspace's first bytes, then the
+            // conv reading the formatted weights as its filter.
+            if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    errorPrefix<E>() + " rr requires a workspace aligned to 16 bytes");
+            }
+            const auto& bytes = convPrepared.bytes();
+            const auto& args = convPrepared.wfmtArgs();
+            wfmt->launch(stream,
+                         operands[1],
+                         workspace,
+                         bytes[1],
+                         convPrepared.wfmtBytes(),
+                         args[0],
+                         args[1]);
+            if(!convPrepared.batchChunks().empty())
+            {
+                // A batch-split rr: each chunk on its windows of X and Y.
+                for(const auto& chunk : convPrepared.batchChunks())
+                {
+                    launchConvKernel(chunk.code.kernelForStream(stream),
+                                     stream,
+                                     {static_cast<char*>(operands[0]) + chunk.activationOffset,
+                                      workspace,
+                                      static_cast<char*>(operands[2]) + chunk.outputOffset},
+                                     chunk.bytes,
+                                     chunk.kernargs);
+                }
+            }
+            else
+            {
+                launchConvKernel(convPrepared.kernelForStream(stream),
+                                 stream,
+                                 {operands[0], workspace, operands[2]},
+                                 {bytes[0], convPrepared.wfmtBytes(), bytes[2]},
+                                 convPrepared.kernargs());
+            }
+        }
+        else
+        {
+            const auto& tail = convPrepared.tail();
+            launchConv(convPrepared, stream, operands, workspace, tail.has_value());
+            if(tail)
+            {
+                // The fold and cast of the partial sums, stored straight into the NCHW Y.
+                conv_nchw::launchTail(*tail, stream, workspace, tensors);
+                return;
+            }
+        }
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
 
@@ -1676,13 +2586,103 @@ private:
         return {bytes[0], bytes[1], bytes[2]};
     }
 
+    static void requireHip(hipError_t status, const char* what)
+    {
+        conv_aot::checkHip(status, errorPrefix<E>() + " native NCHW", what);
+    }
+
+    /// A native-NCHW kernel on the graph's NCHW tensors (@p tensors: X, W, Y), all on
+    /// @p stream: the filter staged into the workspace (the KRSC transpose, then for a
+    /// c_mask binary a zero-filled copy padded along C), the conv pass (into the split-C
+    /// partial sums when it has a fold) and the fold into Y.
+    static void launchNative(const PreparedConvFwd& prepared,
+                             hipStream_t stream,
+                             const std::array<void*, 3>& tensors,
+                             void* workspace)
+    {
+        const auto& plan = *prepared.nativePlan();
+        const auto& staging = prepared.nativeStaging();
+        const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+        if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(tensors[0]),
+                                            reinterpret_cast<uintptr_t>(tensors[1]),
+                                            reinterpret_cast<uintptr_t>(tensors[2])},
+                                           plan.graphBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>() + " requires nonoverlapping input, filter, and output storage");
+        }
+        if(staging.workspaceBytes > 0
+           && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>() + " native NCHW requires a workspace aligned to 16 bytes");
+        }
+        // The filter staging and the split-C partial sums write the workspace before the
+        // conv reads X and W, so a workspace over any graph tensor is refused.
+        if(!conv_aot::workspaceOverlapsNoTensor({reinterpret_cast<uintptr_t>(tensors[0]),
+                                                 reinterpret_cast<uintptr_t>(tensors[1]),
+                                                 reinterpret_cast<uintptr_t>(tensors[2])},
+                                                plan.graphBytes,
+                                                reinterpret_cast<uintptr_t>(workspace),
+                                                staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " requires a workspace that overlaps no input, filter, or output tensor");
+        }
+        auto* bytes = static_cast<char*>(workspace);
+        void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];
+        conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
+        if(staging.pad)
+        {
+            // [K * KH * KW] rows of C/G channels into rows of the padded width; the pad
+            // stays zero.
+            const void* source = staging.transpose ? bytes + staging.transposeOffset : tensors[1];
+            const auto rowBytes = static_cast<size_t>(native::ELEMENT_BYTES * staging.rows);
+            const auto paddedRowBytes = static_cast<size_t>(
+                native::ELEMENT_BYTES
+                * ((staging.rows + plan.weightCAlign - 1) / plan.weightCAlign * plan.weightCAlign));
+            requireHip(hipMemsetAsync(filter, 0, static_cast<size_t>(plan.weightBytes), stream),
+                       "filter zero fill");
+            requireHip(hipMemcpy2DAsync(filter,
+                                        paddedRowBytes,
+                                        source,
+                                        rowBytes,
+                                        rowBytes,
+                                        static_cast<size_t>(staging.batch * staging.cols),
+                                        hipMemcpyDeviceToDevice,
+                                        stream),
+                       "padded filter copy");
+        }
+        const auto& convBytes = plan.convBytes;
+        void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
+        launchConvKernel(prepared.kernelForStream(stream),
+                         stream,
+                         {tensors[0], filter, convOut},
+                         {i32(convBytes[0]), i32(convBytes[1]), i32(convBytes[2])},
+                         plan.convArgs);
+        if(auto* reduce = prepared.reduceKernelForStream(stream))
+        {
+            const auto& reduceBytes = plan.reduceBytes;
+            launchConvKernel(*reduce,
+                             stream,
+                             {bytes, filter, tensors[2]},
+                             {i32(reduceBytes[0]), i32(reduceBytes[1]), i32(reduceBytes[2])},
+                             plan.reduceArgs);
+        }
+    }
+
     /// The convolution's own launches on @p operands, the tensors in NHWC (the graph's or
     /// their copies): every chunk of a batch-split kernel, or the kernel, or a split-C
     /// kernel's conv pass and fold through the partial sums at the start of @p workspace.
     static void launchConv(const PreparedConvFwd& convPrepared,
                            hipStream_t stream,
                            const std::array<void*, 3>& operands,
-                           void* workspace)
+                           void* workspace,
+                           bool skipFold = false)
     {
         if(!convPrepared.batchChunks().empty())
         {
@@ -1691,6 +2691,11 @@ private:
         }
         const auto& bytes = convPrepared.bytes();
         auto* reduce = convPrepared.reduceKernelForStream(stream);
+        if(const auto* split = convPrepared.splitK(); split != nullptr && reduce != nullptr)
+        {
+            launchSplitK(convPrepared, *split, *reduce, stream, operands, workspace, skipFold);
+            return;
+        }
         if(reduce == nullptr)
         {
             launchConvKernel(convPrepared.kernelForStream(stream),
@@ -1732,11 +2737,71 @@ private:
                          {operands[0], operands[1], workspace},
                          {bytes[0], bytes[1], workspaceBytes},
                          convPrepared.kernargs());
+        if(skipFold)
+        {
+            return;
+        }
         launchConvKernel(*reduce,
                          stream,
                          {workspace, operands[1], operands[2]},
                          {workspaceBytes, bytes[1], bytes[2]},
                          convPrepared.kernargs());
+    }
+
+    /// A label-carried split-K kernel on NHWC @p operands: Stage 1 writes the fp32 slabs
+    /// at the start of @p workspace (D is passed but not written), Stage 2 folds them into
+    /// the output, in that order on @p stream.
+    static void launchSplitK(const PreparedConvFwd& convPrepared,
+                             const SplitKLaunch& split,
+                             compilation::IRunnableKernel& reduce,
+                             hipStream_t stream,
+                             const std::array<void*, 3>& operands,
+                             void* workspace,
+                             bool skipFold)
+    {
+        const auto& bytes = convPrepared.bytes();
+        if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0
+           || !conv::bufferRangesDoNotOverlap(
+               {reinterpret_cast<uintptr_t>(operands[0]),
+                reinterpret_cast<uintptr_t>(operands[1]),
+                reinterpret_cast<uintptr_t>(workspace)},
+               std::array<int32_t, 3>{bytes[0], bytes[1], split.wsBytes})
+           || !conv::bufferRangesDoNotOverlap(
+               {reinterpret_cast<uintptr_t>(workspace),
+                reinterpret_cast<uintptr_t>(operands[1]),
+                reinterpret_cast<uintptr_t>(operands[2])},
+               std::array<int32_t, 3>{split.wsBytes, bytes[1], bytes[2]}))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " split-K requires a 16-byte aligned workspace of the requested size "
+                      "that overlaps no tensor");
+        }
+        const auto& values = std::get<conv::ImplicitGemmKernargs>(convPrepared.kernargs());
+        auto& stage1 = convPrepared.kernelForStream(stream);
+        std::apply(
+            [&](const auto&... args) {
+                stage1.launch(stream,
+                              operands[0],
+                              operands[1],
+                              operands[2],
+                              bytes[0],
+                              bytes[1],
+                              bytes[2],
+                              args...,
+                              workspace,
+                              split.wsBytes,
+                              split.ks,
+                              split.ksCount);
+            },
+            values);
+        if(skipFold)
+        {
+            return;
+        }
+        reduce.launch(
+            stream, workspace, operands[2], split.elems, split.wsBytes, bytes[2], split.ksCount);
     }
 
     /// The prepared convolution of @p launch, on NHWC operands: a batch-split kernel's
@@ -1858,6 +2923,17 @@ const ConvFwdDispatchHandler<E>& aotSplitCDispatchHandler()
     return s_handler;
 }
 
+/// The handler of the rr label packs: the weight format, then the conv.
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotLabelRrDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(),
+        &aotKernelFits<E>,
+        std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH});
+    return s_handler;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
@@ -1870,6 +2946,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.splitCDispatchSymbol.empty())
     {
         scope.add(std::string(E.splitCDispatchSymbol), &aotSplitCDispatchHandler<E>());
+    }
+    if(!E.labelRrDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.labelRrDispatchSymbol), &aotLabelRrDispatchHandler<E>());
     }
 }
 

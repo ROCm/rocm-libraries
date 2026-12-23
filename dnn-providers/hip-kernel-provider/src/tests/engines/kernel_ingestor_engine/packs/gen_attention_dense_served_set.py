@@ -27,7 +27,7 @@ Rows, one per line, ``{arch, kernel, variant, {overrides}, served}``:
   for the kernel's own shape (``required_num_persistent``). Flips rocKE's spec rejects are
   left out.
 
-Not covered, on purpose: varlen, paged and (gfx950) fp8 K/V-cache specs. The KMD cannot express
+Not covered, on purpose: varlen, paged and (gfx942 and gfx950) fp8 K/V-cache specs. The KMD cannot express
 them and their kernels take more arguments than the 22 the engine launches, so the argument census
 (EveryShippedKernelTakesTheArgumentsTheEngineLaunches) fails first.
 

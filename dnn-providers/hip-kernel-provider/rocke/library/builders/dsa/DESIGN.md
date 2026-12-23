@@ -229,6 +229,8 @@ Top-k selection turns the indexer scores into the per-query list of selected key
 
 ### 4.1 The primitive
 
+> **Shipped status.** The first DSA top-k kernel in tree takes the standalone form with a counting radix select, not the fused streaming argmax-k this section specifies. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) for the instance and its "Delta from DESIGN.md §4" table, which lists the eight departures and why. This section stays as the target design.
+
 There are two forms of the primitive, and the choice between them is the same choice raised by the indexer output in Section 3.1.
 
 For a fused tail on the indexer, top-k is computed as the indexer produces scores, so the running set of best candidates is maintained on chip and the full score row is never written to memory. This avoids materializing the score matrix, which is O(total_q times Sk) and large at long context in prefill (Section 3.1). Its cost is that the kernel must hold a per-query candidate structure of size up to k in registers or LDS while it streams, and k is 2048, so that working set is not small.
@@ -244,6 +246,8 @@ A full sort is unnecessary and wasteful, because only the top k positions are ne
 Selection is per query and causal. Each query row selects independently over only the key positions at or before its own position. When Sk is less than or equal to k there is nothing to select and the request takes the dense fallback of Section 2.1, so the selection primitive is only reached when Sk is greater than k.
 
 ### 4.2 Output contract
+
+> **Shipped status.** The top-k kernel in tree departs from this section. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) and its "Delta from DESIGN.md §4" table. This section stays as the target design.
 
 The output is the per-query list of selected key positions. Its layout is the interface between selection and the gather in Section 5.1, and it is also the tensor that IndexShare caches and reuses across layers in Section 6, so the contract is specified once here and referred to from both.
 
@@ -309,6 +313,8 @@ The on-chip footprint and the index-key cache footprint are summarized below (an
 The on-chip cost is driven by the per-head index-query, not the shared key. The whole-tile query form does not fit gfx942 (the whole-tile index-query alone reaches the 64 KB cap at Bq=8), so the gfx942 indexer runs head-streamed, which is the form the Section 7.4 budget assumes. The shared index-key tile and its cache traffic are small by comparison and are not the binding resource.
 
 ### 7.2 Top-k reduction budget
+
+> **Shipped status.** The counting radix select that shipped holds a histogram and one scan buffer, a few KB independent of k, so neither row of the table below prices it. See the instance doc linked from §4.1.
 
 The top-k budget is dominated by the candidate structure, and the two forms of Section 4.1 price it differently. In the fused form the kernel maintains a running best-set of up to k entries per query while the indexer streams scores, so it holds on the order of k entries on-chip, each entry being a score plus an index. At k equal to 2048, and taking an entry as a small number of bytes, this is on the order of tens of kilobytes per query, which is the cost that competes for LDS and registers against the indexer tile that produced it. This is the figure to watch, because it is per query and it does not shrink with context, so it sets a floor under the fused kernel's occupancy. In the standalone form the on-chip candidate structure disappears, and the cost moves to HBM instead, where the indexer writes the O(total_q times Sk) score matrix and the top-k kernel reads it back. That matrix is small in decode, where total_q is the batch, and large in prefill, where total_q is the packed query count, which is why the fused form is preferred for prefill and either form is viable for decode.
 
@@ -386,6 +392,8 @@ Several integration questions cannot be closed inside this document and must be 
 DSA is tested stage by stage and then end to end, and the guiding principle is that the correctness oracle must make the same approximation the kernel makes. DSA is a deliberate approximation of dense attention, so a reference that recomputes dense attention would measure the approximation, not the kernel. The oracle is therefore a sparse reference that scores, selects, and attends the same way the kernels do, and dense attention appears only as an upper-bound baseline in Section 10.3, never as the pass or fail gate.
 
 ### 10.1 Correctness reference
+
+> **Shipped status.** The top-k kernel in tree needs no tie carve-out: it resolves a tie at the k-th boundary to the lower position, exactly as its reference does, so its gate is an exact match with ties included. See [`platform/dsl_docs/instances/dsa_topk.md`](../../../platform/dsl_docs/instances/dsa_topk.md) and its "Delta from DESIGN.md §4" table. This section stays as the target design.
 
 The reference is built in three pieces that match the three stages, and the two selection-side pieces are tested in isolation before the end-to-end gate, because a discrete selection error is easy to hide inside a tolerance band once it reaches attention. The indexer reference computes the scores of Section 2.2 directly, the per-head ReLU of the index-query and index-key dot products, weighted and summed, with RoPE applied, and the kernel's scores are checked against it. Because the scores feed only a ranking, the meaningful check on the indexer is not the exact score value but whether the induced order is preserved well enough for selection, so the indexer test is read together with the top-k test rather than in isolation.
 
