@@ -1153,13 +1153,15 @@ if(MIOPEN_USE_HIPCONV)
 endif()
 
 # Proxy target that bundles MIOpen linkage with build-order dependencies on the
-# CK plugin shared libraries (MIOpenCKGroupedConv_*.so).  Internal consumers
-# (tests, driver, speedtests) link this instead of MIOpen directly so that
-# building any single executable also builds the plugins it loads via dlopen.
-# When CK is disabled, CK_PLUGIN_TARGETS is empty and this is a plain
-# pass-through to MIOpen. MIOpen is the public wrapper; consumers that need
-# MIOpen's internal C++ symbols resolve them transitively against
-# libMIOpen_private.so via the wrapper's PUBLIC link to MIOpen_private.
+# CK and hipconv plugin shared libraries (MIOpenCKGroupedConv_*.so and
+# MIOpenCKHipConv_*.so).  Internal consumers (tests, driver, speedtests) link
+# this instead of MIOpen directly so that building any single executable also
+# builds the plugins it loads via dlopen.
+# CK_PLUGIN_TARGETS is empty when CK is disabled, and HIPCONV_PLUGIN_TARGETS
+# when hipconv is; with both empty this is a plain pass-through to MIOpen.
+# MIOpen is the public wrapper; consumers that need MIOpen's internal C++ symbols
+# resolve them transitively against libMIOpen_private.so via the wrapper's PUBLIC
+# link to MIOpen_private.
 add_library(MIOpen_with_plugins INTERFACE)
 target_link_libraries(MIOpen_with_plugins INTERFACE MIOpen)
 if(CK_PLUGIN_TARGETS)
@@ -1180,7 +1182,7 @@ target_include_directories(${_MIOPEN_IMPL_TARGET} SYSTEM PUBLIC $<BUILD_INTERFAC
 target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE ${CMAKE_DL_LIBS} Threads::Threads BZip2::BZip2)
 if(MIOPEN_USE_HIPCONV)
     # hipconv's types only: the solver calls hipconv through the plugins.
-    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE hipconv_headers)
+    target_link_libraries(${_MIOPEN_IMPL_TARGET} PRIVATE $<BUILD_INTERFACE:hipconv_headers>)
     target_compile_definitions(${_MIOPEN_IMPL_TARGET} PRIVATE MIOPEN_USE_HIPCONV=1)
 endif()
 miopen_generate_export_header(MIOpen)

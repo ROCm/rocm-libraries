@@ -126,10 +126,19 @@ hipconv::ConvParams HipConvPlugin::Unfolded(const hipconv::ConvParams& par) cons
 std::vector<hipconv::ConvKernelHandle> HipConvPlugin::GetValidConfigs(
     const hipconv::Device& device, const hipconv::ConvParams& par, std::size_t max_ranked) const
 {
+    // Each call ranks every config, so guess a capacity instead of asking for the count first.
+    std::vector<hipconv::ConvKernelHandle> kernels(std::min<std::size_t>(max_ranked, 256));
     std::size_t count = 0;
-    Check(get_valid_configs(&device, &par, nullptr, max_ranked, nullptr, 0, &count));
-    std::vector<hipconv::ConvKernelHandle> kernels(count);
-    Check(get_valid_configs(&device, &par, nullptr, max_ranked, kernels.data(), count, &count));
+    const auto fill   = [&] {
+        Check(get_valid_configs(
+            &device, &par, nullptr, max_ranked, kernels.data(), kernels.size(), &count));
+    };
+    fill();
+    if(count > kernels.size())
+    {
+        kernels.resize(count);
+        fill();
+    }
     kernels.resize(std::min(count, kernels.size()));
     return kernels;
 }
