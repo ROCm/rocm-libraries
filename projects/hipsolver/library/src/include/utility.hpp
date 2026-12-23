@@ -41,6 +41,7 @@ inline size_t hipsolverRoundupWorkspace(size_t size)
 
 // Returns ptr advanced by the given number of bytes,
 // which must be a multiple of alignof(T).
+// Typically, bytes is the result of hipsolverRoundupWorkspace.
 template <typename T>
 inline T* hipsolverOffsetBytes(T* ptr, size_t bytes)
 {
