@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <set>
 #include <vector>
 
@@ -12,22 +13,34 @@
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
+namespace {
+void checkFullSelection(size_t rows, size_t reductions, size_t columns, size_t seed) {
+    using namespace roc::hostnumerics;
+
+    const auto a = makeValues(rows, reductions, seed);
+    const auto b = makeValues(reductions, columns, seed + 1);
+    Tensor output = makeOutput(rows, columns, untouchedValue);
+    const auto problem = makeProblem(a, b, output, rows, reductions, columns);
+    const auto run = referenceGemm(problem, GemmBackend::Blocked);
+    EXPECT_EQ(run.backendUsed, GemmBackend::Blocked);
+    EXPECT_EQ(run.outputElementsWritten, rows * columns);
+    EXPECT_EQ(run.outputElementsCovered, rows * columns);
+
+    // Use the original row-major inputs. All products and sums are exact multiples of 1/16.
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t column = 0; column < columns; ++column) {
+            float expected = 0.0f;
+            for (size_t k = 0; k < reductions; ++k)
+                expected += a[row * reductions + k] * b[k * columns + column];
+            ASSERT_EQ(output.loadAs<float>({row, column}, truncateAndWrap), expected)
+                << "at row " << row << ", column " << column;
+        }
+    }
+}
+}  // namespace
+
 TEST(BlockedBackend, FullSelection) {
-    constexpr size_t rows = 35;
-    constexpr size_t reductionElements = 17;
-    constexpr size_t columns = 34;
-
-    const std::vector<float> a = makeValues(rows, reductionElements, 11);
-    const std::vector<float> b = makeValues(reductionElements, columns, 12);
-    Tensor blockedOutput = makeOutput(rows, columns, untouchedValue);
-
-    GemmTestCase blockedProblem =
-        makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
-    const GemmTestRunInfo run =
-        runAndCheck(blockedProblem, blockedOutput, "Full blocked selection result mismatch.");
-    require(
-        run.outputElementsWritten == rows * columns && run.outputElementsCovered == rows * columns,
-        "Full blocked selection did not preserve complete-output accounting.");
+    checkFullSelection(35, 17, 34, 11);
 }
 
 TEST(BlockedBackend, AutomaticSelectionUsesBlockedBackend) {
@@ -63,22 +76,7 @@ TEST(BlockedBackend, AutomaticSelectionUsesBlockedBackend) {
 }
 
 TEST(BlockedBackend, ParallelFullSelection) {
-    constexpr size_t rows = 128;
-    constexpr size_t reductionElements = 128;
-    constexpr size_t columns = 128;
-
-    const std::vector<float> a = makeValues(rows, reductionElements, 15);
-    const std::vector<float> b = makeValues(reductionElements, columns, 16);
-    Tensor blockedOutput = makeOutput(rows, columns, untouchedValue);
-
-    GemmTestCase blockedProblem =
-        makeProblem(a, b, blockedOutput, rows, reductionElements, columns);
-
-    const GemmTestRunInfo run =
-        runAndCheck(blockedProblem, blockedOutput, "Parallel blocked GEMM result mismatch.");
-    require(
-        run.outputElementsWritten == rows * columns && run.outputElementsCovered == rows * columns,
-        "Parallel blocked GEMM reported the wrong output counts.");
+    checkFullSelection(128, 128, 128, 15);
 }
 
 }  // namespace blocked_backend_test
