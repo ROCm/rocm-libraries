@@ -6750,8 +6750,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(gsucLabel)
       gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
       loopCounterName = self.loopCounterName(kernel, self.states.unrollIdx)
-      module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
-                                  comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+      module.add(self.calculateGsuNumIter(kernel, loopCounterName, ContinuousRegister(idx=stmp, size=2)))
       module.add(self.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
       module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthU, comment=gsuOffsetStr))
       module.add(gsucLabelEnd)
@@ -10448,6 +10447,31 @@ class KernelWriterAssembly(KernelWriter):
     module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
     module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
 
+    return module
+
+  def calculateGsuNumIter(self, kernel, destName, tmpSgprRes: ContinuousRegister):
+    """Unroll iterations that GSU splits over its groups, before the split.
+
+    calculateLoopNumIterOffsetGsu turns this count into a group's start, so it
+    must equal the count the loop counter is split from. DepthU need not be a
+    power of 2, so this divides rather than shifts.
+
+    tmpSgprRes must be an even-aligned pair that does not overlap destName: a
+    non-power-of-2 divide shifts it as one 64-bit register.
+    """
+    module = Module("calculateGsuNumIter")
+    depthU = kernel["DepthU"]
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+      # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+      assert depthU & (depthU - 1) == 0, "tail folding needs a power-of-2 DepthU"
+      module.add(SAddU32(dst=sgpr(destName), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                         comment="TailFolding: SizesSum + DepthU - 1"))
+      module.add(SLShiftRightB32(dst=sgpr(destName), src=sgpr(destName), shiftHex=log2(depthU), \
+                                 comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
+    else:
+      module.addComment("numIter = SizesSum / DepthU(%u)" % depthU)
+      module.add(scalarStaticDivideAndRemainder(qReg=destName, rReg=-1, dReg="SizesSum", divisor=depthU, \
+                                                tmpSgprRes=tmpSgprRes, doRemainder=False))
     return module
 
   def calculateLoopNumIterOffsetGsu(self, kernel, destName, tmpSgprRes: ContinuousRegister):

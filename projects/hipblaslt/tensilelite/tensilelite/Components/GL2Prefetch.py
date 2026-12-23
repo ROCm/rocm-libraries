@@ -9,8 +9,7 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
-    scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder, \
-    scalarStaticDivideAndRemainder
+    scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
@@ -174,7 +173,6 @@ class GL2PrefetchLoad(GL2Prefetch):
         computeLoadSrd and calculateLoopNumIterGsu both recompute it later.
         """
         mod = Module("gl2 prefetch GSU start iteration")
-        depthU: int = kernel["DepthU"]
         gsucLabel = Label(writer.labels.getNameInc("GL2PrefetchGSUC"), "")
         gsucLabelEnd = Label(writer.labels.getNameInc("GL2PrefetchGSUC_End"), "")
 
@@ -186,17 +184,7 @@ class GL2PrefetchLoad(GL2Prefetch):
             comment="interleaved chunks: startIter = GSUSumIdx"))
         mod.add(SBranch(gsucLabelEnd.getLabelName()))
         mod.add(gsucLabel)
-        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
-            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
-            mod.add(SAddU32(dst=sgpr(dstSgprIdx), src0=sgpr("SizesSum"), src1=depthU - 1, \
-                comment="TailFolding: SizesSum + DepthU - 1"))
-            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
-                comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
-        else:
-            # DepthU need not be a power of 2 here; match the loop counter's divide
-            mod.addComment("numIter = SizesSum / DepthU(%u)" % depthU)
-            mod.add(scalarStaticDivideAndRemainder(qReg=dstSgprIdx, rReg=-1, dReg="SizesSum", \
-                divisor=depthU, tmpSgprRes=tmpSgprRes, doRemainder=False))
+        mod.add(writer.calculateGsuNumIter(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
             comment="contiguous chunks: startIter = accumulated iters of lower groups"))

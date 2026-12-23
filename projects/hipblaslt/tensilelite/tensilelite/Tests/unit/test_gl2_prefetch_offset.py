@@ -829,11 +829,12 @@ def _make_writer(kernel):
         numSgprSizesSum=1,
         a=SimpleNamespace(), b=SimpleNamespace(),
     )
-    # gsuMaskHex/calculateLoopNumIterOffsetGsu back the contiguous-chunk branch of
-    # calculateGSUIterOffset; both come from the real writer so the test cannot
-    # drift from production's chunk arithmetic.
+    # gsuMaskHex/calculateGsuNumIter/calculateLoopNumIterOffsetGsu back the
+    # contiguous-chunk branch of calculateGSUIterOffset; all come from the real
+    # writer so the test cannot drift from production's chunk arithmetic.
     for m in ["strideRef", "allocTmpSgpr", "s_mul_u64_u32",
-              "gsuMaskHex", "calculateLoopNumIterOffsetGsu", "cmpNamedArgTypeEq"]:
+              "gsuMaskHex", "calculateGsuNumIter", "calculateLoopNumIterOffsetGsu",
+              "cmpNamedArgTypeEq"]:
         setattr(w, m, types.MethodType(getattr(KWA, m), w))
     w.sgprPool.checkOut(6)  # reserve hardware sgprs (s0:1 kernarg ptr, etc.)
     return w
