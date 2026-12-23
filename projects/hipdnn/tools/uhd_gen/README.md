@@ -1222,7 +1222,15 @@ per ranking metric, coverage and per-regime winners over the graphs more than on
 serves on the same device: an engine's measurements of one graph on two kinds of GPU are two
 problems, never merged into one best. A row counts only toward the metric its `binding.metric` was collected under, so a
 label may name both of an engine's corpora (`MIOpen=corpus_tflops.csv`,
-`MIOpen=corpus_time.csv`).
+`MIOpen=corpus_time.csv`). `reproduce/score_predictions.py` scores a bake-off: given each
+engine's `predict_engine` answer per graph and the same engines' L1 corpora, it reports, per
+ranking metric and regime, how often the engine predicted best is the one measured best, and
+the regret of the pick when it is not. `--tuned ENGINE=l2/corpus.csv` adds an engine's L2
+sweep over the same corpus, for the regret against full tuning; an engine measured but never
+predicted has no model, and the report says what the heuristic loses for want of one. It reads
+measurements through `correctness.measured_rows`, like training, and scores one kind of GPU.
+The UHD pipeline's `trigger_uhd_bakeoff` runs it from the image's checkout, so an image built
+from this tree can score a bake-off.
 
 ### Engine-level immediate predictions
 
@@ -1295,24 +1303,30 @@ cannot consume candidate metadata. An engine-level query takes no constraint, so
 configuration-level query, not an L1 one.
 The example feature set demonstrates the workflow, not an accuracy recommendation.
 
-An engine-level measurement is one graph, so by default each graph is its own
-`hipdnn_bench` process, and an engine whose setup is costly pays it for every graph:
-MIOpen loading its CK grouped-convolution library takes about 11 s of a ~17 s graph on
-gfx1151. `--bench-batch N` hands the bench N graphs at a time as a `--graph-list` (one
-path per line); one process and one handle measure them in turn, each graph with its own
-graph, plan and buffers, and write one JSON line per graph naming it as `graph_path`. A
-batch is killed once it goes `--bench-timeout` seconds without finishing a graph. Graphs a
-batch leaves unanswered (it crashed or stalled on one of them) or answers with a failure
-(an earlier graph may have left the device or handle broken) are measured again one per
-process, so a graph is recorded as failed only when it fails on its own. `--plugin-dir`
-may name the engine's plugin library rather than a directory, so the bench loads only that
-plugin and no other provider's setup. Catalog sweeps (L2) are not batched: a sweep already
-measures every candidate of its graph in one process.
+Each `hipdnn_bench` process pays the engine's setup once, and that setup can be most of a
+graph's time: MIOpen loading its CK grouped-convolution library takes about 11 s of a ~17 s
+graph on gfx1151. So collection hands the bench `--bench-batch` graphs at a time (default
+100) as a `--graph-list` (one path per line): one process and one handle measure them in
+turn, each graph with its own graph, plan and buffers, and write one JSON line per graph
+naming it as `graph_path`. This holds for both roles: an engine-level (L1) measurement, and
+a catalog (L2) sweep, which times every candidate of each graph. A batch is killed once it
+goes `--bench-timeout` seconds without finishing a graph. The graph a batch crashed or
+stalled on is measured again alone, and the graphs after it go to a fresh `--graph-list`
+run. A graph answered with a failure, or swept without timing a single candidate (an
+earlier graph may have left the device or handle broken), is measured again alone too, so a
+graph is recorded as failed only when it fails on its own. A training L1 run measures graphs
+alone until one produces rows, since that graph's UHD id is checked before the rest are
+batched.
+`--bench-batch 1` runs one process per graph. `--plugin-dir` may name the engine's plugin
+library rather than a directory, so the bench loads only that plugin and no other
+provider's setup.
 
 ```bash
 hipdnn_bench --graph-list graphs.txt --engine-name MIOPEN_ENGINE \
     --plugin-dir <plugin dir>/miopen_plugin.dll \
     --collect-immediate --ranking-metric tflops
+hipdnn_bench --graph-list graphs.txt --engine-name hipkernel:ConvFwd \
+    --plugin-dir <plugin dir> --sweep --json
 ```
 
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less

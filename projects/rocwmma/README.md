@@ -58,6 +58,7 @@ For more detailed information, please refer to the [rocWMMA installation guide](
 |ROCWMMA_BUILD_COMMUNITY_SAMPLES|Build community-contributed samples|OFF|
 |ROCWMMA_BUILD_DOCS|Build doxygen documentation from code|OFF|
 |ROCWMMA_BUILD_ASSEMBLY|Generate assembly files|OFF|
+|ROCWMMA_OFFLOAD_JOBS|Number of threads the compiler uses for device (offload) compilation, passed as `--offload-jobs=N` (`-parallel-jobs=N` on older compilers). Lower it to reduce peak memory usage and process count. Set to 0 to omit the flag|4|
 |ROCWMMA_BUILD_VALIDATION_TESTS|Build validation tests |ON (requires ROCWMMA_BUILD_TESTS=ON)|
 |ROCWMMA_BUILD_REGRESSION_TESTS|Build regression testing coverage |ON (requires ROCWMMA_BUILD_TESTS=ON)|
 |ROCWMMA_BUILD_BENCHMARK_TESTS|Build benchmark tests |OFF (requires ROCWMMA_BUILD_TESTS=ON)|

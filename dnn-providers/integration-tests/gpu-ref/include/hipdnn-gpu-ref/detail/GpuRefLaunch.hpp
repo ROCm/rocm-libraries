@@ -7,6 +7,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
+#include <type_traits>
+
+#include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 namespace hipdnn_gpu_ref::detail
 {
@@ -38,5 +42,37 @@ void launchKernelForElements(hipFunction_t function,
                              void* argsPtr,
                              size_t argsSize,
                              int64_t blockSize = DEFAULT_BLOCK_SIZE);
+
+template <class Args, class Result>
+Result launchKernelWithZeroedResult(hipFunction_t function,
+                                    int64_t totalElements,
+                                    Args& args,
+                                    Result* Args::*result,
+                                    Result* buffer,
+                                    int64_t blockSize)
+{
+    static_assert(std::is_trivially_copyable_v<Result>);
+    args.*result = buffer;
+    throwOnHipError(hipMemsetAsync(buffer, 0, sizeof(Result), nullptr),
+                    "Initializing GPU reference result failed");
+    launchKernelForElements(function, totalElements, &args, sizeof(Args), blockSize);
+
+    Result hostResult{};
+    throwOnHipError(hipMemcpyDtoH(&hostResult, static_cast<hipDeviceptr_t>(buffer), sizeof(Result)),
+                    "Reading GPU reference result failed");
+    return hostResult;
+}
+
+template <class Args, class Result>
+Result launchKernelWithZeroedResult(hipFunction_t function,
+                                    int64_t totalElements,
+                                    Args args,
+                                    Result* Args::*result,
+                                    int64_t blockSize)
+{
+    const hipdnn_data_sdk::utilities::Workspace<> buffer(sizeof(Result));
+    return launchKernelWithZeroedResult(
+        function, totalElements, args, result, static_cast<Result*>(buffer.get()), blockSize);
+}
 
 } // namespace hipdnn_gpu_ref::detail

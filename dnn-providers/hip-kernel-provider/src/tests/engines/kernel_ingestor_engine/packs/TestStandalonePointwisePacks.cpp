@@ -5,7 +5,10 @@
 
 #include "engines/kernel_ingestor_engine/descriptors/hip/standalone_pointwise/kernels/StandalonePointwiseContractV2.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include <algorithm>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 
 namespace
 {
@@ -46,6 +49,16 @@ TEST(TestStandalonePointwisePacks, EveryKernelDeclaresTheDynamicLaunchSignature)
             EXPECT_EQ(signature[4].offset, 4 * sizeof(void*));
         }
     }
+}
+
+TEST(TestStandalonePointwisePacks, DeclaresItsConfiguredBehaviorNotes)
+{
+    const auto& set = loadedSet("hipkernel:StandalonePointwise");
+    const auto& notes = set.engine.behaviorNotes;
+    EXPECT_NE(std::find(notes.begin(),
+                        notes.end(),
+                        static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE)),
+              notes.end());
 }
 } // namespace
 #endif

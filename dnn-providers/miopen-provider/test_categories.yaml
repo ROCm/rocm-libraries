@@ -31,11 +31,17 @@
 # Excluded from quick and ffm-quick (and so run from standard up):
 # IntegrationGpuKnobQueryConcurrency (16 threads x 3000 knob queries on one GPU
 # graph), IntegrationGpuPluginEagerUnload (loads and unloads the real plugin in
-# a child process) and
+# a child process),
 # TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (8
-# threads x 2000 store/remove pairs on one handle). All three are multi-threaded
-# or process-level stress tests rather than basic unit tests; the other
-# TestMiopenHipdnnMiopenHandle cases stay in quick.
+# threads x 2000 store/remove pairs on one handle),
+# TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen
+# handle/GetSolutionCount checks for >2^31-element tensors), and
+# TestGpuMiopenConvFwdBiasResAddActiv* (GPU MIOpen fused residual conv smoke
+# and applicability checks), and
+# TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor* (build, execute and
+# compare a fused convolution against the CPU reference on a GPU). The other
+# TestMiopenHipdnnMiopenHandle cases stay
+# in quick.
 # Both tiers use the _quick_excludes list.
 #
 # These categories apply to miopen_plugin_tests and miopen_plugin_integration_tests.
@@ -47,6 +53,12 @@ _quick_excludes: &quick_excludes
   - "IntegrationGpuKnobQueryConcurrency*"
   - "IntegrationGpuPluginEagerUnload*"
   - "TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers"
+  - "TestGpuMiopenConvPlanBuilder.*AboveSizeLimit"
+  - "TestGpuMiopenConvFwdBiasResAddActiv*"
+  - "TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor*"
+  - "TestMiopenConvPlanBuilder.GetMaxWorkspaceSizeHonorsExplicitZero*"
+  - "TestMiopenConvPlanBuilder.GetMaxWorkspaceSizeRejectsUnsupportedGraphWithExplicitZeroLimit"
+  - "TestGpuConv*Plan.WorkspaceSizeUnchangedAfterExecute"
 
 test_categories:
   quick:
@@ -94,7 +106,7 @@ test_categories:
       - "all"
 
   ffm-quick:
-    description: "Fast-feedback mechanism (FFM) quick tier - currently mirrors the quick tier"
+    description: "Fast-feedback mechanism (FFM) quick tier - mirrors the quick tier"
     test_patterns:
       - "*"
     exclude: *quick_excludes
