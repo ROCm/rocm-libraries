@@ -187,6 +187,102 @@ inline std::optional<WgradPlan>
     return plan;
 }
 
+/// Whether @p kernel is a native-NCHW kernel of an engine whose `preparedOf(kernel,
+/// scratch)` is @p PreparedOf (its prepared metadata carries a `native` instance).
+template <auto PreparedOf>
+bool isNativeKernel(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    decltype(detail::preparedScratchOf(PreparedOf)) scratch;
+    return PreparedOf(kernel, scratch).native.has_value();
+}
+
+/// Whether an engine's native kernels serve a graph whose dW is fp32 while dY and X are
+/// 16-bit. Neither engine's native catalog writes an fp32 dW: gfx942's matcher admits
+/// such a graph for its direct pipelines (MatchedProblem::dwFloat) and refuses it here;
+/// gfx950's matcher never admits one.
+enum class NativeFloatDw
+{
+    REFUSE,
+    NOT_MATCHED,
+};
+
+/// The plan of native-NCHW @p kernel on an engine's matched problem @p matched: dY, X and
+/// a 16-bit dW all packed NCHW (dW KCYX; an NHWC tensor whose channels or pixels are 1 is
+/// both) in the instance's dtype, the whole problem within the engine's i32 geometry
+/// (@p DeriveGeometry), rocKE's plan for it (wgradPlan) and its launches the ones the
+/// kernel packages; nullopt for every other kernel. @p FloatDw says whether @p matched
+/// can carry an fp32 dW (`matched.dwFloat`) for this to refuse.
+template <auto PreparedOf, auto DeriveGeometry, NativeFloatDw FloatDw, typename TMatched>
+std::optional<WgradPlan>
+    nativeKernelPlan(const TMatched& matched,
+                     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    decltype(detail::preparedScratchOf(PreparedOf)) scratch;
+    const auto& prepared = PreparedOf(kernel, scratch);
+    if constexpr(FloatDw == NativeFloatDw::REFUSE)
+    {
+        if(matched.dwFloat)
+        {
+            return std::nullopt;
+        }
+    }
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || nhwcIsAlsoNchw(channels, pixels);
+    };
+    if(!prepared.native || prepared.native->label.dtype != conv_aot::dtypeName(matched.dtype)
+       || !DeriveGeometry(p) || !readsNchw(0, p.k, g.ho * g.wo) || !readsNchw(1, p.c, p.hi * p.wi)
+       || !readsNchw(2, g.cpg, p.y * p.x))
+    {
+        return std::nullopt;
+    }
+    return packagedPlan(wgradPlan(*prepared.native,
+                                  Problem{p.n,
+                                          p.c,
+                                          p.k,
+                                          p.hi,
+                                          p.wi,
+                                          p.y,
+                                          p.x,
+                                          p.strideH,
+                                          p.strideW,
+                                          p.padH,
+                                          p.padW,
+                                          p.dilationH,
+                                          p.dilationW,
+                                          p.groups}),
+                        kernel);
+}
+
+/// The deterministic fallback score of an admitted native kernel: unranked (a trained
+/// ranker or BenchmarkPlan scores the catalog), above a refusal (-1); it needs no NCHW
+/// transpose.
+inline constexpr double NATIVE_FALLBACK_SCORE = -0.25;
+
+/// The matcher's and the fallback score's answer for a native @p kernel on @p matched,
+/// whose plan is @p KernelPlan's: whether it is admitted, and its score (-1 refused);
+/// nullopt when @p kernel is not native (the engine's own kernels decide).
+struct NativeAdmission
+{
+    bool admitted;
+    double score;
+};
+
+template <auto KernelPlan, auto PreparedOf, typename TMatched>
+std::optional<NativeAdmission>
+    nativeAdmission(const TMatched& matched,
+                    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    if(!isNativeKernel<PreparedOf>(kernel))
+    {
+        return std::nullopt;
+    }
+    const bool admitted = KernelPlan(matched, kernel).has_value();
+    return NativeAdmission{admitted, admitted ? NATIVE_FALLBACK_SCORE : -1.0};
+}
+
 /// The ABI of a native plan step: its pointers, then i32s (rocKE's signature names).
 inline const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
     wgradStepSignature(WgradKernel kind, bool grouped)

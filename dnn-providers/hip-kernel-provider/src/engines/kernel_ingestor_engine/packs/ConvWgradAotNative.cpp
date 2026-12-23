@@ -604,48 +604,14 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
 
-/// The plan of native-NCHW @p kernel on @p matched: dY, X and dW all packed NCHW (dW
-/// KCYX) in the instance's dtype, rocKE's plan for the whole problem (native::wgradPlan)
-/// and its launches the ones the kernel packages; nullopt for every other kernel.
+/// The plan of native-NCHW @p kernel on @p matched (native::nativeKernelPlan); nullopt
+/// for every other kernel. The matcher admits no fp32 dW.
 std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
                                                   const KernelDefinition& kernel)
 {
-    AotPrepared scratch;
-    const auto& prepared = preparedOf(kernel, scratch);
-    const auto& p = matched.problem;
-    const auto& g = matched.geometry;
-    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
-        return matched.layouts[operand] == conv_aot::Layout::NCHW
-               || native::nhwcIsAlsoNchw(channels, pixels);
-    };
-    if(!prepared.native || prepared.native->label.dtype != dtypeName(matched.dtype)
-       || !wgrad::deriveGeometry(p) || !readsNchw(0, p.k, g.ho * g.wo)
-       || !readsNchw(1, p.c, p.hi * p.wi) || !readsNchw(2, g.cpg, p.y * p.x))
-    {
-        return std::nullopt;
-    }
-    auto plan = native::wgradPlan(*prepared.native,
-                                  native::Problem{p.n,
-                                                  p.c,
-                                                  p.k,
-                                                  p.hi,
-                                                  p.wi,
-                                                  p.y,
-                                                  p.x,
-                                                  p.strideH,
-                                                  p.strideW,
-                                                  p.padH,
-                                                  p.padW,
-                                                  p.dilationH,
-                                                  p.dilationW,
-                                                  p.groups});
-    return native::packagedPlan(std::move(plan), kernel);
-}
-
-bool isNativeKernel(const KernelDefinition& kernel)
-{
-    AotPrepared scratch;
-    return preparedOf(kernel, scratch).native.has_value();
+    return native::nativeKernelPlan<&preparedOf,
+                                    &wgrad::deriveGeometry,
+                                    native::NativeFloatDw::NOT_MATCHED>(matched, kernel);
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -653,11 +619,16 @@ bool aotKernelMatches(const MatchContext& context,
                       const KernelDefinition& kernel)
 {
     const auto matched = matchedFromBound(context, bound);
-    if(matched && isNativeKernel(kernel))
+    if(!matched)
     {
-        return nativeKernelPlan(*matched, kernel).has_value();
+        return false;
     }
-    return matched && aotKernelPlan(*matched, kernel).has_value();
+    if(const auto admission
+       = native::nativeAdmission<&nativeKernelPlan, &preparedOf>(*matched, kernel))
+    {
+        return admission->admitted;
+    }
+    return aotKernelPlan(*matched, kernel).has_value();
 }
 
 double
@@ -670,11 +641,10 @@ double
     {
         return -1.0;
     }
-    if(isNativeKernel(kernel))
+    if(const auto admission
+       = native::nativeAdmission<&nativeKernelPlan, &preparedOf>(*matched, kernel))
     {
-        // Native NCHW: unranked here (the trained ranker scores the catalog), above a
-        // refusal; it needs no NCHW transpose.
-        return nativeKernelPlan(*matched, kernel) ? -0.25 : -1.0;
+        return admission->score;
     }
     const auto plan = aotKernelPlan(*matched, kernel);
     if(!plan)
