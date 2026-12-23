@@ -1455,6 +1455,7 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryNativeNchwInstanceMatchesCp
     const NchwOperands allNchw{true, true, true};
     std::map<std::array<int64_t, 14>, Reference> references;
     std::vector<std::string> never;
+    size_t checked = 0;
     unsigned int seed = 211;
     for(const auto* kernel : natives)
     {
@@ -1514,11 +1515,17 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryNativeNchwInstanceMatchesCp
         {
             reference = references.emplace(key, makeReference(variant, p, seed++, allNchw)).first;
         }
-        ASSERT_TRUE(pinLayoutsAndVerify(variant, p, allNchw, *kernel, reference->second, recorder))
-            << kernel->label << " was not offered on the graph its plan accepts";
+        // EXPECT, not ASSERT: one failing instance must not hide the later ones.
+        const bool verified
+            = pinLayoutsAndVerify(variant, p, allNchw, *kernel, reference->second, recorder);
+        EXPECT_TRUE(verified) << kernel->label << " was not offered on the graph its plan accepts";
+        if(!verified)
+        {
+            continue;
+        }
+        ++checked;
     }
-    std::cout << "[ wgrad    ] " << variant.name << ": " << natives.size() - never.size() << " of "
-              << natives.size()
+    std::cout << "[ wgrad    ] " << variant.name << ": " << checked << " of " << natives.size()
               << " native NCHW instances pinned and checked against the CPU reference\n";
     EXPECT_TRUE(never.empty()) << never.size() << " native instance(s) found no graph, e.g. "
                                << never.front();
