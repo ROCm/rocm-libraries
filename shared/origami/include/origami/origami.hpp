@@ -94,6 +94,17 @@ ORIGAMI_EXPORT dim3_t select_cluster_dim(const problem_t& problem,
                                          const config_t& config);
 
 /**
+ * @brief select_cluster_dim without the 1x1 candidate, for a kernel that must run in a cluster.
+ *
+ * The result is the fastest of the other candidates.  The stride rule, which only ever picks
+ * 1x1, is not applied.  {1, 1, 1} means there is nothing to select: off gfx1250, for invalid
+ * sizes and for stream_k other than 0 and 3.
+ */
+ORIGAMI_EXPORT dim3_t select_cluster_dim_excluding_1x1(const problem_t& problem,
+                                                       const hardware_t& hardware,
+                                                       const config_t& config);
+
+/**
  * @brief Select best staggerU for the given tile size.
  *
  * @param problem Problem description (M, N, K, etc.)

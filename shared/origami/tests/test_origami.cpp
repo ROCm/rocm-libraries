@@ -600,7 +600,44 @@ TEST_CASE("Origami: select_cluster_dim keeps ClusterDim 1x1 off gfx1250",
       const auto problem  = make_problem(4096, 4096, 4096);
       auto config         = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
       REQUIRE(origami::select_cluster_dim(problem, hardware, config) == origami::dim3_t{1, 1, 1});
+      REQUIRE(origami::select_cluster_dim_excluding_1x1(problem, hardware, config) ==
+              origami::dim3_t{1, 1, 1});
     }
+  }
+}
+
+TEST_CASE("Origami: select_cluster_dim_excluding_1x1 picks the fastest cluster",
+          "[origami][cluster_dim]") {
+  using origami::dim3_t;
+  const auto hardware = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  auto config = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+  config.workspace_size            = size_t{128} << 20;
+  config.workspace_size_per_elem_c = 4;
+  config.tensile().prefetch_gl2    = 0;
+
+  SECTION("where 1x1 is the pick, the next best cluster is") {
+    const auto problem = make_problem(4352, 4352, 4096);
+    REQUIRE(origami::select_cluster_dim(problem, hardware, config) == dim3_t{1, 1, 1});
+    const dim3_t c = origami::select_cluster_dim_excluding_1x1(problem, hardware, config);
+    REQUIRE(c.m * c.n >= 2);
+    REQUIRE(c.k == 1);
+  }
+  SECTION("a cluster pick is kept") {
+    const auto problem = make_problem(4096, 4096, 4096);
+    REQUIRE(origami::select_cluster_dim_excluding_1x1(problem, hardware, config) ==
+            origami::select_cluster_dim(problem, hardware, config));
+  }
+  SECTION("a stride that is not a multiple of 8 B still gets a cluster") {
+    const auto problem = make_problem(4096, 4096, 4033);
+    REQUIRE(origami::select_cluster_dim(problem, hardware, config) == dim3_t{1, 1, 1});
+    const dim3_t c = origami::select_cluster_dim_excluding_1x1(problem, hardware, config);
+    REQUIRE(c.m * c.n >= 2);
+  }
+  SECTION("a kernel without a cluster schedule has nothing to select") {
+    config.stream_k = 4;
+    REQUIRE(origami::select_cluster_dim_excluding_1x1(make_problem(4096, 4096, 4096), hardware,
+                                                      config) == dim3_t{1, 1, 1});
   }
 }
 

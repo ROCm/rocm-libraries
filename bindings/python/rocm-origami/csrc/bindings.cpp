@@ -366,6 +366,9 @@ NB_MODULE(_pyorigami, m) {
         &origami::select_workgroup_mapping,
         "Select best workgroup mapping");
   m.def("select_cluster_dim", &origami::select_cluster_dim, "Select best ClusterDim (gfx1250)");
+  m.def("select_cluster_dim_excluding_1x1",
+        &origami::select_cluster_dim_excluding_1x1,
+        "Select best ClusterDim other than 1x1 (gfx1250)");
   m.def("select_staggerU", &origami::select_staggerU, "Select best staggerU parameters");
   m.def("rank_configs",
         static_cast<std::vector<origami::prediction_result_t> (*)(

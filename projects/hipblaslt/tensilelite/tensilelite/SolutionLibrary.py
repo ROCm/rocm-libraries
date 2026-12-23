@@ -34,7 +34,6 @@ from .SolutionStructs.Naming import getSolutionNameMin, getKernelNameMin
 from .SolutionStructs.CompactSolution import hydrateSolution
 from .MatchingTable import MatchingTable, NotExactlyRepresentable
 from .Common.Utilities import printWarning
-from .ExecutionPolicy import RUNTIME_CLUSTER_DIM, isRuntimeClusterDim
 from .SolutionStructs.Problem import isFusedA2A, splitFusedA2ARow
 
 class SingleSolutionLibrary:
@@ -276,14 +275,7 @@ class PredictionLibrary:
             indexStart  = origTable[0]
             indexOffset = origTable[1]
             for index in range(indexStart, indexStart + indexOffset):
-                solution = solutions[index]
-                # Origami ranks each solution with one cluster shape for every
-                # problem, so it cannot rank a shape the host picks per problem.
-                if isRuntimeClusterDim(solution.sizeMapping.clusterDim):
-                    raise ValueError(
-                        "Prediction libraries do not support ClusterDim %s (solution %s)"
-                        % (RUNTIME_CLUSTER_DIM, solution.index))
-                table.append(IndexSolutionLibrary(solution))
+                table.append(IndexSolutionLibrary(solutions[index]))
         except KeyError:
             pass
 

@@ -2329,6 +2329,62 @@ namespace TensileLite
             }();
             return forced;
         }
+
+        // The fastest shape other than 1x1 that Origami predicts for this launch;
+        // nullopt without analytical hardware or when Origami has nothing to select.
+        std::optional<dim3> origamiRuntimeClusterDim(ContractionSolution const&    solution,
+                                                     ContractionProblemGemm const& problem,
+                                                     Hardware const&               hardware)
+        {
+            auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
+            if(hipAMDGPU == nullptr || hipAMDGPU->analyticalHardware == nullptr)
+                return std::nullopt;
+
+            size_t m = 1, n = 1, k = 1, batch = 1;
+            for(size_t i = 0; i < problem.freeIndicesA().size(); i++)
+                m *= problem.freeSizeA(i);
+            for(size_t i = 0; i < problem.freeIndicesB().size(); i++)
+                n *= problem.freeSizeB(i);
+            for(size_t i = 0; i < problem.boundIndices().size(); ++i)
+                k *= problem.boundSize(i);
+            for(size_t i = 0; i < problem.batchIndices().size(); ++i)
+                batch *= problem.batchSize(i);
+
+            // Built as PredictionLibrary builds the ranking's problem.
+            auto miDataType = datatypeToAnalyticalDatatype(problem.computeInputTypeA());
+            if(problem.f32XdlMathOp() == rocisa::DataType::XFloat32)
+                miDataType = origami::data_type_t::XFloat32;
+            origami::problem_t origamiProblem = {
+                .size               = {m, n, k},
+                .batch              = batch,
+                .num_cus            = static_cast<size_t>(problem.getParams().smCountTarget()),
+                .contention_unknown = problem.getParams().cuContentionUnknown(),
+                .a_transpose = problem.transA() ? origami::transpose_t::T : origami::transpose_t::N,
+                .b_transpose = problem.transB() ? origami::transpose_t::T : origami::transpose_t::N,
+                .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
+                .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
+                .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
+                .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
+                .mi_dtype    = miDataType,
+                .uniform_summation_order = problem.getParams().uniformSummationOrder() != 0,
+            };
+            setOrigamiMXBlockSizes(origamiProblem, problem);
+
+            // select_cluster_dim scores each candidate with the launch's workspace.
+            origami::config_t config = makeOrigamiConfig(solution);
+            config.workspace_size    = problem.workspaceSize();
+            config.workspace_size_per_elem_c
+                = solution.sizeMapping.isPersistentDataParallel()
+                      ? static_cast<size_t>(
+                            DataTypeInfo::Get(solution.problemType.computeType).elementSize)
+                      : solution.sizeMapping.workspaceSizePerElemC;
+
+            const origami::dim3_t c = origami::select_cluster_dim_excluding_1x1(
+                origamiProblem, *hipAMDGPU->analyticalHardware, config);
+            if(c.m * c.n < 2)
+                return std::nullopt;
+            return dim3(c.m, c.n, 1);
+        }
     }
 
     std::optional<dim3> ContractionSolution::selectRuntimeClusterDim(dim3 const& grid)
@@ -2405,29 +2461,51 @@ namespace TensileLite
         if(!sizeMapping.hasRuntimeClusterDim())
             return sizeMapping.fixedClusterDim();
 
-        if(sizeMapping.isPersistent())
+        const auto cached = clusterDimCache.find(problem);
+        if(cached != std::make_tuple(SIZE_MAX, SIZE_MAX))
         {
-            // A persistent launch is a whole number of clusters with y = the
-            // cluster height, so no shape hits the cluster launch limits.
+            if(std::get<0>(cached) == 0)
+                return std::nullopt;
+            return dim3(std::get<0>(cached), std::get<1>(cached), 1);
+        }
+
+        auto resolve = [&]() -> std::optional<dim3> {
+            if(sizeMapping.isPersistent())
+            {
+                // A persistent launch is a whole number of clusters with y = the
+                // cluster height, so no shape hits the cluster launch limits.
+                if(auto forced = forcedRuntimeClusterDim())
+                {
+                    if(!isPersistentClusterShape(forced->x, forced->y))
+                        return std::nullopt;
+                    return forced;
+                }
+                if(auto c = origamiRuntimeClusterDim(*this, problem, hardware);
+                   c && isPersistentClusterShape(c->x, c->y))
+                    return c;
+                dim3 workGroupSize, tiles;
+                calculateGrid(workGroupSize, tiles, problem);
+                return selectPersistentRuntimeClusterDim(tiles);
+            }
+
+            const dim3 grid = unpaddedLaunchGrid(problem, hardware);
             if(auto forced = forcedRuntimeClusterDim())
             {
-                if(!isPersistentClusterShape(forced->x, forced->y))
+                if(!clusterGridFits(grid, *forced))
                     return std::nullopt;
                 return forced;
             }
-            dim3 workGroupSize, tiles;
-            calculateGrid(workGroupSize, tiles, problem);
-            return selectPersistentRuntimeClusterDim(tiles);
-        }
+            if(auto c = origamiRuntimeClusterDim(*this, problem, hardware);
+               c && isRuntimeClusterShape(c->x, c->y) && clusterGridFits(grid, *c))
+                return c;
+            return selectRuntimeClusterDim(grid);
+        };
 
-        const dim3 grid = unpaddedLaunchGrid(problem, hardware);
-        if(auto forced = forcedRuntimeClusterDim())
-        {
-            if(!clusterGridFits(grid, *forced))
-                return std::nullopt;
-            return forced;
-        }
-        return selectRuntimeClusterDim(grid);
+        const std::optional<dim3> clusterDim = resolve();
+        clusterDimCache.add(clusterDim ? std::make_tuple(size_t(clusterDim->x), size_t(clusterDim->y))
+                                       : std::make_tuple(size_t(0), size_t(0)),
+                            problem);
+        return clusterDim;
     }
 
     dim3 ContractionSolution::clusterLaunchGrid(Problem const&  problem,

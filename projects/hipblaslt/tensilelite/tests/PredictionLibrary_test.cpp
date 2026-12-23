@@ -266,25 +266,64 @@ TEST(PredictionLibraryTest, ClusterDimAxesAreNotSwapped)
     EXPECT_NE(cfg.cluster_dim, (origami::dim3_t{1, 2, 1}));
 }
 
-// Origami ranks one config for every problem, so it needs a fixed cluster
-// shape; a runtime ClusterDim gets its shape only from the problem.
-TEST(PredictionLibraryTest, RejectsARuntimeClusterDim)
+// A runtime ClusterDim gets its shape only from the problem: the loaded config
+// holds 1x1 and its position is kept so each problem ranks it with its shape.
+TEST(PredictionLibraryTest, KeepsTheRuntimeClusterDimPositions)
 {
-    auto solution = makeMappedSolution(42, TensileLite::ClusterDim(-1, -1, 1));
+    auto runtime = makeMappedSolution(42, TensileLite::ClusterDim(-1, -1, 1));
+    auto plain   = makeMappedSolution(7);
 
     SolutionMap<ContractionSolution> solutions;
-    solutions.emplace(42, solution);
+    solutions.emplace(42, runtime);
+    solutions.emplace(7, plain);
 
     ContractionProblemPredictionLibrary lib;
-    auto errors = tryLoadPredictionLibrary({42}, solutions, lib);
-    EXPECT_FALSE(errors.empty());
-#if defined(TENSILE_MSGPACK)
-    EXPECT_NE(errors.find("runtime ClusterDim"), std::string::npos) << errors;
-#endif
-    EXPECT_TRUE(lib.origami_config_list.empty());
+    loadPredictionLibrary({7, 42}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 2u);
+    expectClusterDim(lib.origami_config_list[1], TensileLite::ClusterDim(1, 1, 1));
+    EXPECT_EQ(lib.runtime_cluster_dim_positions, (std::vector<std::size_t>{1}));
+}
 
-    // A launch that asks Origami sets the shape on this config.
-    expectClusterDim(makeOrigamiConfig(*solution), TensileLite::ClusterDim(1, 1, 1));
+// A runtime ClusterDim with no shape for the problem is not offered to the ranking's
+// consumers (the OLC re-rank included) and is not selected.
+TEST(PredictionLibraryTest, TurnsDownARuntimeClusterDimWithNoShape)
+{
+    hip::HipAMDGPU hardware;
+    hardware.processor          = AMDGPU::Processor::gfx950;
+    hardware.computeUnitCount   = 256;
+    hardware.deviceName         = "runtime-cluster-dim-selection-test";
+    hardware.analyticalHardware = std::make_shared<origami::hardware_t>(
+        origami::hardware_t::architecture_t::gfx950,
+        256, 163840, 262144, 8, 1.0, 1.0, 1.0, 4000000, 1.2, 1,
+        std::make_tuple(0.0, 0.008, 0.0));
+
+    auto runtime = makeMappedSolution(42, TensileLite::ClusterDim(-1, -1, 1));
+    auto plain   = makeMappedSolution(7);
+    for(auto& solution : {runtime, plain})
+    {
+        solution->sizeMapping.globalSplitU  = 1;
+        solution->sizeMapping.workGroupSize = TensileLite::dim3(256, 1, 1);
+    }
+    SolutionMap<ContractionSolution>    solutions{{42, runtime}, {7, plain}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({7, 42}, solutions, lib);
+
+    auto problemWithBatch = [](size_t batch) {
+        auto problem = ContractionProblemGemm::GEMM(
+            false, false, 256, 256, 64, 256, 64, 256, 1.0, false, batch);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        return problem;
+    };
+
+    EXPECT_EQ(lib.findTopSolutions(problemWithBatch(1), hardware, 2).size(), 2u);
+
+    // One cluster per batch in z: more than the launch takes leaves no shape.
+    auto crowded = problemWithBatch(KernelInvocation::MaxClusterGridDimYZ + 1);
+    ASSERT_FALSE(runtime->resolveClusterDim(crowded, hardware).has_value());
+    auto selected = lib.findTopSolutions(crowded, hardware, 2);
+    ASSERT_EQ(selected.size(), 1u);
+    EXPECT_EQ(selected.front(), plain);
 }
 
 TEST(PredictionLibraryTest, ClusterDimStaysIndexAlignedWithSolutionList)

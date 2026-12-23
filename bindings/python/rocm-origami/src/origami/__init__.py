@@ -80,6 +80,7 @@ try:
         select_reduction,
         select_workgroup_mapping,
         select_cluster_dim,
+        select_cluster_dim_excluding_1x1,
         compute_number_of_output_tiles,
         # Reduction functions
         int_to_reduction_t,
@@ -178,6 +179,7 @@ __all__ = [
     "select_reduction",
     "select_workgroup_mapping",
     "select_cluster_dim",
+    "select_cluster_dim_excluding_1x1",
     "compute_number_of_output_tiles",
     # Reduction functions
     "int_to_reduction_t",

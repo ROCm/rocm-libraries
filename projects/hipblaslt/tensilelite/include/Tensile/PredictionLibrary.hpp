@@ -72,6 +72,10 @@ namespace TensileLite
     {
         std::vector<std::pair<int, std::shared_ptr<MySolution>>> solution_list;
         std::vector<origami::config_t>                           origami_config_list;
+        /// Positions in solution_list of the solutions with a runtime ClusterDim: their
+        /// origami_config_list entry holds 1x1 and each problem ranks them with the shape
+        /// they launch for it.
+        std::vector<std::size_t> runtime_cluster_dim_positions;
 
 #if ORIGAMI_ENABLE_NN
         /**
@@ -280,7 +284,10 @@ namespace TensileLite
                                                              problem)
                                          : (*(solution->problemPredicate))(problem)
                                                && solution->deviceScalarAlphaSupported(problem);
-                const bool predicateMatch = hwMatch && swMatch;
+                // A runtime ClusterDim with no shape for this problem cannot launch it.
+                const bool clusterMatch = !solution->sizeMapping.hasRuntimeClusterDim()
+                                          || solution->resolveClusterDim(problem, hardware);
+                const bool predicateMatch = hwMatch && swMatch && clusterMatch;
 
                 if(debug)
                 {
@@ -345,6 +352,20 @@ namespace TensileLite
                 // library lookup), so the ranking sees the scale traffic.
                 setOrigamiMXBlockSizes(origami_problem, problem);
 
+                // A runtime ClusterDim is ranked with the shape it launches for this
+                // problem, the one resolveClusterDim gives at launch.
+                // One with no shape keeps 1x1 here; matches() turns it down.
+                std::vector<origami::config_t> resolvedConfigs;
+                if(!runtime_cluster_dim_positions.empty())
+                {
+                    resolvedConfigs = origami_config_list;
+                    for(std::size_t i : runtime_cluster_dim_positions)
+                        if(auto c = solution_list[i].second->resolveClusterDim(problem, hardware))
+                            setOrigamiClusterDim(resolvedConfigs[i], *c);
+                }
+                auto const& configs
+                    = resolvedConfigs.empty() ? origami_config_list : resolvedConfigs;
+
                 origami::rank_options_t rank_options;
 #if ORIGAMI_ENABLE_NN
                 // Only an nn or nn_fallback call can use the weights, so only that call loads them.
@@ -381,7 +402,7 @@ namespace TensileLite
                     {
                         return origami::rank_configs(origami_problem,
                                                      *(pAMDGPU->analyticalHardware),
-                                                     origami_config_list,
+                                                     configs,
                                                      rank_options);
                     }
                     catch(std::runtime_error const& e)
@@ -395,7 +416,7 @@ namespace TensileLite
                 }();
 #else
                 auto prediction_result = origami::rank_configs(
-                    origami_problem, *(pAMDGPU->analyticalHardware), origami_config_list, rank_options);
+                    origami_problem, *(pAMDGPU->analyticalHardware), configs, rank_options);
 #endif
 
 #if ORIGAMI_ENABLE_NN

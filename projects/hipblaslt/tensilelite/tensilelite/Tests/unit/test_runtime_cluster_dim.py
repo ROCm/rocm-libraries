@@ -250,15 +250,13 @@ def _librarySolution(index, clusterDim):
     return SimpleNamespace(index=index, sizeMapping=SimpleNamespace(clusterDim=clusterDim))
 
 
-def test_prediction_library_rejects_runtime_cluster():
-    """Origami ranks a solution with one cluster shape for every problem."""
+def test_prediction_library_keeps_runtime_cluster():
+    """The host ranks a runtime ClusterDim with the shape it resolves for the problem."""
     from tensilelite.SolutionLibrary import FreeSizeLibrary, PredictionLibrary
     solutions = [_librarySolution(0, [2, 4]), _librarySolution(1, _RUNTIME)]
 
-    assert len(PredictionLibrary.FromOriginalState({"table": [0, 1]}, solutions).table) == 1
-    with pytest.raises(ValueError, match=r"Prediction libraries do not support ClusterDim"):
-        PredictionLibrary.FromOriginalState({"table": [0, 2]}, solutions)
-    # Libraries that do not rank with Origami keep a runtime ClusterDim.
+    table = PredictionLibrary.FromOriginalState({"table": [0, 2]}, solutions).table
+    assert [entry.solution.index for entry in table] == [0, 1]
     assert len(FreeSizeLibrary.FromOriginalState({"table": [0, 2]}, solutions).table) == 2
 
 
