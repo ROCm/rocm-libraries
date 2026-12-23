@@ -41,6 +41,7 @@
 #include <ios>
 #include <iostream>
 #include <iterator>
+#include <limits>
 
 /// \addtogroup devicemodule
 /// @{
@@ -204,6 +205,13 @@ hipError_t run_length_encode_non_trivial_runs_impl(void*                   tempo
                                           rocprim::identity<std::size_t>{},
                                           stream,
                                           debug_synchronous);
+            }
+
+            // offset_type also counts runs and indexes the outputs, so every input
+            // position must fit in it; otherwise the scatter writes out of bounds.
+            if(size - 1 > static_cast<size_t>(std::numeric_limits<offset_type>::max()))
+            {
+                return hipErrorInvalidValue;
             }
 
             // Total number of blocks in all launches
