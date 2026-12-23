@@ -62,6 +62,14 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/bench_perf_model_test.cpp
      )
+ add_hiptensor_unit_test(plan_cache_collision_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_collision_test.cpp
+     )
+ add_hiptensor_unit_test(plan_cache_file_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_file_test.cpp
+     )
  add_hiptensor_unit_test(batched_contraction_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/batched_contraction_test.cpp
@@ -69,6 +77,10 @@
 add_hiptensor_unit_test(contraction_mode_validation_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/contraction_mode_validation_test.cpp
+    )
+add_hiptensor_unit_test(contraction_pack_util_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_pack_util_test.cpp
     )
 add_hiptensor_unit_test(elementwise_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
@@ -144,6 +156,10 @@ set_tests_properties(contraction_runnable_selection_test_row_major_tables PROPER
     SKIP_REGULAR_EXPRESSION "HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device"
     FAIL_REGULAR_EXPRESSION "Needs the row-major actor-critic tables"
     WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+add_hiptensor_unit_test(api_exception_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/api_exception_test.cpp
+    )
 add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp
@@ -257,6 +273,10 @@ endif()
 add_hiptensor_unit_test(scalar_alignment_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/scalar_alignment_test.cpp
+    )
+add_hiptensor_unit_test(brute_force_selection_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/brute_force_selection_test.cpp
     )
  # add_hiptensor_unit_test(interface_test
      # ${HIPTENSOR_COMMON_TEST_SOURCES}
