@@ -63,8 +63,9 @@ def boundary_tile_bounds(
     a window below ``last_row_diag + 1 - max_seq_prefix_len`` already hides every
     key below the prefix, and the clamp keeps ``last_row_diag - window + 1`` at or
     below ``max_seq_prefix_len``, so a very negative kernarg cannot wrap the i32
-    subtraction into ``lo == 0`` (every tile interior). The clamp changes no
-    ``lo`` for a window that does not wrap.
+    subtraction into ``lo == 0`` (every tile interior). The clamp can move ``lo``
+    for a window that does not wrap, but only where ``[lo, hi)`` is empty either
+    way, so it changes no interior range.
     """
     t = b.const_i32(tile_size)
     hi = b.div(max_seq_prefix_len, t)
