@@ -707,12 +707,19 @@ namespace TensileLite
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
-        // Cluster shape a launch of this problem uses. A fixed ClusterDim is
-        // returned as declared. A runtime ClusterDim gets the shape
-        // selectRuntimeClusterDim picks for the launch grid, or the shape
-        // TENSILE_RUNTIME_CLUSTER_DIM="x,y" forces; nullopt when that shape does
-        // not fit the cluster launch limits.
+        // Cluster shape a launch of this problem uses, persistent or not. A fixed
+        // ClusterDim is returned as declared. A runtime ClusterDim gets the shape
+        // selectRuntimeClusterDim picks for the launch grid
+        // (selectPersistentRuntimeClusterDim for the tiles of a persistent
+        // kernel), or the shape TENSILE_RUNTIME_CLUSTER_DIM="x,y" forces; nullopt
+        // when that shape does not fit the cluster launch limits or is not one a
+        // persistent kernel launches.
         std::optional<dim3>  resolveClusterDim(Problem const& problem, Hardware const& hardware) const;
+        // Shape for a persistent kernel with a runtime ClusterDim, from its tile
+        // grid: x and y powers of two up to 8 with 2 to 16 workgroups in all, the
+        // shapes a fixed persistent ClusterDim accepts. It has the fewest phantom peers, then the peer count
+        // closest to 4, then the smallest x + y, then the largest x.
+        static std::optional<dim3> selectPersistentRuntimeClusterDim(dim3 const& tiles);
         // Shape for a runtime ClusterDim, from the workgroup grid before it is
         // rounded up to whole clusters (GSU folded into y): x and y up to 15 with
         // 2 to 16 workgroups in all. It pads the fewest workgroups, then has the
@@ -725,7 +732,8 @@ namespace TensileLite
         dim3                 clusterLaunchGrid(Problem const& problem, Hardware const& hardware) const;
         // False when a non-persistent cluster launch of this problem would hold
         // more than KernelInvocation::MaxClusterGridDimYZ clusters in y or z, or
-        // when no runtime ClusterDim shape fits. Always true for other kernels.
+        // when resolveClusterDim finds no runtime ClusterDim shape. Always true
+        // for other kernels.
         bool                 clusterLaunchGridFits(Problem const&  problem,
                                                    Hardware const& hardware) const;
         origami::reduction_t getSKReduction(Problem const& problem, Hardware const& hardware) const;

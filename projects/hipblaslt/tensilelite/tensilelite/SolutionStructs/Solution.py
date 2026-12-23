@@ -41,7 +41,7 @@ from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
                     roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
-                    clusterEnabled, streamKCluster, streamKMulticast, \
+                    clusterEnabled, streamKCluster, streamKMulticast, persistentSpatialCluster, \
                     deriveWaveParams, \
                     swizzleGeometry
 from ..Common.Architectures import codeObjectVersionFor
@@ -836,9 +836,11 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
   """Validate ClusterDim = RUNTIME_CLUSTER_DIM, whose shape the host picks at launch.
 
   The kernel reads the launched shape from the hardware workgroup id (TTMP), so
-  only the non-persistent cluster path can follow it. Persistent and StreamK
-  traversals, GL2 prefetch and fused A2A fix the shape at compile time, and a
-  handwritten custom kernel declares one fixed shape with its own launch grid.
+  the non-persistent cluster path and the StaticGrid persistent spatial cluster
+  (DataParallel or StreamK, power-of-two shapes picked by the host) can follow it.
+  Other persistent traversals, GL2 prefetch and fused A2A fix the shape at
+  compile time, and a handwritten custom kernel
+  declares one fixed shape with its own launch grid.
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
@@ -847,7 +849,8 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
       (not isCustomKernelConfig(state), "a Tensile-generated kernel (not a custom kernel)"),
       (isaInfoMap[isa].archCaps.get("WorkGroupIdFromTTM", False),
        "an ISA that reports the cluster shape in TTMP (WorkGroupIdFromTTM)"),
-      (not isPersistent(state), "TileProcessingStrategy=None"),
+      (not isPersistent(state) or persistentSpatialCluster(state),
+       "TileProcessingStrategy=None or a StaticGrid persistent spatial cluster"),
       (state["PrefetchGL2"] == 0, "PrefetchGL2=0"),
       (state["ProblemType"]["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
   )
@@ -922,7 +925,7 @@ def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
   # N-axis peers sharing A. Ck == 1 (the 1-D [Cs, 1] cluster) is the degenerate
   # case where A has no peers, so one shape check covers both.
   clusterDim = state["ClusterDim"]
-  if not _validateStreamKClusterShape(clusterDim[0], clusterDim[1]):
+  if not isRuntimeClusterDim(clusterDim) and not _validateStreamKClusterShape(clusterDim[0], clusterDim[1]):
     reject(state, printRejectionReason,
            "Persistent spatial clustering requires Cs=ClusterDim[0] and "
            "Ck=ClusterDim[1] each a power of two with C=Cs*Ck in [2, 16] "

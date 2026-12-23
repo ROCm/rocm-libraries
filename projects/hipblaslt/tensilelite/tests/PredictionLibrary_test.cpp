@@ -283,7 +283,8 @@ TEST(PredictionLibraryTest, RejectsARuntimeClusterDim)
 #endif
     EXPECT_TRUE(lib.origami_config_list.empty());
 
-    EXPECT_THROW(makeOrigamiConfig(*solution), std::runtime_error);
+    // A launch that asks Origami sets the shape on this config.
+    expectClusterDim(makeOrigamiConfig(*solution), TensileLite::ClusterDim(1, 1, 1));
 }
 
 TEST(PredictionLibraryTest, ClusterDimStaysIndexAlignedWithSolutionList)

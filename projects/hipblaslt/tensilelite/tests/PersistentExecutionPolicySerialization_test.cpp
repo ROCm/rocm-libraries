@@ -1007,14 +1007,14 @@ namespace
         EXPECT_EQ(again->sizeMapping.clusterDim, ClusterDim(-1, -1, 1));
     }
 
-    TEST_F(PersistentExecutionPolicySerializationTest, RuntimeClusterDimRequiresANonPersistentPolicy)
+    TEST_F(PersistentExecutionPolicySerializationTest, RuntimeClusterDimRequiresANonPersistentOrStaticGridPolicy)
     {
         size["clusterDim"] = object(std::vector<int32_t>{-1, -1, 1});
         for(const auto& policy : policies)
         {
             SCOPED_TRACE(::testing::Message() << policy.strategy << '/' << policy.assignment);
             canonical(policy);
-            if(std::string(policy.strategy) == "None")
+            if(std::string(policy.assignment) == "StaticGrid")
                 EXPECT_TRUE(readSolution()->sizeMapping.hasRuntimeClusterDim());
             else
                 EXPECT_THROW(readSolution(), std::runtime_error);
