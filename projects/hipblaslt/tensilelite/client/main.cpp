@@ -222,8 +222,7 @@ namespace TensileLite
 
                 ("performance-metric",       po::value<PerformanceMetric>()->default_value(PerformanceMetric::DeviceEfficiency), "Metric for benchmarking results")
 
-                ("problem-identifier",       po::value<std::string>(), "Problem identifer (Einstein notation). Either "
-                                                                       "this or free/batch/bound must be specified.")
+                ("problem-identifier",       po::value<std::string>(), "Problem identifier (Einstein notation). Required.")
 
                 ("type",                     po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "Data type")
                 ("a-type",                   po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "A data type")
@@ -315,9 +314,10 @@ namespace TensileLite
                 ("world",                    po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: device count of each problem, one value per problem-size.")
                 ("fused-a2a-extent",         po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: extent that goes all-to-all, one value per problem-size: leading feature (M) count for GemmA2A, reduction (K) count for A2AGemm (defaults to K).")
                 ("world-filter",             po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: run only the problems whose world is listed; empty runs all.")
+                ("a2a-staging-keep",         po::value<bool>()->default_value(false), "A2AGemm: a2aBuf also receives this rank's own block and ends up holding the whole gathered B, which is validated.")
                 ("fused-a2a-drain-recv",     po::value<int>()->default_value(1), "Runtime drainRecv flag passed to the fused kernel (1=on): the kernel exits only once this card's recv buffer is complete.")
                 ("fused-a2a-drain-send",     po::value<int>()->default_value(1), "Runtime drainSend flag passed to the fused kernel (1=on): the kernel exits only once this card's engines have finished reading D[0:AM), so D can be reused on stream order alone. Independent of --fused-a2a-drain-recv.")
-                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 GemmA2A rank opens no queue to the ranks on its own card. Defaults to -1.")
+                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 rank with more remote ranks than those engines opens no queue to the ranks on its own card. Defaults to -1.")
                 ("numa-bind",                po::value<int>(), "nonzero: the process allocates with MPOL_LOCAL (memory stays on the node it is first touched from, out of automatic NUMA balancing); 0: system default policy. Defaults to 1 with --fused-a2a, else 0.")
                 ("use-default-stream",       po::value<bool>()->default_value(false), "Use default Hip stream to run kernels.")
 
@@ -429,7 +429,8 @@ namespace TensileLite
                 ("use-scaleCD",               po::value<bool>()->default_value(false), "Use scaleCD.")
                 ("use-scaleAlphaVec",         po::value<int>()->default_value(0), "Alpha support: 0=host, 1/2/3=M/N/MN vector, 5/6/7=vector plus device scalar.")
                 ("device-scalar-alpha",       po::value<bool>(), "Override the runtime alpha mode; defaults to the scalar bit in use-scaleAlphaVec.")
-                ("bias-type-args",            po::value<std::vector<rocisa::DataType>>()->default_value(std::vector<rocisa::DataType>(1, rocisa::DataType::None), "[]"), "Bias data type args.")
+                ("bias-type-args",            po::value<std::vector<std::string>>()->default_value(std::vector<std::string>(1, "None"), "[]"), "Bias data type args; None runs that variant with a null bias pointer.")
+                ("scaleAlphaVec-type-args",   po::value<std::vector<std::string>>()->default_value(std::vector<std::string>(), "[]"), "ScaleAlphaVec data type args; None runs that variant with a null scaleAlphaVec pointer.")
                 ("use-gate-residual",         po::value<bool>()->default_value(false), "Use gate residual.")
                 ("gate-type-args",            po::value<std::vector<rocisa::DataType>>()->default_value(std::vector<rocisa::DataType>(1, rocisa::DataType::None), "[]"), "Gate residual data type args.")
                 ("factor-dim-args",           po::value<std::vector<int>>()->default_value(std::vector<int>(1, 0), "[]"), "factor dimensions args.")
@@ -594,6 +595,24 @@ namespace TensileLite
             args.at(name).value() = std::any(type);
         }
 
+        // None marks a variant that runs with a null pointer; the host library has no
+        // DataTypeInfo for it.
+        void parse_type_args_or_none(po::variables_map& args, std::string const& name)
+        {
+            std::vector<rocisa::DataType> types;
+            for(auto const& str : args[name].as<std::vector<std::string>>())
+            {
+                rocisa::DataType type = rocisa::DataType::None;
+                if(str != "None" && str != "none")
+                {
+                    std::istringstream stream(str);
+                    stream >> type;
+                }
+                types.push_back(type);
+            }
+            args.at(name).value() = std::any(types);
+        }
+
         void parse_activation_enum_args(po::variables_map& args, std::string const& name)
         {
             auto type             = args[name].as<std::vector<ActivationType>>();
@@ -692,7 +711,8 @@ namespace TensileLite
             parse_arg_ints(args, "d-strides");
             parse_arg_ints(args, "e-strides");
             parse_arg_ints(args, "bias-strides");
-            parse_bias_type_args(args, "bias-type-args");
+            parse_type_args_or_none(args, "bias-type-args");
+            parse_type_args_or_none(args, "scaleAlphaVec-type-args");
             parse_arg_ints(args, "gate-strides");
             parse_bias_type_args(args, "gate-type-args");
             parse_activation_int(args, "activation-type");
@@ -1034,6 +1054,8 @@ int main(int argc, const char* argv[])
     auto const& worldFilter = args["world-filter"].as<std::vector<int>>();
     if(!fusedA2A && !worldFilter.empty())
         throw std::runtime_error("--world-filter applies only with --fused-a2a");
+    if(fusedMode != FusedA2A::A2AGemm && args["a2a-staging-keep"].as<bool>())
+        throw std::runtime_error("--a2a-staging-keep applies only with --fused-a2a A2AGemm");
     if(!fusedA2A && args.count("fused-a2a-sdma-rotate"))
         throw std::runtime_error("--fused-a2a-sdma-rotate applies only with --fused-a2a");
 

@@ -55,6 +55,10 @@ class _Item:
         if param is not None:
             self.callspec = types.SimpleNamespace(id=param)
 
+    def get_closest_marker(self, name):
+        """No marks, as a plain test has none."""
+        return None
+
 
 @pytest.fixture
 def fresh(monkeypatch):

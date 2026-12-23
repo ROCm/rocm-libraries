@@ -126,11 +126,12 @@ as a contract break rather than as a better model.
 **The test is variance in this corpus, never the column's name.** A rule of the form
 "single-arch runs must not pass `device.*`" is wrong here:
 `GenericPlanBuilder::candidateFeatures` deliberately supports merging a sweep across
-several boards of one architecture, and gfx942 spans MI300X and MI325X, whose
-`total_global_mem`, `memory_clock_rate` and `peak_memory_bandwidth` genuinely differ. The
-8 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
-depending on what was collected: a single-board corpus loses all 8, and a corpus merged
-across those two boards keeps those 3 and loses the other 5.
+several boards or partition modes of one architecture, and gfx942 spans boards and partitions
+whose `total_global_mem`, `memory_clock_rate`, `peak_memory_bandwidth`, `clock_rate`,
+`l2_cache_size`, `xcd_count` and `physical_cu_count` genuinely differ. The
+13 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
+depending on what was collected: a single-board corpus loses all 13, and a corpus merged
+across those two boards keeps the ones that vary and loses the rest.
 
 Every drop is named with its value because constancy is measured against the corpus that
 was collected, and a CSV cannot tell two opposite situations apart. rocKE's attention
@@ -974,8 +975,8 @@ the selection never saw. It is scored for one metric's label and for the `--adap
 every metric of the run shares the recipe it finds, so it takes one `--metric` and `--adapter
 tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the search does
 not score). `generate` and `feature-search` take the same `--adapter`, `--max-candidates`,
-`--num-boost-round` and `--seed` spellings. The same search runs on any rows, to read what it
-chooses:
+`--num-boost-round`, `--early-stopping` and `--seed` spellings. The same search runs on any
+rows, to read what it chooses:
 
 ```bash
 python -m uhd_gen feature-search --input train.csv --target tflops \
@@ -1032,8 +1033,8 @@ catalog ranker, a graph with a problem of two rows), so with fewer in the select
 in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
 the decision says which, and the report records `scored_graphs`:
 
-1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
-   baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
+1. One LightGBM fit (`train`'s parameters) on folds 0-3 with the baseline and every candidate
+   ranks the candidates by gain; those with none are dropped. For a
    catalog ranker the fit reads the label less its problem's mean, so the ranking follows what
    orders one problem's configurations rather than what tells big problems from small ones.
 2. Cross-validation over folds 0-3 scores the baseline and the baseline plus the top 4, 8, 16,
@@ -1054,13 +1055,24 @@ Every added entry is checked against `hipdnn_uhd_features` on every row before i
 and the same rows and seed give the same recipe. Folds hold whole graphs: by default a graph is
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
+Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
+`--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
+whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round, as it does for
+`train`, and the fit then reads every row), and it predicts with its best round. A search's cost
+therefore follows the rounds a fit needs, not `--num-boost-round`. Under
+`generate --feature-search` both options bound the search's LightGBM fits whatever the
+`--adapter`.
+
 The output directory (`feature_search/` beside the model for `generate`, whose
 `generation_manifest.json` records a summary under `feature_search`: the report's `schema`
 (`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
 added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
 candidate counts per template, the exclusions, the gain ranking, every ladder step's
-cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
-the decision; and a Markdown summary.
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error and
+whether a refit's own gain vetoed an averaged gain that passed (`gate.refit_veto`), a summary of
+the LightGBM fits' best rounds (`model.trees`: how many fits, and the least, median and most),
+and the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as
@@ -1210,7 +1222,15 @@ per ranking metric, coverage and per-regime winners over the graphs more than on
 serves on the same device: an engine's measurements of one graph on two kinds of GPU are two
 problems, never merged into one best. A row counts only toward the metric its `binding.metric` was collected under, so a
 label may name both of an engine's corpora (`MIOpen=corpus_tflops.csv`,
-`MIOpen=corpus_time.csv`).
+`MIOpen=corpus_time.csv`). `reproduce/score_predictions.py` scores a bake-off: given each
+engine's `predict_engine` answer per graph and the same engines' L1 corpora, it reports, per
+ranking metric and regime, how often the engine predicted best is the one measured best, and
+the regret of the pick when it is not. `--tuned ENGINE=l2/corpus.csv` adds an engine's L2
+sweep over the same corpus, for the regret against full tuning; an engine measured but never
+predicted has no model, and the report says what the heuristic loses for want of one. It reads
+measurements through `correctness.measured_rows`, like training, and scores one kind of GPU.
+The UHD pipeline's `trigger_uhd_bakeoff` runs it from the image's checkout, so an image built
+from this tree can score a bake-off.
 
 ### Engine-level immediate predictions
 
@@ -1283,24 +1303,30 @@ cannot consume candidate metadata. An engine-level query takes no constraint, so
 configuration-level query, not an L1 one.
 The example feature set demonstrates the workflow, not an accuracy recommendation.
 
-An engine-level measurement is one graph, so by default each graph is its own
-`hipdnn_bench` process, and an engine whose setup is costly pays it for every graph:
-MIOpen loading its CK grouped-convolution library takes about 11 s of a ~17 s graph on
-gfx1151. `--bench-batch N` hands the bench N graphs at a time as a `--graph-list` (one
-path per line); one process and one handle measure them in turn, each graph with its own
-graph, plan and buffers, and write one JSON line per graph naming it as `graph_path`. A
-batch is killed once it goes `--bench-timeout` seconds without finishing a graph. Graphs a
-batch leaves unanswered (it crashed or stalled on one of them) or answers with a failure
-(an earlier graph may have left the device or handle broken) are measured again one per
-process, so a graph is recorded as failed only when it fails on its own. `--plugin-dir`
-may name the engine's plugin library rather than a directory, so the bench loads only that
-plugin and no other provider's setup. Catalog sweeps (L2) are not batched: a sweep already
-measures every candidate of its graph in one process.
+Each `hipdnn_bench` process pays the engine's setup once, and that setup can be most of a
+graph's time: MIOpen loading its CK grouped-convolution library takes about 11 s of a ~17 s
+graph on gfx1151. So collection hands the bench `--bench-batch` graphs at a time (default
+100) as a `--graph-list` (one path per line): one process and one handle measure them in
+turn, each graph with its own graph, plan and buffers, and write one JSON line per graph
+naming it as `graph_path`. This holds for both roles: an engine-level (L1) measurement, and
+a catalog (L2) sweep, which times every candidate of each graph. A batch is killed once it
+goes `--bench-timeout` seconds without finishing a graph. The graph a batch crashed or
+stalled on is measured again alone, and the graphs after it go to a fresh `--graph-list`
+run. A graph answered with a failure, or swept without timing a single candidate (an
+earlier graph may have left the device or handle broken), is measured again alone too, so a
+graph is recorded as failed only when it fails on its own. A training L1 run measures graphs
+alone until one produces rows, since that graph's UHD id is checked before the rest are
+batched.
+`--bench-batch 1` runs one process per graph. `--plugin-dir` may name the engine's plugin
+library rather than a directory, so the bench loads only that plugin and no other
+provider's setup.
 
 ```bash
 hipdnn_bench --graph-list graphs.txt --engine-name MIOPEN_ENGINE \
     --plugin-dir <plugin dir>/miopen_plugin.dll \
     --collect-immediate --ranking-metric tflops
+hipdnn_bench --graph-list graphs.txt --engine-name hipkernel:ConvFwd \
+    --plugin-dir <plugin dir> --sweep --json
 ```
 
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less

@@ -7,15 +7,29 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Added
 
 * gfx1251 support.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
+* Added `gfx90c` config support.
 
 ### Changed
 
 * Temporary storage size now includes padding so its pointers are aligned.
 
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
+
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed a race in `rocprim::topk` and `rocprim::topk_pairs` with `Stable = false` where the last block could read an incomplete global histogram, which could return a wrong result and write past the `K` output elements. The histogram is now published and read with device-scope fences.
+* Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
+* Fixed `rocprim::select`, `rocprim::unique`, `rocprim::unique_by_key` and the `rocprim::partition` variants aborting with "Cannot find Symbol ... init_lookback_scan_state_kernel" on gfx942 and gfx950 when the same binary also contains a `rocprim::inclusive_scan` or `rocprim::exclusive_scan` from another translation unit whose accumulator type matches the algorithm's offset type (for example a scan over `size_t` together with `rocprim::select`).
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

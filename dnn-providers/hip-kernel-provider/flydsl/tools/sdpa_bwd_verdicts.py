@@ -267,7 +267,6 @@ RULE_CAUSE = {
     "MW-3": "mask",  # checkMask doc: a bound below -1 declines
     "MW-9": "mask",  # checkMask doc: every left_bound of 0 declines
     "MW-10": "mask",  # checkBias doc: bias with a mask declines
-    "MW-13": "mask",  # checkMask doc: a window with bottom-right alignment under padding_mask declines
     "PV-3": "varlen",  # checkVarlen doc: a ragged tensor without padding_mask and both seq_len tensors declines
     "PV-10": "varlen",  # checkBias doc: bias with padding_mask declines
     "BI-4": "dbias",  # checkBias doc: dBias with a row-broadcast bias declines
@@ -316,7 +315,7 @@ def ceil_to(x, v):
     return -(-x // v) * v
 
 
-INT32_LIMIT = 2147483647  # the 32-bit byte offset bound of slabFits (DT-9)
+UINT32_BYTES_LIMIT = 1 << 32  # 4 GiB data-slab byte offset bound of slabFits (DT-9)
 # The rows the kernels address past a sequence's end (FlydslSdpaBwdCommon.hpp, addressedQueryRows / addressedKeyRows).
 DKDV_QUERY_TILE = 64
 DKDV_QUERY_PAD_TILES = 3
@@ -353,7 +352,11 @@ def layout_rule(dtype, extents, stride, dim, query):
     elem = 4 if dtype == "fp32" else 2
     rows = addressed_query_rows(seq) if query else addressed_key_rows(seq)
     reach = (rows - 1) * stride
-    if reach > INT32_LIMIT or (reach + padded) * elem > INT32_LIMIT:
+    if (reach + padded) * elem >= UINT32_BYTES_LIMIT:
+        return "DT-9"
+    # Key-axis gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a 32-bit
+    # byte offset and must stay below 2^32 bytes (FlydslSdpaBwdCommon.hpp, checkTensorLayout).
+    if not query and seq * stride * elem >= UINT32_BYTES_LIMIT:
         return "DT-9"
     return ""
 
@@ -382,12 +385,6 @@ def matcher_rule(r):
         return "MW-3"
     if left == 0:
         return "MW-9"
-    if (
-        r["varlen"] == "padded"
-        and r["mask"] == "causal_br"
-        and (left != -1 or right > 0)
-    ):
-        return "MW-13"
     if r["varlen"] == "packed":
         return "PV-3"
     if r["dbias"] and r["bias"] == "none":
@@ -433,8 +430,17 @@ SMALL_SQ_MAX = {"dq": 128, "dkdv": 128}
 
 
 def _small_sq(spec):
-    """Whether @p spec is a gfx11-generic small-Sq row: head-dim tile 16 with the 16-row query tile (``block_m`` of dQ,
-    ``block_q`` of dK/dV), which the engine selects only at short query lengths."""
+    """Whether @p spec is a small-Sq row (gfx11 head-dim 16 with 16-row query tile, or CDNA9
+    head-dim 256 4-wave bn32 dQ twin), which the engine selects only at short query lengths.
+    """
+    if (
+        spec.arch in ("gfx942", "gfx90a")
+        and spec.kernel == "dq"
+        and spec.tile == 256
+        and spec.num_waves == 4
+        and spec.block_n == 32
+    ):
+        return True
     if spec.arch != "gfx11-generic" or spec.tile != 16:
         return False
     return (spec.kernel == "dkdv" and spec.block_q == 16) or (
@@ -482,13 +488,43 @@ def selection_from_reference(rows, model):
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert spec.arch == model.arch, (row["spec"], model.arch)
-        if spec.bias_f32 or spec.u2 or _small_sq(spec):
+        if (
+            spec.bias_f32
+            or spec.u2
+            or spec.sink
+            or spec.split_q
+            or spec.split_kv
+            or spec.schedule is not None
+            or (
+                spec.arch == "gfx90a"
+                and spec.kernel == "dq"
+                and spec.dtype == "fp32"
+                and spec.tile == 256
+                and spec.block_m == 16
+            )
+            or _small_sq(spec)
+        ):
             continue
         if spec.kernel == "dq" and spec.store_db == 0:
             nulls.add((spec.dtype, spec.tile, spec.dropout, spec.padded))
     for row in rows:
         spec, h = Spec.parse(row["spec"]), row["hash"]
-        if spec.bias_f32 or spec.u2 or _small_sq(spec):
+        if (
+            spec.bias_f32
+            or spec.u2
+            or spec.sink
+            or spec.split_q
+            or spec.split_kv
+            or spec.schedule is not None
+            or (
+                spec.arch == "gfx90a"
+                and spec.kernel == "dq"
+                and spec.dtype == "fp32"
+                and spec.tile == 256
+                and spec.block_m == 16
+            )
+            or _small_sq(spec)
+        ):
             continue
         pad = spec.padded
         if spec.kernel == "prep":
@@ -829,7 +865,7 @@ def build_rows(model=GFX11):
         b=1,
         hq=1,
         hk=1,
-        stride_qk=1024,
+        stride_qk=2048,
     )
 
     # (e) bias / dBias broadcast forms

@@ -12,7 +12,12 @@
  *   - rocke_binary_search_seq_idx_dyn (binary_search_seq_idx, runtime trip count)
  *   - rocke_binary_search_seq_idx_trip_count (binary_search_seq_idx_trip_count)
  *   - rocke_mfma_16x16x16_for_dtype   (mfma_16x16x16_for_dtype)
- *   - rocke_wave64_reduce_max         (wave64_reduce_max)
+ *   - rocke_mfma_32x32x8_for_dtype    (mfma_32x32x8_for_dtype)
+ *   - rocke_mfma_32x32_c_row             (_mfma_32x32_c_row)
+ *   - rocke_mfma_32x32_c_row_elem_offset (_mfma_32x32_c_row_elem_offset)
+ *   - rocke_mfma_32x32_c_col             (_mfma_32x32_c_col)
+ *   - rocke_mfma_32x32_c_dist_reset      (per-build _C32_DIST cache reset)
+ *   - rocke_wave64_reduce_max            (wave64_reduce_max)
  *   - rocke_wave64_reduce_sum         (wave64_reduce_sum)
  *
  * Each IR-emitting helper reproduces its Python counterpart's rocke_b_* builder-
@@ -43,13 +48,38 @@ rocke_value_t* rocke_apply_softcap_log2(rocke_ir_builder_t* b,
 /* ------------------------------------------------------- MFMA dtype dispatch
  *
  * mfma_16x16x16_for_dtype(b, dtype, a, bv, c): dispatch
- * mfma_f32_16x16x16_<dtype> for f16 / bf16. Any other dtype sets the builder's
- * sticky error (ROCKE_ERR_VALUE) and returns NULL. `dtype` must be non-NULL. */
+ * mfma_f32_16x16x16_<dtype> for f16 / bf16. Raises ROCKE_ERR_VALUE (via
+ * ckc::raise_status) for any dtype other than f16/bf16, including NULL. */
 rocke_value_t* rocke_mfma_16x16x16_for_dtype(rocke_ir_builder_t* b,
                                              const rocke_type_t* dtype,
                                              rocke_value_t* a,
                                              rocke_value_t* bv,
                                              rocke_value_t* c);
+
+/* mfma_32x32x8_for_dtype(b, dtype, a, bv, c): dispatch
+ * mfma_f32_32x32x8_<dtype> for f16 / bf16 (CDNA3 / gfx942 wide-K atom).
+ * Raises ROCKE_ERR_VALUE (via ckc::raise_status) for any dtype other than
+ * f16/bf16, including NULL. */
+rocke_value_t* rocke_mfma_32x32x8_for_dtype(rocke_ir_builder_t* b,
+                                            const rocke_type_t* dtype,
+                                            rocke_value_t* a,
+                                            rocke_value_t* bv,
+                                            rocke_value_t* c);
+/* ------------------------------------------------ 32x32 MFMA C-warp mapping
+ *
+ * Shared C-accumulator lane-to-(row, col) mapping for the 32x32x8 and 32x32x16
+ * MFMA atoms (identical C layout). The per-thread cached tile distribution is
+ * arena-allocated off the active builder; call rocke_mfma_32x32_c_dist_reset()
+ * at each build entry before issuing calls. */
+void rocke_mfma_32x32_c_dist_reset(void);
+rocke_value_t* rocke_mfma_32x32_c_row(rocke_ir_builder_t* b, rocke_value_t* lane, int elem_idx);
+/* Lane-invariant MFMA-local output row offset for 32x32 C element elem_idx (0..15),
+ * matching rocke_mfma_32x32_c_row(b, lane, elem_idx) - rocke_mfma_32x32_c_row(b, lane, 0). */
+static inline int rocke_mfma_32x32_c_row_elem_offset(int elem_idx)
+{
+    return (elem_idx / 4) * 8 + (elem_idx % 4);
+}
+rocke_value_t* rocke_mfma_32x32_c_col(rocke_ir_builder_t* b, rocke_value_t* lane, int n_tile32);
 
 /* ------------------------------------------------- wave64 cross-lane reduction
  *

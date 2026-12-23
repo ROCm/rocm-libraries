@@ -28,6 +28,8 @@
 #include "../../shared/precision_type.h"
 #include "../../shared/reference_fft_data.h"
 #include "../../shared/rocfft_complex.h"
+#include "../../shared/rocfft_enums_vs_fft_enums.h"
+#include "../../shared/rocfft_object_wrapper.h"
 #include "hip/hip_runtime_api.h"
 #include <condition_variable>
 #include <cstdio>
@@ -36,6 +38,7 @@
 #include <functional>
 #include <gtest/gtest.h>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <regex>
 #include <sstream>
@@ -295,6 +298,90 @@ TEST(rocfft_UnitTest, zero_length_or_batch)
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
 
+TEST(rocfft_UnitTest, huge_length_or_batch)
+{
+    // check that plan creation returns an error, instead of hanging, with lengths or batch
+    // too large to be transformed.
+
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        const size_t max     = std::numeric_limits<size_t>::max();
+        const size_t top_bit = max / 2 + 1;
+        // smallest power of two whose square does not fit in size_t
+        const size_t root = static_cast<size_t>(1) << (std::numeric_limits<size_t>::digits / 2);
+
+        const struct
+        {
+            size_t rank;
+            size_t lengths[3];
+            size_t number_of_transforms;
+        } unrepresentable_buffer_sizes[] = {{1, {max, 1, 1}, 1},
+                                            {1, {top_bit + 1, 1, 1}, 1},
+                                            {2, {60, max, 1}, max - 3},
+                                            {3, {8, 8, max}, 1},
+                                            {1, {8, 1, 1}, max},
+                                            {2, {root, root, 1}, 1},
+                                            {1, {root, 1, 1}, root}};
+
+        // Bluestein cases with representable I/O buffer sizes (for some types), yet far too large
+        const struct
+        {
+            size_t length;
+            size_t number_of_transforms;
+        } huge_bluestein_sizes[]
+            = {{max / 4096 + 2, 1}, {max / 16 + 2, 1}, {max / 8 + 2, 1}, {37, top_bit / 256}};
+
+        for(const auto transform_type : trans_type_range_full)
+        {
+            for(const auto placement : place_range)
+            {
+                for(const auto precision : precision_range_full)
+                {
+                    SCOPED_TRACE(testing::Message() << fft_enum_to_string(transform_type) << ", "
+                                                    << fft_enum_to_string(placement) << ", "
+                                                    << fft_enum_to_string(precision));
+                    const auto plan_type = rocfft_transform_type_from_fftparams(transform_type);
+                    const auto plan_placement = rocfft_result_placement_from_fftparams(placement);
+                    const auto plan_precision = rocfft_precision_from_fftparams(precision);
+
+                    for(const auto& [rank, lengths, number_of_transforms] :
+                        unrepresentable_buffer_sizes)
+                    {
+                        rocfft_plan_wrapper_t plan;
+                        EXPECT_EQ(plan.alloc_with_err(plan_placement,
+                                                      plan_type,
+                                                      plan_precision,
+                                                      rank,
+                                                      lengths,
+                                                      number_of_transforms,
+                                                      nullptr),
+                                  rocfft_status_invalid_arg_value)
+                            << "rank " << rank << ", lengths " << lengths[0] << " " << lengths[1]
+                            << " " << lengths[2] << ", batch " << number_of_transforms;
+                    }
+
+                    for(const auto& [length, number_of_transforms] : huge_bluestein_sizes)
+                    {
+                        rocfft_plan_wrapper_t plan;
+                        EXPECT_NE(plan.alloc_with_err(plan_placement,
+                                                      plan_type,
+                                                      plan_precision,
+                                                      1,
+                                                      &length,
+                                                      number_of_transforms,
+                                                      nullptr),
+                                  rocfft_status_success)
+                            << "length " << length << ", batch " << number_of_transforms;
+                    }
+                }
+            }
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 TEST(rocfft_UnitTest, nonzero_offsets)
 {
     // check that plan creation does not proceed with non-zero offsets.
@@ -354,8 +441,7 @@ struct LocalCleanup
     std::function<void()> f;
 };
 
-// TODO: move the rocFFT RAII wrappers out of hipFFT's library details into shared/ and use them
-// across tests instead of LocalCleanup
+// TODO: use the rocFFT RAII wrappers of shared/ across tests instead of LocalCleanup
 TEST(rocfft_UnitTest, planar_with_field_on_other_side)
 {
     // planar array types are rejected if a field is set on either side
@@ -424,6 +510,150 @@ TEST(rocfft_UnitTest, planar_with_field_on_other_side)
                       rocfft_status_invalid_array_type)
                 << "transform type " << transform_type << ", input type " << itype
                 << ", output type " << otype;
+        }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+TEST(rocfft_UnitTest, reuse_brick_across_plans)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        const size_t length   = 64;
+        const size_t lower[]  = {0, 0};
+        const size_t upper[]  = {length, 1};
+        const size_t stride[] = {1, length};
+        rocfft_brick brick    = nullptr;
+        LocalCleanup brick_cleanup([&brick]() { rocfft_brick_destroy(brick); });
+        ASSERT_EQ(rocfft_brick_create(
+                      &brick, lower, upper, stride, 2, rocfft_scoped_device::current_device()),
+                  rocfft_status_success);
+
+        const auto create_plan = [&](rocfft_field field, rocfft_precision precision, bool real) {
+            SCOPED_TRACE(testing::Message() << "precision " << precision << ", real " << real);
+            const auto itype
+                = real ? rocfft_array_type_real : rocfft_array_type_complex_interleaved;
+            const auto              otype = real ? rocfft_array_type_hermitian_interleaved : itype;
+            rocfft_plan_description desc  = nullptr;
+            LocalCleanup desc_cleanup([&desc]() { rocfft_plan_description_destroy(desc); });
+            ASSERT_EQ(rocfft_plan_description_create(&desc), rocfft_status_success);
+            ASSERT_EQ(rocfft_plan_description_set_data_layout(
+                          desc, itype, otype, nullptr, nullptr, 0, nullptr, 0, 0, nullptr, 0),
+                      rocfft_status_success);
+            ASSERT_EQ(rocfft_plan_description_add_infield(desc, field), rocfft_status_success);
+
+            rocfft_plan  plan = nullptr;
+            LocalCleanup plan_cleanup([&plan]() { rocfft_plan_destroy(plan); });
+            EXPECT_EQ(rocfft_plan_create(&plan,
+                                         rocfft_placement_notinplace,
+                                         real ? rocfft_transform_type_real_forward
+                                              : rocfft_transform_type_complex_forward,
+                                         precision,
+                                         1,
+                                         &length,
+                                         1,
+                                         desc),
+                      rocfft_status_success);
+        };
+
+        rocfft_field field = nullptr;
+        LocalCleanup field_cleanup([&field]() { rocfft_field_destroy(field); });
+        ASSERT_EQ(rocfft_field_create(&field), rocfft_status_success);
+        ASSERT_EQ(rocfft_field_add_brick(field, brick), rocfft_status_success);
+        for(const auto precision : {rocfft_precision_single, rocfft_precision_double})
+            for(const bool real : {false, true})
+                create_plan(field, precision, real);
+
+        // Add the original brick again after planning, not just its copy in the first field.
+        rocfft_field fresh_field = nullptr;
+        LocalCleanup fresh_field_cleanup([&fresh_field]() { rocfft_field_destroy(fresh_field); });
+        ASSERT_EQ(rocfft_field_create(&fresh_field), rocfft_status_success);
+        ASSERT_EQ(rocfft_field_add_brick(fresh_field, brick), rocfft_status_success);
+        create_plan(fresh_field, rocfft_precision_single, false);
+        create_plan(fresh_field, rocfft_precision_double, true);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+TEST(rocfft_UnitTest, huge_strides)
+{
+    // check that plan creation rejects strides making data span more than its buffer can
+    // address, whether that buffer holds the whole data or a brick of a field.
+
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        const size_t length      = 64;
+        const size_t huge_stride = std::numeric_limits<size_t>::max() / 2;
+
+        for(const auto transform_type : trans_type_range_full)
+        {
+            for(const auto placement : place_range)
+            {
+                for(const auto precision : precision_range_full)
+                {
+                    const auto plan_type = rocfft_transform_type_from_fftparams(transform_type);
+                    const auto plan_placement = rocfft_result_placement_from_fftparams(placement);
+                    const auto plan_precision = rocfft_precision_from_fftparams(precision);
+
+                    for(const bool use_brick : {false, true})
+                    {
+                        SCOPED_TRACE(testing::Message() << fft_enum_to_string(transform_type)
+                                                        << ", " << fft_enum_to_string(placement)
+                                                        << ", " << fft_enum_to_string(precision)
+                                                        << ", use_brick " << use_brick);
+
+                        rocfft_plan_description_wrapper_t desc;
+                        ASSERT_EQ(desc.alloc_with_err(), rocfft_status_success);
+                        // unset array types take the defaults of the transform type
+                        ASSERT_EQ(rocfft_plan_description_set_data_layout(desc,
+                                                                          rocfft_array_type_unset,
+                                                                          rocfft_array_type_unset,
+                                                                          nullptr,
+                                                                          nullptr,
+                                                                          use_brick ? 0 : 1,
+                                                                          use_brick ? nullptr
+                                                                                    : &huge_stride,
+                                                                          0,
+                                                                          0,
+                                                                          nullptr,
+                                                                          0),
+                                  rocfft_status_success);
+
+                        rocfft_field_wrapper_t field;
+                        rocfft_brick_wrapper_t brick;
+                        if(use_brick)
+                        {
+                            // the brick spans the whole input, Hermitian for real inverse transforms
+                            const size_t input_length
+                                = transform_type == fft_transform_type_real_inverse ? length / 2 + 1
+                                                                                    : length;
+                            const size_t lower[]  = {0, 0};
+                            const size_t upper[]  = {input_length, 1};
+                            const size_t stride[] = {huge_stride, 1};
+                            ASSERT_EQ(field.alloc_with_err(), rocfft_status_success);
+                            ASSERT_EQ(brick.alloc_with_err(lower,
+                                                           upper,
+                                                           stride,
+                                                           2,
+                                                           rocfft_scoped_device::current_device()),
+                                      rocfft_status_success);
+                            ASSERT_EQ(rocfft_field_add_brick(field, brick), rocfft_status_success);
+                            ASSERT_EQ(rocfft_plan_description_add_infield(desc, field),
+                                      rocfft_status_success);
+                        }
+
+                        rocfft_plan_wrapper_t plan;
+                        EXPECT_EQ(
+                            plan.alloc_with_err(
+                                plan_placement, plan_type, plan_precision, 1, &length, 1, desc),
+                            rocfft_status_invalid_arg_value);
+                    }
+                }
+            }
         }
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;

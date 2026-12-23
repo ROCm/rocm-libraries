@@ -87,11 +87,13 @@ def _launch_summaries(output: str) -> list[dict[str, str]]:
 
 
 def _field_matches(actual, wanted) -> bool:
-    """wanted is an int to equal or a string ">N" to exceed."""
+    """wanted is an int to equal, a string ">N" to exceed, or any other string to equal."""
     if actual is None:
         return False
-    if isinstance(wanted, str) and wanted.startswith(">"):
-        return int(actual) > int(wanted[1:])
+    if isinstance(wanted, str):
+        if wanted.startswith(">"):
+            return int(actual) > int(wanted[1:])
+        return actual == wanted
     return int(actual) == int(wanted)
 
 

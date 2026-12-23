@@ -206,25 +206,50 @@ What changes when a call is forwarded
   errors.
 * **Some calls are declined.** MIOpen doesn't pass these convolution calls to hipDNN, so they fail:
 
-  * grouped or transposed convolution
+  * grouped convolution whose channel counts don't fit the group count
   * vectorized tensor layouts
-  * dimensions or strides above ``INT_MAX``
+  * tensors with a cast type (``miopenSetTensorCastType``)
+  * dimensions or strides above ``INT_MAX``. This is a current limit: MIOpen has no public 64-bit
+    tensor getter, and some solvers behind hipDNN fail at that size. Run such problems with
+    forwarding off, or add the function to ``MIOPEN_DISABLE_HIPDNN_FOR``.
   * anything other than 2D and 3D convolution
   * data types that hipDNN has no convolution for
-  * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC``,
-    ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
+  * a non-default ``MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL`` or
+    ``MIOPEN_CONVOLUTION_ATTRIB_FP8_ROUNDING_MODE``
   * ``alpha`` other than 1 or ``beta`` other than 0
 
-  ``miopenConvolutionBiasActivationForward`` also fails for ``alpha1`` other than 1, ``alpha2``
-  other than 0, and any activation other than ReLU. For the batch normalization calls that are
-  declined, see :ref:`hipdnn-forwarding-batchnorm`.
+  ``miopenConvolutionBiasActivationForward`` also fails for transposed convolution, ``alpha1``
+  other than 1, ``alpha2`` other than 0, and any activation other than ReLU. A grouped call to it
+  works only where a MIOpen fused solver handles groups (the Composable Kernel ones); elsewhere
+  it fails with no engine.
+
+  A plain grouped convolution (forward, backward data or backward weights) on tensors that aren't
+  tightly packed also fails. So does one whose tensor has non-standard strides, even on a
+  dimension of size 1, such as a batch-1 slice of a wider tensor. The call reaches hipDNN, and the
+  MIOpen provider declines it.
+
+  For the batch normalization calls that are declined, see :ref:`hipdnn-forwarding-batchnorm`.
 * **The algorithm argument is ignored.** hipDNN picks its own algorithm.
-* **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
-  with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
-  workspace you pass is too small. The batch normalization functions have no workspace argument,
-  so every forwarded batch normalization call that needs memory uses this buffer. That memory
-  doesn't come from the allocator set with ``miopenSetAllocator``, and it doesn't work with HIP
-  stream capture.
+* **Deterministic convolution.** A non-default ``MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC`` asks
+  hipDNN to exclude nondeterministic engines. If no deterministic engine can serve the problem,
+  the call fails with ``miopenStatusUnsupportedOp``.
+* **TF32 math type.** Setting ``MIOPEN_CONVOLUTION_ATTRIB_MATH_TYPE`` to ``miopenMathDefault``
+  is accepted, but forwarded calls still run in full precision without TF32.
+* **Workspace.** Convolution workspace-size, Find, solution, and Immediate calls stay in MIOpen.
+  When a forwarded convolution needs more workspace than the caller passed (or none was passed),
+  MIOpen prints a one-time warning naming both sizes (unless ``MIOPEN_LOG_LEVEL`` hides errors)
+  and runs on a handle-owned buffer allocated with ``hipMalloc`` and kept until ``miopenDestroy``.
+  Batch normalization functions have no workspace argument, so every forwarded batch normalization
+  call that needs scratch uses that handle-owned buffer without warning. That memory does not come
+  from the allocator set with ``miopenSetAllocator``.
+* **HIP graph capture.** Run a warm-up call for every handle and shape before calling
+  ``hipStreamBeginCapture`` (including any call that uses the handle-owned workspace or batch
+  normalization scratch). Cold handles, uncached plans, un-warmed engines without native
+  graph-capture support, and workspace growth during capture fail with
+  ``miopenStatusUnsupportedOp`` instead of invalidating the capture. Handle-owned buffers used in a
+  captured graph are kept alive until ``miopenDestroy`` even if a later call grows the buffer.
+  Ensure any earlier eager work on the handle completes before replaying a captured graph, and do
+  not replay two captured graphs created on the same handle concurrently on different streams.
 * **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
   do, whichever GPU is current when you make the call. This holds for a handle with no stream or
   on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other

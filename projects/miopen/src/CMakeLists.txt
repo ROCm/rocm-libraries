@@ -453,6 +453,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         ${GPU_GENERAL_TENSOR_REORDER_KERNEL_HIP_INCLUDE}
         kernels/vector_types.hpp
         kernels/static_unroll.hpp
+        kernels/MIOpenRNNBiasReduction.hpp
         kernels/activation_functions.hpp
         kernels/batchnorm_functions.hpp
         kernels/bnorm_spatial_activation_functions.hpp
@@ -667,6 +668,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/MIOpenConvFwd_LxL_11.cpp
 
         kernels/MIOpenConvFFT.cpp
+        kernels/MIOpenRNNBiasReduction.cpp
         kernels/MIOpenRNNHiddenStateUpdate.cpp
         kernels/MIOpenRNNFusedInference.cpp
         kernels/bugzilla_34765_detect.s
@@ -980,6 +982,9 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
             "$<$<COMPILE_LANGUAGE:CXX>:SHELL:${_miopen_force_include} \"${PROJECT_SOURCE_DIR}/src/private/miopen_private_rename.h\">")
     endfunction()
     miopen_apply_private_rename(${_MIOPEN_IMPL_TARGET})
+
+    target_sources(${_MIOPEN_IMPL_TARGET} PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/private_accessors.cpp)
 
     # Public wrapper library. src/private/wrapper_passthrough.cpp (generated from
     # <miopen/miopen.h> and <miopen/miopen_internal.h> by

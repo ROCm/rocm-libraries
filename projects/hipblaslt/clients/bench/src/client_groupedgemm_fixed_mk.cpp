@@ -307,9 +307,9 @@ static int parse_arguments(int                          argc,
                         std::cerr << "Invalid initialization type: " << initializationStr << '\n';
                         return EXIT_FAILURE;
                     }
-                    // initialize_a_b_c_bias has no maf1_0 or maf2_0 fill; reject instead of
-                    // leaving buffers unfilled.
-                    if(*parsed == hipblaslt_initialization::maf1_0
+                    // These fills are implemented by the main matmul client.
+                    if(*parsed == hipblaslt_initialization::inf_neg_inf
+                       || *parsed == hipblaslt_initialization::maf1_0
                        || *parsed == hipblaslt_initialization::maf2_0
                        || *parsed == hipblaslt_initialization::maf2_0_unit_scale)
                     {
