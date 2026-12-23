@@ -889,10 +889,6 @@ protected:
             {
                 ptr_list.push_back(mem_ptr);
             }
-            else
-            {
-                throw(std::bad_alloc{});
-            }
 
             return mem_ptr;
         }
@@ -912,10 +908,6 @@ protected:
                 ptr_list.push_back(mem_ptr);
                 auto num_bytes = n * sizeof(T);
                 [[maybe_unused]] auto volatile mptr = memcpy(mem_ptr, src, num_bytes);
-            }
-            else
-            {
-                throw(std::bad_alloc{});
             }
 
             return mem_ptr;
