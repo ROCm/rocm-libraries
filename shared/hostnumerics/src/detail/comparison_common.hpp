@@ -168,12 +168,9 @@ void forEachSelectedRun(const Layout& observedLayout, const Layout& expectedLayo
     if (observedLayout.shape() != expectedLayout.shape())
         throw std::runtime_error("Comparison offset traversal shape mismatch.");
     const Shape& shape = observedLayout.shape();
-    const size_t count = invocation.selection.size();
-    if (count == 0) return;
-    if (const auto start = invocation.selection.contiguousStart()) {
-        forEachLayoutOffsetPairRunRange(observedLayout, expectedLayout,
-                                        invocation.selection.order(), *start, *start + count,
-                                        std::forward<Function>(function));
+    if (const auto* range = invocation.selection.asRange()) {
+        forEachOffsetPairRun(observedLayout, expectedLayout, invocation.selection.order(), *range,
+                             std::forward<Function>(function));
         return;
     }
     invocation.selection.forEachCoordinate(

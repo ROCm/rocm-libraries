@@ -146,20 +146,22 @@ TEST(PreparedIteration, PublicAccessChecksAndValueReturningConversion) {
 
 TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
     const Layout layout(Shape{SIZE_MAX}, {0}, 0);
-    size_t calls = 0;
-    detail::forEachLayoutOffsetPairRunRange(
-        layout, layout, Permutation{0}, SIZE_MAX - 2, SIZE_MAX,
-        [&](const detail::OffsetPairRun& run) {
-            run.forEach([&](size_t index, ptrdiff_t first, ptrdiff_t second) {
-                EXPECT_EQ(index, SIZE_MAX - 2 + calls);
-                EXPECT_EQ(first, 0);
-                EXPECT_EQ(second, 0);
-                ++calls;
+    for (auto range :
+         {IndexRange(SIZE_MAX - 2, SIZE_MAX, 1), IndexRange(1, SIZE_MAX, SIZE_MAX / 2 + 1)}) {
+        size_t calls = 0;
+        detail::forEachOffsetPairRun(
+            layout, layout, Permutation{0}, range, [&](const detail::OffsetPairRun& run) {
+                run.forEach([&](size_t index, ptrdiff_t first, ptrdiff_t second) {
+                    EXPECT_EQ(index, range.start() + calls * range.stride());
+                    EXPECT_EQ(first, 0);
+                    EXPECT_EQ(second, 0);
+                    ++calls;
+                });
             });
-        });
-    EXPECT_EQ(calls, 2);
-    EXPECT_THROW(detail::forEachLayoutOffsetPairRunRange(layout, layout, Permutation{}, 0, 0,
-                                                         [](const detail::OffsetPairRun&) {}),
+        EXPECT_EQ(calls, 2);
+    }
+    EXPECT_THROW(detail::forEachOffsetPairRun(layout, layout, Permutation{}, IndexRange::all(0),
+                                              [](const detail::OffsetPairRun&) {}),
                  std::runtime_error);
 }
 
