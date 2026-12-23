@@ -121,10 +121,10 @@ namespace
         // unset CI CP R  HI HP
         {I, I, I, I, I, I}, // unset
         {I, Y, I, S, Y, I}, // CI
-        {I, I, Y, N, I, Y}, // CP
-        {I, S, N, Y, S, N}, // R
+        {I, I, Y, S, I, Y}, // CP
+        {I, S, S, Y, S, S}, // R
         {I, Y, I, S, Y, I}, // HI
-        {I, I, Y, N, I, Y}, // HP
+        {I, I, Y, S, I, Y}, // HP
     };
 
     template <typename F>

@@ -169,18 +169,20 @@ void TreeNode::set_array_type_and_offsets(io_data_label                io,
                                           rocfft_array_type            type,
                                           const std::array<size_t, 2>& offsets)
 {
-    mutable_layout_for(io).set_array_type_and_offsets(type, offsets);
+    auto& layout  = mutable_layout_for(io);
+    auto  updated = layout;
+    updated.set_offsets({0, 0});
+    updated.set_array_type(type);
+    updated.set_offsets(offsets);
+    layout = std::move(updated);
 }
 
 void TreeNode::set_array_type(io_data_label io, rocfft_array_type type)
 {
     auto&      layout = mutable_layout_for(io);
-    const auto first
-        = layout.get_offset(layout.num_planes() == 2 ? data_part::REAL : data_part::ALL);
-    const auto second = array_type_is_planar(type) && layout.num_planes() == 2
-                            ? layout.get_offset(data_part::IMAGINARY)
-                            : 0;
-    layout.set_array_type_and_offsets(type, {first, second});
+    const auto first  = layout.offsets[0];
+    const auto second = array_type_is_planar(type) ? layout.offsets[1] : 0;
+    set_array_type_and_offsets(io, type, {first, second});
 }
 
 data_set_t TreeNode::execution_layout_for(io_data_label io) const
@@ -574,14 +576,12 @@ void LeafNode::BuildKernelView()
             const auto source_axis = inner_batch_layout && axis >= 1 ? 3 - axis : axis;
             layout[axis] = {0, source.axis_span(source_axis), source.axis_stride(source_axis)};
         }
+        layout.set_array_type(source.get_array_type());
+        layout.set_precision(source.get_precision());
         return layout;
     };
     std::array layouts{project(input_layout()), project(output_layout())};
     auto& [in, out] = layouts;
-    in.set_array_type(inArrayType);
-    in.set_precision(precision);
-    out.set_array_type(outArrayType);
-    out.set_precision(precision);
     if(batch_rank > 1)
     {
         const bool packed = legacyOutputOrder != OutputAxisOrder::IDENTITY;

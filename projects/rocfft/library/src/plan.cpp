@@ -1544,7 +1544,7 @@ std::vector<size_t>
     const auto  input_buffers   = GatherUserBuffers(BufferPtr::user_input, input_bricks);
     const auto  input_elem_size = element_size(precision, desc.input_layout.get_array_type());
     // data layout to be observed by the final results of the data-gathering steps
-    const auto single_dev_input_layout = exec_plan_metadata.data_set_on(io_data_label::INPUT);
+    const auto single_dev_input_layout = exec_plan_metadata.layout_for(io_data_label::INPUT);
 
     // Load ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the first thing that
@@ -1700,7 +1700,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         output_bricks);
     const auto output_elem_size = element_size(precision, desc.output_layout.get_array_type());
     // data layout of the results to be scattered
-    const auto single_dev_output_layout = exec_plan_metadata.data_set_on(io_data_label::OUTPUT);
+    const auto single_dev_output_layout = exec_plan_metadata.layout_for(io_data_label::OUTPUT);
 
     // Store ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the last thing that

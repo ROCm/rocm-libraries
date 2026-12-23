@@ -2543,8 +2543,8 @@ TEST_F(data_set_test, inbuffer_reset_requires_identical_bounds)
     EXPECT_TRUE(layout.same_logical_range(replacement));
     EXPECT_EQ(layout.strides_and_distances(), replacement.strides_and_distances());
     EXPECT_EQ(layout.get_precision(), rocfft_precision_single);
-    EXPECT_EQ(layout.get_offset(data_part::REAL), 3);
-    EXPECT_EQ(layout.get_offset(data_part::IMAGINARY), 11);
+    EXPECT_EQ(layout.get_offset(data_part::REAL), 3u);
+    EXPECT_EQ(layout.get_offset(data_part::IMAGINARY), 11u);
 
     const data_set_t shifted({1, 3, 0}, {5, 6, 2}, {1, 12, 81}, 2);
     EXPECT_THROW(layout.reset_inbuffer(shifted), std::invalid_argument);
