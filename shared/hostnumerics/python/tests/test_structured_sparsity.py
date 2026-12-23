@@ -103,63 +103,105 @@ class StructuredSparsityTests(unittest.TestCase):  # noqa: F405
                     hv.decode_to_numpy(metadata),
                 )
 
-    def test_structured_sparsity_random_is_deterministic_and_self_consistent(self):
-        values = np.arange(1, 65, dtype=np.float32).reshape(4, 16)
-        pattern = hv.StructuredSparsityPattern(
-            axis=1,
-            group_size=4,
-            retained_elements=2,
-            selection=hv.RandomStructuredSparsitySelection(0x12345678),
-            index_order=hv.Permutation([0, 1]),
-        )
+    def test_random_groups_follow_the_seed_and_slice_order(self):
+        from itertools import combinations
 
-        first = hv.apply_structured_sparsity(
-            hv.copy_from_numpy(values, layout="compact"), pattern, True
-        )
-        second = hv.apply_structured_sparsity(
-            hv.copy_from_numpy(values, layout="compact"), pattern, True
-        )
-        np.testing.assert_array_equal(
-            hv.decode_to_numpy(first.pruned),
-            hv.decode_to_numpy(second.pruned),
-        )
-        np.testing.assert_array_equal(
-            hv.decode_to_numpy(first.compressed),
-            hv.decode_to_numpy(second.compressed),
-        )
-        np.testing.assert_array_equal(
-            hv.decode_to_numpy(first.retained_indices),
-            hv.decode_to_numpy(second.retained_indices),
-        )
-
-        pruned = hv.decode_to_numpy(first.pruned)
-        compressed = hv.decode_to_numpy(first.compressed)
-        retained_indices = hv.decode_to_numpy(first.retained_indices)
-        metadata = hv.decode_to_numpy(first.two_of_four_metadata)
-        observed_position_sets = set()
-        for row in range(values.shape[0]):
-            for group in range(values.shape[1] // 4):
-                positions = retained_indices[row, group * 2 : (group + 1) * 2]
-                self.assertLess(positions[0], positions[1])
-                observed_position_sets.add(tuple(int(x) for x in positions))
-                expected_group = np.zeros(4, dtype=np.float32)
-                for retained_index, position in enumerate(positions):
-                    expected_group[position] = values[row, group * 4 + position]
-                    self.assertEqual(
-                        compressed[row, group * 2 + retained_index],
-                        values[row, group * 4 + position],
-                    )
+        for width, keep, dtype, bits in (
+            (4, 2, hv.ScalarType.UInt8, 8),
+            (4, 2, hv.ScalarType.UInt4, 4),
+            (7, 3, hv.ScalarType.Float6E3M2, 6),
+        ):
+            with self.subTest(width=width, dtype=dtype):
+                # Axis 0 varies fastest across slices. The last group has no
+                # partner for its high metadata nibble.
+                groups = 19
+                shape = (2, groups * width, 3)
+                codes = np.arange(math.prod(shape)) % (1 << bits)
+                tensor = hv.Tensor.from_storage(
+                    dtype,
+                    hv.Layout(hv.Shape(list(shape)), [3 * groups * width, 3, 1], 0),
+                    pack_little_endian(codes.tolist(), bits),
+                )
+                seed = 0x5350415253453234
+                pattern = hv.StructuredSparsityPattern(
+                    axis=1,
+                    group_size=width,
+                    retained_elements=keep,
+                    selection=hv.RandomStructuredSparsitySelection(seed),
+                    index_order=hv.Permutation([2, 1, 0]),
+                )
+                result = hv.apply_structured_sparsity(tensor, pattern, width == 4)
+                repeat = hv.apply_structured_sparsity(tensor, pattern, width == 4)
+                self.assertEqual(repeat.pruned.storage, result.pruned.storage)
+                self.assertEqual(repeat.compressed.storage, result.compressed.storage)
+                self.assertEqual(
+                    repeat.retained_indices.storage, result.retained_indices.storage
+                )
+                # Increasing bit masks independently define the position-set order.
+                sets = sorted(
+                    combinations(range(width), keep),
+                    key=lambda positions: sum(1 << i for i in positions),
+                )
+                values = codes.reshape(shape)
+                pruned = np.zeros_like(values)
+                indices = np.empty((2, keep * groups, 3), dtype=np.uint8)
+                compressed = np.empty_like(indices)
+                metadata = np.zeros((2, (groups + 1) // 2, 3), dtype=np.uint8)
+                for batch, row, group in np.ndindex(3, 2, groups):
+                    index = (2 * batch + row) * groups + group
+                    positions = sets[counter_random(seed, 0, index) % len(sets)]
+                    source = group * width + np.array(positions)
+                    dest = slice(group * keep, (group + 1) * keep)
+                    indices[row, dest, batch] = positions
+                    compressed[row, dest, batch] = values[row, source, batch]
+                    pruned[row, source, batch] = values[row, source, batch]
+                    if width == 4:
+                        nibble = positions[0] | (positions[1] << 2)
+                        metadata[row, group // 2, batch] |= nibble << (4 * (group % 2))
                 np.testing.assert_array_equal(
-                    pruned[row, group * 4 : (group + 1) * 4],
-                    expected_group,
+                    hv.decode_to_numpy(result.retained_indices), indices
                 )
-                nibble = int(positions[0]) | (int(positions[1]) << 2)
-                metadata_byte = metadata[row, group // 2]
-                observed_nibble = (
-                    metadata_byte & 0xF if group % 2 == 0 else metadata_byte >> 4
-                )
-                self.assertEqual(observed_nibble, nibble)
-        self.assertGreater(len(observed_position_sets), 1)
+                for output, expected in (
+                    (result.pruned, pruned),
+                    (result.compressed, compressed),
+                ):
+                    self.assertEqual(
+                        output.storage,
+                        pack_little_endian(expected.ravel().tolist(), bits),
+                    )
+                if width == 4:
+                    self.assertEqual(
+                        result.two_of_four_metadata.storage, metadata.tobytes()
+                    )
+                else:
+                    self.assertIsNone(result.two_of_four_metadata)
+
+    def test_random_selection_with_over_a_billion_possible_sets(self):
+        # The rank can be reconstructed without materializing all C(33,16) sets.
+        values = np.arange(33, dtype=np.uint8)
+        pattern = hv.StructuredSparsityPattern(
+            axis=0,
+            group_size=33,
+            retained_elements=16,
+            selection=hv.RandomStructuredSparsitySelection(0),
+            index_order=hv.Permutation([0]),
+        )
+        result = hv.apply_structured_sparsity(
+            hv.copy_from_numpy(values, layout="compact"), pattern, False
+        )
+        positions = hv.decode_to_numpy(result.retained_indices).tolist()
+        self.assertEqual(positions, sorted(set(positions)))
+        rank = sum(math.comb(p, i + 1) for i, p in enumerate(positions))
+        self.assertEqual(rank, counter_random(0, 0, 0) % math.comb(33, 16))
+        np.testing.assert_array_equal(hv.decode_to_numpy(result.compressed), positions)
+        pattern.group_size = 34
+        pattern.retained_elements = 17
+        with self.assertRaisesRegex(RuntimeError, "too many retained-position sets"):
+            hv.apply_structured_sparsity(
+                hv.copy_from_numpy(np.arange(34, dtype=np.uint8), layout="compact"),
+                pattern,
+                False,
+            )
 
     def test_structured_sparsity_handles_strided_input_and_packed_values(self):
         storage = np.full(20, -99.0, dtype=np.float32)
