@@ -1,16 +1,54 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <variant>
 
 #include <roc/hostnumerics/storage_size.hpp>
 
+#include "detail/layout_analysis.hpp"
+
 namespace roc::hostnumerics {
+bool detail::hasProvablyDistinctElementOffsets(const Layout& layout) noexcept {
+    if (layout.shape().elementCount() == 0) return true;
+
+    // Every non-singleton axis at least doubles the nonempty element count,
+    // which Shape guarantees fits in size_t. Rank itself can be arbitrarily large.
+    struct Dimension {
+        uint64_t stride;
+        size_t extent;
+    };
+    std::array<Dimension, std::numeric_limits<size_t>::digits> dimensions;
+    size_t count = 0;
+    for (size_t dimension = 0; dimension < layout.shape().rank(); ++dimension) {
+        const size_t extent = layout.shape()[dimension];
+        if (extent <= 1) continue;
+
+        const uint64_t stride = strideMagnitude(layout.strides()[dimension]);
+        if (stride == 0) return false;
+        dimensions[count++] = {stride, extent};
+    }
+    auto active = std::span(dimensions).first(count);
+    std::ranges::sort(active, {}, &Dimension::stride);
+
+    uint64_t addressedSpan = 1;
+    for (const auto& [stride, extent] : active) {
+        if (stride < addressedSpan) return false;
+        const uint64_t additionalExtent = static_cast<uint64_t>(extent - 1);
+        if (additionalExtent > (std::numeric_limits<uint64_t>::max() - addressedSpan) / stride)
+            return false;
+        addressedSpan += additionalExtent * stride;
+    }
+    return true;
+}
+
 detail::Expected<size_t, detail::StorageFailure> detail::getStorageBytesForLayout(
     ScalarType type, const Layout& layout) noexcept {
     if (!isConcreteScalarType(type)) {

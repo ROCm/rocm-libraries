@@ -4,10 +4,13 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <optional>
+#include <vector>
 
 #include "../src/detail/gemm_invocation.hpp"
+#include "../src/detail/layout_analysis.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -56,13 +59,28 @@ void operator delete(void* memory, const std::nothrow_t&) noexcept {
     std::free(memory);
 }
 
-TEST(GemmResourceFailure, ValidationFailurePropagatesInsteadOfBecomingUnsupported) {
+TEST(GemmResourceFailure, BoundDenseSupportQueriesDoNotAllocate) {
     using namespace roc::hostnumerics;
     const detail::GemmInvocation request(
         Tensor(ScalarType::Float32, Shape{2, 2}), Tensor(ScalarType::Float32, Shape{2, 2}),
         Tensor(ScalarType::Float32, Shape{2, 2}), MatmulOptions{ScalarType::Float32},
         IndexRange::all(4), LastDimensionFastest{});
-    EXPECT_TRUE(detail::queryGemmSupport(request, GemmBackend::Blocked));
+    withAllocationFailure([&] {
+        EXPECT_TRUE(detail::queryGemmSupport(request, GemmBackend::Blocked));
+#ifdef HOSTNUMERICS_TEST_BLAS
+        EXPECT_TRUE(detail::queryBlasGemmSupport(request, GemmBackend::Blas));
+#endif
+    });
+}
+
+TEST(GemmResourceFailure, ValidationFailurePropagatesInsteadOfBecomingUnsupported) {
+    using namespace roc::hostnumerics;
+    // The K mismatch needs a diagnostic. A failure to construct it must reach the caller.
+    const detail::GemmInvocation request(
+        Tensor(ScalarType::Float32, Shape{2, 3}), Tensor(ScalarType::Float32, Shape{2, 2}),
+        Tensor(ScalarType::Float32, Shape{2, 2}), MatmulOptions{ScalarType::Float32},
+        IndexRange::all(4), LastDimensionFastest{});
+    EXPECT_FALSE(detail::queryGemmSupport(request, GemmBackend::Blocked));
     EXPECT_THROW(withAllocationFailure(
                      [&] { (void)detail::queryGemmSupport(request, GemmBackend::Blocked); }),
                  std::bad_alloc);
@@ -99,6 +117,24 @@ TEST(GemmResourceFailure, ConvertingOneOperandNeedsNoOutputBuffer) {
     EXPECT_EQ(d.loadAs<float>({0, 0}, test::truncateAndWrap), 6.0f);
 }
 #endif
+
+TEST(GemmResourceFailure, DistinctOffsetsIgnoreAnyNumberOfSingletonAxes) {
+    using namespace roc::hostnumerics;
+    constexpr auto bits = std::numeric_limits<size_t>::digits;
+    std::vector<size_t> extents(2 * bits, 1);
+    std::vector<ptrdiff_t> strides(extents.size());
+    for (int axis = 0; axis < bits - 1; ++axis) {
+        extents[2 * axis] = 2;
+        strides[2 * axis] = ptrdiff_t{1} << (bits - 2 - axis);
+    }
+    const Layout unique(Shape(extents), strides, 0);
+    strides[0] = 1;
+    const Layout duplicate(Shape(extents), strides, 0);
+    withAllocationFailure([&] {
+        EXPECT_TRUE(detail::hasProvablyDistinctElementOffsets(unique));
+        EXPECT_FALSE(detail::hasProvablyDistinctElementOffsets(duplicate));
+    });
+}
 
 TEST(GemmResourceFailure, CheckedGeometryDoesNotAllocateButOwningFactoriesCan) {
     using namespace roc::hostnumerics;
