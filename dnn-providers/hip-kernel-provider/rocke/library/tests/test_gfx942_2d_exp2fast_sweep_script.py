@@ -306,7 +306,21 @@ def test_analyze_needs_isa_input_and_covers_every_timed_shape(sweep):
         sweep.analyze_results([attempt], _BODIES, {})
 
 
-def test_attempts_from_different_compilers_are_refused(sweep):
+def test_attempts_from_different_compilers_or_code_objects_are_refused(sweep, lists):
+    """``analyze`` pools the attempts of a shape id, so attempts of two compilers, or
+    of two exports (or a re-exported cache) of one shape, must not pool; a record
+    without the code-object digests cannot be told apart."""
+    sh = _adopted_shapes(sweep, lists, 1)[0]
+    same_objects = [("r0", _record(sh)), ("r1", _record(sh))]
+    assert sweep.shape_row(sh["id"], same_objects)["attempts"] == 2
+    other_objects = [("r0", _record(sh)), ("r1", _record(sh, sha="1"))]
+    with pytest.raises(ValueError, match="different code objects"):
+        sweep.shape_row(sh["id"], other_objects)
+    bare = _record(sh)
+    del bare["sha256_B"]
+    with pytest.raises(ValueError, match="r1 records no sha256_B"):
+        sweep.shape_row(sh["id"], [("r0", _record(sh)), ("r1", bare)])
+
     other = {**_COMPILER, "comgr_path": "/host/lib/libamd_comgr.so"}
     same = {"attempt": 0, "compiler": _COMPILER, "export_compiler": _COMPILER}
     sweep.check_compilers([same, {**same, "attempt": 1}])
@@ -356,7 +370,7 @@ def _samples(rounds=6, a=2.0, ap=2.0, b=1.0):
     ]
 
 
-def _record(sh, *, pre_ok=True, post_ok=True, bitwise=True, samples=None):
+def _record(sh, *, pre_ok=True, post_ok=True, bitwise=True, samples=None, sha="0"):
     arms = ("A", "Ap", "B")
     return {
         "cohort": sh["body"],
@@ -365,6 +379,8 @@ def _record(sh, *, pre_ok=True, post_ok=True, bitwise=True, samples=None):
         "stage": sh["stage"],
         "backend": "llvm",
         "kernel_A": sh["kernel"],
+        "sha256_A": f"a{sha}" * 8,
+        "sha256_B": f"b{sha}" * 8,
         "A_eq_B_bitwise": bitwise,
         "pre": {k: {"ok": pre_ok} for k in arms},
         "post": {k: {"ok": post_ok} for k in arms},

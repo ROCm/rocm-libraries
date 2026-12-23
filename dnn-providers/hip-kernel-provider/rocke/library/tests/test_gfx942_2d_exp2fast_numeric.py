@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
 
@@ -36,6 +35,7 @@ from ._exp2fast_numeric import (
     check_within_ulp_floor,
     contract_inputs,
     run_exp_pair,
+    scenario,
 )
 
 pytestmark = pytest.mark.gpu
@@ -83,27 +83,12 @@ def test_the_contract_launch_copies_any_view_of_its_input():
 # ---------------------------------------------------------------------------
 
 
-def _scenario(name, *, hq=32, hkv=8, d=128, bs=16, dtype="bf16", seq_lens, **kw):
-    pages = sum(-(-kv // bs) for _, kv in seq_lens)
-    return Scenario(
-        name=name,
-        seq_lens=seq_lens,
-        num_query_heads=hq,
-        num_kv_heads=hkv,
-        head_size=d,
-        block_size=bs,
-        dtype=dtype,
-        num_blocks=pages + 8,
-        **kw,
-    )
-
-
 def _cases():
     out = []
     for dtype in ("bf16", "fp16"):
         out += [
             # Flash: the wide transposed body (K/V ring on fp16) at head size 128.
-            _scenario(
+            scenario(
                 f"d128-gqa-flash-{dtype}",
                 bs=64,
                 seq_lens=[(1024, 1024)],
@@ -111,20 +96,20 @@ def _cases():
             ),
             # Short prefill: the narrow register-P body in bf16; in fp16 the same
             # shape resolves the K/V ring (wide transposed) body.
-            _scenario(
+            scenario(
                 f"d128-mha-narrow-{dtype}",
                 hq=8,
                 hkv=8,
                 seq_lens=[(512, 512)],
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-ragged-{dtype}",
                 seq_lens=[(37, 37), (300, 812), (1, 900)],
                 dtype=dtype,
             ),
             # Head size 64 flash (K/V ring), and the narrow num_warps=4 window body.
-            _scenario(
+            scenario(
                 f"d64-flash-{dtype}",
                 hq=64,
                 d=64,
@@ -132,7 +117,7 @@ def _cases():
                 seq_lens=[(1024, 1024)] * 4,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d64-window-sinks-{dtype}",
                 hq=64,
                 d=64,
@@ -141,19 +126,19 @@ def _cases():
                 use_sinks=True,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-softcap-{dtype}",
                 seq_lens=[(512, 512)],
                 softcap=30.0,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-alibi-{dtype}",
                 seq_lens=[(512, 512)],
                 use_alibi=True,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-qq-bias-{dtype}",
                 seq_lens=[(256, 256)],
                 use_qq_bias=True,
@@ -161,13 +146,13 @@ def _cases():
                 dtype=dtype,
             ),
             # Rows with no visible key (bottom-right causal, q_len > kv_len).
-            _scenario(
+            scenario(
                 f"d128-keyless-rows-{dtype}",
                 seq_lens=[(5, 3), (64, 64)],
                 dtype=dtype,
             ),
             # One-token decode served by the 2D kernel at block size 64.
-            _scenario(
+            scenario(
                 f"decode-d64-{dtype}",
                 hq=64,
                 d=64,
@@ -175,7 +160,7 @@ def _cases():
                 seq_lens=[(1, 256)] * 64,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"decode-d128-{dtype}",
                 bs=64,
                 seq_lens=[(1, 256)] * 64,
@@ -184,7 +169,7 @@ def _cases():
         ]
     out += [
         # fp16 head size 128 at block size 64 on the K/V ring (group size 5).
-        _scenario(
+        scenario(
             "d128-flash-ring-fp16",
             hq=40,
             bs=64,
@@ -192,7 +177,7 @@ def _cases():
             dtype="fp16",
         ),
         # fp16 head size 256, the narrow one-wave body.
-        _scenario(
+        scenario(
             "d256-narrow-fp16",
             hq=16,
             hkv=2,
@@ -218,7 +203,7 @@ def _stress_cases():
     for dtype in ("bf16", "fp16"):
         out += [
             (
-                _scenario(
+                scenario(
                     f"alibi-long-{dtype}",
                     seq_lens=[(2048, 2048)],
                     use_alibi=True,
@@ -227,11 +212,11 @@ def _stress_cases():
                 1.0,
             ),
             (
-                _scenario(f"wide-logits-{dtype}", seq_lens=[(512, 512)], dtype=dtype),
+                scenario(f"wide-logits-{dtype}", seq_lens=[(512, 512)], dtype=dtype),
                 32.0,
             ),
             (
-                _scenario(
+                scenario(
                     f"wide-logits-softcap-{dtype}",
                     seq_lens=[(512, 512)],
                     softcap=50.0,
@@ -242,7 +227,7 @@ def _stress_cases():
             # Logits wide enough to drive arguments below -126 through the K/V
             # ring at head size 64, whose P and alpha run through the 32x32 layout.
             (
-                _scenario(
+                scenario(
                     f"wide-logits-ring-d64-{dtype}",
                     hq=64,
                     d=64,
@@ -253,7 +238,7 @@ def _stress_cases():
                 32.0,
             ),
             (
-                _scenario(
+                scenario(
                     f"window-masked-tiles-{dtype}",
                     hq=64,
                     d=64,
@@ -268,7 +253,7 @@ def _stress_cases():
     # The same through the fp16 head size 128 ring (group size 5).
     out.append(
         (
-            _scenario(
+            scenario(
                 "wide-logits-ring-d128-fp16",
                 hq=40,
                 bs=64,
@@ -296,11 +281,11 @@ def test_knob_on_stress_within_one_ulp(monkeypatch, scenario, query_scale):
 def _large_v_scenarios():
     return [
         # head size 64 flash body (block size 32)
-        _scenario("d64-flash", hq=64, d=64, bs=32, seq_lens=[(512, 512)]),
+        scenario("d64-flash", hq=64, d=64, bs=32, seq_lens=[(512, 512)]),
         # head size 128 GQA body
-        _scenario("d128-gqa", seq_lens=[(512, 512)]),
+        scenario("d128-gqa", seq_lens=[(512, 512)]),
         # register-resident P, one-token decode at block size 64
-        _scenario("d64-decode", hq=64, d=64, bs=64, seq_lens=[(1, 256)]),
+        scenario("d64-decode", hq=64, d=64, bs=64, seq_lens=[(1, 256)]),
     ]
 
 
