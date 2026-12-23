@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -196,6 +197,49 @@ TEST(HostUnitMatmulValidation, smoke_NormOnlyPreservesNonFiniteConsistencyCheck)
     const float nan             = std::numeric_limits<float>::quiet_NaN();
     mismatching.outputs.front() = scalarComparison(nan, nan);
     EXPECT_FALSE(validateMatmulOutputs(search, std::span(&mismatching, 1)).passed);
+}
+
+TEST(HostUnitMatmulValidation, smoke_NormKeepsFiniteErrorAndEarlierSpecialValueFailure)
+{
+    using namespace hipblaslt::hostnumerics;
+    using roc::hostnumerics::ScalarType;
+
+    // The other entry in the first batch changes from 2 to 3. Its error is 1/2
+    // after excluding the matching non-finite pair. The last batch is exact.
+    BatchedOutputs outputs(ScalarType::Float32, 1, 2, 2);
+    outputs.observed.storeFrom({0, 1, 0}, 3.0, truncateAndWrap);
+    for(bool nan : {false, true})
+    {
+        const double value = nan ? std::numeric_limits<double>::quiet_NaN()
+                                 : std::numeric_limits<double>::infinity();
+        outputs.expected.storeFrom({0, 0, 0}, value, truncateAndWrap);
+        outputs.observed.storeFrom({0, 0, 0}, value, truncateAndWrap);
+        MatmulValidationCase testCase;
+        testCase.outputs.emplace_back(outputs.expected, outputs.observed);
+        for(bool search : {false, true})
+        {
+            SCOPED_TRACE(::testing::Message() << "nan=" << nan << " search=" << search);
+            const auto summary = validateMatmulOutputs(
+                {.compareNorm = true, .searchAllClose = search}, std::span(&testCase, 1));
+            EXPECT_EQ(summary.passed, !nan);
+            EXPECT_DOUBLE_EQ(summary.relativeFrobeniusError, 0.5);
+            ASSERT_FALSE(summary.outputCheckFailures.empty());
+            EXPECT_EQ(summary.outputCheckFailures.front().batch, 0u);
+        }
+    }
+}
+
+TEST(HostUnitMatmulValidation, smoke_NormChecksBatchCountsBeforeSlicing)
+{
+    using namespace hipblaslt::hostnumerics;
+    using namespace roc::hostnumerics;
+
+    MatmulValidationCase testCase;
+    EXPECT_TRUE(validateMatmulOutputs({.compareNorm = true}, std::span(&testCase, 1)).passed);
+    testCase.outputs.emplace_back(Tensor(ScalarType::Float32, Shape{1, 2, 1}),
+                                  Tensor(ScalarType::Float32, Shape{1, 2, 2}));
+    EXPECT_THROW((void)validateMatmulOutputs({.compareNorm = true}, std::span(&testCase, 1)),
+                 std::runtime_error);
 }
 
 // Norm and all-close failures are recorded without assertNorm, so a benchmark can count them.
