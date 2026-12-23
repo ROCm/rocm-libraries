@@ -205,7 +205,10 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 {
 #if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
 
-    const rocblas_int tx  = (blockIdx.x * DIM_X + threadIdx.x) * RPT;
+    // tx is the base row for thread threadIdx.x; each round r handles row tx + r*DIM_X.
+    // This gives fully coalesced wavefront access: round r covers DIM_X consecutive rows
+    // starting at blockIdx.x*DIM_X*RPT + r*DIM_X, one contiguous range per wave per round.
+    const rocblas_int tx  = blockIdx.x * DIM_X * RPT + threadIdx.x;
     const rocblas_int col = blockIdx.y;
 
     auto alpha = load_scalar(alpha_device_host, blockIdx.z, stride_alpha);
@@ -220,17 +223,18 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 
     const T reg_y = y[col * incy] * alpha;
 
-    // Issue all RPT loads of x and A before any compute to maximise ILP
+    // Issue all RPT loads of x and A before any compute to maximise ILP.
+    // Round r accesses row tx + r*DIM_X: coalesced within each wave per round.
     T xreg[RPT];
     T areg[RPT];
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
-        xreg[r] = (tx + r < m) ? x[(tx + r) * incx] : T(0);
+        xreg[r] = (tx + r * DIM_X < m) ? x[(tx + r * DIM_X) * incx] : T(0);
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
-        areg[r] = (tx + r < m) ? A[(tx + r) + col * lda] : T(0);
+        areg[r] = (tx + r * DIM_X < m) ? A[(tx + r * DIM_X) + col * lda] : T(0);
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
@@ -239,8 +243,8 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 #pragma unroll
     for(int r = 0; r < RPT; r++)
     {
-        if(tx + r < m)
-            A[(tx + r) + col * lda] = areg[r];
+        if(tx + r * DIM_X < m)
+            A[(tx + r * DIM_X) + col * lda] = areg[r];
     }
 
 #endif
