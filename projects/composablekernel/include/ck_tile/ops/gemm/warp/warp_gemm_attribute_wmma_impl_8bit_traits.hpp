@@ -537,8 +537,8 @@ CK_TILE_DEVICE CVec wmma_scale_f32_16x16x128_f8f6f4([[maybe_unused]] const AVec&
         P::op_sel_b, // OPSEL[1]
         0,           // OPSEL_HI[1]
         b_scale,
-        0,  // NEG
-        0); // NEG_HI
+        P::reuse_a,  // matrix_a_reuse
+        P::reuse_b); // matrix_b_reuse
 #else
     return CVec{0};
 #endif
@@ -915,8 +915,8 @@ struct WmmaTraits<gfx125_t, pk_fp4_t, pk_fp4_t, float, 32, 16, 128>
                                                          P::op_sel_b, // OPSEL[1]
                                                          P::scale_b,  // OPSEL_HI[1]
                                                          b_scale,
-                                                         0,   // NEG
-                                                         0)); // NEG_HI
+                                                         P::reuse_a,   // matrix_a_reuse
+                                                         P::reuse_b)); // matrix_b_reuse
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = a_scale;
@@ -1113,8 +1113,8 @@ struct WmmaTraits<
             P::op_sel_b, // OPSEL[1]
             0,           // Scale Type for B
             b_scale,
-            0,  // NEG
-            0); // NEG_HI
+            P::reuse_a,  // matrix_a_reuse
+            P::reuse_b); // matrix_b_reuse
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = a_scale;
@@ -1174,8 +1174,8 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
             P::op_sel_b, // OPSEL[1]
             0,           // OPSEL_HI[1]
             b_scale,
-            0,  // NEG
-            0); // NEG_HI
+            P::reuse_a,  // matrix_a_reuse
+            P::reuse_b); // matrix_b_reuse
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = a_scale;

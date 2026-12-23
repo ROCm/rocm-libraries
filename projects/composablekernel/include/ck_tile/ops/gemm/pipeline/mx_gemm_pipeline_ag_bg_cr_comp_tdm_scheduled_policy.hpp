@@ -292,6 +292,11 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              the wave issues WMMAs back to back instead of waiting out the
  *                              arbitration stall after each. Helps dense schedules, can slow
  *                              schedules with long stalls.
+ * @tparam ReuseB               With WarSafeReads, a WMMA whose next WMMA in the half reads the same
+ *                              B fragment sets matrix_b_reuse. The hint is fixed before scheduling:
+ *                              should the compiler reorder the WMMAs, a hinted WMMA can precede one
+ *                              with other B registers, and the result is wrong. Check the built
+ *                              kernel's WMMA order before using it.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -303,7 +308,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool WarSafeReads           = true,
           bool TwoStepRefill          = false,
           bool Gl2Pointers            = false,
-          bool DisableWmmaArbStall    = false>
+          bool DisableWmmaArbStall    = false,
+          bool ReuseB                 = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -317,6 +323,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kTwoStepRefill          = TwoStepRefill;
     static constexpr bool kGl2Pointers            = Gl2Pointers;
     static constexpr bool kDisableWmmaArbStall    = DisableWmmaArbStall;
+    static constexpr bool kReuseB                 = ReuseB;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1144,6 +1151,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_gl2p";
         if(kDisableWmmaArbStall)
             name += "_noarb";
+        if(kReuseB)
+            name += "_rb";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;

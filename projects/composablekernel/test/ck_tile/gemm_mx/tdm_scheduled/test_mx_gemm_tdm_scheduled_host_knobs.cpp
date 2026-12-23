@@ -613,4 +613,15 @@ TEST(MxGemmTdmScheduledHost, DisableWmmaArbStall)
               "_c4x4_tsr_gl2p_noarb");
 }
 
+// ReuseB: with WarSafeReads only; _rb.
+TEST(MxGemmTdmScheduledHost, ReuseB)
+{
+    using On    = SchedulePolicy<true, false, false, false, true>;
+    using NoWar = SchedulePolicy<false, false, false, false, true>;
+    EXPECT_FALSE((PipelineOf<Maf, SchedulePolicy<>>::kReuseB));
+    EXPECT_EQ((PipelineOf<Maf, On>::kReuseB), kMachineScheduler);
+    EXPECT_FALSE((PipelineOf<Maf, NoWar>::kReuseB));
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_rb");
+}
+
 } // namespace

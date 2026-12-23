@@ -124,13 +124,15 @@ struct BlockGemmMxARegBRegCRegTDM
     /// NCount): half-B order (rn outer, rm inner) with NOuter, else rm outer; with LOrder the
     /// policy's L order (GetLOrderWmma) of all kRn B fragments. The body is V1's scaled hot loop
     /// with the K step's scales; with RegisterScales each repeat takes the word and scale
-    /// selector (OpSelA, OpSelB) of the policy's GetScalePlace.
+    /// selector (OpSelA, OpSelB) of the policy's GetScalePlace. ReuseB sets matrix_b_reuse on the
+    /// range's last WMMA: the caller's next WMMA reads the same B fragment.
     template <index_t NFirst,
               index_t NCount,
               bool NOuter,
               index_t IssueBegin,
               index_t IssueEnd,
-              bool LOrder = false>
+              bool LOrder  = false,
+              bool ReuseB_ = false>
     CK_TILE_DEVICE void Run(AccTile& c, const ATile& a, const BTile& b) const
     {
         // Protects the static_for over the issue range: it stays within the kRm x NCount WMMAs.
@@ -171,6 +173,7 @@ struct BlockGemmMxARegBRegCRegTDM
                 c.get_thread_buffer().template get_as<CVec>()(number<mIter * kRn + nIter>{});
             CWarpTensor c_warp_tensor;
             c_warp_tensor.get_thread_buffer().template set_as<CVec>(number<0>{}, c_vec);
+            constexpr bool reuse_b = ReuseB_ && issued + 1 == IssueEnd;
 
             if constexpr(kRegisterScales)
             {
@@ -180,21 +183,24 @@ struct BlockGemmMxARegBRegCRegTDM
                     .template operator()<AScaleDataType<AScaleTypeVal>,
                                          BScaleDataType<BScaleTypeVal>,
                                          OpSelA<a_place.half>,
-                                         OpSelB<b_place.half>>(c_warp_tensor,
-                                                               a_warp_tensor,
-                                                               b_warp_tensor,
-                                                               a.a_scales[a_place.word],
-                                                               a.b_scales[b_place.word]);
+                                         OpSelB<b_place.half>,
+                                         ReuseB<reuse_b>>(c_warp_tensor,
+                                                          a_warp_tensor,
+                                                          b_warp_tensor,
+                                                          a.a_scales[a_place.word],
+                                                          a.b_scales[b_place.word]);
             }
             else
             {
-                WarpGemm{}.template
-                operator()<AScaleDataType<AScaleTypeVal>, BScaleDataType<BScaleTypeVal>>(
-                    c_warp_tensor,
-                    a_warp_tensor,
-                    b_warp_tensor,
-                    a.a_scales.get_thread_buffer()[number<mIter>{}],
-                    a.b_scales.get_thread_buffer()[number<nIter>{}]);
+                WarpGemm{}
+                    .template operator()<AScaleDataType<AScaleTypeVal>,
+                                         BScaleDataType<BScaleTypeVal>,
+                                         ReuseB<reuse_b>>(
+                        c_warp_tensor,
+                        a_warp_tensor,
+                        b_warp_tensor,
+                        a.a_scales.get_thread_buffer()[number<mIter>{}],
+                        a.b_scales.get_thread_buffer()[number<nIter>{}]);
             }
 
             c_vec = c_warp_tensor.get_thread_buffer().template get_as<CVec>()[number<0>{}];

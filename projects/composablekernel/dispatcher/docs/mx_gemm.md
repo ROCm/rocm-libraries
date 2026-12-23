@@ -143,6 +143,7 @@ never name it; pipelines without an extension take no tuning. `comp_tdm_schedule
 | `two_step_refill` | `false` | With `war_safe_reads` and a cluster, read two K steps ahead over a tile's last four K steps, so the refill goes out a K step earlier (where the extra fragments fit in the VGPRs) |
 | `gl2_pointers` | `false` | Hoist the GL2 prefetch addresses out of the K loop (one multiply-add per prefetch); no effect with edge tiles or FP6 |
 | `disable_wmma_arb_stall` | `false` | Disable the WMMA arbitration stall at kernel entry (SCHED_MODE), so WMMAs queue back to back; helps dense schedules, can slow others |
+| `reuse_b` | `false` | With `war_safe_reads`, set `matrix_b_reuse` on WMMAs followed by one with the same B fragment. Risky: wrong results if the compiler reorders WMMAs, so check the built kernel |
 | `edge_m`, `edge_n` | `true` | Partial M or N tiles (`false` drops that edge code) |
 | `tail_steps` | `0` | K tail in 128-wide steps: ceil((K mod `tile_k`) / 128), or 0 when K mod `tile_k` exceeds `tile_k` - 128 (that partial tile runs in the loop) |
 | `wide_a`, `wide_b`, `wide_e` | `false` | 64-bit offsets for A or B past 2^31 bytes, or E past 2^31 elements (`wide_e`: the epilogue rebases E) |
@@ -168,7 +169,7 @@ example `..._256x256x512_2x2x1_32x16x128_c2x2_pf2_noedge`.
 The schedule knobs (`SCHEDULE_KNOBS` in `mx_tdm_scheduled.py`) change only the K loop's
 order and the hardware's modes: never whether an instance builds or runs, nor its LDS layout.
 Where its conditions do not hold, a knob has no effect. Off its default, each adds its name
-part after the other knobs': `_war0` (`war_safe_reads` off), `_tsr` (`two_step_refill` on), `_gl2p` (`gl2_pointers` on), `_noarb` (`disable_wmma_arb_stall` on).
+part after the other knobs': `_war0` (`war_safe_reads` off), `_tsr` (`two_step_refill` on), `_gl2p` (`gl2_pointers` on), `_noarb` (`disable_wmma_arb_stall` on), `_rb` (`reuse_b` on).
 
 In the dispatcher, put the keys at the top level of the configuration, or in
 `MxGemmKernelConfig(tuning={...})`:

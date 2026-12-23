@@ -326,6 +326,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr index_t kReadWindow = kRm * kHalf - kReadLead - kHalfTail + 1;
     static constexpr bool kWarSafeReads =
         Policy::kWarSafeReads && kSplitBLdsRead && !kSourceOrder && kReadWindow > 0;
+    /// ReuseB: matrix_b_reuse on a WarSafeReads WMMA whose successor reads its B fragment.
+    static constexpr bool kReuseB = Policy::kReuseB && kWarSafeReads;
     /// WarSafeReads: a half's WMMAs before its tail.
     static constexpr index_t kHalfBody = kRm * kHalf - kHalfTail;
     /// TwoStepRefill (two_step_refill): the last four K steps hold the fragments of the current
@@ -1394,16 +1396,21 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         }
 
         /// WMMAs [Begin, End) of a half's issue order (half_cell), B fragments
-        /// [First, First + kHalf).
+        /// [First, First + kHalf). With kReuseB, a WMMA whose successor in the range reads the same
+        /// B fragment sets matrix_b_reuse; a range's last WMMA sets none, as a barrier may follow
+        /// it. The hint holds only if the compiler keeps the order.
         template <index_t First, index_t Begin = 0, index_t End = kRm * kHalf>
         CK_TILE_DEVICE void gemm_half(AccTile& acc, const ATile& a, const BTile& b) const
         {
             static_for<Begin, End, 1>{}([&](auto p) {
                 constexpr HalfCell cell = half_cell(p);
+                constexpr bool reuse_b  = kReuseB && p + 1 < End && half_cell(p + 1).n == cell.n;
                 // Protects the order: every WMMA of the half once (tail cells are distinct).
                 static_assert(0 <= cell.rm && cell.rm < kRm && 0 <= cell.n && cell.n < kHalf,
                               "comp_tdm_scheduled: half_cell covers the half's WMMAs");
-                block_gemm.template Run<First + cell.n, 1, true, cell.rm, cell.rm + 1>(acc, a, b);
+                block_gemm
+                    .template Run<First + cell.n, 1, true, cell.rm, cell.rm + 1, false, reuse_b>(
+                        acc, a, b);
             });
         }
 

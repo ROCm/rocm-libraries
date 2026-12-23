@@ -32,7 +32,8 @@
             "war_safe_reads": {"values": [true]},
             "two_step_refill": {"values": [false]},
             "gl2_pointers": {"values": [false]},
-            "disable_wmma_arb_stall": {"values": [false]}
+            "disable_wmma_arb_stall": {"values": [false]},
+            "reuse_b": {"values": [false]}
         }
     },
     "k_block_per_cu": 1
