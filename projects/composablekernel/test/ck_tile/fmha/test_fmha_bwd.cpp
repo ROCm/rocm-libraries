@@ -387,6 +387,27 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
                                  ));
 TEST_P(BatchNoBiasNoDropout, DataTypeConfig) { fmha_bwd_test(GetParam()); }
 
+// Unaligned lengths on a grid large enough for 8 waves per work-group: the tailed 8-wave dQ and
+// dK/dV kernels and the double-buffered dK/dV path of the gfx12 kernels for hdim 32/64/128.
+class BatchNoBiasNoDropoutTail8Wave : public TestWithParam<FmhaBwdTestParam>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    TestCkTileFmhaBwd,
+    BatchNoBiasNoDropoutTail8Wave,
+    Combine(Values(mode_enum::batch),
+            Values(std::tuple{32, -1}, std::tuple{64, -1}, std::tuple{128, -1}),
+            Values(std::tuple{true, true}, std::tuple{false, false}), // perm
+            Values("n"),                                              // bias_str
+            Values(false),                                            // use_dbias
+            Values(0.0f),                                             // p_drop
+            Values(std::tuple{0, 0, false}),                          // seed/offset/prefs
+            Values(std::tuple{4, 16, -1, 259, 259, "0"}, std::tuple{8, 16, -1, 385, 385, "1"}),
+            Values(false) // deterministic
+            ));
+TEST_P(BatchNoBiasNoDropoutTail8Wave, DataTypeConfig) { fmha_bwd_test(GetParam()); }
+
 // ============================================================================
 // Q/KV Padding Tests - High Priority
 // ============================================================================
