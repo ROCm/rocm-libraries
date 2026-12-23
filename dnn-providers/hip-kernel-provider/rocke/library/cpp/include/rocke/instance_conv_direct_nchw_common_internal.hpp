@@ -313,19 +313,30 @@ inline bool k32_mfma_check(
     return false;
 }
 
+/* The archs the native-NCHW wgrad kernels are validated on: gfx950, then the
+ * archs NCHW_ARCH_ATOMS (conv_direct_nchw_common.py) ports the grids to, in
+ * sorted order -- Python's ["gfx950", *sorted(NCHW_ARCH_ATOMS)].
+ * test_conv_direct_nchw_wgrad.py holds the two lists equal. */
+inline constexpr const char* NCHW_WGRAD_ARCHS[] = {"gfx950", "gfx942"};
+
 /* nchw_wgrad_arch_reason: whether the native-NCHW wgrad kernels take arch:
- * they are validated on device on gfx950 and gfx942 (the archs NCHW_ARCH_ATOMS
- * ports the grids to) only, so another arch that has the MFMAs and wave64
- * (e.g. gfx90a) is refused until it is. */
+ * they are validated on device on NCHW_WGRAD_ARCHS only, so another arch that
+ * has the MFMAs and wave64 (e.g. gfx90a) is refused until it is. */
 inline bool nchw_wgrad_arch_check(const char* arch, char* reason, size_t reason_cap)
 {
-    if(strcmp(arch, "gfx950") == 0 || strcmp(arch, "gfx942") == 0)
+    std::string ported;
+    for(const char* validated : NCHW_WGRAD_ARCHS)
     {
-        return true;
+        if(strcmp(arch, validated) == 0)
+        {
+            return true;
+        }
+        ported += (ported.empty() ? "" : " and ") + std::string(validated);
     }
     rocke_spec_set_reasonf(reason,
                            reason_cap,
-                           "native NCHW wgrad is validated on gfx950 and gfx942 only (not %s)",
+                           "native NCHW wgrad is validated on %s only (not %s)",
+                           ported.c_str(),
                            arch);
     return false;
 }

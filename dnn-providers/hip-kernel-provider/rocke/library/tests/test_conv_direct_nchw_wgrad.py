@@ -25,8 +25,10 @@ Run as a module from ``library/`` if pytest reports "No HIP GPUs are available":
 
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 from rocke.numeric import storage
@@ -35,6 +37,10 @@ from rocke.runtime.hip_module import get_device_arch
 
 from kernels.common import conv_direct_nchw_wgrad as wgrad_mod
 from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import (
+    NCHW_ARCH_ATOMS,
+    nchw_wgrad_arch_reason,
+)
 from kernels.common.conv_direct_nchw_wgrad import (
     DirectNchwWgradSpec,
     build_direct_conv_nchw_wgrad,
@@ -319,6 +325,40 @@ class TestDirectNchwWgradGfx942Host(unittest.TestCase):
         self.assertEqual(
             why, "native NCHW wgrad is validated on gfx950 and gfx942 only (not gfx90a)"
         )
+
+
+class TestDirectNchwWgradArchGate(unittest.TestCase):
+    """CPU only: the C++ arch gate (nchw_wgrad_arch_check over
+    NCHW_WGRAD_ARCHS) and Python's (nchw_wgrad_arch_reason: gfx950 and
+    NCHW_ARCH_ATOMS) take the same archs, so an arch added to NCHW_ARCH_ATOMS
+    for fwd / dgrad does not enable native wgrad in one engine only."""
+
+    _HEADER = (
+        Path(__file__).resolve().parents[1]
+        / "cpp"
+        / "include"
+        / "rocke"
+        / "instance_conv_direct_nchw_common_internal.hpp"
+    )
+
+    def _cpp_archs(self) -> list:
+        if not self._HEADER.is_file():
+            self.skipTest(f"the C++ mirror is not beside this test: {self._HEADER}")
+        match = re.search(
+            r"NCHW_WGRAD_ARCHS\[\]\s*=\s*\{([^}]*)\}", self._HEADER.read_text()
+        )
+        self.assertIsNotNone(match, f"no NCHW_WGRAD_ARCHS table in {self._HEADER}")
+        return re.findall(r'"(\w+)"', match.group(1))
+
+    def test_the_cpp_gate_lists_the_python_archs(self):
+        from rocke.core.arch import known_arches
+
+        cpp = self._cpp_archs()
+        # The same order too: it spells the refusal both engines print.
+        self.assertEqual(cpp, ["gfx950", *sorted(NCHW_ARCH_ATOMS)])
+        for arch in known_arches():
+            with self.subTest(arch=arch):
+                self.assertEqual(nchw_wgrad_arch_reason(arch) is None, arch in cpp)
 
 
 class TestDirectNchwWgradWTailHost(unittest.TestCase):
