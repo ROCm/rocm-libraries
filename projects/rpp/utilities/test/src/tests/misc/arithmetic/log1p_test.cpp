@@ -29,7 +29,7 @@ SOFTWARE.
 
 #include "framework/backend_memory.hpp"
 #include "framework/compare.hpp"
-#include "framework/config_param.hpp"
+#include "framework/dtype.hpp"
 #include "framework/nd_config_param.hpp"
 #include "framework/skip_list.hpp"
 #include "framework/tensor_setup.hpp"
@@ -39,35 +39,28 @@ using namespace rpptest;
 
 namespace {
 
-// The golden evaluates log1p in double; the kernel works in float.
-Bound log1p_tolerance(DType) {
-    return {1e-5, 1e-6};
-}
-
 template <typename Tin, typename Tout>
-void run_log1p(const NdConfig& cfg) {
+void run_log1p(const NdConfig& cfg, const UnaryNdParams& params) {
     const NdDims dims = nd_extents(cfg);
+    const int pad = nd_pad_axis(dims, params.padded);
+    GenericDescriptor srcDesc(cfg.backend, dims, cfg.dtypeIn, RpptLayout::NCHW, pad);
+    GenericDescriptor dstDesc(cfg.backend, dims, cfg.dtypeOut, RpptLayout::NCHW, pad);
 
-    // Descriptors are device-addressable for HIP: the ND kernels read dims/strides on device.
-    GenericDescriptor srcDesc(cfg.backend, dims, cfg.dtypeIn);
-    GenericDescriptor dstDesc(cfg.backend, dims, cfg.dtypeOut);
-
-    const std::size_t count = generic_element_count(*srcDesc);
-    const std::size_t srcBytes = generic_byte_size(*srcDesc, cfg.dtypeIn);
-    const std::size_t dstBytes = generic_byte_size(*dstDesc, cfg.dtypeOut);
-
-    // The op takes |x| before log1p, so the signed fill needs no special casing.
-    std::vector<Tin> input(count);
-    std::vector<Tout> golden(count), actual(count);
+    // The output starts zeroed on both sides, so elements outside the ROI window must stay zero.
+    std::vector<Tin> input(generic_element_count(*srcDesc));
+    std::vector<Tout> golden(generic_element_count(*dstDesc)), actual(golden.size());
     fill_input_nd<Tin>(input.data(), *srcDesc, cfg.dtypeIn);
-    log1p_reference<Tin, Tout>(input.data(), golden.data(), *srcDesc, *dstDesc);
 
-    const std::vector<Rpp32u> roiVec = make_nd_roi_tensor(dims);
+    const std::vector<Rpp32u> roiVec = make_nd_roi_tensor(dims, params.roi);
+    log1p_reference<Tin, Tout>(input.data(), golden.data(), *srcDesc, *dstDesc, roiVec);
     PinnedArray<Rpp32u> roi(cfg.backend, roiVec.size());
     for (std::size_t i = 0; i < roiVec.size(); ++i) roi[i] = roiVec[i];
 
+    const std::size_t srcBytes = generic_byte_size(*srcDesc, cfg.dtypeIn);
+    const std::size_t dstBytes = generic_byte_size(*dstDesc, cfg.dtypeOut);
     DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
     src.write(input.data(), srcBytes);
+    dst.write(actual.data(), dstBytes);
 
     RppHandle handle(cfg.backend, dims[0]);
     ASSERT_EQ(rppt_log1p(src.ptr(), srcDesc.get(), dst.ptr(), dstDesc.get(), roi.data(),
@@ -77,27 +70,24 @@ void run_log1p(const NdConfig& cfg) {
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), dstBytes);
 
-    EXPECT_TRUE(
-        compare_nd<Tout>(actual.data(), golden.data(), *dstDesc, log1p_tolerance(cfg.dtypeOut)));
+    EXPECT_TRUE(compare_nd<Tout>(actual.data(), golden.data(), *dstDesc,
+                                 Bound{1e-5, 1e-6}));
 }
 
 }  // namespace
 
-// Full name: Misc_Arithmetic/Log1pTest.Correctness/<Backend>_<DTypeConv>_<Rank>_<Shape>
-class Log1pTest : public SkipListTest<NdConfig> {};
+// Full name:
+// Misc_Arithmetic/Log1pTest.Correctness/<Backend>_<DTypeConv>_<Rank>_<Roi>[_Padded]_<Shape>
+class Log1pTest : public SkipListTest<NdWithParams<UnaryNdParams>> {};
 
 TEST_P(Log1pTest, Correctness) {
-    const NdConfig cfg = GetParam();
-    if (cfg.dtypeIn == DType::I16 && cfg.dtypeOut == DType::F32)
-        run_log1p<Rpp16s, Rpp32f>(cfg);
-    else
-        FAIL() << "unsupported dtype conversion for log1p";
+    const NdConfig cfg = GetParam().cfg;
+    run_log1p<Rpp16s, Rpp32f>(cfg, GetParam().op);
 }
 
-// i16->f32 is the only conversion the header documents. The DTypeConv vector is spelled out
-// because a single-element {{a, b}} is ambiguous between the make_nd_configs overloads.
-INSTANTIATE_TEST_SUITE_P(
-    Misc_Arithmetic, Log1pTest,
-    ::testing::ValuesIn(make_nd_configs(std::vector<DTypeConv>{{DType::I16, DType::F32}}, {2, 3, 4},
-                                        {NdShape::VectorAligned, NdShape::Tail})),
-    nd_config_param_name);
+INSTANTIATE_TEST_SUITE_P(Misc_Arithmetic, Log1pTest,
+                         ::testing::ValuesIn(nd_with_params<UnaryNdParams>(
+                             make_nd_configs(std::vector<DTypeConv>{{DType::I16, DType::F32}},
+                                             {2, 3, 4}, {NdShape::VectorAligned, NdShape::Tail}),
+                             unary_nd_params())),
+                         nd_op_config_name<UnaryNdParams>);

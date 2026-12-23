@@ -93,7 +93,6 @@ inline constexpr const char* kSkipList[] = {
     // segfaults: HOST U8/I8 planar spatter at the 13-pixel tail width
     "Image_Effects/SpatterTest.Correctness/HOST_?8to?8_PLN?_*_1x45x13_*",
     "Image_Effects/SpatterTest.Correctness/HOST_I8toI8_*",
-    "Misc_Arithmetic/LogTest.Correctness/*_I8toF32_*",
     "Misc_Arithmetic/TensorAddTensorTest.Correctness/*_F16toF16_*",
     "Misc_Arithmetic/TensorAddTensorTest.Correctness/*_I8toI8_*",
     "Misc_Arithmetic/TensorAddTensorTest.Correctness/*_U8toU8_*",
