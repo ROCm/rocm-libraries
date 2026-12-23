@@ -96,6 +96,47 @@ class FmhaFwdFp8Spec:
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})
 
 
+def arch_fp8_target_family(arch: str) -> str:
+    """The normalised ``ArchTarget.target_family`` behind the fp8 encoding rule.
+
+    Split out of :func:`arch_fp8_is_fnuz` so a caller that has to NAME the
+    family in a refusal does not go back to ``ArchTarget.from_gfx`` on its own
+    and lose the normalisation. The C++ unified gate prints the family in its
+    mismatch reason, and ``test_attention_routing_cpp_parity`` compares the
+    ``(ok, reason)`` tuples exactly, so the two must agree.
+    """
+    from rocke.core.arch import ArchTarget, base_arch_from_target_id
+
+    if not arch or not arch.strip():
+        raise ValueError(
+            "fp8 encoding check needs an explicit arch; the correct encoding "
+            "differs per target (FNUZ on gfx9_mfma, OCP on gfx950) and guessing "
+            "it would defeat the check"
+        )
+    return ArchTarget.from_gfx(
+        base_arch_from_target_id(arch.strip().lower())
+    ).target_family
+
+
+def arch_fp8_is_fnuz(arch: str) -> bool:
+    """Whether ``arch`` decodes the fp8 byte as FNUZ rather than OCP e4m3fn.
+
+    The shared derivation off :data:`_FNUZ_FP8_TARGET_FAMILIES`. It was
+    previously written out at five independent sites, four of which handed
+    ``arch`` to ``ArchTarget.from_gfx`` raw and so raised ``KeyError`` on the
+    decorated or upper-case string a HIP device query returns
+    (``gfx942:sramecc+:xnack-``, ``GFX942``). Those four now call this, so they
+    take the same answer for the same device.
+
+    :func:`is_valid_spec` below is the fifth and is deliberately NOT routed
+    through here yet: it needs an ``ArchTarget`` for its atom and LDS facts and
+    reads ``target_family`` off that same lookup, so normalising only its fp8
+    check would make it accept arch strings its C++ twin still refuses. Moving
+    it is a change to both engines at once.
+    """
+    return arch_fp8_target_family(arch) in _FNUZ_FP8_TARGET_FAMILIES
+
+
 def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one FP8 FMHA fwd config on ``arch``.
 

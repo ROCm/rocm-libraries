@@ -604,7 +604,8 @@ def add_adapter_arguments(parser: argparse.ArgumentParser) -> None:
         "(like an ungrouped tree_data model) for --role sort_kernel_catalog, where "
         "evaluation decides whether it is picked (README, 'The mlp_data adapter'). It "
         "refuses --group-by-feature, ignores the other tree-only options and takes the "
-        "--mlp-* ones.",
+        "--mlp-* ones; under generate --feature-search, --num-boost-round and "
+        "--early-stopping still bound the search's LightGBM fits.",
     )
     parser.add_argument(
         "--mlp-hidden",

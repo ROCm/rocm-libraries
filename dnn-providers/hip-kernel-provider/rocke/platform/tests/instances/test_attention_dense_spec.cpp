@@ -20,8 +20,7 @@
  * shipped subclass (gfx950, gfx942): its per-class answers go through the traits
  * struct, and each case's recorded name parts and lookahead through the
  * name-parts struct and the lookahead argument, with a preflight validator
- * context that is never the spec. A null reason (the interpreter-specific
- * ZeroDivisionError paths) compares only the verdict.
+ * context that is never the spec. Refusals are compared across both engines.
  */
 #include <cstdint>
 #include <cstdio>
@@ -705,6 +704,25 @@ void check_zero_keyless_width()
     }
 }
 
+/* xcd_local passes hq_minor_swz's fast-division divisors, in fastdiv_kernargs
+ * order (PERSIST_DECODES["xcd_local"].fastdiv_divisors). The vectors cannot pin
+ * them: base rows record no runtime args, and the gfx950 rows that do reject
+ * xcd_local. */
+void check_xcd_local_divisors()
+{
+    const char* where = "xcd_local divisors";
+    rocke_attention_dense_spec_t s = base_spec();
+    s.persistent = true;
+    s.persist_decode = "xcd_local";
+    const rocke_attention_dense_divisor_t* const* divisors = nullptr;
+    size_t count = 0;
+    CHECK(rocke_attention_dense_persist_divisors(&s, false, &divisors, &count) == ROCKE_OK);
+    const char* const want[] = {"nqb", "num_query_heads", "gqa"};
+    CHECK(count == 3);
+    for(size_t i = 0; i < count && i < 3; ++i)
+        CHECK_STR(divisors[i]->name, want[i]);
+}
+
 } // namespace
 
 int main()
@@ -716,6 +734,7 @@ int main()
     check_unvalidated_spec();
     check_name_errors();
     check_reason_truncation();
+    check_xcd_local_divisors();
     if(g_failures != 0)
     {
         std::fprintf(stderr, "rocke_attention_dense_spec: %d failure(s)\n", g_failures);
