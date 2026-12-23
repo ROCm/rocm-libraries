@@ -11,9 +11,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -29,6 +31,118 @@
 #include "detail/threading.hpp"
 
 namespace roc::hostnumerics::detail {
+namespace {
+using WriteConstant = std::function<void(std::span<std::byte>, ptrdiff_t)>;
+
+bool fillContiguous(const Tensor& destination, std::span<const size_t> order,
+                    const WriteConstant& write) {
+    const size_t groupSize = scalarElementGroupSize(destination.type());
+    const ptrdiff_t start = destination.layout().offset();
+    if ((groupSize > 1 && start != 0) || !hasContiguousStrides(destination.layout(), order))
+        return false;
+
+    // Encode one byte-aligned group, double the initialized prefix, then
+    // write any partial packed group element by element to preserve padding.
+    const auto storage = destination.rawEncodedBackingStorage();
+    const size_t count = destination.elementCount();
+    const size_t groups = count / groupSize;
+    if (groups != 0) {
+        for (size_t i = 0; i < groupSize; ++i) write(storage, start + static_cast<ptrdiff_t>(i));
+        const size_t bits = scalarTypeInfo(destination.type()).storageBits;
+        const size_t groupBytes = groupSize * bits / 8;
+        auto* first = storage.data() + static_cast<size_t>(start) * (bits / 8);
+        const size_t size = groups * groupBytes;
+        for (size_t filled = groupBytes; filled < size;) {
+            const size_t next = std::min(filled, size - filled);
+            std::memcpy(first + filled, first, next);
+            filled += next;
+        }
+    }
+    for (size_t i = groups * groupSize; i < count; ++i)
+        write(storage, start + static_cast<ptrdiff_t>(i));
+    return true;
+}
+
+struct GenerationRun {
+    size_t firstIndex;
+    size_t indexStride;
+    StridedOffsets offsets;
+    size_t count;
+    std::span<size_t> coordinates;
+    size_t axis;
+};
+
+// Schedule runs once for all patterns and codecs. Packed or overlapping
+// destinations need last-dimension-fastest writes even when samples follow
+// a different logical order.
+void forEachGenerationRun(const Tensor& destination, std::span<const size_t> logicalOrder,
+                          bool usesCoordinates,
+                          const std::function<void(const GenerationRun&)>& generate) {
+    const auto& shape = destination.shape();
+    const auto& layout = destination.layout();
+    const size_t count = shape.elementCount();
+    if (count == 1) {
+        std::vector<size_t> origin(shape.rank());
+        generate({0, 1, {layout.offset(), 1}, 1, origin, 0});
+        return;
+    }
+
+    const bool independent = hasProvablyIndependentElements(destination);
+    const auto fixedOrder = independent ? std::vector<size_t>{} : ascendingIndexOrder(shape.rank());
+    const auto order = independent ? logicalOrder : std::span<const size_t>(fixedOrder);
+    const bool sameOrder = independent || std::ranges::equal(order, logicalOrder);
+    const bool linear = sameOrder && !usesCoordinates && hasContiguousStrides(layout, order);
+    const IndexIteration traversal(shape, order);
+    std::optional<IndexIteration> logical;
+    if (!sameOrder) logical.emplace(shape, logicalOrder);
+
+    // Skip trailing singleton axes. The sample stride is the product of
+    // extents faster than this axis in the recipe's indexing order.
+    size_t inner = 0;
+    for (size_t axis : order)
+        if (shape[axis] > 1) inner = axis;
+    size_t indexStride = 1;
+    for (size_t axis : std::views::reverse(logicalOrder)) {
+        if (axis == inner) break;
+        indexStride *= shape[axis];
+    }
+
+    const size_t partitions =
+        independent ? static_cast<size_t>(operationThreadCount(count, 4096)) : 1;
+    forEachParallelIndex(partitions, count, true, 4096, [&](size_t partition) {
+        auto [first, end] = evenlyPartitionedRange(count, partitions, partition);
+        if (linear) {
+            const ptrdiff_t base = layout.offset() + static_cast<ptrdiff_t>(first);
+            generate({first, 1, {base, 1}, end - first, {}, 0});
+            return;
+        }
+        std::vector<size_t> indices(shape.rank());
+        const auto coordinates = usesCoordinates ? std::span(indices) : std::span<size_t>{};
+        while (first < end) {
+            traversal.coordinates(first, indices);
+            const size_t length = std::min(end - first, shape[inner] - indices[inner]);
+            const size_t sample = logical ? logical->linearIndex(indices) : first;
+            const StridedOffsets offsets{preparedElementOffset(layout, indices),
+                                         layout.strides()[inner]};
+            generate({sample, indexStride, offsets, length, coordinates, inner});
+            first += length;
+        }
+    });
+}
+
+template <typename Function>
+void forEachGenerationElement(const Tensor& destination, std::span<const size_t> order,
+                              bool usesCoordinates, Function&& function) {
+    forEachGenerationRun(destination, order, usesCoordinates, [&](const GenerationRun& run) {
+        for (size_t i = 0; i < run.count; ++i) {
+            function(std::span<const size_t>(run.coordinates), run.firstIndex + i * run.indexStride,
+                     run.offsets[i]);
+            if (!run.coordinates.empty()) ++run.coordinates[run.axis];
+        }
+    });
+}
+}  // namespace
+
 struct GenerationRecipeAccess {
     using Component = GenerationRecipe::Component;
 
@@ -547,99 +661,6 @@ struct GenerationRecipeAccess {
             bound.component.pattern_);
     }
 
-    template <typename WriteFirst>
-    static bool fillContiguous(Tensor destination, std::span<const size_t> order,
-                               WriteFirst&& writeFirst) {
-        const uint16_t storageBits = scalarTypeInfo(destination.type()).storageBits;
-        if (!detail::isContiguous(destination.layout(), order)) return false;
-
-        const size_t elementCount = destination.elementCount();
-        if (elementCount == 0) return true;
-        const auto storage = destination.rawEncodedBackingStorage();
-        if (storageBits % 8 != 0) {
-            if (destination.layout().offset() != 0) return false;
-            const size_t elementsPerGroup = scalarElementGroupSize(destination.type());
-            const size_t bytesPerGroup = elementsPerGroup * storageBits / 8;
-            const size_t fullGroupCount = elementCount / elementsPerGroup;
-            if (fullGroupCount == 0) {
-                for (size_t logicalIndex = 0; logicalIndex < elementCount; ++logicalIndex)
-                    writeFirst(storage, static_cast<ptrdiff_t>(logicalIndex));
-                return true;
-            }
-
-            for (size_t logicalIndex = 0; logicalIndex < elementsPerGroup; ++logicalIndex)
-                writeFirst(storage, static_cast<ptrdiff_t>(logicalIndex));
-            const size_t fullGroupBytes = fullGroupCount * bytesPerGroup;
-            size_t initializedBytes = bytesPerGroup;
-            while (initializedBytes < fullGroupBytes) {
-                const size_t copyBytes =
-                    std::min(initializedBytes, fullGroupBytes - initializedBytes);
-                std::memcpy(storage.data() + initializedBytes, storage.data(), copyBytes);
-                initializedBytes += copyBytes;
-            }
-            for (size_t logicalIndex = fullGroupCount * elementsPerGroup;
-                 logicalIndex < elementCount; ++logicalIndex)
-                writeFirst(storage, static_cast<ptrdiff_t>(logicalIndex));
-            return true;
-        }
-
-        const size_t elementBytes = storageBits / 8;
-        const size_t byteOffset = static_cast<size_t>(destination.layout().offset()) * elementBytes;
-        const size_t byteCount = elementCount * elementBytes;
-        writeFirst(storage, destination.layout().offset());
-
-        size_t initializedBytes = elementBytes;
-        while (initializedBytes < byteCount) {
-            const size_t copyBytes = std::min(initializedBytes, byteCount - initializedBytes);
-            std::memcpy(storage.data() + byteOffset + initializedBytes, storage.data() + byteOffset,
-                        copyBytes);
-            initializedBytes += copyBytes;
-        }
-        return true;
-    }
-
-    template <typename Function>
-    static void forEachGenerationElement(Tensor destination, std::span<const size_t> logicalOrder,
-                                         bool valueUsesCoordinates, Function&& function) {
-        const detail::IndexIteration logicalPlan(destination.shape(), logicalOrder);
-        const size_t elementCount = logicalPlan.count();
-        const bool independent = hasProvablyIndependentElements(destination);
-        const auto fixedTraversalOrder = ascendingIndexOrder(destination.shape().rank());
-        const std::span<const size_t> traversalOrder =
-            independent ? logicalOrder : std::span<const size_t>(fixedTraversalOrder);
-        const detail::IndexIteration traversalPlan(destination.shape(), traversalOrder);
-        const bool sameOrder = std::ranges::equal(traversalPlan.axes(), logicalPlan.axes());
-        const bool contiguous = detail::isContiguous(destination.layout(), traversalOrder);
-        const bool trackCoordinates = valueUsesCoordinates || !contiguous || !sameOrder;
-        const int threadCount = independent ? operationThreadCount(elementCount, 4096) : 1;
-
-        const auto runRange = [&](size_t first, size_t end) {
-            if (first == end) return;
-            std::vector<size_t> indices;
-            if (trackCoordinates) {
-                indices.resize(destination.shape().rank());
-                traversalPlan.coordinates(first, indices);
-            }
-            for (size_t traversalIndex = first; traversalIndex < end; ++traversalIndex) {
-                const size_t logicalIndex =
-                    sameOrder ? traversalIndex : logicalPlan.linearIndex(indices);
-                const ptrdiff_t offset =
-                    contiguous
-                        ? destination.layout().offset() + static_cast<ptrdiff_t>(traversalIndex)
-                        : detail::preparedElementOffset(destination.layout(), indices);
-                function(std::span<const size_t>(indices), logicalIndex, offset);
-                if (trackCoordinates) traversalPlan.advance(indices);
-            }
-        };
-
-        const size_t partitionCount = static_cast<size_t>(threadCount);
-        forEachParallelIndex(partitionCount, elementCount, true, 4096, [&](size_t partition) {
-            const auto [first, pastLast] =
-                evenlyPartitionedRange(elementCount, partitionCount, partition);
-            runRange(first, pastLast);
-        });
-    }
-
     static constexpr bool isIntegerCategory(ScalarCategory category) {
         return category == ScalarCategory::Boolean || category == ScalarCategory::SignedInteger ||
                category == ScalarCategory::UnsignedInteger;
@@ -655,12 +676,9 @@ struct GenerationRecipeAccess {
     }
 
     template <typename EncodedValue>
-    static bool generateContiguousPacked(Tensor destination, std::span<const size_t> order,
-                                         bool valueUsesCoordinates, EncodedValue&& encodedValue) {
+    static bool generateContiguousPacked(const Tensor& destination, EncodedValue&& encodedValue) {
         const uint16_t bits = scalarTypeInfo(destination.type()).storageBits;
-        if (bits >= 8 || valueUsesCoordinates || destination.layout().offset() != 0 ||
-            !detail::isContiguous(destination.layout(), order))
-            return false;
+        if (destination.layout().offset() != 0) return false;
 
         const size_t elementsPerGroup = scalarElementGroupSize(destination.type());
         const size_t bytesPerGroup = elementsPerGroup * bits / 8;
@@ -688,12 +706,11 @@ struct GenerationRecipeAccess {
     }
 
     template <typename Tag, typename EncodedValue>
-    static bool generateContiguousEncodedValues(Tensor destination, std::span<const size_t> order,
+    static bool generateContiguousEncodedValues(const Tensor& destination,
                                                 EncodedValue&& encodedValue) {
         using Storage = typename Tag::Storage;
         if constexpr (std::is_void_v<Storage>) {
-            return generateContiguousPacked(destination, order, false,
-                                            std::forward<EncodedValue>(encodedValue));
+            return generateContiguousPacked(destination, std::forward<EncodedValue>(encodedValue));
         } else {
             const auto storage = destination.rawEncodedBackingStorage();
             const size_t byteOffset =
@@ -833,28 +850,25 @@ struct GenerationRecipeAccess {
     // The lookup loops depend on the destination type only, so discrete patterns share them.
     template <typename Tag, typename Encoded>
     static bool generateContiguousLookupValues(
-        Tensor destination, std::span<const size_t> indexOrder, uint64_t seed, uint64_t domain,
+        const Tensor& destination, uint64_t seed, uint64_t domain,
         const EncodedDiscreteLookup<Encoded>& encodedValues) {
-        return generateContiguousEncodedValues<Tag>(
-            destination, indexOrder, [&](size_t logicalIndex) {
-                return encodedValues
-                    .values[counterRandom(seed, domain, logicalIndex) % encodedValues.size];
-            });
+        return generateContiguousEncodedValues<Tag>(destination, [&](size_t logicalIndex) {
+            return encodedValues
+                .values[counterRandom(seed, domain, logicalIndex) % encodedValues.size];
+        });
     }
 
     template <typename Tag, typename Encoded>
     static bool generateContiguousAlternatingLookupValues(
-        Tensor destination, std::span<const size_t> indexOrder, uint64_t seed, uint64_t domain,
+        const Tensor& destination, uint64_t seed, uint64_t domain,
         const EncodedDiscreteLookup<Encoded>& encodedValues,
         const EncodedDiscreteLookup<Encoded>& negativeEncodedValues,
         const PreparedAlternatingSign& alternating) {
-        return generateContiguousEncodedValues<Tag>(
-            destination, indexOrder, [&](size_t logicalIndex) {
-                const size_t selected =
-                    counterRandom(seed, domain, logicalIndex) % encodedValues.size;
-                return alternating.negates(logicalIndex) ? negativeEncodedValues.values[selected]
-                                                         : encodedValues.values[selected];
-            });
+        return generateContiguousEncodedValues<Tag>(destination, [&](size_t logicalIndex) {
+            const size_t selected = counterRandom(seed, domain, logicalIndex) % encodedValues.size;
+            return alternating.negates(logicalIndex) ? negativeEncodedValues.values[selected]
+                                                     : encodedValues.values[selected];
+        });
     }
 
     template <typename Tag>
@@ -913,11 +927,11 @@ struct GenerationRecipeAccess {
                         const PreparedAlternatingSign alternating = prepareAlternatingSign(
                             bound.component, destination.shape(), indexOrder);
                         return generateContiguousAlternatingLookupValues<Tag>(
-                            destination, indexOrder, seed, domain, encodedValues,
-                            negativeEncodedValues, alternating);
+                            destination, seed, domain, encodedValues, negativeEncodedValues,
+                            alternating);
                     }
-                    return generateContiguousLookupValues<Tag>(destination, indexOrder, seed,
-                                                               domain, encodedValues);
+                    return generateContiguousLookupValues<Tag>(destination, seed, domain,
+                                                               encodedValues);
                 }
                 if (onlyAlternatingSign) return false;
             }
@@ -933,16 +947,14 @@ struct GenerationRecipeAccess {
                 const auto encodedValues = prepareEncodedUniformRealLookup<Tag>(pattern);
                 const uint64_t seed = recipe.seed_;
                 const uint64_t domain = randomDomain(bound);
-                return generateContiguousEncodedValues<Tag>(
-                    destination, indexOrder, [&](size_t logicalIndex) {
-                        const uint64_t mantissa = counterRandom(seed, domain, logicalIndex) >> 11;
-                        const uint16_t encoded = encodedValues[mantissa >> uniformRealLookupShift];
-                        return encoded == ambiguousUniformRealLookupValue
-                                   ? encodeCheckedScalarCode<Tag>(
-                                         uniformRealValue(pattern, mantissa),
-                                         operationStoreOptions(Tag::type))
-                                   : encoded;
-                    });
+                return generateContiguousEncodedValues<Tag>(destination, [&](size_t logicalIndex) {
+                    const uint64_t mantissa = counterRandom(seed, domain, logicalIndex) >> 11;
+                    const uint16_t encoded = encodedValues[mantissa >> uniformRealLookupShift];
+                    return encoded == ambiguousUniformRealLookupValue
+                               ? encodeCheckedScalarCode<Tag>(uniformRealValue(pattern, mantissa),
+                                                              operationStoreOptions(Tag::type))
+                               : encoded;
+                });
             }
         }
         return std::nullopt;
@@ -1082,7 +1094,7 @@ struct GenerationRecipeAccess {
                                             const Pattern& pattern,
                                             std::span<const size_t> indexOrder) {
         if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex ||
-            !detail::isContiguous(destination.layout(), indexOrder))
+            !hasContiguousStrides(destination.layout(), indexOrder))
             return false;
         constexpr bool lookupPattern =
             std::is_same_v<Pattern, Component::ChoicePattern> ||
@@ -1111,7 +1123,7 @@ struct GenerationRecipeAccess {
                                       const Pattern& pattern, std::span<const size_t> indexOrder) {
         const auto& info = scalarTypeInfo(destination.type());
         if (usesCoordinates<Pattern>(bound.component) || info.category == ScalarCategory::Complex ||
-            !detail::isContiguous(destination.layout(), indexOrder))
+            !hasContiguousStrides(destination.layout(), indexOrder))
             return false;
 
         const ScalarType type = destination.type();
@@ -1122,12 +1134,10 @@ struct GenerationRecipeAccess {
         // them for every destination type.
         const auto generate = [&]<ScalarType StorageWidthType>() {
             using Tag = ScalarTag<StorageWidthType>;
-            return generateContiguousEncodedValues<Tag>(
-                destination, indexOrder, [&](size_t logicalIndex) {
-                    return rawStorageValue<Tag>(rawGenerationValueKnown<false>(
-                        pattern, seed, domain, {}, destination.shape(), logicalIndex, type,
-                        &values));
-                });
+            return generateContiguousEncodedValues<Tag>(destination, [&](size_t logicalIndex) {
+                return rawStorageValue<Tag>(rawGenerationValueKnown<false>(
+                    pattern, seed, domain, {}, destination.shape(), logicalIndex, type, &values));
+            });
         };
         switch (info.storageBits) {
             case 8:
@@ -1264,8 +1274,8 @@ struct GenerationRecipeAccess {
                                                          options);
                                                  }))
                     return;
-                if (!usesCoordinates && detail::isContiguous(destination.layout(), order) &&
-                    generateContiguousEncodedValues<Tag>(destination, order, [&](size_t index) {
+                if (!usesCoordinates && hasContiguousStrides(destination.layout(), order) &&
+                    generateContiguousEncodedValues<Tag>(destination, [&](size_t index) {
                         return encodeCheckedScalarCode<Tag>(generator({}, shape, index), options);
                     }))
                     return;

@@ -422,6 +422,19 @@ class GenerationTests(unittest.TestCase):  # noqa: F405
 
 
 class PermutationGenerationTests(unittest.TestCase):
+    def test_overlapping_writes_keep_the_recipe_sample_indices(self):
+        layout = hv.Layout(hv.Shape([2, 3, 1]), [1, 1, 0], 0)
+        recipe = hv.GenerationRecipe.real_only(
+            hv.GenerationRecipe.serial_index(), 0, hv.Permutation([2, 1, 0])
+        )
+        # Samples are row + 2 * column. The second row writes the two
+        # overlapping positions last, even though the recipe changes rows first.
+        for kind in (hv.ScalarType.Float32, hv.ScalarType.UInt4):
+            tensor = hv.generate_tensor(kind, layout, recipe)
+            np.testing.assert_array_equal(
+                hv.decode_to_numpy(tensor)[:, :, 0], [[0, 1, 3], [1, 3, 5]]
+            )
+
     def test_permutations_are_independent_of_layout(self):
         import itertools
 
