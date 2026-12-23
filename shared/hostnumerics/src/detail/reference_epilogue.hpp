@@ -7,6 +7,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include "index_selection.hpp"
 #include "layout_analysis.hpp"
+#include "prepared_scalar_storage.hpp"
 #include "reference_common.hpp"
 #include "threading.hpp"
 
@@ -286,10 +288,49 @@ inline void validateEpilogueInvocationStorage(const EpilogueInvocation& request)
     }
 }
 
+template <typename Tag, typename Accumulator>
+void storeInfinityAsNaN(std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
+    if constexpr (std::is_floating_point_v<Accumulator>) {
+        if (std::isinf(value))
+            value = std::copysign(std::numeric_limits<Accumulator>::quiet_NaN(), value);
+    }
+    preparedEncodeScalarKnown<Tag>(storage, offset, value);
+}
+
+template <typename Accumulator>
+RuntimeMatrixWriter<Accumulator> epilogueWriter(const Tensor& view, OutputConversion conversion) {
+    switch (conversion) {
+        case OutputConversion::Default:
+            return RuntimeMatrixWriter<Accumulator>(view);
+        case OutputConversion::SaturatingInt8:
+            if (view.type() != ScalarType::Int8)
+                throw std::runtime_error(
+                    "Saturating output conversion requires an Int8 output tensor.");
+            return {view, [](std::span<std::byte> storage, ptrdiff_t offset, Accumulator value) {
+                        preparedEncodeScalarKnown<ScalarTag<ScalarType::Int8>>(
+                            storage, offset, value,
+                            {IntegerRounding::NearestEven, IntegerOverflow::Saturate});
+                    }};
+        case OutputConversion::InfinityToNaN:
+            return visitScalarType(
+                view.type(), [&]<typename Tag>() -> RuntimeMatrixWriter<Accumulator> {
+                    constexpr auto info = scalarTypeInfo(Tag::type);
+                    if constexpr (!info.supportsNaN || info.supportsInfinity) {
+                        throw std::runtime_error(
+                            "Infinity-to-NaN output conversion requires a format with NaN and no "
+                            "infinity.");
+                    } else {
+                        return {view, storeInfinityAsNaN<Tag, Accumulator>};
+                    }
+                });
+    }
+    throw std::runtime_error("Invalid epilogue output conversion.");
+}
+
 template <typename Accumulator, bool QuantizeResult>
 void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     const RuntimeMatrixReader<Accumulator> input(problem.input);
-    const RuntimeMatrixWriter<Accumulator> output(problem.output, problem.outputConversion);
+    const auto output = epilogueWriter<Accumulator>(problem.output, problem.outputConversion);
     std::optional<RuntimeMatrixWriter<Accumulator>> rawOutput;
     std::optional<RuntimeMatrixWriter<Accumulator>> auxiliaryOutput;
     std::optional<RuntimeMatrixReader<Accumulator>> auxiliaryInput;
@@ -299,7 +340,8 @@ void referenceEpilogueTyped(const EpilogueInvocation& problem) {
     std::vector<RuntimeMatrixReader<Accumulator>> inputScaleFactors;
     if (problem.rawOutput) rawOutput.emplace(*problem.rawOutput);
     if (problem.auxiliaryOutput)
-        auxiliaryOutput.emplace(*problem.auxiliaryOutput, problem.auxiliaryOutputConversion);
+        auxiliaryOutput = epilogueWriter<Accumulator>(*problem.auxiliaryOutput,
+                                                      problem.auxiliaryOutputConversion);
     if (problem.auxiliaryInput) auxiliaryInput.emplace(*problem.auxiliaryInput);
     if (problem.gateResidual) gateResidual.emplace(*problem.gateResidual);
     if (problem.bias) bias.emplace(problem.bias->broadcastTo(problem.input.shape()));
