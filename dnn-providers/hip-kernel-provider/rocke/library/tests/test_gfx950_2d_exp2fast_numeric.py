@@ -24,7 +24,6 @@ import dataclasses
 
 import kernels.common.attention_unified as au
 import pytest
-from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.helpers import compile as compile_helpers
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
@@ -38,6 +37,7 @@ from ._exp2fast_numeric import (
     check_large_v_within_bound,
     check_on_equals_off,
     check_within_ulp_floor,
+    scenario,
 )
 
 pytestmark = pytest.mark.gpu
@@ -72,35 +72,20 @@ def test_exp2_fast_contract(route):
 # ---------------------------------------------------------------------------
 
 
-def _scenario(name, *, hq=32, hkv=8, d=128, bs=16, dtype="bf16", seq_lens, **kw):
-    pages = sum(-(-kv // bs) for _, kv in seq_lens)
-    return Scenario(
-        name=name,
-        seq_lens=seq_lens,
-        num_query_heads=hq,
-        num_kv_heads=hkv,
-        head_size=d,
-        block_size=bs,
-        dtype=dtype,
-        num_blocks=pages + 8,
-        **kw,
-    )
-
-
 def _cases():
     out = []
     for dtype in ("bf16", "fp16"):
         out += [
-            _scenario(f"d128-gqa-{dtype}", seq_lens=[(1024, 1024)], dtype=dtype),
-            _scenario(
+            scenario(f"d128-gqa-{dtype}", seq_lens=[(1024, 1024)], dtype=dtype),
+            scenario(
                 f"d128-mha-{dtype}", hq=8, hkv=8, seq_lens=[(512, 512)], dtype=dtype
             ),
-            _scenario(
+            scenario(
                 f"d128-ragged-{dtype}",
                 seq_lens=[(37, 37), (300, 812), (1, 900)],
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d64-combo-{dtype}",
                 hq=64,
                 d=64,
@@ -108,7 +93,7 @@ def _cases():
                 seq_lens=[(512, 512)] * 4,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d64-window-sinks-{dtype}",
                 hq=64,
                 d=64,
@@ -118,19 +103,19 @@ def _cases():
                 use_sinks=True,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-softcap-{dtype}",
                 seq_lens=[(512, 512)],
                 softcap=30.0,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-alibi-{dtype}",
                 seq_lens=[(512, 512)],
                 use_alibi=True,
                 dtype=dtype,
             ),
-            _scenario(
+            scenario(
                 f"d128-qq-bias-{dtype}",
                 seq_lens=[(256, 256)],
                 use_qq_bias=True,
@@ -138,7 +123,7 @@ def _cases():
                 dtype=dtype,
             ),
             # Rows with no visible key (bottom-right causal, q_len > kv_len).
-            _scenario(
+            scenario(
                 f"d128-keyless-rows-{dtype}",
                 seq_lens=[(5, 3), (64, 64)],
                 dtype=dtype,
@@ -146,15 +131,15 @@ def _cases():
         ]
     # Register-P decode, one token per sequence, at each head size.
     out += [
-        _scenario(
+        scenario(
             "decode-d64-bf16",
             hq=64,
             d=64,
             bs=16,
             seq_lens=[(1, 256)] * 64,
         ),
-        _scenario("decode-d128-bf16", bs=64, seq_lens=[(1, 256)] * 64),
-        _scenario(
+        scenario("decode-d128-bf16", bs=64, seq_lens=[(1, 256)] * 64),
+        scenario(
             "decode-d256-bf16", hq=16, hkv=2, d=256, bs=64, seq_lens=[(1, 256)] * 64
         ),
     ]
@@ -173,7 +158,7 @@ def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
     amdclang++ is absent, asserts the case is one the runner sends to hipcc and
     that both arms really compiled through ``compile_kernel_via_hip``."""
     require_hip_compiler()
-    scenario = _scenario(
+    case = scenario(
         "d64-combo-hipcc",
         hq=64,
         d=64,
@@ -181,7 +166,7 @@ def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
         seq_lens=[(1024, 1024)] * 16,
     )
     problem = dataclasses.replace(
-        case_problem(scenario, make_inputs(scenario)), compile_backend=None
+        case_problem(case, make_inputs(case)), compile_backend=None
     )
     assert au._select_2d_compile_backend(problem, _ARCH) == "hipcc"
 
@@ -194,7 +179,7 @@ def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
         return real(kernel, **kwargs)
 
     monkeypatch.setattr(compile_helpers, "compile_kernel_via_hip", via_hip)
-    check_on_equals_off(monkeypatch, scenario, _ARCH)
+    check_on_equals_off(monkeypatch, case, _ARCH)
     assert len(compiled) == 2, "an arm did not compile through compile_kernel_via_hip"
     assert sum("e2f" in name.split("_") for name in compiled) == 1
 
@@ -207,7 +192,7 @@ def _stress_cases():
     for dtype in ("bf16", "fp16"):
         out += [
             (
-                _scenario(
+                scenario(
                     f"alibi-long-{dtype}",
                     seq_lens=[(2048, 2048)],
                     use_alibi=True,
@@ -216,11 +201,11 @@ def _stress_cases():
                 1.0,
             ),
             (
-                _scenario(f"wide-logits-{dtype}", seq_lens=[(512, 512)], dtype=dtype),
+                scenario(f"wide-logits-{dtype}", seq_lens=[(512, 512)], dtype=dtype),
                 32.0,
             ),
             (
-                _scenario(
+                scenario(
                     f"wide-logits-softcap-{dtype}",
                     seq_lens=[(512, 512)],
                     softcap=50.0,
@@ -229,7 +214,7 @@ def _stress_cases():
                 32.0,
             ),
             (
-                _scenario(
+                scenario(
                     f"window-masked-tiles-{dtype}",
                     hq=64,
                     d=64,
@@ -260,11 +245,11 @@ def test_knob_on_stress_within_one_ulp(monkeypatch, scenario, query_scale):
 def _large_v_scenarios():
     return [
         # head size 64 transposed combo (block size 32, more than 256 query rows)
-        _scenario("d64-combo", hq=64, hkv=8, d=64, bs=32, seq_lens=[(512, 512)]),
+        scenario("d64-combo", hq=64, hkv=8, d=64, bs=32, seq_lens=[(512, 512)]),
         # head size 128 softmax-MFMA interleave body
-        _scenario("d128-interleave", hq=32, hkv=8, d=128, bs=16, seq_lens=[(512, 512)]),
+        scenario("d128-interleave", hq=32, hkv=8, d=128, bs=16, seq_lens=[(512, 512)]),
         # register-resident P, one-token decode
-        _scenario("d64-decode", hq=64, hkv=8, d=64, bs=16, seq_lens=[(1, 256)]),
+        scenario("d64-decode", hq=64, hkv=8, d=64, bs=16, seq_lens=[(1, 256)]),
     ]
 
 

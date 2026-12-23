@@ -16,6 +16,7 @@ import dataclasses
 
 import kernels.common.attention_unified as au
 import numpy as np
+from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.compare import assert_within_tolerance
 
@@ -41,6 +42,22 @@ POSITIVE_MARGIN = 8.0
 # the documented precondition (``|V| <= 2^64``), pinned here on the rows it hits.
 V_BOUND = 2.0**64
 V_AT_BF16_MAX = 2.0**127
+
+
+def scenario(name, *, hq=32, hkv=8, d=128, bs=16, dtype="bf16", seq_lens, **kw):
+    """A paged-attention case with the page count its sequence lengths need."""
+    pages = sum(-(-kv // bs) for _, kv in seq_lens)
+    return Scenario(
+        name=name,
+        seq_lens=seq_lens,
+        num_query_heads=hq,
+        num_kv_heads=hkv,
+        head_size=d,
+        block_size=bs,
+        dtype=dtype,
+        num_blocks=pages + 8,
+        **kw,
+    )
 
 
 def contract_inputs() -> np.ndarray:
