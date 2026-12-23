@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Phase-split native-NCHW plans for 1x1 stride-2 rows (gfx950).
+"""Phase-split native-NCHW plans for 1x1 stride-2 rows (gfx950, gfx942).
 
 A 1x1 stride-2 (no padding) row only reads, or for the dgrad only writes, the
 phase ``(0, 0)`` grid of the image; both directions become 1x1 stride-1
@@ -15,6 +15,10 @@ problems of the existing ``direct_nchw_fwd`` binaries over a rearranged image:
   (:func:`pw_s2_dgrad_problem`, ``dXs = W^T dY`` through the forward binary,
   the weights transposed at plan time), then :func:`build_scatter` writes the
   whole ``dX``: ``dXs`` at even ``(h, w)``, zero elsewhere.
+* **Wgrad**: the ``pw:`` / ``pwf:`` recipes of
+  :mod:`builders.common.convolution_nchw_native` take the same
+  :func:`build_subsample` before a 1x1 stride-1 ``direct_nchw_wgrad`` over
+  ``Xs``; the gfx950 and gfx942 wgrad engines package both.
 
 Default-off: new cells and two new helper kernels only; no existing knob,
 label or binary changes.
