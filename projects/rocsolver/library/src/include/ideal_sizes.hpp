@@ -39,11 +39,20 @@
     ROCSOLVER_ASAN_VALUE(16, 32) // generic 2 dimensional thread-block size used \
     // to call common kernels
 
+/*********** large batch count *****************
+ **********************************************/
+/*! \brief Break up very large batch count into multiple invocations
+ *  where each smaller batch count is at most MAX_BATCH_COUNT
+ *
+ *  Note: debug build has a smaller MAX_BATCH_COUT so that it will 
+ *  be easier to test the batch splitting. However, a very small value (say 300)
+ *  would incur very high launch overheads when the batch count is large
+ */
 #ifndef MAX_BATCH_COUNT
-#ifndef NDEBUG
+#ifdef NDEBUG
 #define MAX_BATCH_COUNT (64 * 1024 - 1)
 #else
-#define MAX_BATCH_COUNT (64 * 1024 - 1)
+#define MAX_BATCH_COUNT (4 * 1024)
 #endif
 #endif
 
@@ -592,13 +601,4 @@
 
 #ifndef SPLITLU_SWITCH_SIZE
 #define SPLITLU_SWITCH_SIZE 64
-#endif
-
-/*********** large batch count *****************
- **********************************************/
-/*! \brief Break up very large batch count into multiple invocations
- *  where each smaller batch count is at most MAX_BATCH_COUNT
- */
-#ifndef MAX_BATCH_COUNT
-#define MAX_BATCH_COUNT (64 * 1024 - 1)
 #endif
