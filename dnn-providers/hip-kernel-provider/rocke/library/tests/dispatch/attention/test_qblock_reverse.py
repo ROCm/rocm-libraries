@@ -75,11 +75,17 @@ def _request(arch, fields):
     )
 
 
-def _arms(route):
+# The routes whose kernels can emit the LSE output: the gfx942 4-wave builders
+# refuse it (the dispatcher raises before a kernel is built), so only the main
+# tiled-2D routes have an LSE kernel to carry the order.
+_LSE_ROUTES = ["gfx942_main", "gfx942_main_q_major", "gfx950_main"]
+
+
+def _arms(route, emit_lse=False):
     """The request, and the control and treatment tuning specs of ``route``: the
     treatment is the control with only the order knob added."""
     arch, spec_id, fields, knobs, _axis = _ROUTES[route]
-    req = _request(arch, fields)
+    req = _request(arch, {**fields, "emit_lse": True} if emit_lse else fields)
     control = tuning_spec_with_knobs(req, spec_id, knobs)
     treatment = tuning_spec_with_knobs(
         req, spec_id, {**knobs, "use_qblock_reverse": True}
@@ -163,14 +169,22 @@ def _replace_uses(ops, old, new):
             _replace_uses(region.ops, old, new)
 
 
-@pytest.mark.parametrize("route", sorted(_ROUTES))
-def test_knob_on_adds_only_the_remap(route):
+@pytest.mark.parametrize(
+    "route, emit_lse",
+    [(route, False) for route in sorted(_ROUTES)]
+    + [(route, True) for route in _LSE_ROUTES],
+)
+def test_knob_on_adds_only_the_remap(route, emit_lse):
     """Dropping the remap and reading the grid row directly gives back the knob-off
     kernel exactly: no change anywhere else, the KV loop included. The remap
     reads the grid's q-block axis, divides by the q-block size the launcher
-    sizes the grid with, and sits before the sequence search."""
+    sizes the grid with, and sits before the sequence search. The LSE arms cover
+    production's default order for a D128 request that asks for the LSE output:
+    the order must not touch the LSE epilogue."""
     _arch, _spec_id, _fields, _knobs, axis = _ROUTES[route]
-    req, control, treatment = _arms(route)
+    req, control, treatment = _arms(route, emit_lse)
+    assert control.kernel_spec.emit_lse is emit_lse
+    assert treatment.kernel_spec.emit_lse is emit_lse
     off = control.build()
     on = treatment.build()
     assert on.name != off.name and "qrev" in on.name
@@ -212,6 +226,14 @@ def test_knob_on_adds_only_the_remap(route):
     # The kernel name differs by the tag; the canonical form renumbers SSA names.
     on.name = off.name
     assert canonicalize(on) == canonicalize(off)
+
+
+def test_the_gqa_builders_refuse_the_lse_output_that_the_order_test_skips():
+    """The LSE arms of the remap test name the main routes only: a 4-wave route
+    has no LSE kernel to test, so the dispatcher must refuse one."""
+    req = _request("gfx942", {**_GQA_128, "emit_lse": True})
+    with pytest.raises(ValueError):
+        tuning_spec_with_knobs(req, _GQA_BUILDERS, {"use_qblock_reverse": True})
 
 
 def test_the_gqa_builders_take_the_order_knob_and_no_other():
@@ -299,6 +321,16 @@ _DEFAULTS = {
         "gfx942",
         _prod_problem(16, 2, 4864, head_size=256),
         True,
+    ),
+    # Asking for the LSE output does not change the cohort: the main routes carry
+    # the order with the LSE epilogue (the 4-wave D256 builder refuses LSE, so a
+    # D256 LSE request never reaches it and stays ascending on gfx942).
+    "gfx942_lse": ("gfx942", _prod_problem(32, 8, 4096, emit_lse=True), True),
+    "gfx950_lse": ("gfx950", _prod_problem(32, 8, 4096, emit_lse=True), True),
+    "gfx942_d256_lse": (
+        "gfx942",
+        _prod_problem(16, 2, 8192, head_size=256, emit_lse=True),
+        False,
     ),
     "gfx950_fp8": ("gfx950", _prod_problem(32, 8, 4096, use_fp8=True), False),
     "gfx942_d192": ("gfx942", _prod_problem(16, 2, 8192, head_size=192), False),
