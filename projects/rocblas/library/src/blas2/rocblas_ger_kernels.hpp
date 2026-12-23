@@ -205,10 +205,11 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 {
 #if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
 
-    // tx is the base row for thread threadIdx.x; each round r handles row tx + r*DIM_X.
-    // This gives fully coalesced wavefront access: round r covers DIM_X consecutive rows
-    // starting at blockIdx.x*DIM_X*RPT + r*DIM_X, one contiguous range per wave per round.
-    const rocblas_int tx  = blockIdx.x * DIM_X * RPT + threadIdx.x;
+    // Stride-RPT tx: thread t owns rows t*RPT, t*RPT+1, ..., t*RPT+(RPT-1).
+    // With Wave32, all RPT rounds for a wavefront land in the same RPT/64 cachelines
+    // (gfx1250 cacheline = 256 B = 64 floats), giving 100% cacheline utilisation
+    // and a single RFO per cacheline — optimal for the 256-byte cacheline.
+    const rocblas_int tx  = (blockIdx.x * DIM_X + threadIdx.x) * RPT;
     const rocblas_int col = blockIdx.y;
 
     auto alpha = load_scalar(alpha_device_host, blockIdx.z, stride_alpha);
@@ -223,18 +224,17 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 
     const T reg_y = y[col * incy] * alpha;
 
-    // Issue all RPT loads of x and A before any compute to maximise ILP.
-    // Round r accesses row tx + r*DIM_X: coalesced within each wave per round.
+    // Issue all RPT loads before any compute to maximise ILP across the wave.
     T xreg[RPT];
     T areg[RPT];
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
-        xreg[r] = (tx + r * DIM_X < m) ? x[(tx + r * DIM_X) * incx] : T(0);
+        xreg[r] = (tx + r < m) ? x[(tx + r) * incx] : T(0);
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
-        areg[r] = (tx + r * DIM_X < m) ? A[(tx + r * DIM_X) + col * lda] : T(0);
+        areg[r] = (tx + r < m) ? A[(tx + r) + col * lda] : T(0);
 
 #pragma unroll
     for(int r = 0; r < RPT; r++)
@@ -243,8 +243,8 @@ rocblas_sger_gfx125x_kernel(rocblas_int    m,
 #pragma unroll
     for(int r = 0; r < RPT; r++)
     {
-        if(tx + r * DIM_X < m)
-            A[(tx + r * DIM_X) + col * lda] = areg[r];
+        if(tx + r < m)
+            A[(tx + r) + col * lda] = areg[r];
     }
 
 #endif
@@ -534,7 +534,7 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
         else if(is_gfx125x)
         {
             static constexpr int DIM_X   = 128; // Wave32: 4 wavefronts per block
-            static constexpr int RPT     = 2;
+            static constexpr int RPT     = 4;
             rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
             dim3                 ger_grid(blocksX, n, batch_count);
             dim3                 ger_threads(DIM_X);

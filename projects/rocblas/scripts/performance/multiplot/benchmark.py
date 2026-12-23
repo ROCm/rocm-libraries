@@ -41,7 +41,7 @@ if __name__ =='__main__':
 
     args = parser.parse_args()
 
-    device_number = 1
+    device_number = 0
     cuda = False
     arch = getspecs.getgfx(device_number, cuda)
     if arch not in args.tag:
