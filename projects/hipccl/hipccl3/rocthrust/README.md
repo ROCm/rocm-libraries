@@ -12,7 +12,7 @@ works on HIP and ROCm software.
 
 Software requirements include:
 
-* CMake (3.10.2 or later)
+* CMake (3.25 or later)
 * AMD [ROCm](https://rocm.docs.amd.com)
   * The version of ROCm needs to correspond to the rocThrust branch you're using.
   * Including the [HipCC](https://github.com/ROCm/HIP) compiler, which must be set
@@ -111,9 +111,8 @@ The following cmake build options control how dependencies are located.
 - `EXTERNAL_DEPS_FORCE_DOWNLOAD` (default: `OFF`) - when set to `ON`, non-ROCm dependencies (Google Test) will always be downloaded, even if they are already installed on your system. When set to `OFF`, rocThrust first searches for existing installations of the dependencies on your system, and only downloads them if they cannot be found.
 
 - `ROCPRIM_FETCH_METHOD` (default: `PACKAGE`) - controls the way that the rocPRIM dependency is fetched. This option must be set to one of:
-  - `PACKAGE` - searches for an existing installation of the dependency. If it is not found, rocThrust will fall back to using the `DOWNLOAD` setting (below).
-  - `DOWNLOAD` - downloads the dependency from the rocm-libraries repository. If git version 2.25+ is present, uses a [sparse checkout](https://git-scm.com/docs/git-sparse-checkout) to pull only rocThrust files. If not, the whole [rocm-libraries](https://github.com/ROCm/rocm-libraries/) repository will be downloaded (this may take some time).
-  - `MONOREPO` - this option is useful if you are building rocThrust from within a checkout of the rocm-libraries repository (which already includes rocPRIM and rocRAND). When enabled, rocThrust will try to find the dependency in the local repository tree. If it cannot be found, rocThrust will fall back to usign the `DOWNLOAD` option (above).
+  - `PACKAGE` - searches for an existing installation of the dependency. If it is not found, configuration fails with a hint instead of downloading the dependency.
+  - `MONOREPO` - this option is useful if you are building rocThrust from within a checkout of the rocm-libraries repository (which already includes rocPRIM and rocRAND). When enabled, rocThrust will look for the dependency in the local repository tree and, if it is missing (for example from a [sparse checkout](https://git-scm.com/docs/git-sparse-checkout)), add it via git sparse-checkout. Git 2.25 or later is required.
 - `ROCRAND_FETCH_METHOD` (default: `PACKAGE`) - this option is only considered when the `BUILD_BENCHMARKS` option is set to `ON`. It controls the way that the rocRAND dependency is fetched. See `ROCPRIM_FETCH_METHOD` (above) for available options.
 
 To specify an option, add it to your camke command, prefixed with the `-D` switch, (eg. `[CXX=hipcc] cmake -DFORCE_DEPENDENCIES_DOWNLOAD=ON -DROCPRIM_FETCH_METHOD="MONOREPO" ../.`).
@@ -348,7 +347,7 @@ ctest --output-on-failure
 * [rocPRIM](https://github.com/ROCm/rocPRIM) and [rocThrust](https://github.com/ROCm/rocThrust) libraries
 * [TBB](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onetbb.html) library
   * Notice that oneTBB (oneAPI TBB) may fail to compile when libstdc++-9 or -10 is used, due to them using legacy TBB interfaces that are incompatible with the oneTBB ones (see the [release notes](https://www.intel.com/content/www/us/en/developer/articles/release-notes/intel-oneapi-threading-building-blocks-release-notes.html)).
-* CMake (3.10.2 or later)
+* CMake (3.25 or later)
 
 ## Building the documentation locally
 

@@ -12,11 +12,16 @@ Documentation for hipRAND is available at
 
 ### Changed
 * Renamed the CMake option `CODE_COVERAGE` to `HIPRAND_ENABLE_COVERAGE`.
+* Dependencies now go through the shared `primlibs` modules. Tests fetch Google Test v1.17.0 and the bundled rocm-cmake fallback tag becomes rocm-7.2.4. These only affect building from source.
+* Building from source now requires CMake 3.25 or later. Consuming the installed library is unaffected.
 
 ### Changed
 
 * Documented that `hiprandSetStream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
 * **API behavior change:** On the rocRAND backend, a device generator is now bound to the device of its stream at its first generation. Afterwards, generation returns `HIPRAND_STATUS_OUT_OF_RANGE` if the generator's stream belongs to another device. Previously this faulted with an illegal memory access for most generators. Generators without device state (Philox, Threefry, and Sobol when not generating Poisson numbers) used to work across devices and now return this error; create one generator per device instead.
+
+### Removed
+* The manual `ROCRAND_PATH` override for rocRAND. Install rocRAND or select `ROCRAND_FETCH_METHOD=MONOREPO` instead.
 
 ## hipRAND 3.4.0 for ROCm 7.14
 

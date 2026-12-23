@@ -25,7 +25,7 @@ On Linux, :doc:`ROCm <rocm:install/rocm>` must be installed before rocThrust is 
 
 rocThrust has the following prerequisites on Linux and Microsoft Windows:
 
-* `CMake <https://cmake.org/>`_ version 3.10.2 or higher
+* `CMake <https://cmake.org/>`_ version 3.25 or higher
 * `hipcc <https://rocm.docs.amd.com/projects/HIPCC/en/latest/index.html>`_
 * `rocPRIM <https://rocm.docs.amd.com/projects/rocPRIM/en/latest/index.html>`_
 * `rocRAND <https://rocm.docs.amd.com/projects/rocRAND/en/latest/index.html>`_
@@ -167,14 +167,14 @@ The build options are:
 * ``USE_HIPCXX``: Set this to ``ON`` to build with CMake HIP language support. Setting this to ``ON`` eliminates the need to use ``CXX=hipcc``. Default is ``OFF``.
 * ``AMDGPU_TARGETS``: Set this to build the library, examples, tests, and benchmarks for specific architecture targets. 
 * ``AMDGPU_TEST_TARGETS``: Set this to build tests for a subset of the architectures specified by ``AMDGPU_TARGETS``. When set, copies of the same test will be generated for each of the architectures listed. These tests can be run using ``ctest -R "TARGET_ARCHITECTURE"``. The list of targets must be separated by a semicolon (``;``).
-* ``ROCPRIM_FETCH_METHOD`` and ``ROCRAND_FETCH_METHOD``: Set these to the method to use to download the rocPRIM and rocRAND components, respectively. Can be set to ``PACKAGE``, ``DOWNLOAD``, or ``MONOREPO``. Set to ``MONOREPO`` if the component isn't already installed and you're building rocThrust from within a clone of the `rocm-libraries <https://github.com/ROCm/rocm-libraries/>`_ repository that includes the component. Set to ``DOWNLOAD`` if the component isn't installed and you aren't in a clone of the ``rocm-libraries`` repository that includes the component. ``DOWNLOAD`` will clone the repository using sparse checkout so that only the necessary files are downloaded. Set to ``PACKAGE`` if the component is already installed. If the component isn't installed, it'll be downloaded from the repository in the same way as using the ``DOWNLOAD`` option. The default method is ``PACKAGE``.
+* ``ROCPRIM_FETCH_METHOD`` and ``ROCRAND_FETCH_METHOD``: Set these to the methods used to obtain the rocPRIM and rocRAND components, respectively. Can be set to ``PACKAGE`` or ``MONOREPO``. Set to ``MONOREPO`` if the component isn't already installed and you're building rocThrust from within a clone of the `rocm-libraries <https://github.com/ROCm/rocm-libraries/>`_ repository that includes the component. The clone's tree is used. Anything missing (for example from a sparse checkout) is added via git sparse checkout, which requires git 2.25 or later. Set to ``PACKAGE`` if the component is already installed. If a component isn't installed and its method is ``PACKAGE``, configuration fails with a hint instead of downloading it. The default method is ``PACKAGE``.
 * ``LINK_HIP_DEVICE_LIBS``: Set to ``OFF`` to prevent linking against device dependencies, including rocPRIM, and use the build for host-side computation only. Must be set to ``OFF`` when ``THRUST_DEVICE_SYSTEM`` is set to anything other than ``HIP``. Default is ``ON``.
 * ``THRUST_DEVICE_SYSTEM``: Sets the device backend that will be used. Can be set to ``HIP`` for AMD GPU acceleration, ``CPP`` (C++) for sequential host-side compute, ``TBB`` (Thread Building Blocks) for parallel host-side compute, and ``OMP`` (OpenMP) for parallel host-side compute. For values other than ``HIP``,  ``LINK_HIP_DEVICE_LIBS`` must be set to ``OFF``.
 * ``THRUST_HOST_SYSTEM``: Sets the host backend that will be used. If unspecified, this option defaults to ``CPP``. Valid values include ``CPP`` (C++), ``OMP`` (OpenMP), and ``TBB`` (Thread Building Blocks).
 
 .. note::
 
-    If you're using a version of git earlier than 2.25, ``-DROCPRIM_FETCH_METHOD=DOWNLOAD`` and ``-DROCRAND_FETCH_METHOD=DOWNLOAD`` will download the entire ``rocm-libraries`` repository.
+    If you're using a version of git earlier than 2.25, ``-DROCPRIM_FETCH_METHOD=MONOREPO`` and ``-DROCRAND_FETCH_METHOD=MONOREPO`` fail. Install the components and use ``PACKAGE`` instead.
 
 Build rocThrust using the generated make file:
 
