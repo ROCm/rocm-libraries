@@ -12,6 +12,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IEngine.hpp>
 #include <hipdnn_plugin_sdk/interfaces/IPlanBuilder.hpp>
 
@@ -78,8 +79,7 @@ public:
                       bool evaluate) const override;
 
     /// @brief The device an estimate is made for: the handle stream's outside a test.
-    using DeviceQuery = std::function<const hipDeviceProp_t&()>;
-
+    using DeviceQuery = std::function<const hipdnn_plugin_sdk::PredictionDevice&()>;
     /// @brief getPrediction for the device @p device returns, asked only once a plan
     /// builder serves @p graph. getPrediction passes the handle stream's device; a host
     /// test passes a synthesized one to see what each architecture's model answers.

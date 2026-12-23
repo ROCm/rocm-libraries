@@ -21,6 +21,7 @@
 #include <climits>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -69,10 +70,10 @@ bool looksLikeALayer(const ProblemPoint& point)
 
     const bool plausibleChannels = (c == 1 || c == 3 || c % 8 == 0) && k % 8 == 0;
 
-    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem. 10 is
-    // wav2vec 2.0's waveform stem, 14 and 16 the patch projections, 31 RepLKNet's depthwise and
-    // the Conformer's.
-    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 10, 11, 14, 16, 31};
+    // Even sizes too: 2x2/stride 2 reductions, 4x4/stride 4 ConvNeXt stem, and 8x8/stride 8
+    // SegFormer/PVT stage-1 spatial reduction. 10 is wav2vec 2.0's waveform stem, 14 and 16 the
+    // patch projections, 31 RepLKNet's depthwise and the Conformer's.
+    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 8, 10, 11, 14, 16, 31};
     // Square, or one side of a factorised filter (Inception-v3's 1x7 and 7x1).
     const bool plausibleFilter
         = filters.count(r) == 1 && filters.count(s) == 1 && (r == s || r == 1 || s == 1);
@@ -81,7 +82,7 @@ bool looksLikeALayer(const ProblemPoint& point)
     // what the filter reaches.
     const bool plausiblePadding = pad >= 0 && pad <= (dilation * (r - 1)) / 2;
 
-    const std::set<int64_t> strides{1, 2, 4, 14, 16};
+    const std::set<int64_t> strides{1, 2, 4, 8, 14, 16};
 
     return plausibleShape && plausibleChannels && plausibleFilter && plausiblePadding
            && strides.count(stride) == 1;
@@ -128,16 +129,17 @@ Composition compose(const ProblemCorpus& corpus)
     return composition;
 }
 
+/// These cases judge what the anchored draws and the declared mixture make of a corpus over every
+/// categorical combination: 432 for the shipped convolution, its weighted forms among them, and
+/// up to 1024 sampled for the largest declarations, each under test::shortWalk.
+using test::shortWalk;
+
 } // namespace
 
 TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 {
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 11;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 11), ACCEPT_EVERYTHING));
 
     ASSERT_GT(composition.total, 0U);
     // Logged so the actual realism figure is visible, not just pass/fail.
@@ -153,12 +155,8 @@ TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 {
     // A corpus of only anchors teaches only the anchors; §5.4 keeps an exploration share.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 12;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 12), ACCEPT_EVERYTHING));
 
     EXPECT_LT(composition.realistic, 0.98)
         << "the corpus is entirely anchored and covers nothing unexpected";
@@ -168,12 +166,8 @@ TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 TEST(TestCorpusRealism, EverySourceContributes)
 {
     // Any source silently dropping to zero would leave the row count unchanged.
-    ExplorationRequest request;
-    request.pointsPerCombination = 200;
-    request.seed = 13;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(200, 13), ACCEPT_EVERYTHING));
 
     EXPECT_GT(composition.fromArchetypes, 0);
     EXPECT_GT(composition.fromNeighbourhood, 0);
@@ -184,38 +178,80 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
 {
     // Ensures the realism comes from the archetype and neighbourhood draws, not luck.
     const auto metadata = shippedConvolution();
-    ExplorationRequest request;
-    request.pointsPerCombination = 200;
-    request.seed = 14;
+    // Weighted values (asymmetric padding, a sliced layout, half compute) split one unweighted
+    // combination's budget (detail::firstPassTargets) rather than repeating it, so the draws
+    // are judged per unweighted combination, the unit the budget is set for: a weighted slice
+    // of a dozen draws takes a run of a few archetypes, too few to judge alone. Each weighted
+    // value is judged too, over its draws in every combination, so a form whose anchors go
+    // wrong cannot hide in pools the default forms carry.
+    const auto corpus = exploreProblemSpace(metadata, shortWalk(200, 14), ACCEPT_EVERYTHING);
 
-    const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
-
+    using Tallies = std::map<std::string, std::pair<size_t, size_t>>; // anchored, realistic
+    Tallies byUnweighted;
+    Tallies byWeightedValue;
     for(const auto& combination : corpus.combinations)
     {
+        ProblemPoint unweighted;
+        std::vector<std::string> weightedValues;
+        for(const auto& [name, value] : combination.categorical)
+        {
+            const auto* parameter = metadata.find(name);
+            if(parameter == nullptr || parameter->weights.empty())
+            {
+                unweighted[name] = value;
+            }
+            else
+            {
+                weightedValues.push_back(name + "=" + asText(value));
+            }
+        }
         const auto anchored
             = static_cast<size_t>(combination.fromArchetypes + combination.fromNeighbourhood);
-        size_t realistic = 0;
+        std::pair<size_t, size_t> tally;
         for(size_t i = 0; i < anchored && i < combination.problems.size(); ++i)
         {
-            realistic += looksLikeALayer(combination.problems[i]) ? 1 : 0;
+            ++tally.first;
+            tally.second += looksLikeALayer(combination.problems[i]) ? 1 : 0;
         }
-        if(anchored == 0)
+        for(const auto& key : weightedValues)
         {
-            continue;
+            byWeightedValue[key].first += tally.first;
+            byWeightedValue[key].second += tally.second;
         }
-        EXPECT_GT(static_cast<double>(realistic) / static_cast<double>(anchored), 0.9)
-            << detail::describe(combination.categorical) << ": anchored draws are not realistic";
+        auto& pooled = byUnweighted[detail::describe(unweighted)];
+        pooled.first += tally.first;
+        pooled.second += tally.second;
+    }
+    for(const auto* tallies : {&byUnweighted, &byWeightedValue})
+    {
+        for(const auto& [slice, tally] : *tallies)
+        {
+            if(tally.first == 0)
+            {
+                continue;
+            }
+            EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
+                << slice << ": anchored draws are not realistic (" << tally.second << " of "
+                << tally.first << ")";
+        }
+    }
+    // Every weighted value has draws to judge, not only the defaults.
+    for(const auto& parameter : metadata.parameters)
+    {
+        for(const auto& value :
+            parameter.weights.empty() ? std::vector<ParameterValue>{} : parameter.enumerable())
+        {
+            EXPECT_GT(byWeightedValue[parameter.name + "=" + asText(value)].first, 0U)
+                << parameter.name << "=" << asText(value) << " has no anchored draw";
+        }
     }
 }
 
 TEST(TestCorpusRealism, TheCorpusIsNotJustTheArchetypesRepeated)
 {
     // Realism alone could be met by repeating a few archetypes.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 15;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(300, 15), ACCEPT_EVERYTHING);
 
     std::set<std::string> distinct;
     for(const auto& point : corpus.problems())
@@ -230,11 +266,8 @@ TEST(TestCorpusRealism, TheAnchoredGeometriesCoverStridePaddingAndDilation)
 {
     // Measured over anchored draws only: exploration varies these axes freely and would pass
     // without any realistic strided or dilated layer.
-    ExplorationRequest request;
-    request.pointsPerCombination = 400;
-    request.seed = 31;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(400, 31), ACCEPT_EVERYTHING);
 
     std::set<int64_t> strides;
     std::set<int64_t> paddings;
@@ -265,10 +298,12 @@ TEST(TestCorpusRealism, TheAnchoredGeometriesCoverStridePaddingAndDilation)
         return missing;
     };
 
-    EXPECT_TRUE(covers(strides, {1, 2, 4, 16}).empty()) << "strides not covered by any archetype";
+    EXPECT_TRUE(covers(strides, {1, 2, 4, 8, 16}).empty())
+        << "strides not covered by any archetype";
     EXPECT_TRUE(covers(paddings, {0, 1, 2, 3, 4}).empty()) << "paddings not covered";
     EXPECT_TRUE(covers(dilations, {1, 2, 3, 4}).empty()) << "dilations not covered";
-    EXPECT_TRUE(covers(filters, {1, 2, 3, 4, 5, 7, 11, 16}).empty()) << "filter sizes not covered";
+    EXPECT_TRUE(covers(filters, {1, 2, 3, 4, 5, 7, 8, 11, 16}).empty())
+        << "filter sizes not covered";
 
     // Not just one draw per value.
     int64_t strided = 0;
@@ -315,14 +350,11 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
         }
 
         // Each assertion is about whether a source contributes at all, not how much: 20 points a
-        // combination still draws from the archetypes (38 and up) and their neighbourhood (108 and
-        // up) of every shipped declaration at this seed, at a third of the 60-point cost.
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 21;
-
+        // combination, under a short walk the anchored draws do not depend on, still draw from
+        // the archetypes (40 and up) and their neighbourhood (53 and up) of every shipped
+        // declaration at this seed.
         const auto composition
-            = compose(exploreProblemSpace(*parsed.metadata, request, ACCEPT_EVERYTHING));
+            = compose(exploreProblemSpace(*parsed.metadata, shortWalk(20, 21), ACCEPT_EVERYTHING));
         EXPECT_GT(composition.fromArchetypes, 0)
             << parsed.metadata->operation << " declares " << parsed.metadata->archetypes.size()
             << " archetypes and drew from none of them";
@@ -421,8 +453,11 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
                     {
                         continue;
                     }
-                    // A value held at its declared bound has lost its proportion by design.
-                    if(*movedFollower == detail::clampToRange(*parameter, INT64_MIN)
+                    // A value held by the declaration, skipped by when_equal, or clamped to its
+                    // declared bound does not follow its target's proportion by design.
+                    if(detail::isHeldValue(hood, *anchorFollower)
+                       || (hood.whenEqual && *anchorFollower != *anchorFollowed)
+                       || *movedFollower == detail::clampToRange(*parameter, INT64_MIN)
                        || *movedFollower == detail::clampToRange(*parameter, INT64_MAX))
                     {
                         continue;

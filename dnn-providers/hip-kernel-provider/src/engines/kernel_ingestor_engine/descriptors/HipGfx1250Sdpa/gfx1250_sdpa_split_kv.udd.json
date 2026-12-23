@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d68167d0-3280-59ea-aa71-499ceec9ee1c",
+  "name": "gfx1250 sdpa split kv dispatch",
+  "dispatch_symbol": "hipkernel.gfx1250_sdpa_split_kv.dispatch"
+}

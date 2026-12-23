@@ -23,11 +23,12 @@ import tensilelite.KernelWriterAssembly as kwa_module
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
 from tensilelite.Components.TDMFuse import TDM_GROUPS, tdmGrouping, tdmPapRejectReason, tdmScaleSharesDataSet
 from tensilelite.Components.TileProcessingStrategy import DataParallel
-from tensilelite.Components.PersistentLoop import PersistentLoopOn
+from tensilelite.Components.PersistentLoop import PersistentKernelState, PersistentLoopOn
 from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, Hybrid
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
 from tensilelite.Common.Types import IsaInfo, IsaVersion, SemanticVersion
+from tensilelite.Common.Utilities import persistentSpatialCluster
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
@@ -86,9 +87,11 @@ class _ClassicPapWriter:
             b=SimpleNamespace(numVgprGlobalReadOffsets=2),
             dcpTokenGate=False,
             kernel={"TDMPlusLdsBuf": 0},
+            ldsReadTokenIdx=0,
             ldsTensorTokenIdx=0,
             memTokenLdsBuffer0=0,
             memTokenLdsBuffer1=1,
+            numItersPLR=0,
             numLDSBlk=2,
             staggerUCode=False,
             unrollIdx=0,
@@ -162,6 +165,7 @@ class _ClassicPapWriter:
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
+_ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -171,6 +175,7 @@ class _SetupNewTilePapTdmWriter:
         self.states = SimpleNamespace(
             actualSummationLoops=1,
             dcpTokenGate=False,
+            deferLdsAddrs=False,
             doShadowInit=2,
             IncLdsBufSwitch=False,
             ldsTensorTokenIdx=0,
@@ -324,6 +329,7 @@ class _StubTdmComp:
 
 class _PapTdmDescriptorRefreshWriter:
     def __init__(self):
+        self.states = SimpleNamespace(IncLdsBufSwitch=False)
         self._next_tmp_sgpr = 300
         self.recomputed_waveidx = []
         self.init_waveidx = []
@@ -339,7 +345,7 @@ class _PapTdmDescriptorRefreshWriter:
         self.recomputed_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("papTdmRecomputeWaveIdx", "unit: recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx", *, updateOnly=False):
         self.init_waveidx.append(wave_idx_sgpr)
         return _module_with_comment("initTDMDescriptorWaveSeparated", "unit: init TDM descriptor")
 
@@ -463,6 +469,7 @@ _CLASSIC_KERNEL_BASE = {
     "GuaranteeNoPartialA": False,
     "GuaranteeNoPartialB": False,
     "HalfPLR": 0,
+    "_HalfPLR": 0,
     "NoTailLoop": False,
     "PrefetchGlobalRead": 2,
     "PrefetchGL2": 0,
@@ -515,11 +522,14 @@ def _setup_new_tile_tdm_kernel(prefetch_across_persistent=1, **overrides):
 
 def _pap_wrapper_kernel(**overrides):
     overrides.setdefault("TileProcessingStrategy", "StreamK")
-    return _classic_kernel(
+    kernel = _classic_kernel(
         PrefetchAcrossPersistent=1,
         SpaceFillingAlgo=[],
         **overrides,
     )
+    # Off UseLoopModel the derived value is the request; the scaffold reads the former.
+    kernel["_HalfPLR"] = kernel["HalfPLR"]
+    return kernel
 
 
 def _tensor_parameters(*, with_mx=False, with_metadata=False):
@@ -998,6 +1008,16 @@ def test_setup_new_tile_releases_waveidx_at_most_once(monkeypatch):
     assert writer.states.waveIdxReleasedAfterStagger is True
 
 
+def test_pap_tdm_descriptor_refresh_requires_two_banks(monkeypatch):
+    """The in-place refresh keeps the LDS address, which only a two-bank swap leaves on PAP's bank."""
+    monkeypatch.setattr(kwa_module.TensorDataMoverLoad, "find", lambda writer: _StubTdmComp())
+    writer = _PapTdmDescriptorRefreshWriter()
+    writer.states.IncLdsBufSwitch = True
+    kernel = {"LdsOffsetA_Blk": 0, "TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid"}
+    with pytest.raises(AssertionError, match="two-bank"):
+        kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor(writer, kernel, {"tensorChar": "A"}, {"tensorChar": "B"})
+
+
 def test_pap_tdm_descriptor_refresh_threads_temporary_waveidx(monkeypatch):
     monkeypatch.setattr(kwa_module.TensorDataMoverLoad, "find", lambda writer: _StubTdmComp())
     writer = _PapTdmDescriptorRefreshWriter()
@@ -1137,6 +1157,60 @@ def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_ta
     assert len(checks) == len(skips) == len(joins) == 1
     assert checks[0] < skips[0] < gr_a
     assert gr_b < joins[0] < primed
+
+
+@pytest.mark.parametrize(
+    "plr, read_token, tensor_token, written",
+    [(0, 0, 1, 0), (0, 1, 0, 1), (1, 0, 0, 1), (2, 1, 1, 0)],
+    ids=["plr0-bank0", "plr0-bank1", "plr1", "plr2"],
+)
+def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, tensor_token, written):
+    """The PAP group refills the bank the last trip read: the read token with
+    PLR0, the other bank once the read-ahead has swapped it. The tensor token
+    names neither, and is advanced as before once the group is issued."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    writer.states.ldsReadTokenIdx = read_token
+    writer.states.ldsTensorTokenIdx = tensor_token
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    writer.setupPrefetchAcrossPersistentLoads(_classic_kernel(), tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {written}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(tensor_token)
+
+
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
+    """A DataParallel spatial cluster orders the group behind its cluster
+    handoff (drain, barrier, cluster sync), so the group keeps the tensor
+    token: a bank tag would make the planner and the cluster barrier pass add
+    a second barrier and cluster sync."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    # Outside a cluster the group would be tagged with bank 0 for both PLRs.
+    writer.states.ldsReadTokenIdx = 0 if plr == 0 else 1
+    writer.states.ldsTensorTokenIdx = 1
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    kernel = _classic_kernel(TileProcessingStrategy="DataParallel", ClusterDim=[2, 2])
+    assert persistentSpatialCluster(kernel)
+    writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {1}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):
@@ -1320,11 +1394,12 @@ def test_sk4_pap_setup_next_tile_uses_stashed_work_item(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# ReuseAcrossPersistent silences A for the whole reuse copy, but one load in it
-# belongs to the next tile, and that tile may not be able to reuse A.
+# ReuseAcrossPersistent silences the resident operand for the whole reuse copy,
+# but one load in it belongs to the next tile, and that tile may not be able to
+# reuse it.
 # ---------------------------------------------------------------------------
 class _RapTdmNullWriter:
-    """Just enough writer to render rapNullTdmDescriptorForEvenWaves.
+    """Just enough writer to render rapNullResidentTdmDescriptor.
 
     tdmParityPackedInArgType picks the parity form that needs no scratch, so what
     comes out is the parity compare plus the selects under test and nothing else.
@@ -1333,10 +1408,13 @@ class _RapTdmNullWriter:
     """
 
     _emitTdmWaveParitySCC = kwa_module.KernelWriterAssembly._emitTdmWaveParitySCC
+    rapResidentTcs = PersistentKernelState.rapResidentTcs
+    rapResidentTileSgpr = PersistentKernelState.rapResidentTileSgpr
+    _RAP_RESIDENT_TCS = PersistentKernelState._RAP_RESIDENT_TCS
 
     def __init__(self, in_pap_next_tile_prefetch):
         self.states = SimpleNamespace(
-            rapDropAResidentLoads=True,
+            rapDropResidentLoads=True,
             rapInPapNextTilePrefetch=in_pap_next_tile_prefetch,
             tdmParityPackedInArgType=True,
         )
@@ -1349,11 +1427,13 @@ class _RapTdmNullWriter:
         yield SimpleNamespace(idx=90, size=num)
 
 
-def _rap_null_tdm(in_pap_next_tile_prefetch):
+def _rap_null_tdm(in_pap_next_tile_prefetch, rap=1):
+    kernel = {"WavefrontSize": 32, "ReuseAcrossPersistent": rap, "NumWaves": 4, "TDMFuse": 0,
+              "ProblemType": {"MXBlockA": 32, "MXBlockB": 32}}
     return str(
-        kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+        kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
             _RapTdmNullWriter(in_pap_next_tile_prefetch),
-            {"WavefrontSize": 32},
+            kernel,
             "tdmAGroup0+0",
         )
     )
@@ -1388,7 +1468,7 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     every phase turnover of rapPhaseWalkInit's walk, and with a runtime WGM also
     under the plain stride, where the remapped M-tile can hold for a few tiles
     before it changes. The guard and this prefetch have to agree on when A is
-    refilled. See rapNullTdmDescriptorForEvenWaves for the arithmetic.
+    refilled. See rapNullResidentTdmDescriptor for the arithmetic.
 
     WorkGroup* is the next tile's here: prefetchAcrossPersistent raises the flag
     only between setupNextTile and papRestoreCurrentTileIdentity.
@@ -1397,6 +1477,33 @@ def test_rap_lets_the_next_tile_prefetch_fetch_a_when_a_changes():
     assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
     assert "s[sgprWorkGroup0], s[sgprRAPResidentMTile]" in rendered
     assert "s[sgprtdmAGroup0+0]" in rendered
+
+
+def _selects(rendered):
+    return [line.split("//")[0].split() for line in rendered.splitlines() if "s_cselect_b32" in line]
+
+
+def test_rap_silences_the_parity_that_carries_the_resident_operand():
+    """A rides the even waves and B the odd ones, so a resident B nulls the odd set.
+
+    SCC holds "odd" after the parity test, and s_cselect keeps src0 on SCC: for A
+    the descriptor survives on odd waves, for B on even waves.
+    """
+    keepOnOdd = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=1))
+    keepOnEven = _selects(_rap_null_tdm(in_pap_next_tile_prefetch=False, rap=2))
+    assert keepOnOdd == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "s[sgprtdmAGroup0+0],", "0"]]
+    assert keepOnEven == [["s_cselect_b32", "s[sgprtdmAGroup0+0],", "0,", "s[sgprtdmAGroup0+0]"]]
+
+
+def test_rap_b_lets_the_next_tile_prefetch_fetch_b_when_b_changes():
+    """The keep-mask for a resident B follows the batch and the remapped N-tile."""
+    rendered = _rap_null_tdm(in_pap_next_tile_prefetch=True, rap=2)
+    assert "s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered
+    assert "s[sgprWorkGroup1], s[sgprRAPResidentNTile]" in rendered
+    assert "sgprRAPResidentMTile" not in rendered
+    assert "sgprWorkGroup0" not in rendered
+    # Even waves carry A, which the next tile always needs.
+    assert "s_cselect_b32 s90, 0, -1" in rendered
 
 
 # PrefetchAcrossPersistent against the non-default TDM descriptor groupings.
@@ -1464,7 +1571,10 @@ def test_default_grouping_is_not_rejected():
     assert tdmPapRejectReason(_ks(fuse=0)) is None
 
 
-@pytest.mark.parametrize("decline", [{"NumWaves": 1}, {"TDMSplit": True},
+# The split is not a decline: `TDMSplitA`/`TDMSplitB` are per operand, so a split alone leaves
+# the row standing and its set still shares -- `test_scale_less_types_share_nothing` covers the
+# case that does collapse.
+@pytest.mark.parametrize("decline", [{"NumWaves": 1},
                                      {"UseSubtileImpl": True}, {"TDMInst": 1}])
 def test_declined_grouping_answers_with_the_fallback(decline):
     """A grouping TDMFuse asked for but the predicates declined shares nothing."""
@@ -1604,7 +1714,6 @@ _NON_IDEMPOTENT_BANK_SITES = {
                              "shift MX descriptor to PAP bank",
                              "shift tdmBGroup0 descriptor set to PAP bank",
                              "shift tdmMXSBGroup0 descriptor set to PAP bank"),
-    "papTdmUpdateDescriptor": ("restore PAP LDS bank after descriptor refresh",),
 }
 
 
@@ -1832,10 +1941,18 @@ def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
     assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
 
 
+def test_separate_epilogue_guard_accepts_scratch_after_paired_buffers():
+    # Paired buffers do not repeat at LdsOffsetA_Blk: the scratch after them misses bank 1's unpaired range.
+    paired = {"pairedBuffers": True, "pairedUsedBytes": 20480}
+    assert separateEpilogueLdsOverlap(_guard_state(20480, LDSSegInterleaveOffsets=paired), 1024) is None
+
+
 @pytest.mark.parametrize("offset,overrides,region", [
     (12288 - 16, {}, "compute bank 0 [0, 12288)"),
     (16384 - 16, {}, "compute bank 1 [16384, 28672)"),
     (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
+    (30720, dict(LDSSegInterleaveOffsets={"pairedBuffers": True, "pairedUsedBytes": 31232}),
+     "paired compute buffers [0, 31232)"),
 ])
 def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
     assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
@@ -1934,6 +2051,7 @@ class _PapSetRefreshWriter:
     def __init__(self):
         self.calls = []
         self.labels = _StubLabels()
+        self.states = SimpleNamespace(IncLdsBufSwitch=False)
         self._next_tmp_sgpr = 300
 
     @contextmanager
@@ -1941,6 +2059,8 @@ class _PapSetRefreshWriter:
         base = self._next_tmp_sgpr
         self._next_tmp_sgpr += size + alignment
         yield SimpleNamespace(idx=base, size=size)
+
+    _papPairedLds = staticmethod(kwa_module.KernelWriterAssembly._papPairedLds)
 
     def papTdmRefreshPairs(self, kernel, tpa, tpb):
         return kwa_module.KernelWriterAssembly.papTdmRefreshPairs(self, kernel, tpa, tpb)
@@ -1961,8 +2081,9 @@ class _PapSetRefreshWriter:
     def papTdmRecomputeWaveIdx(self, kernel, wave_idx_sgpr):
         return Module("recompute WaveIdx")
 
-    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
-        return self._record("init", tpa, tpb)
+    def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx",
+                                       *, updateOnly=False):
+        return self._record("update" if updateOnly else "init", tpa, tpb)
 
     def tdmGlobalOffsetWaveSeparated(self, kernel, tpa, tpb, wave_idx_sgpr="WaveIdx"):
         return self._record("offset", tpa, tpb)
@@ -2024,19 +2145,13 @@ def _expected_pap_calls(fuse, mx, steps, tail):
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
-def test_pap_refresh_rebuilds_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
-    """The scale pair of a separate-set row is refreshed on the A/B call, each bank restored once."""
+def test_pap_refresh_updates_every_set_before_offsetting_any(monkeypatch, fuse, num_waves, mx, owners):
+    """Every grouping refreshes in place; a separate-set row's scale pair rides the A/B call."""
     kernel = _pap_set_kernel(fuse, num_waves, mx)
     assert _PapSetRefreshWriter().papTdmDescriptorSetOwners(kernel) == owners
     out = _pap_set_calls(kernel, kwa_module.KernelWriterAssembly.papTdmUpdateDescriptor, monkeypatch)
-    expected = _expected_pap_calls(fuse, mx, ("init", "offset", "k offset"), lambda pair: [])
+    expected = _expected_pap_calls(fuse, mx, ("update", "offset", "k offset"), lambda pair: [])
     assert [calls for calls, _ in out] == expected
-    restored = [re.findall(r"s_add_u32 s\[sgprtdm(\w+)Group0\+1\][^\n]*restore PAP LDS bank", text)
-                for _, text in out]
-    if fuse == 0:
-        assert restored == [["A"]] + ([["MXSA"]] if mx else [])
-    else:
-        assert restored == [owners] + ([[]] if mx else [])
 
 
 @pytest.mark.parametrize("fuse, num_waves, mx, owners", _PAP_SET_CELLS)
@@ -2059,7 +2174,7 @@ def test_pap_tail_reset_rebuilds_every_set_before_offsetting_any(monkeypatch, fu
 def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_prefetch):
     """Without MX scales A rides every wave on a set of its own, so no wave parity selects it."""
     kernel = dict(_ks(fuse=fuse, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(in_pap_next_tile_prefetch), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" not in rendered, "an every-wave A set was nulled by wave parity"
     assert ("s[sgprWorkGroup2], s[sgprRAPResidentBatch]" in rendered) is in_pap_next_tile_prefetch
@@ -2068,7 +2183,7 @@ def test_rap_nulls_an_every_wave_a_set_on_every_wave(fuse, in_pap_next_tile_pref
 
 def test_rap_keeps_wave_parity_on_the_default_grouping():
     kernel = dict(_ks(fuse=0, ProblemType={"MXBlockA": 0, "MXBlockB": 0}), WavefrontSize=32)
-    rendered = str(kwa_module.KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves(
+    rendered = str(kwa_module.KernelWriterAssembly.rapNullResidentTdmDescriptor(
         _RapTdmNullWriter(False), kernel, "tdmAGroup0+0"))
     assert "s[sgprArgType]" in rendered
 
@@ -2118,13 +2233,12 @@ _PAP_EMIT_CELLS = ([dict(TDMFuse=fuse, mi=mi) for fuse, mi in _PAP_MX_BOTH_CELLS
                          ids=lambda c: "f%d_%s_%s" % (c["TDMFuse"], "bf16" if "ProblemType" in c else "mx",
                                                       "w2" if c.get("mi") == _MI_W2 else "w4"))
 def test_pap_moves_each_descriptor_set_once(_gp_gfx1250, gfx1250_iim, assembler, capsys, cell):
-    """The PAP bank restore, refresh and tail offset reach every live set, each the same number of times."""
+    """The PAP bank restore and tail offset reach every live set, each the same number of times."""
     sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, **cell)
     out = capsys.readouterr().out
     assert asm, "rejected or not emitted: %r" % out
     resolved, phys = _resolve_sets(asm)
     for comments, word, once in ((_NON_IDEMPOTENT_BANK_SITES["papTdmRestoreLdsBank"], 1, True),
-                                 (_NON_IDEMPOTENT_BANK_SITES["papTdmUpdateDescriptor"], 1, True),
                                  (("Apply StreamK tail K-offset to TDM global addr",), 2, False)):
         allocated = {phys("sgprtdm%sGroup0+%d" % (tc, word)) for tc in ("A", "B", "MXSA", "MXSB")} - {None}
         hits = _owner_hits(asm, phys, comments)
@@ -2140,6 +2254,31 @@ def test_pap_moves_each_descriptor_set_once(_gp_gfx1250, gfx1250_iim, assembler,
         assert len(set(counts.values())) == 1 and (not once or set(counts.values()) == {1}), (comments, counts)
     undefined = sorted(s for s in set(re.findall(r"\bsgprtdm\w*Incs\b", asm)) if resolved.get(s) is None)
     assert not undefined, "referenced with no .set: %s" % undefined
+
+
+def test_pap_rebuilds_current_descriptors_only_at_tail_entry(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                            monkeypatch):
+    """The NLL handoff leaves the next tile's descriptors in place; tail entry rebuilds the current tile's.
+
+    This kernel would tail-fold, so folding is turned off to reach the tail loop."""
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, PrefetchAcrossPersistent=1, TDMFuse=0)
+    assert asm, "rejected or not emitted: %r" % capsys.readouterr().out
+    assert not sol.get("NoTailLoop") and not sol.get("HalfPLR")
+    refresh = "recompute WaveIdx for PAP TDM descriptor refresh"
+    handoff = asm.rindex("first PGR group for next persistent iter prefetched")
+    rebuild = asm.index("did PAP actually prefetch a persistent tile?", handoff)
+    assert refresh not in asm[handoff:rebuild]
+    done = re.search(r"^label_PapTailDescriptorDone\w*:", asm[rebuild:], re.M)
+    assert done, "tail descriptor reset has no join label"
+    tail = asm[rebuild:rebuild + done.start()]
+    assert tail.count(refresh) == 1
+    assert "Apply StreamK tail K-offset to TDM global addr" in tail
+    if sol.get("LdsOffsetA_Blk"):
+        assert "tail uses opposite physical LDS bank" in tail
+        assert "set TDM tail write bank opposite PAP" in tail
 
 
 _RAP_NO_MX = dict(_NO_MX_EMIT, ReuseAcrossPersistent=1, AssertSummationElementMultiple=128)
@@ -2384,8 +2523,12 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
 def test_pap_local_split_u_reduction_follows_the_compute_banks(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
     """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
-    reduction is based past them instead of at LDS 0."""
-    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    reduction is based past them instead of at LDS 0.
+
+    The LDS this needs is over 32 KiB, which turns the store batch limit off by default and lets the epilogue grow
+    the register pool past what the workgroup gets on gfx1250 (Occupancy limit with 8 waves), so the batch is capped
+    at 16 elements."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1, NumElementsPerBatchStore=16)
     ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
     sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
     assert sol.get("Valid") and asm, capsys.readouterr().out

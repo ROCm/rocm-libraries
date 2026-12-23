@@ -492,27 +492,20 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
                                   int64_t depth,
                                   int64_t t) {
         return regimeLabel(metadata,
-                           test::withDefaultCategoricals(metadata,
-                                                         ProblemPoint{{"N", int64_t{8}},
-                                                                      {"C", c},
-                                                                      {"K", k},
-                                                                      {"groups", groups},
-                                                                      {"H", int64_t{56}},
-                                                                      {"W", int64_t{56}},
-                                                                      {"R", r},
-                                                                      {"S", r},
-                                                                      {"pad_h", r / 2},
-                                                                      {"pad_w", r / 2},
-                                                                      {"stride_h", stride},
-                                                                      {"stride_w", stride},
-                                                                      {"dilation_h", int64_t{1}},
-                                                                      {"dilation_w", int64_t{1}},
-                                                                      {"D", depth},
-                                                                      {"T", t},
-                                                                      {"pad_d", t / 2},
-                                                                      {"stride_d", int64_t{1}},
-                                                                      {"dilation_d", int64_t{1}},
-                                                                      {"spatial", spatial}}));
+                           test::convolutionPoint(metadata,
+                                                  {{"C", c},
+                                                   {"K", k},
+                                                   {"groups", groups},
+                                                   {"R", r},
+                                                   {"S", r},
+                                                   {"pad_h", r / 2},
+                                                   {"pad_w", r / 2},
+                                                   {"stride_h", stride},
+                                                   {"stride_w", stride},
+                                                   {"D", depth},
+                                                   {"T", t},
+                                                   {"pad_d", t / 2},
+                                                   {"spatial", spatial}}));
     };
     EXPECT_EQ(conv(64, 256, 1, 1, 1, "2d", 1, 1), "pointwise_dense_2d");
     EXPECT_EQ(conv(3, 768, 1, 16, 16, "2d", 1, 1), "patch_dense_2d");
@@ -524,6 +517,10 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(conv(256, 256, 1, 1, 1, "3d", 16, 1), "pointwise_dense_3d");
     EXPECT_EQ(conv(320, 320, 1, 1, 1, "3d", 16, 3), "small_dense_3d");
     EXPECT_EQ(conv(96, 96, 96, 3, 1, "3d", 16, 3), "small_depthwise_3d");
+    // A 1-D problem is its own rank, not a 2-D one: its graph has rank-3 tensors, one dimension
+    // fewer than the same layer one row high, and engines run it on paths of their own.
+    EXPECT_EQ(conv(80, 80, 80, 31, 1, "1d", 1, 1), "large_depthwise_1d");
+    EXPECT_EQ(conv(512, 512, 1, 1, 1, "1d", 1, 1), "pointwise_dense_1d");
 
     // The depthwise label ties groups to C, so its focus searches neither apart; the 3-D rank
     // pins the spatial facet (2-D is `otherwise`, which pins nothing).
@@ -534,6 +531,10 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(focus->ties.at("groups"), "C");
     ASSERT_EQ(focus->categoricalPins.count("spatial"), 1U);
     EXPECT_EQ(focus->categoricalPins.at("spatial"), ParameterValue(std::string("3d")));
+    const auto flat = compileRegimeFocus(metadata, "pointwise_dense_1d", error);
+    ASSERT_TRUE(flat.has_value()) << error;
+    ASSERT_EQ(flat->categoricalPins.count("spatial"), 1U);
+    EXPECT_EQ(flat->categoricalPins.at("spatial"), ParameterValue(std::string("1d")));
 }
 
 TEST(TestRegimeFocus, AFloorIsAskedOfEveryRegimeNoQuotaNames)
@@ -784,3 +785,169 @@ TEST_P(TestShippedForms, AFocusedSearchReturnsOnlyPointsOfThatForm)
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedForms,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
+
+TEST(TestRegimeFocus, DivisibilityConstraintsSnapFocusedProposalsToMultiplesOfTheirDivisor)
+{
+    // Unanchored regimes with parameter-to-parameter divisibility constraints (e.g.
+    // pointwise_grouped with C % groups == 0 and K % groups == 0) reject almost every independent
+    // log-uniform draw unless focused proposals snap each free dividend onto a multiple of its
+    // divisor.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.1",
+      "operation": "divisible_focus",
+      "parameters": {
+        "C":      { "type": "int64", "range": [1, 4096] },
+        "K":      { "type": "int64", "range": [1, 4096] },
+        "groups": { "type": "int64", "range": [1, 512] },
+        "R":      { "type": "int64", "range": [1, 7] },
+        "S":      { "type": "int64", "range": [1, 7] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "regime_label": [
+        {
+          "name": "filter",
+          "labels": [ { "label": "pointwise", "when": { "and": [ { "==": ["$q.R", 1] }, { "==": ["$q.S", 1] } ] } } ],
+          "otherwise": "spatial"
+        },
+        {
+          "name": "grouping",
+          "labels": [
+            { "label": "dense", "when": { "==": ["$q.groups", 1] } },
+            { "label": "depthwise", "when": { "==": ["$q.groups", "$q.C"] } }
+          ],
+          "otherwise": "grouped"
+        }
+      ],
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "constraints": [
+        { "<=": ["$q.groups", "$q.C"] },
+        { "==": [{ "%": ["$q.C", "$q.groups"] }, 0] },
+        { "==": [{ "%": ["$q.K", "$q.groups"] }, 0] }
+      ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+    const auto& metadata = *load.metadata;
+    ASSERT_EQ(metadata.parameterDivisors.size(), 2U);
+
+    std::string error;
+    const auto focus = compileRegimeFocus(metadata, "pointwise_grouped", error);
+    ASSERT_TRUE(focus.has_value()) << error;
+    for(const uint64_t seed : {uint64_t{4245}, uint64_t{4246}, uint64_t{0}, uint64_t{1}})
+    {
+        auto request = focusRequest();
+        request.seed = seed;
+        std::set<std::string> queried;
+        size_t redundantQueries = 0;
+        const ProblemOracle countingOracle = [&](const ProblemPoint& point) {
+            if(!queried.insert(detail::describe(point)).second)
+            {
+                ++redundantQueries;
+            }
+            return true;
+        };
+        const auto found = exploreRegime(metadata, *focus, request, 25, countingOracle, {}, {});
+        EXPECT_GE(found.problems.size(), 25U)
+            << "seed=" << seed << " saturated=" << found.saturated
+            << " admissible=" << found.admissible << "/" << found.inRegime;
+        EXPECT_EQ(redundantQueries, 0U) << "seed=" << seed;
+        EXPECT_FALSE(found.saturated) << "seed=" << seed;
+        EXPECT_GE(found.admissible * 4, found.inRegime)
+            << "seed=" << seed << " low admissible ratio (" << found.admissible << "/"
+            << found.inRegime << ")";
+        for(const auto& point : found.problems)
+        {
+            const auto c = std::get<int64_t>(point.at("C"));
+            const auto k = std::get<int64_t>(point.at("K"));
+            const auto g = std::get<int64_t>(point.at("groups"));
+            EXPECT_GT(g, 1);
+            EXPECT_GT(c, g);
+            EXPECT_EQ(c % g, 0);
+            EXPECT_EQ(k % g, 0);
+            EXPECT_EQ(regimeLabel(metadata, point), "pointwise_grouped");
+        }
+    }
+
+    // Narrow domain where many unsnapped shapes collapse onto the same snapped point: must still
+    // deliver the full quota with zero redundant admits() queries.
+    const auto narrowLoad = loadToy(
+        R"({
+          "C":      { "type": "int64", "range": [1, 64] },
+          "K":      { "type": "int64", "range": [1, 64] },
+          "groups": { "type": "int64", "range": [1, 16] },
+          "R":      { "type": "int64", "range": [1, 3] }
+        })",
+        R"("regime_label": [
+            { "name": "filter", "labels": [ { "label": "pw", "when": { "==": ["$q.R", 1] } } ], "otherwise": "sp" },
+            { "name": "grp", "labels": [ { "label": "dense", "when": { "==": ["$q.groups", 1] } }, { "label": "dw", "when": { "==": ["$q.groups", "$q.C"] } } ], "otherwise": "grouped" }
+          ],
+          "constraints": [
+            { "<=": ["$q.groups", "$q.C"] },
+            { "==": [{ "%": ["$q.C", "$q.groups"] }, 0] },
+            { "==": [{ "%": ["$q.K", "$q.groups"] }, 0] }
+          ])");
+    ASSERT_TRUE(narrowLoad.ok()) << (narrowLoad.errors.empty() ? "" : narrowLoad.errors.front());
+    const auto narrowFocus = compileRegimeFocus(*narrowLoad.metadata, "pw_grouped", error);
+    ASSERT_TRUE(narrowFocus.has_value()) << error;
+    for(const uint64_t seed : {uint64_t{4245}, uint64_t{4246}, uint64_t{0}})
+    {
+        auto request = focusRequest();
+        request.seed = seed;
+        std::set<std::string> queried;
+        size_t redundant = 0;
+        const ProblemOracle countNarrow = [&](const ProblemPoint& point) {
+            if(!queried.insert(detail::describe(point)).second)
+            {
+                ++redundant;
+            }
+            return true;
+        };
+        const auto found
+            = exploreRegime(*narrowLoad.metadata, *narrowFocus, request, 25, countNarrow, {}, {});
+        EXPECT_GE(found.problems.size(), 25U) << "narrow seed=" << seed;
+        EXPECT_EQ(redundant, 0U) << "narrow seed=" << seed;
+    }
+
+    // Regime tie reading a snapped free dividend (`K == C` with `C % g1 == 0`, `C % g2 == 0`,
+    // `C % 4 == 0`), plus `divisible`, reversed `0 == (X % Y)`, self-divisibility rejection, and
+    // duplicate deduplication.
+    const auto multiLoad = loadToy(
+        R"({
+          "C":  { "type": "int64", "range": [1, 1024] },
+          "K":  { "type": "int64", "range": [1, 1024] },
+          "g1": { "type": "int64", "range": [1, 8] },
+          "g2": { "type": "int64", "range": [1, 8] }
+        })",
+        R"("regime_label": [
+            { "name": "shape", "labels": [ { "label": "tied", "when": { "==": ["$q.K", "$q.C"] } } ], "otherwise": "free" }
+          ],
+          "constraints": [
+            { "divisible": ["$q.C", 4] },
+            { "divisible": ["$q.C", "$q.g1"] },
+            { "==": [0, { "%": ["$q.C", "$q.g2"] }] },
+            { "divisible": ["$q.C", "$q.g1"] },
+            { "divisible": ["$q.C", "$q.C"] }
+          ])");
+    ASSERT_TRUE(multiLoad.ok()) << (multiLoad.errors.empty() ? "" : multiLoad.errors.front());
+    EXPECT_EQ(multiLoad.metadata->parameterDivisors.size(), 2U);
+    const auto tiedFocus = compileRegimeFocus(*multiLoad.metadata, "tied", error);
+    ASSERT_TRUE(tiedFocus.has_value()) << error;
+    const auto tiedFound = exploreRegime(
+        *multiLoad.metadata, *tiedFocus, focusRequest(), 20, SERVES_EVERYTHING, {}, {});
+    EXPECT_GE(tiedFound.problems.size(), 20U);
+    EXPECT_EQ(tiedFound.inRegime, tiedFound.proposed)
+        << "focus.ties must stay satisfied after divisor snapping";
+    EXPECT_EQ(tiedFound.admissible, tiedFound.inRegime)
+        << "multi-divisor and step snapping must satisfy all divisibility constraints";
+    for(const auto& point : tiedFound.problems)
+    {
+        const auto c = std::get<int64_t>(point.at("C"));
+        const auto k = std::get<int64_t>(point.at("K"));
+        const auto g1 = std::get<int64_t>(point.at("g1"));
+        const auto g2 = std::get<int64_t>(point.at("g2"));
+        EXPECT_EQ(k, c);
+        EXPECT_EQ(c % 4, 0);
+        EXPECT_EQ(c % g1, 0);
+        EXPECT_EQ(c % g2, 0);
+    }
+}

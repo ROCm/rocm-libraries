@@ -14,6 +14,8 @@
 
 #include <miopen/miopen.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -46,11 +48,22 @@ namespace hipdnn {
 // MIOPEN_LOG_LEVEL hides errors.
 bool IsAvailable();
 
+// Returns the cached result of IsAvailable() if the backend has already been
+// probed, or nullopt without loading hipDNN.
+std::optional<bool> CachedAvailability() noexcept;
+
+// Checks HIP stream capture before first-time hipDNN backend initialization so
+// a cold capture fails with miopenStatusUnsupportedOp instead of calling
+// fe::createHipdnnHandle() during capture. Returns nullopt when available.
+std::optional<miopenStatus_t> EnsureAvailableForCall(miopenHandle_t handle);
+
 // Drops whatever hipDNN state was created for this MIOpen handle. Called from
 // the miopenDestroy stub on both routes, because a handle can be destroyed after
 // MIOPEN_DISABLE_HIPDNN_FOR took its entry points back off the hipDNN path.
-// Like miopenDestroy, it must not run while another call is using the handle:
-// calls use the handle's state without holding the map lock.
+// Takes no locks when no handle state was ever created. In-flight calls hold a
+// shared_ptr to their HandleState so a concurrent release does not cause a
+// use-after-free, and cached plans are keyed by HandleState ID so handle
+// address reuse cannot serve stale plans.
 void ReleaseHandle(miopenHandle_t handle) noexcept;
 
 // Replacement text for miopenGetErrorString when the last wrapped call on this
@@ -170,7 +183,8 @@ enum class GraphKind : int64_t
 // different problems never flatten to the same sequence.
 struct PlanKey
 {
-    miopenHandle_t handle = nullptr;
+    miopenHandle_t handle  = nullptr;
+    uint64_t handleStateId = 0;
     std::vector<int64_t> problem;
     // Build the plan with the engine's benchmarking knob on, which makes the
     // MIOpen provider run MIOpen under miopenTuningPolicySearch. Building fails
@@ -179,18 +193,96 @@ struct PlanKey
 
     bool operator==(const PlanKey& other) const
     {
-        return handle == other.handle && problem == other.problem && benchmark == other.benchmark;
+        return handle == other.handle && handleStateId == other.handleStateId &&
+               problem == other.problem && benchmark == other.benchmark;
     }
 };
+
+struct PlanKeyHash
+{
+    size_t operator()(const PlanKey& key) const
+    {
+        size_t seed = std::hash<const void*>{}(key.handle);
+        seed ^= std::hash<uint64_t>{}(key.handleStateId) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        for(const int64_t value : key.problem)
+            seed ^= static_cast<size_t>(value) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return key.benchmark ? ~seed : seed;
+    }
+};
+
+// Tracks whether a cached graph may execute for the first time during HIP
+// stream capture (engines lacking SUPPORTS_GRAPH_CAPTURE must run once outside
+// capture first).
+struct CaptureWarmupState
+{
+    bool captureSafeOnFirstExecute = false;
+    std::atomic<bool> warmedUp{false};
+
+    bool ReadyForCapture() const noexcept
+    {
+        return captureSafeOnFirstExecute || warmedUp.load(std::memory_order_acquire);
+    }
+
+    void MarkWarmedUp() noexcept { warmedUp.store(true, std::memory_order_release); }
+};
+
+// Queries a built graph's selected engine behavior notes for `captureNote`
+// without pulling hipDNN frontend types into this header.
+template <typename Graph, typename NoteType>
+bool GraphSupportsCaptureOnFirstExecuteWith(const Graph& graph, NoteType captureNote)
+{
+    int64_t engineId = 0;
+    if(!graph.get_execution_plan_engine_id(engineId).is_good())
+        return false;
+    std::vector<NoteType> notes;
+    if(!graph.get_behavior_notes_for_engine(engineId, notes).is_good())
+        return false;
+    return std::find(notes.begin(), notes.end(), captureNote) != notes.end();
+}
 
 // Records a forwarded failure for miopenGetErrorString and
 // miopenGetLastForwardedError to report, writes `reason` to stderr unless
 // MIOPEN_LOG_LEVEL hides errors, and returns `status`.
 miopenStatus_t RecordFailure(miopenStatus_t status, std::string_view reason);
 
+// Looks up a cached graph during HIP stream capture and rejects cache misses
+// (including LRU evictions) and engines that require an eager warm-up run.
+template <typename Graph, typename Cache>
+std::pair<std::shared_ptr<Graph>, miopenStatus_t>
+LookupCaptureReadyGraph(Cache& cache, std::mutex& mutex, const PlanKey& key)
+{
+    std::shared_ptr<Graph> graph;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto* cached = cache.Find(key);
+        graph              = cached != nullptr ? *cached : nullptr;
+    }
+    if(graph == nullptr)
+        return {nullptr,
+                RecordFailure(miopenStatusUnsupportedOp,
+                              "cannot build a hipDNN execution plan during HIP stream "
+                              "capture; warm up this shape before capture")};
+    if(!graph->warmup.ReadyForCapture())
+        return {nullptr,
+                RecordFailure(miopenStatusUnsupportedOp,
+                              "the selected hipDNN engine cannot run its first execution "
+                              "during HIP stream capture; run this problem once before "
+                              "capture")};
+    return {std::move(graph), miopenStatusSuccess};
+}
+
 // RecordFailure with explicit output: the error line goes to `os` if `log` is set.
 miopenStatus_t
 RecordFailureTo(miopenStatus_t status, std::string_view reason, bool log, std::ostream& os);
+
+// Warns once that a forwarded call fell back to the handle-owned buffer because
+// the caller's workspace was missing or smaller than needed.
+void WarnUndersizedWorkspaceTo(size_t callerSize,
+                               size_t needed,
+                               bool log,
+                               std::ostream& os,
+                               std::atomic<bool>& warned) noexcept;
+void WarnUndersizedWorkspace(size_t callerSize, size_t needed) noexcept;
 
 // Records the exception being handled as a forwarded miopenStatusUnknownError,
 // the status MIOpen returns for one, and returns it. Call only from a catch
@@ -204,14 +296,15 @@ miopenStatus_t RecordCurrentException() noexcept;
 // The mutex is held across the build on purpose: a build can take seconds, but it happens
 // once per problem, and serializing it is simpler than letting two threads race to build the
 // same graph.
-template <typename Graph, typename Cache, typename Build, typename FailureOf>
+template <typename Graph, typename Cache, typename Build, typename FailureOf, typename ShouldCache>
 std::pair<std::shared_ptr<Graph>, miopenStatus_t>
 AcquireGraphWith(Cache& cache,
                  std::mutex& mutex,
                  const PlanKey& key,
                  const std::function<bool(Graph&)>& populate,
                  Build&& build,
-                 FailureOf&& failureOf)
+                 FailureOf&& failureOf,
+                 ShouldCache&& shouldCache)
 {
     // Declared before the lock, so what they hold is destroyed after it is released. Destroying
     // a graph runs plugin code, and a plugin that called back into the wrapper from there would
@@ -235,14 +328,219 @@ AcquireGraphWith(Cache& cache,
     if(const auto failure = FailureOfGuardedCall(built, failureOf))
         return {nullptr, *failure};
 
-    displaced = cache.Insert(key, graph);
+    if(shouldCache())
+        displaced = cache.Insert(key, graph);
     return {graph, miopenStatusSuccess};
+}
+
+template <typename Graph, typename Cache, typename Build, typename FailureOf>
+std::pair<std::shared_ptr<Graph>, miopenStatus_t>
+AcquireGraphWith(Cache& cache,
+                 std::mutex& mutex,
+                 const PlanKey& key,
+                 const std::function<bool(Graph&)>& populate,
+                 Build&& build,
+                 FailureOf&& failureOf)
+{
+    return AcquireGraphWith<Graph>(cache,
+                                   mutex,
+                                   key,
+                                   populate,
+                                   std::forward<Build>(build),
+                                   std::forward<FailureOf>(failureOf),
+                                   [] { return true; });
 }
 
 // Runs a built graph under `mutex`. `queryWorkspace(needed)` reports the bytes needed,
 // `ensureWorkspace(bytes)` returns a buffer owned by the handle or null, `execute` runs the
 // graph on the given workspace, `recordEnd` marks the end of the work and returns whether it
 // worked, and `failureOf` turns what hipDNN returned into a recorded failure, or nullopt.
+// Reusable state machine for HandleState's workspace buffer, split out so host
+// unit tests can exercise capture pinning and retired-buffer retention directly.
+struct WorkspaceBufferState
+{
+    void* buffer          = nullptr;
+    size_t size           = 0;
+    bool pinnedForCapture = false;
+    std::vector<void*> retiredCaptureBuffers;
+
+    template <typename Alloc, typename SyncOld, typename Free>
+    bool Ensure(size_t bytes, bool capturing, Alloc&& alloc, SyncOld&& syncOld, Free&& freeFn)
+    {
+        if(bytes <= size && (bytes == 0 || buffer != nullptr))
+        {
+            if(capturing && bytes > 0)
+                pinnedForCapture = true;
+            return true;
+        }
+        if(capturing)
+            return false;
+
+        void* grown = alloc(bytes);
+        if(grown == nullptr)
+            return false;
+
+        if(buffer != nullptr)
+        {
+            if(pinnedForCapture)
+            {
+                // Keep buffers referenced by earlier captured graphs alive until miopenDestroy.
+                retiredCaptureBuffers.push_back(buffer);
+                pinnedForCapture = false;
+            }
+            else
+            {
+                syncOld();
+                freeFn(buffer);
+            }
+        }
+        buffer = grown;
+        size   = bytes;
+        return true;
+    }
+
+    template <typename SyncOld, typename Free>
+    void Destroy(SyncOld&& syncOld, Free&& freeFn)
+    {
+        if(buffer != nullptr || !retiredCaptureBuffers.empty())
+            syncOld();
+        if(buffer != nullptr)
+        {
+            freeFn(buffer);
+            buffer = nullptr;
+            size   = 0;
+        }
+        for(void* retired : retiredCaptureBuffers)
+            freeFn(retired);
+        retiredCaptureBuffers.clear();
+        pinnedForCapture = false;
+    }
+};
+
+template <typename Prepare,
+          typename QueryWorkspace,
+          typename OnFallback,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            bool capturing,
+                            Prepare&& prepare,
+                            QueryWorkspace&& queryWorkspace,
+                            OnFallback&& onFallback,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    const std::lock_guard<std::mutex> lock(mutex);
+
+    if(const auto failure = prepare())
+        return *failure;
+
+    int64_t needed = 0;
+    if(const auto failure = failureOf(queryWorkspace(needed)))
+        return *failure;
+
+    void* workspace = callerWorkspace;
+    if(needed > 0 &&
+       (callerWorkspace == nullptr || callerWorkspaceSize < static_cast<size_t>(needed)))
+    {
+        if(!capturing)
+        {
+            const size_t provided = callerWorkspace == nullptr ? size_t{0} : callerWorkspaceSize;
+            onFallback(provided, static_cast<size_t>(needed));
+        }
+        workspace = ensureWorkspace(static_cast<size_t>(needed));
+        if(workspace == nullptr)
+        {
+            if(capturing)
+                return RecordFailure(
+                    miopenStatusUnsupportedOp,
+                    "cannot grow the hipDNN workspace buffer during HIP stream capture; "
+                    "pass a large enough workspace or run a warm-up call before capture");
+            return RecordFailure(miopenStatusAllocFailed, "hipDNN workspace allocation failed");
+        }
+    }
+
+    const auto executed = CallInsideHipdnn([&] { return execute(workspace); });
+    // Skip recording lastWork during capture so we do not inject wrapper-internal
+    // event nodes into the user's captured graph.
+    const bool recorded = capturing ? true : recordEnd();
+    if(const auto failure = FailureOfGuardedCall(executed, failureOf))
+        return *failure;
+    if(!recorded)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not record the end of the hipDNN work on the MIOpen "
+                             "handle's stream");
+
+    ClearForwardedFailure();
+    return miopenStatusSuccess;
+}
+
+template <typename Prepare,
+          typename QueryWorkspace,
+          typename OnFallback,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            Prepare&& prepare,
+                            QueryWorkspace&& queryWorkspace,
+                            OnFallback&& onFallback,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    return RunGraphWith(mutex,
+                        callerWorkspace,
+                        callerWorkspaceSize,
+                        /*capturing=*/false,
+                        std::forward<Prepare>(prepare),
+                        std::forward<QueryWorkspace>(queryWorkspace),
+                        std::forward<OnFallback>(onFallback),
+                        std::forward<EnsureWorkspace>(ensureWorkspace),
+                        std::forward<Execute>(execute),
+                        std::forward<RecordEnd>(recordEnd),
+                        std::forward<FailureOf>(failureOf));
+}
+
+template <typename Prepare,
+          typename QueryWorkspace,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            Prepare&& prepare,
+                            QueryWorkspace&& queryWorkspace,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    return RunGraphWith(
+        mutex,
+        callerWorkspace,
+        callerWorkspaceSize,
+        std::forward<Prepare>(prepare),
+        std::forward<QueryWorkspace>(queryWorkspace),
+        [](size_t, size_t) {},
+        std::forward<EnsureWorkspace>(ensureWorkspace),
+        std::forward<Execute>(execute),
+        std::forward<RecordEnd>(recordEnd),
+        std::forward<FailureOf>(failureOf));
+}
+
 template <typename QueryWorkspace,
           typename EnsureWorkspace,
           typename Execute,
@@ -257,34 +555,17 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
                             RecordEnd&& recordEnd,
                             FailureOf&& failureOf)
 {
-    const std::lock_guard<std::mutex> lock(mutex);
-
-    int64_t needed = 0;
-    if(const auto failure = failureOf(queryWorkspace(needed)))
-        return *failure;
-
-    void* workspace = callerWorkspace;
-    if(needed > 0 &&
-       (callerWorkspace == nullptr || callerWorkspaceSize < static_cast<size_t>(needed)))
-    {
-        workspace = ensureWorkspace(static_cast<size_t>(needed));
-        if(workspace == nullptr)
-            return RecordFailure(miopenStatusAllocFailed, "hipDNN workspace allocation failed");
-    }
-
-    const auto executed = CallInsideHipdnn([&] { return execute(workspace); });
-    // Recorded even when execute failed, because it may have queued work first, so it comes
-    // before the failure is reported.
-    const bool recorded = recordEnd();
-    if(const auto failure = FailureOfGuardedCall(executed, failureOf))
-        return *failure;
-    if(!recorded)
-        return RecordFailure(miopenStatusInternalError,
-                             "could not record the end of the hipDNN work on the MIOpen "
-                             "handle's stream");
-
-    ClearForwardedFailure();
-    return miopenStatusSuccess;
+    return RunGraphWith(
+        mutex,
+        callerWorkspace,
+        callerWorkspaceSize,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        std::forward<QueryWorkspace>(queryWorkspace),
+        [](size_t, size_t) {},
+        std::forward<EnsureWorkspace>(ensureWorkspace),
+        std::forward<Execute>(execute),
+        std::forward<RecordEnd>(recordEnd),
+        std::forward<FailureOf>(failureOf));
 }
 
 using PopulateGraphFn = std::function<bool(hipdnn_frontend::graph::Graph&)>;
@@ -325,7 +606,8 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
                               VariantPack& variantPack,
                               void* workspace,
                               size_t workspaceSize,
-                              const GraphScratch& scratch = {});
+                              const GraphScratch& scratch  = {},
+                              bool warnOnWorkspaceFallback = true);
 
 // One graph of a sequence for RunCachedGraphs. `bindScratch` may be empty.
 struct GraphStep

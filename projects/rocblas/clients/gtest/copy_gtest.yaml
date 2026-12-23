@@ -73,6 +73,16 @@ Tests:
       - copy_batched:  *single_double_precisions_complex_real
       - copy_strided_batched:  *single_double_precisions_complex_real
 
+  - name: copy_wide_increment_ILP64
+    category: pre_checkin
+    function: copy
+    precision: *single_precision
+    api: C_64
+    os_flags: [ LINUX ]
+    N: 1
+    incx: 2147483649
+    incy: 1
+
   - name: copy_ILP64
     category: stress
     arguments:

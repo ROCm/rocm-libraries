@@ -72,6 +72,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
 
+// Acquire fresh or reset descriptor problem data. Returns the key for release, or -1
+// when the thread cache has already been destroyed.
+int  acquireTensileGemmData(hipDataType            dataType,
+                            rocblaslt_compute_type typeCompute,
+                            std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
+
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
  *******************************************************************************/
@@ -80,7 +87,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                        RocblasltContractionProblem const& problem,
                                        std::shared_ptr<void>              gemmData);
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount);
 
@@ -117,6 +125,29 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                                                      std::shared_ptr<void>  gemmData,
                                                      void*                  deviceUserArgs,
                                                      hipStream_t            stream);
+
+// The kernel reads the native argument block (TensileLite Common/GroupedNativeArgs.py
+// NATIVE_FLAG_BIT and NATIVE_BASE) when ArgType 2 comes with this gemm-count bit, from
+// this kernarg offset.
+constexpr uint32_t kGroupedNativeArgsFlag   = 1u << 28;
+constexpr size_t   kGroupedNativeArgsOffset = 16;
+
+// Whether the grouped gemm's kernel declares native arguments (with universal arguments),
+// with *kernels set to the number of kernels its launch runs.
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels);
+
+// Whether the grouped gemm's kernel reads native arguments and runs alone.
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData);
+
+// Runs the grouped gemm from a native argument block of nativeBytes bytes (TensileLite
+// Common/GroupedNativeArgs.py) instead of records.
+rocblaslt_status runKernelFromGroupedNativeArgs(rocblaslt_handle      handle,
+                                                std::shared_ptr<void> gemmData,
+                                                const void*           native,
+                                                size_t                nativeBytes,
+                                                hipStream_t           stream);
 
 rocblaslt_status runKernelFromDeviceUserArguments(rocblaslt_handle             handle,
                                                   rocblaslt::RocGemmType       gemmType,
@@ -213,6 +244,21 @@ rocblaslt_status
                           std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                           size_t                                          maxWorkSpaceBytes);
 
+/**
+ * Resolve each SolutionUID through the installed library's UID map and append
+ * one heuristic result per UID found. Results for the UIDs found are appended even
+ * when others are unknown. Returns rocblaslt_status_invalid_value when any UID is
+ * neither in the map nor kept by a registered local kernel, including zero;
+ * rocblaslt_status_not_supported when no map is loaded; and
+ * rocblaslt_status_arch_mismatch for a device of another architecture. JIT
+ * kernels are never returned.
+ */
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes);
+
 rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
                                      RocblasltContractionProblem& prob,
                                      std::shared_ptr<void>        gemmData,
@@ -307,6 +353,9 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
 // put the declaration inside an extern "C" block.
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
 
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob);
+
 #ifndef HIPBLASLT_USE_ROCROLLER
 // Object-API counterpart: the gemm object was created from a problem useRocRoller
 // would route. False when gemmData holds no such problem.
@@ -382,6 +431,22 @@ int tuning_cache_replay(rocblaslt_handle                    handle,
 int tuningLastLaunchedIndexForTest();
 
 /**
+ * The SolutionUID stored in the algo this thread last re-selected for an
+ * adaptive launch hint, clearing it.
+ *
+ * Args:
+ *     None.
+ *
+ * Returns:
+ *     uint64_t. The stored UID, or 0 when nothing was re-selected since the
+ *     last call or the re-selected algo stores none.
+ *
+ * Raises:
+ *     None.
+ */
+uint64_t adaptiveLastReselectedUidForTest();
+
+/**
  * Make later tuning attempts go wrong at one stage: 1 fails setup, 2 fails
  * enumeration, 3 throws after the first measured candidate, 4 stops the search
  * after the first measured candidate the way an expiring budget does, 5 makes
@@ -429,10 +494,8 @@ size_t adaptiveReselectionCount(std::shared_ptr<void> gemmData);
 
 TensileLite::ContractionProblemGemm* ExtractProblemGemm(std::shared_ptr<void>);
 
-// Push the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Defined in
-// tensile_host.cpp because gemmData's concrete type
-// (TensileDataGemm / TensileDataGroupedGemm) only exists there.
+// Apply a C++ instance or preference scheduling mode to every contraction problem.
+// A negative mode leaves the existing problem setting unchanged.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode);
