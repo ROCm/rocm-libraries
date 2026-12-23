@@ -237,6 +237,10 @@ _DIRECT_PLACEHOLDERS = {
     "two_stage": 0,
     "grouped": 0,
 }
+#: ``two_stage`` value of a two-stage instance whose K-slices write their
+#: partials with plain stores, one scratch slab per slice (WgradConvSpec.ws_store);
+#: the host launches it at a degree <= ws_replicas and folds that many slabs.
+TWO_STAGE_WS_STORE = 2
 #: The capability fields every direct and helper instance states. Unlike
 #: dgrad, a wgrad implicit-GEMM instance bakes *none* of these (the kernel is
 #: fully shape-generic); they are a direct/helper-only concept here.
@@ -664,7 +668,19 @@ class Gfx950ConvWgradAotSpec:
     ``instance_id``. ``two_stage`` is carried the same way, purely for
     identity reconstruction: a spec with it set plans a real two-step launch
     (:func:`gfx950_conv_wgrad_aot_plan`'s Stage 1 + Stage 2), not a single
-    kernel.
+    kernel. ``two_stage == 1`` is the atomic Stage 1 (scratch zero-filled,
+    ``ws_replicas`` slabs folded); ``two_stage == 2`` is the ws-store Stage 1
+    (:attr:`WgradConvSpec.ws_store`): K-slice ``s`` plain-stores into slab
+    ``s``, the launch degree is capped at the baked slabs, and the zero fill
+    is skipped when the fold reads only written slabs.
+
+    The plan this adapter builds mirrors the C++ engine's for the
+    implicit-GEMM, ws-store and plain direct instances. Label-carried plans
+    (slab fold, ``cw``, ``nhw_cap``, ``kpad``, ``ndy`` and the other knobs of
+    :data:`convolution_wgrad_label.LABEL_CARRIED`, packaged through
+    :func:`convolution_wgrad_label.build_gfx950_conv_wgrad_aot_c2b`) are
+    C++-only: the Python adapter does not mirror them (the engine's
+    ``applyLabel`` plans them).
 
     A two-stage *implicit-GEMM* instance is the only one; the direct and
     helper families have no two-stage form at all (the catalog never bakes
@@ -940,6 +956,8 @@ class Gfx950ConvWgradAotSpec:
             algorithm="implicit_gemm",
             **{name: getattr(self, name) for name in carried},
             **{name: bool(getattr(self, name)) for name in flags},
+            # two_stage == 2: the two-stage binary with per-split plain stores.
+            ws_store=self.two_stage == TWO_STAGE_WS_STORE,
             **common,
         )
 
@@ -987,6 +1005,7 @@ class Gfx950ConvWgradAotSpec:
             split_k=self.split_k,
             two_stage=bool(self.two_stage),
             ws_replicas=_wgrad.wgrad_ws_replicas(self.ws_replicas),
+            ws_store=self.two_stage == TWO_STAGE_WS_STORE,
             streamk="off",
         )
 
@@ -1343,8 +1362,12 @@ def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
         "two_stage",
     ):
         value = getattr(spec, name)
-        if type(value) is not int or value not in (0, 1):
-            return f"{name} must be 0 or 1"
+        # two_stage 2 is the ws-store form (TWO_STAGE_WS_STORE).
+        allowed = (0, 1, TWO_STAGE_WS_STORE) if name == "two_stage" else (0, 1)
+        if type(value) is not int or value not in allowed:
+            return f"{name} must be " + (
+                "0, 1 or 2" if name == "two_stage" else "0 or 1"
+            )
     # Typed before any comparison: a str raises out of ``<``, and a bool or a
     # float compares as the int the C++ parser (intField) never reads.
     for name in (
@@ -1574,6 +1597,11 @@ class Gfx950ConvWgradPlan:
     #: result) -- the caller zeroes the whole ``ws`` region, not ``dW``,
     #: which Stage 2 writes whole.
     zero_ws: bool = False
+    #: A ws-store two-stage plan (``two_stage ==`` :data:`TWO_STAGE_WS_STORE`):
+    #: the workspace slabs per group its Stage 1 writes whole (``split_k``);
+    #: 0 otherwise. A fused NCHW tail folds exactly these. Not serialized
+    #: (the C++ ``Plan::wsStoreSlabs``).
+    ws_store_slabs: int = 0
     #: The resolved split-K degree (a runtime value, never baked into an
     #: instance's binary identity, so it rides on the plan/step rather than
     #: the spec -- see :func:`gfx950_conv_wgrad_aot_split_k`). 1 everywhere a
@@ -1802,6 +1830,11 @@ def _implicit_two_stage_plan(
     if split_k <= 1:
         return None, "two-stage wgrad needs split_k > 1 after resolution"
     ws_replicas = _wgrad.wgrad_ws_replicas(spec.ws_replicas)
+    ws_store = spec.two_stage == TWO_STAGE_WS_STORE
+    if ws_store and split_k > ws_replicas:
+        # The resolver clamps a ws-store degree to its slabs
+        # (wgrad_ws_store_split_k); two slices on one slab would race.
+        return None, "a ws-store launch needs split_k <= ws_replicas"
     ws_bytes = wgrad_workspace_nbytes(p, ws_replicas)
     s1_values = _two_stage_launch_values(
         args, problem.tensor_bytes(dw_bytes=2), ws_bytes=ws_bytes, split_k=split_k
@@ -1826,7 +1859,11 @@ def _implicit_two_stage_plan(
             steps=(s1_step, s2_step),
             workspaces=((BUFFER_WS, 0, ws_bytes),),
             zero_dw=False,
-            zero_ws=True,
+            # A ws-store launch at exactly its R slabs writes every slab whole
+            # and Stage 2 folds exactly those: no zero fill. Fewer slices
+            # leave slabs Stage 2 would read stale (C++ implicitTwoStagePlan).
+            zero_ws=not (ws_store and split_k == ws_replicas),
+            ws_store_slabs=split_k if ws_store else 0,
             split_k=split_k,
         ),
         "ok",
@@ -2016,6 +2053,30 @@ def _tiled_cast_plan(
     )
 
 
+def _patch_view(problem: Gfx950ConvWgradProblem) -> Gfx950ConvWgradProblem | None:
+    """The patch view of a non-overlapping patch problem (filter == stride, no
+    padding, no dilation, ungrouped, Hi == Ho * Y, Wi == Wo * X): the same bytes
+    read as a stride-1 problem with one dY row per image -- ``N * Ho`` images of
+    ``Y`` rows and ``Wo`` columns, ``X * C`` channels per pixel, a ``Y x 1``
+    filter (dW ``[K, Y, X, C]`` is ``[K, Y, 1, X * C]``). Its channel run is
+    ``X * C`` wide, so an implicit-GEMM instance whose B vector does not divide
+    C (C = 3 patch embeddings) can serve it. ``None`` when it does not apply."""
+    p = problem
+    if (
+        p.groups != 1
+        or p.X < 2
+        or (p.sH, p.sW) != (p.Y, p.X)
+        or (p.pH, p.pW) != (0, 0)
+        or (p.dH, p.dW) != (1, 1)
+        or p.Hi % p.Y
+        or p.Wi % p.X
+    ):
+        return None
+    return replace(
+        p, N=p.N * (p.Hi // p.Y), Hi=p.Y, Wi=p.Wi // p.X, C=p.X * p.C, X=1, sH=1, sW=1
+    )
+
+
 def gfx950_conv_wgrad_aot_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
@@ -2065,9 +2126,32 @@ def gfx950_conv_wgrad_aot_plan(
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)
-        return _implicit_plan(
+        if (
+            spec.two_stage == TWO_STAGE_WS_STORE
+            and spec.dtype == "bf16"
+            and problem.sH == 1
+            and problem.sW == 1
+        ):
+            # The bf16 ws-store twins are the stride-2 dense wgrad cells: on a
+            # unit-stride problem they only add candidates the tuner can
+            # mis-pick (the C++ instancePlan refuses them the same way).
+            return None, "bf16 ws-store instances serve strided problems only"
+        plan, why = _implicit_plan(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )
+        # Two-stage instances only (not the ws-store twins): the single-stage
+        # cells sample warm far below their cold time on the view.
+        two_stage = spec.two_stage == 1
+        view = None if plan is not None or not two_stage else _patch_view(problem)
+        if view is not None and not _problem_error(view):
+            # An instance the graph's problem refuses runs the patch view (the
+            # same bytes); every plan the graph's problem admits stays as it was.
+            view_plan, _ = _implicit_plan(
+                spec, view, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
+            )
+            if view_plan is not None:
+                return view_plan, "ok"
+        return plan, why
     except ValueError as exc:
         # rocKE's refusal type (the split-K resolver, a spec constructor):
         # anything else is a bug and propagates.

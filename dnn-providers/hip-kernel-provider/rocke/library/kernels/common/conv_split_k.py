@@ -106,6 +106,7 @@ from kernels.common.conv_implicit_gemm_wgrad import (
     wgrad_two_stage_available,
     wgrad_wmma_split_k_available,
     wgrad_ws_replicas,
+    wgrad_ws_store_split_k,
 )
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
 
@@ -1176,6 +1177,12 @@ def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
             allow_unsplit=False,
         )
         degree = _positive_degree(resolved.split_k, identity)
+        # Duck-typed: an identity that predates the field has no ws_store.
+        if getattr(identity, "ws_store", False):
+            # A ws-store binary plain-stores K-slice s into slab s: at most
+            # its ws_replicas slabs (and WS_STORE_MAX_SPLIT), or two slices
+            # race on one slab.
+            degree = wgrad_ws_store_split_k(degree, identity.ws_replicas)
         # The binary is Stage 1 of the workspace reduction: it must split, and
         # its workspace must fit the i32 ws_bytes kernarg at this replica count.
         if not resolved.two_stage or degree < 2:

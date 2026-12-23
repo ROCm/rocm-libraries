@@ -25,7 +25,14 @@
 #include "rocke/instance_conv_direct_fwd_flex_mfma.h"
 #include "rocke/instance_conv_direct_grouped.h"
 
+#include "rocke/abi.h"
+
 #define ERR_CAP 1024
+
+/* ABI 38 grew the spec by onchw, rb, cold_pf, spx, hcw and pf at its end:
+ * a layout change must bump ROCKE_ABI_VERSION. */
+static_assert(sizeof(rocke_fwd_flex_mfma_spec_t) == 136 && ROCKE_ABI_VERSION >= 38,
+              "rocke_fwd_flex_mfma_spec_t layout changed: bump ROCKE_ABI_VERSION");
 
 static int g_failures = 0;
 
@@ -197,6 +204,33 @@ static void test_knobs_accepted(void)
     expect_refused("zl without zf", &s, "gfx950", "zl: needs zf");
     s.zl = 8;
     expect_refused("zl 8 without zf", &s, "gfx950", "zl: needs zf");
+    /* The rules after the ds branch see the forward over dY with ds off: they
+     * must test was_ds. flat and k_tail would validate on a ds spec (the
+     * forward problem's C / K fit them) and k_tail / flat say "no ds". */
+    s = base_spec();
+    s.ds = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 200;
+    s.flat = true;
+    expect_refused("ds flat", &s, "gfx950", "flat: no c_tail, wt, ds or cs");
+    s = base_spec();
+    s.ds = true;
+    s.bk = 128;
+    s.problem.cpg = 36;
+    s.problem.kpg = 128;
+    s.k_tail = true;
+    expect_refused("ds k_tail", &s, "gfx950", "k_tail: no cs, wt or ds");
+    /* kmaj only reorders the items: a ds spec takes it (GPU-checked). */
+    s = base_spec();
+    s.ds = true;
+    s.wt = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    s.xcd = 1;
+    s.kmaj = true;
+    expect_ok("ds xcd kmaj", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -337,13 +371,13 @@ static void test_wip_knob_refusals(void)
          "bk 192 needs bx 256"},
         {"bx 96",
          [](rocke_fwd_flex_mfma_spec_t* s) { s->bx = 96; },
-         "bx must be 256, or 128 with bk 128 / 256"},
+         "bx must be 256, 192, or 128 with bk 128 / 256"},
         {"bx 128 bk 64",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->bx = 128;
              s->bk = 64;
          },
-         "bx must be 256, or 128 with bk 128 / 256"},
+         "bx must be 256, 192, or 128 with bk 128 / 256"},
         {"cs 3", [](rocke_fwd_flex_mfma_spec_t* s) { s->cs = 3; }, "cs must be 1, 2 or 4"},
         {"cs 2 bk 128",
          [](rocke_fwd_flex_mfma_spec_t* s) {
@@ -389,7 +423,7 @@ static void test_wip_knob_refusals(void)
          "wt: bk 128 / 192 / 256 only, no c_tail with cs 4"},
         {"kmaj without xcd",
          [](rocke_fwd_flex_mfma_spec_t* s) { s->kmaj = true; },
-         "kmaj: needs xcd, no ds, no grp"},
+         "kmaj: needs xcd, no grp"},
         {"sw 1x1",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->sw = true;
@@ -415,7 +449,7 @@ static void test_wip_knob_refusals(void)
              s->xt8 = true;
              s->bk = 64;
          },
-         "xt8: bx 256, bk 128 / 256, cs 1 only"},
+         "xt8: bx 256 / 192, bk 128 / 256, cs 1 only"},
         {"flat wt",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->flat = true;
@@ -558,6 +592,210 @@ static void test_xcd_and_cs4_ds_refusals(void)
     expect_refused("cs 4 ds", &s, "gfx950", "ds: no cs 4 (its kernel has no dgrad phases)");
 }
 
+/* The knobs a ds (dgrad) spec may not combine with: each rule tests was_ds, the
+ * forward over dY with ds off, so a ds spec that validates otherwise must hit
+ * it. grp is not reachable here: ds needs groups 1 and grp needs a grouped
+ * problem, so the grouped refusal is pinned by flat in the table above. */
+static rocke_fwd_flex_mfma_spec_t ds_base_spec(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = base_spec();
+    s.ds = true;
+    s.wt = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    return s;
+}
+
+static void test_ds_exclusions(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = ds_base_spec();
+    expect_ok("ds base", &s);
+    s.sw = true;
+    expect_refused("ds sw", &s, "gfx950", "sw: cs 1 only, no ds or flat, at least 3 taps");
+    for(int xcd = 2; xcd <= 3; ++xcd)
+    {
+        s = ds_base_spec();
+        s.sw = true;
+        s.xcd = xcd;
+        expect_refused(xcd == 2 ? "ds sw xcd 2" : "ds sw xcd 3",
+                       &s,
+                       "gfx950",
+                       "xcd 2 / 3: sw, cs 1, no ds / zl");
+    }
+    s = ds_base_spec();
+    s.onchw = true;
+    expect_refused("ds onchw", &s, "gfx950", "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail");
+}
+
+/* The rules of rb, cold_pf, hcw, pf and bx 192, each on the spec that reaches
+ * it first (Python test_direct_fwd_flex_knobs.py _STAGE_KNOB_REFUSALS). The
+ * ds rows pin the was_ds half of a rule. cold_pf is checked before the ds
+ * LDS sum that reads it. */
+static void test_stage_knob_refusals(void)
+{
+    static const char* const kPf = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx";
+    static const char* const kBx192 = "bx 192: cs 1 and bk 128 / 256 only, no ds, grp or zl";
+    struct
+    {
+        const char* what;
+        bool strided; /* the ds problem: C 256, K 128, stride 2 */
+        void (*edit)(rocke_fwd_flex_mfma_spec_t*);
+        const char* expected;
+    } cases[] = {
+        {"rb 4", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->rb = 4; }, "rb: 0..3"},
+        {"rb -1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->rb = -1; }, "rb: 0..3"},
+        {"rb 2 cs 2",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->rb = 2;
+             s->cs = 2;
+             s->bx = 128;
+         },
+         "rb 2: cs 1 only"},
+        {"cold_pf 3",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = 3; },
+         "cold_pf: 0, 1 or 2"},
+        {"cold_pf -1",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = -1; },
+         "cold_pf: 0, 1 or 2"},
+        /* INT_MAX: 2 + cold_pf in the ds LDS sum would overflow */
+        {"cold_pf INT_MAX ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->cold_pf = 2147483647;
+         },
+         "cold_pf: 0, 1 or 2"},
+        {"cold_pf 2 sw",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 2;
+             s->sw = true;
+             s->bk = 128;
+         },
+         "cold_pf 2: ds only"},
+        {"cold_pf 2 bk 256",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = 2; },
+         "cold_pf 2: ds only"},
+        {"cold_pf 1 ds without wt",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->cold_pf = 1;
+             s->bx = 128;
+             s->bk = 128;
+         },
+         "cold_pf with ds: wt, cs 1, no zf / h1"},
+        {"cold_pf 1 without sw",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 1;
+             s->bk = 128;
+         },
+         "cold_pf: sw with bk 128 only, no grp"},
+        {"cold_pf 1 sw bk 256",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 1;
+             s->sw = true;
+             s->bx = 128;
+         },
+         "cold_pf: sw with bk 128 only, no grp"},
+        {"hcw cs 1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->hcw = true; }, "hcw: cs 2 only"},
+        {"hcw cs 4",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->hcw = true;
+             s->cs = 4;
+             s->bx = 128;
+             s->bk = 128;
+             s->problem.cpg = 256;
+         },
+         "hcw: cs 2 only"},
+        {"pf 7", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->pf = 7; }, kPf},
+        {"pf -1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->pf = -1; }, kPf},
+        {"pf 7 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->pf = 7;
+         },
+         kPf},
+        {"pf 1 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->pf = 1;
+         },
+         kPf},
+        {"pf 1 flat",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->pf = 1;
+             s->flat = true;
+             s->bk = 128;
+             s->problem.cpg = 200;
+         },
+         kPf},
+        {"pf 1 spx",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->pf = 1;
+             s->split_c = 2;
+             s->spx = true;
+             s->problem.cpg = 256;
+         },
+         kPf},
+        {"bx 192 cs 2",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bx = 192;
+             s->cs = 2;
+         },
+         kBx192},
+        {"bx 192 bk 64",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bx = 192;
+             s->bk = 64;
+         },
+         kBx192},
+        {"bx 192 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->bx = 192;
+             s->bk = 128;
+         },
+         kBx192},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_fwd_flex_mfma_spec_t s = base_spec();
+        /* the Python test's _problem(): N 2, 19 x 21, C 128, K 136, 3x3 pad 1 */
+        s.problem.H = 19;
+        s.problem.W = 21;
+        s.problem.cpg = 128;
+        s.problem.stride = 1;
+        if(c.strided)
+        {
+            s.problem.cpg = 256;
+            s.problem.kpg = 128;
+            s.problem.stride = 2;
+        }
+        c.edit(&s);
+        expect_refused(c.what, &s, "gfx950", c.expected);
+    }
+}
+
 /* A tiled dgrad filter transpose spec over a 3x3 problem with the given
  * channels and dtype. */
 static rocke_direct_transpose_weights_dgrad_spec_t
@@ -654,6 +892,8 @@ int main(void)
     test_problem_refusals();
     test_knob_refusals();
     test_xcd_and_cs4_ds_refusals();
+    test_ds_exclusions();
+    test_stage_knob_refusals();
     test_tiled_transpose_refusals();
     if(g_failures != 0)
     {

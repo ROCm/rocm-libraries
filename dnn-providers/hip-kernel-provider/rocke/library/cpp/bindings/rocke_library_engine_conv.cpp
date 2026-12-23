@@ -35,6 +35,7 @@ extern "C" {
 #include "rocke/arch_domain.h"
 #include "rocke/arena.h"
 #include "rocke/instance_conv_dgrad_patch_wmma.h"
+#include "rocke/instance_conv_dgrad_smallc_mfma.h"
 #include "rocke/instance_conv_dgrad_smallc_wmma.h"
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_wmma.h"
@@ -690,6 +691,9 @@ rocke_fwd_smallc_mfma_spec_t fscm_build_spec(const py::dict& d, std::deque<std::
     s.tiles_per_block = dict_int(d, "tiles_per_block", s.tiles_per_block);
     s.prefetch = dict_bool(d, "prefetch", s.prefetch);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.patch = dict_bool(d, "patch", s.patch);
+    s.nt = dict_bool(d, "nt", s.nt);
+    s.quad = dict_bool(d, "quad", s.quad);
     return s;
 }
 
@@ -902,6 +906,12 @@ rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::str
     s.grp = dict_bool(d, "grp", s.grp);
     s.sw = dict_bool(d, "sw", s.sw);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.onchw = dict_bool(d, "onchw", s.onchw);
+    s.rb = dict_int(d, "rb", s.rb);
+    s.cold_pf = dict_int(d, "cold_pf", s.cold_pf);
+    s.spx = dict_bool(d, "spx", s.spx);
+    s.hcw = dict_bool(d, "hcw", s.hcw);
+    s.pf = dict_int(d, "pf", s.pf);
     return s;
 }
 
@@ -979,6 +989,7 @@ rocke_fwd_rr_mfma_spec_t frr_build_spec(const py::dict& d, std::deque<std::strin
     s.grp = dict_bool(d, "grp", s.grp);
     s.xcd = dict_bool(d, "xcd", s.xcd);
     s.chunk = dict_bool(d, "chunk", s.chunk);
+    s.wt8 = dict_bool(d, "wt8", s.wt8);
     return s;
 }
 
@@ -1047,6 +1058,7 @@ rocke_fwd_rr_wfmt_spec_t frw_build_spec(const py::dict& d, std::deque<std::strin
     s.fw = dict_int(d, "fw", s.fw);
     s.nwk = dict_int(d, "nwk", s.nwk);
     s.dg = dict_bool(d, "dg", s.dg);
+    s.t8 = dict_bool(d, "t8", s.t8);
     return s;
 }
 
@@ -1673,6 +1685,76 @@ py::tuple conv_dgrad_smallc_wmma_describe(const py::dict& d, const std::string& 
                           rocke_dgrad_smallc_wmma_lds_bytes(&s));
 }
 
+/* ======================== conv_dgrad_smallc_mfma ========================== */
+
+/* Wave64 MFMA small-C NHWC dgrad (gfx950). The dict mirrors DgradSmallcMfmaSpec
+ * with the problem nested. */
+rocke_dgrad_smallc_mfma_spec_t dsm_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_dgrad_smallc_mfma_spec_t s = rocke_dgrad_smallc_mfma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "DgradSmallcMfmaSpec");
+    s.waves = dict_int(d, "waves", s.waves);
+    s.out_h = dict_int(d, "out_h", s.out_h);
+    s.out_w = dict_int(d, "out_w", s.out_w);
+    s.ck = dict_int(d, "ck", s.ck);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.waves_per_eu = dict_int(d, "waves_per_eu", s.waves_per_eu);
+    return s;
+}
+
+std::string conv_dgrad_smallc_mfma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_dgrad_smallc_mfma_spec_t s = dsm_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_dgrad_smallc_mfma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_dgrad_smallc_mfma_lower_llvm");
+}
+
+std::string conv_dgrad_smallc_mfma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_dgrad_smallc_mfma_serialize_ir",
+                                rocke_dgrad_smallc_mfma_spec_t,
+                                dsm_build_spec,
+                                rocke_build_dgrad_smallc_mfma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_dgrad_smallc_mfma_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_dgrad_smallc_mfma_verify",
+                             rocke_dgrad_smallc_mfma_spec_t,
+                             dsm_build_spec,
+                             rocke_build_dgrad_smallc_mfma_new(&b, &s, arch.c_str()));
+}
+
+/* is_valid + kernel_name / grid / lds_bytes in one call:
+ * -> (ok, reason, kernel_name, (gx, gy, gz), lds_bytes). */
+py::tuple conv_dgrad_smallc_mfma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_dgrad_smallc_mfma_spec_t s = dsm_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    bool ok = rocke_dgrad_smallc_mfma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_dgrad_smallc_mfma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+        rocke_dgrad_smallc_mfma_grid(&s, grid);
+    return py::make_tuple(ok,
+                          std::string(reason),
+                          std::string(name),
+                          py::make_tuple(grid[0], grid[1], grid[2]),
+                          rocke_dgrad_smallc_mfma_lds_bytes(&s));
+}
+
 /* ======================== conv_direct_dgrad_wmma ========================== */
 
 /* Wave32 WMMA direct dgrad (gfx1250). The dict mirrors DirectDgradWmmaSpec
@@ -2250,6 +2332,7 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
         = dict_spec_flag(d, WGRAD_CONV_OWNER, "register_prefetch", s.register_prefetch);
     s.prefetch_global_regs
         = dict_spec_flag(d, WGRAD_CONV_OWNER, "prefetch_global_regs", s.prefetch_global_regs);
+    s.ws_store = dict_spec_flag(d, WGRAD_CONV_OWNER, "ws_store", s.ws_store);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     s.async_dma = dict_spec_flag(d, WGRAD_CONV_OWNER, "async_dma", s.async_dma);
@@ -2615,6 +2698,14 @@ void register_conv(py::module_& m)
          &conv_dgrad_patch_wmma_verify);
     m.def("conv_dgrad_patch_wmma_describe",
           &conv_dgrad_patch_wmma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
+    reg3("conv_dgrad_smallc_mfma",
+         &conv_dgrad_smallc_mfma_lower_llvm,
+         &conv_dgrad_smallc_mfma_serialize_ir,
+         &conv_dgrad_smallc_mfma_verify);
+    m.def("conv_dgrad_smallc_mfma_describe",
+          &conv_dgrad_smallc_mfma_describe,
           py::arg("spec"),
           py::arg("arch"));
     reg3("conv_dgrad_smallc_wmma",
