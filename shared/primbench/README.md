@@ -173,7 +173,7 @@ It outputs this `results.json`:
 ```json
 {
     "context": {
-        "results_version": "4.0.0",
+        "results_version": "5.0.0",
         "general": {
             "algorithm": "copy",
             "specialization_count": 2,
@@ -221,11 +221,9 @@ It outputs this `results.json`:
             "output_batches": false,
             "spaces_per_indent": 4,
             "stream_blocking_timeout_secs": 10,
+            "sync": false,
             "skip_header": false,
             "skip_tests": false
-        },
-        "flags": {
-            "sync": false
         }
     },
     "specializations": [
@@ -300,30 +298,31 @@ It outputs this `results.json`:
 
 You can also pass `--help` to benchmarks to print the available options.
 
-| Option                                   | Description                                                                                                                                                                        |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--help`                                 | Display this help and exit.                                                                                                                                                        |
-| `--size`                                 | Input size. Benchmarks decide what this represents, but it is commonly the number of bytes or items. Supports the suffixes KiB/MiB/GiB, e.g. `--size 256KiB`. (default: 128MiB)    |
-| `--hot`                                  | Skip clearing the GPU cache between batch iterations.                                                                                                                              |
-| `--seed`                                 | Seed used for input generation. (default: 42)                                                                                                                                      |
-| `--json-out`                             | JSON path to write benchmark results to. (default: results.json)                                                                                                                   |
-| `--csv-out`                              | CSV path to write benchmark results to.                                                                                                                                            |
-| `--filter`                               | Regex filter of specialization names to benchmark.                                                                                                                                 |
-| `--dry`                                  | Perform a dry run. JSON and CSV files are still output, but benchmark setup and execution are skipped.                                                                             |
-| `--min-gpu-ms-per-batch`                 | Minimum duration of a batch in milliseconds (GPU time). (default: 10)                                                                                                              |
-| `--min-secs`                             | Minimum total benchmark duration in seconds (wall time). (default: 1)                                                                                                              |
-| `--noise-timeout-secs`                   | Maximum total benchmark duration in seconds before timing out a noisy run (wall time). (default: 10)                                                                               |
-| `--batch-window-size`                    | Number of batch times used in the noise (coefficient of variation) window to decide early benchmark stopping. (default: 10)                                                        |
-| `--noise-tolerance-percent`              | Noise tolerance of batch times in percent, used to determine whether a benchmark can be stopped early. (default: 1)                                                                |
-| `--min-gpu-temp`                         | Minimum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 50)                                                                                   |
-| `--max-gpu-temp`                         | Maximum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 60)                                                                                   |
-| `--max-warming-secs`                     | Maximum seconds allowed for GPU warming before an error is thrown. (default: 60)                                                                                                   |
-| `--max-cooling-secs`                     | Maximum seconds allowed for GPU cooling before an error is thrown. (default: 60)                                                                                                   |
-| `--output-batches`                       | Output a `batches` array for each specialization, containing per-batch details.                                                                                                    |
-| `--spaces-per-indent`                    | Number of spaces per indentation level in JSON output. Set to 0 for no indentation. (default: 4)                                                                                   |
-| `--stream-blocking-timeout-secs`         | Maximum stream blocking duration in seconds before timing out. Stream is blocked while queueing kernel calls. Use `primbench::flags::sync` if kernel is synchronous. (default: 10) |
-| `--skip-header`                          | Skip printing the header to output.                                                                                                                                                |
-| `--skip-tests`                         | Skip running correctness tests.                                                                               |
+| Option | Description |
+| --- | --- |
+| `--help` | Display this help and exit. |
+| `--size` | Input size. Benchmarks decide what this represents, but it is commonly the number of bytes or items. Supports the suffixes KiB/MiB/GiB, e.g. `--size 256KiB`. (default: 128MiB) |
+| `--hot` | Skip clearing the GPU cache between batch iterations. |
+| `--seed` | Seed used for input generation. (default: 42) |
+| `--json-out` | JSON path to write benchmark results to. (default: results.json) |
+| `--csv-out` | CSV path to write benchmark results to. |
+| `--filter` | Regex filter of specialization names to benchmark. |
+| `--dry` | Perform a dry run. JSON and CSV files are still output, but benchmark setup and execution are skipped. |
+| `--min-gpu-ms-per-batch` | Minimum duration of a batch in milliseconds (GPU time). (default: 10) |
+| `--min-secs` | Minimum total benchmark duration in seconds (wall time). (default: 1) |
+| `--noise-timeout-secs` | Maximum total benchmark duration in seconds before timing out a noisy run (wall time). (default: 10) |
+| `--batch-window-size` | Number of batch times used in the noise (coefficient of variation) window to decide early benchmark stopping. (default: 10) |
+| `--noise-tolerance-percent` | Noise tolerance of batch times in percent, used to determine whether a benchmark can be stopped early. (default: 1) |
+| `--min-gpu-temp` | Minimum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 50) |
+| `--max-gpu-temp` | Maximum GPU temperature in °C. Too low slows benchmarks; too high increases noise. (default: 60) |
+| `--max-warming-secs` | Maximum seconds allowed for GPU warming before an error is thrown. (default: 60) |
+| `--max-cooling-secs` | Maximum seconds allowed for GPU cooling before an error is thrown. (default: 60) |
+| `--output-batches` | Output a `batches` array for each specialization, containing per-batch details. |
+| `--spaces-per-indent` | Number of spaces per indentation level in JSON output. Set to 0 for no indentation. (default: 4) |
+| `--stream-blocking-timeout-secs` | Maximum stream blocking duration in seconds before timing out. Stream is blocked while queueing kernel calls. Use `--sync` if kernel is synchronous. (default: 10) |
+| `--sync` | Kernel is synchronous, e.g. it blocks the host until it completes. Disables stream blocking. |
+| `--skip-header` | Skip printing the header to output. |
+| `--skip-tests` | Skip running correctness tests. |
 
 ### Adding Custom Options
 
@@ -435,7 +434,7 @@ unblock(stream);
 elapsed = stop - start;
 ```
 
-When benchmarking synchronous algorithms, the `primbench::flags::sync` flag must be passed to the executor to disable stream blocking, since the spinlock will otherwise deadlock after 10 seconds (`--stream-blocking-timeout-secs`).
+When benchmarking synchronous algorithms, the `sync` setting must be enabled to disable stream blocking, since the spinlock will otherwise deadlock after 10 seconds (`--stream-blocking-timeout-secs`). Enable it with `--sync` on the command line, or with `settings.sync = true;` in code.
 
 ## Outputting CSV
 
