@@ -643,11 +643,14 @@ NB_MODULE(_stinkytofu, m) {
             isaName += std::to_string(info->major);
             isaName += std::to_string(info->minor);
             isaName += kHex[info->stepping & 0xF];
-            return tryAssembleWithComgr(asmString, isaName, info->waveFrontSize);
+            auto accepted = assembleWithComgr(asmString, isaName, info->waveFrontSize);
+            if (!accepted) throw std::runtime_error(accepted.getError());
+            return *accepted;
         },
         nb::arg("asm_string"), nb::arg("arch"),
         "Try to assemble the given string for [major, minor, stepping]. Returns True if assembly "
-        "succeeds.");
+        "succeeds and False if the assembler rejects it. Raises RuntimeError if comgr could not "
+        "run the assembler.");
 
     nb::enum_<VgprMsbMode>(m, "VgprMsbMode")
         .value("NONE", VgprMsbMode::None)

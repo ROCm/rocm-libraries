@@ -15,7 +15,8 @@ namespace stinkytofu {
 /// toolchain version and must be probed at runtime:
 ///   - VgprMsbMode: which `s_set_vgpr_msb` encoding the assembler accepts
 ///
-/// Results are cached per GfxArchID for the process lifetime.
+/// Results are cached per GfxArchID for the process lifetime. A probe that
+/// comgr could not run is a fatal error rather than a cached "unsupported".
 class STINKYTOFU_EXPORT ToolchainCaps {
    public:
     static AsmCapsConfig probe(GfxArchID archID);
