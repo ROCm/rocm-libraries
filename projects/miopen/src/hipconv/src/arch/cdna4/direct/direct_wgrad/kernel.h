@@ -1,9 +1,8 @@
 #pragma once
 
-// The direct_wgrad device kernel, and the host selection that gives a layer one config.
+// The direct_wgrad device kernel and its host-side validity, launch and cost.
 //
-// docs/algorithms/direct/direct-wgrad.md is the algorithm, and
-// docs/algorithms/details/direct/direct-wgrad-estimated-cost.md the model the selection ranks by.
+// docs/algorithms/direct/direct-wgrad.md is the algorithm.
 
 #include "config.h"
 #include "config_desc.h"
@@ -14,7 +13,10 @@
 #include "main_loop.h"
 #include "operand_loader.h"
 #include "partials.h"
-#include "perf_model.h"
+#include "packing.h"
+#include "mfma_flops.h"
+#include "input_type_dispatch.h"
+#include "resident_waves.h"
 #include "prologue.h"
 #include "row_loader.h"
 #include "row_schedule.h"
@@ -25,6 +27,7 @@
 #include "direct_conv_kernel.h"
 #include "hip_util.h"
 #include "launch_params.h"
+#include "layer_work.h"
 #include "persistent_grid.h"
 #include "types.h"
 #include "hipconv/conv_params.hpp"
@@ -53,6 +56,8 @@ __device__ inline FlatGrid volatile_grid(const FlatGrid& g)
     out.k_per_group = bunnies::pin_sgpr(g.k_per_group);
     out.images      = bunnies::pin_sgpr(g.images);
     out.out_cols    = bunnies::pin_sgpr(g.out_cols);
+    if(g.depth_taps != 1)
+        out.depth_taps = bunnies::pin_sgpr(g.depth_taps);
     if(g.row_split)
     {
         out.rows          = bunnies::pin_sgpr(g.rows);
@@ -63,9 +68,8 @@ __device__ inline FlatGrid volatile_grid(const FlatGrid& g)
 
 // The four knobs the sweep steers the dispatch with, zero meaning unpinned.
 //
-// Each filters the candidates rather than naming an entry, so the ranking still runs over
-// whatever survives and the four compose. See the re-fitting section of
-// direct-wgrad-estimated-cost.md.
+// Each knob filters the candidates, so the four compose
+// (scripts/cdna4/direct/direct_wgrad/README.md).
 //
 // One instance for the process, read on first use: is_valid_config asks for the knobs once per
 // table entry, so reading the environment on each would put four getenv calls on the dispatch of
@@ -133,7 +137,13 @@ struct WindowBytes
     int64_t delta;
 };
 
-// The window at `images` packed images; see window_bytes.
+// The window at `images` packed images.
+//
+// lead_rows: the kh - 1 halo rows that a row-segmented config's delta base sits above the image;
+// see RowLoader.
+//
+// Counts all unfold_n image slots, past N included: RowLoader forms a slot's offset in a 32-bit
+// int, and a slot past N reads zero only if that offset does not wrap into the window.
 inline WindowBytes
 window_bytes_at(const ConvParams& par, int64_t images, int s_rows, int delta_rows, int lead_rows)
 {
@@ -153,17 +163,19 @@ window_bytes_at(const ConvParams& par, int64_t images, int s_rows, int delta_row
 // the smaller.
 //
 // divup(n, u) * u images run where n exist, which outweighs the column padding on a small
-// batch. padded_pixels less the row factor, common to every packing.
+// batch.
 //
 // HIPCONV_WGRAD_UNFOLD_N pins the answer when it names a packing the entry may take, and is
 // ignored otherwise. Over the packings rather than the table: every untiled spread carries all of
 // `packings`, every spread that takes_exchange carries all of exchanged_packings in its
 // exchange_hw entries, and the column block's width follows the packing alone, so the table has
-// nothing to add and is_valid_config asks this once per entry. An exchanged entry may take a
-// multi-image packing from exchanged_packings only where its window fits 32 bits, counting the
-// kh - 1 halo rows a row-segmented config adds, because exchanged entries have no tiled fallback.
+// nothing to add. An exchanged entry may take a multi-image packing from exchanged_packings only
+// where its window fits 32 bits, counting the kh - 1 halo rows a row-segmented config adds,
+// because exchanged entries have no tiled fallback.
 inline int preferred_unfold_n(const ConvParams& par, bool exchanged = false)
 {
+    if(par.dims == 3)
+        return 1;
     const auto fits = [&](int unfold_n) {
         if(!exchanged || unfold_n == 1)
             return true;
@@ -186,10 +198,9 @@ inline int preferred_unfold_n(const ConvParams& par, bool exchanged = false)
             // Strictly fewer, so a tie leaves the smaller packing in place.
             // The table lists the packings in increasing order.
             //
-            // Rows are the same factor under every packing, so they cancel and this is
-            // padded_pixels without them.
-            const int64_t pixels =
-                int64_t{divup(par.n, unfold_n)} * unfold_n * packed_columns(par, unfold_n);
+            // Rows are the same factor under every packing, so they cancel.
+            const int64_t pixels = (int64_t{par.n} + unfold_n - 1) / unfold_n * unfold_n *
+                                   packed_columns(par, unfold_n);
             if(chosen == 0 || pixels < fewest)
             {
                 fewest = pixels;
@@ -216,7 +227,7 @@ inline bool serves(const ConvParams& par, const Config& cfg)
            par.filters_per_group() == cfg.group_k();
 }
 
-// Whether an exchange_hw entry runs this layer: a 1×N filter.
+// Whether an exchange_hw entry runs this layer over its H/W-exchanged view: a 1×N filter.
 inline bool exchanges(const ConvParams& par)
 {
     return par.dims == 2 && par.kh == 1 && par.kw > 1;
@@ -237,94 +248,151 @@ inline ConvParams exchanged(const ConvParams& par)
     return view;
 }
 
-// The layer an entry computes: the exchanged view for an exchange_hw entry, the layer otherwise.
-inline ConvParams layer_view(const ConvParams& par, const Config& cfg)
+// Whether an N×1 layer one column wide, in and out, also runs on the exchange_hw entries.
+//
+// It is the exchanged view of its 1×N equivalent, so those entries run it as given. See
+// docs/algorithms/details/direct/direct-wgrad-exchange-hw.md.
+inline bool is_one_column(const ConvParams& par)
 {
-    return cfg.exchange_hw ? exchanged(par) : par;
+    return par.dims == 2 && par.kh > 1 && par.kw == 1 && par.w == 1 && par.q == 1;
 }
 
-// Whether this entry's data type, filter and group shape fit the layer, before the packing
-// narrows further.
+// Whether the exchange_hw entries run this layer, in place of the N×1 entries.
 //
-// Field compares only. is_valid_config leads with these because they reject most of the table,
-// and what follows them is per-layer work that would otherwise run once per entry.
-inline bool fits_the_layer(const ConvParams& par, const Config& cfg)
+// On a one-column N×1 layer they do only where they pack more images than the N×1 entries can,
+// and where items_fit admits that packing. At a packing both take, the two kinds of entry compute
+// the same gradient from the same addresses.
+inline bool takes_exchanged_entries(const ConvParams& par)
+{
+    if(exchanges(par))
+        return true;
+    if(!is_one_column(par))
+        return false;
+    const int unfold_n = preferred_unfold_n(par, /*exchanged=*/true);
+    return unfold_n > packings.back() && int64_t{par.n} + unfold_n - 1 <= INT32_MAX;
+}
+
+// The layer an entry computes, which is the exchanged view only for exchange_hw on a 1×N layer.
+inline ConvParams layer_view(const ConvParams& par, const Config& cfg)
+{
+    return cfg.exchange_hw && exchanges(par) ? exchanged(par) : par;
+}
+
+// The fields of a config that must equal the layer's, and the dispatch key they hash to.
+struct Key
 {
     // The two tables are partitioned on the operand's type, since sizeof is 4 for fp32 as well
     // as tf32.
-    if((par.input_type == DataType::tf32) != cfg.is_tf32())
-        return false;
-    if(cfg.exchange_hw != exchanges(par))
-        return false;
-    const ConvParams view = layer_view(par, cfg);
-    return cfg.kh == view.kh && cfg.kw == view.kw && serves(view, cfg);
+    bool tf32;
+    bool exchange_hw;
+    bool conv3d;
+    // The filter of layer_view.
+    int kh;
+    int kw;
+    int unfold_n;
+
+    constexpr bool operator==(const Key&) const = default;
+};
+
+constexpr Key key_of(const Config& cfg)
+{
+    return {cfg.is_tf32(), cfg.exchange_hw, cfg.conv3d, cfg.kh, cfg.kw, cfg.unfold_n};
 }
 
-// Whether this entry is one of the layer's candidates, before the pins narrow them.
-inline bool is_a_candidate(const ConvParams& par, const Config& cfg, int unfold_n)
+inline Key key_for(const ConvParams& par)
 {
-    return fits_the_layer(par, cfg) && cfg.unfold_n == unfold_n;
+    const bool ex         = takes_exchanged_entries(par);
+    const ConvParams view = exchanges(par) ? exchanged(par) : par;
+    return {par.input_type == DataType::tf32,
+            ex,
+            par.dims == 3,
+            view.kh,
+            view.kw,
+            preferred_unfold_n(view, ex)};
+}
+
+// What is_valid_config derives from the layer alone, shared by the configs of one ranking.
+//
+// A config of the layer's key has the key's exchange_hw, so layer_view gives every such config
+// `view`, and preferred_unfold_n gives it the key's packing.
+struct Layer
+{
+    explicit Layer(const ConvParams& p)
+        : par(p)
+        , key(key_for(p))
+        , view(exchanges(p) ? exchanged(p) : p)
+        , unexchanged_unfold_n(key.exchange_hw ? preferred_unfold_n(view) : key.unfold_n)
+    {
+    }
+
+    const ConvParams& par;
+    const Key key;
+    const ConvParams view;
+    // preferred_unfold_n(view), which a tiled config's addressing reads.
+    const int unexchanged_unfold_n;
+};
+
+// Whether this entry's data type, filter, packing and group shape fit the layer, whose key is
+// `key`, before the pins narrow the candidates.
+inline bool fits_the_layer(const ConvParams& par, const Config& cfg, const Key& key)
+{
+    return key_of(cfg) == key && serves(layer_view(par, cfg), cfg);
 }
 
 // Whether the pins name a candidate of this layer at all.
 //
 // When they name none, every caller below ignores them and proceeds as if none were set, so a
 // mistyped knob does not look like a missing kernel.
-inline bool the_pins_name_a_candidate(const ConvParams& par, int unfold_n)
+inline bool the_pins_name_a_candidate(const ConvParams& par, const Key& key)
 {
     for(const Config& c : configs)
-        if(is_a_candidate(par, c, unfold_n) && Pins::instance().match(c))
+        if(fits_the_layer(par, c, key) && Pins::instance().match(c))
             return true;
     return false;
 }
 
-// lead_rows: the kh - 1 halo rows that a row-segmented config's delta base sits above the image;
-// see RowLoader.
-//
-// Counts all unfold_n image slots, past N included: RowLoader forms a slot's offset in a 32-bit
-// int, and a slot past N reads zero only if that offset does not wrap into the window.
-inline WindowBytes window_bytes(const ConvParams& par,
-                                int s_rows,
-                                int delta_rows,
-                                int lead_rows  = 0,
-                                bool exchanged = false)
+// Whether the images one loader spans at packing `unfold_n` fit in 32 bits.
+inline bool window_fits_at(const ConvParams& par, int unfold_n, int lead_rows)
 {
-    return window_bytes_at(par, preferred_unfold_n(par, exchanged), s_rows, delta_rows, lead_rows);
+    constexpr int64_t int32_max = 0x7fffffff;
+    const WindowBytes w         = window_bytes_at(par, unfold_n, 0, 0, lead_rows);
+    return w.s <= int32_max && w.delta <= int32_max;
 }
 
 // Whether the images one loader spans fit in 32 bits, which is what an untiled config needs.
 inline bool window_fits_a_buffer(const ConvParams& par, int lead_rows = 0, bool exchanged = false)
 {
-    constexpr int64_t int32_max = 0x7fffffff;
-    const WindowBytes w         = window_bytes(par, 0, 0, lead_rows, exchanged);
-    return w.s <= int32_max && w.delta <= int32_max;
+    return window_fits_at(par, preferred_unfold_n(par, exchanged), lead_rows);
 }
 
-// Whether one tile fits instead, for a shape whose whole image does not.
+// Whether one tile fits instead, for a shape whose whole image does not; `unfold_n` is
+// preferred_unfold_n(par).
 //
 // Rejects every shape window_fits_a_buffer accepts, and every shape whose preferred_unfold_n is
 // above 1, so a shape whose window at that packing exceeds 2 GiB fits neither. A tiled config runs
 // at unfold_n 1, which is what keeps the packed-image term, and the int it would overflow, out of
 // the address; see RowLoader.
-inline bool tile_fits_a_buffer(const ConvParams& par, const Config& cfg)
+inline bool tile_fits_a_buffer(const ConvParams& par, const Config& cfg, int unfold_n)
 {
     constexpr int64_t int32_max = 0x7fffffff;
-    if(window_fits_a_buffer(par))
+    if(window_fits_at(par, unfold_n, 0))
         return false;
-    if(preferred_unfold_n(par) != 1)
+    if(unfold_n != 1)
         return false;
-    const WindowBytes w = window_bytes(par,
-                                       cfg.rows_per_tile + cfg.prefetch_rows,
-                                       cfg.rows_per_tile + par.pad_h + cfg.prefetch_rows);
+    const WindowBytes w = window_bytes_at(par,
+                                          unfold_n,
+                                          cfg.rows_per_tile + cfg.prefetch_rows,
+                                          cfg.rows_per_tile + par.pad_h + cfg.prefetch_rows,
+                                          0);
     return w.s <= int32_max && w.delta <= int32_max;
 }
 
-// Whether this entry can address the layer at all, tiled or not.
-inline bool addressing_fits(const ConvParams& par, const Config& cfg)
+// Whether this entry, of the layer's key, can address the layer at all, tiled or not.
+inline bool addressing_fits(const Layer& layer, const Config& cfg)
 {
     if(cfg.rows_per_tile > 0)
-        return tile_fits_a_buffer(par, cfg);
-    return window_fits_a_buffer(par, cfg.row_segments ? cfg.kh - 1 : 0, cfg.exchange_hw);
+        return tile_fits_a_buffer(layer.view, cfg, layer.unexchanged_unfold_n);
+    return window_fits_at(layer.view, layer.key.unfold_n, cfg.row_segments ? cfg.kh - 1 : 0);
 }
 
 // One workgroup per CU, so the grid shape does not encode the problem dimensions.
@@ -352,9 +420,14 @@ inline FlatGrid flat_grid(const ConvParams& par, const Config& cfg)
 // split twin, which stores partials for a reduction, is correct everywhere, and is turned away
 // where nothing splits because the direct store is faster. So a layer ranks one twin of each pair.
 // Like `serves`, a rule rather than a preference, and kernel_test applies it too.
+inline bool writes_fit_the_split(const FlatGrid& grid, const Config& cfg)
+{
+    return cfg.no_splits == !grid.reduces();
+}
+
 inline bool writes_fit_the_split(const ConvParams& par, const Config& cfg)
 {
-    return cfg.no_splits == !flat_grid(par, cfg).reduces();
+    return writes_fit_the_split(flat_grid(par, cfg), cfg);
 }
 
 // Whether this entry's rows suit the layer's partition.
@@ -365,12 +438,12 @@ inline bool writes_fit_the_split(const ConvParams& par, const Config& cfg)
 //
 // The row-segmented config's delta window also spans the kh - 1 halo rows above the image, so a
 // layer whose window fits 32 bits only without them keeps the unsegmented config.
-inline bool rows_fit_the_split(const ConvParams& par, const Config& cfg)
+inline bool rows_fit_the_split(const Layer& layer, const FlatGrid& grid, const Config& cfg)
 {
     if(!cfg.row_segments && !has_row_segmented_config(cfg))
         return true;
-    const bool segmented = flat_grid(par, cfg).wanted_row_segs() > 1 &&
-                           window_fits_a_buffer(par, cfg.kh - 1, cfg.exchange_hw);
+    const int segs       = grid.row_split ? grid.row_seg_count : grid.wanted_row_segs();
+    const bool segmented = segs > 1 && window_fits_at(layer.view, layer.key.unfold_n, cfg.kh - 1);
     return cfg.row_segments == segmented;
 }
 
@@ -382,50 +455,159 @@ inline size_t get_workspace_size(const ConvParams& par, const Config& cfg)
     if(cfg.no_splits)
         return 0;
     const FlatGrid grid = flat_grid(par, cfg);
-    return partial_layout(grid, cfg.kh, cfg.kw).part_vec4() * sizeof(fp32x4_t) *
-           partial_count(grid);
+    return partial_bytes(partial_layout(grid, cfg.kh, cfg.kw)) * partial_count(grid);
+}
+
+// The passes launch_impl runs on `par`, the layer view, and the work of each.
+//
+// `resources` are the conv kernel's compiled registers and LDS.
+inline LaunchCost launch_cost(const ConvParams& par,
+                              const Config& cfg,
+                              const KernelResources* resources,
+                              int cu_count)
+{
+    const LaunchParams lp = get_launch_params(cfg);
+    const FlatGrid grid   = flat_grid(par, cfg, static_cast<int>(lp.grid.x));
+
+    const double groups = static_cast<double>(grid.group_blocks()) * grid.groups_per_block;
+    // A conv3d runs Kd conv2d slices over the N × E planes of dY; see
+    // docs/algorithms/details/direct/direct-wgrad-conv3d.md.
+    const DepthPars depth = depth_pars(par);
+    const double taps     = depth.taps;
+    const double planes   = static_cast<double>(par.n) * depth.out_depth;
+    const double live_slices =
+        live_pairs(par.d, par.e, par.kd, par.pad_d, par.stride_d, par.dilation_d);
+    const double dw_elems =
+        taps * par.kh * par.kw * par.groups * par.channels_per_group() * par.filters_per_group();
+    const double dw_bytes = dw_elems * (cfg.is_tf32() ? 4 : sizeof_data_type(par.weight_grad_type));
+
+
+    PassCost conv = conv_pass(lp, resources, cu_count);
+    conv.tasks    = static_cast<std::uint64_t>(grid.cells());
+    // The main loop runs one iteration per input row of each row segment
+    // (RowSchedule::iterations), including iterations whose delta rows are padding.
+    const double images =
+        static_cast<double>(divup(par.n * depth.out_depth, cfg.unfold_n)) * cfg.unfold_n;
+    const double run_rows = static_cast<double>(grid.row_segs()) * grid.seg_rows();
+    conv.matrix_flops = mfmas_per_product(cfg.is_tf32()) * 2.0 * taps * par.kh * par.kw * images *
+                        run_rows * packed_columns(par, cfg) * groups *
+                        (grid.c_blocks() * grid.block_c) * (grid.k_blocks() * grid.block_k);
+    // S and dY pixels the loads read.
+    //
+    // Loads of rows and columns off the image, padding slots and images past N get an
+    // out-of-range offset and read nothing. Each S row loads once over the row segments, and each
+    // segment loads its dY rows plus the kh - 1 dY rows above them. Stride and dilation are 1.
+    const double s_cols = tiled_window_inputs(par.q, cfg.w_unfold(), par.kw, par.pad_w, par.w);
+    double delta_rows   = 0;
+    const int seg       = grid.seg_rows();
+    for(int y0 = 0; y0 < grid.rows; y0 += seg)
+    {
+        const int lo = y0 + par.pad_h - (par.kh - 1);
+        delta_rows += overlap(lo, std::min(grid.rows, y0 + seg) + par.pad_h - lo, par.p);
+    }
+    // A slice whose S plane is depth padding loads nothing from S.
+    const double s_pixels     = static_cast<double>(par.n) * live_slices * par.h * s_cols;
+    const double delta_pixels = planes * taps * delta_rows * par.q;
+
+    // Bytes read per pixel of S and of dY.
+    //
+    // Every K block reads its C slice of S, and every C block its K slice of dY. A grouped tile
+    // loads block_c (block_k) channels and uses only those of its waves_g groups.
+    const auto loaded = [](const ChannelRun& r) {
+        return r.window < r.total ? static_cast<double>(r.window) / r.kept : 1.0;
+    };
+    const ChannelRun s_run  = s_channel_run(par, cfg);
+    const ChannelRun dy_run = dy_channel_run(par, cfg);
+    double s_per_pixel      = cfg.elem_bytes * static_cast<double>(grid.k_blocks()) * s_run.total;
+    double dy_per_pixel     = cfg.elem_bytes * static_cast<double>(grid.c_blocks()) * dy_run.total;
+    if(par.groups > 1)
+    {
+        s_per_pixel *= loaded(s_run);
+        dy_per_pixel *= loaded(dy_run);
+    }
+    conv.matrix_cycles = mfma_cycles(conv.matrix_flops, MFMA_16X16X32);
+    conv.bytes_read    = s_per_pixel * s_pixels + dy_per_pixel * delta_pixels;
+
+    LaunchCost cost;
+    if(cfg.no_splits)
+    {
+        conv.bytes_written = dw_bytes;
+        cost.add(conv);
+        return cost;
+    }
+
+    const PartialLayout layout = partial_layout(grid, cfg.kh, cfg.kw);
+    const int parts            = partial_count(grid);
+    conv.bytes_written         = parts * static_cast<double>(partial_bytes(layout));
+    cost.add(conv);
+    cost.add(reduce_partials_cost(layout, parts, dw_bytes));
+    return cost;
 }
 
 // Whether FlatGrid's int counts fit.
 //
-// divup(N, unfold_n) adds up to unfold_n - 1 to N, and live_splits' divup by items_per_split adds
-// up to items - 1 to the item count.
+// The images are the N × E planes of delta. divup(images, unfold_n) adds up to unfold_n - 1 to
+// them, and live_splits' divup by items_per_split adds up to items - 1 to the item count.
+// tiles(), channel_tiles() × Kd, bounds cells(), which plan_cell_walk rounds up to a multiple of
+// NUM_XCD. A row-segmented entry of 128 or more tiles takes up to waves_q segments, and FlatGrid
+// multiplies tiles() by the segment count.
 inline bool items_fit(const ConvParams& par, const Config& cfg)
 {
-    const int64_t image_groups = (static_cast<int64_t>(par.n) + cfg.unfold_n - 1) / cfg.unfold_n;
+    const int64_t images       = int64_t{par.n} * depth_pars(par).out_depth;
+    const int64_t image_groups = (images + cfg.unfold_n - 1) / cfg.unfold_n;
     const int64_t col_blocks   = divup(par.q, cfg.w_unfold());
-    return par.n + int64_t{cfg.unfold_n} - 1 <= INT32_MAX &&
-           image_groups * col_blocks <= INT32_MAX / 2;
+    const int64_t tiles        = (int64_t{par.groups} + cfg.waves_g - 1) / cfg.waves_g *
+                          divup(par.channels_per_group(), cfg.group_c()) *
+                          divup(par.filters_per_group(), cfg.group_k()) * depth_pars(par).taps;
+    return images + cfg.unfold_n - 1 <= INT32_MAX && image_groups * col_blocks <= INT32_MAX / 2 &&
+           tiles * (cfg.row_segments ? cfg.waves_q : 1) <= INT32_MAX / 2;
+}
+
+// Whether reduce_partials_cdna4's launch stays below the 2^32 work items HIP allows in grid x.
+inline bool reduction_fits(const FlatGrid& grid, const Config& cfg)
+{
+    if(cfg.no_splits)
+        return true;
+    if(!grid.reduces())
+        return true;
+    const PartialLayout layout = partial_layout(grid, cfg.kh, cfg.kw);
+    const int64_t blocks =
+        int64_t{layout.groups} * layout.k16s * layout.positions * divup(layout.c16s, REDUCE_WAVES);
+    const int groups = partial_count(grid) >= REDUCE_GROUPS_FROM_PARTS ? REDUCE_GROUPS : 1;
+    return blocks * REDUCE_WAVES * groups * WAVE_SIZE <= int64_t{UINT32_MAX};
 }
 
 // Whether this entry may run this layer, which several entries of a layer may.
 //
 // Which of them the dispatcher prefers is the ranking's answer, not this one. A launch reaches
 // this through ConvLaunch::make, which admits any entry the ranking offered.
-inline bool is_valid_config(const ConvParams& par, const Config& cfg)
+inline bool is_valid_config(const Layer& layer, const Config& cfg)
 {
-    if(!fits_the_layer(par, cfg))
+    if(key_of(cfg) != layer.key || !serves(layer.view, cfg))
         return false;
-    const ConvParams view = layer_view(par, cfg);
-    if(!addressing_fits(view, cfg))
+    if(!addressing_fits(layer, cfg))
         return false;
-    const int unfold_n = preferred_unfold_n(view, cfg.exchange_hw);
-    if(cfg.unfold_n != unfold_n)
+    if(!items_fit(layer.view, cfg))
         return false;
-    if(!items_fit(view, cfg))
+    // After items_fit, which keeps the grid's counts within int.
+    const FlatGrid grid = flat_grid(layer.view, cfg);
+    if(!writes_fit_the_split(grid, cfg))
         return false;
-    if(!writes_fit_the_split(view, cfg))
+    if(!rows_fit_the_split(layer, grid, cfg))
         return false;
-    if(!rows_fit_the_split(view, cfg))
+    if(!reduction_fits(grid, cfg))
         return false;
-    return Pins::instance().match(cfg) || !the_pins_name_a_candidate(par, unfold_n);
+    return Pins::instance().match(cfg) || !the_pins_name_a_candidate(layer.par, layer.key);
 }
 
-// fp32 roundings on the longest path from a product to one dW element.
-//
-// See docs/algorithms/details/direct/direct-wgrad-tolerance.md. The main loop runs over the S
-// rows, so RowSchedule::iterations() is the chain length.
-inline size_t accumulation_depth(const ConvParams& par, const Config& cfg)
+inline bool is_valid_config(const ConvParams& par, const Config& cfg)
+{
+    return is_valid_config(Layer(par), cfg);
+}
+
+// Each accumulator chains one mma per item of its split per row iteration; see
+// docs/algorithms/details/direct/direct-wgrad-tolerance.md.
+inline ReductionShape reduction_shape(const ConvParams& par, const Config& cfg)
 {
     const FlatGrid grid = flat_grid(par, cfg);
     const RowSchedule sched{.kh            = cfg.kh,
@@ -433,8 +615,9 @@ inline size_t accumulation_depth(const ConvParams& par, const Config& cfg)
                             .pad_h         = par.pad_h,
                             .s_rows        = grid.seg_rows(),
                             .row_buffers   = cfg.row_buffers()};
-    return grid.accumulation_depth(
-        sched.iterations(), MFMA_K, bunnies::arch_cdna4::mfma_f16_f16_f32_exact_block, cfg.waves_q);
+    return {.instruction_k = MFMA_K,
+            .chain         = grid.chain(sched.iterations()),
+            .partials      = grid.partials(cfg.waves_q)};
 }
 
 // Partials has each cell store its tile of its segment's partial gradient for
@@ -453,7 +636,8 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
                                          int wo,
                                          int py,
                                          int px,
-                                         int row_segs)
+                                         int row_segs,
+                                         PackedDepth depth)
 {
     const int thread = static_cast<int>(threadIdx.x);
     const int wave   = __builtin_amdgcn_readfirstlane(thread / WAVE_SIZE);
@@ -478,14 +662,19 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
     const int chans   = groups * c_per_group;
     const int filters = groups * k_per_group;
 
-    const RowTensorPars s_pars{.images = N, .rows = hi, .cols = wi, .chans = chans};
-    const RowTensorPars delta_pars{.images = N, .rows = ho, .cols = wo, .chans = filters};
+    // delta has an image per (n, e) plane and S one per (n, d) plane, and the spatial axis
+    // iterates over delta's. See docs/algorithms/details/direct/direct-wgrad-conv3d.md.
+    const int images = N * depth.out_depth();
+    const RowTensorPars s_pars{
+        .images = N * depth.in_depth(), .rows = hi, .cols = wi, .chans = chans};
+    const RowTensorPars delta_pars{.images = images, .rows = ho, .cols = wo, .chans = filters};
 
     // The launch's own width rather than the persistent constant.
     // A launch narrower than the cell space still covers it, one cell per stride.
     const int workgroups = static_cast<int>(gridDim.x);
-    FlatGrid grid        = grid_shape(cfg, groups, c_per_group, k_per_group, N, hi, wo, workgroups);
-    grid.row_seg_count   = row_segs;
+    FlatGrid grid =
+        grid_shape(cfg, groups, c_per_group, k_per_group, images, hi, wo, workgroups, depth.taps());
+    grid.row_seg_count = row_segs;
 
     // seg_rows() divides on the VALU; readfirstlane keeps the uniform result in an SGPR.
     int seg_rows = hi;
@@ -531,8 +720,15 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
 
             // The wave writes no further than the end of its own group; see WgradTensorPars.
             // The channel axis needs no such bound, both origins being measured inside the group.
+            //
+            // A conv2d config's positions are compile-time constants.
+            constexpr int slice_positions = cfg.kh * cfg.kw;
+            const int position0           = cfg.conv3d ? tile.tap_d * slice_positions : 0;
             const WgradTensorPars wgrad_pars{
-                .filter_end = (tile.group + slot.group + 1) * k_per_group, .chans = c_per_group};
+                .filter_end = (tile.group + slot.group + 1) * k_per_group,
+                .chans      = c_per_group,
+                .positions  = cfg.conv3d ? cell_grid.depth_taps * slice_positions : slice_positions,
+                .position0  = position0};
 
             DeltaRegRing<cfg, DT> delta_regs;
 
@@ -548,13 +744,35 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
             Accumulators<cfg> acc;
             for(int r = 0; r < cfg.kh; ++r)
                 for(int s = 0; s < cfg.kw; ++s)
-                    zero_tile(acc.tile[r][s]);
+                    bunnies::zero_tile(acc.tile[r][s]);
 
             // Each wave walks its own entry of the round by incrementing.
             // That keeps the division out of the loop holding the accumulators.
             SpatialItem item = grid.item(seg.begin + slot.item);
 
             auto run_item = [&](bool valid) {
+                // A delta plane whose S plane is depth padding runs on zeros, like an idle item.
+                //
+                // The loader steps packed images by the S image stride, which is correct for a
+                // conv2d only, and preferred_unfold_n returns 1 for a conv3d. See
+                // docs/algorithms/details/direct/direct-wgrad-conv3d.md.
+                bool s_valid = valid;
+                int s_image  = item.image;
+                if constexpr(cfg.conv3d)
+                {
+                    // Unpacked per item from pinned words, so that no depth field stays live
+                    // across the cell loop.
+                    const PackedDepth dp{bunnies::pin_sgpr(depth.planes),
+                                         bunnies::pin_sgpr(depth.steps)};
+                    const int n     = __builtin_amdgcn_readfirstlane(item.image / dp.out_depth());
+                    const int plane = __builtin_amdgcn_readfirstlane(
+                        (item.image - n * dp.out_depth()) * dp.stride() +
+                        tile.tap_d * dp.dilation() - dp.pad());
+                    s_valid = valid && 0 <= plane && plane < dp.in_depth();
+                    // An idle item's n can reach N, and N × D + plane can pass INT32_MAX.
+                    s_image = s_valid ? n * dp.in_depth() + plane : 0;
+                }
+
                 // The S window starts pad_w columns left of the output tile.
                 //
                 // That lines the read at filter shift x up with source column q + x - pad_w. One
@@ -562,8 +780,8 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
                 const SRowLoader<cfg, DT> s_loader(volatile_pars(s_pars),
                                                    in,
                                                    slot.item,
-                                                   valid,
-                                                   item.image,
+                                                   s_valid,
+                                                   s_image,
                                                    item.col_block * cfg.w_unfold() - px,
                                                    s_chan0,
                                                    sched.tile_origin(0),
@@ -662,6 +880,7 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
                                           tile_group + slot.group,
                                           k_in_group / MFMA_N,
                                           (tile.c_origin + c_local) / MFMA_M,
+                                          position0,
                                           partial_layout(cell_grid, cfg.kh, cfg.kw),
                                           wgrad,
                                           acc);
@@ -683,7 +902,21 @@ __device__ void conv2d_direct_wgrad_impl(const ToType<DT>* __restrict__ in,
     });
 }
 
-template <Config cfg, DataType DT>
+// The kernel's depth: its argument for a conv3d config, CONV2D_DEPTH otherwise.
+//
+// A conv2d kernel has an empty Depth pack and no depth parameter. An unused parameter would shift
+// the hidden kernel arguments and change the conv2d kernels' code.
+template <Config cfg, typename... Depth>
+__device__ constexpr PackedDepth kernel_depth(Depth... depth)
+{
+    static_assert(sizeof...(Depth) == (cfg.conv3d ? 1 : 0));
+    if constexpr(cfg.conv3d)
+        return (depth, ...);
+    else
+        return CONV2D_DEPTH;
+}
+
+template <Config cfg, DataType DT, typename... Depth>
 __global__ __launch_bounds__(cfg.threads(),
                              1) void conv2d_direct_wgrad_cdna4(const ToType<DT>* __restrict__ in,
                                                                const ToType<DT>* __restrict__ delta,
@@ -698,32 +931,29 @@ __global__ __launch_bounds__(cfg.threads(),
                                                                int wo,
                                                                int py,
                                                                int px,
-                                                               int row_segs)
+                                                               int row_segs,
+                                                               Depth... depth)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
-    {
-        conv2d_direct_wgrad_impl<cfg, DT, float>(in,
-                                                 delta,
-                                                 wgrad,
-                                                 N,
-                                                 groups,
-                                                 c_per_group,
-                                                 k_per_group,
-                                                 hi,
-                                                 wi,
-                                                 ho,
-                                                 wo,
-                                                 py,
-                                                 px,
-                                                 row_segs);
-    }
+    conv2d_direct_wgrad_impl<cfg, DT, float>(in,
+                                             delta,
+                                             wgrad,
+                                             N,
+                                             groups,
+                                             c_per_group,
+                                             k_per_group,
+                                             hi,
+                                             wi,
+                                             ho,
+                                             wo,
+                                             py,
+                                             px,
+                                             row_segs,
+                                             kernel_depth<cfg>(depth...));
 }
 
 // A split entry's kernel: it stores per-segment partials, which reduce_partials_cdna4 sums into
 // dW.
-template <Config cfg, DataType DT>
+template <Config cfg, DataType DT, typename... Depth>
 __global__
 __launch_bounds__(cfg.threads(),
                   1) void conv2d_direct_wgrad_partials_cdna4(const ToType<DT>* __restrict__ in,
@@ -739,34 +969,31 @@ __launch_bounds__(cfg.threads(),
                                                              int wo,
                                                              int py,
                                                              int px,
-                                                             int row_segs)
+                                                             int row_segs,
+                                                             Depth... depth)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
-    {
-        conv2d_direct_wgrad_impl<cfg, DT, float, /*Partials=*/true>(in,
-                                                                    delta,
-                                                                    partials,
-                                                                    N,
-                                                                    groups,
-                                                                    c_per_group,
-                                                                    k_per_group,
-                                                                    hi,
-                                                                    wi,
-                                                                    ho,
-                                                                    wo,
-                                                                    py,
-                                                                    px,
-                                                                    row_segs);
-    }
+    conv2d_direct_wgrad_impl<cfg, DT, float, /*Partials=*/true>(in,
+                                                                delta,
+                                                                partials,
+                                                                N,
+                                                                groups,
+                                                                c_per_group,
+                                                                k_per_group,
+                                                                hi,
+                                                                wi,
+                                                                ho,
+                                                                wo,
+                                                                py,
+                                                                px,
+                                                                row_segs,
+                                                                kernel_depth<cfg>(depth...));
 }
 
 // A no_splits entry's twin that stores dW in the operand type.
 //
 // Its own entry point rather than a parameter of the fp32 one, which keeps every fp32 kernel's
 // symbol and code as they were.
-template <Config cfg, DataType DT>
+template <Config cfg, DataType DT, typename... Depth>
 __global__
 __launch_bounds__(cfg.threads(),
                   1) void conv2d_direct_wgrad_narrow_dw_cdna4(const ToType<DT>* __restrict__ in,
@@ -782,27 +1009,59 @@ __launch_bounds__(cfg.threads(),
                                                               int wo,
                                                               int py,
                                                               int px,
-                                                              int row_segs)
+                                                              int row_segs,
+                                                              Depth... depth)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
+    conv2d_direct_wgrad_impl<cfg, DT, ToType<DT>>(in,
+                                                  delta,
+                                                  wgrad,
+                                                  N,
+                                                  groups,
+                                                  c_per_group,
+                                                  k_per_group,
+                                                  hi,
+                                                  wi,
+                                                  ho,
+                                                  wo,
+                                                  py,
+                                                  px,
+                                                  row_segs,
+                                                  kernel_depth<cfg>(depth...));
+}
+
+// Calls `f(kernel, dst, depth...)` on the kernel launch_impl<cfg> launches on `par` at `DT`.
+//
+// `depth` is the PackedDepth of a conv3d config and empty for a conv2d config. launch_impl and
+// kernel_handles both choose through it, so the handle kernel_handles returns names the launched
+// kernel.
+template <Config cfg, DataType DT, class F, class... Depth>
+void dispatch_main_kernel_with(const ConvParams& par, void* out, F&& f, Depth... depth)
+{
+    using dtype = ToType<DT>;
+    if constexpr(!cfg.no_splits)
+        f(conv2d_direct_wgrad_partials_cdna4<cfg, DT, Depth...>,
+          static_cast<float*>(out),
+          depth...);
+    else if constexpr(!cfg.is_tf32())
     {
-        conv2d_direct_wgrad_impl<cfg, DT, ToType<DT>>(in,
-                                                      delta,
-                                                      wgrad,
-                                                      N,
-                                                      groups,
-                                                      c_per_group,
-                                                      k_per_group,
-                                                      hi,
-                                                      wi,
-                                                      ho,
-                                                      wo,
-                                                      py,
-                                                      px,
-                                                      row_segs);
+        if(par.weight_grad_type != DataType::fp32)
+            f(conv2d_direct_wgrad_narrow_dw_cdna4<cfg, DT, Depth...>,
+              static_cast<dtype*>(out),
+              depth...);
+        else
+            f(conv2d_direct_wgrad_cdna4<cfg, DT, Depth...>, static_cast<float*>(out), depth...);
     }
+    else
+        f(conv2d_direct_wgrad_cdna4<cfg, DT, Depth...>, static_cast<float*>(out), depth...);
+}
+
+template <Config cfg, DataType DT, class F>
+void dispatch_main_kernel(const ConvParams& par, void* out, F&& f)
+{
+    if constexpr(cfg.conv3d)
+        dispatch_main_kernel_with<cfg, DT>(par, out, f, pack(depth_pars(par)));
+    else
+        dispatch_main_kernel_with<cfg, DT>(par, out, f);
 }
 
 // The launch's operands are not the tensors the LaunchFn signature names.
@@ -829,7 +1088,7 @@ void launch_impl(const LaunchParams& lp,
     auto typed_launch = [&]<DataType DT>() {
         using dtype = ToType<DT>;
 
-        auto conv = [&](auto kernel, auto* dst) {
+        auto conv = [&](auto kernel, auto* dst, auto... depth) {
             kernel<<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
                 static_cast<const dtype*>(in),
                 static_cast<const dtype*>(wei),
@@ -844,20 +1103,14 @@ void launch_impl(const LaunchParams& lp,
                 par.q,
                 par.pad_h,
                 par.pad_w,
-                row_segs);
+                row_segs,
+                depth...);
         };
+
 
         if constexpr(cfg.no_splits)
         {
-            if constexpr(!cfg.is_tf32())
-            {
-                if(par.weight_grad_type != DataType::fp32)
-                {
-                    conv(conv2d_direct_wgrad_narrow_dw_cdna4<cfg, DT>, static_cast<dtype*>(out));
-                    return;
-                }
-            }
-            conv(conv2d_direct_wgrad_cdna4<cfg, DT>, static_cast<float*>(out));
+            dispatch_main_kernel<cfg, DT>(par, out, conv);
         }
         else
         {
@@ -867,26 +1120,16 @@ void launch_impl(const LaunchParams& lp,
 
             const PartialLayout layout = partial_layout(grid, cfg.kh, cfg.kw);
             auto* partials             = static_cast<float*>(workspace);
-            conv(conv2d_direct_wgrad_partials_cdna4<cfg, DT>, partials);
+            dispatch_main_kernel<cfg, DT>(par, partials, conv);
 
-            const int parts = partial_count(grid);
-            const dim3 reduce_grid(layout.groups * layout.k16s * layout.positions *
-                                   divup(layout.c16s, REDUCE_WAVES));
             auto reduce = [&]<typename dw_t>(dw_t* dst) {
-                auto run = [&]<int Groups>() {
-                    reduce_partials_cdna4<dw_t, Groups>
-                        <<<reduce_grid, REDUCE_WAVES * Groups * WAVE_SIZE, 0, stream>>>(
-                            reinterpret_cast<const fp32x4_t*>(partials),
-                            dst,
-                            layout,
-                            parts,
-                            par.filters_per_group(),
-                            par.channels_per_group());
-                };
-                if(parts >= REDUCE_GROUPS_FROM_PARTS)
-                    run.template operator()<REDUCE_GROUPS>();
-                else
-                    run.template operator()<1>();
+                launch_reduce_partials(partials,
+                                       dst,
+                                       layout,
+                                       partial_count(grid),
+                                       par.filters_per_group(),
+                                       par.channels_per_group(),
+                                       stream);
             };
             if constexpr(!cfg.is_tf32())
             {
@@ -901,10 +1144,25 @@ void launch_impl(const LaunchParams& lp,
     };
     if constexpr(cfg.is_tf32())
         typed_launch.template operator()<DataType::tf32>();
-    else if(par.input_type == DataType::bf16)
-        typed_launch.template operator()<DataType::bf16>();
     else
-        typed_launch.template operator()<DataType::fp16>();
+        dispatch_half_type(par.input_type, typed_launch);
+}
+
+// The conv kernel launch_impl<cfg> launches on `par`.
+template <Config cfg>
+KernelHandles kernel_handles(const Device&, [[maybe_unused]] const ConvParams& par)
+{
+    KernelHandles handles;
+    auto select = [&]<DataType DT>() {
+        dispatch_main_kernel<cfg, DT>(par, nullptr, [&](auto kernel, auto*, auto...) {
+            handles.main = kernel_handle(kernel);
+        });
+    };
+    if constexpr(cfg.is_tf32())
+        select.template operator()<DataType::tf32>();
+    else
+        dispatch_half_type(par.input_type, select);
+    return handles;
 }
 
 class DirectWgrad_ConvKernel : public DirectConvKernel
@@ -916,7 +1174,12 @@ public:
     {
     }
 
-    std::string_view name() const override { return "direct_wgrad"; }
+    static constexpr std::string_view FAMILY = "direct_wgrad";
+
+    std::string_view name() const override { return FAMILY; }
+
+    // A conv3d runs as Kd conv2d slices; see docs/algorithms/details/direct/direct-wgrad-conv3d.md.
+    bool supports_dims(int dims) const override { return dims == 2 || dims == 3; }
 
     KVDescriptor config_descriptor() const override { return ConfigMatcher(cfg_); }
 
@@ -949,8 +1212,12 @@ public:
             return false;
         if(par.dilation_h != 1 || par.dilation_w != 1)
             return false;
-        // The epilogue forms dW's filter stride, kh × kw × C/g, in an int.
-        if(int64_t{par.kh} * par.kw * par.channels_per_group() > INT32_MAX)
+        // The kernel takes N × D and N × E planes as int image counts.
+        const DepthPars depth = depth_pars(par);
+        if(!packs(depth) || int64_t{par.n} * maximum(depth.in_depth, depth.out_depth) > INT32_MAX)
+            return false;
+        // The epilogue computes the dW stride between filters, Kd × Kh × Kw × C/g, as an int.
+        if(int64_t{depth.taps} * par.kh * par.kw * par.channels_per_group() > INT32_MAX)
             return false;
         // Whether the layer can be addressed is per-entry, like the filter shape: a baseline
         // entry spans the image from one base and a tiled one spans a tile. See
@@ -963,9 +1230,24 @@ public:
         return direct_wgrad::is_valid_config(par, cfg_);
     }
 
-    float get_weighted_throughput_index(const Device& /*dev*/, const ConvParams& par) const override
+    void append_valid_configs(const Device& /*dev*/,
+                              const ConvParams& par,
+                              std::span<ConvKernel* const> candidates,
+                              std::vector<ScoredKernel>& valid) const override
     {
-        return throughput_index(layer_view(par, cfg_), cfg_);
+        const Layer layer(par);
+        for(ConvKernel* kernel : candidates)
+            if(direct_wgrad::is_valid_config(
+                   layer, static_cast<const DirectWgrad_ConvKernel&>(*kernel).cfg_))
+                valid.push_back({kernel, PREDICTED_TIME_UNAVAILABLE});
+    }
+
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
+    {
+        return direct_wgrad::launch_cost(layer_view(par, cfg_),
+                                         cfg_,
+                                         resources_of(launched_kernels(dev, par).main),
+                                         dev.cu_count);
     }
 
     LaunchParams get_launch_params(const Device& /*dev*/, const ConvParams&) const override
@@ -978,14 +1260,9 @@ public:
         return direct_wgrad::get_workspace_size(layer_view(par, cfg_), cfg_);
     }
 
-    // Supplies the blocked accumulation depth; the default would use all N*P*Q products.
-    void get_tolerance(const Device& /*dev*/,
-                       const ConvParams& par,
-                       float& atol,
-                       float& rtol) const override
+    ReductionShape get_reduction_shape(const Device& /*dev*/, const ConvParams& par) const override
     {
-        get_mixed_precision_tolerance(
-            par, accumulation_depth(layer_view(par, cfg_), cfg_), atol, rtol);
+        return direct_wgrad::reduction_shape(layer_view(par, cfg_), cfg_);
     }
 
 private:

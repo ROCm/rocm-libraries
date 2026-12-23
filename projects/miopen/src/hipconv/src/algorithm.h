@@ -2,6 +2,7 @@
 
 #include "conv_kernel.h"
 #include "hipconv/conv_params.hpp"
+#include "perf_model/predicted_time.h"
 
 #include <span>
 #include <vector>
@@ -34,8 +35,20 @@ public:
                                                 std::size_t max_ranked) const
     {
         std::vector<ScoredKernel> result;
+        append_valid_configs(dev, par, result);
+        predict_configs(dev, par, result);
+        keep_top_ranked(result, max_ranked);
+        return result;
+    }
+
+    // Append this algorithm's valid configs for `par` to `result`, without predicted times, in
+    // table order.
+    void append_valid_configs(const hipconv::Device& dev,
+                              const hipconv::ConvParams& par,
+                              std::vector<ScoredKernel>& result) const
+    {
         if(!is_applicable_(par))
-            return result;
+            return;
         for(const ConvKernelGroup* group_ptr : kernel_groups_)
         {
             const auto& group = *group_ptr;
@@ -47,14 +60,8 @@ public:
                 continue;
             if(!group.kernels.front()->is_applicable(dev, par))
                 continue;
-            for(ConvKernel* kernel : group.kernels)
-            {
-                if(kernel->is_valid_config(dev, par))
-                    result.push_back({kernel, kernel->get_weighted_throughput_index(dev, par)});
-            }
+            group.kernels.front()->append_valid_configs(dev, par, group.kernels_for(par), result);
         }
-        keep_top_ranked(result, max_ranked);
-        return result;
     }
 
     // The predicate get_valid_configs applies before asking any kernel.

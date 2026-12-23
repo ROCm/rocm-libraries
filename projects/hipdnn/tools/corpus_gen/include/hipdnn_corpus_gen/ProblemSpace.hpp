@@ -2116,18 +2116,76 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         }
 
         // Perturb only admitted anchors; with none, the budget goes to exploration.
-        const size_t neighbourhoodAttempts = anchored.empty() ? 0 : neighbourhoodQuota * 20;
+        // Give each admitted anchor an equal share first and spill only unfillable
+        // remainder, so high-pass anchors cannot starve constrained or engine-restricted ones.
         size_t drawnNearby = 0;
-        for(size_t attempt = 0; attempt < neighbourhoodAttempts && drawnNearby < neighbourhoodQuota;
-            ++attempt)
+        if(!anchored.empty() && neighbourhoodQuota > 0)
         {
-            const auto& anchor = anchored[attempt % anchored.size()];
-            const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
-            if(judge(moved) == Verdict::ADMITTED)
+            const size_t anchorCount = anchored.size();
+            const size_t baseShare = neighbourhoodQuota / anchorCount;
+            const size_t extra = neighbourhoodQuota % anchorCount;
+            const auto startOffset = static_cast<size_t>(
+                detail::tieKey(request.seed ^ 0x9e3779b97f4a7c15ULL, index) % anchorCount);
+            std::vector<bool> exhausted(anchorCount, false);
+            const size_t totalBudget = neighbourhoodQuota * 20;
+            size_t attemptsUsed = 0;
+
+            for(size_t offset = 0; offset < anchorCount && drawnNearby < neighbourhoodQuota
+                                   && attemptsUsed < totalBudget;
+                ++offset)
             {
-                result.problems.push_back(moved);
-                ++result.fromNeighbourhood;
-                ++drawnNearby;
+                const size_t slot = (startOffset + offset) % anchorCount;
+                const size_t target = baseShare + (offset < extra ? 1U : 0U);
+                if(target == 0)
+                {
+                    continue;
+                }
+                const size_t attempts = std::min(target * 20, totalBudget - attemptsUsed);
+                size_t admittedForAnchor = 0;
+                for(size_t attempt = 0; attempt < attempts && admittedForAnchor < target; ++attempt)
+                {
+                    ++attemptsUsed;
+                    const auto moved
+                        = detail::perturbWithinNeighbourhood(metadata, anchored[slot], rng);
+                    if(judge(moved) == Verdict::ADMITTED)
+                    {
+                        result.problems.push_back(moved);
+                        ++result.fromNeighbourhood;
+                        ++drawnNearby;
+                        ++admittedForAnchor;
+                    }
+                }
+                if(admittedForAnchor < target)
+                {
+                    exhausted[slot] = true;
+                }
+            }
+
+            if(drawnNearby < neighbourhoodQuota && attemptsUsed < totalBudget)
+            {
+                std::vector<size_t> active;
+                active.reserve(anchorCount);
+                for(size_t offset = 0; offset < anchorCount; ++offset)
+                {
+                    const size_t slot = (startOffset + extra + offset) % anchorCount;
+                    if(!exhausted[slot])
+                    {
+                        active.push_back(slot);
+                    }
+                }
+                const size_t spillAttempts = active.empty() ? 0 : (totalBudget - attemptsUsed);
+                for(size_t attempt = 0; attempt < spillAttempts && drawnNearby < neighbourhoodQuota;
+                    ++attempt)
+                {
+                    const auto& anchor = anchored[active[attempt % active.size()]];
+                    const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
+                    if(judge(moved) == Verdict::ADMITTED)
+                    {
+                        result.problems.push_back(moved);
+                        ++result.fromNeighbourhood;
+                        ++drawnNearby;
+                    }
+                }
             }
         }
 
