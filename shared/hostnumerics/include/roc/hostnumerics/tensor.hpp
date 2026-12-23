@@ -27,11 +27,12 @@
 namespace roc::hostnumerics {
 namespace detail {
 // Conversion policies of operations whose results are rounded to an output type:
-// elementwise arithmetic (including a native scalar operand), matrix operand
-// materialization and recipe generation without explicit options. They truncate and
-// wrap as a native C++ conversion does, except that Int4 and UInt4 saturate.
-// Floating choices use the defaults. Element access and explicit conversions take
-// ScalarConversionOptions from the caller instead.
+// elementwise arithmetic, matrix operand materialization and recipe generation
+// without explicit options. They truncate and wrap as a native C++ conversion
+// does, except that Int4 and UInt4 saturate.
+// Floating results use the defaults. Native numbers supplied as operands round
+// directly to the operand type. Element access and explicit conversions take
+// ScalarConversionOptions from the caller.
 inline constexpr ScalarConversionOptions operationLoadOptions() {
     return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
             FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,

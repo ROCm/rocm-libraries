@@ -125,6 +125,32 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
                     into(x, value, out, dtype)
                     self.assertEqual(out.item(), expected)
 
+    def test_compute_rounding_precedes_the_output_conversion(self):
+        fp32 = hv.ScalarType.Float32
+        for compute, half_step, nan_code in (
+            (hv.ScalarType.Float16, 2**-11, 0x7E00),
+            (hv.ScalarType.BFloat16, 2**-8, 0x7FC0),
+        ):
+            with self.subTest(compute=compute):
+                x = hv.Tensor.from_values(compute, [], [1], CAST)
+                y = hv.Tensor.from_values(compute, [], [half_step], CAST)
+                self.assertEqual(hv.add(x, y, fp32, fp32).item(), 1 + half_step)
+                self.assertEqual(hv.add(x, y, fp32, compute).item(), 1)
+
+                # Decoding the rounded intermediate canonicalizes the sign of a NaN.
+                inf = hv.Tensor.from_values(compute, [], [np.inf], CAST)
+                nan = hv.multiply(inf, 0.0, compute, compute)
+                self.assertEqual(
+                    np.frombuffer(nan.storage, dtype=np.uint16)[0], nan_code
+                )
+
+        # Matching FP16 storage still requires the explicitly requested BF16 rounding.
+        x = hv.Tensor.from_values(hv.ScalarType.Float16, [], [1], CAST)
+        y = hv.Tensor.from_values(x.type, [], [2**-8], CAST)
+        self.assertEqual((x + y).item(), 1 + 2**-8)
+        hv.add_into(x, y, x, hv.ScalarType.BFloat16)
+        self.assertEqual(x.item(), 1)
+
     def test_tensor_arithmetic_matches_numpy(self):
         x_values = np.asarray(
             [[[1.0, -2.0], [3.0, 4.0]], [[-1.0, 2.0], [5.0, -6.0]]],
