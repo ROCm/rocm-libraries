@@ -219,13 +219,18 @@ void detail::TensorConversion::copyBlock(size_t block) const {
         const size_t innerAxis = m_sourceFirstDimensionFastest ? 0 : 1;
         const size_t outerAxis = 1 - innerAxis;
         const std::array extents{blockRows, blockColumns};
-        std::array origin{rowBase, columnBase};
+        const std::array origin{rowBase, columnBase};
+        const auto lineStarts = [&](const Layout& layout) {
+            return StridedOffsets{preparedElementOffset(layout, origin),
+                                  layout.strides()[outerAxis]};
+        };
+        const auto source = lineStarts(m_source.layout());
+        const auto destination = lineStarts(m_destination.layout());
+        const ptrdiff_t sourceStride = m_source.layout().strides()[innerAxis];
+        const ptrdiff_t destinationStride = m_destination.layout().strides()[innerAxis];
         for (size_t i = 0; i < extents[outerAxis]; ++i) {
-            m_copyRange(sourceStorage, offsetsAlongAxis(m_source.layout(), origin, innerAxis),
-                        destinationStorage,
-                        offsetsAlongAxis(m_destination.layout(), origin, innerAxis),
-                        extents[innerAxis], m_options);
-            ++origin[outerAxis];
+            m_copyRange(sourceStorage, {source[i], sourceStride}, destinationStorage,
+                        {destination[i], destinationStride}, extents[innerAxis], m_options);
         }
         return;
     }
