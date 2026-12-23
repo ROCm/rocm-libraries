@@ -1,0 +1,143 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Host-side gates of the NCHW-output (``out_nchw``, tagged ``onchw<v>``)
+implicit-GEMM fwd / dgrad kernels.
+
+No GPU and no comgr: what ``identity_supports_problem`` admits on the problem
+rocKE's callers launch (the width-folded one), and that it agrees with the
+hipDNN host's rule on the unfolded problem (ConvDgradAotNative.cpp).
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+from kernels.common._conv_implicit_gemm_common import ConvProblem
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
+from kernels.conv.kernel_identity import KernelIdentity, identity_supports_problem
+
+_DGRAD = (
+    "dgrad-implicit_gemm-bf16-2d-t128x128x64-w1x4-a32x32x16-v8x8x8-compv3-"
+    "cshuffle-grp-kouter-ukd-msg1024-wave64-gfx950-llvm24"
+)
+_PATCH = (
+    "dgrad-implicit_gemm-fp16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-mem-"
+    "cshuffle-chip-kouter-patch-dtl-msg1024-wave64-gfx950-llvm24"
+)
+
+
+def _ident(label: str, v: int) -> KernelIdentity:
+    return replace(KernelIdentity.from_label(label), out_nchw=v)
+
+
+def _admits(ident: KernelIdentity, problem) -> tuple[bool, str]:
+    return identity_supports_problem(ident, problem, ident.llvm_flavor)
+
+
+def _host_admits_dgrad(ident: KernelIdentity, p: ConvProblem) -> bool:
+    """The hipDNN host's gate (ConvDgradAotNative.cpp) on the unfolded problem."""
+    v = ident.out_nchw
+    if ident.patch:
+        return (
+            v >= 2
+            and 8 % v == 0
+            and p.groups == 1
+            and p.pH == p.pW == 0
+            and p.dH == p.dW == 1
+            and p.X == v == p.sW
+            and p.Y == p.sH
+            and p.Ho * p.sH == p.Hi
+            and p.Wo * v == p.Wi
+            and p.Wo % (8 // v) == 0
+        )
+    return p.sH == p.sW == 1 and (p.Hi * p.Wi) % v == 0
+
+
+def test_fold_records_its_factor():
+    p = ConvProblem(N=2, Hi=16, Wi=32, C=64, K=64, Y=1, X=2, sW=2)
+    q = fold_width(p)
+    assert (q.C, q.Wi, q.X, q.sW, q.width_fold_factor) == (128, 16, 1, 1, 2)
+    # Not part of equality or the repr: the folded convolution is a shape.
+    assert q == replace(q, width_fold_factor=1)
+    assert "width_fold_factor" not in repr(q)
+    assert fold_width(q) is q
+    with pytest.raises(ValueError):
+        replace(p, width_fold_factor=0)
+
+
+def test_non_patch_dgrad_refuses_a_folded_problem():
+    """The review's case: a stride-2 1x2 dgrad folds into a stride-1 problem
+    whose NCHW dX is another tensor; the kernel must not be offered for it."""
+    ident = _ident(_DGRAD, 8)
+    p = ConvProblem(N=2, Hi=16, Wi=32, C=64, K=64, Y=1, X=2, sH=1, sW=2)
+    assert not _host_admits_dgrad(ident, p)
+    ok, why = _admits(ident, p)
+    assert not ok and "stride 1 only" in why, why
+    folded = fold_width(p)
+    assert (folded.C, folded.Wi, folded.X, folded.sW) == (128, 16, 1, 1)
+    ok, why = _admits(ident, folded)
+    assert not ok and "width_fold_factor=2" in why, why
+    # The same shape as a genuine stride-1 problem is served.
+    ok, why = _admits(ident, replace(folded, width_fold_factor=1))
+    assert ok, why
+
+
+def test_patch_dgrad_is_admitted_on_the_folded_problem():
+    """The review's other case: a patch twin launches on the fold by X, which
+    is what every rocKE caller passes; the unfolded problem is the host's."""
+    ident = _ident(_PATCH, 2)
+    p = ConvProblem(N=2, Hi=32, Wi=64, C=64, K=128, Y=2, X=2, sH=2, sW=2)
+    assert _host_admits_dgrad(ident, p)
+    folded = fold_width(p)
+    assert folded.width_fold_factor == 2
+    ok, why = _admits(ident, folded)
+    assert ok, why
+    # Unfolded it is not the problem the kernel launches on.
+    ok, why = _admits(ident, p)
+    assert not ok and "folded by out_nchw=2" in why, why
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        dict(N=2, Hi=32, Wi=64, C=64, K=128, Y=2, X=2, sH=2, sW=2),
+        dict(N=1, Hi=33, Wi=64, C=64, K=128, Y=2, X=2, sH=2, sW=2),  # H residue
+        dict(N=1, Hi=32, Wi=66, C=64, K=128, Y=2, X=2, sH=2, sW=2),  # W residue
+        dict(N=1, Hi=32, Wi=12, C=64, K=128, Y=2, X=2, sH=2, sW=2),  # Wo % 4
+        dict(N=1, Hi=32, Wi=64, C=64, K=128, Y=4, X=2, sH=4, sW=2),
+        dict(N=1, Hi=32, Wi=64, C=64, K=128, Y=2, X=4, sH=2, sW=4),  # X != 2
+        dict(N=1, Hi=32, Wi=64, C=64, K=128, Y=2, X=2, sH=1, sW=2),  # Y != sH
+        dict(N=1, Hi=16, Wi=32, C=64, K=64, Y=1, X=1),
+        dict(N=1, Hi=16, Wi=32, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+        dict(N=2, Hi=16, Wi=32, C=64, K=64, Y=1, X=2, sW=2),
+        dict(N=1, Hi=15, Wi=15, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+    ],
+)
+@pytest.mark.parametrize("label,v", [(_PATCH, 2), (_DGRAD, 8), (_DGRAD, 1)])
+def test_dgrad_agrees_with_the_host(shape, label, v):
+    """On the problem rocKE launches (fold_width), the predicate's out_nchw
+    verdict is the host's on the unfolded problem."""
+    ident = _ident(label, v)
+    p = ConvProblem(**shape)
+    host = _host_admits_dgrad(ident, p)
+    ok, why = _admits(ident, fold_width(p))
+    if host:
+        assert ok, why
+    elif not ok:
+        return
+    else:
+        # Refused by a rule other than the out_nchw one is fine; admitted
+        # where the host refuses is not.
+        pytest.fail(f"admitted where the host refuses: {p}")
+
+
+def test_forward_y_is_the_same_folded_or_not():
+    fwd = (
+        "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-"
+        "cshuffle-grp-wave64-gfx950-llvm24"
+    )
+    ident = _ident(fwd, 8)
+    p = ConvProblem(N=2, Hi=16, Wi=32, C=64, K=64, Y=1, X=2, sW=2)
+    assert _admits(ident, p)[0]
+    assert _admits(ident, fold_width(p))[0]

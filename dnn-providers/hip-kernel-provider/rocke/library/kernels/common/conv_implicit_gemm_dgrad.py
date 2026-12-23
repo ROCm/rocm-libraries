@@ -237,7 +237,8 @@ def fold_width(p: ConvProblem, f: Optional[int] = None) -> ConvProblem:
     It is a dgrad of fewer, wider tilde sub-GEMMs: a patch embedding
     (stride = filter, no padding) goes from ``Y * X`` sub-GEMMs of ``C``
     channels to ``Y`` of ``X * C``, reading ``dY`` ``X`` times less and with
-    vector-wide channel runs. ``f`` defaults to :func:`width_fold`.
+    vector-wide channel runs. ``f`` defaults to :func:`width_fold`. The
+    result records ``f`` in ``width_fold_factor``: its NCHW tensors are not ``p``'s.
     """
     if f is None:
         f = width_fold(p)
@@ -248,7 +249,13 @@ def fold_width(p: ConvProblem, f: Optional[int] = None) -> ConvProblem:
     if p.is_3d or p.groups != 1:
         raise ValueError(f"cannot fold the width of a 3-D or grouped problem {p}")
     return dc_replace(
-        p, Wi=p.Wi // f, C=p.C * f, X=p.X // f, sW=p.sW // f, pW=p.pW // f
+        p,
+        Wi=p.Wi // f,
+        C=p.C * f,
+        X=p.X // f,
+        sW=p.sW // f,
+        pW=p.pW // f,
+        width_fold_factor=p.width_fold_factor * f,
     )
 
 
@@ -1834,7 +1841,9 @@ def _dgrad_lds_charge(spec: DgradConvSpec) -> tuple[int, int, int]:
     if spec.out_nchw and spec.epilogue == "cshuffle":
         # The transposed staging tile: tile_n rows of tile_m + pad elements.
         _c_lds = (
-            spec.tile_n * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD) * _c_dtype_bytes
+            spec.tile_n
+            * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD)
+            * _c_dtype_bytes
         )
     # wavelet: A/B stay live across both scf_if_else branches, so the LDS pool
     # cannot alias C onto the A/B region even when cshuffle_no_alias=False.

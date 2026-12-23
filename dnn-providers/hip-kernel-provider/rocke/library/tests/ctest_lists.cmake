@@ -172,6 +172,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"
+    "test_conv_out_nchw.py"
     "test_conv_dgrad_uniform_k_decode.py"
     "test_conv_reg_knobs.py"
     "test_conv_fwd_group_merge_gate.py"
