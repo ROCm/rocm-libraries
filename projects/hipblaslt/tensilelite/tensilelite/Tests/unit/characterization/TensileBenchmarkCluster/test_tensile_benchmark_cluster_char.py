@@ -64,17 +64,24 @@ def test_run_only_steps(make_cluster):
     assert c.workflowSteps() == (False, True, False)
 
 
-def test_results_only_raises_due_to_boolop_bug(monkeypatch):
-    # LATENT BUG (pinned): --results-only sets only RunResultsStep True, i.e. the
-    # *third* operand of the constraint "RunDeployStep or RunBenchmarkStep or
-    # RunResultsStep". ExpressionEvaluator's BoolOp handler
-    # (Configuration.py:651-652) evaluates only values[0]/values[1] and ignores
-    # values[2:], so the 3-way `or` reduces to `False or False` -> constraint
-    # fails -> AssertionError during construction. Thus --results-only ALONE is
-    # currently unusable. See DECISIONS D12.
-    monkeypatch.setattr(sys, "argv", ["prog", "/logic", "/deploy", "--results-only"])
-    with pytest.raises(AssertionError, match="Constraint evaluation failed"):
-        TBC(sys.argv[1:])
+def test_results_only_steps(make_cluster):
+    c = make_cluster(["--results-only"])
+    assert c.workflowSteps() == (False, False, True)
+
+
+def test_all_workflow_steps_disabled_raises_constraint_error(make_cluster):
+    with pytest.raises(
+        AssertionError,
+        match="Constraint evaluation failed: RunDeployStep or RunBenchmarkStep or RunResultsStep",
+    ):
+        make_cluster(
+            [
+                "--benchmark-parameters",
+                "RunDeployStep=False",
+                "RunBenchmarkStep=False",
+                "RunResultsStep=False",
+            ]
+        )
 
 
 def test_run_and_results_only_steps(make_cluster):

@@ -30,6 +30,8 @@ from rocisa.container import sgpr
 from rocisa.instruction import MacroInstruction, SMovB32
 from rocisa.macro import MacroVMagicDiv, PseudoRandomGenerator
 
+pytestmark = pytest.mark.usefixtures("use_isa")
+
 
 def _run_pass(body):
     kb = KernelBody("test")

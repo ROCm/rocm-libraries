@@ -155,20 +155,17 @@ def test_every_fill_is_sound(result):
         assert P.fill_problem(item.case) is None, f"{level}/{item.id}"
 
 
-def test_no_gpu_reference_marks_exactly_the_grids_it_cannot_launch(files):
-    """A case whose GPU reference grid exceeds the grid-Y limit sets no_gpu_reference,
-    and no other case does (section 6). X3 and X6 do; X5 stays on the GPU reference."""
+def test_grid_stride_cases_stay_on_the_gpu_reference(files):
+    """No case opts out of the GPU reference, and X3 and X6 are the cases whose grid Y
+    is above the cap, so they cover its grid-stride loop (section 6)."""
     by_id = {item.id: item.case for _, items in G.build()[0].items() for item in items}
-    flagged = set()
+    over_cap = set()
     for rel, cases in _sweeps(files):
         for case in cases:
-            over = P.gpu_ref_grid_y(by_id[case["id"]]) > P.GPU_REF_GRID_Y_MAX
-            assert (
-                case["metadata"].get("no_gpu_reference", False) == over
-            ), f"{rel}#{case['id']}"
-            if over:
-                flagged.add(case["id"].split("_")[0])
-    assert flagged == {"x3", "x6"}
+            assert "no_gpu_reference" not in case["metadata"], f"{rel}#{case['id']}"
+            if P.gpu_ref_grid_y(by_id[case["id"]]) > P.GPU_REF_GRID_Y_MAX:
+                over_cap.add(case["id"].split("_")[0])
+    assert over_cap == {"x3", "x6"}
 
 
 @pytest.mark.parametrize("toml_path", ENGINE_TOMLS, ids=lambda p: p.name)

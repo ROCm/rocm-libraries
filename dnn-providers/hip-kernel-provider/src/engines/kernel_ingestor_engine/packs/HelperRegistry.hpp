@@ -16,7 +16,8 @@
 /// @file HelperRegistry.hpp
 /// The registry the conv AOT packs file their non-matched kernels in: the dgrad helpers
 /// and table upload (ConvDgradAotNative.cpp), the gfx942 wgrad helpers
-/// (Gfx942ConvWgradNative.cpp) and the NCHW transposes
+/// (Gfx942ConvWgradNative.cpp), the gfx950 wgrad fold and reduce helpers
+/// (ConvWgradAotNative.cpp) and the NCHW transposes
 /// (ConvNchwTranspose.hpp). No native hook sees the catalog, so an engine's
 /// KernelPrepareFn files each such kernel when the engine's shared state is built, which
 /// precedes any match and any dispatch, and the matcher and the dispatch look it up here.

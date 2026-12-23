@@ -403,3 +403,34 @@ def test_the_native_pack_states_the_python_arch_facts():
     assert int(target.group(2)) == arch.lds_capacity_bytes
     # planScore reads the one constant, not a second CU count.
     assert "CU_COUNT = static_cast<double>(NUM_CUS)" in header
+
+
+def test_every_numerics_refusal_names_a_shipped_kernel(specs):
+    """Every kernel id of the gfx942 wgrad numerics refusal table
+    (Gfx942ConvWgradNumericsRefusalIds.inc) is a kernel this bundle ships, so a catalog
+    change that renames or drops an instance cannot leave a refusal row that no longer
+    refuses anything. Each problem key has the 16 fields problemKey writes, and every
+    non-comment line of the file is such a row."""
+    import re
+
+    inc = (
+        _REPO
+        / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs"
+        / "Gfx942ConvWgradNumericsRefusalIds.inc"
+    )
+    text = inc.read_text(encoding="utf-8")
+    rows = re.findall(r'^\{"([^"]+)", "([^"]+)"\},$', text, re.MULTILINE)
+    assert rows
+    # Every non-comment line is a row: a malformed one is not silently skipped.
+    lines = [
+        line
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("//")
+    ]
+    assert len(rows) == len(lines), [
+        line for line in lines if not re.fullmatch(r'\{"[^"]+", "[^"]+"\},', line)
+    ]
+    shipped = {tool.kernel_uuid(spec.instance_id) for spec in specs}
+    for key, kernel_id in rows:
+        assert len(key.split(",")) == 16, key
+        assert kernel_id in shipped, (key, kernel_id)

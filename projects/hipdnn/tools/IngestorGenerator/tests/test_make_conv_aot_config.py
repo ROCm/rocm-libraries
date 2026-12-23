@@ -26,6 +26,13 @@ sys.path.insert(0, str(_TOOLS))
 import launch_surface  # noqa: E402
 from catalog_fingerprint import catalog_fingerprint  # noqa: E402
 import make_conv_aot_config as tool  # noqa: E402
+from tests.helpers import (  # noqa: E402
+    hand_made_pack_kind,
+    hand_made_packs,
+    is_hand_made_pack,
+    is_native_nchw_pack,
+    native_nchw_packs,
+)
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
@@ -66,11 +73,62 @@ _BUNDLES = {
 }
 #: The architecture of each bundle's engine.
 _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
+#: Per bundle, the native NCHW packs (make_conv_nchw_native_kdp.py) it ships, as
+#: ``<slug>_nchw_native_<suffix>.kdp.json``, DVC-tracked under its artifacts/ (none is
+#: committed beside it). Stated here, not read from the bundle under test, so a dropped
+#: or stray native pack fails.
+_NATIVE_NCHW_PACKS = {
+    "product": [
+        f"{kind}{dtype}"
+        for kind in ("", "dw_", "kcyx_", "kcyx_split_c_")
+        for dtype in ("bf16", "fp16")
+    ],
+    "seed": [],
+    "gfx942": ["fp16", "split_c_fp16"],
+}
 #: Per bundle, whether its engine ships a trained ranker: its UED binds the model after
 #: the native scorer and its heuristics/ (DVC-tracked as heuristics.dvc) sits beside
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
 #: that drops its ranker fails.
 _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
+# The gfx950 forward bundle's hand-made packs (tests/helpers.py is_hand_made_pack)
+# beside its catalog shards, in its DVC artifacts/: the direct, label, flex and
+# implicit-GEMM families (make_conv_direct_kdp.py, make_conv_direct_label_kdp.py,
+# make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py); and in git the dispatch of
+# the two-launch label kernels.
+_GFX950_FWD_EXTRA_PACKS = [
+    f"gfx950_conv_fwd_aot_{name}.kdp.json"
+    for name in (
+        "fx_bf16",
+        "fx_fp16",
+        "fx_split_bf16",
+        "ig_bf16",
+        "ig_fp16",
+        "ig_sk_bf16",
+        "ig_sk_fp16",
+        "label_bf16",
+        "label_fp16",
+        "label_rr_bf16",
+        "label_rr_fp16",
+        "nchw_flex_bf16",
+        "nchw_flex_fm_fp16",
+        "nchw_flex_fp16",
+        "nchw_flex_split_c_bf16",
+        "nchw_flex_split_c_fp16",
+        "nhwc_flex_bf16",
+        "nhwc_flex_fp16",
+        "nhwc_flex_split_c_bf16",
+    )
+] + ["gfx950_conv_fwd_aot_label_rr.udd.json"]
+#: The dispatch (``<slug>_<name>.udd.json``) a gfx950 forward hand-made pack of each
+#: kind launches through; every other kind launches through the bundle's own UDD.
+_GFX950_FWD_HAND_MADE_DISPATCH = {
+    "fx_split": "split_c",
+    "ig_sk": "split_c",
+    "nchw_flex_split_c": "split_c",
+    "nhwc_flex_split_c": "split_c",
+    "label_rr": "label_rr",
+}
 #: Per bundle, the fingerprint (tools/catalog_fingerprint.py over every shard) of the
 #: catalog its shipped ranker was trained on, or None when none is recorded: the seed
 #: ships no ranker, and gfx950's predates this table. No forward AOT config is committed,
@@ -135,6 +193,17 @@ def _kdps(folder: Path) -> list[Path]:
     return paths
 
 
+def _catalog_kdps(folder: Path) -> list[Path]:
+    """``folder``'s AOT catalog shards: its KDPs less the native NCHW packs
+    (make_conv_nchw_native_kdp.py) and the hand-made packs (is_hand_made_pack),
+    which share artifacts/ but are not catalog instances."""
+    return [
+        path
+        for path in _kdps(folder)
+        if not is_native_nchw_pack(path) and not is_hand_made_pack(path)
+    ]
+
+
 @pytest.fixture
 def seed_kdp() -> Path:
     """The seed's fp16 KDP, a real catalog to rewrite; skipped when DVC has not
@@ -179,7 +248,7 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
     engine, folder, specs, sharding = bundle
     slug = tool.engine_slug(engine)
     shipped = {}
-    for kdp in _kdps(folder):
+    for kdp in _catalog_kdps(folder):
         document = json.loads(kdp.read_text())
         shard = kdp.name[: -len(".kdp.json")][len(slug) + 1 :]
         assert document["name"] == f"hipkernel:{slug}_{shard}"
@@ -213,6 +282,7 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
 def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
     engine, folder, specs, sharding = bundle
     slug = tool.engine_slug(engine)
+    name = next(n for n, bundled in _BUNDLES.items() if bundled[1] == folder)
     # heuristics/ holds the UHD pipeline's trained ranking models, not descriptors;
     # the DVC pointers and their .gitignore are not descriptors either.
     kdps = _kdps(folder)
@@ -221,6 +291,16 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         for path in folder.iterdir()
         if path.is_file() and path.suffix != ".dvc" and path.name != ".gitignore"
     ]
+    # The native NCHW packs and the hand-made packs are DVC content: under artifacts/,
+    # never beside it.
+    assert not [
+        path.name
+        for path in files
+        if is_native_nchw_pack(path) or is_hand_made_pack(path)
+    ]
+    assert {path.name for path in native_nchw_packs(folder)} == {
+        f"{slug}_nchw_native_{suffix}.kdp.json" for suffix in _NATIVE_NCHW_PACKS[name]
+    }
     files += [path for path in kdps if path.parent != folder]
     names = sorted(path.name for path in files)
     shards = {tool.shard_name(spec, sharding) for spec in specs}
@@ -242,16 +322,33 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         if folder in (_SHIPPED_DIR, _GFX942_DIR)
         else []
     )
+    # The gfx950 and gfx942 bundles also ship the merged NCHW prep launch, its 16-byte
+    # transpose tiles and the fused NCHW tail (test_conv_nchw_prep_copies.py).
+    if folder in (_SHIPPED_DIR, _GFX942_DIR):
+        transposes += [
+            "ConvNchwPrep.cpp",
+            "ConvNchwPrepContract.hpp",
+            f"{slug}_nchw_prep.kdp.json",
+            "ConvNchwTail.cpp",
+            "ConvNchwTailContract.hpp",
+            f"{slug}_nchw_tail.kdp.json",
+        ]
+    if folder == _SHIPPED_DIR:
+        transposes += _GFX950_FWD_EXTRA_PACKS
     assert names == sorted(
         [f"{slug}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
         + [f"{slug}_{shard}.kdp.json" for shard in shards]
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
         + transposes
+        # The native NCHW packs (make_conv_nchw_native_kdp.py), under artifacts/.
+        + [
+            f"{slug}_nchw_native_{suffix}.kdp.json"
+            for suffix in _NATIVE_NCHW_PACKS[name]
+        ]
     )
     # Beside the descriptors: the DVC-tracked KDPs, and the trained ranker of an engine
     # that ships one (heuristics.dvc).
-    name = next(n for n, bundled in _BUNDLES.items() if bundled[1] == folder)
     folders = {path.name for path in folder.iterdir() if path.is_dir()}
     ranker = (folder / "heuristics.dvc").is_file() or "heuristics" in folders
     assert ranker == _SHIPS_A_RANKER[name], name
@@ -262,6 +359,17 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
     # No operation-scoped matcher: every shard names the shared kernel matcher only.
     for kdp in kdps:
         assert json.loads(kdp.read_text())["matchers"] == [matcher["id"]]
+    # A hand-made pack also names the bundle's engine and the dispatch its kind
+    # launches through.
+    ued = json.loads((folder / f"{slug}.ued.json").read_text())
+    for kdp in hand_made_packs(folder):
+        pack = json.loads(kdp.read_text())
+        dispatch = _GFX950_FWD_HAND_MADE_DISPATCH.get(hand_made_pack_kind(kdp))
+        udd = f"{slug}_{dispatch}.udd.json" if dispatch else f"{slug}.udd.json"
+        assert pack["engine"] == ued["id"], kdp.name
+        assert (
+            pack["dispatch"] == json.loads((folder / udd).read_text())["id"]
+        ), kdp.name
 
 
 def test_committed_instance_lists_and_census_are_below_the_hosting_size_limit():
@@ -337,7 +445,7 @@ def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(name):
     fingerprint limited to bundles that ship a ranker)."""
     engine, folder, _, _ = _BUNDLES[name]
     trained = _TRAINED_CATALOG_SHA256[name]
-    kdps = _kdps(folder)
+    kdps = _catalog_kdps(folder)
     kernels = [
         kernel
         for kdp in kdps
