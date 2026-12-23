@@ -13,7 +13,6 @@ struct LaunchParams
 {
     dim3 grid;
     dim3 block_size;
-    dim3 cluster_size           = dim3(1, 1, 1);
     size_t dynamic_shared_bytes = 0;
     // The GEMM an explicit-GEMM launch runs, null for every other kernel. A ConvLaunch keeps it,
     // so its launches resolve the hipBLASLt algorithm once per device; launch() makes a new one

@@ -672,8 +672,14 @@ __global__ void conv2d_depthwise_2d_toeplitz_nhwc_cdna4(const ToType<DT>* __rest
                                                         int py,
                                                         int px)
 {
-    conv2d_depthwise_2d_toeplitz_nhwc_impl<cfg, DT>(
-        in, wei, out, N, C, hi, wi, ho, wo, fy, fx, py, px);
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_smfmac_f32_16x16x64_f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_smfmac_f32_16x16x64_bf16))
+    {
+        conv2d_depthwise_2d_toeplitz_nhwc_impl<cfg, DT>(
+            in, wei, out, N, C, hi, wi, ho, wo, fy, fx, py, px);
+    }
 }
 
 template <Config cfg>
@@ -728,9 +734,7 @@ public:
     {
     }
 
-    static constexpr std::string_view FAMILY = "depthwise_2d_toeplitz";
-
-    std::string_view name() const override { return FAMILY; }
+    std::string_view name() const override { return "depthwise_2d_toeplitz"; }
 
     KVDescriptor config_descriptor() const override { return config_fields(cfg_); }
 

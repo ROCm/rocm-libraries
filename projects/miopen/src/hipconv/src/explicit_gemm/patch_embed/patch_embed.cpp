@@ -1,4 +1,3 @@
-#include "perf_model/family_inputs.h"
 #include "explicit_gemm/patch_embed/patch_embed.hpp"
 
 #include "launch_params.h"
@@ -48,15 +47,14 @@ struct copy_unit<2>
 // The widest copy this shape admits, in elements: at most 16 bytes of them.
 //
 // A copy may not straddle a filter row, and every term of the X offset has to be a whole
-// number of them: the row origin carries q_i*kw*c, the filter row r carries r*w*c and the
-// padding pad_w*c. The last also puts each copy wholly inside or outside the image. A
+// number of them: the row origin carries q_i*kw*c and the filter row r carries r*w*c. A
 // patch whose row is not 8-aligned -- 14x14 over 3 channels gives 42 -- drops to a narrower
 // unit rather than being turned away, which is the only thing that serves ViT-L/14.
 inline int copy_vec(const ConvParams& par)
 {
     const int widest = 16 / static_cast<int>(sizeof_data_type(par.input_type));
     for(int v = widest; v > 1; v /= 2)
-        if((par.kw * par.c) % v == 0 && (par.w * par.c) % v == 0 && (par.pad_w * par.c) % v == 0)
+        if((par.kw * par.c) % v == 0 && (par.w * par.c) % v == 0)
             return v;
     return 1;
 }
@@ -64,8 +62,8 @@ inline int copy_vec(const ConvParams& par)
 // The correspondence between X (NHWC) and the GEMM's A matrix.
 //
 // A patch convolution whose stride equals its filter reads every input pixel
-// at most once, so im2col is a permutation plus the zeros of the padding:
-//   A[(n*p + p_i)*q + q_i][(r*kw + s)*c + ch] = X[n][p_i*kh + r - pad_h][q_i*kw + s - pad_w][ch]
+// exactly once, so im2col is a pure permutation:
+//   A[(n*p + p_i)*q + q_i][(r*kw + s)*c + ch] = X[n][p_i*kh + r][q_i*kw + s][ch]
 // The A column index is already KRSC's element order, so the weights need no
 // reordering and the layer becomes a 1x1 conv over kh*kw*c channels.
 struct PatchMap
@@ -76,7 +74,6 @@ struct PatchMap
     uint32_t h, w, c;
     uint32_t p, q;
     uint32_t kh, kw;
-    uint32_t pad_h, pad_w;
 };
 
 PatchMap make_patch_map(const ConvParams& par)
@@ -92,14 +89,11 @@ PatchMap make_patch_map(const ConvParams& par)
                     u(par.p),
                     u(par.q),
                     u(par.kh),
-                    u(par.kw),
-                    u(par.pad_h),
-                    u(par.pad_w)};
+                    u(par.kw)};
 }
 
 // Copy one chunk of VEC elements per thread between X and A, over the `copies` chunks that
-// start at row `row0` of A. With PADDED, the gather writes zeros for a chunk outside X and the
-// scatter drops it.
+// start at row `row0` of A.
 //
 // The A side is walked contiguously so those accesses coalesce; the X side is
 // the strided one, but a block's threads stay inside one patch row-strip, whose
@@ -107,7 +101,7 @@ PatchMap make_patch_map(const ConvParams& par)
 //
 // Every index is unsigned: signed division would spend instructions on signs these never have,
 // and a copy as narrow as 2 or 4 bytes is bound by those instructions rather than by memory.
-template <bool ToMatrix, bool PADDED, int VEC, typename Elem>
+template <bool ToMatrix, int VEC, typename Elem>
 __global__ __launch_bounds__(256) void patch_permute(PatchMap m,
                                                      uint32_t row0,
                                                      uint32_t copies,
@@ -131,26 +125,14 @@ __global__ __launch_bounds__(256) void patch_permute(PatchMap m,
     const uint32_t p_i     = batched % m.p;
     const uint32_t n_i     = batched / m.p;
 
-    using unit_t       = typename copy_unit<VEC* static_cast<int>(sizeof(Elem))>::type;
+    const size_t x_off =
+        ((static_cast<size_t>(n_i) * m.h + p_i * m.kh + r) * m.w + q_i * m.kw) * m.c + within_r;
     const size_t a_off = static_cast<size_t>(row) * m.kgemm + k0;
-
-    // Row of X and element of the X row; above the image they wrap past its end.
-    const uint32_t x_row = p_i * m.kh + r - (PADDED ? m.pad_h : 0);
-    const uint32_t x_col = q_i * patch_row + within_r - (PADDED ? m.pad_w * m.c : 0);
-    if constexpr(PADDED)
-    {
-        if(x_row >= m.h || x_col >= m.w * m.c)
-        {
-            if constexpr(ToMatrix)
-                *reinterpret_cast<unit_t*>(dst + a_off) = unit_t{};
-            return;
-        }
-    }
-    const size_t x_off = (static_cast<size_t>(n_i) * m.h + x_row) * m.w * m.c + x_col;
 
     const size_t from = ToMatrix ? x_off : a_off;
     const size_t to   = ToMatrix ? a_off : x_off;
 
+    using unit_t = typename copy_unit<VEC* static_cast<int>(sizeof(Elem))>::type;
     *reinterpret_cast<unit_t*>(dst + to) = *reinterpret_cast<const unit_t*>(src + from);
 }
 
@@ -178,62 +160,6 @@ std::size_t gemm_workspace_offset(const ConvParams& par)
     return (a_bytes + align - 1) / align * align;
 }
 
-constexpr uint32_t PERMUTE_BLOCK = 256;
-
-// A launch holds at most 2^32 - 1 threads, so a map past that takes several, each a slab of whole
-// rows.
-uint32_t permute_slab_rows(const PatchMap& map)
-{
-    constexpr uint32_t max_copies =
-        std::numeric_limits<uint32_t>::max() / PERMUTE_BLOCK * PERMUTE_BLOCK;
-    return max_copies / map.chunks_per_row;
-}
-
-// Calls f(row0, copies, blocks) for each slab's launch of the permute.
-template <typename F>
-void for_each_permute_slab(const PatchMap& map, F&& f)
-{
-    const uint32_t slab_rows = permute_slab_rows(map);
-    for(uint32_t row0 = 0; row0 < map.rows;)
-    {
-        const uint32_t rows   = std::min(slab_rows, map.rows - row0);
-        const uint32_t copies = rows * map.chunks_per_row;
-        // permute_slab_rows limits copies so that copies + PERMUTE_BLOCK - 1 fits in uint32_t.
-        f(row0, copies, divup(copies, PERMUTE_BLOCK));
-        row0 += rows;
-    }
-}
-
-// The permute between the input X (dX in dgrad) and the patch matrix A (dA in dgrad).
-//
-// Its slabs count as one pass. It reads the part of X the patches cover, or in dgrad the part of A
-// that lands there, and writes A or that part of X.
-PassCost permute_cost(const ConvParams& par, const PatchMap& map)
-{
-    std::uint32_t blocks = 0;
-    for_each_permute_slab(map, [&](uint32_t, uint32_t, uint32_t b) { blocks += b; });
-    const double elem    = sizeof_data_type(par.input_type);
-    const double a_bytes = static_cast<double>(map.rows) * map.kgemm * elem;
-    const double x_bytes = static_cast<double>(par.n) *
-                           std::clamp<int64_t>(int64_t{par.p} * par.kh - par.pad_h, 0, par.h) *
-                           std::clamp<int64_t>(int64_t{par.q} * par.kw - par.pad_w, 0, par.w) *
-                           par.c * elem;
-    const bool to_matrix = par.direction != Direction::Dgrad;
-    return {.kind          = "permute",
-            .grid          = blocks,
-            .block         = PERMUTE_BLOCK,
-            .tasks         = blocks,
-            .bytes_read    = x_bytes,
-            .bytes_written = to_matrix ? a_bytes : x_bytes};
-}
-
-// Dgrad's patches leave a strip of dX past the last one, which a memset zeroes.
-bool dgrad_leaves_strip(const ConvParams& par)
-{
-    return int64_t{par.p} * par.kh - par.pad_h < par.h ||
-           int64_t{par.q} * par.kw - par.pad_w < par.w;
-}
-
 template <typename Elem>
 void launch_permute_typed(bool to_matrix,
                           int vec,
@@ -242,25 +168,26 @@ void launch_permute_typed(bool to_matrix,
                           void* dst,
                           hipStream_t stream)
 {
-    constexpr uint32_t BLOCK = PERMUTE_BLOCK;
-    const auto* in           = static_cast<const Elem*>(src);
-    auto* out                = static_cast<Elem*>(dst);
+    constexpr uint32_t BLOCK = 256;
+    // A launch holds at most 2^32 - 1 threads, so a map past that takes several, each a slab of
+    // whole rows.
+    constexpr uint32_t max_copies = std::numeric_limits<uint32_t>::max() / BLOCK * BLOCK;
+    const uint32_t slab_rows      = max_copies / map.chunks_per_row;
+    const auto* in                = static_cast<const Elem*>(src);
+    auto* out                     = static_cast<Elem*>(dst);
 
-    auto launch = [&]<bool PADDED, int VEC>() {
-        for_each_permute_slab(map, [&](uint32_t row0, uint32_t copies, uint32_t blocks) {
-            if(to_matrix)
-                patch_permute<true, PADDED, VEC>
-                    <<<blocks, BLOCK, 0, stream>>>(map, row0, copies, in, out);
-            else
-                patch_permute<false, PADDED, VEC>
-                    <<<blocks, BLOCK, 0, stream>>>(map, row0, copies, in, out);
-        });
-    };
     auto dispatch = [&]<int VEC>() {
-        if(map.pad_h != 0 || map.pad_w != 0)
-            launch.template operator()<true, VEC>();
-        else
-            launch.template operator()<false, VEC>();
+        for(uint32_t row0 = 0; row0 < map.rows;)
+        {
+            const uint32_t rows   = std::min(slab_rows, map.rows - row0);
+            const uint32_t copies = rows * map.chunks_per_row;
+            const uint32_t blocks = divup(copies, BLOCK);
+            if(to_matrix)
+                patch_permute<true, VEC><<<blocks, BLOCK, 0, stream>>>(map, row0, copies, in, out);
+            else
+                patch_permute<false, VEC><<<blocks, BLOCK, 0, stream>>>(map, row0, copies, in, out);
+            row0 += rows;
+        }
     };
 
     constexpr int ELEM = sizeof(Elem);
@@ -297,6 +224,23 @@ void launch_permute(bool to_matrix,
 
 } // namespace
 
+bool is_patch_embedding(const ConvParams& par)
+{
+    if(par.kh == 1 && par.kw == 1)
+        return false; // the 1x1 family already serves these
+    if(par.kh != par.stride_h || par.kw != par.stride_w)
+        return false;
+    if(par.pad_h != 0 || par.pad_w != 0)
+        return false;
+    if(par.dilation_h != 1 || par.dilation_w != 1)
+        return false;
+    if(par.groups != 1)
+        return false;
+    // PatchMap counts A's rows in 32 bits, and the GEMM takes kh*kw*c as an int channel count.
+    return static_cast<uint64_t>(par.n) * par.p * par.q <= UINT32_MAX &&
+           static_cast<int64_t>(par.kh) * par.kw * par.c <= INT32_MAX;
+}
+
 std::shared_ptr<GemmPlan> make_patch_embed_gemm_plan(const ConvParams& par)
 {
     return make_gemm_plan(gemm_params(par));
@@ -305,25 +249,6 @@ std::shared_ptr<GemmPlan> make_patch_embed_gemm_plan(const ConvParams& par)
 std::size_t patch_embed_workspace_bytes(const ConvParams& par)
 {
     return gemm_workspace_offset(par) + gemm_workspace_bytes(par.direction);
-}
-
-LaunchCost patch_embed_launch_cost(const Device& dev, const ConvParams& par)
-{
-    const PassCost permute = permute_cost(par, make_patch_map(par));
-    const PassCost gemm    = gemm_cost(dev, gemm_params(par));
-    LaunchCost cost;
-    if(par.direction == Direction::Dgrad)
-    {
-        if(dgrad_leaves_strip(par))
-            cost.add({.kind          = "memset",
-                      .bytes_written = static_cast<double>(ConvSize(par).input_grad_bytes())});
-        cost.add(gemm);
-        cost.add(permute);
-        return cost;
-    }
-    cost.add(permute);
-    cost.add(gemm);
-    return cost;
 }
 
 void launch_patch_embed(const ConvParams& par,
@@ -344,8 +269,8 @@ void launch_patch_embed(const ConvParams& par,
         // dA[M, kh*kw*c] = dY[M, K] * W[K, kh*kw*c], then scatter dA over dX.
         // Non-overlapping patches make the scatter a permutation, so no
         // accumulation is needed on the way out -- but it covers only the patches, and the
-        // strip past the last one is zero.
-        if(dgrad_leaves_strip(par))
+        // strip past the last whole one is zero.
+        if(par.h % par.kh != 0 || par.w % par.kw != 0)
             HIP_CHECK(hipMemsetAsync(out, 0, ConvSize(par).input_grad_bytes(), stream));
         launch_gemm(plan, in, wei, workspace, gemm_workspace, stream);
         launch_permute(false, copy_vec(par), map, par.input_type, workspace, out, stream);
@@ -381,10 +306,7 @@ void launch_impl(const LaunchParams& lp,
 class PatchEmbedConvKernelImpl : public PatchEmbedConvKernel
 {
 public:
-    constexpr PatchEmbedConvKernelImpl() : PatchEmbedConvKernel(&launch_impl)
-    {
-        set_model_inputs(&perf_model::PATCH_EMBED_GEMM_INPUTS);
-    }
+    constexpr PatchEmbedConvKernelImpl() : PatchEmbedConvKernel(&launch_impl) {}
 
     bool is_valid_config(const Device& /*dev*/, const ConvParams&) const override { return true; }
 
@@ -398,8 +320,6 @@ public:
 
 PatchEmbedConvKernelImpl kernel;
 std::array<ConvKernel*, 1> kernel_ptrs = {&kernel};
-// single_kernel_keys supports only a group of one kernel.
-static_assert(std::tuple_size_v<decltype(kernel_ptrs)> == 1);
 
 // Only a single kernel in the patch_embed family with empty config representation
 auto get_kernel_by_config(RepresentationHashPair const& cfg) -> hipconv::ConvKernel*
@@ -411,7 +331,4 @@ auto get_kernel_by_config(RepresentationHashPair const& cfg) -> hipconv::ConvKer
 
 extern const hipconv::ConvKernelGroup patch_embed_kernels = {
     hipconv::patch_embed_kernel::kernel_ptrs,
-    hipconv::patch_embed_kernel::get_kernel_by_config,
-    hipconv::patch_embed_kernel::kernel_ptrs,
-    hipconv::single_kernel_keys.slots,
-    hipconv::no_key};
+    hipconv::patch_embed_kernel::get_kernel_by_config};

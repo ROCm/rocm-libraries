@@ -24,8 +24,6 @@
 
 #include "../../bunnies_cdna4.hpp"
 #include "../../grouped/depth_taps.h"
-#include "../../mfma_flops.h"
-#include "../../resident_waves.h"
 #include "../../persistent_grid.h"
 #include "config_desc.h"
 #include "config_table.h"
@@ -49,7 +47,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <string>
 
 namespace hipconv::cdna4
@@ -66,24 +63,6 @@ using arch = bunnies::arch_cdna4;
 inline size_t partition_count(const dim3& grid)
 {
     return (size_t)grid.y * grid.z;
-}
-
-// The reduce's arrival counters: one per (depth tap, block of WAVE_SIZE dW elements).
-__host__ __device__ constexpr int reduce_counter_count(int dw_elems, int kd)
-{
-    return (dw_elems + WAVE_SIZE - 1) / WAVE_SIZE * kd;
-}
-
-// Elements of one depth tap's dW slice, [k][kh][kw].
-inline int64_t dw_tap_elems(const ConvParams& par)
-{
-    return int64_t(par.k) * par.kh * par.kw;
-}
-
-// Bytes of the fp32 partials: one dW slice per partition.
-inline size_t partials_bytes(const ConvParams& par, const dim3& grid)
-{
-    return partition_count(grid) * static_cast<size_t>(dw_tap_elems(par)) * sizeof(float);
 }
 
 // Channel blocks, q tiles, then batch by row chunks. This is the work, not the launch:
@@ -106,15 +85,16 @@ inline int workgroups(const Config& cfg, const ConvParams& par)
 }
 
 // Workgroups the fold leaves standing. Not the 2 per CU the selection gate calls "fills the
-// machine": LDS keeps 4 of these resident per CU, and folding to the gate's floor costs the
+// machine": LDS keeps 5 of these resident per CU, and folding to the gate's floor costs the
 // residency rather than the partials it saves -- measured -37% on n256 h32 w32 c128.
 constexpr int FOLD_MIN_WORKGROUPS_PER_CU = 8;
 
 // The grid actually launched: z folds to FOLD_MIN_WORKGROUPS_PER_CU per CU and the kernel
 // strides the rest, which keeps the reduce's one-slot-per-z traffic off the batch size.
 // Deliberately not what the gates read -- fold first and every config looks big enough.
-inline dim3 launch_grid(dim3 grid, const ConvParams& par, int cu_count)
+inline dim3 launch_grid_for(const Config& cfg, const ConvParams& par, int cu_count)
 {
+    dim3 grid        = grid_for(cfg, par);
     const int kd     = DepthParams::of(par).kd;
     const int planes = (int)(grid.x * grid.y) * kd;
     const int target = maximum(1, FOLD_MIN_WORKGROUPS_PER_CU * cu_count / maximum(1, planes));
@@ -122,44 +102,19 @@ inline dim3 launch_grid(dim3 grid, const ConvParams& par, int cu_count)
     return grid;
 }
 
-inline dim3 launch_grid_for(const Config& cfg, const ConvParams& par, int cu_count)
+// Whether a shape can use a config at all, ignoring how well it fills the machine.
+inline bool tile_fits(const Config& cfg, const ConvParams& par)
 {
-    return launch_grid(grid_for(cfg, par), par, cu_count);
-}
-
-// The fields of a config that must equal the layer's, and the dispatch key they hash to.
-struct Key
-{
-    Direction direction;
-    int kh;
-    int kw;
-    int stride;
-    // The two tables are partitioned by the operand's type, not its width: sizeof is 4 for fp32
-    // as well as tf32.
-    bool tf32;
-
-    constexpr bool operator==(const Key&) const = default;
-};
-
-constexpr Key key_of(const Config& cfg)
-{
-    return {cfg.direction, cfg.kh, cfg.kw, cfg.stride, cfg.is_tf32()};
-}
-
-inline Key key_for(const ConvParams& par)
-{
-    const FilterShape filter = compiled_filter(par.kh, par.kw);
-    return {par.direction, filter.kh, filter.kw, par.stride_h, par.input_type == DataType::tf32};
-}
-
-// Whether a shape, whose key is `key`, can use a config at all, ignoring how well it fills the
-// machine.
-inline bool tile_fits(const Config& cfg, const ConvParams& par, const Key& key)
-{
-    if(key_of(cfg) != key)
+    if(par.direction != cfg.direction)
+        return false;
+    if(compiled_filter(par.kh, par.kw) != FilterShape{cfg.kh, cfg.kw})
         return false;
     // One stride for both axes: the operands are decimated by a single constant.
-    if(par.stride_h != par.stride_w)
+    if(par.stride_h != par.stride_w || par.stride_h != cfg.stride)
+        return false;
+    // The two tables are partitioned by the operand's type, not its width: sizeof is 4 for fp32
+    // as well as tf32.
+    if((par.input_type == DataType::tf32) != cfg.is_tf32())
         return false;
     // Channel alignment, for either staging path: a lane's access spans chan_vec channels
     // of one pixel, so it stays inside the pixel exactly when the count divides C. The
@@ -210,31 +165,36 @@ __device__ inline BlockIndex xcd_paired_index(int C)
     return {(flat / XCD) % gx, rest % gy, rest / gy};
 }
 
-// The reduction has two levels: the mma chain one workgroup runs over all the units folded onto
-// it, and the reduce over the partitions, at most parts - 1 additions on any path.
-inline ReductionShape reduction_shape(const Config& cfg, const ConvParams& par, int cu_count)
+// fp32 roundings on the longest path from a product to one dW element.
+//
+// The blocking leaves two levels: the mma chain one workgroup runs over all the units folded
+// onto it, and the reduce's running sum over the partitions. Counting them the way
+// docs/algorithms/details/direct/direct-wgrad-tolerance.md derives puts the depth orders of
+// magnitude below the N*P*Q products the default tolerance would charge.
+inline size_t accumulation_depth(const Config& cfg, const ConvParams& par, int cu_count)
 {
     const dim3 grid    = launch_grid_for(cfg, par, cu_count);
     const size_t parts = partition_count(grid) / DepthParams::of(par).kd;
     const size_t units = divup((int)grid_for(cfg, par).z, (int)grid.z);
-    // One mma per q tile per row of the chunk, for every unit the workgroup folds. Rows whose tap
-    // reads the zero slot add nothing and cannot round, so this is an upper bound.
-    return {.instruction_k = MFMA_K,
-            .chain         = (size_t)cfg.q_tiles * std::min(cfg.rows_per_chunk, par.h) * units,
-            .partials      = parts - 1};
+
+    // Every K step is charged a rounding: v_mfma_f32_4x4x4's exact block is not measured, the
+    // way the 16x16's is. It is 3 against a chain in the hundreds, so measuring it would not
+    // move the bound.
+    constexpr size_t within_mfma = MFMA_K - 1;
+    // One mma per q tile per row of the chunk, each stepping srcC, for every unit the
+    // workgroup folds. Rows whose tap reads the zero slot add nothing and cannot round, so
+    // this is an upper bound.
+    const size_t chain = (size_t)cfg.q_tiles * std::min(cfg.rows_per_chunk, par.h) * units;
+    return within_mfma + chain + (parts - 1);
 }
 
-// The largest grid of any config with key `key` that fits this shape.
-inline int most_workgroups(const ConvParams& par, const Key& key)
+// The largest grid any config that fits this shape can reach.
+inline int most_workgroups(const ConvParams& par)
 {
-    const KeyRun run = find_key(config_key_table<configs>.slots, key_hash(key));
-    int most         = 0;
-    for(int i = run.first; i < run.first + run.count; ++i)
-    {
-        const Config& cfg = configs[config_key_table<configs>.order[i]];
-        if(tile_fits(cfg, par, key))
+    int most = 0;
+    for(const Config& cfg : configs)
+        if(tile_fits(cfg, par))
             most = std::max(most, workgroups(cfg, par));
-    }
     return most;
 }
 
@@ -252,29 +212,12 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
                                                         int fx,
                                                         int py,
                                                         int px,
-                                                        DepthParams dp,
-                                                        unsigned* __restrict__ reduce_counters)
+                                                        DepthParams dp)
 {
     // A 1-D config is a size bucket: the layer's filter (fh, fw) fits inside cfg.kh x cfg.kw.
     constexpr bool BUCKETED = (cfg.kh == 1 || cfg.kw == 1);
     const int fh            = BUCKETED ? fy : cfg.kh;
     const int fw            = BUCKETED ? fx : cfg.kw;
-
-    // Zero the arrival counters of a split reduction; it runs next on the same stream.
-    if constexpr(PARTITIONED)
-    {
-        if(reduce_counters)
-        {
-            const size_t count       = reduce_counter_count(C * fh * fw, dp.kd);
-            constexpr size_t threads = cfg.threads();
-            // A grid can hold more than 2^31 threads.
-            const size_t block =
-                ((size_t)blockIdx.z * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x;
-            const size_t total = (size_t)gridDim.x * gridDim.y * gridDim.z * threads;
-            for(size_t i = block * threads + threadIdx.x; i < count; i += total)
-                reduce_counters[i] = 0;
-        }
-    }
 
     // Partials stay fp32 for the fold; only a store into the caller's dW narrows.
     static_assert(!PARTITIONED || DW == DataType::fp32, "partials are fp32");
@@ -284,6 +227,8 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
     // tf32 is split into its bf16 pair on the way into LDS, one plane each: the transpose
     // read and the window perms only come in 16-bit forms.
     constexpr bool is_tf32 = cfg.is_tf32();
+    constexpr int PLANES   = is_tf32 ? 2 : 1;
+    using lds_t            = std::conditional_t<is_tf32, bf16_t, datatype_t>;
     using ldsx4_t         = std::conditional_t<is_tf32 || DT == DataType::bf16, bf16x4_t, fp16x4_t>;
     using int16x4_t       = __attribute__((ext_vector_type(4))) short;
     using uint32x2_t      = __attribute__((ext_vector_type(2))) unsigned int;
@@ -294,20 +239,15 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
 
     // MFMA operands as bunnies matrices: a TAPS x TAPS block per channel, batched
     // over the CHAN_PER_WAVE channels a wave covers. A tf32 operand is the split pair,
-    // and B loads it one plane at a time through its 16-bit bunnies::plane views.
+    // and B loads it one plane at a time as the 16-bit plane_b.
     constexpr auto plane_fmt =
         (is_tf32 || DT == DataType::bf16) ? bunnies::fpfmt::e8m7 : bunnies::fpfmt::e5m10;
     constexpr auto compute_fmt = is_tf32 ? bunnies::fpfmt::e8m10_e8m7x2split : plane_fmt;
-    using mat_a = arch::matrix<compute_fmt, TAPS, MFMA_K, bunnies::use::A, CHAN_PER_WAVE>;
-    using mat_b = arch::matrix<compute_fmt, MFMA_K, TAPS, bunnies::use::B, CHAN_PER_WAVE>;
+    using mat_a   = arch::matrix<compute_fmt, TAPS, MFMA_K, bunnies::use::A, CHAN_PER_WAVE>;
+    using mat_b   = arch::matrix<compute_fmt, MFMA_K, TAPS, bunnies::use::B, CHAN_PER_WAVE>;
+    using plane_b = arch::matrix<plane_fmt, MFMA_K, TAPS, bunnies::use::B, CHAN_PER_WAVE>;
     using mat_acc =
         arch::matrix<bunnies::fpfmt::e8m23, TAPS, TAPS, bunnies::use::Acc, CHAN_PER_WAVE>;
-    // One LDS element: a plane's, the operand's own on the 16-bit path.
-    using lds_t = typename bunnies::plane_t<0, mat_b>::base_storage_t;
-    // LDS holds the operands' planes back to back, one main_in / main_delta region each.
-    constexpr int PLANES = bunnies::num_planes<mat_b>;
-    static_assert(PLANES == bunnies::num_planes<mat_a>, "A and B stage the same planes");
-    static_assert(PLANES == (is_tf32 ? 2 : 1), "tf32 stages two planes, 16-bit one");
 
     // Tile geometry. S splits a row by column residue so the decimated operand is
     // again a Hankel matrix.
@@ -334,7 +274,7 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
 
     // Columns the taps read against the wider span the perms touch, which the
     // transpose must cover in whole 4-column groups so no MFMA reads uninitialized LDS.
-    constexpr int REAL_COLS        = cfg.real_cols();
+    constexpr int REAL_COLS        = BLOCK_Q + (cfg.kw - 1) / S;
     constexpr int TAP_COLS         = 2 * WIN_RAW;
     constexpr int GROUPS_PER_PHASE = divup(TAP_COLS, 4);
     constexpr int IN_X_GROUPS_USED = S * GROUPS_PER_PHASE;
@@ -350,7 +290,7 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
 
     // Delta rows resident at once, one per tap phase, plus a slot of zeros so one
     // address select stands in for masking off the taps with no row this row.
-    constexpr int DELTA_RING  = cfg.delta_ring();
+    constexpr int DELTA_RING  = divup(cfg.kh, S);
     constexpr int ZERO_SLOT   = DELTA_RING;
     constexpr int DELTA_SLOTS = DELTA_RING + (S > 1 ? 1 : 0);
 
@@ -817,9 +757,8 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
         load_delta_global(b, fresh ? delta_row(y) : ho);
     };
 
-    constexpr int PRE       = cfg.delta_prologue();
+    constexpr int PRE       = DELTA_RING - (S == 1 ? 1 : 0);
     constexpr int PRE_WAVES = divup(PRE, DEPTH);
-
 
     // Every unit runs its rows into the same accumulators, so the workgroup stores one
     // partial for all of them. The stride leaves them disjoint but not contiguous.
@@ -907,8 +846,8 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
                 });
                 // Column c of the batched B operand carries channel c / TAPS, so the map
                 // turns the operand's own coordinate into the channel's row.
-                bunnies::load_tile<arch::ds_load_b64>(
-                    bunnies::plane<PL>(b), main_delta, [&](int rg, int t, int, int c) {
+                bunnies::load_tile<arch::ds_load_b64, plane_b, /*Small=*/PL == 1>(
+                    b, main_delta, [&](int rg, int t, int, int c) {
                     return PL * MAIN_DELTA_ELEMS + d_slot[rg] * SLOT_ELEMS +
                            delta_at(wave * CHAN_PER_WAVE + c / TAPS) + t * MFMA_K;
                 });
@@ -929,7 +868,7 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
                         uint32x2_t a = {
                             __builtin_amdgcn_perm(win[PL][K + 1], win[PL][K], res_sel),
                             __builtin_amdgcn_perm(win[PL][K + 2], win[PL][K + 1], res_sel)};
-                        bunnies::plane<PL>(af).data = __builtin_bit_cast(ldsx4_t, a);
+                        *bunnies::block_storage<PL == 1>(af) = __builtin_bit_cast(ldsx4_t, a);
                     });
                     // One A fragment feeds every r-tap group, so it is built once here
                     // rather than per accumulator.
@@ -979,70 +918,45 @@ __device__ void conv2d_depthwise_wgrad_hankel_nhwc_impl(const ToType<DT>* __rest
     });
 }
 
-// Partition reads in flight per lane.
-//
-// REDUCE_LOADS_DEEP when a block has at least REDUCE_LOADS_DEEP × REDUCE_SLICES partitions, else
-// REDUCE_LOADS, which measured faster on a block with few.
-constexpr int REDUCE_LOADS_DEEP = 8;
-constexpr int REDUCE_LOADS      = 4;
-
 // Fold the per-partition partials into the caller's dW, transposed back to [c][r][s].
 //
-// Block (x, y, z) takes column (x, y), dW elements [64x, 64x + 64) of depth tap y, over partitions
-// [z * chunk, z * chunk + chunk). SLICES waves split those partitions and meet in LDS, one element
-// per lane. With several z blocks, each stores its sum in the slot of its own first partition, and
-// the last to arrive at the column's counter adds the blocks' sums in a fixed order, so dW is
-// deterministic. Combining the sums in a second kernel would add a launch that costs more than
-// the combine. See docs/algorithms/details/toeplitz/depthwise-wgrad-split-fold.md.
-template <int SLICES, int U, DataType DW, bool CONV3D>
+// SLICES waves split the partition axis and meet in LDS, one element per lane: dW is too
+// small to fill the machine off the element axis alone, and folding the slices in a second
+// kernel instead costs more in launch than the bytes it saves.
+template <int SLICES, DataType DW, bool CONV3D>
 __global__ __launch_bounds__(SLICES* WAVE_SIZE) void conv2d_depthwise_wgrad_hankel_reduce_cdna4(
     ToType<DW>* __restrict__ wgrad,
-    float* __restrict__ partials,
-    unsigned* __restrict__ counters,
+    const float* __restrict__ partials,
     int dw_elems,
     int partitions,
-    int chunk,
-    int splits,
-    int kd,
     int C,
     int taps)
 {
     __shared__ float slice_sum[SLICES][WAVE_SIZE];
 
-    const int lane  = bunnies::lane_id();
-    const int slice = bunnies::wave_id();
+    const int lane  = threadIdx.x % WAVE_SIZE;
+    const int slice = threadIdx.x / WAVE_SIZE;
     const int i     = blockIdx.x * WAVE_SIZE + lane;
-
-    const int lo = blockIdx.z * chunk;
-    const int hi = minimum(lo + chunk, partitions);
     // y is the depth tap; dw_elems and partitions are per tap, each tap's contiguous.
     const int td = blockIdx.y;
     if constexpr(CONV3D)
         partials += (size_t)td * partitions * dw_elems;
 
-    // Each lane keeps U reads in flight: the fold is latency-bound on a small dW's few blocks.
-    float acc[U] = {};
+    // Several partition reads in flight at once. One accumulator walked without unrolling
+    // puts a memory round trip between each add, which measured 10.3 us against 1.2 MB.
+    constexpr int U = 4;
+    float acc[U]    = {};
     if(i < dw_elems)
     {
-        int p = lo + slice;
-        for(; p + (U - 1) * SLICES < hi; p += U * SLICES)
+        int p = slice;
+        for(; p + (U - 1) * SLICES < partitions; p += U * SLICES)
         {
 #pragma unroll
             for(int u = 0; u < U; u++)
                 acc[u] += partials[(size_t)(p + u * SLICES) * dw_elems + i];
         }
-        // The tail adds follow all the guarded loads, so the loads issue together.
-        float tail[U - 1];
-#pragma unroll
-        for(int u = 0; u < U - 1; u++)
-        {
-            tail[u] = 0.f;
-            if(p + u * SLICES < hi)
-                tail[u] = partials[(size_t)(p + u * SLICES) * dw_elems + i];
-        }
-#pragma unroll
-        for(int u = 0; u < U - 1; u++)
-            acc[u] += tail[u];
+        for(; p < partitions; p += SLICES)
+            acc[0] += partials[(size_t)p * dw_elems + i];
     }
 
     float sum = 0.f;
@@ -1053,143 +967,25 @@ __global__ __launch_bounds__(SLICES* WAVE_SIZE) void conv2d_depthwise_wgrad_hank
     slice_sum[slice][lane] = sum;
     __syncthreads();
 
-    if(slice != 0)
+    if(slice != 0 || i >= dw_elems)
         return;
 #pragma unroll
     for(int s = 1; s < SLICES; s++)
         sum += slice_sum[s][lane];
 
-    if(splits > 1)
-    {
-        // The block has read all of [lo, hi), so its first partition's slot is free.
-        if(i < dw_elems)
-            partials[(size_t)lo * dw_elems + i] = sum;
-        // Orders the other lanes' stores before lane 0's release.
-        __syncwarp();
-        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-        unsigned arrived        = 0;
-        unsigned* const counter = counters + td * divup(dw_elems, WAVE_SIZE) + blockIdx.x;
-        if(lane == 0)
-            arrived =
-                __scoped_atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-        arrived = __shfl(arrived, 0);
-        if(arrived != (unsigned)(splits - 1))
-            return;
-        // Only the last block acquires.
-        //
-        // An acquire invalidates its XCD's L2, so blocks still reading partials on that XCD would
-        // refetch them from memory.
-        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
-        // Orders lane 0's acquire before the other lanes' loads.
-        __syncwarp();
-        if(i >= dw_elems)
-            return;
-        float part[U] = {};
-        int z         = 0;
-        for(; z + U - 1 < splits; z += U)
-        {
-#pragma unroll
-            for(int u = 0; u < U; u++)
-                part[u] += partials[(size_t)(z + u) * chunk * dw_elems + i];
-        }
-        float tail[U - 1];
-#pragma unroll
-        for(int u = 0; u < U - 1; u++)
-        {
-            tail[u] = 0.f;
-            if(z + u < splits)
-                tail[u] = partials[(size_t)(z + u) * chunk * dw_elems + i];
-        }
-#pragma unroll
-        for(int u = 0; u < U - 1; u++)
-            part[u] += tail[u];
-        sum = 0.f;
-#pragma unroll
-        for(int u = 0; u < U; u++)
-            sum += part[u];
-    }
-    else if(i >= dw_elems)
-        return;
-
     // The reads ran in the partials' own order, so the transpose costs only this one store.
     const int tap  = i / C;
     const size_t c = i - tap * C;
     if constexpr(CONV3D)
-        wgrad[(c * kd + td) * taps + tap] = static_cast<ToType<DW>>(sum);
+        wgrad[(c * gridDim.y + td) * taps + tap] = static_cast<ToType<DW>>(sum);
     else
         wgrad[c * taps + tap] = static_cast<ToType<DW>>(sum);
 }
 
-// Waves splitting a block's partitions, at the most a 1024-thread group can carry.
+// Waves splitting the partition axis above, at the most a 1024-thread group can carry. The
+// fold reads partials the main kernel has just evicted from L2, so it is latency-exposed and
+// wants every wave it can get: 16 over 8 is worth 11.4% where the fold owns most of a run.
 constexpr int REDUCE_SLICES = 16;
-constexpr int REDUCE_BLOCK  = REDUCE_SLICES * WAVE_SIZE;
-
-// How the reduce splits each column's partitions across blocks.
-// A column is the WAVE_SIZE dW elements of one depth tap.
-struct ReduceSplit
-{
-    int splits;
-    int chunk;
-};
-
-// Bounds on the blocks a column splits into.
-//
-// At most ⌈partitions / REDUCE_MIN_CHUNK⌉, and no more blocks than keep the launch within
-// REDUCE_MAX_BLOCKS blocks, because each block's release writes back its XCD's L2.
-constexpr int REDUCE_MIN_CHUNK  = 256;
-constexpr int REDUCE_MAX_BLOCKS = 72;
-
-// HIPCONV_DW_REDUCE_SPLITS=<n> pins n blocks per column, at most one per partition.
-inline int reduce_split_pin()
-{
-    static const int pin = [] {
-        const char* v = std::getenv("HIPCONV_DW_REDUCE_SPLITS");
-        return v ? std::atoi(v) : 0;
-    }();
-    return pin;
-}
-
-inline ReduceSplit reduce_split(int dw_elems, int partitions, int kd)
-{
-    const int columns   = divup(dw_elems, WAVE_SIZE) * kd;
-    const int by_chunk  = divup(partitions, REDUCE_MIN_CHUNK);
-    const int by_blocks = maximum(1, REDUCE_MAX_BLOCKS / columns);
-    int splits          = minimum(by_chunk, by_blocks);
-    if(reduce_split_pin() > 0)
-        splits = reduce_split_pin();
-    splits          = maximum(1, minimum(minimum(splits, partitions), 65535));
-    const int chunk = divup(partitions, splits);
-    return {divup(partitions, chunk), chunk};
-}
-
-// Split of the partials that the conv pass on `grid` writes; the partition count is a multiple
-// of kd.
-inline ReduceSplit reduce_split(const ConvParams& par, const dim3& grid)
-{
-    const int kd = DepthParams::of(par).kd;
-    return reduce_split(
-        static_cast<int>(dw_tap_elems(par)), static_cast<int>(partition_count(grid) / kd), kd);
-}
-
-// One workgroup per WAVE_SIZE elements of a dW slice; y indexes the depth tap, z the split.
-inline dim3 reduce_grid(const ConvParams& par, const ReduceSplit& split)
-{
-    const size_t blocks = divup(static_cast<size_t>(dw_tap_elems(par)), size_t{WAVE_SIZE});
-    return dim3(static_cast<unsigned>(blocks), DepthParams::of(par).kd, split.splits);
-}
-
-// Call `f.template operator()<U>()` with the reads in flight per lane that the reduce uses for
-// `split`.
-//
-// launch_impl and kernel_handles call it so that they agree.
-template <class F>
-void with_reduce_loads(const ReduceSplit& split, F&& f)
-{
-    if(split.chunk >= REDUCE_LOADS_DEEP * REDUCE_SLICES)
-        f.template operator()<REDUCE_LOADS_DEEP>();
-    else
-        f.template operator()<REDUCE_LOADS>();
-}
 
 // Without the bound the compiler sizes registers for a 1024-thread group and caps
 // this kernel at 128 VGPRs, which spills the 9x9 and 11x11 accumulators to scratch.
@@ -1208,152 +1004,15 @@ __global__ __launch_bounds__(cfg.threads()) void conv2d_depthwise_wgrad_hankel_n
     int fx,
     int py,
     int px,
-    DepthParams dp,
-    unsigned* __restrict__ reduce_counters)
+    DepthParams dp)
 {
-    conv2d_depthwise_wgrad_hankel_nhwc_impl<cfg, DT, PARTITIONED, DW, CONV3D>(
-        input, delta, wgrad, N, C, hi, wi, ho, wo, fy, fx, py, px, dp, reduce_counters);
-}
-
-inline LaunchParams launch_params(const Config& cfg, const ConvParams& par, int cu_count)
-{
-    LaunchParams launch;
-    launch.grid       = launch_grid_for(cfg, par, cu_count);
-    launch.block_size = dim3(cfg.threads(), 1, 1);
-    return launch;
-}
-
-// Whether the conv pass writes fp32 partials that a reduce pass sums; launch_impl,
-// get_workspace_size, is_valid_config and the launch cost share this condition.
-inline bool partitioned(const ConvParams& par, const dim3& grid)
-{
-    return par.dims == 3 || partition_count(grid) > 1;
-}
-
-// The conv pass and, when partitioned (more than one partition, or a conv3d), the reduce pass.
-//
-// A unit is one (dY plane, row chunk) at one depth tap. It stages its rows and stage_depth - 1
-// rows past them; a unit whose tap reads depth padding loads nothing. Each row issues
-// q_tiles × divup(kh, TAPS) × divup(kw, TAPS) batched 4×4×4 MFMAs per wave.
-//
-// A load of a row past the chunk, a dY load on a row that brings no new dY row, and a load
-// outside X or dY get an out-of-range offset and read nothing.
-//
-// `conv_resources` and `reduce_resources` are the conv and reduce kernels' compiled registers and
-// LDS.
-inline LaunchCost launch_cost(const Config& cfg,
-                              const ConvParams& par,
-                              int cu_count,
-                              const KernelResources* conv_resources,
-                              const KernelResources* reduce_resources)
-{
-    const DepthParams dp  = DepthParams::of(par);
-    const dim3 work       = grid_for(cfg, par);
-    const LaunchParams lp = launch_params(cfg, par, cu_count);
-    const dim3 grid       = lp.grid;
-    const int chunks      = divup(par.h, cfg.rows_per_chunk);
-    const int live_planes = live_depth_taps(dp);
-    const double units    = static_cast<double>(work.x) * work.y * par.n * live_planes;
-    const double rows     = units * par.h;
-
-    // dY rows each chunk loads inside dY: the ring prologue's, then one row per `stride` input
-    // rows.
-    const int s       = cfg.stride;
-    const int ring    = cfg.delta_ring();
-    double delta_rows = 0;
-    const auto in_dy  = [&](int p) { return p >= 0 && p < par.p; };
-    for(int c = 0; c < chunks; ++c)
+    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_4x4x4f16) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_4x4x4bf16_1k) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_raw_ptr_buffer_load_lds) &&
+       __builtin_amdgcn_is_invocable(__builtin_amdgcn_ds_read_tr16_b64_v4i16))
     {
-        const int y0 = c * cfg.rows_per_chunk;
-        const int y1 = std::min(par.h, y0 + cfg.rows_per_chunk);
-        for(int i = 0; i < cfg.delta_prologue(); ++i)
-            delta_rows += in_dy((y0 + par.pad_h) / s - ring + 1 + i);
-        for(int y = y0; y < y1; ++y)
-            delta_rows += (y + par.pad_h) % s == 0 && in_dy((y + par.pad_h) / s);
-    }
-    // In-bounds columns summed over the column blocks: a block's input window spans
-    // stride × real_cols() columns.
-    const int in_span = s * cfg.real_cols();
-    double input_cols = 0;
-    double delta_cols = 0;
-    for(unsigned b = 0; b < work.y; ++b)
-    {
-        const int q0 = static_cast<int>(b) * cfg.block_q();
-        const int x0 = s * q0 - par.pad_w;
-        input_cols += overlap(x0, in_span, par.w);
-        delta_cols += std::max(0, std::min(par.q, q0 + cfg.block_q()) - q0);
-    }
-    const double plane_bytes =
-        static_cast<double>(par.n) * live_planes * par.c * sizeof_data_type(par.input_type);
-
-    const double mfmas = mfmas_per_product(cfg.is_tf32()) * rows * WAVES_C * cfg.q_tiles *
-                         divup(cfg.kh, TAPS) * divup(cfg.kw, TAPS);
-
-    PassCost conv      = conv_pass(lp, conv_resources, cu_count);
-    conv.tasks         = static_cast<std::uint64_t>(work.x) * work.y * work.z;
-    conv.matrix_flops  = mfmas * MFMA_4X4X4_BATCH16.flops;
-    conv.matrix_cycles = mfmas * MFMA_4X4X4_BATCH16.cycles;
-    conv.bytes_read    = plane_bytes * (par.h * input_cols + delta_rows * delta_cols);
-
-    const double dw_elems = static_cast<double>(dw_tap_elems(par));
-    const double dw_bytes = dw_elems * dp.kd * sizeof_data_type(par.weight_grad_type);
-    LaunchCost cost;
-    if(!partitioned(par, grid))
-    {
-        conv.bytes_written = dw_bytes;
-        cost.add(conv);
-        return cost;
-    }
-    // The workspace: the partials, then the arrival counters, at most 1/128 of the partials' bytes.
-    //
-    // The counters count as written, although the conv pass zeroes them only when the reduce
-    // splits.
-    const double partial_bytes = static_cast<double>(
-        partials_bytes(par, grid) +
-        reduce_counter_count(static_cast<int>(dw_elems), dp.kd) * sizeof(unsigned));
-    conv.bytes_written = partial_bytes;
-    cost.add(conv);
-    const ReduceSplit split        = reduce_split(par, grid);
-    const dim3 rgrid               = reduce_grid(par, split);
-    const std::uint32_t reduce_wgs = rgrid.x * rgrid.y * rgrid.z;
-    cost.add({.kind  = "reduce",
-              .grid  = reduce_wgs,
-              .block = REDUCE_BLOCK,
-              .tasks = reduce_wgs,
-              .waves_per_simd =
-                  resident_waves_per_simd(compiled_waves_per_simd(reduce_resources, REDUCE_BLOCK),
-                                          reduce_wgs,
-                                          REDUCE_BLOCK,
-                                          cu_count),
-              // The kd taps divide the partitions evenly, and summing p partials takes p - 1 adds.
-              .other_flops   = (static_cast<double>(partition_count(grid)) - dp.kd) * dw_elems,
-              .bytes_read    = partial_bytes,
-              .bytes_written = dw_bytes});
-    return cost;
-}
-
-// Call `f.template operator()<DT, DW>()` for the input and dW types that `par` selects: a 4-byte
-// config instantiates only tf32, a 2-byte one only fp16 and bf16.
-//
-// launch_impl and kernel_handles both choose through it, so that the handle is of the kernel that
-// launches.
-template <Config cfg, class F>
-void dispatch_types(const ConvParams& par, F&& f)
-{
-    if constexpr(cfg.elem_bytes == 4)
-    {
-        f.template operator()<DataType::tf32, DataType::fp32>();
-    }
-    else
-    {
-        // is_applicable admits dW in fp32 or in the input's own type, nothing else.
-        const bool narrow_dw = par.weight_grad_type != DataType::fp32;
-        if(par.input_type == DataType::bf16)
-            narrow_dw ? f.template operator()<DataType::bf16, DataType::bf16>()
-                      : f.template operator()<DataType::bf16, DataType::fp32>();
-        else
-            narrow_dw ? f.template operator()<DataType::fp16, DataType::fp16>()
-                      : f.template operator()<DataType::fp16, DataType::fp32>();
+        conv2d_depthwise_wgrad_hankel_nhwc_impl<cfg, DT, PARTITIONED, DW, CONV3D>(
+            input, delta, wgrad, N, C, hi, wi, ho, wo, fy, fx, py, px, dp);
     }
 }
 
@@ -1368,15 +1027,8 @@ void launch_impl(const LaunchParams& lp,
                  hipStream_t stream)
 {
     const DepthParams dp = DepthParams::of(par);
-    const int dw_elems   = static_cast<int>(dw_tap_elems(par));
+    const int dw_elems   = par.k * par.kh * par.kw;
     const size_t parts   = partition_count(lp.grid);
-
-    auto* partials = static_cast<float*>(workspace);
-    auto* counters = partials ? reinterpret_cast<unsigned*>(partials + parts * dw_elems) : nullptr;
-    const int per_tap       = (int)(parts / dp.kd);
-    const ReduceSplit split = reduce_split(par, lp.grid);
-    // The main kernel zeroes the arrival counters of a split reduction.
-    unsigned* const zero_counters = split.splits > 1 ? counters : nullptr;
 
     auto typed_launch =
         [&]<DataType DT, bool PARTITIONED, DataType DW, bool CONV3D = false>(ToType<DW>* dst) {
@@ -1395,44 +1047,43 @@ void launch_impl(const LaunchParams& lp,
                                                     par.kw,
                                                     par.pad_h,
                                                     par.pad_w,
-                                                    dp,
-                                                    PARTITIONED ? zero_counters : nullptr);
+                                                    dp);
     };
-    // dW and the partials need no zeroing.
-    //
-    // The kernels store every element the reduce or the caller reads, which also lets the cast to
-    // DW ride on that store.
-    auto reduce = [&]<DataType DW, bool CONV3D>() {
-        auto run = [&]<int U>() {
-            conv2d_depthwise_wgrad_hankel_reduce_cdna4<REDUCE_SLICES, U, DW, CONV3D>
-                <<<reduce_grid(par, split), REDUCE_BLOCK, 0, stream>>>(
-                    static_cast<ToType<DW>*>(out),
-                    partials,
-                    counters,
-                    dw_elems,
-                    per_tap,
-                    split.chunk,
-                    split.splits,
-                    dp.kd,
-                    par.c,
-                    par.kh * par.kw);
-        };
-        with_reduce_loads(split, run);
-    };
+    // No zeroing on either path: every element the reduce or the caller reads was stored
+    // rather than accumulated into, which is also what lets the cast to DW ride on that store.
     auto dispatch = [&]<DataType DT, DataType DW>() {
         // A conv3d always folds through partials, one set per depth tap; squares only.
         if(par.dims == 3)
         {
             if constexpr(cfg.kh == cfg.kw)
             {
+                auto* partials = static_cast<float*>(workspace);
                 typed_launch.template operator()<DT, true, DataType::fp32, true>(partials);
-                reduce.template operator()<DW, true>();
+                conv2d_depthwise_wgrad_hankel_reduce_cdna4<REDUCE_SLICES, DW, true>
+                    <<<dim3(divup(dw_elems, WAVE_SIZE), dp.kd),
+                       REDUCE_SLICES * WAVE_SIZE,
+                       0,
+                       stream>>>(static_cast<ToType<DW>*>(out),
+                                 partials,
+                                 dw_elems,
+                                 (int)(parts / dp.kd),
+                                 par.c,
+                                 par.kh * par.kw);
             }
         }
-        else if(partitioned(par, lp.grid))
+        else if(parts > 1)
         {
+            auto* partials = static_cast<float*>(workspace);
             typed_launch.template operator()<DT, /*PARTITIONED=*/true, DataType::fp32>(partials);
-            reduce.template operator()<DW, false>();
+
+            conv2d_depthwise_wgrad_hankel_reduce_cdna4<REDUCE_SLICES, DW, false>
+                <<<divup(dw_elems, WAVE_SIZE), REDUCE_SLICES * WAVE_SIZE, 0, stream>>>(
+                    static_cast<ToType<DW>*>(out),
+                    partials,
+                    dw_elems,
+                    (int)parts,
+                    par.c,
+                    par.kh * par.kw);
         }
         else
         {
@@ -1440,96 +1091,22 @@ void launch_impl(const LaunchParams& lp,
                 static_cast<ToType<DW>*>(out));
         }
     };
-    dispatch_types<cfg>(par, dispatch);
-}
-
-// The conv kernel launch_impl<cfg> launches on `par` and `dev`, and the reduce kernel that follows
-// it on the conv3d and partitioned-2D paths.
-template <Config cfg>
-KernelHandles kernel_handles(const Device& dev, const ConvParams& par)
-{
-    KernelHandles handles;
-    const dim3 grid         = launch_grid_for(cfg, par, dev.cu_count);
-    const ReduceSplit split = reduce_split(par, grid);
-    auto select             = [&]<DataType DT, DataType DW>() {
-        auto reduce_handle = [&]<bool CONV3D>() {
-            with_reduce_loads(split, [&]<int U>() {
-                handles.reduce = kernel_handle(
-                    conv2d_depthwise_wgrad_hankel_reduce_cdna4<REDUCE_SLICES, U, DW, CONV3D>);
-            });
-        };
-        if(par.dims == 3)
-        {
-            if constexpr(cfg.kh == cfg.kw)
-            {
-                handles.main = kernel_handle(
-                    conv2d_depthwise_wgrad_hankel_nhwc_cdna4<cfg, DT, true, DataType::fp32, true>);
-                reduce_handle.template operator()<true>();
-            }
-        }
-        else if(partitioned(par, grid))
-        {
-            handles.main = kernel_handle(
-                conv2d_depthwise_wgrad_hankel_nhwc_cdna4<cfg, DT, true, DataType::fp32, false>);
-            reduce_handle.template operator()<false>();
-        }
-        else
-            handles.main =
-                kernel_handle(conv2d_depthwise_wgrad_hankel_nhwc_cdna4<cfg, DT, false, DW, false>);
-    };
-    dispatch_types<cfg>(par, select);
-    return handles;
-}
-
-// What is_valid_config derives from the layer alone, shared by the configs of one ranking.
-class Layer
-{
-public:
-    explicit Layer(const ConvParams& p) : par(p), key(key_for(p)) {}
-
-    // Computed on first use: only a config whose grid falls short of 2 workgroups per CU asks.
-    int most_workgroups()
+    // A 4-byte config instantiates only tf32, a 2-byte one only fp16 and bf16.
+    if constexpr(cfg.elem_bytes == 4)
     {
-        if(most_ < 0)
-            most_ = depthwise_wgrad_hankel::most_workgroups(par, key);
-        return most_;
+        dispatch.template operator()<DataType::tf32, DataType::fp32>();
     }
-
-    const ConvParams& par;
-    const Key key;
-
-private:
-    int most_ = -1;
-};
-
-inline bool is_valid_config(const Config& cfg, const Device& dev, Layer& layer)
-{
-    const ConvParams& par = layer.par;
-    if(!tile_fits(cfg, par, layer.key))
-        return false;
-    if(par.dims == 3 && cfg.kh != cfg.kw)
-        return false;
-    const dim3 work = grid_for(cfg, par);
-    const dim3 grid = launch_grid(work, par, dev.cu_count);
-    if(grid.z > max_grid_z)
-        return false;
-    // The reduction takes dW's element count as an int.
-    if(dw_tap_elems(par) > INT32_MAX)
-        return false;
-    // HIP rejects a grid of 2^32 or more work items in x.
-    if(partitioned(par, grid) &&
-       uint64_t(reduce_grid(par, reduce_split(par, grid)).x) * REDUCE_BLOCK > UINT32_MAX)
-        return false;
-
-    // Of the configs that fit, keep only those whose grid can fill the machine:
-    // configs[] is widest-tile-first, so the first survivor is the widest that does.
-    const int wg = (int)(work.x * work.y * work.z);
-    // Two workgroups per CU, not the four this tile can keep resident: at four the
-    // choice flips one step too early and costs 8% on n32 h32 c128.
-    if(wg >= 2 * dev.cu_count)
-        return true;
-    // No config fills the machine, so the most-split one is the least bad.
-    return wg >= layer.most_workgroups();
+    else
+    {
+        // is_applicable admits dW in fp32 or in the input's own type, nothing else.
+        const bool narrow_dw = par.weight_grad_type != DataType::fp32;
+        if(par.input_type == DataType::bf16)
+            narrow_dw ? dispatch.template operator()<DataType::bf16, DataType::bf16>()
+                      : dispatch.template operator()<DataType::bf16, DataType::fp32>();
+        else
+            narrow_dw ? dispatch.template operator()<DataType::fp16, DataType::fp16>()
+                      : dispatch.template operator()<DataType::fp16, DataType::fp32>();
+    }
 }
 
 class Depthwise_Wgrad_Hankel_ConvKernel : public DepthwiseConvKernel
@@ -1541,9 +1118,7 @@ public:
     {
     }
 
-    static constexpr std::string_view FAMILY = "depthwise_wgrad_hankel";
-
-    std::string_view name() const override { return FAMILY; }
+    std::string_view name() const override { return "depthwise_wgrad_hankel"; }
 
     KVDescriptor config_descriptor() const override { return ConfigMatcher(cfg_); }
 
@@ -1595,51 +1170,57 @@ public:
 
     bool is_valid_config(const Device& dev, const ConvParams& par) const override
     {
-        Layer layer(par);
-        return depthwise_wgrad_hankel::is_valid_config(cfg_, dev, layer);
-    }
+        if(!tile_fits(cfg_, par))
+            return false;
+        if(par.dims == 3 && cfg_.kh != cfg_.kw)
+            return false;
+        const dim3 grid = launch_grid_for(cfg_, par, dev.cu_count);
+        if(grid.z > max_grid_z)
+            return false;
+        // The reduction takes dW's element count as an int.
+        const int64_t dw_elems = int64_t(par.k) * par.kh * par.kw;
+        if(dw_elems > INT32_MAX)
+            return false;
+        // HIP rejects a grid of 2^32 or more work items in x.
+        const bool reduces = par.dims == 3 || partition_count(grid) > 1;
+        if(reduces &&
+           (dw_elems + WAVE_SIZE - 1) / WAVE_SIZE * REDUCE_SLICES * WAVE_SIZE > UINT32_MAX)
+            return false;
 
-    void append_valid_configs(const Device& dev,
-                              const ConvParams& par,
-                              std::span<ConvKernel* const> candidates,
-                              std::vector<ScoredKernel>& valid) const override
-    {
-        Layer layer(par);
-        for(ConvKernel* kernel : candidates)
-        {
-            const auto& k = static_cast<const Depthwise_Wgrad_Hankel_ConvKernel&>(*kernel);
-            if(depthwise_wgrad_hankel::is_valid_config(k.cfg_, dev, layer))
-                valid.push_back({kernel, PREDICTED_TIME_UNAVAILABLE});
-        }
+        // Of the configs that fit, keep only those whose grid can fill the machine:
+        // configs[] is widest-tile-first, so the first survivor is the widest that does.
+        const int wg = workgroups(cfg_, par);
+        // Two workgroups per CU, not the four this tile can keep resident: at four the
+        // choice flips one step too early and costs 8% on n32 h32 c128.
+        if(wg >= 2 * dev.cu_count)
+            return true;
+        // No config fills the machine, so the most-split one is the least bad.
+        return wg >= most_workgroups(par);
     }
 
     LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
     {
-        return launch_params(cfg_, par, dev.cu_count);
+        LaunchParams launch;
+        launch.grid       = launch_grid_for(cfg_, par, dev.cu_count);
+        launch.block_size = dim3(cfg_.threads(), 1, 1);
+        return launch;
     }
 
-    ReductionShape get_reduction_shape(const Device& dev, const ConvParams& par) const override
+    // Supplies the blocked accumulation depth; the default would use all N*P*Q products.
+    void
+    get_tolerance(const Device& dev, const ConvParams& par, float& atol, float& rtol) const override
     {
-        return depthwise_wgrad_hankel::reduction_shape(cfg_, par, dev.cu_count);
+        get_mixed_precision_tolerance(par, accumulation_depth(cfg_, par, dev.cu_count), atol, rtol);
     }
 
     // One slot per partition, so this grows with the grid; a lone conv2d partition stores
     // straight into the caller's dW and needs none.
     size_t get_workspace_size(const Device& dev, const ConvParams& par) const override
     {
-        const dim3 grid = get_launch_params(dev, par).grid;
-        if(!partitioned(par, grid))
+        const size_t parts = partition_count(get_launch_params(dev, par).grid);
+        if(parts <= 1 && par.dims != 3)
             return 0;
-        return partials_bytes(par, grid) +
-               reduce_counter_count(static_cast<int>(dw_tap_elems(par)), DepthParams::of(par).kd) *
-                   sizeof(unsigned);
-    }
-
-    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
-    {
-        const KernelHandles kernels = launched_kernels(dev, par);
-        return launch_cost(
-            cfg_, par, dev.cu_count, resources_of(kernels.main), resources_of(kernels.reduce));
+        return parts * par.k * par.kh * par.kw * sizeof(float);
     }
 
 private:

@@ -255,12 +255,6 @@ For more information, see :doc:`Logging and debugging <../how-to/debug-log>`.
       - | 0: Disable
         | 1: Enable
 
-    * - | ``MIOPEN_ENABLE_HIPCONV_FAST``
-        | Enables hipconv's fast-convolution (Cook-Toom) kernels in ConvHipConv for fp16 forward
-        | convolution on gfx1250. Their error bound is looser than that of direct convolution.
-      - | 0: Disable (default)
-        | 1: Enable
-
     * - | ``MIOPEN_DEBUG_CONV_IMMED_FALLBACK``
         | Controls immediate fallback for convolution algorithms.
       - | 0: Disable
