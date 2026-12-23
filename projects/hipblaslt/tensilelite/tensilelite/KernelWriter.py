@@ -188,6 +188,10 @@ def moveIntoNoDsSpread(module):
   module.add(noDsSpread)
 
 
+# (NTA, NTB) of the AdaptiveGemmNTAB loop bodies, in emission order.
+ADAPTIVE_NTAB_BODIES = ((0, 0), (0, 4), (4, 0))
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -7165,7 +7169,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         originalThA = tensorParametersA["TemporalHint"]
         originalThB = tensorParametersB["TemporalHint"]
 
-      ntCombos = [[0, 0], [0, 4], [4, 0]]
+      ntCombos = ADAPTIVE_NTAB_BODIES
       ntLabels = [Label("LoopBody_NTA{}_NTB{}".format(nta, ntb), "") for nta, ntb in ntCombos]
       ntLabelDone = Label("LoopBody_NTA_NTB_Done", "")
 
@@ -8937,16 +8941,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Region-clone jobs for StinkyTofu RegionClonePass.
       cloneList = []
       if kernel.get("InitCIterWmma", 0) == 1:
-        cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
-                                          startLabel="label_LoopBeginL"))
-        if kernel["ReuseAcrossPersistent"]:
-          # The peeled copy has its own loop label and so needs its own clone job,
-          # but the name must stay "InitCIterWmma": RegionClonePass keys the
-          # rewrite that zeroes the WMMA C source on the name, not the label. A
-          # differently named job still duplicates the region and still emits its
-          # label, while quietly leaving C un-zeroed from the second tile onwards.
-          cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
-                                            startLabel="label_LoopBeginL" + self.RAP_ITERN_SUFFIX))
+        # initC skips its v_mov for every loop body, so each body needs its clone: the
+        # pass matches the label exactly and clones nothing for a name it does not find.
+        suffixes = ["_NTA%s_NTB%s" % body for body in ADAPTIVE_NTAB_BODIES] \
+          if kernel["AdaptiveGemmNTAB"] else [""]
+        for suffix in suffixes:
+          loopBegin = "label_LoopBeginL" + suffix
+          cloneList.append(rocisa.CloneSpec(name="InitCIterWmma", startLabel=loopBegin))
+          if kernel["ReuseAcrossPersistent"]:
+            # The peeled copy has its own loop label and so needs its own clone job,
+            # but the name must stay "InitCIterWmma": RegionClonePass keys the
+            # rewrite that zeroes the WMMA C source on the name, not the label. A
+            # differently named job still duplicates the region and still emits its
+            # label, while quietly leaving C un-zeroed from the second tile onwards.
+            cloneList.append(rocisa.CloneSpec(name="InitCIterWmma",
+                                              startLabel=loopBegin + self.RAP_ITERN_SUFFIX))
       stinky_module_options["CloneList"] = cloneList
       # Prefetch lead before its tensor_load, in WMMA windows. With HalfPLR the loop body holds
       # three TDM stages: measured best ~25 when A is sub-byte and ~30 otherwise on gfx1250
