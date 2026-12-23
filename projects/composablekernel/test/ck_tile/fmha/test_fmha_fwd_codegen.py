@@ -31,6 +31,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     FMHA_FWD_API_HEADER,
     FMHA_FWD_API_INNER_DISPATCH,
     FmhaFwdApiPool,
+    GFX125_D128_SCHED_M128_N256_CONSTRAINT,
     KernelComponentFactoryGfx125,
     KernelContext,
     ProblemContext,
@@ -3324,9 +3325,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for tile in inventory[(hdim, 128)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
-                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN256, M128xN128_o2_hc4, M128xN128_o2, M128xN128_o1, M256xN128_hc4, M256xN128;
+                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN256, M128xN128_o2_hc4, M128xN128_o2, M128xN128_o1 (M256xN128 retired);
                 # D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
-                self.assertEqual(len(tiles), 9 if hdim == 128 else 5)
+                self.assertEqual(len(tiles), 7 if hdim == 128 else 5)
                 for tile in tiles:
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
@@ -5522,9 +5523,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         )
         self.assertEqual(len(gen_fp16_m256), 0)
 
-        # GQA hc4 TDM multicast dispatch: on BF16, R % 4 == 0 with max_cluster >= 4 selects
-        # M128xN256 _hc4 ahead of M256xN128 _hc1; MHA (R=1), R=2, or max_cluster < 4 falls back
-        # cleanly to M256xN128 _hc1.
+        # GQA hc4/hc2 TDM multicast dispatch: M128xN256 _hc4 serves R%4==0 (max_cluster>=4),
+        # R%2==0 (max_cluster>=2, downgraded to hc2 in MakeKargs when max_cluster is 2 or 3),
+        # and aligned MHA (R=1); max_cluster==1 or unaligned MHA falls back to M128xN256 _hc1.
         def selected_m256(max_cluster=16, **kwargs):
             selected_id = dispatch.run(
                 device="gfx1250",
@@ -5572,6 +5573,28 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 256, 4),
         )
+        # Dispatch-constraint check: max_cluster=2 or 3 with R=4/8 routes to _hc4 (actual
+        # MakeKargs downgrade to cluster_size=2 + IsSupportedArgument acceptance is verified by
+        # QrTdmSchedWgpL2AndDualQ.MaxClusterDowngradeR4R8MakeKargsAndIsSupportedArgument).
+        for mc in (2, 3):
+            for hkv in (32, 16):
+                self.assertEqual(
+                    selected_m256(
+                        max_cluster=mc,
+                        num_cus=256,
+                        group=0,
+                        batch=1,
+                        nhead_q=128,
+                        nhead_k=hkv,
+                        seqlen_q=32768,
+                        max_seqlen_q=32768,
+                        seqlen_k=32768,
+                        mask=1,
+                        window_size_left=-1,
+                        window_size_right=0,
+                    ),
+                    ("qr_tdm_sched", 128, 256, 4),
+                )
         # Aligned MHA (R=1) and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_hc4);
         # unaligned MHA (seqlen_q % 512 != 0) and non-cluster devices (max_cluster=1) stay on hc1.
         self.assertEqual(
@@ -6008,6 +6031,18 @@ int main() {
                     check=True,
                 )
                 subprocess.run([str(probe_bin)], check=True)
+
+
+
+
+class TestD128AsmTileRetirementAndCrossovers(unittest.TestCase):
+    def test_d128_m256_retired_and_m128_crossovers_pinned(self):
+        tiles = KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES[(128, 128)]
+        self.assertFalse(any(t.F_bm0 == 256 for t in tiles))
+        c_str = str(GFX125_D128_SCHED_M128_N256_CONSTRAINT)
+        for token in ("16384", "4096", "2048", "8192", "6144", "12) * num_cus"):
+            self.assertIn(token, c_str)
+        self.assertNotIn("num_cus >= 256 &&", c_str.split("mask_top_left")[1])
 
 
 if __name__ == "__main__":

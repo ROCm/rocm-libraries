@@ -14,6 +14,7 @@
 #
 # Usage: cmake -DTEST_BINARY=<exe> -DLLVM_OBJDUMP=<llvm-objdump> -DLLVM_READELF=<llvm-readelf>
 #              [-DEXPECTED_MIN_KERNELS=<n>] [-DEXPECTED_MIN_D128_512_KERNELS=<n>]
+#              [-DEXPECTED_MIN_M128N256_ASM_KERNELS=<n>] [-DEXPECTED_MIN_M128N128_ASM_KERNELS=<n>]
 #              [-DDELETE_ON_FAILURE=ON] -DWORK_DIR=<dir>
 #              -P check_qr_tdm_sched_resources.cmake
 
@@ -28,6 +29,12 @@ if(NOT DEFINED EXPECTED_MIN_KERNELS OR "${EXPECTED_MIN_KERNELS}" STREQUAL "")
 endif()
 if(NOT DEFINED EXPECTED_MIN_D128_512_KERNELS OR "${EXPECTED_MIN_D128_512_KERNELS}" STREQUAL "")
     set(EXPECTED_MIN_D128_512_KERNELS 0)
+endif()
+if(NOT DEFINED EXPECTED_MIN_M128N256_ASM_KERNELS OR "${EXPECTED_MIN_M128N256_ASM_KERNELS}" STREQUAL "")
+    set(EXPECTED_MIN_M128N256_ASM_KERNELS 0)
+endif()
+if(NOT DEFINED EXPECTED_MIN_M128N128_ASM_KERNELS OR "${EXPECTED_MIN_M128N128_ASM_KERNELS}" STREQUAL "")
+    set(EXPECTED_MIN_M128N128_ASM_KERNELS 0)
 endif()
 
 macro(_fail_resource_check msg)
@@ -196,6 +203,8 @@ foreach(co ${code_objects})
         set(has_csig FALSE)
         set(has_cwait FALSE)
         set(has_entry_wsm0 FALSE)
+        set(has_exit_msb_reset FALSE)
+        set(prev_dline "")
         set(has_wmma_bf16 FALSE)
         set(has_wmma_f16 FALSE)
         set(has_cvt_bf16 FALSE)
@@ -204,8 +213,12 @@ foreach(co ${code_objects})
             if(endpgm_idx EQUAL -1)
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "s_mov_b32[ \t]+s74,[ \t]+0x76543210")
                     set(asm_start_idx ${idx})
-                elseif(NOT asm_start_idx EQUAL -1 AND dline MATCHES "s_set_vgpr_msb[ \t]+(0x)?0([^0-9a-fA-F]|$)")
+                elseif(NOT asm_start_idx EQUAL -1 AND asm_end_idx EQUAL -1 AND
+                       dline MATCHES "s_mov_b32[ \t]+s74,[ \t]+0x7654321f")
                     set(asm_end_idx ${idx})
+                    if(prev_dline MATCHES "s_set_vgpr_msb[ \t]+(0x)?0([^0-9a-fA-F]|$)")
+                        set(has_exit_msb_reset TRUE)
+                    endif()
                 endif()
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "HW_REG_WAVE_SCHED_MODE.*,[ \t]*0([^0-9]|$)")
                     set(has_entry_wsm0 TRUE)
@@ -233,19 +246,22 @@ foreach(co ${code_objects})
                         set(has_cvt_f16 TRUE)
                     endif()
                 endif()
-                if(NOT asm_start_idx EQUAL -1 AND dline MATCHES "[ \t]s_endpgm([ \t]|$)")
+                if(NOT asm_start_idx EQUAL -1 AND
+                   (dline MATCHES "[ \t]s_endpgm([ \t]|$)" OR
+                    dline MATCHES "s_mov_b32[ \t]+s(74|82),[ \t]+0x7654322e"))
                     set(endpgm_idx ${idx})
                 endif()
             endif()
+            set(prev_dline "${dline}")
             math(EXPR idx "${idx} + 1")
         endforeach()
         if(asm_start_idx LESS 0 OR asm_end_idx LESS 0 OR endpgm_idx LESS 0)
             list(APPEND failures
                  "M128xN256 ASM markers missing (start=${asm_start_idx}, end=${asm_end_idx}, endpgm=${endpgm_idx}) in ${asm_kname}")
         else()
-            if(NOT has_entry_wsm0 OR NOT has_tdm_load)
+            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_exit_msb_reset)
                 list(APPEND failures
-                     "M128xN256 ASM missing entry-WSM0/TDM ops (wsm0=${has_entry_wsm0}, tdm=${has_tdm_load}) in ${asm_kname}")
+                     "M128xN256 ASM missing entry-WSM0/TDM/exit-msb0 ops (wsm0=${has_entry_wsm0}, tdm=${has_tdm_load}, exit_msb0=${has_exit_msb_reset}) in ${asm_kname}")
             endif()
             if(is_hc4 AND (NOT has_csig OR NOT has_cwait))
                 list(APPEND failures
@@ -322,6 +338,8 @@ foreach(co ${code_objects})
         set(has_csig FALSE)
         set(has_cwait FALSE)
         set(has_entry_wsm0 FALSE)
+        set(has_exit_msb_reset FALSE)
+        set(prev_dline "")
         set(has_wmma_bf16 FALSE)
         set(has_wmma_f16 FALSE)
         set(has_cvt_bf16 FALSE)
@@ -330,8 +348,12 @@ foreach(co ${code_objects})
             if(endpgm_idx EQUAL -1)
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "s_mov_b32[ \t]+s82,[ \t]+0x76543210")
                     set(asm_start_idx ${idx})
-                elseif(NOT asm_start_idx EQUAL -1 AND dline MATCHES "s_set_vgpr_msb[ \t]+(0x)?0([^0-9a-fA-F]|$)")
+                elseif(NOT asm_start_idx EQUAL -1 AND asm_end_idx EQUAL -1 AND
+                       dline MATCHES "s_mov_b32[ \t]+s82,[ \t]+0x7654321f")
                     set(asm_end_idx ${idx})
+                    if(prev_dline MATCHES "s_set_vgpr_msb[ \t]+(0x)?0([^0-9a-fA-F]|$)")
+                        set(has_exit_msb_reset TRUE)
+                    endif()
                 endif()
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "HW_REG_WAVE_SCHED_MODE.*,[ \t]*0([^0-9]|$)")
                     set(has_entry_wsm0 TRUE)
@@ -362,19 +384,22 @@ foreach(co ${code_objects})
                         set(has_cvt_f16 TRUE)
                     endif()
                 endif()
-                if(NOT asm_start_idx EQUAL -1 AND dline MATCHES "[ \t]s_endpgm([ \t]|$)")
+                if(NOT asm_start_idx EQUAL -1 AND
+                   (dline MATCHES "[ \t]s_endpgm([ \t]|$)" OR
+                    dline MATCHES "s_mov_b32[ \t]+s(74|82),[ \t]+0x7654322e"))
                     set(endpgm_idx ${idx})
                 endif()
             endif()
+            set(prev_dline "${dline}")
             math(EXPR idx "${idx} + 1")
         endforeach()
         if(asm_start_idx LESS 0 OR asm_end_idx LESS 0 OR endpgm_idx LESS 0)
             list(APPEND failures
                  "M128xN128 ASM markers missing (start=${asm_start_idx}, end=${asm_end_idx}, endpgm=${endpgm_idx}) in ${asm_kname}")
         else()
-            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_tdm_store)
+            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_tdm_store OR NOT has_exit_msb_reset)
                 list(APPEND failures
-                     "M128xN128 ASM missing entry-WSM0/TDM ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}) in ${asm_kname}")
+                     "M128xN128 ASM missing entry-WSM0/TDM/exit-msb0 ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}, exit_msb0=${has_exit_msb_reset}) in ${asm_kname}")
             endif()
             if(is_hc4 AND (NOT has_csig OR NOT has_cwait))
                 list(APPEND failures
@@ -427,6 +452,16 @@ if(num_d128_512_kernels LESS EXPECTED_MIN_D128_512_KERNELS)
     _fail_resource_check(
         "expected at least ${EXPECTED_MIN_D128_512_KERNELS} D128 {256,128,64}x128 512-VGPR "
         "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_d128_512_kernels}")
+endif()
+if(num_m128n256_asm_kernels LESS EXPECTED_MIN_M128N256_ASM_KERNELS)
+    _fail_resource_check(
+        "expected at least ${EXPECTED_MIN_M128N256_ASM_KERNELS} D128 M128xN256 occ=1 ASM "
+        "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_m128n256_asm_kernels}")
+endif()
+if(num_m128n128_asm_kernels LESS EXPECTED_MIN_M128N128_ASM_KERNELS)
+    _fail_resource_check(
+        "expected at least ${EXPECTED_MIN_M128N128_ASM_KERNELS} D128 M128xN128 occ=2 ASM "
+        "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_m128n128_asm_kernels}")
 endif()
 if(failures)
     string(REPLACE ";" "\n" failures "${failures}")

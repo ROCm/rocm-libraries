@@ -6088,8 +6088,8 @@ TEST(FmhaBatchPrefillKvLoadMode, SinglePageAlwaysGlobalLoad)
 }
 
 // ============================================================================
-// Targeted gfx1250 D128 M256 qr_tdm_sched head-cluster (hc4 TDM multicast) and
-// Causal/SWA UseM256UnifiedUnroll3 GPU verification (BF16/FP16).
+// Targeted gfx1250 D128 M128xN256 hybrid inline-ASM qr_tdm_sched head-cluster
+// (hc4/hc2 TDM multicast and hc1 fallback) GPU verification (BF16/FP16).
 // ============================================================================
 namespace {
 
@@ -6482,14 +6482,14 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
 
 } // namespace
 
-TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
+TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
 {
     if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
         if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "gfx1250 D128 M256 qr_tdm_sched hc4 test requires gfx125x";
+            GTEST_SKIP() << "gfx1250 D128 M128xN256 qr_tdm_sched hc4 test requires gfx125x";
         EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
-            << "gfx1250 runtime must report cluster size >= 4 for M256 hc4";
+            << "gfx1250 runtime must report cluster size >= 4 for M128xN256 hc4";
 
         const std::vector<M256Hc4TestCase> cases = {
             // GQA R=4 and R=8 dense (odd & even K, with/without LSE) -> _hc4.
@@ -6515,7 +6515,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              -1,
              true,
              true},
-            // Causal Top-Left R=4 (exercises UseM256UnifiedUnroll3 & FP16+LSE split loop) -> _hc4.
+            // Causal Top-Left R=4 (exercises M128xN256 ASM double-Q & cluster sync) -> _hc4.
             {"BatchCausalTopLeftR4NoLse",
              false,
              4,
@@ -6574,8 +6574,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              0,
              true,
              true},
-            // Unaligned SWA window (16450 % 128 == 66) exercising peel_left_3 across non-tile-
-            // aligned left boundaries on M256 _hc4.
+            // Unaligned SWA window (16450 % 256 == 66) exercising non-tile-aligned left
+            // boundaries on M128xN256 ASM _hc4.
             {"BatchSwaUnalignedWindowR4NoLse",
              false,
              4,
@@ -6587,8 +6587,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              0,
              false,
              true},
-            // Group-mode varlen dense R=8 exercising num_total_loop = 1, 1, 2, 3, 4, 5, 9, 1000
-            // inside a single _hc4 cluster launch.
+            // Group-mode varlen dense R=8 exercising num_total_loop (kN=256) =
+            // 1, 1, 1, 2, 2, 3, 5, 500 inside a single _hc4 cluster launch.
             {"GroupDenseVarlenLoopsR8Lse",
              true,
              8,
@@ -6640,6 +6640,54 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              -1,
              0,
              true,
+             true},
+            // Unmasked MHA (R=1) group-mode Dense and unaligned-Q (seqlen_q % 1024 != 0)
+            // batch-mode Dense stay on unclustered hc1 M128xN256 ASM (_o1_qr_tdm_sched),
+            // exercising @NOCSYNC blocks and dual-Q Pass-1 reverse_kv traversal with LSE off/on.
+            {"GroupDenseMhaR1Hc1NoLse",
+             true,
+             8,
+             8,
+             {4096, 4352},
+             {16384, 16385},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             false,
+             false},
+            {"GroupDenseMhaR1Hc1Lse",
+             true,
+             8,
+             8,
+             {4096, 4352},
+             {16385, 16384},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             false},
+            {"BatchDenseMhaR1UnalignedQHc1NoLse",
+             false,
+             8,
+             8,
+             {8448},
+             {16385},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             false,
+             false},
+            {"BatchDenseMhaR1UnalignedQHc1BshdLse",
+             false,
+             8,
+             8,
+             {8448},
+             {16384},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             false,
              true},
             // MHA (R=1) SWA and odd-K causal stay unclustered (_o1_qr_tdm_sched), while aligned
             // R=1 causal and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_o1_hc4_).
@@ -6697,7 +6745,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
     }
     else
     {
-        GTEST_SKIP() << "D128 M256 qr_tdm_sched hc4 test is bf16/fp16 only";
+        GTEST_SKIP() << "D128 M128xN256 ASM qr_tdm_sched hc4 test is bf16/fp16 only";
     }
 }
 

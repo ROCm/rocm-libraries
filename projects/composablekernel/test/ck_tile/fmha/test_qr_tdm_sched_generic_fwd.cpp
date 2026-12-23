@@ -411,7 +411,7 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96SampledRe
     }
 }
 
-TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
+TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M128N256AsmSampledReference)
 {
     const bool lse    = GetParam();
     constexpr int kD  = 128;
@@ -496,6 +496,11 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         ASSERT_NE(selected_kernel.find(expected_mode_tag), std::string::npos) << selected_kernel;
         ASSERT_NE(selected_kernel.find("_b128x256x32x128x32x128_r4x1x1_"), std::string::npos)
+            << selected_kernel;
+        ASSERT_NE(selected_kernel.find(ck_tile::get_max_cluster_size() >= 2
+                                           ? "_o1_hc4_qr_tdm_sched_"
+                                           : "_o1_qr_tdm_sched_"),
+                  std::string::npos)
             << selected_kernel;
         ASSERT_NE(selected_kernel.find(mask == mask_enum::no_mask ? "_nmask_" : "_mc_"),
                   std::string::npos)
@@ -597,22 +602,21 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
                                                    128u};
         const auto metrics = reference::Compare(seqs, ref, outs, {}, contract);
         EXPECT_TRUE(metrics.passed)
-            << expected_mode_tag << " M256 maxabs=" << metrics.max_abs_error;
+            << expected_mode_tag << " M128xN256 ASM maxabs=" << metrics.max_abs_error;
     };
 
     // 1. Batch top-left causal at Q=K=32768 (1 * 2 * 128 = 256 M256 blocks >= num_cus).
     run_m256_case(false, mask_enum::mask_top_left, {0, 32768}, {0, 32768}, 32768, "_batch_");
     // 2. Group bottom-right causal with Q=[33024, 32768], K=[32768, 32768] (align=-256 on seq 0
-    //    masks all of q_tile=0 rows 0..255, exercising GenericAttentionMask empty-range early exit
-    //    and l==0 O=0/LSE=-inf guard alongside anti-phase LO/HI causal masking).
+    //    masks all of M128 q_tiles 0..1 rows 0..255, exercising GenericAttentionMask empty-range
+    //    early exit and l==0 O=0/LSE=-inf guard on M128xN256 ASM).
     run_m256_case(
         true, mask_enum::mask_bottom_right, {0, 33024, 65792}, {0, 32768, 65536}, 33024, "_group_");
     // 3. Batch unmasked (-m generic NoMask = GenericAttentionMask<false, false>) at Q=32768,
-    //    K=16513 (N=130, R=4 -> UseM256UnifiedUnroll3 on BF16 LSE/NoLSE & FP16 NoLSE, split LO/HI
-    //    on FP16 LSE).
+    //    K=16513 (kN=256 -> N=65 tiles, partial tail K tile, R=2 hc2 on M128xN256 ASM).
     run_m256_case(false, mask_enum::no_mask, {0, 32768}, {0, 16513}, 32768, "_batch_");
     // 4. Group unmasked (-m generic NoMask) with Q=[16384, 16384], K=[16513, 16513] (256 M256
-    //    blocks >= num_cus, N=130, R=4).
+    //    grid blocks >= num_cus, kN=256 -> N=65 tiles, R=2 hc2 on M128xN256 ASM).
     run_m256_case(true, mask_enum::no_mask, {0, 16384, 32768}, {0, 16513, 33026}, 16384, "_group_");
 }
 

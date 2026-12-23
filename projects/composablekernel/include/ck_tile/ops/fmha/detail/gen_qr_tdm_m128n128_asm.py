@@ -398,11 +398,10 @@ def emit_wave_wait_tensorcnt(e: AsmEmitter, wave_id: int, cnt: int, lbl: str) ->
 
 
 def emit_promoted_barrier_signal(e: AsmEmitter, lbl: str) -> None:
-    """Always signal intra-WG -1; also issue Wave-0-only cluster signal -3 on csync tiles (0x80000000 guards 0xFFFFFFFF)."""
+    """Always signal intra-WG -1; on HasClusterSync (hc4), also Wave-0-only cluster signal -3 on csync tiles."""
     e.raw("s_barrier_signal -1")
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
-    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
+    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_WAVE_ID}")
     e.raw(f"s_cbranch_scc1 {lbl}_csig_skip")
     e.raw("s_barrier_signal -3")
@@ -411,11 +410,10 @@ def emit_promoted_barrier_signal(e: AsmEmitter, lbl: str) -> None:
 
 
 def emit_promoted_barrier_wait(e: AsmEmitter, lbl: str) -> None:
-    """Always wait intra-WG -1; also wait cluster -3 on csync tiles."""
+    """Always wait intra-WG -1; on HasClusterSync (hc4), also wait cluster -3 on csync tiles."""
     e.raw("s_barrier_wait -1")
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
-    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
+    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_cbranch_scc1 {lbl}_cwt_skip")
     e.raw("s_barrier_wait -3")
     e.raw(f"{lbl}_cwt_skip:")
@@ -423,16 +421,13 @@ def emit_promoted_barrier_wait(e: AsmEmitter, lbl: str) -> None:
 
 
 def emit_cluster_sync_full_if_enabled(e: AsmEmitter, lbl: str) -> None:
-    """After an intra-WG -1 barrier, execute full cluster barrier -3 whenever S_CSYNC_MASK != 0xFFFFFFFF."""
+    """After an intra-WG -1 barrier, execute full cluster barrier -3 when HasClusterSync is compiled in."""
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_cmp_eq_u32 s{S_CSYNC_MASK}, 0xFFFFFFFF")
-    e.raw(f"s_cbranch_scc1 {lbl}_done")
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
     e.raw(f"s_cbranch_scc0 {lbl}_cwt")
     e.raw("s_barrier_signal -3")
     e.raw(f"{lbl}_cwt:")
     e.raw("s_barrier_wait -3")
-    e.raw(f"{lbl}_done:")
     e.raw("// @CSYNC_END")
 
 
@@ -2197,6 +2192,9 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
 
     e.label(".L_asm_exit")
     e.reset_msb(0x00)
+    # Unique exit sentinel surviving into llvm-objdump disassembly for check_qr_tdm_sched_resources.cmake
+    # so post-ASM high-VGPR leak scanning never slides onto a compiler-emitted s_set_vgpr_msb 0.
+    e.raw("s_mov_b32 s82, 0x7654321f")
     return "\n".join(e.lines)
 
 
@@ -2245,6 +2243,250 @@ def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
     assert n_walu == 0
     assert wmma_to_exp == 0 and exp_to_exp == 0
 
+
+def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
+    tok = tok.strip().rstrip(",")
+    m = re.match(r"^v\[(\d+):(\d+)\]$", tok)
+    if m:
+        lo, hi = int(m.group(1)), int(m.group(2))
+        return [bank * 256 + r for r in range(lo, hi + 1)]
+    m = re.match(r"^v(\d+)$", tok)
+    if m:
+        return [bank * 256 + int(m.group(1))]
+    return []
+
+
+def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
+    """Full-CFG fixpoint RAW/WAR issue-cycle audit across all WAVE_SCHED_MODE=2 regions.
+
+    - Splits basic blocks both at labels and immediately after every branch instruction so
+      taken mid-block branches are never credited with skipped instructions.
+    - Propagates minimum issue-cycle ages per (physical_vgpr, op_kind) across the full CFG
+      to a fixpoint (catching hazards across arbitrarily many short/empty middle blocks).
+    - Clears tracked state ONLY on s_wait_alu or WSM=0 (NOT on s_barrier_wait).
+    - Fails on any observed WSM=2 RAW/WAR dependency kind missing from min_rules.
+    - gfx1250 VALU-pipe issue-cycle model: WMMA=8 (16x16x32 b16), TRANS(exp/rcp/log)=4,
+      VALU/DS=1, SALU/TDM=0 (conservative lower bound; SALU/TDM may co-issue).
+    """
+    raw_items: list[tuple[str, str]] = []
+    for raw in asm_body.splitlines():
+        l = raw.strip()
+        if not l or l.startswith("//") or l.startswith("@"):
+            continue
+        if l.endswith(":"):
+            raw_items.append(("LBL", l[:-1]))
+        else:
+            raw_items.append(("INS", l))
+
+    # Build basic blocks split at EVERY label AND immediately after EVERY branch instruction.
+    blocks: dict[str, list[str]] = {}
+    block_order: list[str] = []
+    cur_lbl = "__entry__"
+    cur: list[str] = []
+    anon_id = 0
+
+    def flush_block() -> None:
+        nonlocal cur
+        blocks[cur_lbl] = cur
+        block_order.append(cur_lbl)
+        cur = []
+
+    for tag, val in raw_items:
+        if tag == "LBL":
+            if cur or cur_lbl not in blocks:
+                flush_block()
+            cur_lbl = val
+            if cur_lbl in blocks:
+                raise AssertionError(f"Duplicate label in M128xN128 ASM: {cur_lbl}")
+        else:
+            cur.append(val)
+            if re.match(r"^s_(?:c)?branch", val):
+                flush_block()
+                anon_id += 1
+                cur_lbl = f"__post_br_{anon_id}__"
+    flush_block()
+
+    succs: dict[str, list[str]] = {}
+    for bi, lbl in enumerate(block_order):
+        ins = blocks[lbl]
+        outs: list[str] = []
+        uncond = False
+        if ins:
+            last = ins[-1]
+            m = re.match(r"^s_branch\s+(\.L_\w+)", last)
+            if m:
+                outs.append(m.group(1))
+                uncond = True
+            else:
+                mc = re.match(r"^s_cbranch_\w+\s+(\.L_\w+)", last)
+                if mc:
+                    outs.append(mc.group(1))
+        if not uncond and bi + 1 < len(block_order):
+            outs.append(block_order[bi + 1])
+        succs[lbl] = outs
+
+    def decode_inst(l: str, msb: int):
+        parts = l.split(None, 1)
+        op = parts[0]
+        ops = [x.strip() for x in parts[1].split(",")] if len(parts) > 1 else []
+        b_s0, b_s1, b_s2, b_d = (msb >> 0) & 3, (msb >> 2) & 3, (msb >> 4) & 3, (msb >> 6) & 3
+        if op.startswith("v_wmma_"):
+            return (
+                "WMMA", 8,
+                _parse_vregs_for_audit(ops[0], b_d),
+                _parse_vregs_for_audit(ops[1], b_s0) + _parse_vregs_for_audit(ops[2], b_s1),
+                _parse_vregs_for_audit(ops[3], b_s2),
+            )
+        if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32"):
+            return ("TRANS", 4, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+        if op.startswith("v_"):
+            if op == "v_readfirstlane_b32":
+                return ("VALU", 1, [], _parse_vregs_for_audit(ops[1], b_s0), [])
+            r: list[int] = []
+            for idx, tok in enumerate(ops[1:]):
+                r.extend(_parse_vregs_for_audit(tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0))
+            return ("VALU", 1, _parse_vregs_for_audit(ops[0], b_d), r, [])
+        if op.startswith("ds_load"):
+            return ("DS", 1, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+        if op.startswith("ds_store"):
+            return ("DS", 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
+        return None
+
+    # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
+    HORIZON = 256
+    # state[b] = (wsm, msb, w_ages, r_ages) where ages maps (vr, kind) -> min issue-cycle age
+    in_state: dict[str, tuple[int, int, dict[tuple[int, str], int], dict[tuple[int, str], int]]] = {
+        "__entry__": (0, 0, {}, {})
+    }
+    work = ["__entry__"]
+    in_work = {"__entry__"}
+    mins: dict[str, int] = {}
+    worst: dict[str, tuple[str, int, str]] = {}
+
+    def record_min(key: str, dist: int, blk: str, vr: int, line: str) -> None:
+        if key not in mins or dist < mins[key]:
+            mins[key] = dist
+            worst[key] = (blk, vr, line)
+
+    while work:
+        b = work.pop(0)
+        in_work.discard(b)
+        wsm, msb, w_in, r_in = in_state[b]
+        w_ages = dict(w_in)
+        r_ages = dict(r_in)
+        for l in blocks[b]:
+            m = re.match(r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", l)
+            if m:
+                wsm = int(m.group(1))
+                if wsm == 0:
+                    w_ages.clear()
+                    r_ages.clear()
+                continue
+            m = re.match(r"^s_set_vgpr_msb\s+(0x[0-9a-fA-F]+|\d+)", l)
+            if m:
+                msb = int(m.group(1), 0)
+                continue
+            if l.startswith("s_wait_alu"):
+                w_ages.clear()
+                r_ages.clear()
+                continue
+            if wsm != 2:
+                continue
+            info = decode_inst(l, msb)
+            if info is None:
+                continue
+            kind, cost, w, r, r_acc = info
+            for vr in r:
+                for (wvr, wk), age in w_ages.items():
+                    if wvr == vr:
+                        record_min(f"RAW:{wk}->{kind}", age, b, vr, l)
+            for vr in r_acc:
+                for (wvr, wk), age in w_ages.items():
+                    if wvr == vr:
+                        record_min(f"RAW_ACC:{wk}->{kind}", age, b, vr, l)
+            for vr in w:
+                for (rvr, rk), age in r_ages.items():
+                    if rvr == vr:
+                        record_min(f"WAR:{rk}->{kind}", age, b, vr, l)
+            # Advance all ages by cost (pruning beyond HORIZON) and record current op at age=cost.
+            w_ages = {k: v + cost for k, v in w_ages.items() if v + cost < HORIZON}
+            r_ages = {k: v + cost for k, v in r_ages.items() if v + cost < HORIZON}
+            for vr in w:
+                w_ages[(vr, kind)] = cost
+            for vr in r + r_acc:
+                r_ages[(vr, kind)] = cost
+
+        for s in succs[b]:
+            if s not in in_state:
+                in_state[s] = (wsm, msb, dict(w_ages), dict(r_ages))
+                work.append(s)
+                in_work.add(s)
+            else:
+                swsm, smsb, sw, sr = in_state[s]
+                changed = False
+                if wsm == 2 and swsm != 2:
+                    swsm = 2
+                    changed = True
+                for k, v in w_ages.items():
+                    if k not in sw or v < sw[k]:
+                        sw[k] = v
+                        changed = True
+                for k, v in r_ages.items():
+                    if k not in sr or v < sr[k]:
+                        sr[k] = v
+                        changed = True
+                if changed:
+                    in_state[s] = (swsm, smsb, sw, sr)
+                    if s not in in_work:
+                        work.append(s)
+                        in_work.add(s)
+
+    min_rules = {
+        "RAW:WMMA->VALU": 24,
+        "RAW:WMMA->TRANS": 24,
+        "RAW:TRANS->VALU": 8,
+        "RAW:VALU->TRANS": 1,
+        "RAW:VALU->VALU": 1,
+        "RAW:VALU->WMMA": 8,
+        "RAW:DS->WMMA": 16,
+        "RAW:DS->VALU": 1,
+        "RAW_ACC:VALU->WMMA": 16,
+        "RAW_ACC:WMMA->WMMA": 16,
+        "RAW_ACC:TRANS->WMMA": 16,
+        "WAR:WMMA->VALU": 16,
+        "WAR:WMMA->TRANS": 16,
+        "WAR:WMMA->DS": 16,
+        "WAR:WMMA->WMMA": 16,
+        "WAR:VALU->VALU": 1,
+        "WAR:VALU->TRANS": 1,
+        "WAR:VALU->WMMA": 1,
+        "WAR:TRANS->VALU": 1,
+        "WAR:TRANS->WMMA": 8,
+        "WAR:DS->VALU": 1,
+        "WAR:DS->WMMA": 1,
+    }
+    unruled = sorted(k for k in mins if k not in min_rules)
+    if unruled:
+        raise AssertionError(
+            f"M128xN128 WSM=2 unruled hazard kind(s) observed: { {k: (mins[k], worst[k]) for k in unruled} }"
+        )
+    for key, req in min_rules.items():
+        if key in mins and mins[key] < req:
+            raise AssertionError(
+                f"M128xN128 WSM=2 hazard violation {key}: min={mins[key]} < {req} cycles at {worst[key]}"
+            )
+    if not quiet:
+        key_summary = ", ".join(
+            f"{k}={mins[k]}c"
+            for k in (
+                "RAW:WMMA->VALU", "RAW:TRANS->VALU", "RAW:VALU->WMMA",
+                "RAW_ACC:VALU->WMMA", "RAW_ACC:WMMA->WMMA",
+                "WAR:WMMA->VALU", "WAR:WMMA->DS", "WAR:WMMA->WMMA",
+            )
+            if k in mins
+        )
+        print(f"  WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}")
+    return mins
 
 def _uniquify_labels(asm_body: str) -> str:
     out = re.sub(r"(\.L_[A-Za-z0-9_]+)", r"\1_%=", asm_body)
@@ -2351,6 +2593,7 @@ def render_header(
 ) -> str:
     asm_body = build_mainloop_asm(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp)
     _audit_steady(asm_body, ds_mode=ds_mode, quiet=quiet)
+    _audit_wsm2_hazards(asm_body, quiet=quiet)
     asm_body = _uniquify_labels(asm_body)
     macro_lines = _format_macro_body(asm_body)
     vgpr_clob = [f'"v{i}"' for i in range(12, 256)]
@@ -2361,7 +2604,14 @@ def render_header(
     return f"""// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 //
-// AUTO-GENERATED by gen_qr_tdm_m128n128_asm.py (--ds-mode={ds_mode}) -- DO NOT HAND-EDIT
+// AUTO-GENERATED by gen_qr_tdm_m128n128_asm.py -- DO NOT HAND-EDIT
+// Options: --ds-mode={ds_mode} allow_cross_exp={allow_cross_exp}
+//
+// WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; blocks split at
+// labels and branches, state cleared only on s_wait_alu/WSM=0, unruled kinds fail closed):
+//   RAW: WMMA->VALU/TRANS >= 24c, TRANS->VALU >= 8c, VALU->WMMA >= 8c, ACC ->WMMA >= 16c;
+//   WAR: WMMA->VALU/TRANS/DS/WMMA >= 16c, TRANS->WMMA >= 8c
+//   (gfx1250 issue: WMMA=8, TRANS=4, VALU/DS=1).
 
 #pragma once
 
@@ -2373,60 +2623,26 @@ namespace ck_tile {{
 namespace detail {{
 namespace qr_tdm_m128n128_asm {{
 
-inline constexpr std::uint32_t kLdsK0         = {LDS_K0}u;
-inline constexpr std::uint32_t kLdsK1         = {LDS_K1}u;
-inline constexpr std::uint32_t kLdsV0         = {LDS_V0}u;
-inline constexpr std::uint32_t kLdsV1         = {LDS_V1}u;
-inline constexpr std::uint32_t kLdsBridge     = {LDS_BRIDGE}u;
-inline constexpr std::uint32_t kLdsTotalBytes = {LDS_TOTAL}u;
-inline constexpr std::uint32_t kBridgeOTdm    = {BR_O_TDM_G0}u;
-inline constexpr std::uint32_t kBridgeMlOut   = {BR_ML_OUT}u;
+inline constexpr std::uint32_t kKStrideElems   = {K_STRIDE_BYTES // 2}u;
+inline constexpr std::uint32_t kKStrideBytes   = {K_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kKPadInterval   = 5u;
+inline constexpr std::uint32_t kKPadAmount     = 3u;
+inline constexpr std::uint32_t kVPadInterval   = 5u;
+inline constexpr std::uint32_t kVPadAmount     = 7u;
+inline constexpr std::uint32_t kKSlotBytes     = {LDS_K1 - LDS_K0}u;
+inline constexpr std::uint32_t kVSlotBytes     = {LDS_V1 - LDS_V0}u;
+inline constexpr std::uint32_t kLdsK0          = {LDS_K0}u;
+inline constexpr std::uint32_t kLdsK1          = {LDS_K1}u;
+inline constexpr std::uint32_t kLdsV0          = {LDS_V0}u;
+inline constexpr std::uint32_t kLdsV1          = {LDS_V1}u;
+inline constexpr std::uint32_t kLdsBridge      = {LDS_BRIDGE}u;
+inline constexpr std::uint32_t kLdsBridgeBytes = {LDS_TOTAL - LDS_BRIDGE}u;
+inline constexpr std::uint32_t kLdsTotalBytes  = {LDS_TOTAL}u;
+inline constexpr std::uint32_t kBridgeOTdm     = {BR_O_TDM_G0}u;
+inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
 
-// Build a 2D 16-bit (BF16/FP16) gfx125 TDM descriptor into 12 uint32_t words (g0[0..3], g1[0..7]).
-CK_TILE_DEVICE void write_tdm_2d_b16(std::uint32_t* dst,
-                                     std::uint32_t lds_addr,
-                                     std::uint64_t global_addr,
-                                     std::uint32_t tensor_dim0,
-                                     std::uint32_t tensor_dim1,
-                                     std::uint16_t tile_dim0,
-                                     std::uint16_t tile_dim1,
-                                     std::uint64_t row_stride_elems,
-                                     std::uint16_t wg_mask,
-                                     std::uint32_t pad_interval,
-                                     std::uint32_t pad_amount)
-{{
-    // Group 0
-    dst[0] = 1u; // count = 1
-    dst[1] = lds_addr;
-    dst[2] = static_cast<std::uint32_t>(global_addr & 0xFFFFFFFFu);
-    dst[3] = static_cast<std::uint32_t>((global_addr >> 32) & 0x1FFFFFFu) | (2u << 30);
-    // Group 1
-    dst[4] = static_cast<std::uint32_t>(wg_mask) | (1u << 16) | (1u << 20) |
-             ((pad_interval & 7u) << 22) | ((pad_amount & 0x7Fu) << 25);
-    dst[5]  = (tensor_dim0 & 0xFFFFu) << 16;
-    dst[6]  = ((tensor_dim0 >> 16) & 0xFFFFu) | ((tensor_dim1 & 0xFFFFu) << 16);
-    dst[7]  = ((tensor_dim1 >> 16) & 0xFFFFu) | (static_cast<std::uint32_t>(tile_dim0) << 16);
-    dst[8]  = static_cast<std::uint32_t>(tile_dim1);
-    dst[9]  = static_cast<std::uint32_t>(row_stride_elems & 0xFFFFFFFFu);
-    dst[10] = static_cast<std::uint32_t>((row_stride_elems >> 32) & 0xFFFFu);
-    dst[11] = 0u;
-}}
-
-CK_TILE_DEVICE void fire_tdm_load(const std::uint32_t* tdm)
-{{
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-    using u32x4    = std::uint32_t __attribute__((ext_vector_type(4)));
-    using u32x8    = std::uint32_t __attribute__((ext_vector_type(8)));
-    const u32x4 g0 = {{tdm[0], tdm[1], tdm[2], tdm[3]}};
-    const u32x8 g1 = {{tdm[4], tdm[5], tdm[6], tdm[7], tdm[8], tdm[9], tdm[10], tdm[11]}};
-    const u32x4 z4 = {{0u, 0u, 0u, 0u}};
-    const u32x8 z8 = {{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}};
-    __builtin_amdgcn_tensor_load_to_lds(g0, g1, z4, z4, z8, 0);
-#else
-    (void)tdm;
-#endif
-}}
-
+// DO NOT EDIT THIS INLINE-ASM BODY BY HAND: regenerate via gen_qr_tdm_m128n128_asm.py
+// (verified in CI by --check in test_fmha_fwd_codegen.py).
 // clang-format off
 #define CK_TILE_QR_TDM_M128N128_CSYNC_ON(...) __VA_ARGS__
 #define CK_TILE_QR_TDM_M128N128_CSYNC_OFF(...) ""
@@ -2434,6 +2650,11 @@ CK_TILE_DEVICE void fire_tdm_load(const std::uint32_t* tdm)
 {chr(10).join(macro_lines)}
 // clang-format on
 
+// DO NOT HAND-EDIT THE INLINE-ASM BELOW: generated by gen_qr_tdm_m128n128_asm.py.
+// Caller contract: LLVM inline-ASM rejects register names >= v256, so the clobber list stops at
+// v255 even though the body overwrites Bank 1 (v256..v511) via s_set_vgpr_msb. Callers MUST call
+// reserve_512_vgprs_cold() on a cold exit path, pin live post-ASM VGPRs (e.g. tid) in Bank 0
+// (v0..v255), and enforce zero compiler high-VGPR leaks via check_qr_tdm_sched_resources.cmake.
 template <bool IsFp16, bool HasClusterSync>
 CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
 {{
@@ -2495,6 +2716,8 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
+#elif defined(__HIP_DEVICE_COMPILE__)
+    static_assert(IsFp16 && !IsFp16, "run_m128n128_asm_mainloop requires a gfx125x device target");
 #else
     (void)bridge_lds_addr;
     (void)tid;
@@ -2508,15 +2731,20 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 using f32x4_t = float __attribute__((ext_vector_type(4)));
 
 // Cold pure-C++ block placed after the hot s_endpgm path to force ELF .vgpr_count in [508, 512]
-// (occ=2, Banks 0..1 required for manual s_set_vgpr_msb inside run_m128n128_asm_mainloop) with
-// zero scratch spills and zero hot-path register overlap.
+// (occ=2, Banks 0..1 required for manual s_set_vgpr_msb inside run_m128n128_asm_mainloop).
+// Zero scratch spills and zero compiler high-VGPR leaks outside ASM are verified by
+// check_qr_tdm_sched_resources.cmake.
 CK_TILE_DEVICE void
 reserve_512_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
 {{
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
     {{
-        constexpr int NV  = 126;
+        // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
+        // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
+        // Pin tid through the marker so LLVM does not hoist cold-block address prep before it.
+        asm volatile("s_mov_b32 s82, 0x7654322e" : "+v"(tid)::"s82", "memory");
+        constexpr int NV  = 125;
         const f32x4_t* p4 = reinterpret_cast<const f32x4_t*>(sink_ptr + tid * 4u);
         f32x4_t r[NV];
 #pragma unroll
@@ -2524,13 +2752,16 @@ reserve_512_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_fl
         {{
             r[i] = p4[i * 128];
         }}
-        f32x4_t acc = r[0];
+        const float r_extra0 = sink_ptr[tid + NV * 512u];
+        const float r_extra1 = sink_ptr[tid + NV * 512u + 128u];
+        const float r_extra2 = sink_ptr[tid + NV * 512u + 256u];
+        f32x4_t acc          = r[0];
 #pragma unroll
         for(int i = 0; i < NV; ++i)
         {{
             acc += r[i] * r[NV - 1 - i];
         }}
-        sink_ptr[tid] = acc[0] + acc[1] + acc[2] + acc[3];
+        sink_ptr[tid] = acc[0] + acc[1] + acc[2] + acc[3] + r_extra0 * r_extra1 + r_extra2;
     }}
 #else
     (void)sink_ptr;

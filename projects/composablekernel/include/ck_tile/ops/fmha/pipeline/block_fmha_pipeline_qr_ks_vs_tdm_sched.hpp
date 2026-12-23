@@ -22,6 +22,99 @@ namespace ck_tile {
 
 namespace detail {
 
+// Build a 2D 16-bit (BF16/FP16) gfx125 TDM descriptor through the shared TDM_GROUP0 / TDM_GROUP1
+// owner (core/arch/amd_tdm_descriptor.hpp) with explicit pad_enable (false for unpadded O stores,
+// true for bank-conflict-free padded Q/K/V loads).
+CK_TILE_DEVICE TDMGroups make_qr_tdm_2d_b16_groups(std::uint32_t lds_addr,
+                                                   std::uint64_t global_addr,
+                                                   std::uint32_t tensor_dim0,
+                                                   std::uint32_t tensor_dim1,
+                                                   std::uint16_t tile_dim0,
+                                                   std::uint16_t tile_dim1,
+                                                   std::uint64_t row_stride_elems,
+                                                   std::uint16_t wg_mask,
+                                                   bool pad_enable,
+                                                   std::uint32_t pad_interval = 0u,
+                                                   std::uint32_t pad_amount   = 0u)
+{
+    TDMGroups groups{};
+    groups.g0 =
+        TDM_GROUP0(static_cast<uintptr_t>(lds_addr), static_cast<uintptr_t>(global_addr), 0u, 0u);
+    groups.g1.workgroup_mask = wg_mask;
+    groups.g1.data_size      = 1u; // 16-bit elements (BF16 / FP16)
+    groups.g1.pad_enable     = pad_enable ? 1u : 0u;
+    if(pad_enable)
+    {
+        groups.g1.pad_interval = pad_interval & 7u;
+        groups.g1.pad_amount   = pad_amount & 0x7Fu;
+    }
+    groups.g1.tensorDim0(tensor_dim0);
+    groups.g1.tensorDim1(tensor_dim1);
+    groups.g1.tile_dim0 = tile_dim0;
+    groups.g1.tile_dim1 = tile_dim1;
+    groups.g1.tensorDim0Stride(row_stride_elems);
+    return groups;
+}
+
+CK_TILE_DEVICE void write_qr_tdm_2d_b16(std::uint32_t* dst,
+                                        std::uint32_t lds_addr,
+                                        std::uint64_t global_addr,
+                                        std::uint32_t tensor_dim0,
+                                        std::uint32_t tensor_dim1,
+                                        std::uint16_t tile_dim0,
+                                        std::uint16_t tile_dim1,
+                                        std::uint64_t row_stride_elems,
+                                        std::uint16_t wg_mask,
+                                        bool pad_enable,
+                                        std::uint32_t pad_interval = 0u,
+                                        std::uint32_t pad_amount   = 0u)
+{
+    const auto groups = make_qr_tdm_2d_b16_groups(lds_addr,
+                                                  global_addr,
+                                                  tensor_dim0,
+                                                  tensor_dim1,
+                                                  tile_dim0,
+                                                  tile_dim1,
+                                                  row_stride_elems,
+                                                  wg_mask,
+                                                  pad_enable,
+                                                  pad_interval,
+                                                  pad_amount);
+    const auto g0     = bit_cast<uint32x4_t>(groups.g0.bitfield);
+    const auto g1     = bit_cast<uint32x8_t>(groups.g1.bitfield);
+    for(int i = 0; i < 4; ++i)
+        dst[i] = g0[i];
+    for(int i = 0; i < 8; ++i)
+        dst[4 + i] = g1[i];
+}
+
+template <amd_buffer_coherence_enum coherence = amd_buffer_coherence_enum::coherence_default>
+CK_TILE_DEVICE void fire_qr_tdm_2d_b16_load(std::uint32_t lds_addr,
+                                            std::uint64_t global_addr,
+                                            std::uint32_t tensor_dim0,
+                                            std::uint32_t tensor_dim1,
+                                            std::uint16_t tile_dim0,
+                                            std::uint16_t tile_dim1,
+                                            std::uint64_t row_stride_elems,
+                                            std::uint16_t wg_mask,
+                                            bool pad_enable,
+                                            std::uint32_t pad_interval = 0u,
+                                            std::uint32_t pad_amount   = 0u)
+{
+    const auto groups = make_qr_tdm_2d_b16_groups(lds_addr,
+                                                  global_addr,
+                                                  tensor_dim0,
+                                                  tensor_dim1,
+                                                  tile_dim0,
+                                                  tile_dim1,
+                                                  row_stride_elems,
+                                                  wg_mask,
+                                                  pad_enable,
+                                                  pad_interval,
+                                                  pad_amount);
+    amd_tdm_load<coherence>(groups.g0, groups.g1, groups.g2);
+}
+
 // The scheduled pipeline takes two problem types. BlockFmhaFwdPagedKVPipelineProblem has no
 // dropout, quant scale enum or rand-val type; it carries kIsPagedKV and kDoFp8StaticQuant.
 template <typename Problem>
@@ -1311,6 +1404,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     }
 
     // 8-wave M256xN128 3-slot LDS 1-barrier pipeline (LO waves 0..3 / HI waves 4..7).
+    // Note: retired from default generated dispatch (superseded by M128xN256/M128xN128 ASM);
+    // retained for compile-time policy/config checks only (no dispatch numeric GPU coverage).
     // Pairs PV(u-1) + QK(u) (128 WMMAs, priority 2) against the peer half's Softmax (~800
     // VALU/TRANS cycles, priority 0) across one hardware barrier per 128-column KV tile over a
     // shared 3-slot K+V LDS ring: unmasked BF16 and no-LSE FP16 run a unified one-sided
@@ -2097,13 +2192,24 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             !kIsPagedKV && !kEnableVirtualSink && (std::is_same_v<QDataType, bf16_t> || kIsFp16) &&
                 std::is_same_v<ODataType, QDataType>,
             "RunAsmM128N256 supports contiguous BF16/FP16 attention without virtual sink");
-        static_assert(Policy::GetLdsArenaSize() == asm_ns::kLdsTotalBytes,
-                      "Policy LDS arena must match M128xN256 ASM layout");
+        static_assert(Policy::kLdsOffsetK0 == asm_ns::kLdsK0 &&
+                          Policy::kLdsOffsetV0 == asm_ns::kLdsV0 &&
+                          Policy::kKFootprintBytes == 2u * asm_ns::kKHalfBytes &&
+                          Policy::kVFootprintBytes == 2u * asm_ns::kVHalfBytes &&
+                          Policy::kLdsOffsetV1 + Policy::kVFootprintBytes == asm_ns::kLdsBridge &&
+                          Policy::kLdsBridgeBytes == asm_ns::kLdsBridgeBytes &&
+                          asm_ns::kLdsBridge + Policy::kLdsBridgeBytes == asm_ns::kLdsQ &&
+                          Policy::kLdsQBytes == asm_ns::kLdsQBytes &&
+                          Policy::GetLdsArenaSize() == asm_ns::kLdsTotalBytes,
+                      "Policy per-region LDS layout must match M128xN256 ASM layout");
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         alignas(256) __shared__ std::uint8_t smem[asm_ns::kLdsTotalBytes];
-        const std::uint32_t tid = static_cast<std::uint32_t>(get_thread_id());
-        const std::int32_t sq   = static_cast<std::int32_t>(seqlen_q);
-        const std::int32_t sk   = static_cast<std::int32_t>(seqlen_k);
+        // Pin tid in a Lo256 VGPR so LLVM does not hoist tid-derived values across ASM into
+        // Banks 1..3 (v256..v1023), matching the RunAsmM128N128 caller contract.
+        std::uint32_t tid = static_cast<std::uint32_t>(get_thread_id());
+        asm volatile("" : "+v"(tid));
+        const std::int32_t sq = static_cast<std::int32_t>(seqlen_q);
+        const std::int32_t sk = static_cast<std::int32_t>(seqlen_k);
 
         std::int32_t left_mask_off  = -0x3FFFFFFF;
         std::int32_t right_mask_off = 0x3FFFFFFF;
@@ -2249,17 +2355,16 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                                     static_cast<long_index_t>(stride_o);
                 auto* p1_o_tdm = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
                                                                   asm_ns::kBridgeP1OTdm);
-                asm_ns::write_tdm_2d_b16(p1_o_tdm,
-                                         smem_base + asm_ns::kLdsQ,
-                                         reinterpret_cast<std::uintptr_t>(o_tile_ptr),
-                                         128u,
-                                         static_cast<std::uint32_t>(epilogue_valid_q),
-                                         136u,
-                                         128u,
-                                         o_row_stride,
-                                         0u,
-                                         0u,
-                                         0u);
+                detail::write_qr_tdm_2d_b16(p1_o_tdm,
+                                            smem_base + asm_ns::kLdsQ,
+                                            reinterpret_cast<std::uintptr_t>(o_tile_ptr),
+                                            128u,
+                                            static_cast<std::uint32_t>(epilogue_valid_q),
+                                            static_cast<std::uint16_t>(asm_ns::kKStrideElems),
+                                            128u,
+                                            o_row_stride,
+                                            0u,
+                                            false);
             }
             else
             {
@@ -2274,33 +2379,19 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     }
                     const QDataType* q0_ptr = q_ptr + static_cast<long_index_t>(first_q_orig) *
                                                           static_cast<long_index_t>(stride_q);
-                    std::uint32_t q0_tdm[12];
-                    asm_ns::write_tdm_2d_b16(q0_tdm,
-                                             smem_base + asm_ns::kLdsQ,
-                                             reinterpret_cast<std::uintptr_t>(q0_ptr),
-                                             128u,
-                                             static_cast<std::uint32_t>(first_valid_q),
-                                             128u,
-                                             128u,
-                                             q_row_stride,
-                                             0u,
-                                             5u,
-                                             3u);
-                    using u32x4    = std::uint32_t __attribute__((ext_vector_type(4)));
-                    using u32x8    = std::uint32_t __attribute__((ext_vector_type(8)));
-                    const u32x4 g0 = {q0_tdm[0], q0_tdm[1], q0_tdm[2], q0_tdm[3]};
-                    const u32x8 g1 = {q0_tdm[4],
-                                      q0_tdm[5],
-                                      q0_tdm[6],
-                                      q0_tdm[7],
-                                      q0_tdm[8],
-                                      q0_tdm[9],
-                                      q0_tdm[10],
-                                      q0_tdm[11]};
-                    const u32x4 z4 = {0u, 0u, 0u, 0u};
-                    const u32x8 z8 = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
-                    // Single-use Q load: TH_LOAD_NT (1) avoids evicting reused K/V lines from L2.
-                    __builtin_amdgcn_tensor_load_to_lds(g0, g1, z4, z4, z8, 1);
+                    // Single-use Q load: TH_LOAD_NT avoids evicting reused K/V lines from L2.
+                    detail::fire_qr_tdm_2d_b16_load<amd_buffer_coherence_enum::NT>(
+                        smem_base + asm_ns::kLdsQ,
+                        reinterpret_cast<std::uintptr_t>(q0_ptr),
+                        128u,
+                        static_cast<std::uint32_t>(first_valid_q),
+                        128u,
+                        128u,
+                        q_row_stride,
+                        0u,
+                        true,
+                        asm_ns::kKPadInterval,
+                        asm_ns::kKPadAmount);
                     if(!has_two_passes)
                     {
                         auto* meta = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
@@ -2364,30 +2455,32 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                                             static_cast<long_index_t>(stride_k);
                     const VDataType* v_tp_ptr = v_ptr + static_cast<long_index_t>(kv_init_row) *
                                                             static_cast<long_index_t>(stride_v);
-                    // K base TDM descriptor (pad_interval=5, pad_amount=3 -> stride 136 BF16)
-                    asm_ns::write_tdm_2d_b16(br + 0,
-                                             smem_base + asm_ns::kLdsK0,
-                                             reinterpret_cast<std::uintptr_t>(k_tp_ptr),
-                                             128u,
-                                             static_cast<std::uint32_t>(sk - k_start),
-                                             128u,
-                                             128u,
-                                             k_row_stride,
-                                             kWgMask,
-                                             5u,
-                                             3u);
-                    // V base TDM descriptor (pad_interval=5, pad_amount=7 -> stride 144 BF16)
-                    asm_ns::write_tdm_2d_b16(br + 16,
-                                             smem_base + asm_ns::kLdsV0,
-                                             reinterpret_cast<std::uintptr_t>(v_tp_ptr),
-                                             128u,
-                                             static_cast<std::uint32_t>(sk - k_start),
-                                             128u,
-                                             128u,
-                                             v_row_stride,
-                                             kWgMask,
-                                             5u,
-                                             7u);
+                    // K base TDM descriptor (stride kKStrideElems = 136 b16)
+                    detail::write_qr_tdm_2d_b16(br + 0,
+                                                smem_base + asm_ns::kLdsK0,
+                                                reinterpret_cast<std::uintptr_t>(k_tp_ptr),
+                                                128u,
+                                                static_cast<std::uint32_t>(sk - k_start),
+                                                128u,
+                                                128u,
+                                                k_row_stride,
+                                                kWgMask,
+                                                true,
+                                                asm_ns::kKPadInterval,
+                                                asm_ns::kKPadAmount);
+                    // V base TDM descriptor (stride 144 b16)
+                    detail::write_qr_tdm_2d_b16(br + 16,
+                                                smem_base + asm_ns::kLdsV0,
+                                                reinterpret_cast<std::uintptr_t>(v_tp_ptr),
+                                                128u,
+                                                static_cast<std::uint32_t>(sk - k_start),
+                                                128u,
+                                                128u,
+                                                v_row_stride,
+                                                kWgMask,
+                                                true,
+                                                asm_ns::kVPadInterval,
+                                                asm_ns::kVPadAmount);
                     const std::uint64_t k_step_mag = 128ull * k_row_stride * sizeof(KDataType);
                     const std::uint64_t v_step_mag = 128ull * v_row_stride * sizeof(VDataType);
                     const std::uint64_t k_step_bytes =
@@ -2423,36 +2516,36 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                                           static_cast<long_index_t>(stride_q);
                     auto* br_p1 = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
                                                                    asm_ns::kBridgePass1Off);
-                    asm_ns::write_tdm_2d_b16(br_p1 + 48,
-                                             smem_base + asm_ns::kLdsQ,
-                                             reinterpret_cast<std::uintptr_t>(q1_ptr),
-                                             128u,
-                                             static_cast<std::uint32_t>(second_valid_q),
-                                             128u,
-                                             128u,
-                                             q_row_stride,
-                                             0u,
-                                             5u,
-                                             3u);
+                    detail::write_qr_tdm_2d_b16(br_p1 + 48,
+                                                smem_base + asm_ns::kLdsQ,
+                                                reinterpret_cast<std::uintptr_t>(q1_ptr),
+                                                128u,
+                                                static_cast<std::uint32_t>(second_valid_q),
+                                                128u,
+                                                128u,
+                                                q_row_stride,
+                                                0u,
+                                                true,
+                                                asm_ns::kKPadInterval,
+                                                asm_ns::kKPadAmount);
 
                     auto* p0_o_tdm    = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
                                                                       asm_ns::kBridgeP0OTdm);
                     ODataType* o0_ptr = o_ptr + static_cast<long_index_t>(first_q_orig) *
                                                     static_cast<long_index_t>(stride_o);
-                    // Pass 0 stages O0(BF16) into LDS_V[2] (36,864 B >= 34,816 B, 272-byte padded
+                    // Pass 0 stages O0 into LDS_V[2] (kVHalfBytes >= kKHalfBytes, 272-byte padded
                     // row stride for zero LDS bank conflicts) so Pass 1 Q1 TDM overlaps in disjoint
                     // LDS_Q!
-                    asm_ns::write_tdm_2d_b16(p0_o_tdm,
-                                             smem_base + asm_ns::kLdsV2,
-                                             reinterpret_cast<std::uintptr_t>(o0_ptr),
-                                             128u,
-                                             static_cast<std::uint32_t>(first_valid_q),
-                                             136u,
-                                             128u,
-                                             o_row_stride,
-                                             0u,
-                                             0u,
-                                             0u);
+                    detail::write_qr_tdm_2d_b16(p0_o_tdm,
+                                                smem_base + asm_ns::kLdsV2,
+                                                reinterpret_cast<std::uintptr_t>(o0_ptr),
+                                                128u,
+                                                static_cast<std::uint32_t>(first_valid_q),
+                                                static_cast<std::uint16_t>(asm_ns::kKStrideElems),
+                                                128u,
+                                                o_row_stride,
+                                                0u,
+                                                false);
                     std::uint64_t p0_lse_addr = 0ull;
                     if constexpr(kStoreLSE)
                     {
@@ -2521,6 +2614,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         asm_ns::reserve_1024_vgprs_cold(
             reinterpret_cast<float*>(o_ptr), tid, static_cast<std::uint32_t>(blockIdx.x));
+#elif defined(__HIP_DEVICE_COMPILE__)
+        static_assert(!std::is_same_v<Problem, Problem>,
+                      "RunAsmM128N256 requires a gfx125x device target");
 #else
         (void)q_ptr;
         (void)k_ptr;
@@ -2577,8 +2673,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             !kIsPagedKV && !kEnableVirtualSink && (std::is_same_v<QDataType, bf16_t> || kIsFp16) &&
                 std::is_same_v<ODataType, QDataType>,
             "RunAsmM128N128 supports contiguous BF16/FP16 attention without virtual sink");
-        static_assert(Policy::GetLdsArenaSize() == asm_ns::kLdsTotalBytes,
-                      "Policy LDS arena must match M128xN128 ASM layout");
+        static_assert(
+            Policy::kLdsOffsetK0 == asm_ns::kLdsK0 && Policy::kLdsOffsetK1 == asm_ns::kLdsK1 &&
+                Policy::kLdsOffsetV0 == asm_ns::kLdsV0 && Policy::kLdsOffsetV1 == asm_ns::kLdsV1 &&
+                Policy::kKFootprintBytes == asm_ns::kKSlotBytes &&
+                Policy::kVFootprintBytes == asm_ns::kVSlotBytes &&
+                Policy::kLdsOffsetV1 + Policy::kVFootprintBytes == asm_ns::kLdsBridge &&
+                Policy::kLdsBridgeBytes == asm_ns::kLdsBridgeBytes &&
+                Policy::GetLdsArenaSize() == asm_ns::kLdsTotalBytes,
+            "Policy per-region LDS layout must match M128xN128 ASM layout");
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         alignas(256) __shared__ std::uint32_t smem_u32[asm_ns::kLdsTotalBytes / 4u];
         // Pin tid in a Lo256 VGPR so LLVM LICM does not hoist tid-derived addresses across ASM
@@ -2699,53 +2802,48 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             const std::int32_t rem_q    = valid_q - static_cast<std::int32_t>(wave_id * 32u);
             if(rem_q > 0)
             {
-                std::uint32_t q_tdm[12];
                 const QDataType* qw_ptr = q_tile_ptr + static_cast<long_index_t>(wave_id * 32u) *
                                                            static_cast<long_index_t>(stride_q);
-                asm_ns::write_tdm_2d_b16(q_tdm,
-                                         smem_base + asm_ns::kLdsK0 + wave_id * 32u * 272u,
-                                         reinterpret_cast<std::uintptr_t>(qw_ptr),
-                                         128u,
-                                         static_cast<std::uint32_t>(rem_q),
-                                         128u,
-                                         32u,
-                                         q_row_stride,
-                                         0u,
-                                         5u,
-                                         3u);
-                asm_ns::fire_tdm_load(q_tdm);
+                detail::fire_qr_tdm_2d_b16_load(smem_base + asm_ns::kLdsK0 +
+                                                    wave_id * 32u * asm_ns::kKStrideBytes,
+                                                reinterpret_cast<std::uintptr_t>(qw_ptr),
+                                                128u,
+                                                static_cast<std::uint32_t>(rem_q),
+                                                128u,
+                                                32u,
+                                                q_row_stride,
+                                                0u,
+                                                true,
+                                                asm_ns::kKPadInterval,
+                                                asm_ns::kKPadAmount);
             }
             if(wave_id == 0u)
             {
-                std::uint32_t k0_tdm[12];
-                asm_ns::write_tdm_2d_b16(k0_tdm,
-                                         smem_base + asm_ns::kLdsK1,
-                                         reinterpret_cast<std::uintptr_t>(k0_ptr),
-                                         128u,
-                                         rem0,
-                                         128u,
-                                         128u,
-                                         k_row_stride,
-                                         kWgMask,
-                                         5u,
-                                         3u);
-                asm_ns::fire_tdm_load(k0_tdm);
+                detail::fire_qr_tdm_2d_b16_load(smem_base + asm_ns::kLdsK1,
+                                                reinterpret_cast<std::uintptr_t>(k0_ptr),
+                                                128u,
+                                                rem0,
+                                                128u,
+                                                128u,
+                                                k_row_stride,
+                                                kWgMask,
+                                                true,
+                                                asm_ns::kKPadInterval,
+                                                asm_ns::kKPadAmount);
             }
             else if(wave_id == 1u)
             {
-                std::uint32_t v0_tdm[12];
-                asm_ns::write_tdm_2d_b16(v0_tdm,
-                                         smem_base + asm_ns::kLdsV0,
-                                         reinterpret_cast<std::uintptr_t>(v0_ptr),
-                                         128u,
-                                         rem0,
-                                         128u,
-                                         128u,
-                                         v_row_stride,
-                                         kWgMask,
-                                         5u,
-                                         7u);
-                asm_ns::fire_tdm_load(v0_tdm);
+                detail::fire_qr_tdm_2d_b16_load(smem_base + asm_ns::kLdsV0,
+                                                reinterpret_cast<std::uintptr_t>(v0_ptr),
+                                                128u,
+                                                rem0,
+                                                128u,
+                                                128u,
+                                                v_row_stride,
+                                                kWgMask,
+                                                true,
+                                                asm_ns::kVPadInterval,
+                                                asm_ns::kVPadAmount);
             }
         }
 
@@ -2780,28 +2878,30 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             const std::uintptr_t k1_addr = reinterpret_cast<std::uintptr_t>(k0_ptr) + k_step_bytes;
             const std::uintptr_t v1_addr = reinterpret_cast<std::uintptr_t>(v0_ptr) + v_step_bytes;
 
-            asm_ns::write_tdm_2d_b16(&smem_u32[br_idx + 0],
-                                     smem_base + asm_ns::kLdsK0,
-                                     k1_addr,
-                                     128u,
-                                     rem1,
-                                     128u,
-                                     128u,
-                                     k_row_stride,
-                                     kWgMask,
-                                     5u,
-                                     3u);
-            asm_ns::write_tdm_2d_b16(&smem_u32[br_idx + 16],
-                                     smem_base + asm_ns::kLdsV1,
-                                     v1_addr,
-                                     128u,
-                                     rem1,
-                                     128u,
-                                     128u,
-                                     v_row_stride,
-                                     kWgMask,
-                                     5u,
-                                     7u);
+            detail::write_qr_tdm_2d_b16(&smem_u32[br_idx + 0],
+                                        smem_base + asm_ns::kLdsK0,
+                                        k1_addr,
+                                        128u,
+                                        rem1,
+                                        128u,
+                                        128u,
+                                        k_row_stride,
+                                        kWgMask,
+                                        true,
+                                        asm_ns::kKPadInterval,
+                                        asm_ns::kKPadAmount);
+            detail::write_qr_tdm_2d_b16(&smem_u32[br_idx + 16],
+                                        smem_base + asm_ns::kLdsV1,
+                                        v1_addr,
+                                        128u,
+                                        rem1,
+                                        128u,
+                                        128u,
+                                        v_row_stride,
+                                        kWgMask,
+                                        true,
+                                        asm_ns::kVPadInterval,
+                                        asm_ns::kVPadAmount);
             smem_u32[br_idx + 32] = static_cast<std::uint32_t>(k_step_bytes & 0xFFFFFFFFull);
             smem_u32[br_idx + 33] = static_cast<std::uint32_t>(k_step_bytes >> 32);
             smem_u32[br_idx + 34] = static_cast<std::uint32_t>(v_step_bytes & 0xFFFFFFFFull);
@@ -2818,17 +2918,16 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             smem_u32[br_idx + 45] = smem_base;
             smem_u32[br_idx + 46] = kCsyncMask;
             smem_u32[br_idx + 47] = static_cast<std::uint32_t>(sq);
-            asm_ns::write_tdm_2d_b16(&smem_u32[br_idx + (asm_ns::kBridgeOTdm >> 2)],
-                                     smem_base + asm_ns::kLdsK0,
-                                     reinterpret_cast<std::uintptr_t>(o_tile_ptr),
-                                     128u,
-                                     static_cast<std::uint32_t>(valid_q),
-                                     136u,
-                                     128u,
-                                     o_row_stride,
-                                     0u,
-                                     0u,
-                                     0u);
+            detail::write_qr_tdm_2d_b16(&smem_u32[br_idx + (asm_ns::kBridgeOTdm >> 2)],
+                                        smem_base + asm_ns::kLdsK0,
+                                        reinterpret_cast<std::uintptr_t>(o_tile_ptr),
+                                        128u,
+                                        static_cast<std::uint32_t>(valid_q),
+                                        static_cast<std::uint16_t>(asm_ns::kKStrideElems),
+                                        128u,
+                                        o_row_stride,
+                                        0u,
+                                        false);
         }
         __syncthreads();
 
@@ -2863,6 +2962,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         asm_ns::reserve_512_vgprs_cold(
             reinterpret_cast<float*>(o_ptr), tid, static_cast<std::uint32_t>(blockIdx.x));
+#elif defined(__HIP_DEVICE_COMPILE__)
+        static_assert(!std::is_same_v<Problem, Problem>,
+                      "RunAsmM128N128 requires a gfx125x device target");
 #else
         (void)q_ptr;
         (void)k_ptr;

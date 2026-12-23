@@ -2220,63 +2220,23 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
     f" && {_LL}(a.seqlen_k) >= {_LL}(4) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
 )
 
-# D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
-# specialization with split LO->K / HI->V 4-wave TDMs for launches with >= 1 M256 workgroup per CU
-# (without K length pointers). 2D (waves, seqlen) crossovers measured on gfx1250 256-CU / 8-XCC
-# and 96-CU / 3-XCC DPX BF16 batch & group prefill (ROCm 10.3 / clang 24, 2026-12-11..13):
-#   - unmasked Dense: >= 16384 average K at >= 1 wave, or >= 8192 average K at >= 2 waves
-#     (get_num_blocks(256) >= 2 * num_cus, +1.1%..+5.8% over M128xN128 at 8k-16k while keeping
-#     < 8k and 1-wave 8k tails on 2-WG/CU M128xN128);
-#   - top-left/bottom-right Causal (window_size_left < 0) or wide SWA (window_size_left >= 16384)
-#     with window_size_right == 0:
-#       (a) >= 32768 Q and average Q/K at >= 1 wave (+2.3%..+4.8% at 32k-128k),
-#       (b) >= 16384 Q and average Q/K on high-wave grids (get_num_blocks(256) >= 20 * num_cus,
-#           +1.1%..+4.0% on 96-CU 16k MHA/GQA/SWA16k and 256-CU 16k GQA while keeping < 20-wave
-#           8k/16k Causal & SWA16k and narrow SWA on 2-WG/CU M128xN128), or
-#       (c) long-prefix chunked Causal (window_size_left < 0, >= 2048 Q and average Q,
-#           average K - Q >= 24576, outside 256-CU <= 512-M256-WG GroupWgpL2/double_q_tiles
-#           grids, +3.0%..+4.8% on both 256-CU and 96-CU).
-GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
-    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
-    " && a.max_seqlen_q >= 256"
-    " && get_num_blocks(256) >= num_cus"
-    " && ((t.mask_type == mask_enum::no_mask"
-    f" && ({_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
-    f" || ({_LL}(a.seqlen_k) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)))"
-    " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
-    " && a.window_size_right == 0"
-    " && (((a.window_size_left < 0 || a.window_size_left >= 16384)"
-    " && ((a.max_seqlen_q >= 32768"
-    f" && {_LL}(a.seqlen_q) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1))"
-    " || (a.max_seqlen_q >= 16384"
-    f" && {_LL}(a.seqlen_q) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(get_num_blocks(256)) >= {_LL}(20) * num_cus)))"
-    " || (a.window_size_left < 0"
-    " && a.max_seqlen_q >= 2048"
-    f" && {_LL}(a.seqlen_q) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(a.seqlen_k) - {_LL}(a.seqlen_q) >= {_LL}(24576) * (t.is_group_mode ? a.batch : 1)"
-    " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
-)
-
-# D128 scheduled M256xN128 hc4 TDM multicast: launches 4 consecutive query-head workgroups of the
-# same KV head as one hardware cluster along grid.x (workgroup_mask = 0xF, 4.00x GL2C K/V request
-# reduction measured on gfx1250 silicon) when the GQA ratio is a multiple of 4 and cluster launch
-# supports >= 4 workgroups per cluster.
-GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT = (
-    GFX125_D128_SCHED_M256_N128_CONSTRAINT
-    & CppConstraint(
-        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-        " && (a.nhead_q / a.nhead_k) % 4 == 0"
-        " && ck_tile::get_max_cluster_size() >= 4"
-    )
-)
-
 # D128 BF16/FP16 scheduled occ=1 M128xN256 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
 # uses 4 wave32 waves (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 316 KiB LDS ring +
 # disjoint Q + bridge) with strict Exact Online Softmax once per N=256 and StreamOrder.
+# Crossovers calibrated on gfx1250 96-CU and 256-CU BF16/FP16 B=1, H=128, D=128, BSHD (-init=uf,
+# 3 interleaved rounds on 1K-32K and 2 rounds on 64K-128K; ROCm 10.3 / clang 24, 2026-12-19..21;
+# group-mode, BHSD, and B>1 paths are GPU-correctness-verified while paired perf sweep is B=1 BSHD).
+# Because B=1, H=128 square shapes run at 4, 8, 16, 32, and 64 waves (2K..32K on 256 CUs, higher on
+# 96 CUs), the lower wave floors (>=1, >=2, >=12 waves) are conservative extrapolations below the
+# measured H=128 grids:
+#   - unmasked Dense: K >= 16384 (>=1 wave, extrapolated), K >= 4096 (>=2 waves, extrapolated),
+#     or K >= 2048 on >=256 CUs (>=4 waves, measured at 2K H=128);
+#   - Causal (window_left < 0) or wide SWA (window_left >= 8192) with window_right == 0:
+#     Q,K >= 32768 (>=1 wave, extrapolated), Q,K >= 16384 (>=2 waves, extrapolated), Q,K >= 8192
+#     (>=12 waves, extrapolated floor lowered from 16 waves and num_cus >= 256 after Wave-4
+#     contiguous-hot M128xN256 beat M128xN128 on 96-CU 8K Causal), or chunked Causal
+#     (Q >= 2048, K - Q >= 6144 outside 256-CU <= 512-WG grids).
+# Supersedes the retired 8-wave M256xN128 specialization (whose domain is a strict subset of this gate).
 GFX125_D128_SCHED_M128_N256_CONSTRAINT = CppConstraint(
     "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && a.max_seqlen_q >= 256"
@@ -2331,8 +2291,11 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
 
 # D128 BF16/FP16 scheduled occ=2 M128xN128 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
 # uses 4 wave32 waves (2 WG/CU, 512 VGPRs across 2 banks, 145,408 B LDS double-buffered ring +
-# bridge) with exact online softmax. Serves Dense and top-left/bottom-right Causal/SWA workloads
-# below the M128xN256 crossover (1k-2k Dense, 1k-4k Causal, low-wave 8k Causal, SWA <= 4k).
+# bridge) with exact online softmax. Takes all remaining no-mask and top-left/bottom-right
+# window_size_right == 0 launches (including finite left windows up to 8191 and group-mode
+# launches previously routed to C++ occ=1 persistent dual-Q) without K-length pointers below
+# the M128xN256 crossover; C++ b128x128_o1 remains the fallback for K-length pointers, generic
+# masks, or non-zero right windows (while D192 retains group-mode persistent dual-Q).
 GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
     "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && (t.mask_type == mask_enum::no_mask"
@@ -2514,21 +2477,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 1,
                 F_constraint=GFX125_D128_SCHED_M64_CONSTRAINT,
             ),
-            FmhaFwdTileSize(
-                256, 128, 32, 128, 32, 128,
-                8, 1, 1, 8, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                1,
-                F_constraint=GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT,
-                F_head_cluster=4,
-            ),
-            FmhaFwdTileSize(
-                256, 128, 32, 128, 32, 128,
-                8, 1, 1, 8, 1, 1,
-                16, 16, 32, 16, 16, 32,
-                1,
-                F_constraint=GFX125_D128_SCHED_M256_N128_CONSTRAINT,
-            ),
+
         ),
         (192, 128): (
             FmhaFwdTileSize(
@@ -2888,15 +2837,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # windows, so generic-window specializations cannot be selected.
                 return False
 
-            if problem_ctx.hdim == 128 and kernel_ctx.tile.F_bm0 == 256:
-                # M256xN128 serves unmasked Dense and top-left/bottom-right Causal/wide-SWA
-                # (qr_tdm_sched is only emitted with F_sink == "f"); generic-window (mg) traits
-                # cannot match mask_top_left/bottom_right.
-                if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
-                    return False
-                # Superseded by BF16/FP16 occ=1 M128xN256 hc4/hc1 hybrid inline-ASM tiles
-                # (verified across 96-CU and 256-CU).
-                return False
 
             if (
                 problem_ctx.hdim == 128
@@ -3062,7 +3002,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # FmhaFwdApiPool.render places tile-constrained qr_tdm_sched overrides ahead of
                 # unconstrained fallbacks:
                 #   D64:  64x256, 64x128, then 128x128, 128x64
-                #   D128: 64x256, 64x128, 256x128, then 128x128
+                #   D128: 64x256, 64x128, 128x256 (occ=1 ASM), 128x128 (occ=2 ASM), then 128x128 (occ=1 C++ fallback)
                 #   D192: 64x128, 64x64, 128x128, 128x96, then 128x64
                 result[(64, 64)].sort(key=lambda tile: tile.F_bm0)
                 result[(128, 128)].extend(

@@ -17,6 +17,8 @@
 #include "ck_tile/ops/fmha/detail/fmha_tdm_prepared_v_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_k_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_v_read.hpp"
+#include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp"
+#include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp"
 
 #include <cassert>
 
@@ -599,8 +601,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr index_t kLdsOffsetV2 =
         kNumKvLdsSlots == 3 ? (kLdsOffsetV1 + kVFootprintBytes) : kLdsOffsetV1;
     static constexpr index_t kLdsBridgeBytes =
-        (kUseAsmM128N256Mainloop || kUseAsmM128N128Mainloop) ? 2048 : 0;
-    static constexpr index_t kLdsQBytes    = kUseAsmM128N256Mainloop ? 34816 : 0;
+        kUseAsmM128N256Mainloop
+            ? static_cast<index_t>(detail::qr_tdm_m128n256_asm::kLdsBridgeBytes)
+            : (kUseAsmM128N128Mainloop
+                   ? static_cast<index_t>(detail::qr_tdm_m128n128_asm::kLdsBridgeBytes)
+                   : 0);
+    static constexpr index_t kLdsQBytes =
+        kUseAsmM128N256Mainloop ? static_cast<index_t>(detail::qr_tdm_m128n256_asm::kLdsQBytes) : 0;
     static constexpr index_t kLdsArenaSize = (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) +
                                              kVFootprintBytes + kLdsBridgeBytes + kLdsQBytes;
 

@@ -1976,9 +1976,12 @@ TEST(FmhaFwdWorkgroupMapping, M256ClusterAwareStreamOrderBijectionPurityAndXccBa
         // 8K Causal R=1 (1,2) dual-Q & non-StreamOrder fallback (G=4 < min_g=8) on (1,4) cluster.
         verify_2d_cluster(true, true, true, true, 1, 128, 128, 32, 2, 2, true);
         verify_2d_cluster(false, true, true, false, 1, 128, 128, 4, 4, 4, false);
-        // R=2 hc2 (2,1) head-only cluster on 96-CU and 256-CU.
+        // R=2 hc2 (2,1) head-only cluster on 96-CU and 256-CU: masked 256-CU dual-Q with
+        // T=16 <= 32 && G=32 <= 256 declines StreamOrder (matching pre-B6 kernel routing), while
+        // T=64 (16K+) takes StreamOrder.
         verify_2d_cluster(false, false, true, false, 1, 128, 64, 16, 2, 1, true);
-        verify_2d_cluster(true, true, true, true, 1, 128, 64, 16, 2, 1, true);
+        verify_2d_cluster(true, true, true, true, 1, 128, 64, 16, 2, 1, false);
+        verify_2d_cluster(true, true, true, true, 1, 128, 64, 64, 2, 1, true);
 
         // Verify G_c == (clusters_per_xcc >> 2) 1-wave guard on 2K Dense R=1 (c_sz=4, c_q=4):
         // cluster 0..15 stay contiguous inside wave 0 (kv_head 0..7) rather than stride-4 split.
@@ -1998,6 +2001,26 @@ TEST(FmhaFwdWorkgroupMapping, M256ClusterAwareStreamOrderBijectionPurityAndXccBa
         EXPECT_EQ(m1.q_tile, 4);
         EXPECT_EQ(m2.head, 1);
         EXPECT_EQ(m2.q_tile, 0);
+
+        // Verify masked head-only hc4 256-CU dual-Q threshold (G <= 256 && T <= 32 declines
+        // StreamOrder in CanMapFmhaFwdM256StreamOrder, while G > 256, 96-CU, or 2D cluster accept).
+        FmhaFwdWorkgroupFeatures fm{};
+        fm.enable_256cu_wgp_l2   = true;
+        fm.causal_or_left_window = true;
+        fm.unrestricted_causal   = true;
+        fm.double_q_tiles        = true;
+        fm.cluster_size          = 4;
+        fm.cluster_q             = 1;
+        const FmhaFwdWorkgroupGrid g8k{128, 32, 1, 1, false};  // G = 32 * 8 = 256
+        const FmhaFwdWorkgroupGrid g16k{128, 64, 1, 1, false}; // G = 64 * 8 = 512
+        EXPECT_FALSE((CanMapFmhaFwdM256StreamOrder<true, 4>(fm, g8k, 8)));
+        EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<true, 4>(fm, g16k, 8)));
+        auto fm_96cu                = fm;
+        fm_96cu.enable_256cu_wgp_l2 = false;
+        EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<true, 4>(fm_96cu, g8k, 8)));
+        auto fm_2d      = fm;
+        fm_2d.cluster_q = 2;
+        EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<true, 4>(fm_2d, g8k, 2)));
     }
 }
 

@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: MIT
 """
 Deterministic Python inline-ASM generator for gfx1250 qr_tdm_sched FMHA Forward:
-  M=128, N=256, D=128, BF16, 4 waves/WG (occ=1, 1024 VGPRs, 282 KiB LDS),
-  Exact Online Softmax (1x per N=256), hc4 TDM Multicast (workgroup_mask=0xF).
+  M=128, N=256, D=128, BF16/FP16, 4 waves/WG (occ=1, 1024 VGPRs, 323,584 B LDS),
+  Exact Online Softmax (1x per N=256), hc4 TDM Multicast & hc1 unclustered variants.
 
 Architecture summary:
   1. Co-Located 4-Quadrant VGPR Banks (`b = m*2 + h`, `0..3`) + Single `P[128]`:
      - Every non-WMMA op (`ds_load`, `v_pk_fma_scale`, `v_exp`, `v_pk_add`,
-       `v_cvt_pk_bf16`, `v_max3_num`, `v_pk_mul`) operates strictly inside ONE
+       `v_cvt_pk_{bf16,f16}`, `v_max3_num`, `v_pk_mul`) operates strictly inside ONE
        Bank `b` (`s_set_vgpr_msb = b * 0x55`: `0x00 / 0x55 / 0xAA / 0xFF`).
      - 2-stage intra-wave software pipeline (`10/6` Softmax split):
          * `10/6` Softmax split (`10` n-tiles in PV, `6` n-tiles in QK).
@@ -20,10 +20,10 @@ Architecture summary:
   2. Non-Steady Edge Bloat Elimination:
      - `S_STEADY_LIM = S_NUM_TILES - 1` on aligned Dense & Causal (guarded per-wave
        `S_MY_TDM_LIM`, fast `.L_steady_exit_final`, and dedicated `.L_sub_cold_pv_nosoft`).
-     - Compact 3.8 KiB branchless unsigned-range mask in `.L_shared_mask_rowmax`
-       keeping full Dense + Causal + Epilogue `.text < 64 KiB` (`0` I-cache misses).
+     - Compact branchless unsigned-range mask in `.L_shared_mask_rowmax` and hot-before-cold
+       layout so Dense + Causal + Epilogue stay contiguous in L1 I-cache (no `s_prefetch_inst`,
+       which was measured to regress latency).
      - Scalar `S_K_TILE_LO/HI` tracking (no vector column increment in steady loop).
-  3. Wave-0 64 KiB I-cache prefetch (`s_prefetch_inst`) keeping total `.text < 64 KiB`.
 """
 
 import argparse
@@ -75,8 +75,13 @@ BR_Q_G1           = 208
 BR_ML_OUT         = 256
 BR_PASS1_OFFSET   = 1280
 BR_P0_O_TDM       = 1536
-BR_DQ_META        = 1600
-BR_P1_O_TDM       = 1664
+BR_DQ_META          = 1600
+BR_P1_O_TDM         = 1664
+BR_STEADY_RESTORE_K = 1728  # 48 B scratch inside 2 KiB LDS_BRIDGE (free in Pass 0 & Pass 1)
+BR_STEADY_RESTORE_V = 1792  # 48 B scratch inside 2 KiB LDS_BRIDGE (free in Pass 0 & Pass 1)
+assert BR_P1_O_TDM + 48 <= BR_STEADY_RESTORE_K
+assert BR_STEADY_RESTORE_K + 48 <= BR_STEADY_RESTORE_V
+assert BR_STEADY_RESTORE_V + 48 <= (LDS_Q - LDS_BRIDGE)
 
 # ---------------------------------------------------------------------------
 # Co-Located 4-Quadrant VGPR Allocation v3.5 (Banks 0..3, physical 0..1023)
@@ -459,31 +464,6 @@ class AsmEmitter:
 # Shared TDM / Barrier / State helpers
 # ---------------------------------------------------------------------------
 
-def emit_tdm_issue_pair(e: AsmEmitter, is_k: bool, slot_lo: int, slot_hi: int, lbl_prefix: str) -> None:
-    """Cold Wave-0 TDM issue, with ALL 4 waves keeping descriptors/rem in exact lockstep!"""
-    g0 = S_K_G0 if is_k else S_V_G0
-    g1 = S_K_G1 if is_k else S_V_G1
-    step_lo = S_K_STEP_LO if is_k else S_V_STEP_LO
-    step_hi = S_K_STEP_HI if is_k else S_V_STEP_HI
-    rem = S_K_REM if is_k else S_V_REM
-    lds_arr = LDS_K if is_k else LDS_V
-
-    for idx, slot in enumerate((slot_lo, slot_hi)):
-        e.raw(f"s_cmp_le_i32 s{rem}, 0")
-        e.raw(f"s_cbranch_scc1 {lbl_prefix}_done")
-        e.raw(f"s_add_co_u32 s{g0 + 1}, s{S_SMEM_BASE}, {lds_arr[slot]}")
-        e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
-        e.raw(f"s_cbranch_scc1 {lbl_prefix}_s{idx}_skip")
-        e.raw(f"tensor_load_to_lds s[{g0}:{g0+3}], s[{g1}:{g1+7}]")
-        e.label(f"{lbl_prefix}_s{idx}_skip")
-        e.raw(f"s_add_co_u32 s{g0 + 2}, s{g0 + 2}, s{step_lo}")
-        e.raw(f"s_add_co_ci_u32 s{g0 + 3}, s{g0 + 3}, s{step_hi}")
-        e.raw(f"s_sub_co_u32 s{g1 + 2}, s{g1 + 2}, 0x00800000")
-        e.raw(f"s_sub_co_ci_u32 s{g1 + 3}, s{g1 + 3}, 0")
-        e.raw(f"s_sub_co_i32 s{rem}, s{rem}, 128")
-    e.label(f"{lbl_prefix}_done")
-
-
 def emit_tdm_issue_pair_2wave(
     e: AsmEmitter,
     is_k: bool,
@@ -612,15 +592,18 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     e.set_msb_quad(0)
     tmp_v = V_KBUF(0, 0, 0)  # 32 dead VGPRs in Bank 0 after QK finishes
     e.raw(f"v_readfirstlane_b32 s{S_TMP0}, v{V_WAVE_ID & 255}")
-    e.raw(f"v_mov_b32 v{V_TMP0 & 255}, s{S_BR_ADDR}")
+    # Anchor steady-exit scratch at LDS_BRIDGE base (free 1728..1839 B in both Pass 0 & Pass 1)
+    # rather than S_BR_ADDR + 1024, which would exceed the 2 KiB bridge into LDS_Q on Pass 1.
+    e.raw(f"s_add_co_u32 s{S_TMP1}, s{S_SMEM_BASE}, {LDS_BRIDGE}")
+    e.raw(f"v_mov_b32 v{V_TMP0 & 255}, s{S_TMP1}")
 
-    # Wave 0 writes K descriptor -> BR+1024; Wave 2 writes V descriptor -> BR+1088 (single copy!).
+    # Wave 0 writes K descriptor -> LDS_BRIDGE+1728; Wave 2 writes V descriptor -> LDS_BRIDGE+1792.
     e.raw(f"s_bitcmp1_b32 s{S_TMP0}, 0")
     e.raw(f"s_cbranch_scc1 {lbl}_st_skip")
-    e.raw(f"s_mov_b32 s{S_TMP2}, 1024")
+    e.raw(f"s_mov_b32 s{S_TMP2}, {BR_STEADY_RESTORE_K}")
     e.raw(f"s_cmp_eq_u32 s{S_TMP0}, 0")
-    e.raw(f"s_cselect_b32 s{S_TMP2}, s{S_TMP2}, 1088")
-    e.raw(f"s_add_co_u32 s{S_TMP2}, s{S_BR_ADDR}, s{S_TMP2}")
+    e.raw(f"s_cselect_b32 s{S_TMP2}, s{S_TMP2}, {BR_STEADY_RESTORE_V}")
+    e.raw(f"s_add_co_u32 s{S_TMP2}, s{S_TMP1}, s{S_TMP2}")
     e.raw(f"v_mov_b32 v{V_TMP1 & 255}, s{S_TMP2}")
     for i in range(12):
         e.raw(f"v_mov_b32 v{(tmp_v + i) & 255}, s{S_K_G0 + i}")
@@ -635,12 +618,12 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     e.raw("s_barrier_wait -1")
 
     e.set_msb_quad(0)
-    e.ds_load_b128(tmp_v + 0,  V_TMP0, 1024)
-    e.ds_load_b128(tmp_v + 4,  V_TMP0, 1040)
-    e.ds_load_b128(tmp_v + 8,  V_TMP0, 1056)
-    e.ds_load_b128(tmp_v + 12, V_TMP0, 1088)
-    e.ds_load_b128(tmp_v + 16, V_TMP0, 1104)
-    e.ds_load_b128(tmp_v + 20, V_TMP0, 1120)
+    e.ds_load_b128(tmp_v + 0,  V_TMP0, BR_STEADY_RESTORE_K)
+    e.ds_load_b128(tmp_v + 4,  V_TMP0, BR_STEADY_RESTORE_K + 16)
+    e.ds_load_b128(tmp_v + 8,  V_TMP0, BR_STEADY_RESTORE_K + 32)
+    e.ds_load_b128(tmp_v + 12, V_TMP0, BR_STEADY_RESTORE_V)
+    e.ds_load_b128(tmp_v + 16, V_TMP0, BR_STEADY_RESTORE_V + 16)
+    e.ds_load_b128(tmp_v + 20, V_TMP0, BR_STEADY_RESTORE_V + 32)
     e.raw("s_wait_dscnt 0x0")
     for i in range(4):
         e.raw(f"v_readfirstlane_b32 s{S_K_G0 + i}, v{(tmp_v + i) & 255}")
@@ -654,29 +637,10 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
     e.raw(f"s_sub_co_i32 s{S_V_REM}, s{S_V_REM}, s{S_TMP0}")
 
 
-def emit_wave0_wait_tensorcnt(e: AsmEmitter, cnt: int, lbl: str) -> None:
-    e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
-    e.raw(f"s_cbranch_scc1 {lbl}_nowait")
-    e.raw(f"s_wait_tensorcnt 0x{cnt:x}")
-    e.label(f"{lbl}_nowait")
-
-def emit_wave0_wait_tensorcnt_4_safe(e: AsmEmitter, rem_sgpr: int, lbl: str) -> None:
-    """Wait tensorcnt 0x4 on full steady tiles (2 TDMs issued in latest refill), or 0x0 on partial/tail."""
-    e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
-    e.raw(f"s_cbranch_scc1 {lbl}_nowait")
-    e.raw(f"s_cmp_gt_i32 s{rem_sgpr}, -128")
-    e.raw(f"s_cbranch_scc0 {lbl}_wait0")
-    e.raw("s_wait_tensorcnt 0x4")
-    e.raw(f"s_branch {lbl}_nowait")
-    e.label(f"{lbl}_wait0")
-    e.raw("s_wait_tensorcnt 0x0")
-    e.label(f"{lbl}_nowait")
-
 def emit_cluster_sync_signal(e: AsmEmitter, lbl: str) -> None:
-    """Ultra-lean 4-SALU split cluster sync signal (safe for all even S_TILE_IDX >= 0 & hc1/hc4)."""
+    """Split cluster sync signal (compiled only when HasClusterSync; S_CSYNC_MASK is 0 or 1)."""
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
-    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
+    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_NOT_WAVE0}")
     e.raw(f"s_cbranch_scc1 {lbl}_skip")
     e.raw("s_barrier_signal -3")
@@ -684,40 +648,26 @@ def emit_cluster_sync_signal(e: AsmEmitter, lbl: str) -> None:
     e.raw("// @CSYNC_END")
 
 def emit_cluster_sync_wait(e: AsmEmitter, lbl: str) -> None:
-    """Ultra-lean 3-SALU split cluster sync wait (safe for all even S_TILE_IDX >= 0 & hc1/hc4)."""
+    """Split cluster sync wait (compiled only when HasClusterSync; S_CSYNC_MASK is 0 or 1)."""
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
-    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
+    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_cbranch_scc1 {lbl}_skip")
     e.raw("s_barrier_wait -3")
     e.raw(f"{lbl}_skip:")  # preserve AsmEmitter.msb!
     e.raw("// @CSYNC_END")
 
 
-def emit_split_barrier_finish(e: AsmEmitter, lbl: str, allow_cluster_sync: bool) -> None:
+def emit_split_barrier_finish(e: AsmEmitter, lbl: str) -> None:
+    """Finish intra-WG split barrier (-1); periodic cluster sync is emitted in steady loop."""
+    (void_lbl := lbl)
     e.raw("s_barrier_wait -1")
-    if not allow_cluster_sync:
-        return
-    e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_cmp_eq_u32 s{S_CSYNC_MASK}, 0xFFFFFFFF")
-    e.raw(f"s_cbranch_scc1 {lbl}_done")
-    e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
-    e.raw(f"s_cmp_eq_u32 s{S_TMP0}, 0")
-    e.raw(f"s_cbranch_scc0 {lbl}_done")
-    e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
-    e.raw(f"s_cbranch_scc1 {lbl}_cwait")
-    e.raw("s_barrier_signal -3")
-    e.label(f"{lbl}_cwait")
-    e.raw("s_barrier_wait -3")
-    e.label(f"{lbl}_done")
-    e.raw("// @CSYNC_END")
 
 
-def emit_cluster_or_wg_barrier(e: AsmEmitter, lbl_prefix: str, allow_cluster_sync: bool = True) -> None:
+def emit_cluster_or_wg_barrier(e: AsmEmitter, lbl_prefix: str) -> None:
     e.raw("s_wait_dscnt 0x0")
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_barrier_signal -1")
-    emit_split_barrier_finish(e, f"{lbl_prefix}_bar", allow_cluster_sync=allow_cluster_sync)
+    emit_split_barrier_finish(e, f"{lbl_prefix}_bar")
 
 
 def emit_advance_tile(e: AsmEmitter) -> None:
@@ -738,48 +688,6 @@ def emit_wsm_set(e: AsmEmitter, mode: int) -> None:
         e.raw("s_nop 0")
 
 
-
-
-def emit_load_k_group(e: AsmEmitter, stage: int, group: int, kbuf: int) -> None:
-    half = group // 4
-    r_base = (group % 4) * 2
-    for kc in range(4):
-        for sub in range(2):
-            dst = V_KBUF(kbuf, sub, kc)
-            b_k = dst >> 8
-            addr = V_K_ADDR_B(b_k, stage * 2 + half)
-            e.set_msb_quad(b_k)
-            row_off = (r_base + sub) * 16 * K_STRIDE_BYTES
-            e.ds_load_b128(dst,     addr, row_off + kc * 64)
-            e.ds_load_b128(dst + 4, addr, row_off + kc * 64 + 32)
-
-
-def emit_load_v_pk(e: AsmEmitter, stage: int, pk: int, vbuf: int) -> None:
-    half = pk // 4
-    pk_local = pk % 4
-    base_off = pk_local * 32 * V_STRIDE_BYTES
-    half16_off = 16 * V_STRIDE_BYTES
-    for hd in range(2):
-        b_v = vbuf * 2 + hd
-        addr = V_V_ADDR_B(b_v, stage * 2 + half)
-        e.set_msb_quad(b_v)
-        for d_loc in range(4):
-            d = hd * 4 + d_loc
-            dst = V_VBUF(vbuf, d)
-            e.ds_load_tr16_b128(dst,     addr, base_off + d * 32)
-            e.ds_load_tr16_b128(dst + 4, addr, base_off + half16_off + d * 32)
-
-
-def emit_o_rescale_all(e: AsmEmitter) -> None:
-    for b in range(4):
-        m = b // 2
-        hd = b & 1
-        e.set_msb_quad(b)
-        rsc = V_RSC_B(b)
-        for d_loc in range(4):
-            base = V_O(m, hd * 4 + d_loc)
-            for p in range(0, 8, 2):
-                e.v_pk_mul(base + p, base + p, rsc)
 
 
 def emit_rowmax_tile(e: AsmEmitter, m: int, n: int, first: bool) -> None:
@@ -2182,7 +2090,7 @@ def emit_unified_masked_step(e: AsmEmitter) -> None:
     e.raw("s_branch .L_sub_cold_pv_soft")
     e.label(".L_cpv_ret_0")
 
-    emit_cluster_or_wg_barrier(e, ".L_mk_bar", allow_cluster_sync=False)
+    emit_cluster_or_wg_barrier(e, ".L_mk_bar")
 
     e.raw(f"s_add_co_i32 s{S_TMP1}, s{S_TILE_IDX}, 1")
     e.raw(f"s_cmp_lt_i32 s{S_TMP1}, s{S_NUM_TILES}")
@@ -3738,7 +3646,7 @@ def emit_steady_exit_drain_common(
     e.label(".L_cpv_ret_1")
 
     e.raw("s_wait_tensorcnt 0x0")
-    emit_cluster_or_wg_barrier(e, ".L_ex_barA", allow_cluster_sync=False)
+    emit_cluster_or_wg_barrier(e, ".L_ex_barA")
     emit_tdm_issue_pair_dyn(e, False, S_SUB_STAGE, ".L_ex_vprefA")
     emit_advance_tile(e)
     e.raw("s_branch .L_enter_right_masked")
@@ -4139,14 +4047,11 @@ def build_mainloop_asm(
     e.raw("s_barrier_signal -1")
     e.raw("s_barrier_wait -1")
     e.raw("// @CSYNC_BEGIN")
-    e.raw(f"s_cmp_eq_u32 s{S_CSYNC_MASK}, 0xFFFFFFFF")
-    e.raw("s_cbranch_scc1 .L_p1_v1_csync_done")
     e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
     e.raw("s_cbranch_scc1 .L_p1_v1_cwait")
     e.raw("s_barrier_signal -3")
     e.label(".L_p1_v1_cwait")
     e.raw("s_barrier_wait -3")
-    e.label(".L_p1_v1_csync_done")
     e.raw("// @CSYNC_END")
     e.label(".L_prime_v1_ready")
     emit_tdm_issue_pair_2wave(e, False, 2, 3, ".L_prime_v1", 2, 3, S_TMP1)
@@ -4207,7 +4112,7 @@ def build_mainloop_asm(
         emit_pre_u0_qk_softmax0(e, pl_u0, preu0_v7=(preu0_v7 or steady_v7))
 
         # Wait for K(1) + V(0) TDMs (issued in Prologue) and barrier before reading LDS_K[2..3].
-        emit_cluster_or_wg_barrier(e, ".L_fast_br_bar", allow_cluster_sync=False)
+        emit_cluster_or_wg_barrier(e, ".L_fast_br_bar")
         # Keep S_TILE_IDX == 0 so .L_steady_u0_qk issues K(2)/V(1) at slot 152 (0 < N-2 / 0 < N),
         # advances S_TILE_IDX 0 -> 1 & K_TILE += 256, and falls straight into .L_steady_u1!
         e.raw(f"s_mov_b32 s{S_TMP1}, 0")
@@ -4506,7 +4411,7 @@ def build_mainloop_asm(
     e.raw(f"s_cmp_eq_i32 s{S_NUM_TILES}, 1")
     e.raw("s_cbranch_scc1 .L_epilogue_stage0")
 
-    emit_cluster_or_wg_barrier(e, ".L_t0_endbar", allow_cluster_sync=False)
+    emit_cluster_or_wg_barrier(e, ".L_t0_endbar")
 
     # Segment 1 & 3: Unified Single-Copy Masked Loop
     e.raw(f"s_mov_b32 s{S_PHASE_TAG}, 0")
@@ -4527,7 +4432,7 @@ def build_mainloop_asm(
     e.raw("s_cbranch_scc0 .L_enter_right_masked")
 
     # Cold Dynamic-Stage Bridge (SWA num_left > 0 only; reuses .L_sub_cold_qk to save ~3.8 KB .text!)
-    # .L_mk_bar at the end of t = num_left - 1 already cluster-synced and drained K(num_left) + V(num_left-1).
+    # .L_mk_bar at the end of t = num_left - 1 already workgroup-barriered (-1) and drained K(num_left) + V(num_left-1).
     e.raw(f"s_and_b32 s{S_SUB_STAGE}, s{S_TILE_IDX}, 1")
     e.raw(f"s_xor_b32 s{S_TMP2}, s{S_SUB_STAGE}, 1")  # nxt_stage = v_prev_stage
     emit_tdm_issue_pair_dyn(e, True,  S_TMP2,      ".L_br_k1")
@@ -4643,7 +4548,7 @@ def build_mainloop_asm(
         e.raw("s_cbranch_scc1 .L_exrm_ret_0")
         e.raw("s_branch .L_exrm_ret_1")
 
-    # Epilogue (placed before cold mask/t0-softmax blocks so hot Dense+Causal path stays < 64 KiB)
+    # Epilogue (placed before cold mask/t0-softmax blocks to keep hot Dense+Causal path contiguous in L1 I-cache)
     e.label(".L_epilogue_dispatch")
     e.raw(f"s_sub_co_i32 s{S_TMP0}, s{S_NUM_TILES}, 1")
     e.raw(f"s_and_b32 s{S_SUB_STAGE}, s{S_TMP0}, 1")
@@ -4735,10 +4640,13 @@ def build_mainloop_asm(
 
     e.label(".L_asm_exit")
     e.reset_msb(0x00)
+    # Unique exit sentinel surviving into llvm-objdump disassembly for check_qr_tdm_sched_resources.cmake
+    # so post-ASM high-VGPR leak scanning never slides onto a compiler-emitted s_set_vgpr_msb 0.
+    e.raw("s_mov_b32 s74, 0x7654321f")
     return "\n".join(e.lines)
 
 
-def _audit_steady_stats(asm_body: str) -> None:
+def _audit_steady_stats(asm_body: str, quiet: bool = False) -> None:
     lines = asm_body.splitlines()
     u0_i = next(i for i, l in enumerate(lines) if l.strip() == ".L_steady_u0:")
     u1_i = next(i for i, l in enumerate(lines) if l.strip() == ".L_steady_u1:")
@@ -4752,11 +4660,12 @@ def _audit_steady_stats(asm_body: str) -> None:
     n_cvt  = sum(1 for l in u0 if l.startswith("v_cvt_pk_bf16"))
     n_max  = sum(1 for l in u0 if l.startswith("v_max3_num") or l.startswith("v_max_num"))
     n_mul  = sum(1 for l in u0 if l.startswith("v_pk_mul_f32"))
-    print(
-        f"Steady u0 audit: total={len(u0)} inst ({len(u0)/n_wmma:.2f}/WMMA) | "
-        f"wmma={n_wmma} msb={n_msb} ({n_msb/n_wmma:.2f}/WMMA) ds={n_ds} "
-        f"exp={n_exp} fma={n_fma} add={n_add} cvt={n_cvt} max={n_max} mul={n_mul}"
-    )
+    if not quiet:
+        print(
+            f"Steady u0 audit: total={len(u0)} inst ({len(u0)/n_wmma:.2f}/WMMA) | "
+            f"wmma={n_wmma} msb={n_msb} ({n_msb/n_wmma:.2f}/WMMA) ds={n_ds} "
+            f"exp={n_exp} fma={n_fma} add={n_add} cvt={n_cvt} max={n_max} mul={n_mul}"
+        )
     # Per-slot VALU & EXP histogram
     slots, cur = [], []
     for ln in u0:
@@ -4778,9 +4687,10 @@ def _audit_steady_stats(asm_body: str) -> None:
             if prev_v.startswith("v_wmma_"): wmma_to_exp += 1
             if prev_v.startswith("v_exp_f32"): exp_to_exp += 1
         if ln.startswith("v_") or ln.startswith("ds_"): prev_v = ln
-    print(f"  valu/slot hist ({len(slots)} slots): { {k: vs.count(k) for k in sorted(set(vs))} }")
-    print(f"  exp/slot  hist ({len(slots)} slots): { {k: es.count(k) for k in sorted(set(es))} }")
-    print(f"  EXP ordering audit: wmma->exp={wmma_to_exp}, exp->exp={exp_to_exp}")
+    if not quiet:
+        print(f"  valu/slot hist ({len(slots)} slots): { {k: vs.count(k) for k in sorted(set(vs))} }")
+        print(f"  exp/slot  hist ({len(slots)} slots): { {k: es.count(k) for k in sorted(set(es))} }")
+        print(f"  EXP ordering audit: wmma->exp={wmma_to_exp}, exp->exp={exp_to_exp}")
     assert max(vs) <= 4, f"Steady slot exceeded 4 VALU: max={max(vs)}"
     assert max(es) <= 2, f"Steady slot exceeded 2 EXP: max={max(es)}"
     assert wmma_to_exp == 0 and exp_to_exp == 0, (
@@ -4929,8 +4839,7 @@ def render_header(
         dscnt16=dscnt16,
         fast_inline=fast_inline,
     )
-    if not quiet:
-        _audit_steady_stats(asm_body)
+    _audit_steady_stats(asm_body, quiet=quiet)
     asm_body = _uniquify_asm_labels(asm_body)
     macro_lines = _format_macro_body(asm_body)
 
@@ -4945,7 +4854,11 @@ def render_header(
     return f"""// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 //
-// AUTO-GENERATED by gen_qr_tdm_m128n256_asm.py (--wait-mode={wait_mode}) -- DO NOT HAND-EDIT
+// AUTO-GENERATED by gen_qr_tdm_m128n256_asm.py -- DO NOT HAND-EDIT
+// Options: --wait-mode={wait_mode} --ring-mode={ring_mode} --icache-mode={icache_mode}
+//   steady_v7={steady_v7} cold_v7={cold_v7} causal_v7={causal_v7} preu0_v7={preu0_v7}
+//   fix_2exp={fix_2exp} early_1exp={early_1exp} fast_exit={fast_exit} dscnt16={dscnt16}
+//   fast_inline={fast_inline}
 
 #pragma once
 
@@ -4958,17 +4871,15 @@ namespace detail {{
 namespace qr_tdm_m128n256_asm {{
 
 inline constexpr std::uint32_t kKStrideElems   = {K_STRIDE_ELEMS}u;
-inline constexpr std::uint32_t kVStrideElems   = {V_STRIDE_ELEMS}u;
+inline constexpr std::uint32_t kKPadInterval   = 5u;
+inline constexpr std::uint32_t kKPadAmount     = 3u;
+inline constexpr std::uint32_t kVPadInterval   = 5u;
+inline constexpr std::uint32_t kVPadAmount     = 7u;
 inline constexpr std::uint32_t kKHalfBytes     = {K_HALF_BYTES}u;
 inline constexpr std::uint32_t kVHalfBytes     = {V_HALF_BYTES}u;
 inline constexpr std::uint32_t kLdsK0          = {LDS_K[0]}u;
-inline constexpr std::uint32_t kLdsK1          = {LDS_K[1]}u;
-inline constexpr std::uint32_t kLdsK2          = {LDS_K[2]}u;
-inline constexpr std::uint32_t kLdsK3          = {LDS_K[3]}u;
 inline constexpr std::uint32_t kLdsV0          = {LDS_V[0]}u;
-inline constexpr std::uint32_t kLdsV1          = {LDS_V[1]}u;
 inline constexpr std::uint32_t kLdsV2          = {LDS_V[2]}u;
-inline constexpr std::uint32_t kLdsV3          = {LDS_V[3]}u;
 inline constexpr std::uint32_t kLdsBridge      = {LDS_BRIDGE}u;
 inline constexpr std::uint32_t kLdsBridgeBytes = {LDS_Q - LDS_BRIDGE}u;
 inline constexpr std::uint32_t kLdsQ           = {LDS_Q}u;
@@ -4980,36 +4891,8 @@ inline constexpr std::uint32_t kBridgeP0OTdm   = {BR_P0_O_TDM}u;
 inline constexpr std::uint32_t kBridgeDqMeta   = {BR_DQ_META}u;
 inline constexpr std::uint32_t kBridgeP1OTdm   = {BR_P1_O_TDM}u;
 
-// Build a 2D 16-bit (BF16/FP16) gfx125 TDM descriptor into 12 uint32_t words (g0[0..3], g1[0..7]).
-CK_TILE_DEVICE void write_tdm_2d_b16(std::uint32_t* dst,
-                                     std::uint32_t lds_addr,
-                                     std::uint64_t global_addr,
-                                     std::uint32_t tensor_dim0,
-                                     std::uint32_t tensor_dim1,
-                                     std::uint16_t tile_dim0,
-                                     std::uint16_t tile_dim1,
-                                     std::uint64_t row_stride_elems,
-                                     std::uint16_t wg_mask,
-                                     std::uint32_t pad_interval,
-                                     std::uint32_t pad_amount)
-{{
-    // Group 0
-    dst[0] = 1u; // count = 1
-    dst[1] = lds_addr;
-    dst[2] = static_cast<std::uint32_t>(global_addr & 0xFFFFFFFFu);
-    dst[3] = static_cast<std::uint32_t>((global_addr >> 32) & 0x1FFFFFFu) | (2u << 30);
-    // Group 1
-    dst[4] = static_cast<std::uint32_t>(wg_mask) | (1u << 16) | (1u << 20) |
-             ((pad_interval & 7u) << 22) | ((pad_amount & 0x7Fu) << 25);
-    dst[5]  = (tensor_dim0 & 0xFFFFu) << 16;
-    dst[6]  = ((tensor_dim0 >> 16) & 0xFFFFu) | ((tensor_dim1 & 0xFFFFu) << 16);
-    dst[7]  = ((tensor_dim1 >> 16) & 0xFFFFu) | (static_cast<std::uint32_t>(tile_dim0) << 16);
-    dst[8]  = static_cast<std::uint32_t>(tile_dim1);
-    dst[9]  = static_cast<std::uint32_t>(row_stride_elems & 0xFFFFFFFFu);
-    dst[10] = static_cast<std::uint32_t>((row_stride_elems >> 32) & 0xFFFFu);
-    dst[11] = 0u;
-}}
-
+// DO NOT EDIT THIS INLINE-ASM BODY BY HAND: regenerate via gen_qr_tdm_m128n256_asm.py
+// (verified in CI by --check in test_fmha_fwd_codegen.py).
 // clang-format off
 #define CK_TILE_QR_TDM_M128N256_CSYNC_ON(...) __VA_ARGS__
 #define CK_TILE_QR_TDM_M128N256_CSYNC_OFF(...) ""
@@ -5017,6 +4900,12 @@ CK_TILE_DEVICE void write_tdm_2d_b16(std::uint32_t* dst,
 {chr(10).join(macro_lines)}
 // clang-format on
 
+// DO NOT HAND-EDIT THE INLINE-ASM BELOW: generated by gen_qr_tdm_m128n256_asm.py.
+// Caller contract: LLVM inline-ASM rejects register names >= v256, so the clobber list stops at
+// v255 even though the body overwrites Banks 1..3 (v256..v1023) via s_set_vgpr_msb. Callers MUST
+// call reserve_1024_vgprs_cold() on a cold exit path, pin live post-ASM VGPRs (e.g. tid) in
+// Bank 0 (v0..v255), and enforce zero compiler high-VGPR leaks via
+// check_qr_tdm_sched_resources.cmake.
 template <bool IsFp16, bool HasClusterSync>
 CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
 {{
@@ -5082,6 +4971,8 @@ CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
+#elif defined(__HIP_DEVICE_COMPILE__)
+    static_assert(IsFp16 && !IsFp16, "run_m128n256_asm_mainloop requires a gfx125x device target");
 #else
     (void)bridge_lds_addr;
     (void)tid;
@@ -5098,15 +4989,18 @@ using bf16x16_t = __bf16 __attribute__((ext_vector_type(16)));
 
 // Compact cold pure-C++ block (~2.1 KiB vs ~8.5 KiB scalar/vec4) placed after the hot
 // s_endpgm path to force ELF .vgpr_count in [1020, 1024] (required for manual
-// s_set_vgpr_msb Banks 1..3 inside run_m128n256_asm_mainloop) while keeping total ELF
-// .text strictly < 64 KiB (zero SQC L1 I-cache ASLR thrashing) with zero scratch spills
-// and zero hot-path register overlap.
+// s_set_vgpr_msb Banks 1..3 inside run_m128n256_asm_mainloop) while keeping code size compact.
+// Zero scratch spills and zero compiler high-VGPR leaks outside ASM are verified by
+// check_qr_tdm_sched_resources.cmake.
 CK_TILE_DEVICE void
 reserve_1024_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
 {{
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
     {{
+        // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
+        // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
+        asm volatile("s_mov_b32 s74, 0x7654322e" : "+v"(tid)::"s74", "memory");
         constexpr int NV   = 126;
         const f32x8_t* p8  = reinterpret_cast<const f32x8_t*>(sink_ptr + tid * 8u);
         const bf16x16_t sa = __builtin_bit_cast(bf16x16_t, p8[0]);

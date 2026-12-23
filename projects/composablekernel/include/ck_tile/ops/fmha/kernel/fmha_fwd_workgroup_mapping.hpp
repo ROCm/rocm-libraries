@@ -587,21 +587,20 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
         features, compressed_grid, num_heads / nhead_k);
 }
 
-// Eligibility predicate for 1-WG/CU long-sequence KV-stream-major workgroup mapping (used by both
-// 8-wave M256xN128 and 4-wave occ=1 M128xN256 hc4):
-// - Unmasked (G = T * R >= 256, i.e. num_q_tiles * nhead_ratio_qk >= 256 such as >= 64k MHA or
-//   >= 16k GQA>=4; G depends only on Q-tile x GQA count while codegen separately gates Dense on
-//   average K >= 16384 at >= 1 wave or average K >= 8192 at >= 2 waves):
-//   each (batch, kv_head) stream fills at least one full 256-WG wave, so grouping Q-tiles and GQA
-//   heads by stream (and packing full 256-WG waves into 32-CU XCC chunks on 256-CU / 8-XCC
-//   gfx1250) lets all 256 CUs share one KV stream in MALL with 32:1 private GL2C reuse. Below
-//   G = 256, fall through to Path::GridXcd / Path::Grid.
-// - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major in descending
-//   Q-tile order so heavy tiles execute first (codegen gates masked on >= 32k Q/K at >= 1
-//   wave, >= 16k Q/K at >= 20 waves, or chunked causal K - Q >= 24576 from Q >= 2048), applying
-//   16-WG snake reversal (`local ^= 7u`) across full 16-WG chunks on 256-CU / 8-XCC gfx125
-//   (`enable_256cu_wgp_l2`) so each XCC (`L % 8`) pairs `x` and `15 - x` with zero 8-XCC causal
-//   skew while partial tail chunks and non-8-XCC partitions preserve monotonic stream-major order.
+// Eligibility predicate for 1-WG/CU long-sequence KV-stream-major workgroup mapping (used by
+// 4-wave occ=1 M128xN256 ASM; see GFX125_D128_SCHED_M128_N256_CONSTRAINT in fmha_fwd.py for the
+// authoritative codegen dispatch thresholds):
+// - Unmasked: requires G = T * R >= min_g (8 when double_q_tiles && hc_head < 4, 257 for
+//   256-CU head-only hc4 with T <= 32, or 256 otherwise). Codegen separately gates Dense on average
+//   K >= 16384
+//   (>= 1 wave), K >= 4096 (>= 2 waves), or K >= 2048 on >= 256 CUs (>= 4 waves). Grouping Q-tiles
+//   and GQA heads by (batch, kv_head) stream and packing full 256-WG waves into 32-CU XCC chunks
+//   on 256-CU / 8-XCC gfx1250 maximizes MALL / GL2C KV reuse.
+// - Masked Causal/left-window SWA (causal_or_left_window): dispatches stream-major in descending
+//   Q-tile order (codegen gates masked on Q,K >= 32768 at >= 1 wave, >= 16384 at >= 2 waves,
+//   >= 8192 at >= 12 waves, or chunked causal K - Q >= 6144 from Q >= 2048), applying 16-cluster
+//   snake reversal (`local ^= 7u`) across full 16-cluster chunks on 256-CU / 8-XCC gfx125
+//   (`enable_256cu_wgp_l2`) so each XCC pairs `x` and `15 - x` with zero 8-XCC causal skew.
 // - When HeadCluster > 1 (power-of-2 cluster size along grid.x, e.g. hc4 on gfx1250): each
 //   hardware cluster C = L / HeadCluster is scheduled as an atomic unit so all HeadCluster
 //   workgroups share the exact same (batch, kv_head, q_tile) and own HeadCluster consecutive
@@ -667,6 +666,18 @@ CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
         if(g64 < min_g)
             return false;
     }
+    else if constexpr(HeadCluster > 1)
+    {
+        // On 256-CU / 8-XCC gfx1250, head-only clustered (hc_q == 1, hc_head > 1: both hc4 and
+        // hc2) masked dual-Q launches with T <= 32 and G <= 256 (e.g. 8K Causal double_q_tiles:
+        // T=32, R=8) prefer cluster-safe Q-outer head-parallel fallback; keep StreamOrder for
+        // G > 256 or T > 32.
+        if(hc_q == 1u && hc_head > 1u && features.enable_256cu_wgp_l2 && features.double_q_tiles &&
+           T <= 32u && g64 <= static_cast<uint64_t>(Config::kTargetCus))
+        {
+            return false;
+        }
+    }
     if((FmhaFwdIsPow2U32(R) ? (H & (R - 1u)) : (H % R)) != 0u)
         return false;
     return true;
@@ -728,9 +739,10 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         const uint32_t clusters_per_xcc        = Config::kCusPerXcc >> hc_shift;
         const uint32_t clusters_per_xcc_shift  = FmhaFwdCtzU32(clusters_per_xcc);
         const uint32_t full_wave_c_end         = total_c & ~(clusters_per_wave - 1u);
-        // CanMapFmhaFwdM256StreamOrder<false> already enforces G >= kTargetCus. Group mode packs
-        // physical workgroups across active sequences, whereas cu_seqlen_q_ptr batch mode skips
-        // XCC chunk packing so padded empty high-q_ord chunks cannot imbalance XCCs.
+        // CanMapFmhaFwdM256StreamOrder<false> enforces G >= min_g (8 when double_q_tiles &&
+        // hc_head < 4, 257 for 256-CU head-only hc4 with T <= 32, or kTargetCus otherwise). Group
+        // mode packs physical workgroups across active sequences, whereas cu_seqlen_q_ptr batch
+        // mode skips XCC chunk packing so padded empty high-q_ord chunks cannot imbalance XCCs.
         // Unclustered hc1 dual-Q grids with small per-KV-head tiles (G_c <= 64, e.g. 4K/8K/16K
         // MHA with H%4!=0) skip XCC-packing so 32 unclustered CUs per XCC do not hammer a single
         // BSHD head's GL2C channels (hardware 8-XCC round-robin spreads each head across 8 XCCs).
