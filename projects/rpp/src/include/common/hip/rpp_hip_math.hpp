@@ -206,12 +206,6 @@ __device__ __forceinline__ void rpp_hip_math_op8(d_schar8* src1Ptr_f8, d_schar8*
 
 // d_float8 subtract
 
-template <typename Vec8>
-__device__ __forceinline__ void rpp_hip_math_subtract8(Vec8* src1Ptr_f8, Vec8* src2Ptr_f8,
-                                                       Vec8* dstPtr_f8) {
-    rpp_hip_math_op8<ArithmeticSubtract>(src1Ptr_f8, src2Ptr_f8, dstPtr_f8);
-}
-
 // d_float8 add
 
 template <typename Vec8>
@@ -334,174 +328,12 @@ __device__ __forceinline__ void rpp_hip_math_divide8(d_float8* src1Ptr_f8, d_flo
     dstPtr_f8->f4[1] = src1Ptr_f8->f4[1] / src2Ptr_f8->f4[1];
 }
 
-__device__ __forceinline__ void rpp_hip_math_divide8(d_uint8* src1Ptr_f8, d_uint8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->ui1[0]) / static_cast<float>(src2Ptr_f8->ui1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->ui1[1]) / static_cast<float>(src2Ptr_f8->ui1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->ui1[2]) / static_cast<float>(src2Ptr_f8->ui1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->ui1[3]) / static_cast<float>(src2Ptr_f8->ui1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->ui1[4]) / static_cast<float>(src2Ptr_f8->ui1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->ui1[5]) / static_cast<float>(src2Ptr_f8->ui1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->ui1[6]) / static_cast<float>(src2Ptr_f8->ui1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->ui1[7]) / static_cast<float>(src2Ptr_f8->ui1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_divide8(d_int8* src1Ptr_f8, d_int8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->i1[0]) / static_cast<float>(src2Ptr_f8->i1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->i1[1]) / static_cast<float>(src2Ptr_f8->i1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->i1[2]) / static_cast<float>(src2Ptr_f8->i1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->i1[3]) / static_cast<float>(src2Ptr_f8->i1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->i1[4]) / static_cast<float>(src2Ptr_f8->i1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->i1[5]) / static_cast<float>(src2Ptr_f8->i1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->i1[6]) / static_cast<float>(src2Ptr_f8->i1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->i1[7]) / static_cast<float>(src2Ptr_f8->i1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_divide8(d_ushort8* src1Ptr_f8, d_ushort8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->us1[0]) / static_cast<float>(src2Ptr_f8->us1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->us1[1]) / static_cast<float>(src2Ptr_f8->us1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->us1[2]) / static_cast<float>(src2Ptr_f8->us1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->us1[3]) / static_cast<float>(src2Ptr_f8->us1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->us1[4]) / static_cast<float>(src2Ptr_f8->us1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->us1[5]) / static_cast<float>(src2Ptr_f8->us1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->us1[6]) / static_cast<float>(src2Ptr_f8->us1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->us1[7]) / static_cast<float>(src2Ptr_f8->us1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_divide8(d_short8* src1Ptr_f8, d_short8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->s1[0]) / static_cast<float>(src2Ptr_f8->s1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->s1[1]) / static_cast<float>(src2Ptr_f8->s1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->s1[2]) / static_cast<float>(src2Ptr_f8->s1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->s1[3]) / static_cast<float>(src2Ptr_f8->s1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->s1[4]) / static_cast<float>(src2Ptr_f8->s1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->s1[5]) / static_cast<float>(src2Ptr_f8->s1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->s1[6]) / static_cast<float>(src2Ptr_f8->s1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->s1[7]) / static_cast<float>(src2Ptr_f8->s1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_divide8(d_schar8* src1Ptr_f8, d_schar8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->sc1[0]) / static_cast<float>(src2Ptr_f8->sc1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->sc1[1]) / static_cast<float>(src2Ptr_f8->sc1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->sc1[2]) / static_cast<float>(src2Ptr_f8->sc1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->sc1[3]) / static_cast<float>(src2Ptr_f8->sc1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->sc1[4]) / static_cast<float>(src2Ptr_f8->sc1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->sc1[5]) / static_cast<float>(src2Ptr_f8->sc1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->sc1[6]) / static_cast<float>(src2Ptr_f8->sc1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->sc1[7]) / static_cast<float>(src2Ptr_f8->sc1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_divide8(d_uchar8* src1Ptr_f8, d_uchar8* src2Ptr_f8,
-                                                     d_float8* dstPtr_f8) {
-    dstPtr_f8->f1[0] =
-        static_cast<float>(src1Ptr_f8->uc1[0]) / static_cast<float>(src2Ptr_f8->uc1[0]);
-    dstPtr_f8->f1[1] =
-        static_cast<float>(src1Ptr_f8->uc1[1]) / static_cast<float>(src2Ptr_f8->uc1[1]);
-    dstPtr_f8->f1[2] =
-        static_cast<float>(src1Ptr_f8->uc1[2]) / static_cast<float>(src2Ptr_f8->uc1[2]);
-    dstPtr_f8->f1[3] =
-        static_cast<float>(src1Ptr_f8->uc1[3]) / static_cast<float>(src2Ptr_f8->uc1[3]);
-    dstPtr_f8->f1[4] =
-        static_cast<float>(src1Ptr_f8->uc1[4]) / static_cast<float>(src2Ptr_f8->uc1[4]);
-    dstPtr_f8->f1[5] =
-        static_cast<float>(src1Ptr_f8->uc1[5]) / static_cast<float>(src2Ptr_f8->uc1[5]);
-    dstPtr_f8->f1[6] =
-        static_cast<float>(src1Ptr_f8->uc1[6]) / static_cast<float>(src2Ptr_f8->uc1[6]);
-    dstPtr_f8->f1[7] =
-        static_cast<float>(src1Ptr_f8->uc1[7]) / static_cast<float>(src2Ptr_f8->uc1[7]);
-}
-
 // d_float8 divide with constant
 
 __device__ __forceinline__ void rpp_hip_math_divide8_const(d_float8* src_f8, d_float8* dst_f8,
                                                            float4 divisor_f4) {
     dst_f8->f4[0] = divisor_f4 / src_f8->f4[0];
     dst_f8->f4[1] = divisor_f4 / src_f8->f4[1];
-}
-
-// Generic bitwise operation function for d_uchar8
-template <typename Operation>
-__device__ __forceinline__ void rpp_hip_math_bitwise_op8(d_uchar8* src1_uc8, d_uchar8* src2_uc8,
-                                                         d_uchar8* dst_uc8) {
-    dst_uc8->uc1[0] = Operation::op(src1_uc8->uc1[0], src2_uc8->uc1[0]);
-    dst_uc8->uc1[1] = Operation::op(src1_uc8->uc1[1], src2_uc8->uc1[1]);
-    dst_uc8->uc1[2] = Operation::op(src1_uc8->uc1[2], src2_uc8->uc1[2]);
-    dst_uc8->uc1[3] = Operation::op(src1_uc8->uc1[3], src2_uc8->uc1[3]);
-    dst_uc8->uc1[4] = Operation::op(src1_uc8->uc1[4], src2_uc8->uc1[4]);
-    dst_uc8->uc1[5] = Operation::op(src1_uc8->uc1[5], src2_uc8->uc1[5]);
-    dst_uc8->uc1[6] = Operation::op(src1_uc8->uc1[6], src2_uc8->uc1[6]);
-    dst_uc8->uc1[7] = Operation::op(src1_uc8->uc1[7], src2_uc8->uc1[7]);
-}
-
-// Generic bitwise operation function for d_ushort8
-template <typename Operation>
-__device__ __forceinline__ void rpp_hip_math_bitwise_op8(d_ushort8* src1_us8, d_ushort8* src2_us8,
-                                                         d_ushort8* dst_us8) {
-    dst_us8->us1[0] = Operation::op(src1_us8->us1[0], src2_us8->us1[0]);
-    dst_us8->us1[1] = Operation::op(src1_us8->us1[1], src2_us8->us1[1]);
-    dst_us8->us1[2] = Operation::op(src1_us8->us1[2], src2_us8->us1[2]);
-    dst_us8->us1[3] = Operation::op(src1_us8->us1[3], src2_us8->us1[3]);
-    dst_us8->us1[4] = Operation::op(src1_us8->us1[4], src2_us8->us1[4]);
-    dst_us8->us1[5] = Operation::op(src1_us8->us1[5], src2_us8->us1[5]);
-    dst_us8->us1[6] = Operation::op(src1_us8->us1[6], src2_us8->us1[6]);
-    dst_us8->us1[7] = Operation::op(src1_us8->us1[7], src2_us8->us1[7]);
-}
-
-// Generic bitwise operation function for d_uint8
-template <typename Operation>
-__device__ __forceinline__ void rpp_hip_math_bitwise_op8(d_uint8* src1_ui8, d_uint8* src2_ui8,
-                                                         d_uint8* dst_ui8) {
-    dst_ui8->ui1[0] = Operation::op(src1_ui8->ui1[0], src2_ui8->ui1[0]);
-    dst_ui8->ui1[1] = Operation::op(src1_ui8->ui1[1], src2_ui8->ui1[1]);
-    dst_ui8->ui1[2] = Operation::op(src1_ui8->ui1[2], src2_ui8->ui1[2]);
-    dst_ui8->ui1[3] = Operation::op(src1_ui8->ui1[3], src2_ui8->ui1[3]);
-    dst_ui8->ui1[4] = Operation::op(src1_ui8->ui1[4], src2_ui8->ui1[4]);
-    dst_ui8->ui1[5] = Operation::op(src1_ui8->ui1[5], src2_ui8->ui1[5]);
-    dst_ui8->ui1[6] = Operation::op(src1_ui8->ui1[6], src2_ui8->ui1[6]);
-    dst_ui8->ui1[7] = Operation::op(src1_ui8->ui1[7], src2_ui8->ui1[7]);
 }
 
 // Used to do bitwise and of the scaled float image representations - Values scaled from 0 to 255
@@ -592,31 +424,6 @@ __device__ __forceinline__ float rpp_hip_math_exp_lim256approx(float x) {
     x *= x;
 
     return x;
-}
-
-__device__ __forceinline__ void rpp_hip_math_log(d_float8* src_f8, d_float8* dst_f8) {
-    for (int i = 0; i < 8; i++)
-        src_f8->f1[i] = (!src_f8->f1[i]) ? std::nextafter(0.0f, 1.0f) : fabsf(src_f8->f1[i]);
-
-    dst_f8->f1[0] = __logf(src_f8->f1[0]);
-    dst_f8->f1[1] = __logf(src_f8->f1[1]);
-    dst_f8->f1[2] = __logf(src_f8->f1[2]);
-    dst_f8->f1[3] = __logf(src_f8->f1[3]);
-    dst_f8->f1[4] = __logf(src_f8->f1[4]);
-    dst_f8->f1[5] = __logf(src_f8->f1[5]);
-    dst_f8->f1[6] = __logf(src_f8->f1[6]);
-    dst_f8->f1[7] = __logf(src_f8->f1[7]);
-}
-
-__device__ __forceinline__ void rpp_hip_math_log1p(d_float8* src_f8, d_float8* dst_f8) {
-    dst_f8->f1[0] = __logf((src_f8->f1[0]));
-    dst_f8->f1[1] = __logf((src_f8->f1[1]));
-    dst_f8->f1[2] = __logf((src_f8->f1[2]));
-    dst_f8->f1[3] = __logf((src_f8->f1[3]));
-    dst_f8->f1[4] = __logf((src_f8->f1[4]));
-    dst_f8->f1[5] = __logf((src_f8->f1[5]));
-    dst_f8->f1[6] = __logf((src_f8->f1[6]));
-    dst_f8->f1[7] = __logf((src_f8->f1[7]));
 }
 
 // Maximum of three float values
