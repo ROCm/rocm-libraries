@@ -185,8 +185,12 @@ extern "C" {
  *     rocke_gfx950_attention_dense_spec_t gained use_additive_bias and
  *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
- *     rocke_attention_dense_check_kv_segments takes the additive bias. */
-#define ROCKE_ABI_VERSION 23
+ *     rocke_attention_dense_check_kv_segments takes the additive bias.
+ * 24: rocke_gfx950_dense_fields_t, rocke_gfx950_dense_runtime_arg_t and
+ *     rocke_gfx950_dense_runtime_args_t are renamed to the corresponding
+ *     rocke_attention_dense_* types; ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS
+ *     is renamed ROCKE_DENSE_MAX_RUNTIME_FIELDS. Clean cutover, no aliases. */
+#define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

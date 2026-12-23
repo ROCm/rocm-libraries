@@ -378,6 +378,25 @@ rocke_add_embedded_vectors_test(rocke_attention_dense_spec
   instances/test_attention_dense_spec.cpp golden/attention_dense_spec_vectors.json)
 rocke_add_embedded_vectors_test(rocke_attention_dense_gfx950_spec
   instances/test_attention_dense_gfx950_spec.cpp golden/attention_dense_gfx950_spec_vectors.json)
+rocke_add_embedded_vectors_test(rocke_attention_dense_gfx942_spec
+  instances/test_attention_dense_gfx942_spec.cpp golden/attention_dense_gfx942_spec_vectors.json)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_attention_dense_helpers.cpp")
+  add_executable(rocke_attention_dense_helpers instances/test_attention_dense_helpers.cpp)
+  target_link_libraries(rocke_attention_dense_helpers PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_attention_dense_helpers PRIVATE m)
+  endif()
+  add_test(NAME rocke_attention_dense_helpers COMMAND rocke_attention_dense_helpers)
+  set_tests_properties(rocke_attention_dense_helpers PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_attention_dense_helpers)
+  set_target_properties(rocke_attention_dense_helpers
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_attention_dense_helpers
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_attention_dense_helpers)
+endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_sha256.cpp")
   add_executable(rocke_sha256 instances/test_sha256.cpp)
