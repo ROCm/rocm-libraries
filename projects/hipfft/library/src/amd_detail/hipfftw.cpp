@@ -462,6 +462,10 @@ namespace
         size_t in_bytes         = 0;
         size_t out_bytes        = 0;
         size_t work_buffer_size = 0;
+        // true if the output data layout does not cover all of the out_bytes (e.g., holes
+        // between strided elements or between dimensions), in which case the content of
+        // those holes must be preserved when copying results from a device output buffer
+        bool output_has_holes = false;
         // Once initialized, the plan is configured for the device id set when initializing it
         int device_id = hipInvalidDeviceId;
         // bundles for owned data pointers
@@ -601,6 +605,21 @@ namespace
                 last_output_element_idx
                     += (data_layout.batches[batch_dim] - 1) * data_layout.odist[batch_dim];
             }
+            // The output layout is unaliased (validated above), so it is contiguous if and only
+            // if the number of output elements equals the span of the output buffer. Otherwise,
+            // the output buffer has holes that must be preserved.
+            size_t num_output_elements = 1;
+            for(size_t dim = 0; dim < rank; dim++)
+            {
+                num_output_elements *= dft_type == rocfft_transform_type_real_forward
+                                               && dim == rank - 1
+                                           ? data_layout.lengths[dim] / 2 + 1
+                                           : data_layout.lengths[dim];
+            }
+            for(size_t batch_dim = 0; batch_dim < batch_rank; batch_dim++)
+                num_output_elements *= data_layout.batches[batch_dim];
+            output_has_holes = num_output_elements != last_output_element_idx + 1;
+
             in_bytes = sizeof(hipfftw_user_data_t<dft_type, prec, fft_io::fft_io_in>)
                        * (last_input_element_idx + 1);
             out_bytes = sizeof(hipfftw_user_data_t<dft_type, prec, fft_io::fft_io_out>)
@@ -750,6 +769,25 @@ namespace
                       ? exec_in_ptr
                       : (output_copy_kind != hipfftw_memcpy_kind::NONE ? out_device.get_data_ptr()
                                                                        : exec_out.get_data_ptr());
+            if(plan_placement != rocfft_placement_inplace && output_has_holes
+               && output_copy_kind != hipfftw_memcpy_kind::NONE)
+            {
+                // the whole device output buffer is copied back to the user's output buffer
+                // after execution: initialize it with the user's output buffer's content so that
+                // the data in the holes of the output layout is preserved
+                const auto hip_status = hipMemcpyAsync(
+                    exec_out_ptr,
+                    exec_out.get_data_ptr(),
+                    out_bytes,
+                    static_cast<hipMemcpyKind>(
+                        exec_out.get_copy_kind<hipfftw_memcpy_direction::TO>(device_id)));
+                if(hip_status != hipSuccess)
+                {
+                    throw hipfftw_runtime_error(
+                        "the initial output data could not be copied into the GPU output buffer.",
+                        hip_status);
+                }
+            }
             rocfft_execute(internal_rocfft_plan, &exec_in_ptr, &exec_out_ptr, internal_rocfft_info);
             if(output_copy_kind != hipfftw_memcpy_kind::NONE)
             {
