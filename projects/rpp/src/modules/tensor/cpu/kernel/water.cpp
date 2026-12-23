@@ -44,7 +44,6 @@ struct WaterTableRow {
 // WaterMap with the y displacement, which depends only on x, worked out once per image, 8 lanes at
 // a time as the driver would.
 struct WaterTableMap {
-    static constexpr bool kVector = true;
     rpp::WaterMap water;
     std::vector<float> shiftY;
     WaterTableMap(const rpp::WaterMap& w, int width) : water(w), shiftY(width) {
@@ -58,10 +57,6 @@ struct WaterTableMap {
     }
     WaterTableRow row(int y) const {
         return {water.row(y).shiftX, shiftY.data()};
-    }
-    template <typename V>
-    void operator()(int x, int y, V& sx, V& sy) const {
-        row(y)(x, y, sx, sy);
     }
 };
 
