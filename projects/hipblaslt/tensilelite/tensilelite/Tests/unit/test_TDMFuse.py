@@ -1878,9 +1878,12 @@ def test_two_waves_mxsb_stash_load_carries_its_sets_hints(tdmKernel, fuse, owner
     hints = tuple((key + tc, value) for tc in (owner, "MXSA", "MXSB") for key, value in _STASH_HINTS.items())
     for cell, fields in (((), ()), (hints, _STASH_FIELDS)):
         k = _AsmKernel(tdmKernel(fuse, 2, 32, 32, hints=cell)[1])
-        nulls = {at for name, at in k.labels.items() if name.startswith("label_TDMStashedMXSBNull")}
+        loads = list(_tdmLoads(k, 0, len(k.instructions)))
+        # The first load behind the NULL arm's label; a fence may stand between the two.
+        nulls = {min(at for at, _, _ in loads if at >= label) for name, label in k.labels.items()
+                 if name.startswith("label_TDMStashedMXSBNull")}
         seen = {}
-        for at, group0, _ in _tdmLoads(k, 0, len(k.instructions)):
+        for at, group0, _ in loads:
             tc = re.match(r"s\[sgprtdm(\w+?)Group0:", group0).group(1)
             seen.setdefault(tc + (" NULL" if at in nulls else ""), set()).add(_loadFields(k, at))
         assert seen == {owner: {fields}, "MXSB": {fields}, "MXSB NULL": {()}, other: {()}}, (cell, seen)

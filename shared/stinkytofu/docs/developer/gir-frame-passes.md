@@ -115,8 +115,8 @@ of three modes:
 - **Own** (2): GIR owns LDS ordering, as below.
 
 TensileLite sets Own for UseLoopModel kernels and for the kernels of the
-legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, `tdm3` by default,
-where `Mode.ownable` holds), and Off for the others; its
+legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, by default
+`tdm3`, `tdm2_pgr1` and `tdm2_pgr2`, where `Mode.ownable` holds), and Off for the others; its
 `StinkyTofuGirFrameMode` global forces Off or Observe. For an owned legacy
 kernel, and under Observe, it hands a contract for the kernels written without
 the loop model that its GIR frame recorder describes (the `tdm2_pgr1`,

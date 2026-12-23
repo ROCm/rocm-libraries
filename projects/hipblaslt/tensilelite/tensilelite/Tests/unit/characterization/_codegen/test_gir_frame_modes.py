@@ -20,6 +20,8 @@ _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 _OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
 _OWN_TDM2_PGR1 = {"StinkyTofuGirFrameMode": "",
                   "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1"]}
+_OWN_TDM2_PGR2 = {"StinkyTofuGirFrameMode": "",
+                  "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1", "tdm2_pgr2"]}
 
 
 def _mode(value):
@@ -78,7 +80,7 @@ def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_ag
                                                                                     tmp_path):
     """Recording tdm2_pgr2 as well takes the recorder, Finalize, the contract StinkyTofu imports and
     both frame dumps through a real kernel of the first tdm2_pgr2 entry, also where no family is
-    recorded yet: Observe emits it as the default does, and FrameDiff finds TensileLite's frame
+    recorded yet: Observe emits it as Off does, and FrameDiff finds TensileLite's frame
     and StinkyTofu's in agreement."""
     from tensilelite.Components.GirFrame import Recorder
     from tensilelite.Components.GirFrame.FrameDiff import compare_directory
@@ -87,10 +89,11 @@ def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_ag
     entry = next(entry for entry in corpus.MANIFEST
                  if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
     frames = os.path.join(str(tmp_path), "frames")
-    default = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "default"))
+    off = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "off"),
+                                overrides=_mode("off"))
     observe = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "observe"),
                                     overrides={**_mode("observe"), "StinkyTofuGirFrameDumpDir": frames})
-    assert corpus.compareDigests(default, observe) == []
+    assert corpus.compareDigests(off, observe) == []
     reports = compare_directory(frames)
     assert reports and not [str(report) for report in reports if report.errors()]
 
@@ -196,3 +199,40 @@ def test_an_owned_tdm2_pgr1_kernel_takes_gir_s_fences_in_place_of_the_writer_s(n
     assert "GIR fence (WAR)" in loop
     drain = loop.index("s_wait_tensorcnt 0", loop.index("tensor_load_to_lds"))
     assert "GIR fence (RAW)" in loop[drain:]
+
+
+def _ownablePgr2(kernel):
+    return Families.classify(kernel) == Families.TDM2_PGR2 and Mode.ownable(kernel)
+
+
+_PGR2_ENTRIES = [entry for entry in corpus.MANIFEST
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect)]
+
+
+def test_owning_tdm2_pgr2_changes_its_ownable_kernels_alone():
+    owned = []
+    for entry in _PGR2_ENTRIES:
+        before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_TDM2_PGR1)
+                  if not err}
+        for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2):
+            assert err == 0 and base in before
+            changed = corpus.canonicalAsm(src) != corpus.canonicalAsm(before[base])
+            assert changed == _ownablePgr2(kernel), base
+            owned += [base] if changed else []
+    assert len(owned) >= 2
+
+
+def test_an_owned_tdm2_pgr2_kernel_keeps_a_fill_in_flight_through_its_main_loop():
+    # Each trip reads the tile the trip before loaded, so the loop waits for all but the newest
+    # fill. Only the arm that skips the second prefetch drains, before it joins the loop's entry.
+    kernels = [(base, src) for entry in _PGR2_ENTRIES
+               for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR2)
+               if not err and _ownablePgr2(kernel)]
+    assert kernels
+    for base, src in kernels:
+        assert "GIR fence" in src, base
+        assert "bypass sync" not in src and "auto token transition barrier" not in src, base
+        start = src.index("\nlabel_LoopBeginL:")
+        end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+        waits = re.findall(r"s_wait_tensorcnt (\d+)", src[start:end])
+        assert waits and "0" not in waits, base

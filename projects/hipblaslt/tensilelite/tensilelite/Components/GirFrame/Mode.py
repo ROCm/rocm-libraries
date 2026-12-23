@@ -32,7 +32,7 @@ def forcedMode():
 
 
 #: The PrefetchGlobalRead at which GIR can order each legacy family it can own.
-_OWNABLE_PGR = {Families.TDM3: 2, Families.TDM2_PGR1: 1}
+_OWNABLE_PGR = {Families.TDM3: 2, Families.TDM2_PGR1: 1, Families.TDM2_PGR2: 2}
 
 #: The legacy families whose kernels can hand their LDS ordering to GIR;
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
@@ -57,7 +57,7 @@ def ownable(state, family=None):
     tdm3 before it settles NumLdsBlk.
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250, and
-    they order more than one wave: tdm3 at PGR2, tdm2_pgr1 at PGR1. A PGR0 kernel
+    they order more than one wave: tdm3 and tdm2_pgr2 at PGR2, tdm2_pgr1 at PGR1. A PGR0 kernel
     prefetches no tile ahead of its loop, so the region StinkyTofu analyses is its loop body alone,
     without the back edge. The frame analysis counts the waves LocalSplitU adds along K
     (`ModuleOptions::numWaves`), so they get cross-wave fences too; LocalSplitU above 1 is admitted
