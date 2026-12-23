@@ -23,21 +23,157 @@
 
 #include "stinkytofu/transforms/logical/LogicalPeepholePass.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/support/Casting.hpp"
 
+namespace stinkytofu::hlir_patterns {
+namespace {
+enum class RewriteAt { Producer, Consumer };
+
+bool isResolvedRegister(const StinkyRegister& reg) {
+    return reg.isRegister() && !reg.hasSymbolicName() && !reg.isVirtualReg() && reg.reg.offset == 0;
+}
+
+bool isPlainVgpr(const StinkyRegister& reg) {
+    return isResolvedRegister(reg) && reg.reg.type == RegType::V && reg.reg.num == 1 &&
+           !reg.reg.isMinus && !reg.reg.isAbs;
+}
+
+bool isNumericLiteral(const StinkyRegister& operand) {
+    return operand.dataType == StinkyRegister::Type::LiteralInt ||
+           operand.dataType == StinkyRegister::Type::LiteralDouble;
+}
+
+// The tracked register is resolved. Treat unresolved aliases and non-numeric textual
+// operands conservatively, and check overlapping ranges rather than operator==.
+bool mayAccess(const StinkyRegister& operand, const StinkyRegister& reg) {
+    if (!operand.isRegister()) return !isNumericLiteral(operand);
+    if (operand.reg.type != RegType::V && operand.reg.type != RegType::S) return true;
+    return operand.reg.type == reg.reg.type &&
+           (!isResolvedRegister(operand) || operand.isOverlap(reg));
+}
+
+bool mayAccess(const std::vector<StinkyRegister>& operands, const StinkyRegister& reg) {
+    return std::ranges::any_of(operands,
+                               [&](const auto& operand) { return mayAccess(operand, reg); });
+}
+
+// Only scan through instructions whose explicit operands describe their VGPR/SGPR
+// accesses and that cannot change EXEC or transfer control. The logical pipeline
+// may still be a flat mixed tree, before CFG or implicit-register analysis.
+bool hasKnownAccesses(const LogicalInstruction* inst) {
+    if (!inst || inst->dpp || inst->sdwa || inst->true16 || inst->vop3) return false;
+    switch (inst->getOpcode()) {
+        case logical::SNop:
+            return inst->dests.empty();
+        case logical::VMovB32:
+        case logical::VAddF32:
+        case logical::VAddF16:
+        case logical::VMulF32:
+        case logical::VMulF16:
+        case logical::VFmaF32:
+        case logical::VFmaF16:
+            return inst->dests.size() == 1 && inst->dests.front().isRegister() &&
+                   inst->dests.front().reg.type == RegType::V;
+        default:
+            return false;
+    }
+}
+
+// The caller has proved that EXEC is unchanged since the producer. Do not treat
+// a half-width or unresolved write as killing a full VGPR.
+bool overwritesVgpr(const LogicalInstruction& inst, const StinkyRegister& reg) {
+    if (inst.dests.size() != 1 || inst.dests.front() != reg || !isPlainVgpr(inst.dests.front()))
+        return false;
+    switch (inst.getOpcode()) {
+        case logical::VMovB32:
+        case logical::VAddF32:
+        case logical::VMulF32:
+        case logical::VFmaF32:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool canRewriteSingleUse(const LogicalInstruction& producer, const LogicalInstruction& consumer,
+                         const StinkyRegister& result, RewriteAt rewriteAt) {
+    if (!hasKnownAccesses(&producer) || !hasKnownAccesses(&consumer) || !isPlainVgpr(result) ||
+        producer.dests.size() != 1 || !isPlainVgpr(producer.dests.front()) ||
+        consumer.dests.size() != 1 || !isPlainVgpr(consumer.dests.front()))
+        return false;
+
+    // The generic patterns replace one operand, not every occurrence in the consumer.
+    const auto reads = std::ranges::count_if(
+        consumer.srcs, [&](const auto& src) { return mayAccess(src, result); });
+    if (reads != 1) return false;
+
+    const bool atProducer = rewriteAt == RewriteAt::Producer;
+    const auto& newDst = consumer.dests.front();
+    if (!atProducer) {
+        // Moving a copy source into a VALU is encoding-neutral for a plain VGPR.
+        // SGPRs/literals may change encoding constraints or half-literal semantics.
+        if (producer.getOpcode() == logical::VMovB32 &&
+            (producer.srcs.size() != 1 || !isPlainVgpr(producer.srcs.front())))
+            return false;
+        for (const auto& src : producer.srcs) {
+            if (isNumericLiteral(src)) continue;
+            if (!isResolvedRegister(src) ||
+                (src.reg.type != RegType::V && src.reg.type != RegType::S))
+                return false;
+        }
+    }
+
+    // Walk the actual block list: the pattern's logical-only view skips native IR.
+    for (const IRBase* node = producer.getNext(); node != &consumer; node = node->getNext()) {
+        const auto* mid = node ? dyn_cast<LogicalInstruction>(node) : nullptr;
+        if (!hasKnownAccesses(mid) || mayAccess(mid->srcs, result) || mayAccess(mid->dests, result))
+            return false;
+        if (atProducer) {
+            // The rewrite would write the consumer's destination earlier.
+            if (mayAccess(mid->srcs, newDst) || mayAccess(mid->dests, newDst)) return false;
+        } else {
+            // The rewrite reads the producer's inputs later; their values must be unchanged.
+            for (const auto& src : producer.srcs) {
+                if (src.isRegister() && mayAccess(mid->dests, src)) return false;
+            }
+        }
+    }
+
+    // Either the rewrite still defines this register at the producer, or the
+    // consumer kills the old value itself. In both cases later uses see the new value.
+    if (atProducer ? newDst == result : overwritesVgpr(consumer, result)) return true;
+    for (const IRBase* node = consumer.getNext(); node; node = node->getNext()) {
+        const auto* post = dyn_cast<LogicalInstruction>(node);
+        if (post && post->getOpcode() == logical::SEndpgm) return true;
+        if (!hasKnownAccesses(post) || mayAccess(post->srcs, result)) return false;
+        if (overwritesVgpr(*post, result)) return true;
+    }
+    // An empty successor list is not proof of deadness before CFG construction.
+    // Only a standalone, non-callable single-block function can end implicitly.
+    const auto* bb = consumer.getParent();
+    const auto* func = bb->getParent();
+    return func && func->size() == 1 && !func->getIsCallable() && bb->getSuccessors().empty();
+}
+}  // namespace
+}  // namespace stinkytofu::hlir_patterns
+
 // Include generated pattern matchers
 #include "LogicalIRPatterns.inc"
 
 namespace {
 using namespace stinkytofu;
+using hlir_patterns::PatternMatcher;
 
 // Encode IEEE binary16 with round-to-nearest, ties-to-even. Work on the bits
 // so the host compiler doesn't need to emit a runtime call to convert to _Float16.
@@ -89,13 +225,12 @@ class LogicalPeepholePassImpl : public Pass {
         optimizationCount = 0;
 
         // Create pattern matcher registry
-        std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> patterns =
-            hlir_patterns::createAllPatterns();
+        auto patterns = hlir_patterns::createAllPatterns();
 
         // Restrict to the requested subset by name when an allowlist was given.
         // Empty allowlist == run every pattern (unit tests / intrinsic-compiler).
         if (!enabledPatterns.empty()) {
-            std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>> selected;
+            std::vector<std::unique_ptr<PatternMatcher>> selected;
             for (auto& pattern : patterns) {
                 if (std::find(enabledPatterns.begin(), enabledPatterns.end(),
                               std::string(pattern->getName())) != enabledPatterns.end()) {
@@ -125,7 +260,7 @@ class LogicalPeepholePassImpl : public Pass {
     bool convertExpCoeffToHex = false;
 
     void runOnBasicBlock(BasicBlock& bb,
-                         std::vector<std::unique_ptr<hlir_patterns::PatternMatcher>>& patterns) {
+                         const std::vector<std::unique_ptr<PatternMatcher>>& patterns) {
         // Collect all LogicalInstructions from the IRList.
         // NOTE: a basic block at this stage may be a *mixed* tree -- in the
         // gfx1250 logical-IR migration the function holds native asm-level nodes
@@ -141,106 +276,43 @@ class LogicalPeepholePassImpl : public Pass {
             }
         }
 
-        // Build def-use chains for the IR
-        std::unordered_map<StinkyRegister, LogicalInstruction*> defMap;
-        std::unordered_map<StinkyRegister, int> useCount;
-
-        auto buildDefUseChains = [&]() {
-            defMap.clear();
-            useCount.clear();
-
-            for (LogicalInstruction* inst : instructions) {
-                for (const auto& dest : inst->dests) {
-                    defMap[dest] = inst;
-                }
-            }
-
-            for (LogicalInstruction* inst : instructions) {
-                for (const auto& src : inst->srcs) {
-                    useCount[src]++;
-                }
-            }
-        };
-
-        buildDefUseChains();
-
-        // Iterate over all instructions and try to apply patterns
-        for (size_t i = 0; i < instructions.size(); ++i) {
+        for (size_t i = 0; i < instructions.size();) {
             auto* inst = instructions[i];
-
-            // Create match context. order/rootIndex give patterns a sequence-aware
-            // view (gfx1250 logical-IR stage-2): the activation fusion patterns match
-            // in-place self-ops that a register-keyed defMap/useCount cannot represent,
-            // so they walk `instructions` positionally from the current index `i`.
-            hlir_patterns::PatternMatcher::MatchContext context{defMap, useCount, &instructions, i};
-
-            // Try each pattern in order
-            bool matched = false;
-            for (auto& pattern : patterns) {
-                // Try matching with original operand order
-                auto result = pattern->tryMatchAndRewrite(inst, context);
-                if (result && result->applied) {
-                    // Pattern matched! Remove instructions marked for removal
-                    for (auto* toRemove : result->instructionsToRemove) {
-                        // Remove from IRList
-                        bb.removeIR(static_cast<IRBase*>(toRemove));
-
-                        // Remove from instructions vector
-                        auto it = std::find(instructions.begin(), instructions.end(), toRemove);
-                        if (it != instructions.end()) {
-                            instructions.erase(it);
-                        }
-                    }
-
-                    optimizationCount++;
-                    matched = true;
-
-                    // Rebuild def-use chains after modification
-                    buildDefUseChains();
-
-                    // Retry on same position for cascading optimizations
-                    if (i > 0) --i;
-                    break;  // Don't try other patterns
-                }
-            }
-
-            // If no pattern matched with original order, try swapping operands
-            // for commutative instructions
-            if (!matched && inst->isCommutative() && inst->srcs.size() >= 2) {
-                std::swap(inst->srcs[0], inst->srcs[1]);
-
+            PatternMatcher::MatchContext context{&instructions, i};
+            auto tryPatterns = [&]() -> std::optional<PatternMatcher::RewriteResult> {
                 for (auto& pattern : patterns) {
-                    auto result = pattern->tryMatchAndRewrite(inst, context);
-                    if (result && result->applied) {
-                        // Pattern matched! Remove instructions marked for removal
-                        for (auto* toRemove : result->instructionsToRemove) {
-                            // Remove from IRList
-                            bb.removeIR(static_cast<IRBase*>(toRemove));
-
-                            // Remove from instructions vector
-                            auto it = std::find(instructions.begin(), instructions.end(), toRemove);
-                            if (it != instructions.end()) {
-                                instructions.erase(it);
-                            }
-                        }
-
-                        optimizationCount++;
-                        // Keep operands swapped since the rewrite was applied
-
-                        // Rebuild def-use chains after modification
-                        buildDefUseChains();
-
-                        // Retry on same position for cascading optimizations
-                        if (i > 0) --i;
-                        break;  // Don't try other patterns
-                    }
+                    if (auto result = pattern->tryMatchAndRewrite(inst, context);
+                        result && result->applied)
+                        return result;
                 }
+                return std::nullopt;
+            };
 
-                // If no pattern matched with swapped operands, restore original order
-                if (!matched) {
-                    std::swap(inst->srcs[0], inst->srcs[1]);
-                }
+            auto result = tryPatterns();
+            if (!result && inst->isCommutative() && inst->srcs.size() >= 2) {
+                std::swap(inst->srcs[0], inst->srcs[1]);
+                result = tryPatterns();
+                if (!result) std::swap(inst->srcs[0], inst->srcs[1]);
             }
+            if (!result) {
+                ++i;
+                continue;
+            }
+
+            for (auto* toRemove : result->instructionsToRemove) {
+                auto it = std::find(instructions.begin(), instructions.end(), toRemove);
+                assert(it != instructions.end());
+                if (static_cast<size_t>(it - instructions.begin()) < i) --i;
+                instructions.erase(it);
+
+                // Block-owned nodes notify through eraseIR. Externally owned leaves
+                // are only detached, so notify their group observers explicitly.
+                Function* parent = bb.getParent();
+                if (toRemove->ownedExternally && parent && parent->eraseObserver())
+                    parent->eraseObserver()(toRemove, toRemove->getNext(), toRemove->getPrev());
+                toRemove->safeErase();
+            }
+            ++optimizationCount;
         }
 
         // gfx1250 logical-IR migration (stage-2): port of Activation.ConvertCoeffToHex.

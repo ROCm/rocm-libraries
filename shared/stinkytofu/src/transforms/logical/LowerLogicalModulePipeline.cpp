@@ -420,8 +420,6 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
 
         BasicBlock* currentBB = entryBB;
         auto irBuilder = std::make_unique<AsmIRBuilder>(*currentBB, archId);
-        std::vector<std::unique_ptr<PyLogicalFunction>> pyFunctions;
-        pyFunctions.push_back(std::make_unique<PyLogicalFunction>(&func));
 
         // Process group markers whose position/order are eligible at the
         // current emission point.  Group markers toggle the active-group
@@ -494,7 +492,6 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
                         Function& callable = asmModule->createFunction(marker.name, true);
                         currentBB = callable.getEntryBlock();
                         assert(currentBB && "callable Function must have an entry basic block");
-                        pyFunctions.push_back(std::make_unique<PyLogicalFunction>(&callable));
                         irBuilder = std::make_unique<AsmIRBuilder>(*currentBB, archId);
                     } else {
                         assert(currentBB != entryBB &&
@@ -576,11 +573,10 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
             // Process group markers at this instruction position.
             processGroupMarkers(i, SIZE_MAX);
 
-            auto* instruction = instructions[i].get();
-            // An intrusive node can occupy only one position. Lower a reused
-            // leaf at each occurrence so its writes see the surrounding .set
-            // bindings rather than moving the first occurrence to the last.
-            if (instruction->isInList()) instruction = instruction->cloneLogical();
+            // Lowering passes rewrite instructions in place. Give the block its
+            // own node per occurrence so the input remains reusable and each
+            // occurrence sees the .set bindings at its position.
+            auto* instruction = instructions[i]->cloneLogical();
 
             // An instruction inside the noDsSpread group keeps that fact on its asm form (see
             // NoDsSpreadData); the group is a nested rocisa Module, not a stored range.

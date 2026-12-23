@@ -80,7 +80,6 @@ std::string PatternCodeGen::generateHeader(PatternType type) {
 
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include <optional>
-#include <unordered_map>
 #include <vector>
 #include <memory>
 #include <string>
@@ -123,14 +122,9 @@ public:
 
     /// Context provided to pattern matchers
     struct MatchContext {
-        const std::unordered_map<StinkyRegister, LogicalInstruction*>& defMap;
-        const std::unordered_map<StinkyRegister, int>& useCount;
-        // gfx1250 logical-IR migration (stage-2): positional view for sequence-aware
-        // matching. defMap/useCount are register-keyed and collapse on the in-place
-        // self-ops that activation fusion targets (a register defined and read many
-        // times). order points at the pass's ordered instruction list and rootIndex
-        // is the position of the instruction passed to tryMatchAndRewrite, so matchers
-        // can reproduce Python Activation.FuseInstruction / FindAssignAndUse.
+        // A register can be written repeatedly; match the nearest preceding definition.
+        // The faithful activation patterns also use this view to mirror Python's
+        // Activation.FindAssignAndUse when fusing in-place self-ops.
         const std::vector<LogicalInstruction*>* order = nullptr;
         size_t rootIndex = 0;
     };
@@ -169,31 +163,12 @@ static inline long findProducerIndexBefore(const PatternMatcher::MatchContext& c
     return -1;
 }
 
-// True when the consumer at consumerIdx may claim `reg`'s producer value as a single,
-// removable definition. The positional replacement for the global-useCount HasOneUse
-// (wrong on a non-SSA self-op stream). Mirrors Python's guard "cannot fuse if the
-// rvalue is reassigned or the lvalue is used before the current", in two parts:
-//   (1) Between producerIdx and consumerIdx, `reg` must be neither reassigned nor read.
-//   (2) After consumerIdx, the test depends on whether the consumer rewrites `reg`:
-//        - IN-PLACE (consumer's dst == reg; the SameValue activation self-ops that the
-//          production pipeline wires): `reg` is overwritten at the consumer, so every
-//          later read sees the NEW value and the producer's value is dead here. Nothing
-//          downstream can matter -> the verdict is exactly the pre-existing behaviour,
-//          keeping those patterns byte-identical.
-//        - NON-IN-PLACE (consumer writes a different reg and the rewrite removes the
-//          producer; e.g. MovPropagation and the aggressive non-activation fusions that
-//          are NOT wired into production): the producer's value stays live past the
-//          consumer, so `reg` must not be read again before it is reassigned. A later
-//          read means the producer is still in use and removing it would drop a live
-//          definition -> reject. (Fixes the latent move/copy-prop miscompile: a narrow
-//          between-only check would wrongly delete a producer whose result is read
-//          downstream.)
-static inline bool isExclusiveSingleUse(const PatternMatcher::MatchContext& ctx,
-                                        const StinkyRegister& reg, long producerIdx,
-                                        size_t consumerIdx) {
-    if (!ctx.order || producerIdx < 0) return false;
-    if (consumerIdx >= ctx.order->size()) return false;
-    for (size_t i = static_cast<size_t>(producerIdx) + 1; i < consumerIdx; ++i) {
+// The faithful patterns keep the producer and require a self-update via SameValue.
+// Check intervening logical instructions as in the activation port; later uses still
+// get the fused result in the same register.
+static inline bool hasNoInterveningUse(const PatternMatcher::MatchContext& ctx,
+                                      const StinkyRegister& reg, size_t producerIdx) {
+    for (size_t i = producerIdx + 1; i < ctx.rootIndex; ++i) {
         LogicalInstruction* mid = (*ctx.order)[i];
         for (const auto& d : mid->dests) {
             if (d == reg) return false;  // reassigned before the consumer
@@ -202,27 +177,7 @@ static inline bool isExclusiveSingleUse(const PatternMatcher::MatchContext& ctx,
             if (s == reg) return false;  // read by an instruction other than the consumer
         }
     }
-    // Does the consumer overwrite `reg` itself (in-place self-op)?
-    bool consumerRewritesReg = false;
-    for (const auto& d : (*ctx.order)[consumerIdx]->dests) {
-        if (d == reg) {
-            consumerRewritesReg = true;
-            break;
-        }
-    }
-    if (consumerRewritesReg) return true;  // in-place: later reads see the new value
-    // Non-in-place: the producer value is still live after the consumer, so `reg` must
-    // be dead downstream (not read before being reassigned) for the producer to go.
-    for (size_t i = consumerIdx + 1; i < ctx.order->size(); ++i) {
-        LogicalInstruction* post = (*ctx.order)[i];
-        for (const auto& s : post->srcs) {
-            if (s == reg) return false;  // still read downstream -> producer is live
-        }
-        for (const auto& d : post->dests) {
-            if (d == reg) return true;  // reassigned before any read -> dead here, safe
-        }
-    }
-    return true;  // never touched again -> safe
+    return true;
 }
 
 )";
@@ -612,15 +567,28 @@ std::string PatternCodeGen::generateMatcherClass(const Pattern& pattern, Pattern
 std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
     std::ostringstream oss;
 
+    // The logical rewrite updates one instruction in place and removes the other.
+    // HasOneUse must know where the replacement executes, not just its destination.
+    std::string instToModify;
+    std::string instToRemove;
+    if (pattern.match.size() == 2) {
+        for (const auto& stmt : pattern.rewrite) {
+            if (stmt.kind == RewriteStmt::Kind::Replace) {
+                instToModify = stmt.oldVar;
+            } else if (stmt.kind == RewriteStmt::Kind::Remove) {
+                instToRemove = stmt.instVar;
+            }
+        }
+        if (instToModify.empty() && instToRemove.empty()) {
+            instToModify = pattern.match.front().instVar;
+            instToRemove = pattern.match.back().instVar;
+        }
+    }
+
     oss << "    std::optional<RewriteResult> tryMatchAndRewrite(\n";
     oss << "        LogicalInstruction* inst,\n";
     oss << "        const MatchContext& context) override\n";
     oss << "    {\n";
-    // NOTE: the HLIR matcher body is sequence-aware (gfx1250 logical-IR stage-2):
-    // producer lookup and single-use checks go through findProducerIndexBefore /
-    // isExclusiveSingleUse (which read context.order/rootIndex), so the register-keyed
-    // context.defMap / context.useCount are intentionally NOT bound here -- binding
-    // them would trip -Werror=unused-variable on every generated pattern.
 
     // We match the LAST instruction first (bottom-up matching)
     const auto& lastMatch = pattern.match.back();
@@ -651,6 +619,55 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
         }
     }
     oss << "\n";
+
+    auto isRootOperandConstraint = [&](const Constraint& constraint) {
+        const auto& fn = constraint.function;
+        // Use-count and interference checks need the producer even when their
+        // named operand is already bound by the root.
+        if (fn != "IsConstant" && fn != "IsConstant1" && fn != "SameValue" &&
+            fn != "DifferentValue")
+            return false;
+        return std::ranges::all_of(constraint.args, [&](const auto& arg) {
+            return std::ranges::find(lastMatch.operands, arg) != lastMatch.operands.end();
+        });
+    };
+
+    auto emitConstraints = [&](bool rootOnly) {
+        for (const auto& constraint : pattern.constraints) {
+            if (isRootOperandConstraint(constraint) != rootOnly) continue;
+
+            if (constraint.function == "HasOneUse") {
+                const auto& producer = pattern.match.front().instVar;
+                oss << "        if (!canRewriteSingleUse(*" << producer << ", *"
+                    << lastMatch.instVar << ", " << constraint.args[0]
+                    << ", RewriteAt::" << (instToModify == producer ? "Producer" : "Consumer")
+                    << "))\n";
+            } else if (constraint.function == "HasNoInterveningUse") {
+                oss << "        if (!hasNoInterveningUse(context, " << constraint.args[0]
+                    << ", static_cast<size_t>(" << pattern.match.front().instVar << "_idx)))\n";
+            } else if (constraint.function == "IsConstant") {
+                oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
+            } else if (constraint.function == "IsConstant1") {
+                // Faithfully reproduce Python Activation.FuseInstruction's rule-1 guard.
+                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
+                    << constraint.args[0] << ") != 1.0)\n";
+            } else if (constraint.function == "SameValue") {
+                oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
+                    << "))\n";
+            } else if (constraint.function == "DifferentValue") {
+                oss << "        if (" << constraint.args[0] << " == " << constraint.args[1]
+                    << ")\n";
+            } else {
+                continue;
+            }
+            oss << "            return std::nullopt;\n";
+        }
+        oss << "\n";
+    };
+
+    // Reject roots that cannot match before walking the block for a producer.
+    // Most epilogue add/mul instructions are not activation self-updates.
+    emitConstraints(/*rootOnly=*/true);
 
     // Match previous instructions (if any)
     if (pattern.match.size() > 1) {
@@ -697,48 +714,7 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
         }
     }
 
-    // Check constraints
-    if (!pattern.constraints.empty()) {
-        oss << "        // Check constraints\n";
-        for (const auto& constraint : pattern.constraints) {
-            if (constraint.function == "HasOneUse") {
-                // gfx1250 logical-IR migration (stage-2): positional single-use check.
-                // Global useCount counts every read of a register across the whole block,
-                // so on the in-place self-op stream (the producer result is read by each
-                // self-op) it is always > 1 and HasOneUse would never hold. Reproduce
-                // Python FindAssignAndUse instead: the producer result must not be
-                // reassigned or read by anything strictly between its producer and the
-                // root consumer. findProducerIndexBefore locates the producer positionally.
-                oss << "        if (!isExclusiveSingleUse(context, " << constraint.args[0]
-                    << ", findProducerIndexBefore(context, " << constraint.args[0]
-                    << ", context.rootIndex), context.rootIndex))\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "IsConstant") {
-                oss << "        if (!isConstant(" << constraint.args[0] << "))\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "IsConstant1") {
-                // gfx1250 logical-IR migration (stage-2): pin an operand to the
-                // literal 1.0, reproducing Python Activation.FuseInstruction's
-                // rule-1 guard (add const == 1 AND producer fma src2 == 1.0). A
-                // generic IsConstant would over-fuse non-1.0 add+fma pairs that
-                // Python leaves alone, diverging from the A/B baseline. Purely
-                // additive: no existing pattern uses IsConstant1, so emitted code
-                // for every current pattern is unchanged.
-                oss << "        if (!isConstant(" << constraint.args[0] << ") || getConstantValue("
-                    << constraint.args[0] << ") != 1.0)\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "SameValue") {
-                oss << "        if (!(" << constraint.args[0] << " == " << constraint.args[1]
-                    << "))\n";
-                oss << "            return std::nullopt;\n";
-            } else if (constraint.function == "DifferentValue") {
-                oss << "        if (" << constraint.args[0] << " == " << constraint.args[1]
-                    << ")\n";
-                oss << "            return std::nullopt;\n";
-            }
-        }
-        oss << "\n";
-    }
+    emitConstraints(/*rootOnly=*/false);
 
     // Apply rewrite inline
     oss << "        // Match successful - apply rewrite!\n\n";
@@ -754,27 +730,6 @@ std::string PatternCodeGen::generateMatchFunctionHLIR(const Pattern& pattern) {
                 oss << "getConstantValue(" << stmt.operands[i] << ")";
             }
             oss << ");\n\n";
-        }
-    }
-
-    // Find the instruction to modify and the instruction to remove
-    std::string instToModify;
-    std::string instToRemove;
-
-    if (pattern.match.size() == 2) {
-        // Look for 'replace' and 'remove' statements in rewrite block
-        for (const auto& stmt : pattern.rewrite) {
-            if (stmt.kind == RewriteStmt::Kind::Replace) {
-                instToModify = stmt.oldVar;  // The instruction being replaced/modified
-            } else if (stmt.kind == RewriteStmt::Kind::Remove) {
-                instToRemove = stmt.instVar;  // The instruction being removed
-            }
-        }
-
-        // Fallback: if no explicit replace/remove, use default behavior (modify first, remove last)
-        if (instToModify.empty() && instToRemove.empty()) {
-            instToModify = pattern.match[0].instVar;
-            instToRemove = pattern.match[1].instVar;
         }
     }
 

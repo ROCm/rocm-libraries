@@ -338,7 +338,7 @@ ir pattern MovPropagation_F16_Mul {
 // KNOWN stage-2 fidelity gaps (tracked, not yet encoded): Python's exact constant
 // values (the 1.0+1.0 gelu idiom), the sgpr-const multiplier path (mul by an sgpr
 // loaded via s_mov_b32), PK_F16, VMulF64, and the FindAssignAndUse positional
-// interference guard (approximated here by HasOneUse).
+// interference guard (approximated here by HasNoInterveningUse).
 //===----------------------------------------------------------------------===//
 
 ir pattern ActivationFaithfulAddFMA_F32 {
@@ -347,7 +347,7 @@ ir pattern ActivationFaithfulAddFMA_F32 {
     $add_inst = v_add_f32 $add_dst, $add_const, $fma_result
   }
   constraints {
-    HasOneUse($fma_result)        // FMA result consumed only by this ADD
+    HasNoInterveningUse($fma_result)
     SameValue($add_dst, $fma_result)  // in-place self-add (Python requires dst==fma)
     IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
     IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
@@ -366,7 +366,7 @@ ir pattern ActivationFaithfulAddFMA_F16 {
     $add_inst = v_add_f16 $add_dst, $add_const, $fma_result
   }
   constraints {
-    HasOneUse($fma_result)
+    HasNoInterveningUse($fma_result)
     SameValue($add_dst, $fma_result)
     IsConstant1($fma_const)           // Python rule-1 pins fma src2 == 1.0
     IsConstant1($add_const)           // Python rule-1 pins add const == 1.0
@@ -385,7 +385,7 @@ ir pattern ActivationFaithfulMulMul_F32 {
     $mul_inst2 = v_mul_f32 $mul_result2, $mul_const2, $mul_result1
   }
   constraints {
-    HasOneUse($mul_result1)
+    HasNoInterveningUse($mul_result1)
     SameValue($mul_result2, $mul_result1)  // in-place self-mul (Python requires dst==mul1)
     IsConstant($mul_const1)
     IsConstant($mul_const2)
@@ -404,7 +404,7 @@ ir pattern ActivationFaithfulMulMul_F16 {
     $mul_inst2 = v_mul_f16 $mul_result2, $mul_const2, $mul_result1
   }
   constraints {
-    HasOneUse($mul_result1)
+    HasNoInterveningUse($mul_result1)
     SameValue($mul_result2, $mul_result1)
     IsConstant($mul_const1)
     IsConstant($mul_const2)

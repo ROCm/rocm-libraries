@@ -93,15 +93,11 @@ STINKYTOFU_EXPORT void runLogicalLoweringPipeline(Function& func, const GemmTile
  *
  * Steps performed internally:
  *  1. Construct a fresh StinkyAsmModule (which already owns an "entry" block).
- *  2. Append entry instructions to the entry block and callable ranges to
- *     separate callable Functions, leaving placement markers in the entry.
+ *  2. Copy instructions into the entry block or separate callable Functions,
+ *     leaving callable placement markers in the entry.
  *  3. Run @c runLogicalLoweringPipeline() on every Function.
- *  4. Detach any LogicalInstruction nodes whose lifetime is owned by Python
- *     (so the C++ IRList does not delete them when the StinkyAsmModule dies).
  *
- * The caller must keep @p module alive for as long as the returned
- * StinkyAsmModule is in use, mirroring the lifetime contract of
- * @c PyLogicalFunction.
+ * The source module is not modified and need not outlive the returned module.
  *
  * @param module        Source PyLogicalModule (Python-side high-level IR).
  * @param arch          Target GPU architecture [major, minor, stepping].

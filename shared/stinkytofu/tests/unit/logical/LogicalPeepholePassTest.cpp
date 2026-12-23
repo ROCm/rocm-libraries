@@ -26,6 +26,7 @@
 #include <limits>
 
 #include "TestHelpers.hpp"
+#include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/transforms/logical/LogicalPeepholePass.hpp"
@@ -208,15 +209,8 @@ TEST_F(LogicalPeepholePassTest, AddFMAFusion) {
     EXPECT_GT(countAfter, 0) << "IR should not be empty after pass";
 }
 
-// gfx1250 logical-IR migration (P2a-B): HasOneUse lowers to isExclusiveSingleUse, which
-// now distinguishes in-place from non-in-place consumers. MovPropagation is non-in-place
-// (it rewrites a DIFFERENT register and removes the mov), so its producer may be deleted
-// only when the mov result is dead after the consumer. These run the default pass (empty
-// allowlist => every pattern, incl. MovPropagation); the production pipeline never runs
-// them (it wires only the 4 in-place ActivationFaithful* patterns), so A/B is unaffected.
-
-// A later read of the mov result must stop MovPropagation from deleting the producer:
-// removing the mov would drop the definition the trailing read still needs.
+// The default pass enables generic MovPropagation. GEMM enables only the faithful
+// activation patterns, which update the producer and remove the consumer.
 TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerWhenResultReadLater) {
     StinkyRegister v3 = vgpr(3);
     StinkyRegister v5 = vgpr(5);
@@ -228,20 +222,14 @@ TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerWhenResultReadLater) 
     // producer:  v5 = v_mov_b32 v3
     bb->appendIR(static_cast<IRBase*>(VMovB32(v5, v3)));
     // consumer:  v9 = v_add_f32 v7, v5   (MovPropagation_F32_Add candidate; v5 is src1)
-    bb->appendIR(static_cast<IRBase*>(VAddF32(v9, v7, v5, std::nullopt, std::nullopt, "")));
-    // later read of v5 (as src0, so this add is not itself a MovProp candidate on v5):
-    //            v12 = v_add_f32 v5, v8
-    bb->appendIR(static_cast<IRBase*>(VAddF32(v12, v5, v8, std::nullopt, std::nullopt, "")));
+    auto* consumer = VAddF32(v9, v7, v5);
+    bb->appendIR(consumer);
+    bb->appendIR(VAddF32(v12, v5, v8));
 
     runPass();
 
-    size_t count = 0;
-    for (auto& ir : *bb) {
-        (void)ir;
-        ++count;
-    }
-    EXPECT_EQ(count, 3u)
-        << "MovPropagation must not remove a producer whose result is read downstream";
+    EXPECT_EQ(bb->size(), 3u);
+    EXPECT_EQ(consumer->srcs[1], v5);
 }
 
 // With no later use, MovPropagation is free to fire: it folds the mov source into the
@@ -256,17 +244,248 @@ TEST_F(LogicalPeepholePassTest, MovPropagationRemovesProducerWhenResultDeadAfter
     // producer:  v5 = v_mov_b32 v3
     bb->appendIR(static_cast<IRBase*>(VMovB32(v5, v3)));
     // consumer:  v9 = v_add_f32 v7, v5   (no later use of v5)
-    bb->appendIR(static_cast<IRBase*>(VAddF32(v9, v7, v5, std::nullopt, std::nullopt, "")));
+    auto* consumer = VAddF32(v9, v7, v5);
+    bb->appendIR(consumer);
 
     runPass();
 
-    size_t count = 0;
-    for (auto& ir : *bb) {
-        (void)ir;
-        ++count;
+    ASSERT_EQ(bb->size(), 1u);
+    EXPECT_EQ(&*bb->begin(), consumer);
+    EXPECT_EQ(consumer->srcs[1], v3);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerUsedTwiceByConsumer) {
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, vgpr(3)));
+    // Even an in-place consumer cannot discard the producer when it replaces only one read.
+    auto* consumer = VAddF32(v5, v5, v5);
+    bb->appendIR(consumer);
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 2u);
+    EXPECT_EQ(consumer->srcs, (std::vector{v5, v5}));
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerWhenSourceChanges) {
+    auto v3 = vgpr(3);
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, v3));
+    bb->appendIR(VMovB32(v3, vgpr(4)));
+    auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+    bb->appendIR(consumer);
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 3u);
+    EXPECT_EQ(consumer->srcs[1], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerAcrossBlockExit) {
+    for (bool withEdge : {false, true}) {
+        SCOPED_TRACE(withEdge);
+        Function kernel{"two_blocks"};
+        auto* entry = kernel.createBasicBlock("entry");
+        auto* next = kernel.createBasicBlock("next");
+        if (withEdge) kernel.addEdge(entry, next);
+        auto v5 = vgpr(5);
+        entry->appendIR(VMovB32(v5, vgpr(3)));
+        auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+        entry->appendIR(consumer);
+        next->appendIR(VMovB32(vgpr(12), v5));
+
+        createLogicalPeepholePass()->run(kernel, *passCtx, am);
+
+        EXPECT_EQ(entry->size(), 2u);
+        EXPECT_EQ(consumer->srcs[1], v5);
     }
-    EXPECT_EQ(count, 1u)
-        << "MovPropagation should remove the dead mov and fold its source into the consumer";
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationCanRemoveProducerKilledBeforeBlockExit) {
+    auto v3 = vgpr(3);
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, v3));
+    auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+    bb->appendIR(consumer);
+    bb->appendIR(VMovB32(v5, vgpr(11)));
+    auto* next = func.createBasicBlock("next");
+    next->appendIR(VMovB32(vgpr(12), v5));
+    func.addEdge(bb, next);
+
+    runPass();
+
+    ASSERT_EQ(bb->size(), 2u);
+    EXPECT_EQ(&*bb->begin(), consumer);
+    EXPECT_EQ(consumer->srcs[1], v3);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerAcrossLogicalBranch) {
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, vgpr(3)));
+    auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+    bb->appendIR(consumer);
+    bb->appendIR(SBranch(StinkyRegister("use")));
+    bb->appendIR(VMovB32(v5, vgpr(11)));  // Skipped by the branch.
+    bb->appendIR(Label("use"));
+    bb->appendIR(VMovB32(vgpr(12), v5));
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 6u);
+    EXPECT_EQ(consumer->srcs[1], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerReadByNativeInstruction) {
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, vgpr(3)));
+    auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+    bb->appendIR(consumer);
+    createVAddInBlock(bb, arch, 12, 8, 5);
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 3u);
+    EXPECT_EQ(consumer->srcs[1], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerWithUnresolvedUse) {
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, vgpr(3)));
+    auto* consumer = VAddF32(vgpr(9), vgpr(7), v5);
+    bb->appendIR(consumer);
+    auto unresolved = vgpr(0);
+    unresolved.setSymbolicName("possibly_v5");
+    bb->appendIR(VMovB32(vgpr(12), unresolved));
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 3u);
+    EXPECT_EQ(consumer->srcs[1], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, MovPropagationDoesNotTreatHalfWriteAsFullKill) {
+    auto v5 = vgpr(5);
+    bb->appendIR(VMovB32(v5, vgpr(3)));
+    auto* consumer = VAddF16(v5, vgpr(7), v5);
+    bb->appendIR(consumer);
+    bb->appendIR(VMovB32(vgpr(12), v5));
+
+    runPass();
+
+    EXPECT_EQ(bb->size(), 3u);
+    EXPECT_EQ(consumer->srcs[1], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, GenericFusionKeepsConsumerWhenHoistClobbersLiveValue) {
+    auto v5 = vgpr(5);
+    auto v9 = vgpr(9);
+    auto* producer = VMulF32(v5, StinkyRegister(2), vgpr(3));
+    bb->appendIR(producer);
+    bb->appendIR(VMovB32(vgpr(12), v9));
+    bb->appendIR(VMulF32(v9, StinkyRegister(3), v5));
+
+    runPass();
+
+    ASSERT_EQ(bb->size(), 3u);
+    EXPECT_EQ(producer->dests[0], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, SwappedMovPropagationRetargetsGroupAndDetachesExternalLeaf) {
+    StinkyAsmModule module{"kernel", {12, 5, 0}, {}};
+    auto& function = module.getFunction();
+    auto* block = function.getEntryBlock();
+    auto v3 = vgpr(3);
+    auto v5 = vgpr(5);
+    auto v7 = vgpr(7);
+    auto mov = makeLogicalInstructionShared(VMovB32(v5, v3));
+    auto* consumer = VAddF32(vgpr(9), v5, v7);  // Match requires swapping the inputs.
+    block->appendIR(mov.get());
+    block->appendIR(consumer);
+    module.addGroup("group");
+    module.setGroupRange("group", block->begin(), IRList::iterator(consumer));
+
+    createLogicalPeepholePass()->run(function, *passCtx, am);
+
+    ASSERT_EQ(block->size(), 1u);
+    EXPECT_EQ(mov->getParent(), nullptr);
+    EXPECT_EQ(mov->getOpcode(), logical::VMovB32);
+    EXPECT_EQ(consumer->srcs, (std::vector{v7, v3}));
+    auto range = module.findGroupRange("group");
+    ASSERT_TRUE(range.has_value());
+    EXPECT_EQ(range->first.getNodePtr(), consumer);
+    EXPECT_EQ(range->second, block->end());
+}
+
+TEST_F(LogicalPeepholePassTest, FaithfulFusionKeepsUpdatedValueUsedLater) {
+    auto v5 = vgpr(5);
+    auto* producer = VMulF32(v5, StinkyRegister(2), vgpr(3));
+    bb->appendIR(producer);
+    // Matching the swapped operands deletes this block-owned consumer.
+    bb->appendIR(VMulF32(v5, v5, StinkyRegister(3)));
+    auto* later = VMovB32(vgpr(12), v5);
+    bb->appendIR(later);
+
+    createLogicalPeepholePass({"ActivationFaithfulMulMul_F32"})->run(func, *passCtx, am);
+
+    ASSERT_EQ(bb->size(), 2u);
+    EXPECT_EQ(&*bb->begin(), producer);
+    EXPECT_EQ(producer->dests[0], v5);
+    EXPECT_EQ(producer->srcs[0], StinkyRegister(6.0));
+    EXPECT_EQ(later->srcs[0], v5);
+}
+
+TEST_F(LogicalPeepholePassTest, FaithfulAddFmaFusesNearestProducerAfterOperandSwap) {
+    auto v5 = vgpr(5);
+    auto one = StinkyRegister(1.0);
+    auto* earlier = VFmaF32(v5, vgpr(1), vgpr(2), one);
+    auto* nearest = VFmaF32(v5, vgpr(3), vgpr(4), one);
+    bb->appendIR(earlier);
+    bb->appendIR(nearest);
+    bb->appendIR(VAddF32(v5, v5, one));
+
+    createLogicalPeepholePass({"ActivationFaithfulAddFMA_F32"})->run(func, *passCtx, am);
+
+    ASSERT_EQ(bb->size(), 2u);
+    auto it = bb->begin();
+    ASSERT_EQ(&*it, earlier);
+    ASSERT_EQ(&*++it, nearest);
+    EXPECT_EQ(earlier->srcs, (std::vector{vgpr(1), vgpr(2), one}));
+    EXPECT_EQ(nearest->srcs, (std::vector{vgpr(3), vgpr(4), StinkyRegister(2.0)}));
+}
+
+TEST_F(LogicalPeepholePassTest, FaithfulAddFmaRejectsIneligiblePairs) {
+    auto v5 = vgpr(5);
+    auto one = StinkyRegister(1.0);
+    auto two = StinkyRegister(2.0);
+    const struct {
+        const char* name;
+        StinkyRegister dest;
+        StinkyRegister addend;
+        StinkyRegister fmaAddend;
+        bool readBetween = false;
+    } cases[] = {{"different destination", vgpr(6), one, one},
+                 {"register addend", v5, vgpr(6), one},
+                 {"non-unit addend", v5, two, one},
+                 {"non-unit producer addend", v5, one, two},
+                 {"intervening read", v5, one, one, true}};
+
+    auto pass = createLogicalPeepholePass({"ActivationFaithfulAddFMA_F32"});
+    for (const auto& tc : cases) {
+        SCOPED_TRACE(tc.name);
+        Function kernel{"activation"};
+        auto* block = kernel.createBasicBlock("entry");
+        auto* fma = VFmaF32(v5, vgpr(1), vgpr(2), tc.fmaAddend);
+        block->appendIR(fma);
+        if (tc.readBetween) block->appendIR(VMovB32(vgpr(12), v5));
+        auto* add = VAddF32(tc.dest, tc.addend, v5);
+        block->appendIR(add);
+
+        pass->run(kernel, *passCtx, am);
+
+        ASSERT_EQ(block->size(), tc.readBetween ? 3u : 2u);
+        EXPECT_EQ(fma->srcs[2], tc.fmaAddend);
+        EXPECT_EQ(add->srcs, (std::vector{tc.addend, v5}));
+    }
 }
 
 // gfx1250 logical-IR (stage-2): rewriteExpCoeffToHex. Activation.getExpModule emits
