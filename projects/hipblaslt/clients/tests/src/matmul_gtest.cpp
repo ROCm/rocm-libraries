@@ -1768,6 +1768,24 @@ namespace
         }
     }
 
+    // On gfx950, f8_r is the OCP HIP_R_8F_E4M3, which takes the same swizzled layout as the
+    // FNUZ E4M3, so --swizzleA must swizzle it.
+    TEST(HostUnitMatmulSwizzle, smoke_OcpFp8E4M3UsesTheFp8SwizzleOrder)
+    {
+        EXPECT_TRUE(isSwizzleSupported(HIP_R_8F_E4M3_FNUZ));
+        EXPECT_TRUE(isSwizzleSupported(HIP_R_8F_E4M3));
+        hipblasLtOrder_t order = HIPBLASLT_ORDER_COL;
+        EXPECT_NO_THROW(order = orderForDatatype(HIP_R_8F_E4M3));
+        EXPECT_EQ(order, HIPBLASLT_ORDER_COL16_4R16);
+    }
+
+    // The library rejects a swizzled order for E5M2.
+    TEST(HostUnitMatmulSwizzle, smoke_Fp8E5M2IsNotSwizzled)
+    {
+        EXPECT_FALSE(isSwizzleSupported(HIP_R_8F_E5M2));
+        EXPECT_THROW(orderForDatatype(HIP_R_8F_E5M2), std::runtime_error);
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     // ----------------------------------------------------------------------------
     // rocRoller
