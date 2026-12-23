@@ -26,7 +26,7 @@ from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOB
   DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
-  BufferAtomicPkAddBF16, GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
+  GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
   BufferAtomicCmpswapB64, BufferStoreB16, BufferStoreB32, BufferStoreB64, BufferStoreB128, \
   DSBPermuteB32, FlatAtomicCmpswapB32, \
   SAddCU32, SAddU32, SAddU64, SAndB32, \
@@ -61,10 +61,15 @@ from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emit
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
-# NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
-# fused-A2A methods (from .Signature) to avoid a circular import at module load time
-# (Component.py does `from .Components import *`, which re-enters this module).
+from .FusedA2ALayout import FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET, \
+  FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_RECV, FUSED_A2A_DRAIN_SEND, \
+  FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout
+from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, COPY_PACKET_DWORDS, \
+  SIGNAL_DW_ADDR, SdmaPacketEmitter
+from .SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, PEER_GROUP_BYTES, \
+  SdmaRingEmitter
 
+from copy import deepcopy
 from math import ceil, log2, gcd
 
 
@@ -110,6 +115,10 @@ def _isSerialFenceTile(kernel) -> bool:
     return kernel.get("MacroTile0") == 320 and kernel.get("MacroTile1") == 256
 
 
+def _isGfx950(kernel) -> bool:
+    return tuple(kernel.get("ISA", ())) == (9, 5, 0)
+
+
 def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
     convert into the same pack quad. One wherever the store already uses permlane16;
@@ -141,7 +150,6 @@ def emitFusedA2AGate(module, kw, localLabelName, amTilesSgpr=None):
 
   Pass amTilesSgpr to keep AM_tiles live for the caller (the handshake's DRAIN
   guard reuses it); otherwise a scratch SGPR is taken and released here."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt0       = kw.states.kernel["MacroTile0"]
@@ -194,8 +202,6 @@ def emitFusedA2ADirectPrologue(module, kw, regs):
   null; then DwStep = n_shard*bpe, SrdRecv = the rows [w1*MT1, min(N, (w1+1)*MT1)) of slab
   src=my_rank in peer_bufPtr[dst_rank], and DwLane = ((coord1 - w1*MT1 - dst_rank)*n_shard
   + coord0)*bpe. Leaves dst_rank in regs.dstRank and its peer group offset in FusedPeerGroupPtr."""
-  from .Signature import fusedA2AKernArgLayout
-  from .SdmaRingEmitter import OFF_bufPtr, OFF_queueBuf, PEER_GROUP_BYTES
   assert OFF_queueBuf == OFF_bufPtr + 8
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
@@ -255,7 +261,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
   shift, which is why it runs here -- the prologue already has kernarg loads
   in flight for the other latches, so the divide's latency overlaps them
   instead of standing exposed in the store epilogue where n_shard is read."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   amSgpr  = kw.sgprPool.checkOut(1, tag="fusedA2A_latchAM", preventOverflow=False)
@@ -278,7 +283,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
 def emitFusedA2ADstRankScan(module, kw, dstRankSgpr, nShardSgpr, tmpSgpr):
   """dst_rank = the highest j < FUSED_A2A_MAX_RANKS with j*n_shard <= WorkGroup0*MT0.
   tmpSgpr: 2 scratch SGPRs."""
-  from .Signature import FUSED_A2A_MAX_RANKS
   mt0 = kw.states.kernel["MacroTile0"]
   module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("WorkGroup0"), shiftHex=int(log2(mt0)),
                             comment=f"n_col_base_wg = WorkGroup0 * MT0({mt0})"))
@@ -300,7 +304,6 @@ def emitFusedA2ACounterPtrLatch(module, kw, sgprName, tokenTilesName):
   """Latch the counter-block base and the band count ceil(N / (MT1 * tiles per
   band)) in the PROLOGUE instead of once per work-group at the tally.
   """
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt1       = kw.states.kernel["MacroTile1"]
@@ -1491,7 +1494,8 @@ class GlobalWriteBatchWriter:
           if self.kernel["GroupLoadStore"]:
             loadInputCode.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
           else:
-            module.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
+            module.add(self._maskSubtileCLoad(
+              self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows), element))
           self.loadedDataBeta[dataBeta] = ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16)
           self.loadsBetaIssued += ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.gwvw / 16)
       self.betaLoadIssued.append(len(self.loadedDataBeta) * ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16))
@@ -2285,6 +2289,10 @@ class GlobalWriteBatchWriter:
     waitCnter = [vlcntTotalIssued, dscntTotalIssued]
     tdmStore = self.tdmStoreLdsBase is not None
     tdmStagedElements = []
+    # bf16 conversion woven across consecutive stores (see _bf16StoreWeaveStores): the stores of a
+    # group wait in wovenTails for the conversion of the whole group.
+    wovenStores = self._bf16StoreWeaveStores(is16bitSubtile, tdmStore)
+    wovenDest, wovenSrc, wovenTails, wovenOuter = [], [], [], None
     for elementIdx in range(0, len(self.batchElements)):
       element = self.batchElements[elementIdx]
       self._emitPlsinStageBoundary(module, element)
@@ -2708,6 +2716,7 @@ class GlobalWriteBatchWriter:
       # pack stores, beta and non-beta reach here:
       packModule = Module("Empty pack module")
       convertModule = Module("Empty convert module")
+      wovenThis = False
       if self.needsAccumToDestConversion:
         if self.kernel["ActivationFuncCall"] and activationCDataType == self.kernel["ProblemType"]["DestDataType"]:
           destIdx = self.activationSetPCStruct.vgprActCopy
@@ -2718,11 +2727,29 @@ class GlobalWriteBatchWriter:
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+        elif self.kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+          packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx],
+                                     inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
         elif self.kernel["ProblemType"]["DestDataType"].isBFloat16():
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
-            packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=self.cvtVgprStruct,
-                                       tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+            # Woven: the conversion is emitted for the whole group once its last element gets here.
+            # Needs the element converted in place (not in the activation's shared register) and
+            # before its store with nothing in between.
+            # A group opens only if the temporaries are free now, so a store with none keeps its
+            # conversion and its place.
+            wovenThis = (wovenStores > 1 and not isActivationInsertAfter
+                         and destIdx == self.ss.elementSumIdx[elementIdx]
+                         and (bool(wovenTails) or self._bf16TempsFree()))
+            if wovenThis:
+              wovenDest.append(destIdx)
+              wovenSrc.append(self.ss.elementSumIdx[elementIdx])
+            else:
+              # a store of two or more elements interleaves them if the temporaries are free
+              bf16Struct, bf16Temps = self._bf16BorrowTemps() if self.gwvw > 1 else (self.cvtVgprStruct, None)
+              packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=bf16Struct,
+                                         tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+              self._bf16ReturnTemps(bf16Temps)
         elif self.kernel["ProblemType"]["DestDataType"].isAnyFloat8():
           if self.kernel["ProblemType"]["StochasticRounding"]:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], fp8CVTVgprStruct=self.cvtVgprStruct, \
@@ -2788,6 +2815,11 @@ class GlobalWriteBatchWriter:
         module.add(gateModule)
         module.add(convertModule)
         module.add(packModule)
+
+      if wovenThis:
+        wovenOuter = module
+        module = Module("wovenStoreTail")
+        wovenTails.append(module)
 
       if not self.storeRemap:
         # 16bit UseSubtileImpl non-edge: emit paired dwordx4 stores combining sba=0
@@ -3038,8 +3070,31 @@ class GlobalWriteBatchWriter:
           if self.storeBiasD == 1:
             self.storesIssued += 1
 
-    # Close the last N-group OOB skip label (if any) opened by _emitSubtileOobGuard.
-    self._finalizeSubtileOobGuards(storeCode if (self.kernel["GroupLoadStore"] or groupSubtileStores) else module)
+      if wovenThis:
+        module = wovenOuter
+        if len(wovenTails) == wovenStores or elementIdx == len(self.batchElements) - 1:
+          packTmpS01 = self._epilogScratchSgpr(self.laneSGPRC)
+          bf16Struct, bf16Temps = self._bf16BorrowTemps()
+          if bf16Temps is not None:
+            module.add(self.packdata.interleaved(self.gwvw, wovenDest, wovenSrc, bf16Struct, packTmpS01, self.laneSGPRC,
+                                                 inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+            for tail in wovenTails:
+              module.add(tail)
+          else:
+            # the temporaries went since the group opened: every element converted right before its store
+            for dest, src, tail in zip(wovenDest, wovenSrc, wovenTails):
+              module.add(self.packdata(self.gwvw, dest, src, bf16CVTVgprStruct=bf16Struct, tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC,
+                                       inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+              module.add(tail)
+          self._bf16ReturnTemps(bf16Temps)
+          self._epilogScratchFree(packTmpS01)
+          wovenDest, wovenSrc, wovenTails = [], [], []
+    assert not wovenTails, "bf16 store weave: a group was left without its conversion"
+
+    # Deferred stores run after all the beta math and its load waits.
+    deferStores = self.kernel["GroupLoadStore"] or groupSubtileStores
+    self._finalizeSubtileOobGuards(
+      storeCode if deferStores else module, interleaveStoreVmcnt and not deferStores)
     if self.kernel["ProblemType"]["StochasticRounding"]:
       self.parentWriter.vgprPool.checkIn(vgprRND)
 
@@ -3180,6 +3235,73 @@ class GlobalWriteBatchWriter:
       module.add(SWaitCnt(vscnt=0, comment="ConservativeWaitCnt"))
       module.add(SBarrier(comment="debug"))
 
+  def _bf16StoreWeaveStores(self, is16bitSubtile, tdmStore) -> int:
+    """Stores whose f32 -> bf16 conversion is emitted together, 0 for none.
+
+    Without a conversion instruction (RDNA) an element is rounded by a chain of four dependent
+    vector ALU instructions. PackData_BF16 interleaves the chains of the elements of one store;
+    a store of one or two elements still leaves chains of one or two, bound by latency. Here the
+    conversions of consecutive stores are emitted together, PackData_BF16.INTERLEAVE_WIDTH
+    elements at a time, and the D stores of the group follow in their order: the same conversion
+    instructions on the same values. A group opens only while the temporaries are free
+    (_bf16TempsFree); if they are gone when its conversion is emitted (_bf16BorrowTemps), every
+    element is converted right before its store instead. A store that precedes the conversion of its element (the E
+    output) stays ahead of it, so the E stores of a group come before its D stores; each buffer
+    keeps its own order. Only the plain store path: an element converted in place right before
+    its own buffer store, on a target that counts stores apart from loads (globalStoreWait
+    counts the stores issued in emission order otherwise)."""
+    kernel = self.kernel
+    if not (kernel["ProblemType"]["DestDataType"].isBFloat16() and self.needsAccumToDestConversion):
+      return 0
+    if not self._bf16InterleaveOn():
+      return 0
+    if self.gwvw not in (1, 2) or self.atomic or self.storeRemap or is16bitSubtile or tdmStore:
+      return 0
+    if kernel["GroupLoadStore"] or kernel["ExpertSchedulingMode"] > 0 or kernel.get("UseSubtileImpl"):
+      return 0
+    if kernel["_GlobalAccumulation"] in ("MultipleBuffer", "MultipleBufferSingleKernel"):
+      return 0
+    # an edge batch without buffer stores sets EXEC per element
+    if self.edge and not kernel["BufferStore"]:
+      return 0
+    asmCaps = self.parentWriter.states.asmCaps
+    if not (asmCaps["SeparateVscnt"] or asmCaps["SeparateVMcnt"]):
+      return 0
+    return PackData_BF16.INTERLEAVE_WIDTH // self.gwvw
+
+  def _bf16InterleaveOn(self) -> bool:
+    states = self.parentWriter.states
+    return isinstance(self.packdata, PackData_BF16) and PackData_BF16.interleaveOn(self.kernel, states.archCaps, states.asmCaps)
+
+  def _bf16TempsFree(self) -> bool:
+    """Whether the pools have the registers of the interleaved conversion free, without growing:
+    its temporaries together in the vgpr pool and a second lane mask in the sgpr pool."""
+    numTemps = PackData_BF16.INTERLEAVE_WIDTH - 1
+    return (self.parentWriter.vgprPool.availableBlock(numTemps, 1) >= numTemps
+            and self.parentWriter.sgprPool.availableBlock(self.laneSGPRC, self.laneSGPRC) >= self.laneSGPRC)
+
+  def _bf16BorrowTemps(self):
+    """The registers of the interleaved conversion, for the conversion being emitted.
+
+    Returns (cvtVgprStruct with vgprBf16TempExtra and sgprBf16Mask2 set, (first temporary, lane
+    mask)), or (cvtVgprStruct, None) when the kernel does not convert interleaved or a pool does
+    not have them free: the pools never grow for them, so the kernel declares the registers it
+    declares without them, and a kernel that never finds them is the kernel without this path.
+    The registers of the batch are checked out by now, so a free register holds nothing the
+    conversion or the stores after it read. _bf16ReturnTemps gives them back once the conversion
+    is emitted; they are never held across anything else."""
+    struct = self.cvtVgprStruct
+    if not self._bf16InterleaveOn() or not self._bf16TempsFree():
+      return struct, None
+    temps = self.parentWriter.vgprPool.checkOut(PackData_BF16.INTERLEAVE_WIDTH - 1, tag="bf16 interleaved conversion temporaries")
+    mask = self.parentWriter.sgprPool.checkOutAligned(self.laneSGPRC, self.laneSGPRC, tag="bf16 interleaved conversion lane mask")
+    return struct._replace(vgprBf16TempExtra=temps, sgprBf16Mask2=mask), (temps, mask)
+
+  def _bf16ReturnTemps(self, borrowed):
+    if borrowed is not None:
+      self.parentWriter.vgprPool.checkIn(borrowed[0])
+      self.parentWriter.sgprPool.checkIn(borrowed[1])
+
   def _pairedStoreClobbersBf16Consts(self):
     """True when the paired dwordx4 store overwrites the bf16 software-rounding
     constants before anything can read them, so emitting them is pure waste.
@@ -3196,6 +3318,40 @@ class GlobalWriteBatchWriter:
             and bool(self.kernel.get("UseSubtileImpl"))
             and not self.beta
             and not self.loadE)
+
+  def _maskSubtileCLoad(self, loadCode, element):
+    """Run a NonEdge subtile C load under the exec mask of its block.
+
+    The per-block SrdC gating only skips blocks that are entirely out of range, and the C
+    descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
+    store masks the same lanes. A fully out-of-range block may get a full or a partial mask
+    here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
+    gating above already zeroes its num_records, and the load stays in the same module,
+    right after that gating.
+
+    The over-read is only validated by a hardware guard-page test on gfx950, so other
+    architectures keep the unmasked load. The caller does not use this for GroupLoadStore,
+    whose loads are emitted apart from the per-block SrdC gating that this mask relies on.
+    """
+    states = self.parentWriter.states
+    if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")
+        or not states.storeAlign8
+        or self.kernel["_GlobalAccumulation"] in ("MultipleBufferSingleKernel", "MultipleBuffer")
+        or states.subtileM32ValidBlocksSgpr is None or states.subtileN16ValidBlocksSgpr is None
+        or self._fusedFullTileNoGuards()):
+      return loadCode
+    module = Module("maskedCLoad")
+    tmpSgpr = self._epilogScratchSgpr(2*self.laneSGPRC)
+    # wave32: 2 LGs x 8 rows/LG -> shift=1; wave64: 4 LGs x 4 rows/LG -> shift=2.
+    rowScaleShift = 1 if self.wavelen == 32 else 2
+    self._emitAlign8ExecMask(module, tmpSgpr, tmpSgpr + self.laneSGPRC, blockIdxM=element[1],
+                             blockIdxN=element[0], mGuardOffset=1, rowScaleShift=rowScaleShift)
+    module.add(self.getEdgeMovInstType()(EXEC(), sgpr(tmpSgpr, self.laneSGPRC), "mask C load lanes"))
+    self._epilogScratchFree(tmpSgpr)
+    module.add(loadCode)
+    module.add(self.getEdgeMovInstType()(EXEC(), -1, "restore exec"))
+    return module
 
   def _fusedFullTileNoGuards(self):
     """True inside the branch-free FULL-TILE fused NLL store: every per-store bounds
@@ -3243,15 +3399,12 @@ class GlobalWriteBatchWriter:
       rankSgpr:     1 SGPR holding the rank index to select.
       groupOffSgpr: 1 SGPR, or the name of one, to receive the group offset.
     """
-    from .SdmaRingEmitter import PEER_GROUP_BYTES
     module.add(SMulI32(dst=sgpr(groupOffSgpr), src0=sgpr(rankSgpr), src1=PEER_GROUP_BYTES,
                        comment="rank * %d (peer group stride)" % PEER_GROUP_BYTES))
     self._fusedA2ALoadFlagBase(module, flagBaseSgpr, groupOffSgpr)
 
   def _fusedA2ALoadFlagBase(self, module, flagBaseSgpr, groupOffSgpr):
     """Load the flag and recv bases of the peer group at groupOffSgpr into flagBaseSgpr."""
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaRingEmitter import OFF_flagPtr
     layout = fusedA2AKernArgLayout()
     fusedBase = self.parentWriter.states.fusedA2AKernArgBase
 
@@ -3421,9 +3574,6 @@ class GlobalWriteBatchWriter:
                     token-tile per band).
       bandRows:     token rows per band, MT1 * token-tiles per band.
     """
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaPacketEmitter import SdmaPacketEmitter, COPY_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3541,9 +3691,6 @@ class GlobalWriteBatchWriter:
       flagBaseSgpr: 2 SGPRs, peer_flagPtr[dst_rank].
       tmpSgpr:      1 scratch SGPR.
     """
-    from .Signature import (FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout)
-    from .SdmaPacketEmitter import SdmaPacketEmitter, ATOMIC_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3627,7 +3774,6 @@ class GlobalWriteBatchWriter:
     if not pkt.gfx1250:
       pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr)
       return
-    from .SdmaPacketEmitter import SIGNAL_DW_ADDR
     pkt.emitBuildAtomicPacketUniformV(module, pktBlock)
     module.add(VMovB32(dst=vgpr(pktBlock + SIGNAL_DW_ADDR), src=sgpr(dstAddrSgpr),
                        comment="ATOMIC DW1: addr lo"))
@@ -3638,7 +3784,6 @@ class GlobalWriteBatchWriter:
                               srcPitchS, sliceS, dstPitchS, rectYS):
     """emitBuildCopyPacket's fields as a VGPR packet in the active lanes;
     dstPitchS is also rect_x."""
-    from .SdmaPacketEmitter import COPY_DW_SRC, COPY_DW_DST
     kw = self.parentWriter
     vFld = kw.vgprPool.checkOut(4, tag="fusedA2A_sdmaFields")
     for i, (s, what) in enumerate(((srcPitchS, "src_pitch"), (sliceS, "slice"),
@@ -3770,12 +3915,6 @@ class GlobalWriteBatchWriter:
     # --- The gate and the three preamble blocks are built as sub-Modules so the
     #     emission order below reads as the structure it implements.  Sub-Modules
     #     render transparently. ---
-    from .Signature import (FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET,
-                            FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES,
-                            FUSED_A2A_DRAIN_RECV,
-                            FUSED_A2A_DRAIN_SEND, FUSED_A2A_OUTBOUND_OFFSET,
-                            fusedA2AKernArgLayout)
-    from .SdmaRingEmitter import SdmaRingEmitter
     layout = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
     mt0 = self.kernel["MacroTile0"]
@@ -3912,7 +4051,6 @@ class GlobalWriteBatchWriter:
     # (5) elected last WG for (dst_rank, j): hand the band to the SDMA engine.
     gfx1250 = kw.states.version[:2] == (12, 5)
     if gfx1250:
-      from .SdmaRingEmitter import OFF_queueBuf
       directNoCopyLabel = Label(kw.labels.getNameInc("fusedA2A_direct_nocopy"),
                                 "fused-A2A: no queue to dst_rank -> no SDMA COPY")
       dstQueueSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_hsDstQueue", preventOverflow=False)
@@ -4321,7 +4459,7 @@ class GlobalWriteBatchWriter:
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
 
-  def _finalizeSubtileOobGuards(self, targetModule):
+  def _finalizeSubtileOobGuards(self, targetModule, interleavedStoreWaits):
     """Place the pending N-group end label and end-of-all-stores label after the element loop.
 
     Must be called once after all elements have been emitted to close out the last
@@ -4340,6 +4478,18 @@ class GlobalWriteBatchWriter:
     if (getattr(self.parentWriter.states, "subtileStagedHold", None) is not None
         and self.batchIdx >= self.numBatches - 1):
       targetModule.add(self._flushStagedHold())
+    waitForC = (self._subtileAllStoresEndLabel is not None and interleavedStoreWaits
+                and self.loadsBetaIssued > 0 and not self.tdmStoreLoadC
+                and not self._fusedFullTileNoGuards())
+    if waitForC:
+      # The N exit and the final N group's M exit can skip C-load waits.
+      # Normal completion and the M exit both advance SrdD if needed.
+      if self._subtilePendingSrdDInc is not None and self._pendingPhase2b is None:
+        targetModule.add(deepcopy(self._subtilePendingSrdDInc))
+      done = Label(self.parentWriter.labels.getNameInc("subtile_c_loads_done"),
+                   "subtile store batch complete")
+      targetModule.add(SBranch(labelName=done.getLabelName(),
+                               comment="normal stores already waited for C loads"))
     if self._subtileNGroupSkipLabel is not None:
       targetModule.add(self._subtileNGroupSkipLabel)
       self._subtileNGroupSkipLabel = None
@@ -4347,6 +4497,9 @@ class GlobalWriteBatchWriter:
     if self._subtileAllStoresEndLabel is not None:
       targetModule.add(self._subtileAllStoresEndLabel)
       self._subtileAllStoresEndLabel = None
+    if waitForC:
+      targetModule.add(SWaitCnt(vlcnt=0, comment="drain C loads skipped by subtile store guards"))
+      targetModule.add(done)
 
   def _emitAlign8ExecMask(self, module, tmpS, tmpS2, blockIdxM, blockIdxN, mGuardOffset, rowScaleShift):
     """Emit exec mask for partial M/N blocks in the NonEdge store path.
@@ -4431,13 +4584,16 @@ class GlobalWriteBatchWriter:
     # blocks entirely -> the mask value is dead for them. The only caller that elided
     # those branches was the fused store, which now emits no mask at all (full-tile
     # only, see _fusedFullTileNoGuards), so no clamp is needed.
+    # The subtile C load caller (_maskSubtileCLoad) does not keep those branches; it
+    # relies on the SrdC gating (num_records 0) for fully-OOB blocks instead.
     module.add(mMaskDone)
 
     # --- N mask: per-column bit-mask for a partial N block ---
     # partialN = SubtileNGuard % 16: the number of valid columns this wave owns within
     # this 16-col MMA tile. A fully-OOB N block aliases onto "full" here (partialN==0),
-    # which is safe because every caller keeps the per-store OOB skip branches and so
-    # never reaches the store for such a block -- see the M-mask note above.
+    # which is safe because every caller but _maskSubtileCLoad keeps the per-store OOB skip
+    # branches and so never reaches the store for such a block -- see the M-mask note above.
+    # _maskSubtileCLoad relies on the SrdC gating instead of those branches.
     nCmpVal = (blockIdxN + 1) * 16
     nMaskDone = Label(self.parentWriter.labels.getNameInc("align8_n_done"), "")
     module.add(_scmpGtU32(self.parentWriter, sgpr("SubtileNGuard"), nCmpVal,
@@ -6086,6 +6242,8 @@ class GlobalWriteBatchWriter:
       if self.parentWriter.do["GlobalWrite"]:
         if self.kernel["BufferStore"]:
           # No glc/temporal hint: we never read back the pre-add value.
+          # This instruction is required only by the packed-bf16 atomic path.
+          from rocisa.instruction import BufferAtomicPkAddBF16
           module.add(BufferAtomicPkAddBF16(vgpr("ValuC+%u"%newSumIdx), \
                        vgpr(addrCalc.addrDVgpr,1), \
                        sgpr("SrdD", 4), \
@@ -6580,6 +6738,33 @@ class GlobalWriteBatchWriter:
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr(dataV+1), src1=sgpr("Beta+1").getMinus(), comment="finalSum Cr += old Ci * -Bi"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+1), src1=sgpr("Beta"), comment="finalSum Ci += old Ci * Br"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+0), src1=sgpr("Beta+1"), comment="finalSum Ci += old Cr * Bi"))
+
+      elif kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+        # Extract imag before converting the packed C dword in place to real.
+        # Use one dedicated scratch VGPR sequentially for every vector element.
+        packedC = ss.elementData[elementIdx] + vi
+        imagC = self.tmpVgpr + self.tmpVgprSize - 1
+        if kernel["ProblemType"]["DestDataType"].isComplexHalf():
+          module.add(ECvtF16toF32(dst=vgpr(imagC), src=vgpr(packedC),
+                                  sel=HighBitSel.HIGH, comment="unpack C.imag"))
+          module.add(ECvtF16toF32(dst=vgpr(packedC), src=vgpr(packedC),
+                                  sel=HighBitSel.LOW, comment="unpack C.real"))
+        else:
+          module.add(VAndB32(dst=vgpr(imagC), src0=vgpr(packedC), src1=0xffff0000,
+                             comment="unpack bf16 C.imag"))
+          module.add(VLShiftLeftB32(dst=vgpr(packedC), shiftHex=16, src=vgpr(packedC),
+                                    comment="unpack bf16 C.real"))
+        newSumIdxV = sumIdxV * 2 - self.parentWriter.states.c.startVgprValu
+        realDst = vgpr("ValuC+%u" % newSumIdxV)
+        imagDst = vgpr("ValuC+%u" % (newSumIdxV + 1))
+        module.add(VMacF32(dst=realDst, src0=vgpr(packedC), src1=sgpr("Beta"),
+                           comment="Cr += old Cr * beta.real"))
+        module.add(VMacF32(dst=realDst, src0=vgpr(imagC), src1=sgpr("Beta+1").getMinus(),
+                           comment="Cr -= old Ci * beta.imag"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(imagC), src1=sgpr("Beta"),
+                           comment="Ci += old Ci * beta.real"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(packedC), src1=sgpr("Beta+1"),
+                           comment="Ci += old Cr * beta.imag"))
 
       # double precision complex
       elif kernel["ProblemType"]["DestDataType"].isDoubleComplex():

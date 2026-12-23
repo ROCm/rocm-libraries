@@ -1,8 +1,15 @@
 {
   "linux": {
     "sources": {
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded gfx942 kda_chunkwise safety test, 2026-12-09": [
+        "rocke_gfx942_kda_chunkwise_safety"
+      ],
       "Linux gfx950 installed provider without pybind (Slurm 68574368), unsharded dense builder tests": [
         "rocke_gfx950_attention_dense_builder_host"
+      ],
+      "Linux host C++ safety tests (GCC 13.3 + Clang 18.1.3), 2026-12-09": [
+        "rocke_gfx950_gdn_decode_safety",
+        "rocke_gfx950_kda_chunkwise_safety"
       ],
       "Linux gfx942 CI test job run in emulation of the quick re-tier (174732ee65a), 2026-11-26: three runs of the four standard shards, and two runs of the quick shard, one with pytest --durations=0 --durations-min=0": [
         "rocke_conv_gpu_gfx950_pytest",
@@ -139,7 +146,6 @@
         "rocke_gfx942_attention_4warp_gqa_lower_to_llvm",
         "rocke_golden_static",
         "rocke_hip_source_identity",
-        "rocke_library_attention_bwd_gpu_pytest",
         "rocke_library_attention_dense_bias_gpu_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_mla_pytest",
@@ -166,6 +172,10 @@
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
+      ],
+      "Linux gfx942 run of a standalone install of the branch in the ROCm 7.2 PyTorch image, 2026-12-14: the four standard shards of one run of the attention backward GPU entries with pytest --durations=0 --durations-min=0": [
+        "rocke_library_attention_bwd_debug_gpu_pytest",
+        "rocke_library_attention_bwd_gpu_pytest"
       ],
       "Linux gfx942 run of the CI test job in emulation at f7d22c867e6, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, llvm-objdump not on PATH so the HSACO-introspection tests skip; a local run, to be re-recorded from a CI log": [
         "rocke_library_attention_cpu_pytest",
@@ -223,8 +233,11 @@
       "rocke_gfx12_wmma_ops": 0.1,
       "rocke_gfx942_attention_4warp_gqa_lower_to_llvm": 0.02,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.04,
+      "rocke_gfx942_kda_chunkwise_safety": 0.01,
       "rocke_gfx950_attention_dense_builder_host": 0.0,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.64,
+      "rocke_gfx950_gdn_decode_safety": 0.01,
+      "rocke_gfx950_kda_chunkwise_safety": 0.01,
       "rocke_global_access_alignment": 0.01,
       "rocke_global_load_index_width": 0.01,
       "rocke_golden_static": 23.06,
@@ -238,7 +251,8 @@
       "rocke_library_attention_bias_gpu_pytest": 4.74,
       "rocke_library_attention_builds_pytest": 20.47,
       "rocke_library_attention_bwd_cpu_pytest": 110.19,
-      "rocke_library_attention_bwd_gpu_pytest": 44.49,
+      "rocke_library_attention_bwd_debug_gpu_pytest": 24.05,
+      "rocke_library_attention_bwd_gpu_pytest": 61.38,
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
@@ -421,6 +435,13 @@
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm22]": 2.62,
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm23]": 2.58,
         "test_attention_dense_bwd_ir.py::test_dense_bwd_ir_matches_golden[gfx950-llvm24]": 2.71
+      },
+      "rocke_library_attention_bwd_gpu_pytest": {
+        "test_attention_bwd_dispatch_numeric.py::test_general_cases[bwd_lse_bf16_br_odd_lengths]": 1.06,
+        "test_attention_bwd_mutations.py::test_interior_tiles_keep_the_dead_row_select[bwd_dtype_bf16_d128_causal_tl-default]": 1.03,
+        "test_attention_bwd_numeric.py::test_table_case[bwd_layout_strided_bshd_fp16_causal_tl-default]": 1.37,
+        "test_attention_bwd_numeric.py::test_worklist_agrees[bwd_kern_thd_skew_gqa4_br_fp16_d64-edge-default]": 1.22,
+        "test_attention_bwd_numeric.py::test_worklist_agrees[bwd_kern_thd_skew_gqa4_br_fp16_d64-storage_bound-default]": 1.31
       },
       "rocke_library_attention_bwd_hipdnn_pytest": {
         "test_attention_bwd_hipdnn_catalog.py::test_distinct_binaries[gfx950]": 2.09
@@ -888,7 +909,8 @@
       "rocke_library_attention_bias_gpu_pytest": 270,
       "rocke_library_attention_builds_pytest": 132,
       "rocke_library_attention_bwd_cpu_pytest": 5725,
-      "rocke_library_attention_bwd_gpu_pytest": 427,
+      "rocke_library_attention_bwd_debug_gpu_pytest": 39,
+      "rocke_library_attention_bwd_gpu_pytest": 466,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
       "rocke_library_attention_cpu_pytest": 6409,
@@ -930,6 +952,7 @@
       "rocke_hip_source_identity",
       "rocke_library_attention_bias_gpu_pytest",
       "rocke_library_attention_bwd_cpu_pytest",
+      "rocke_library_attention_bwd_debug_gpu_pytest",
       "rocke_library_attention_bwd_gpu_pytest",
       "rocke_library_attention_bwd_hipdnn_pytest",
       "rocke_library_attention_cpu_pytest",
@@ -1074,6 +1097,11 @@
       "Windows x64 installed host tests without pybind (Clang 22.1.8, Python 3.14), unsharded, 2026-11-28": [
         "rocke_gfx950_attention_dense_builder_host",
         "rocke_library_gfx950_dense_builder_pytest"
+      ],
+      "Windows x64 host C++ safety tests (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-09": [
+        "rocke_gfx942_kda_chunkwise_safety",
+        "rocke_gfx950_gdn_decode_safety",
+        "rocke_gfx950_kda_chunkwise_safety"
       ]
     },
     "seconds": {
@@ -1115,8 +1143,11 @@
       "rocke_gfx1250_wmma_ops": 0.09,
       "rocke_gfx12_wmma_ops": 0.19,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.15,
+      "rocke_gfx942_kda_chunkwise_safety": 0.15,
       "rocke_gfx950_attention_dense_builder_host": 0.15,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.63,
+      "rocke_gfx950_gdn_decode_safety": 0.15,
+      "rocke_gfx950_kda_chunkwise_safety": 0.15,
       "rocke_global_access_alignment": 0.12,
       "rocke_global_load_index_width": 0.11,
       "rocke_golden_static": 26.67,
