@@ -339,6 +339,45 @@ TEST(TestGfx950ConvFwdAotNativeNchw, PwKernelsRouteToTheirOwnHandler)
     expectReachesCodeLoading(*pw, fixture, *bound, kernel);
 }
 
+/// A label-carried implicit-GEMM fwd instance whose label carries @p tags (e.g.
+/// "-onchw4", an NCHW-output twin), its code in @p archive.
+KernelDefinition labelKernel(const std::string& tags, const std::string& archive)
+{
+    auto kernel = aotKernel({8, 8, 8});
+    kernel.name = "gfx950_conv_fwd_aot_label_fp16" + tags;
+    kernel.source.library = archive;
+    kernel.metadata["instance_id"] = implicitLabelOf(kernel, tags);
+    kernel.metadata["block_q"] = int64_t{3};
+    return kernel;
+}
+
+// A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
+// graph and ranked as a refusal: it stores NCHW at a width the engine cannot tell, so it
+// must not run as an NHWC-output kernel either.
+TEST(TestGfx950ConvFwdAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+{
+    const std::string archive = "test_gfx950_conv_fwd_onchw_malformed.kpack";
+    fileTransposes(archive);
+    const auto shape = denseShape(64, 64, 16, 16);
+    for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
+    {
+        const auto fixture = fixtureOf(shape, layouts);
+        const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(
+            GFX950_CONV_FWD_AOT, fixture.context(), labelKernel("", archive), *bound));
+        for(const auto* tags : {"-onchw3", "-onchw16", "-onchwx"})
+        {
+            const auto kernel = labelKernel(tags, archive);
+            EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound))
+                << tags << " NCHW " << layouts[0];
+            EXPECT_DOUBLE_EQ(scoreKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound),
+                             -1.0)
+                << tags;
+        }
+    }
+}
+
 // An rr label kernel on a batch past the i32 launch ABI launches once per batch chunk
 // (rrBatchSplitLaunch). On an NCHW graph the engine's transposes stage the operands as for
 // any NHWC kernel (each image one i32 matrix, the batch addressed in int64), as the dgrad

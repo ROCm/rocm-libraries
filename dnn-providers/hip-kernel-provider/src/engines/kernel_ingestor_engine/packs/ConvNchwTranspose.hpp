@@ -209,10 +209,14 @@ inline int64_t
 /// The NCHW store width of a label-carried implicit-GEMM instance whose @p instanceId is a
 /// rocKE label with the "onchw<v>" token (convolution_implicit_label.py OUTPUT_NCHW): its
 /// kernel stores the convolution's output NCHW, @c v consecutive H*W elements of one
-/// channel per store, with the base instance's kernel arguments. 0 for any other id.
+/// channel per store, with the base instance's kernel arguments. 0 for an id without the
+/// token; -1 for one whose token does not parse (no digits, a width outside 1, 2, 4, 8, no
+/// closing dash): such a kernel stores NCHW at a width the engine cannot tell, so it fails
+/// closed (the engines refuse it) rather than run as an NHWC-output kernel.
 inline int64_t labelOutNchw(std::string_view instanceId)
 {
     constexpr std::string_view TOKEN = "-onchw";
+    constexpr int64_t MALFORMED = -1;
     const auto at = instanceId.find(TOKEN);
     if(at == std::string_view::npos)
     {
@@ -225,14 +229,14 @@ inline int64_t labelOutNchw(std::string_view instanceId)
         width = width * 10 + (instanceId[pos] - '0');
         if(width > 8)
         {
-            return 0;
+            return MALFORMED;
         }
     }
     if(pos == at + TOKEN.size() || pos >= instanceId.size() || instanceId[pos] != '-')
     {
-        return 0;
+        return MALFORMED;
     }
-    return width == 1 || width == 2 || width == 4 || width == 8 ? width : 0;
+    return width == 1 || width == 2 || width == 4 || width == 8 ? width : MALFORMED;
 }
 
 using contract::Shape;

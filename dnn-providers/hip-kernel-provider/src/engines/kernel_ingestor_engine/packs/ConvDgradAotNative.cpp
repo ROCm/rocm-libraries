@@ -708,7 +708,7 @@ struct AotPrepared
     /// A kernel that stores dX NCHW, so it runs on the graph's dX in place of an NHWC copy
     /// (0 otherwise): 1 for a flex kernel with onchw (the stride-1 dgrad as a forward over
     /// dY), the store width (conv_nchw::labelOutNchw) for a label-carried implicit-GEMM
-    /// instance with onchw<v>.
+    /// instance with onchw<v>; -1 for a malformed onchw token, which the engine refuses.
     int64_t outNchw = 0;
     std::optional<conv_flex::Instance> flex = std::nullopt;
     std::optional<direct_label::Instance> label = std::nullopt;
@@ -1080,8 +1080,9 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
+    // outNchw < 0: an onchw token that does not parse (conv_nchw::labelOutNchw).
     if(prepared.dtype != dtypeName(matched.dtype)
-       || (!prepared.instance && !prepared.flex && !prepared.label))
+       || (!prepared.instance && !prepared.flex && !prepared.label) || prepared.outNchw < 0)
     {
         return std::nullopt;
     }

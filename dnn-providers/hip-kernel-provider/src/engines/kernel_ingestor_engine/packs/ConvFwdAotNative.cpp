@@ -1147,7 +1147,8 @@ struct AotPrepared
     std::optional<std::string> epilogue;
     std::optional<AotKernel> instance;
     /// A label-carried implicit-GEMM instance's NCHW store width (conv_nchw::labelOutNchw):
-    /// its kernel writes Y NCHW, so it runs on the graph's Y in place of an NHWC copy.
+    /// its kernel writes Y NCHW, so it runs on the graph's Y in place of an NHWC copy. -1
+    /// for a malformed onchw token: the engine refuses the kernel.
     int64_t outNchw = 0;
 };
 
@@ -1677,7 +1678,8 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
-    if(prepared.dtype != dtype || !prepared.instance)
+    // outNchw < 0: an onchw token that does not parse (conv_nchw::labelOutNchw).
+    if(prepared.dtype != dtype || !prepared.instance || prepared.outNchw < 0)
     {
         return std::nullopt;
     }
@@ -1747,8 +1749,11 @@ double
     // order rocKE's own dispatcher tries them in.
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
-    const auto& instance = preparedOf<E>(kernel, scratch).instance;
-    const auto launch = matched && instance ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    const auto& instance = prepared.instance;
+    const auto launch = matched && instance && prepared.outNchw >= 0
+                            ? aotInstanceLaunch(*matched, *instance)
+                            : std::nullopt;
     if(!launch)
     {
         return -1.0;

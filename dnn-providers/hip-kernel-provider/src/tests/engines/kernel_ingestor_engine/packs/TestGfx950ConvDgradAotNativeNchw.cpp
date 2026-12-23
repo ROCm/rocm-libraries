@@ -425,6 +425,60 @@ TEST(TestGfx950ConvDgradAotNativeNchw, DpwKernelsRouteToTheirOwnHandler)
     expectReachesCodeLoading(*dpw, fixture, *bound, kernel);
 }
 
+/// A label-carried implicit-GEMM dgrad instance of gfx950's catalog (a patch one with
+/// @p patch) whose label carries @p tags (e.g. "-onchw4", an NCHW-output twin), in pack
+/// @p pack with its code in @p archive.
+KernelDefinition labelKernel(const std::string& tags,
+                             const std::string& archive,
+                             uint8_t pack,
+                             bool patch = false)
+{
+    const auto& entry = variantEntry(dgrad::GFX950, "none", [](const catalog::Entry& e) {
+        return e.integer("vector_size_a") == 8 && e.integer("vector_size_b") == 8
+               && e.integer("vector_size_c") == 8 && e.text("pipeline") == "mem"
+               && e.integer("dy_halo") == 0 && e.integer("patch") == 0
+               && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
+    });
+    auto kernel = kernelOf(entry, pack, "gfx950_conv_dgrad_aot_label" + tags + "_");
+    kernel.source.library = archive;
+    kernel.metadata["instance_id"] = "dgrad-implicit_gemm-test" + tags + "-label";
+    kernel.metadata["block_q"] = int64_t{3};
+    if(patch)
+    {
+        kernel.metadata["patch"] = int64_t{1};
+    }
+    return kernel;
+}
+
+// A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
+// graph and ranked as a refusal, NCHW dX or not.
+TEST(TestGfx950ConvDgradAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_onchw_malformed.kpack";
+    std::vector<KernelDefinition> kernels{labelKernel("", archive, 75),
+                                          labelKernel("-onchw3", archive, 75),
+                                          labelKernel("-onchw16", archive, 75),
+                                          labelKernel("-onchwx", archive, 75)};
+    prepareKernels(kernels, GFX950_CONV_DGRAD_AOT.kernelMatcher);
+    fileTransposes(archive, 75);
+    for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
+    {
+        const auto fixture = fixtureOf(splitShape(64, 64), layouts);
+        const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+        for(size_t i = 1; i < kernels.size(); ++i)
+        {
+            EXPECT_FALSE(
+                matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[i], *bound))
+                << kernels[i].name << " NCHW " << layouts[0];
+            EXPECT_DOUBLE_EQ(
+                scoreKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[i], *bound), -1.0)
+                << kernels[i].name;
+        }
+    }
+}
+
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 namespace shipped = hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog;
 
