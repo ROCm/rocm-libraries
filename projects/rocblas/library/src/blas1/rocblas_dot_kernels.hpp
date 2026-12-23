@@ -267,13 +267,25 @@ rocblas_dot_kernel_gfx942_float_double(rocblas_int n,
 #endif
 }
 
-// 16-byte vector type for the vectorized dot kernel
+// 16-byte vector type for the vectorized dot kernel.
+//
+// The vector typedefs carry the alignment of the element type rather than the
+// natural 16-byte alignment of the vector, so a 16-byte load through them is well
+// defined at any element-aligned address: an arbitrary offset, an odd stride, or a
+// batched-API pointer that cannot be inspected from the host. The AMDGPU backend
+// still emits a single global_load_dwordx4 for them: 8- and 16-byte global loads
+// only require 4-byte alignment, and HSA code objects run with unaligned access
+// mode enabled, which covers the 2-byte half and bfloat16 elements. A misaligned
+// access does cost extra memory transactions, so the kernels first consume up to
+// VEC - 1 leading elements as scalars to realign x (and y, when both share the
+// same misalignment), and only stream through unaligned loads when that is not
+// possible (e.g. an 8-byte misaligned double complex, where VEC == 1).
 template <typename T>
 struct rocblas_dot_vec16;
 template <>
 struct rocblas_dot_vec16<rocblas_bfloat16>
 {
-    typedef uint16_t         type __attribute__((ext_vector_type(8)));
+    typedef uint16_t         type __attribute__((ext_vector_type(8), aligned(2)));
     typedef rocblas_bfloat16 scalar_type;
     static constexpr int     VEC     = 8;
     static constexpr bool    COMPLEX = false;
@@ -281,7 +293,7 @@ struct rocblas_dot_vec16<rocblas_bfloat16>
 template <>
 struct rocblas_dot_vec16<rocblas_half>
 {
-    typedef uint16_t      type __attribute__((ext_vector_type(8)));
+    typedef uint16_t      type __attribute__((ext_vector_type(8), aligned(2)));
     typedef _Float16      scalar_type;
     static constexpr int  VEC     = 8;
     static constexpr bool COMPLEX = false;
@@ -289,7 +301,7 @@ struct rocblas_dot_vec16<rocblas_half>
 template <>
 struct rocblas_dot_vec16<float>
 {
-    typedef float         type __attribute__((ext_vector_type(4)));
+    typedef float         type __attribute__((ext_vector_type(4), aligned(4)));
     typedef float         scalar_type;
     static constexpr int  VEC     = 4;
     static constexpr bool COMPLEX = false;
@@ -297,7 +309,7 @@ struct rocblas_dot_vec16<float>
 template <>
 struct rocblas_dot_vec16<double>
 {
-    typedef double        type __attribute__((ext_vector_type(2)));
+    typedef double        type __attribute__((ext_vector_type(2), aligned(8)));
     typedef double        scalar_type;
     static constexpr int  VEC     = 2;
     static constexpr bool COMPLEX = false;
@@ -305,7 +317,7 @@ struct rocblas_dot_vec16<double>
 template <>
 struct rocblas_dot_vec16<rocblas_float_complex>
 {
-    typedef float                 type __attribute__((ext_vector_type(4)));
+    typedef float                 type __attribute__((ext_vector_type(4), aligned(4)));
     typedef rocblas_float_complex scalar_type;
     static constexpr int          VEC     = 2;
     static constexpr bool         COMPLEX = true;
@@ -313,12 +325,27 @@ struct rocblas_dot_vec16<rocblas_float_complex>
 template <>
 struct rocblas_dot_vec16<rocblas_double_complex>
 {
-    typedef double                 type __attribute__((ext_vector_type(2)));
+    typedef double                 type __attribute__((ext_vector_type(2), aligned(8)));
     typedef rocblas_double_complex scalar_type;
     static constexpr int           VEC     = 1;
     static constexpr bool          COMPLEX = true;
 };
-template <typename T, typename U, bool CONJ>
+
+// Number of leading elements to consume as scalars so that p + lead is 16-byte
+// aligned, capped at n. Returns 0 when p is already aligned, or when the
+// misalignment is not a whole number of elements (only possible for 16-byte
+// elements misaligned by 8), in which case the caller keeps the unaligned loads.
+template <typename T>
+__device__ __forceinline__ size_t rocblas_dot_vec16_lead(const T* p, size_t n)
+{
+    const size_t mis = reinterpret_cast<uintptr_t>(p) % 16;
+    if(mis == 0 || mis % sizeof(T) != 0)
+        return 0;
+    const size_t lead = (16 - mis) / sizeof(T);
+    return lead < n ? lead : n;
+}
+
+template <bool CONJ, typename T, typename U>
 __device__ __forceinline__ T rocblas_dot_dot(const typename rocblas_dot_vec16<U>::type& x,
                                              const typename rocblas_dot_vec16<U>::type& y)
 {
@@ -342,8 +369,15 @@ __device__ __forceinline__ T rocblas_dot_dot(const typename rocblas_dot_vec16<U>
 
 // Streaming (nontemporal) 16-byte load: dot touches each element exactly once, so
 // there is no point installing the lines in cache.
-template <typename vec_t>
-__device__ __forceinline__ vec_t rocblas_dot_stream_load(const vec_t* p)
+//
+// Templated on the element type, not the vector type: deducing the vector type
+// from the pointer would canonicalize it and drop the aligned() attribute of the
+// rocblas_dot_vec16 typedef, so the load would be emitted (and the compiler would
+// reason) as 16-byte aligned. Spelling the parameter through the typedef keeps the
+// element alignment on the load.
+template <typename T>
+__device__ __forceinline__ typename rocblas_dot_vec16<T>::type
+           rocblas_dot_stream_load(const typename rocblas_dot_vec16<T>::type* p)
 {
     return __builtin_nontemporal_load(p);
 }
@@ -381,15 +415,25 @@ rocblas_internal_dot_kernel_vectorize(int64_t n,
 
     for(uint32_t batch = blockIdx.z; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-        const auto* x = load_ptr_batch(xa, batch, offsetx, stridex);
-        const auto* y = load_ptr_batch(ya, batch, offsety, stridey);
+        const auto* x0 = load_ptr_batch(xa, batch, offsetx, stridex);
+        const auto* y0 = load_ptr_batch(ya, batch, offsety, stridey);
 
         V sum[UNROLL];
 #pragma unroll
         for(int u = 0; u < UNROLL; ++u)
             sum[u] = 0;
 
-        const size_t nvec = size_t(n) / VEC;
+        // Realign x by consuming up to VEC - 1 leading elements as scalars (done by the
+        // first workgroup below). When y has the same misalignment as x, which is the
+        // common case (same offset and stride phase), this aligns y as well; otherwise
+        // y is streamed through the element-aligned vector type, which is still a
+        // single 16-byte load per lane but may cost extra memory transactions.
+        const size_t lead = rocblas_dot_vec16_lead(x0, size_t(n));
+        const auto*  x    = x0 + lead;
+        const auto*  y    = y0 + lead;
+        const size_t nrem = size_t(n) - lead;
+
+        const size_t nvec = nrem / VEC;
         const vec_t* xv   = reinterpret_cast<const vec_t*>(x);
         const vec_t* yv   = reinterpret_cast<const vec_t*>(y);
 
@@ -401,26 +445,32 @@ rocblas_internal_dot_kernel_vectorize(int64_t n,
 #pragma unroll
             for(int u = 0; u < UNROLL; ++u)
             {
-                a[u] = rocblas_dot_stream_load(xv + i + u * gsize);
-                b[u] = rocblas_dot_stream_load(yv + i + u * gsize);
+                a[u] = rocblas_dot_stream_load<type>(xv + i + u * gsize);
+                b[u] = rocblas_dot_stream_load<type>(yv + i + u * gsize);
             }
 #pragma unroll
             for(int u = 0; u < UNROLL; ++u)
-                sum[u] += rocblas_dot_dot<V, type, CONJ>(a[u], b[u]);
+                sum[u] += rocblas_dot_dot<CONJ, V, type>(a[u], b[u]);
         }
         // remainder: fewer than UNROLL vectors left for this lane
         for(; i < nvec; i += gsize)
         {
-            vec_t a0 = rocblas_dot_stream_load(xv + i);
-            vec_t b0 = rocblas_dot_stream_load(yv + i);
-            sum[0] += rocblas_dot_dot<V, type, CONJ>(a0, b0);
+            vec_t a0 = rocblas_dot_stream_load<type>(xv + i);
+            vec_t b0 = rocblas_dot_stream_load<type>(yv + i);
+            sum[0] += rocblas_dot_dot<CONJ, V, type>(a0, b0);
         }
         // scalar tail: fewer than VEC elements, handled by the first workgroup
-        const size_t tail = size_t(n) - nvec * VEC;
+        const size_t tail = nrem - nvec * VEC;
         if(blockIdx.x == 0 && threadIdx.x < tail)
         {
             const size_t j = nvec * VEC + threadIdx.x;
             sum[0] += V(y[j]) * V(CONJ ? conj(x[j]) : x[j]);
+        }
+        // scalar head: the leading elements skipped to realign x, also by the first workgroup
+        if(blockIdx.x == 0 && threadIdx.x < lead)
+        {
+            const size_t j = threadIdx.x;
+            sum[0] += V(y0[j]) * V(CONJ ? conj(x0[j]) : x0[j]);
         }
 
         V total = 0;
@@ -456,14 +506,20 @@ rocblas_internal_dot_kernel_vectorize2(int64_t n,
 
     for(uint32_t batch = blockIdx.z; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-        const auto* x = load_ptr_batch(xa, batch, offsetx, stridex);
+        const auto* x0 = load_ptr_batch(xa, batch, offsetx, stridex);
 
         V sum[UNROLL];
 #pragma unroll
         for(int u = 0; u < UNROLL; ++u)
             sum[u] = 0;
 
-        const size_t nvec = size_t(n) / VEC;
+        // Realign x by consuming up to VEC - 1 leading elements as scalars (done by
+        // the first workgroup below); see rocblas_internal_dot_kernel_vectorize.
+        const size_t lead = rocblas_dot_vec16_lead(x0, size_t(n));
+        const auto*  x    = x0 + lead;
+        const size_t nrem = size_t(n) - lead;
+
+        const size_t nvec = nrem / VEC;
         const vec_t* xv   = reinterpret_cast<const vec_t*>(x);
 
         size_t i = tid;
@@ -473,23 +529,29 @@ rocblas_internal_dot_kernel_vectorize2(int64_t n,
             vec_t a[UNROLL];
 #pragma unroll
             for(int u = 0; u < UNROLL; ++u)
-                a[u] = rocblas_dot_stream_load(xv + i + u * gsize);
+                a[u] = rocblas_dot_stream_load<type>(xv + i + u * gsize);
 #pragma unroll
             for(int u = 0; u < UNROLL; ++u)
-                sum[u] += rocblas_dot_dot<V, type, CONJ>(a[u], a[u]);
+                sum[u] += rocblas_dot_dot<CONJ, V, type>(a[u], a[u]);
         }
         // remainder: fewer than UNROLL vectors left for this lane
         for(; i < nvec; i += gsize)
         {
-            vec_t a0 = rocblas_dot_stream_load(xv + i);
-            sum[0] += rocblas_dot_dot<V, type, CONJ>(a0, a0);
+            vec_t a0 = rocblas_dot_stream_load<type>(xv + i);
+            sum[0] += rocblas_dot_dot<CONJ, V, type>(a0, a0);
         }
         // scalar tail: fewer than VEC elements, handled by the first workgroup
-        const size_t tail = size_t(n) - nvec * VEC;
+        const size_t tail = nrem - nvec * VEC;
         if(blockIdx.x == 0 && threadIdx.x < tail)
         {
             const size_t j = nvec * VEC + threadIdx.x;
             sum[0] += V(x[j]) * V(CONJ ? conj(x[j]) : x[j]);
+        }
+        // scalar head: the leading elements skipped to realign x, also by the first workgroup
+        if(blockIdx.x == 0 && threadIdx.x < lead)
+        {
+            const size_t j = threadIdx.x;
+            sum[0] += V(x0[j]) * V(CONJ ? conj(x0[j]) : x0[j]);
         }
 
         V total = 0;
@@ -559,7 +621,7 @@ rocblas_status rocblas_internal_dot_vectorize_launch(rocblas_handle __restrict__
 
     assert(incx == 1);
     assert(incy == 1);
-    if(x == y && offsetx == offsety)
+    if(x == y && offsetx == offsety && stridex == stridey)
         ROCBLAS_LAUNCH_KERNEL((rocblas_internal_dot_kernel_vectorize2<NB, UNROLL, CONJ, T, U, V>),
                               grid,
                               threads,
@@ -749,10 +811,6 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
     bool is_gfx942  = handle->getArch() == 942 ? true : false;
     // the gfx125x family shares the large-N dot path
     bool is_gfx125x = handle->getArch() == 1250 || handle->getArch() == 1251;
-
-    // Identifying of the elements are vectorizable
-    bool is_vectorizable = incx == 1 && incy == 1 && (reinterpret_cast<uintptr_t>(x) % 16 == 0)
-                           && (reinterpret_cast<uintptr_t>(y) % 16 == 0);
 
     static constexpr int WIN = rocblas_dot_WIN<T>();
 
@@ -979,10 +1037,9 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
             RETURN_IF_HIP_ERROR(hipStreamSynchronize(handle->get_stream()));
         }
     }
-    //optimized gfx125x kernel for very large N: persistent grid-stride workgroups.
-    // Only when the input element type is T itself (not e.g. half inputs with
-    // float compute), as the kernel streams the inputs as 16-byte vectors of T.
-    else if(is_gfx125x && is_vectorizable && n > sddot_gfx1250_lower_threshold)
+    // optimized gfx125x kernel for very large N: persistent grid-stride workgroups
+    // streaming the inputs as 16-byte vectors of the input element type.
+    else if(is_gfx125x && incx == 1 && incy == 1 && n > sddot_gfx1250_lower_threshold)
     {
         return rocblas_internal_dot_vectorize_launch<CONJ, T, U, V>(handle,
                                                                     int64_t(n),

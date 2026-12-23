@@ -347,6 +347,79 @@ Tests:
 
 # pre_checkin
 
+# The gfx125x vectorized dot kernels (unit increments, N above 1000000) stream x and y
+# with 16-byte loads. Whether a vector is 16-byte aligned cannot be checked on the host
+# for the batched form (only the device-side pointer array is visible), so the kernels
+# handle alignment themselves: each batch consumes leading elements as scalars to
+# realign x, and y is tolerated at a different phase. These rows start every batch past
+# the first off a 16-byte boundary.
+  - &dot_vectorized_misaligned_batched
+    name: dot_vectorized_misaligned_batched
+    category: pre_checkin
+    initialization: hpl
+    gpu_arch: '125'
+    api: [ C, C_64 ]
+    arguments:
+      - { N: 1000001, incx: 1, incy: 1, batch_count: 3 }
+    function:
+      - dot_batched:     *half_single_double_precisions_complex_real
+      - dotc_batched:    *single_double_precisions_complex
+      - dot_batched_ex:  *half_single_double_precisions_complex_real
+
+# x == y (algo 1) sums squares, and over a million hpl values that is about 83000, past
+# the half-precision maximum of 65504. dot_ex has no f16-in f32-out form either, so half
+# is left out of the x == y rows; it keeps the x != y rows above.
+  - &dot_vectorized_misaligned_batched_xx
+    name: dot_vectorized_misaligned_batched
+    category: pre_checkin
+    initialization: hpl
+    gpu_arch: '125'
+    api: [ C, C_64 ]
+    arguments:
+      - { N: 1000001, incx: 1, incy: 1, batch_count: 3, algo: 1 }
+    function:
+      - dot_batched:     *single_double_precisions_complex_real
+      - dotc_batched:    *single_double_precisions_complex
+      - dot_batched_ex:  *single_double_precisions_complex_real
+  - <<: *dot_vectorized_misaligned_batched_xx
+    gpu_arch: '942'
+  - <<: *dot_vectorized_misaligned_batched_xx
+    gpu_arch: '950'
+
+  - &dot_vectorized_misaligned_strided_batched
+    name: dot_vectorized_misaligned_strided_batched
+    category: pre_checkin
+    initialization: hpl
+    gpu_arch: '125'
+    api: [ C, C_64 ]
+    arguments:
+      # x and y misaligned at different phases
+      - { N: 1000001, incx: 1, incy: 1, stride_x: 1000001, stride_y: 1000002, batch_count: 3 }
+      # x aligned, y misaligned
+      - { N: 1000001, incx: 1, incy: 1, stride_x: 1000008, stride_y: 1000001, batch_count: 3 }
+    function:
+      - dot_strided_batched:     *half_single_double_precisions_complex_real
+      - dotc_strided_batched:    *single_double_precisions_complex
+      - dot_strided_batched_ex:  *half_single_double_precisions_complex_real
+
+  - &dot_vectorized_misaligned_strided_batched_xx
+    name: dot_vectorized_misaligned_strided_batched
+    category: pre_checkin
+    initialization: hpl
+    gpu_arch: '125'
+    api: [ C, C_64 ]
+    arguments:
+      # x == y, misaligned
+      - { N: 1000001, incx: 1, incy: 1, stride_x: 1000001, stride_y: 1000001, batch_count: 3, algo: 1 }
+    function:
+      - dot_strided_batched:     *single_double_precisions_complex_real
+      - dotc_strided_batched:    *single_double_precisions_complex
+      - dot_strided_batched_ex:  *single_double_precisions_complex_real
+  - <<: *dot_vectorized_misaligned_strided_batched_xx
+    gpu_arch: '942'
+  - <<: *dot_vectorized_misaligned_strided_batched_xx
+    gpu_arch: '950'
+
   - name: dot_reduce_kernel
     category: pre_checkin
     N: [ 10100103 ]

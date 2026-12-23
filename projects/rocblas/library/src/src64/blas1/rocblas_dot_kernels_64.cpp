@@ -74,10 +74,8 @@ rocblas_status rocblas_internal_dot_launcher_64(rocblas_handle __restrict__ hand
     // chunk is a single launch plus one small reduction instead of n / 2^28 passes
     // (each with its own launch and part2) followed by a pass-major reduction.
     // Only the batch dimension is chunked, to stay within the grid.z limit.
-    bool is_vectorizable = incx_64 == 1 && incy_64 == 1
-                           && (reinterpret_cast<uintptr_t>(x) % 16 == 0)
-                           && (reinterpret_cast<uintptr_t>(y) % 16 == 0);
-    if((handle->getArch() == 1250 || handle->getArch() == 1251) && is_vectorizable
+    // Unit increments only; alignment is handled per batch inside the kernels.
+    if((handle->getArch() == 1250 || handle->getArch() == 1251) && incx_64 == 1 && incy_64 == 1
        && n_64 > sddot_gfx1250_lower_threshold)
     {
         for(int64_t b_base = 0; b_base < batch_count_64; b_base += c_i64_grid_YZ_chunk)
