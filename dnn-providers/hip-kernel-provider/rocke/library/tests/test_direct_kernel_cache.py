@@ -3466,9 +3466,10 @@ def test_native_nchw_variants_cache_nothing_off_gfx950_gfx942(arch):
 
 
 def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
-    # gfx942 caches the forward / dgrad native-NCHW families: the gfx950 grid
-    # with each 16-bit atom at half its reduction depth (no 16x16x32 /
-    # 32x32x16 there) and persistent grids sized for 304 CUs; no wgrad.
+    # gfx942 caches the forward / dgrad / wgrad native-NCHW families: the
+    # gfx950 grid with each 16-bit atom at half its reduction depth (no
+    # 16x16x32 / 32x32x16 there) and persistent grids sized for 304 CUs. The
+    # wgrad families carry no atom knob: their rows are gfx950's.
     from kernels.common.conv_direct_nchw_common import ARCH_XCD_CUS, nchw_arch_knobs
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
 
@@ -3482,6 +3483,9 @@ def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
         "direct_nchw_dw_dgrad",
         "direct_nchw_patch_fwd",
         "direct_nchw_patch_dgrad",
+        "direct_nchw_wgrad",
+        "direct_nchw_dw_wgrad",
+        "direct_nchw_patch_wgrad",
     }
     for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
         for caps in caps_list:

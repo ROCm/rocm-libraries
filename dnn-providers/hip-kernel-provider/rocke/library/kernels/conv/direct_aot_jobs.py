@@ -3471,9 +3471,11 @@ _NCHW_PATCH_VARIANTS = (
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
 )
-#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward and
-#: dgrad. The wgrad families stay gfx950 only (direct_nchw_wgrad hard-codes
-#: gfx950's 16x16x32 atom; the others are not ported).
+#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward, dgrad
+#: and wgrad. direct_nchw_wgrad has no atom knob: on gfx942 it runs its
+#: 16x16x32 steps as two 16x16x16 MFMAs and reads its X fragments without
+#: the transpose read (conv_direct_nchw_wgrad.K32Mfma); the depthwise wgrad
+#: is VALU and the patch wgrad's 32x32x8 atom is gfx942's too.
 _NCHW_ARCH_PORTED = (
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
@@ -3482,6 +3484,9 @@ _NCHW_ARCH_PORTED = (
     DIRECT_NCHW_DW_DGRAD,
     DIRECT_NCHW_PATCH_FWD,
     DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_WGRAD,
+    DIRECT_NCHW_DW_WGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
 )
 _PATCH_TILES = (
     dict(tm=2, tn=2, waves_m=2, waves_n=2),
@@ -7485,10 +7490,9 @@ def _knob_grid_base(
             )
     elif variant_layout(variant) == "NCHW" and arch != "gfx950":
         # The native-NCHW grids are tuned on gfx950. An arch of
-        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad grid with
-        # its MFMA atoms and persistent-grid size (nchw_arch_knobs); the
-        # validator drops what does not fit there (LDS, missing atoms). The
-        # wgrad families stay gfx950 only.
+        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad / wgrad
+        # grid with its MFMA atoms and persistent-grid size (nchw_arch_knobs);
+        # the validator drops what does not fit there (LDS, missing atoms).
         from kernels.common.conv_direct_nchw_common import (
             NCHW_ARCH_ATOMS,
             nchw_arch_knobs,

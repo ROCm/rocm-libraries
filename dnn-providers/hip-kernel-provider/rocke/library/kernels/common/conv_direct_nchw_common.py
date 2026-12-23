@@ -48,6 +48,8 @@ __all__ = [
     "halo_vec",
     "max_operand_bytes",
     "is_valid_nchw_mfma_spec",
+    "K32Mfma",
+    "k32_mfma_reason",
     "launch_arch_reason",
     "load_elem",
     "mfma_arch_reason",
@@ -260,6 +262,70 @@ def mma_reason(
     ):
         return f"missing mfma {atom} {ab} on {arch}"
     return None
+
+
+def k32_mfma_reason(target, arch: str, dtype: str) -> Optional[str]:
+    """Why ``target`` runs no :class:`K32Mfma` for the 16-bit ``dtype``: it
+    has neither the 16x16x32 MFMA nor the 16x16x16 one the split takes (the
+    reason names the 16x16x32 atom, as the C++ validator's does)."""
+    if mma_reason(target, arch, "16x16x32", 16, 32, dtype) is None:
+        return None
+    if mma_reason(target, arch, "16x16x16", 16, 16, dtype) is None:
+        return None
+    ab = "bf16" if dtype == "bf16" else "f16"
+    return f"missing mfma_f32_16x16x32_{ab} on {arch}"
+
+
+class K32Mfma:
+    """The ``16 x 16 x 32`` 16-bit MFMA of the native-NCHW wgrad kernels.
+
+    ``v_mfma_f32_16x16x32_{f16,bf16}`` where ``arch`` has it (gfx950); else
+    (gfx942) two ``v_mfma_f32_16x16x16`` over the halves of every lane's
+    8-element fragments. Lane ``l`` of the K=32 atom holds the reduction rows
+    ``8 * (l // 16) + i`` (``i < 8``), of the K=16 atom ``4 * (l // 16) + i``
+    (``i < 4``): elements 0..3 of the A and B fragments are a K=16 operand
+    pair over the rows ``8 * (l // 16) + 0..3``, elements 4..7 over ``+ 4..7``,
+    so the two issues add every product of the K=32 one into the same
+    ``4 x f32`` accumulator layout (the order of the fp32 additions differs).
+
+    A fragment goes through :meth:`operand` (or :meth:`pack`) once, after its
+    LDS read, and any number of MFMAs then take it; on the native atom both
+    are the identity, so its emitted code is the K=32 kernel's.
+    """
+
+    def __init__(self, b: IRBuilder, arch: str, dtype: str):
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx(arch)
+        why = k32_mfma_reason(target, arch, dtype)
+        if why:
+            raise ValueError(why)
+        self.b = b
+        self.io = _io_type(dtype)
+        sfx = "bf16" if dtype == "bf16" else "f16"
+        self.native = mma_reason(target, arch, "16x16x32", 16, 32, dtype) is None
+        k = 32 if self.native else 16
+        self._mfma = getattr(b, f"mfma_f32_16x16x{k}_{sfx}")
+
+    def pack(self, elems):
+        """The operand of 8 scalar fragment elements (reduction order)."""
+        b = self.b
+        if self.native:
+            return b.vec_pack(list(elems), self.io)
+        return b.vec_pack(list(elems[:4]), self.io), b.vec_pack(
+            list(elems[4:]), self.io
+        )
+
+    def operand(self, v: Value):
+        """The operand of an ``<8 x 16-bit>`` fragment."""
+        if self.native:
+            return v
+        return self.pack([self.b.vec_extract(v, i) for i in range(8)])
+
+    def __call__(self, a, bv, acc: Value) -> Value:
+        if self.native:
+            return self._mfma(a, bv, acc)
+        return self._mfma(a[1], bv[1], self._mfma(a[0], bv[0], acc))
 
 
 def launch_arch_reason(

@@ -28,6 +28,9 @@ _NATIVE_PARITY_EMITTERS = (
     "conv_direct_nchw_dgrad_emit",
     "conv_direct_nchw_dw_emit",
     "conv_direct_nchw_patch_emit",
+    "conv_direct_nchw_wgrad_emit",
+    "conv_nchw_stem_wgrad_emit",
+    "conv_nchw_phase_emit",
 )
 
 #: The C++ side of the native-NCHW packs (hip-kernel-provider's ingestor engine).
@@ -200,20 +203,52 @@ def test_the_cpp_decoders_serve_the_packaged_archs():
     assert tuple(targets[name] for name in names) == cn.ARCHES
 
 
-@pytest.mark.parametrize(
-    "label",
-    [
-        # rocKE's grid builds both on gfx942 (the patch wgrad validates there), but
-        # the gfx942 engines decode no native wgrad or flex label.
-        "wgrad-direct_nchw_patch_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-wave64-gfx942-llvm24",
+def test_flex_labels_are_gfx950_only():
+    # rocKE's grid builds the flex families on gfx942 too, but the gfx942 engines
+    # decode no flex label (ConvFlexGeometry.hpp is gfx950 only).
+    label = (
         "dgrad-direct_dgrad_flex_mfma-bf16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-bk=256-split_c=1"
-        "-wave64-gfx942-llvm24",
-    ],
-)
-def test_wgrad_and_flex_labels_are_gfx950_only(label):
+        "-wave64-gfx942-llvm24"
+    )
     assert cn.nchw_native_label_reason(label.replace("-gfx942-", "-gfx950-")) is None
     why = cn.nchw_native_label_reason(label, "gfx942")
     assert why is not None and why.endswith("are packaged for gfx950 only"), why
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "wgrad-direct_nchw_patch_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-wave64-gfx942-llvm24",
+        "wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=4-rows=2-"
+        "target_blocks=2048-tile_h=16-tile_w=32-vec=4-wave64-gfx942-llvm24",
+        "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-pp=true-tile_c=64-"
+        "tile_h=0-tile_m=64-tile_w=32-two_stage=true-waves_c=2-waves_m=2-wave64-gfx942-"
+        "llvm24",
+        "pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-tile_h=8-"
+        "tile_m=64-tile_w=16-two_stage=true-waves_c=1-wave64-gfx942-llvm24",
+        "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-"
+        "epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-"
+        "waves_t=2-wave64-gfx942-llvm24",
+    ],
+)
+def test_native_wgrad_labels_package_for_gfx942(label):
+    """The native wgrad families package for gfx942 (its engine decodes them,
+    Gfx942ConvWgradNative.cpp), each label for the arch it names only."""
+    assert cn.nchw_native_label_reason(label, "gfx942") is None
+    why = cn.nchw_native_label_reason(label, "gfx950")
+    assert why == "arch 'gfx942' is not 'gfx950'", why
+
+
+def test_a_wgrad_window_past_gfx942_lds_is_refused_there():
+    """gfx942 has 64 KiB of LDS: a gfx950 wgrad row whose X window outgrows it
+    (the default tile at stride 2) packages for gfx950 only."""
+    label = (
+        "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-lds_pad=8-"
+        "stage_group=4-wave64-gfx950-llvm24"
+    )
+    assert cn.nchw_native_label_reason(label) is None
+    why = cn.nchw_native_label_reason(label.replace("-gfx950-", "-gfx942-"), "gfx942")
+    assert why is not None and "LDS" in why and "65536" in why, why
 
 
 @pytest.mark.parametrize("arch", cn.ARCHES)
@@ -221,7 +256,7 @@ def test_every_packaged_arch_caches_native_nchw_grids(arch):
     """ARCHES is spelled out, not derived from the atom remap table: each arch
     it packages must still have forward and dgrad native-NCHW grids cached by
     rocKE's direct grid, or its bundle would ship no native instance."""
-    for variant in ("direct_nchw_fwd", "direct_nchw_dgrad"):
+    for variant in ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_wgrad"):
         _, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
         assert any(
             True for caps in rows for _ in daj._knob_grid(variant, arch, "fp16", caps)
