@@ -157,6 +157,30 @@ def test_the_nhwc_benchmark_drops_the_twins():
     assert _nhwc_candidates(iter(candidates)) == candidates[:1]
 
 
+def test_the_dgrad_nchw_benchmark_drops_the_twins(monkeypatch):
+    """benchmark_dgrad_nchw_native_vs_transpose's NHWC arm times NHWC tensors
+    against an NHWC reference: a twin (which stores dX NCHW) is not built
+    there."""
+    from types import SimpleNamespace
+
+    import kernels.conv.aot_jobs as aj
+    import kernels.conv.kernel_identity as ki
+    from benchmarks.common import benchmark_dgrad_nchw_native_vs_transpose as bench
+
+    base = KernelIdentity.from_label(_DGRAD)
+    jobs = [
+        SimpleNamespace(
+            identity=ident, spec_kwargs=dict(vector_size_a=8, vector_size_b=8), caps={}
+        )
+        for ident in (base, replace(base, out_nchw=4))
+    ]
+    monkeypatch.setattr(aj, "_direction_jobs", lambda *a, **k: iter(jobs))
+    monkeypatch.setattr(ki, "identity_supports_problem", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(aj, "_aot_excluded", lambda *a, **k: False)
+    monkeypatch.setattr(aj, "_spec_is_valid", lambda *a, **k: True)
+    assert bench._nhwc_jobs([bench.Shape(2, 32, 32, 64, 64, 1)]) == jobs[:1]
+
+
 def _fwd_spec(**kw):
     """Parity config 110 of conv_implicit_gemm_emit.py: fp16 out_nchw=8."""
     from kernels.common._conv_implicit_gemm_common import ConvDataSpec
