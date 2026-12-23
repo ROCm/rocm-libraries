@@ -22,7 +22,7 @@ std::vector<logical::Opcode> opcodes(const MathSequence& seq) {
 }
 
 void expectStep(const MathStep& s, logical::Opcode op, std::optional<MathReg> dst,
-                std::vector<Op> srcs) {
+                const std::vector<Op>& srcs) {
     EXPECT_EQ(s.opcode, op);
     EXPECT_EQ(s.dst, dst);
     EXPECT_EQ(s.srcs, srcs);
