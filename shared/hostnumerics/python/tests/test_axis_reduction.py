@@ -22,6 +22,12 @@ class AxisReductionTests(unittest.TestCase):
         np.testing.assert_array_equal(hn.decode_to_numpy(peaks), [[-1], [-2]])
         np.testing.assert_array_equal(hn.decode_to_numpy(hn.mean(x, 0)), [-3, -2])
 
+        # Equal maxima retain the first sign in logical order.
+        zeros = np.array([[0.0, -0.0], [-0.0, 0.0]], dtype=np.float32)[:, ::-1]
+        x = hn.copy_from_numpy(zeros, layout="preserve")
+        signs = np.signbit(hn.decode_to_numpy(hn.max(x, 1)))
+        np.testing.assert_array_equal(signs, [True, False])
+
     def test_reversed_axes_and_broadcast(self):
         for dtype in (np.float32, np.float64):
             a = np.arange(24, dtype=dtype).reshape(2, 3, 4)[:, ::-1, ::-1]
