@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <optional>
@@ -28,8 +30,10 @@ inline bool requiresGemmOperandTransform(ScalarType storageType,
 template <typename Accumulator>
 class GemmOperandReader {
    public:
-    GemmOperandReader(const Tensor& operand, std::optional<ScalarType> computeType,
-                      std::span<const Tensor> scales, bool conjugate, MathMode mode);
+    explicit GemmOperandReader(const Tensor& operand,
+                               std::optional<ScalarType> computeType = std::nullopt,
+                               std::span<const Tensor> scales = {}, bool conjugate = false,
+                               MathMode mode = MathMode::Default);
 
     template <typename Multiply>
     void loadBlock(size_t rowBase, size_t columnBase, size_t rows, size_t columns,
@@ -69,4 +73,30 @@ class GemmOperandReader {
     MathMode m_mode;
     bool m_transform;
 };
+
+inline constexpr size_t reductionBlockElements = 64;
+inline constexpr size_t minimumDotWorkPerThread = 16'384;
+
+// A selected output needs one row and one column. Decode each block once
+// and keep the caller's arithmetic in reduction order.
+template <typename T, typename Multiply, typename Add>
+T gemmDotProduct(const GemmOperandReader<T>& a, const GemmOperandReader<T>& b, size_t row,
+                 size_t column, size_t begin, size_t end, const Multiply& multiply,
+                 const Add& add) {
+    T sum = T(0);
+    std::array<T, reductionBlockElements> left, right;
+    while (begin < end) {
+        const size_t count = std::min(reductionBlockElements, end - begin);
+        const std::span<T> aBlock(left.data(), count);
+        const std::span<T> bBlock(right.data(), count);
+        a.loadBlock(row, begin, 1, count, aBlock, multiply);
+        b.loadBlock(begin, column, count, 1, bBlock, multiply);
+        for (size_t k = 0; k < count; ++k) {
+            const T product = multiply(aBlock[k], bBlock[k]);
+            sum = add(sum, product);
+        }
+        begin += count;
+    }
+    return sum;
+}
 }  // namespace roc::hostnumerics::detail

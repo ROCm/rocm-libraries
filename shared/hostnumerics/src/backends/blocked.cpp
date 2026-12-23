@@ -22,7 +22,6 @@ using detail::GemmSupportInfo;
 
 constexpr size_t outputBlockRows = 64;
 constexpr size_t outputBlockColumns = 32;
-constexpr size_t reductionBlockElements = 64;
 
 struct SelectedOutputLocation {
     size_t blockRow;
@@ -190,42 +189,22 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
             selected.blockRow * outputBlockRows + selected.localIndex / outputBlockColumns;
         const size_t column =
             selected.blockColumn * outputBlockColumns + selected.localIndex % outputBlockColumns;
-        Accumulator accumulator = Accumulator(0);
-        std::array<Accumulator, reductionBlockElements> aValues;
-        std::array<Accumulator, reductionBlockElements> bValues;
-
-        const auto accumulateRange = [&](Accumulator& destination, size_t reductionBegin,
-                                         size_t reductionEnd) {
-            for (size_t reductionBase = reductionBegin; reductionBase < reductionEnd;) {
-                const size_t reductions =
-                    std::min(reductionBlockElements, reductionEnd - reductionBase);
-                const std::span<Accumulator> aBlock(aValues.data(), reductions);
-                const std::span<Accumulator> bBlock(bValues.data(), reductions);
-                a.loadBlock(row, reductionBase, 1, reductions, aBlock, multiply);
-                b.loadBlock(reductionBase, column, reductions, 1, bBlock, multiply);
-
-                for (size_t reduction = 0; reduction < reductions; ++reduction) {
-                    const Accumulator product = multiply(aBlock[reduction], bBlock[reduction]);
-                    destination = add(destination, product);
-                }
-                reductionBase += reductions;
-            }
+        const auto dot = [&](size_t begin, size_t end) {
+            return gemmDotProduct(a, b, row, column, begin, end, multiply, add);
         };
-
         if (!hasBlockScale) {
-            accumulateRange(accumulator, 0, k);
-        } else {
-            forEachScaleSegment([&](size_t begin, size_t end) {
-                Accumulator partial = Accumulator(0);
-                accumulateRange(partial, begin, end);
-
-                Accumulator scale = Accumulator(1);
-                if (blockScaleA) scale = multiply(scale, (*blockScaleA)(row, begin));
-                if (blockScaleB) scale = multiply(scale, (*blockScaleB)(column, begin));
-                accumulator = add(accumulator, multiply(partial, scale));
-            });
+            output.store(row, column, dot(0, k));
+            return;
         }
 
+        Accumulator accumulator = Accumulator(0);
+        forEachScaleSegment([&](size_t begin, size_t end) {
+            const Accumulator partial = dot(begin, end);
+            Accumulator scale = Accumulator(1);
+            if (blockScaleA) scale = multiply(scale, (*blockScaleA)(row, begin));
+            if (blockScaleB) scale = multiply(scale, (*blockScaleB)(column, begin));
+            accumulator = add(accumulator, multiply(partial, scale));
+        });
         output.store(row, column, accumulator);
     };
 
@@ -341,9 +320,8 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         const std::span<const SelectedOutputLocation> selectedOutputs(selectedPlan->locations);
         const size_t selectedWork = detail::saturatedProduct(selectedOutputs.size(), k);
         const size_t blockedWork = detail::saturatedProduct(outputElementsCovered, k);
-        constexpr size_t minimumSelectedWorkPerThread = 16'384;
         const size_t selectedThreads = static_cast<size_t>(
-            detail::operationThreadCount(selectedWork, minimumSelectedWorkPerThread));
+            detail::operationThreadCount(selectedWork, minimumDotWorkPerThread));
         const size_t blockedThreads =
             std::min(selectedPlan->blocks.size(),
                      static_cast<size_t>(detail::operationThreadCount(blockedWork, 1'000'000)));
@@ -358,7 +336,7 @@ GemmExecutionInfo runBlocked(const GemmInvocation& problem) {
         if (selectedCost < blockedCost) {
             outputElementsCovered = selectedOutputs.size();
             detail::forEachParallelIndex(
-                selectedOutputs.size(), selectedWork, parallelOutput, minimumSelectedWorkPerThread,
+                selectedOutputs.size(), selectedWork, parallelOutput, minimumDotWorkPerThread,
                 [&](size_t index) { executeSelectedOutput(selectedOutputs[index]); });
         } else {
             detail::forEachParallelIndex(

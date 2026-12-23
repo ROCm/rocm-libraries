@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -13,6 +14,7 @@
 
 #include "detail/checked_arithmetic.hpp"
 #include "detail/exact_integer.hpp"
+#include "detail/gemm_operand.hpp"
 #include "detail/runtime_tensor_io.hpp"
 #include "detail/threading.hpp"
 
@@ -80,13 +82,15 @@ size_t plus(size_t a, size_t b) {
 size_t times(size_t a, size_t b) {
     return detail::checkedMultiply(a, b, "Freivalds size overflow.");
 }
-// Conservative payload bound: two projection copies, coordinates for sorting,
-// and worst-case reported exceptions. Complete Tensor backing storage and
-// exception vector capacity are charged. Allocator bookkeeping is excluded.
+// Charge each exception for its input, a possible diagnostic and one scratch
+// entry shared by coordinate validation and exact recomputation.
+constexpr size_t bytesPerException = 2 * sizeof(FreivaldsException) + sizeof(int64_t);
+
+// Include complete backing storage and logical copies of both projections.
 size_t observationBytes(size_t projectionBytes, size_t projectionSize, size_t exceptionCapacity,
                         size_t reportedAxes) {
     return plus(plus(plus(projectionBytes, times(projectionSize, sizeof(uint64_t))),
-                     times(exceptionCapacity, 2 * sizeof(FreivaldsException) + sizeof(size_t))),
+                     times(exceptionCapacity, bytesPerException)),
                 times(reportedAxes, sizeof(size_t)));
 }
 uint64_t absolute(int64_t v) {
@@ -287,7 +291,8 @@ struct FreivaldsPlan::Data {
     size_t k = 0;
     int64_t alpha = 1, beta = 0, outputScale = 1;
     std::vector<int64_t> rowScale, columnScale;
-    std::optional<Tensor> a, b, c, bias;
+    std::optional<detail::GemmOperandReader<double>> a, b;
+    std::optional<Tensor> c, bias;
     std::vector<uint64_t> rows, columns;
 };
 FreivaldsPlan::FreivaldsPlan(std::shared_ptr<const Data> data) : m_data(std::move(data)) {}
@@ -409,8 +414,7 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
         return incomplete("Freivalds projections exceed the observation storage budget.");
     request.maximumExceptions =
         std::min({count, size_t(limits.maxRecomputeMultiplyAdds / std::max(size_t(1), k)),
-                  (limits.maxObservationBytes - observationBase) /
-                      (2 * sizeof(FreivaldsException) + sizeof(size_t))});
+                  (limits.maxObservationBytes - observationBase) / bytesPerException});
     data->rowScale.assign(m, 1);
     data->columnScale.assign(n, 1);
     for (size_t factorIndex = 0; factorIndex < epilogue.inputScaleFactors.size(); ++factorIndex) {
@@ -440,11 +444,11 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
                 "Freivalds input factor prefix exceeds the compute type's exact "
                 "integer range.");
     }
-    data->a = exactOperand(a, operation.preQuantizationScalesA, operation.computeTypeA,
-                           operation.accumulatorType);
-    data->b = exactOperand(b, operation.preQuantizationScalesB, operation.computeTypeB,
-                           operation.accumulatorType);
-    if (!data->a || !data->b ||
+    const auto exactA = exactOperand(a, operation.preQuantizationScalesA, operation.computeTypeA,
+                                     operation.accumulatorType);
+    const auto exactB = exactOperand(b, operation.preQuantizationScalesB, operation.computeTypeB,
+                                     operation.accumulatorType);
+    if (!exactA || !exactB ||
         (useC && !validateIntegers(*epilogue.addend, operation.accumulatorType)))
         return unsupported(
             "Freivalds found a non-integer value in A, B or C, or an input not "
@@ -455,8 +459,8 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     if (useC) data->c = snapshotMatrix(*epilogue.addend);
     if (epilogue.bias) data->bias = snapshotMatrix(*epilogue.bias);
 
-    const detail::RuntimeMatrixReader<int64_t> aReader(*data->a);
-    const auto bMax = rowMaxima(*data->b);
+    const detail::RuntimeMatrixReader<int64_t> aReader(*exactA);
+    const auto bMax = rowMaxima(*exactB);
     const auto cBounds = data->c ? rowMaxima(*data->c) : std::vector<uint64_t>{0};
     const auto biasBounds = data->bias ? rowMaxima(*data->bias) : std::vector<uint64_t>{0};
     uint64_t columnMax = 0;
@@ -504,10 +508,10 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
         request.leftProbe[i] = freivaldsProbe(2 * probeSeed + 1, i);
         left[i] = multiplyResidues(request.leftProbe[i], freivaldsResidue(data->rowScale[i]));
     }
-    auto br = project(*data->b, right, false);
-    data->rows = project(*data->a, br, false);
-    auto ta = project(*data->a, left, true);
-    data->columns = project(*data->b, ta, true);
+    auto br = project(*exactB, right, false);
+    data->rows = project(*exactA, br, false);
+    auto ta = project(*exactA, left, true);
+    data->columns = project(*exactB, ta, true);
     for (size_t i = 0; i < m; ++i)
         data->rows[i] = multiplyResidues(
             multiplyResidues(freivaldsResidue(data->alpha), freivaldsResidue(data->rowScale[i])),
@@ -522,6 +526,9 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
         addProjectedTerm(data->rows, **t, coefficient, request.rightProbe, false);
         addProjectedTerm(data->columns, **t, coefficient, request.leftProbe, true);
     }
+    // Bind the block decoders to the certified snapshots for all subsequent checks.
+    data->a.emplace(*exactA);
+    data->b.emplace(*exactB);
     return FreivaldsPlan(std::move(data));
 }
 
@@ -530,22 +537,13 @@ int64_t FreivaldsPlan::exactValue(size_t row, size_t column) const {
         throw std::runtime_error("Freivalds coordinate exceeds the output shape.");
     // The certified bound makes each product and arbitrary partial sum exact
     // in double (including F64's integer range) and representable in int64_t.
-    const detail::RuntimeMatrixReader<int64_t> aReader(*m_data->a), bReader(*m_data->b);
-    double sum = 0;
-    for (size_t k = 0; k < m_data->k; ++k)
-        sum += static_cast<double>(aReader(row, k)) * static_cast<double>(bReader(k, column));
-    const double inputFactor = static_cast<double>(m_data->rowScale[row]) *
-                               static_cast<double>(m_data->columnScale[column]);
-    const double scaled = sum * inputFactor * static_cast<double>(m_data->alpha);
-    const double c = m_data->c
-                         ? static_cast<double>(BroadcastIntegerReader(*m_data->c)(row, column)) *
-                               static_cast<double>(m_data->beta)
-                         : 0;
-    const double bias =
-        m_data->bias ? static_cast<double>(BroadcastIntegerReader(*m_data->bias)(row, column)) *
-                           static_cast<double>(m_data->outputScale)
-                     : 0;
-    return static_cast<int64_t>(scaled + c + bias);
+    const double sum = detail::gemmDotProduct(*m_data->a, *m_data->b, row, column, 0, m_data->k,
+                                              std::multiplies<>{}, std::plus<>{});
+    const int64_t inputFactor = m_data->rowScale[row] * m_data->columnScale[column];
+    const int64_t c = m_data->c ? BroadcastIntegerReader(*m_data->c)(row, column) : 0;
+    const int64_t bias = m_data->bias ? BroadcastIntegerReader(*m_data->bias)(row, column) : 0;
+    return static_cast<int64_t>(sum) * inputFactor * m_data->alpha + c * m_data->beta +
+           bias * m_data->outputScale;
 }
 double FreivaldsPlan::roundedValue(size_t row, size_t column) const {
     return detail::roundExactOutput(static_cast<double>(exactValue(row, column)),
@@ -627,26 +625,30 @@ FreivaldsCheck FreivaldsPlan::check(const FreivaldsObservation& observation, siz
     const size_t reportedAxes =
         plus(std::min(m_data->rows.size(), m_data->limits.maxReportedIndices),
              std::min(m_data->columns.size(), m_data->limits.maxReportedIndices));
+    const auto& exceptions = observation.exceptions;
     if (observationBytes(
             plus(observation.rowSums.rawEncodedBackingStorage().size(),
                  observation.columnSums.rawEncodedBackingStorage().size()),
             plus(observation.rowSums.elementCount(), observation.columnSums.elementCount()),
-            observation.exceptions.capacity(), reportedAxes) > m_data->limits.maxObservationBytes)
+            exceptions.capacity(), reportedAxes) > m_data->limits.maxObservationBytes)
         return incompleteResult("Freivalds observation exceeds its storage budget.");
     const detail::RuntimeVectorReader<uint64_t> rowsReader(observation.rowSums),
         columnsReader(observation.columnSums);
-    if (observation.exceptions.size() > std::min(exceptionLimit, m_data->request.maximumExceptions))
+    if (exceptions.size() > std::min(exceptionLimit, m_data->request.maximumExceptions))
         return incompleteResult("Freivalds exceptions exceed the recomputation or storage budget.");
-    std::vector<size_t> coordinates;
-    coordinates.reserve(observation.exceptions.size());
-    for (const auto& exception : observation.exceptions) {
+    // Only equality of the coordinate keys matters here. The same slots hold
+    // the signed answers after the duplicate check.
+    std::vector<int64_t> scratch;
+    scratch.reserve(exceptions.size());
+    for (const auto& exception : exceptions) {
         if (exception.row >= m_data->request.shape[0] ||
             exception.column >= m_data->request.shape[1])
             return incompleteResult("Freivalds exception coordinates are invalid.");
-        coordinates.push_back(exception.row * m_data->request.shape[1] + exception.column);
+        scratch.push_back(
+            static_cast<int64_t>(exception.row * m_data->request.shape[1] + exception.column));
     }
-    std::sort(coordinates.begin(), coordinates.end());
-    if (std::adjacent_find(coordinates.begin(), coordinates.end()) != coordinates.end())
+    std::sort(scratch.begin(), scratch.end());
+    if (std::adjacent_find(scratch.begin(), scratch.end()) != scratch.end())
         return incompleteResult("Freivalds exception coordinates are duplicated.");
     // Copy only logical residues, after validating the complete incoming storage
     // budget. Do not deep-copy padding or mutate the caller's observation.
@@ -663,8 +665,7 @@ FreivaldsCheck FreivaldsPlan::check(const FreivaldsObservation& observation, siz
     }
     result.badRows.reserve(std::min(rows.size(), m_data->limits.maxReportedIndices));
     result.badColumns.reserve(std::min(columns.size(), m_data->limits.maxReportedIndices));
-    result.badElements.reserve(
-        std::min(observation.exceptions.size(), m_data->limits.maxReportedIndices));
+    result.badElements.reserve(std::min(exceptions.size(), m_data->limits.maxReportedIndices));
     const detail::PreparedExactOutput convertOutput(m_data->request.outputType);
     const auto computationEndpoint = [error](double exact, bool upper) {
         const double delta = upper ? error : -error;
@@ -684,8 +685,16 @@ FreivaldsCheck FreivaldsPlan::check(const FreivaldsObservation& observation, siz
                                                 : std::numeric_limits<float>::infinity());
         return static_cast<double>(value);
     };
-    for (const auto& exception : observation.exceptions) {
-        const int64_t exact = exactValue(exception.row, exception.column);
+    // Only the dots are independent. Fold both projections and report errors in
+    // observation order.
+    if (!exceptions.empty())
+        detail::forEachParallelIndex(
+            exceptions.size(), detail::saturatedProduct(exceptions.size(), m_data->k), true,
+            detail::minimumDotWorkPerThread,
+            [&](size_t i) { scratch[i] = exactValue(exceptions[i].row, exceptions[i].column); });
+    for (size_t i = 0; i < exceptions.size(); ++i) {
+        const auto& exception = exceptions[i];
+        const int64_t exact = scratch[i];
         const double rounded = convertOutput(static_cast<double>(exact));
         bool matches = rounded == exception.storedValue;
         if (!matches && error != 0) {
