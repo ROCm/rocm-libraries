@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <cassert>
+
 #include "hipsolver.h"
 
 #include "rocblas/rocblas.h"
@@ -37,10 +39,12 @@ inline size_t hipsolverRoundupWorkspace(size_t size)
     return (size + chunk - 1) / chunk * chunk;
 }
 
-// Returns ptr advanced by the given number of bytes.
+// Returns ptr advanced by the given number of bytes,
+// which must be a multiple of alignof(T).
 template <typename T>
 inline T* hipsolverOffsetBytes(T* ptr, size_t bytes)
 {
+    assert(bytes % alignof(T) == 0);
     return (T*)((char*)ptr + bytes);
 }
 
