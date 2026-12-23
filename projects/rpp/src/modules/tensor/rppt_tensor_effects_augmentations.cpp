@@ -208,25 +208,15 @@ RppStatus rppt_salt_and_pepper_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptXorwowState xorwowInitialState[SIMD_FLOAT_VECTOR_LENGTH];
-                rpp_host_rng_xorwow_f32_initialize_multiseed_stream<SIMD_FLOAT_VECTOR_LENGTH>(
-                    xorwowInitialState, seed);
                 return salt_and_pepper_noise_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, noiseProbabilityTensor, saltProbabilityTensor,
-                    saltValueTensor, pepperValueTensor, xorwowInitialState, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                    saltValueTensor, pepperValueTensor, seed, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptXorwowState* d_xorwowInitialStatePtr;
-                RPP_RETURN_IF_ERROR(hip_seed_xorwow_state(handle, seed, d_xorwowInitialStatePtr));
-                return hip_exec_salt_and_pepper_noise_tensor(
+                return RPP_HIP_CALL(hip_exec_salt_and_pepper_noise_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr,
                     noiseProbabilityTensor, saltProbabilityTensor, saltValueTensor,
-                    pepperValueTensor, d_xorwowInitialStatePtr, roiTensorPtrSrc, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                    pepperValueTensor, seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -247,25 +237,14 @@ RppStatus rppt_shot_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptXorwowState xorwowInitialState[SIMD_FLOAT_VECTOR_LENGTH];
-                rpp_host_rng_xorwow_f32_initialize_multiseed_stream<SIMD_FLOAT_VECTOR_LENGTH>(
-                    xorwowInitialState, seed);
-                return shot_noise_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, shotNoiseFactorTensor, xorwowInitialState,
-                    roiTensorPtrSrc, roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                    handle);
+                return shot_noise_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                              shotNoiseFactorTensor, seed, roiTensorPtrSrc, roiType,
+                                              handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptXorwowStateBoxMuller* d_xorwowInitialStatePtr;
-                RPP_RETURN_IF_ERROR(hip_seed_xorwow_state(handle, seed, d_xorwowInitialStatePtr));
-                return hip_exec_shot_noise_tensor(rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst),
-                                                  dstDescPtr, shotNoiseFactorTensor,
-                                                  d_xorwowInitialStatePtr, roiTensorPtrSrc, roiType,
-                                                  handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                return RPP_HIP_CALL(hip_exec_shot_noise_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr,
+                    shotNoiseFactorTensor, seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -278,31 +257,22 @@ RppStatus rppt_gaussian_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
                               rppHandle_t rppHandle, RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseSpec>(views, handle.GetBatchSize(),
+                                                              meanTensor, stdDevTensor));
     return rpp::dispatch_dtypes<rpp::GaussianNoiseSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptXorwowStateBoxMuller xorwowInitialState[SIMD_FLOAT_VECTOR_LENGTH];
-                rpp_host_rng_xorwow_f32_initialize_multiseed_stream_boxmuller<
-                    SIMD_FLOAT_VECTOR_LENGTH>(xorwowInitialState, seed);
-                return gaussian_noise_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, meanTensor, stdDevTensor, xorwowInitialState,
-                    roiTensorPtrSrc, roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                    handle);
+                return gaussian_noise_host_tensor(src, srcDescPtr, dst, dstDescPtr, meanTensor,
+                                                  stdDevTensor, seed, roiTensorPtrSrc, roiType,
+                                                  handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptXorwowStateBoxMuller* d_xorwowInitialStatePtr;
-                RPP_RETURN_IF_ERROR(hip_seed_xorwow_state(handle, seed, d_xorwowInitialStatePtr));
-                return hip_exec_gaussian_noise_tensor(
+                return RPP_HIP_CALL(hip_exec_gaussian_noise_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, meanTensor,
-                    stdDevTensor, d_xorwowInitialStatePtr, roiTensorPtrSrc, roiType, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                    stdDevTensor, seed, roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -314,31 +284,22 @@ RppStatus rppt_gaussian_noise_voxel(RppPtr_t srcPtr, RpptGenericDescPtr srcGener
                                     rppHandle_t rppHandle, RppBackend executionBackend) {
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseVoxelSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseVoxelSpec>(views, handle.GetBatchSize(),
+                                                                   meanTensor, stdDevTensor));
     return rpp::dispatch_dtypes<rpp::GaussianNoiseVoxelSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RpptXorwowStateBoxMuller xorwowInitialState[SIMD_FLOAT_VECTOR_LENGTH];
-                rpp_host_rng_xorwow_f32_initialize_multiseed_stream_boxmuller<
-                    SIMD_FLOAT_VECTOR_LENGTH>(xorwowInitialState, seed);
-                return gaussian_noise_voxel_host_tensor(
-                    src, srcGenericDescPtr, dst, dstGenericDescPtr, meanTensor, stdDevTensor,
-                    xorwowInitialState, roiGenericPtrSrc, roiType,
-                    get_layout_params(srcGenericDescPtr->layout, views[0].c), handle);
+                return gaussian_noise_voxel_host_tensor(src, srcGenericDescPtr, dst,
+                                                        dstGenericDescPtr, meanTensor, stdDevTensor,
+                                                        seed, roiGenericPtrSrc, roiType, handle);
             },
             [&] {
-#ifdef GPU_SUPPORT
-                RpptXorwowStateBoxMuller* d_xorwowInitialStatePtr;
-                RPP_RETURN_IF_ERROR(hip_seed_xorwow_state(handle, seed, d_xorwowInitialStatePtr));
-                return hip_exec_gaussian_noise_voxel_tensor(
+                return RPP_HIP_CALL(hip_exec_gaussian_noise_voxel_tensor(
                     rpp::hip_ptr(src), srcGenericDescPtr, rpp::hip_ptr(dst), dstGenericDescPtr,
-                    d_xorwowInitialStatePtr, meanTensor, stdDevTensor, roiGenericPtrSrc, handle);
-#else
-                return RPP_ERROR_INCOMPATIBLE_BACKEND;
-#endif
+                    meanTensor, stdDevTensor, seed, roiGenericPtrSrc, roiType, handle));
             });
     });
 }

@@ -148,8 +148,17 @@ inline vfloat8 vselect_ge(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
     return {_mm256_blendv_ps(b.v, a.v, _mm256_cmp_ps(x.v, _mm256_set1_ps(t), _CMP_GE_OQ))};
 }
 
+// a where x < t, else b.
+inline vfloat8 vselect_lt(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
+    return {_mm256_blendv_ps(b.v, a.v, _mm256_cmp_ps(x.v, _mm256_set1_ps(t), _CMP_LT_OQ))};
+}
+
 template <>
 struct Lanes<vfloat8> {
+    static constexpr int kWidth = 8;
+    static vfloat8 splat(float v) {
+        return {_mm256_set1_ps(v)};
+    }
     static vfloat8 x(int x) {
         return {_mm256_add_ps(_mm256_set1_ps(static_cast<float>(x)),
                               _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7))};

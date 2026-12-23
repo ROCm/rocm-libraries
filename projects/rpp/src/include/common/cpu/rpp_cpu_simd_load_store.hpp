@@ -98,11 +98,9 @@ const __m256 avx_p3 = _mm256_set1_ps(3.0f);
 
 const __m128 xmm_p1 = _mm_set1_ps(1.0f);
 const __m128 xmm_p2 = _mm_set1_ps(2.0f);
-const __m128 xmm_pm2 = _mm_set1_ps(-2.0f);
 const __m128 xmm_p4 = _mm_set1_ps(4.0f);
 const __m128 xmm_p6 = _mm_set1_ps(6.0f);
 const __m128 xmm_p16 = _mm_set1_ps(16.0f);
-const __m128 xmm_p255 = _mm_set1_ps(255.0f);
 const __m128 xmm_p1op3 = _mm_set1_ps(1.0f / 3.0f);
 const __m128 xmm_p2op3 = _mm_set1_ps(2.0f / 3.0f);
 const __m128 xmm_pDstLocInit = _mm_setr_ps(0, 1, 2, 3);
@@ -117,7 +115,6 @@ const __m128i xmm_pxConvertI8 = _mm_set1_epi8((char)128);
 const __m128i xmm_pxDstLocInit = _mm_setr_epi32(0, 1, 2, 3);
 
 const __m256 avx_p2 = _mm256_set1_ps(2.0f);
-const __m256 avx_pm2 = _mm256_set1_ps(-2.0f);
 const __m256 avx_p4 = _mm256_set1_ps(4.0f);
 const __m256 avx_p6 = _mm256_set1_ps(6.0f);
 const __m256 avx_p8 = _mm256_set1_ps(8.0f);
@@ -771,16 +768,6 @@ inline void rpp_store12_f32pln3_to_f32pkd3(Rpp32f* dstPtr, __m128* p) {
     // Store only 3 floats (12 bytes) to avoid writing beyond 48-byte boundary
     rpp_storeu_si64(dstPtr + 9, _mm_castps_si128(p[3]));  /* store first 2 floats (8 bytes) */
     _mm_store_ss(dstPtr + 11, _mm_movehl_ps(p[3], p[3])); /* store 3rd float (4 bytes) */
-}
-
-inline void rpp_load8_f32_to_f32(Rpp32f* srcPtr, __m128* p) {
-    p[0] = _mm_loadu_ps(srcPtr);
-    p[1] = _mm_loadu_ps(srcPtr + 4);
-}
-
-inline void rpp_store8_f32_to_f32(Rpp32f* dstPtr, __m128* p) {
-    _mm_storeu_ps(dstPtr, p[0]);
-    _mm_storeu_ps(dstPtr + 4, p[1]);
 }
 
 inline void rpp_load4_f32_to_f32(Rpp32f* srcPtr, __m128* p) {
@@ -2373,11 +2360,6 @@ inline void rpp_store24_f32_to_f32_avx(Rpp32f* dstPtr, __m256* p) {
     _mm256_storeu_ps(dstPtr + 16, p[2]);
 }
 
-inline void rpp_store16_f32_to_f32_avx(Rpp32f* dstPtr, __m256* p) {
-    _mm256_storeu_ps(dstPtr, p[0]);
-    _mm256_storeu_ps(dstPtr + 8, p[1]);
-}
-
 inline void rpp_store24_f32_to_f16_avx(Rpp16f* dstPtr, __m256* p) {
     __m128i px128[3];
     px128[0] = _mm256_cvtps_ph(p[0], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
@@ -2386,14 +2368,6 @@ inline void rpp_store24_f32_to_f16_avx(Rpp16f* dstPtr, __m256* p) {
     _mm_storeu_si128((__m128i*)dstPtr, px128[0]);
     _mm_storeu_si128((__m128i*)(dstPtr + 8), px128[1]);
     _mm_storeu_si128((__m128i*)(dstPtr + 16), px128[2]);
-}
-
-inline void rpp_store16_f32_to_f16_avx(Rpp16f* dstPtr, __m256* p) {
-    __m128i px128[2];
-    px128[0] = _mm256_cvtps_ph(p[0], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-    px128[1] = _mm256_cvtps_ph(p[1], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-    _mm_storeu_si128((__m128i*)dstPtr, px128[0]);
-    _mm_storeu_si128((__m128i*)(dstPtr + 8), px128[1]);
 }
 
 inline void rpp_load8_f32_to_f32_avx(Rpp32f* srcPtr, __m256* p) {
@@ -5289,11 +5263,6 @@ inline void rpp_store16_float(Rpp16f* dstPtrTemp, __m256* pDst) {
     pxDst[1] = _mm256_cvtps_ph(pDst[1], _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
     _mm_storeu_si128((__m128i*)dstPtrTemp, pxDst[0]);
     _mm_storeu_si128((__m128i*)(dstPtrTemp + 8), pxDst[1]);
-}
-
-inline void rpp_load16_f16_to_f32_avx(Rpp16f* srcPtr, __m256* p) {
-    p[0] = _mm256_cvtph_ps(_mm_castps_si128(_mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtr))));
-    p[1] = _mm256_cvtph_ps(_mm_castps_si128(_mm_loadu_ps(reinterpret_cast<Rpp32f*>(srcPtr + 8))));
 }
 
 inline void rpp_load24_f16_to_f32_avx(Rpp16f* srcPtr, __m256* p) {

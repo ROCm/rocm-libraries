@@ -31,7 +31,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
 - `rppt_crop_mirror_normalize` with F16 or F32 data now applies `offsetTensor` in [0, 255] units, like U8 and I8, so the same offset gives the same result for every data type. Previously F16 and F32 added it unscaled to values in [0, 1].
 - `rppt_ricap` returns `RPP_ERROR_INVALID_ARGUMENTS` when a `permutationTensor` entry is not smaller than the batch size. HIP `rppt_ricap` copies the permutation on the handle's stream instead of calling the synchronous `hipMemcpy`.
-- A null ROI tensor means the full image on both backends for the brightness, color, blend, bitwise, filter, morphological, reduction, warp, resize, crop, flip, box-erase and channel-dropout image functions. Previously many of them faulted on HIP. `rppt_crop_and_patch` returns `RPP_ERROR_INVALID_ARGUMENTS` for a null `patchRoi`, and `rppt_ricap` for null crop regions.
+- A null ROI tensor means the full image on both backends for the brightness, color, blend, bitwise, filter, morphological, reduction, warp, resize, crop, flip, box-erase, channel-dropout, vignette, non-linear blend and noise image functions. Previously many of them faulted on HIP. `rppt_crop_and_patch` returns `RPP_ERROR_INVALID_ARGUMENTS` for a null `patchRoi`, and `rppt_ricap` for null crop regions.
 - HIP `rppt_crop`, `rppt_crop_and_patch`, `rppt_crop_mirror_normalize`, `rppt_flip` and `rppt_ricap` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 - HIP `rppt_erase` and `rppt_cutout_dropout` now find each image's boxes and colours at a stride of `max(numBoxesTensor)`, like HOST and the `rppt_cutout_dropout` documentation. Previously HIP used each image's own count as the stride, so batches with different counts per image read the wrong boxes.
 - `rppt_grid_dropout` no longer uses `maxHoleW` and `maxHoleH`; each box is a whole hole on both backends. Previously HIP cut holes larger than `maxHoleW` x `maxHoleH`.
@@ -47,6 +47,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_tensor_divide_tensor` now gives 0 for a zero divisor on HIP, as HOST does.
 - The ND arithmetic and bitwise operators return `RPP_ERROR_INVALID_DIM_LENGTHS` when broadcasting is disabled and the two ROI lengths differ. They previously used the second ROI's lengths.
 - The ND arithmetic, bitwise, `rppt_log` and `rppt_log1p` operators accept a null ROI tensor, padded outer strides and HIP descriptors in pageable host memory.
+- `rppt_gaussian_noise`, `rppt_gaussian_noise_voxel`, `rppt_shot_noise` and `rppt_salt_and_pepper_noise` use a new random generator (Philox4x32-7), so a given seed produces different noise than before. The noise now depends only on the seed, the image's index in the batch, the position within the ROI and the channel. It no longer depends on the layout, strides, ROI offset or thread count, and HOST and HIP draw the same values.
+- `rppt_shot_noise` samples each value by inverting its Poisson distribution when the rate is below 4, and from a skew-corrected normal approximation above that, on both backends. A factor of 0 leaves pixels unchanged, except that F16 and F32 values outside [0, 1] are now clamped.
+- `rppt_gaussian_noise` and `rppt_gaussian_noise_voxel` return `RPP_ERROR_INVALID_ARGUMENTS` for a negative mean or standard deviation, as their documented ranges require.
+- HIP `rppt_gaussian_noise`, `rppt_shot_noise` and `rppt_salt_and_pepper_noise` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 
 ### Resolved issues
 
@@ -87,6 +91,11 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_log` with I8 data now computes `log(|x|)`. It previously computed `log(x + 128)`.
 - HOST `rppt_tensor_multiply_tensor` with I8 data no longer returns 127 for negative products.
 - HIP ND arithmetic and bitwise operators no longer fault on descriptors in host memory, and apply each source's ROI begin with its stride.
+- HOST noise functions no longer repeat the random values from the start of a row in the pixels at its end, and HIP noise functions no longer give every image in a batch the same noise.
+- HOST `rppt_shot_noise` no longer effectively hangs for large rates (a pixel value in [0, 255] divided by the factor above about 100). HIP `rppt_shot_noise` no longer cuts off the upper tail of the distribution, and no longer reads uninitialized generator state.
+- HOST `rppt_salt_and_pepper_noise` no longer truncates U8 salt and pepper values, and scales I8 values by 255 like HIP instead of by 127.
+- HIP `rppt_gaussian_noise_voxel` no longer ignores `roiType`.
+- HIP `rppt_gaussian_noise`, `rppt_shot_noise` and `rppt_salt_and_pepper_noise` no longer convert the caller's LTRB ROI buffer to XYWH in place.
 
 ### Removed
 

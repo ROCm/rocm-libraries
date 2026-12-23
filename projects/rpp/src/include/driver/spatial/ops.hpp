@@ -24,7 +24,7 @@ SOFTWARE.
 
 /**
  * @file ops.hpp
- * @brief Gaussian gain and value operations shared by the HOST and HIP spatial drivers.
+ * @brief Gaussian-gain ops shared by the HOST and HIP spatial drivers.
  *
  * Derives the Gaussian from the ROI dimensions and per-image parameters.
  * Vignette scales one source by the gain. Non-linear blend uses it to mix two sources.
@@ -34,11 +34,18 @@ SOFTWARE.
 #define RPP_DRIVER_SPATIAL_OPS_HPP
 
 #include "driver/core/kernel_math.hpp"
+#if RPP_BACKEND_HIP
+#include "driver/core/hip/vector_math.hpp"
+#endif
 
 namespace rpp {
 
-// A spatial op supplies a gain at ROI-local (x, y) and applies it to each channel.
-// HOST evaluates the same expression on float tails and on eight adjacent x coordinates.
+// A spatial op rewrites a group of adjacent pixels held as planar registers, in the working range:
+//   op(v, x, y)  with V v[N][C][R]
+// v[i][c][k] holds plane c of source i for the Lanes<V>::kWidth pixels from ROI-local
+// x + k * kWidth; the result goes in v[0]. V is vfloat8 on HOST and float4 on HIP. x is a multiple
+// of the group size: 8 pixels on HIP, at least Op::kGroup on HOST (lanes past the row are
+// discarded).
 // The ROI centre is truncated to whole pixels.
 struct CentreGaussian {
     int cx, cy;
@@ -53,11 +60,15 @@ struct CentreGaussian {
 };
 
 struct Vignette {
+    static constexpr int kGroup = 8;
     CentreGaussian gain;
 
-    template <typename V>
-    RPP_HOST_DEVICE V operator()(V v, V g) const {
-        return v * g;
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[1][C][R], int x, int y) const {
+        for (int k = 0; k < R; k++) {
+            const V g = gain(Lanes<V>::x(x + k * Lanes<V>::kWidth), y);
+            for (int c = 0; c < C; c++) v[0][c][k] = v[0][c][k] * g;
+        }
     }
 };
 
@@ -72,11 +83,15 @@ struct VignetteParams {
 };
 
 struct NonLinearBlend {
+    static constexpr int kGroup = 8;
     CentreGaussian gain;
 
-    template <typename V>
-    RPP_HOST_DEVICE V operator()(V a, V b, V g) const {
-        return (a - b) * g + b;
+    template <typename V, int C, int R>
+    RPP_HOST_DEVICE void operator()(V (&v)[2][C][R], int x, int y) const {
+        for (int k = 0; k < R; k++) {
+            const V g = gain(Lanes<V>::x(x + k * Lanes<V>::kWidth), y);
+            for (int c = 0; c < C; c++) v[0][c][k] = (v[0][c][k] - v[1][c][k]) * g + v[1][c][k];
+        }
     }
 };
 

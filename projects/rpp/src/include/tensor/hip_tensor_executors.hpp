@@ -378,17 +378,16 @@ RppStatus hip_exec_fog_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rppt
 template <typename T>
 RppStatus hip_exec_gaussian_noise_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                          RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                         Rpp32f* stdDevTensor,
-                                         RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                         Rpp32f* stdDevTensor, Rpp32u seed,
                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                          rpp::Handle& handle);
 
 template <typename T>
 RppStatus hip_exec_gaussian_noise_voxel_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                                                T* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                               RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
                                                Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                               RpptROI3DPtr roiGenericPtrSrc, rpp::Handle& handle);
+                                               Rpp32u seed, RpptROI3DPtr roiGenericPtrSrc,
+                                               RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- glitch --------------------
 
@@ -443,19 +442,20 @@ RppStatus hip_exec_ricap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 // -------------------- noise_salt_and_pepper --------------------
 
 template <typename T>
-RppStatus hip_exec_salt_and_pepper_noise_tensor(
-    T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32f* noiseProbabilityTensor, Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-    Rpp32f* pepperValueTensor, RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-    RpptRoiType roiType, rpp::Handle& handle);
+RppStatus hip_exec_salt_and_pepper_noise_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                                RpptDescPtr dstDescPtr,
+                                                Rpp32f* noiseProbabilityTensor,
+                                                Rpp32f* saltProbabilityTensor,
+                                                Rpp32f* saltValueTensor, Rpp32f* pepperValueTensor,
+                                                Rpp32u seed, RpptROIPtr roiTensorPtrSrc,
+                                                RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- noise_shot --------------------
 
 template <typename T>
 RppStatus hip_exec_shot_noise_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                      RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor,
-                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     Rpp32u seed, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rpp::Handle& handle);
 
 // -------------------- spatter --------------------

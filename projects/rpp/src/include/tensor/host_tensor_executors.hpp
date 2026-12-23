@@ -399,107 +399,36 @@ RppStatus spatter_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstP
 
 // -------------------- noise_salt_and_pepper --------------------
 
-RppStatus salt_and_pepper_noise_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+template <typename T>
+RppStatus salt_and_pepper_noise_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                             RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
                                             Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-                                            Rpp32f* pepperValueTensor,
-                                            RpptXorwowState* xorwowInitialStatePtr,
+                                            Rpp32f* pepperValueTensor, Rpp32u seed,
                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus salt_and_pepper_noise_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
-                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-                                            Rpp32f* pepperValueTensor,
-                                            RpptXorwowState* xorwowInitialStatePtr,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus salt_and_pepper_noise_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
-                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-                                            Rpp32f* pepperValueTensor,
-                                            RpptXorwowState* xorwowInitialStatePtr,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus salt_and_pepper_noise_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
-                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-                                            Rpp32f* pepperValueTensor,
-                                            RpptXorwowState* xorwowInitialStatePtr,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
+                                            rpp::Handle& handle);
 
 // -------------------- noise_shot --------------------
 
-RppStatus shot_noise_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor,
-                                 RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus shot_noise_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor,
-                                 RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus shot_noise_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor,
-                                 RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-RppStatus shot_noise_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor,
-                                 RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
+template <typename T>
+RppStatus shot_noise_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor, Rpp32u seed,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                  rpp::Handle& handle);
 
 // -------------------- noise_gaussian --------------------
 
-RppStatus gaussian_noise_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+template <typename T>
+RppStatus gaussian_noise_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                      RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                     Rpp32f* stdDevTensor,
-                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+                                     Rpp32f* stdDevTensor, Rpp32u seed, RpptROIPtr roiTensorPtrSrc,
+                                     RpptRoiType roiType, rpp::Handle& handle);
 
-RppStatus gaussian_noise_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                     Rpp32f* stdDevTensor,
-                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gaussian_noise_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                     Rpp32f* stdDevTensor,
-                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gaussian_noise_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                     Rpp32f* stdDevTensor,
-                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gaussian_noise_voxel_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                           Rpp8u* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                           Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+template <typename T>
+RppStatus gaussian_noise_voxel_host_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                           T* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                           Rpp32f* meanTensor, Rpp32f* stdDevTensor, Rpp32u seed,
                                            RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus gaussian_noise_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                           Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                           Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                           RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle);
+                                           rpp::Handle& handle);
 
 // -------------------- non_linear_blend --------------------
 

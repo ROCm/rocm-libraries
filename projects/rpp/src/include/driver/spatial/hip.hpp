@@ -24,7 +24,7 @@ SOFTWARE.
 
 /**
  * @file hip.hpp
- * @brief HIP driver for operations that share a spatial gain across channels.
+ * @brief HIP driver for operations that depend on the pixel position.
  *
  * Each thread processes up to eight adjacent pixels from one or two sources.
  * Partial blocks read and write only pixels inside the ROI extent.
@@ -35,12 +35,14 @@ SOFTWARE.
 
 #include "driver/core/hip/pixel_io.hpp"
 #include "driver/core/hip/schedule.hpp"
+#include "driver/core/hip/vector_math.hpp"
+#include "driver/core/voxel.hpp"
 
 namespace rpp {
 
 /**
- * @brief Tuning of spatial_hip for the op functor MakeOp: only the thread block shape, 16x16 by default.
- * Each thread handles 8 adjacent pixels of one row.
+ * @brief Tuning of spatial_hip for the op functor MakeOp: only the thread block shape, 16x16 by
+ * default. Each thread handles 8 adjacent pixels of one row.
  *
  * To override, specialize in the operator's kernel file and derive from HipBlockShape<X, Y>.
  *
@@ -49,8 +51,62 @@ namespace rpp {
 template <typename MakeOp>
 struct HipSpatialSchedule : HipBlockShape<> {};
 
-// Eight ROI-local pixels per thread. Full blocks use planar registers for both layouts.
-// A partial block reads and writes only the pixels inside the ROI.
+// The thread's block: up to 8 pixels of one row from ROI-local (x, y), n of which the row holds,
+// as planar registers for both layouts. Only pixels inside the row are read and written.
+template <int C, typename T, int N, typename Op>
+__device__ __forceinline__ void spatial_hip_block(Srcs<T, N> in, HipPlaneSteps s, T* out,
+                                                  HipPlaneSteps d, int n, int x, int y,
+                                                  const Op& op) {
+    with_row_end(n, [&](auto full) {
+        float4 v[N][C][2];
+        auto keep = [&](int i, int c, const d_float8& t) {
+            v[i][c][0] = t.f4[0];
+            v[i][c][1] = t.f4[1];
+        };
+        for (int i = 0; i < N; i++) {
+            if (C == 3 && s.w == 3) {
+                load_row8<3, true>(full, in.p[i], 0, n, [&](T* p, uint) {
+                    d_float24 rgb;
+                    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(p, &rgb);
+                    for (int c = 0; c < C; c++) keep(i, c, rgb.f8[c]);
+                });
+            } else {
+                for (int c = 0; c < C; c++)
+                    load_row8<1, false>(full, in.p[i] + c * s.c, 0, n, [&](T* p, uint) {
+                        d_float8 t;
+                        rpp_hip_load8_and_unpack_to_float8(p, &t);
+                        keep(i, c, t);
+                    });
+            }
+        }
+        constexpr float offset = PixelTraits<T>::kOffset;
+        for (int i = 0; i < N; i++)
+            for (int c = 0; c < C; c++)
+                for (int k = 0; k < 2; k++) v[i][c][k] = v[i][c][k] + offset;
+        op(v, x, y);
+        auto result = [&](int c) {
+            d_float8 t;
+            for (int k = 0; k < 2; k++)
+                t.f4[k] = from_working<T, !StoresUnclamped<Op>::value>(v[0][c][k]);
+            return t;
+        };
+        if (C == 3 && d.w == 3) {
+            d_float24 rgb;
+            for (int c = 0; c < C; c++) rgb.f8[c] = result(c);
+            store_row8<3, true>(full, out, 0, n, [&](T* p, uint) {
+                rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &rgb);
+            });
+        } else {
+            for (int c = 0; c < C; c++) {
+                d_float8 t = result(c);
+                store_row8<1, false>(full, out + c * d.c, 0, n,
+                                     [&](T* p, uint) { rpp_hip_pack_float8_and_store8(p, &t); });
+            }
+        }
+    });
+}
+
+// Eight ROI-local pixels per thread.
 template <int C, typename T, int N, typename MakeOp>
 __global__ void spatial_hip_kernel(Srcs<T, N> src, HipPlaneSteps s, T* dst, HipPlaneSteps d,
                                    RoiTensor rois, MakeOp makeOp) {
@@ -62,55 +118,26 @@ __global__ void spatial_hip_kernel(Srcs<T, N> src, HipPlaneSteps s, T* dst, HipP
     const int2 o = rois.origin(b);
     const auto in = src + (b * s.n + (y + o.y) * s.h + (x + o.x) * s.w);
     T* out = dst + b * d.n + y * d.h + x * d.w;
-    const auto op = makeOp(b, size.x, size.y);
+    spatial_hip_block<C>(in, s, out, d, size.x - x, x, y, makeOp(b, size.x, size.y));
+}
 
-    if (x + 8 > size.x) {
-        for (int j = 0; x + j < size.x; j++) {
-            const float g = op.gain(static_cast<float>(x + j), y);
-            for (int c = 0; c < C; c++) {
-                const uint idx = j * s.w + c * s.c;
-                const float a = to_working1(in.p[0][idx]);
-                T& pixel = out[j * d.w + c * d.c];
-                if constexpr (N == 1)
-                    pixel = from_working1<T>(op(a, g));
-                else
-                    pixel = from_working1<T>(op(a, to_working1(in.p[1][idx]), g));
-            }
-        }
-        return;
-    }
-
-    d_float8 v[N][C];
-    for (int i = 0; i < N; i++) {
-        T* p = in.p[i];
-        if (C == 3 && s.w == 3) {
-            d_float24 rgb;
-            rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(p, &rgb);
-            for (int c = 0; c < C; c++) v[i][c] = rgb.f8[c];
-        } else {
-            for (int c = 0; c < C; c++) rpp_hip_load8_and_unpack_to_float8(p + c * s.c, &v[i][c]);
-        }
-    }
-    d_float8 gain;
-#pragma unroll
-    for (int j = 0; j < 8; j++) gain.f1[j] = op.gain(static_cast<float>(x + j), y);
-    constexpr float offset = PixelTraits<T>::kOffset;
-    for (int c = 0; c < C; c++) {
-        for (int k = 0; k < 2; k++) {
-            const float4 a = v[0][c].f4[k] + offset;
-            if constexpr (N == 1)
-                v[0][c].f4[k] = from_working<T>(op(a, gain.f4[k]));
-            else
-                v[0][c].f4[k] = from_working<T>(op(a, v[1][c].f4[k] + offset, gain.f4[k]));
-        }
-    }
-    if (C == 3 && d.w == 3) {
-        d_float24 rgb;
-        for (int c = 0; c < C; c++) rgb.f8[c] = v[0][c];
-        rpp_hip_pack_float24_pln3_and_store24_pkd3(out, &rgb);
-    } else {
-        for (int c = 0; c < C; c++) rpp_hip_pack_float8_and_store8(out + c * d.c, &v[0][c]);
-    }
+// As spatial_hip_kernel over voxel boxes: z indexes the volume, plane and depth slice.
+template <int C, typename T, typename MakeOp>
+__global__ void spatial_voxel_hip_kernel(T* src, VoxelDesc s, T* dst, VoxelDesc d,
+                                         const RpptROI3D* roi, RpptRoi3DType roiType,
+                                         MakeOp makeOp) {
+    const int x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
+    const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
+    const int slice = hipBlockIdx_z;
+    const int z = slice % d.d, p = slice / d.d % s.planes(), b = slice / d.d / s.planes();
+    const RoiBox box = voxel_window(roi, b, roiType, s, d);
+    if (z >= box.d || y >= box.h || x >= box.w) return;
+    const Srcs<T, 1> in{{src + b * s.nStride + p * s.cStride + (box.z + z) * s.dStride +
+                         (box.y + y) * s.hStride + (box.x + x) * s.elements()}};
+    T* out = dst + b * d.nStride + p * d.cStride + z * d.dStride + y * d.hStride + x * d.elements();
+    const HipPlaneSteps sStep{0, 0, static_cast<uint>(s.elements()), 1};
+    const HipPlaneSteps dStep{0, 0, static_cast<uint>(d.elements()), 1};
+    spatial_hip_block<C>(in, sStep, out, dStep, box.w - x, x, y, makeOp(b).at(z, p));
 }
 
 template <typename T, int N, typename MakeOp>
@@ -125,6 +152,25 @@ RppStatus spatial_hip(Srcs<T, N> src, RpptDescPtr srcDesc, T* dst, RpptDescPtr d
         spatial_hip_kernel<1><<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, rois, makeOp);
     else
         spatial_hip_kernel<3><<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, rois, makeOp);
+    HIP_CHECK_LAUNCH_RETURN();
+    return RPP_SUCCESS;
+}
+
+// The voxel form of spatial_hip; see spatial_voxel_host. roi and anything makeOp reads must be
+// readable on the device.
+template <typename T, typename MakeOp>
+RppStatus spatial_voxel_hip(T* src, const RpptGenericDesc* srcDesc, T* dst,
+                            const RpptGenericDesc* dstDesc, const RpptROI3D* roi,
+                            RpptRoi3DType roiType, Handle& handle, const MakeOp& makeOp) {
+    const VoxelDesc s = voxel_desc(srcDesc), d = voxel_desc(dstDesc);
+    using Schedule = HipBlockShape<>;
+    const dim3 grid = Schedule::grid(d.w, d.h, d.n * d.planes() * d.d, 8);
+    if (s.elements() == 3)
+        spatial_voxel_hip_kernel<3><<<grid, Schedule::block(), 0, handle.GetStream()>>>(
+            src, s, dst, d, roi, roiType, makeOp);
+    else
+        spatial_voxel_hip_kernel<1><<<grid, Schedule::block(), 0, handle.GetStream()>>>(
+            src, s, dst, d, roi, roiType, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

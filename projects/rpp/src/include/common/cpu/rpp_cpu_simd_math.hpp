@@ -288,58 +288,7 @@ static inline Rpp32u HorMax256(__m256i pmax) {
 }
 #endif
 
-static inline __m128 fast_exp_sse(__m128 x) {
-    __m128 t, f, e, p, r;
-    __m128i i, j;
-    __m128 l2e = _mm_set1_ps(1.442695041f); /* log2(e) */
-    __m128 c0 = _mm_set1_ps(0.3371894346f);
-    __m128 c1 = _mm_set1_ps(0.657636276f);
-    __m128 c2 = _mm_set1_ps(1.00172476f);
-
-    /* exp(x) = 2^i * 2^f; i = floor (log2(e) * x), 0 <= f <= 1 */
-    t = _mm_mul_ps(x, l2e); /* t = log2(e) * x */
-#ifdef __SSE4_1__
-    e = _mm_floor_ps(t);       /* floor(t) */
-    i = _mm_cvtps_epi32(e);    /* (int)floor(t) */
-#else                          /* __SSE4_1__*/
-    i = _mm_cvttps_epi32(t);                     /* i = (int)t */
-    j = _mm_srli_epi32(_mm_castps_si128(x), 31); /* signbit(t) */
-    i = _mm_sub_epi32(i, j);                     /* (int)t - signbit(t) */
-    e = _mm_cvtepi32_ps(i);                      /* floor(t) ~= (int)t - signbit(t) */
-#endif                         /* __SSE4_1__*/
-    f = _mm_sub_ps(t, e);      /* f = t - floor(t) */
-    p = c0;                    /* c0 */
-    p = _mm_mul_ps(p, f);      /* c0 * f */
-    p = _mm_add_ps(p, c1);     /* c0 * f + c1 */
-    p = _mm_mul_ps(p, f);      /* (c0 * f + c1) * f */
-    p = _mm_add_ps(p, c2);     /* p = (c0 * f + c1) * f + c2 ~= 2^f */
-    j = _mm_slli_epi32(i, 23); /* i << 23 */
-    r = _mm_castsi128_ps(_mm_add_epi32(j, _mm_castps_si128(p))); /* r = p * 2^i*/
-    return r;
-}
-
 #if __AVX2__
-static inline __m256 fast_exp_avx(__m256 _x) {
-    __m256 c1 = _mm256_set1_ps(0.007972914726F);
-    __m256 c2 = _mm256_set1_ps(0.1385283768F);
-    __m256 c3 = _mm256_set1_ps(2.885390043F);
-    __m256 c4 = _mm256_set1_ps(1.442695022F);
-    __m256 x = _mm256_mul_ps(_x, c4);  // convert to 2^(x)
-    __m256 intPartf = _mm256_round_ps(x, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-    x = _mm256_sub_ps(x, intPartf);
-    __m256 xx = _mm256_mul_ps(x, x);
-    __m256 a =
-        _mm256_add_ps(x, _mm256_mul_ps(c1, _mm256_mul_ps(xx, x)));  // can be improved with FMA
-    __m256 b = _mm256_add_ps(c3, _mm256_mul_ps(c2, xx));
-    __m256 res = _mm256_div_ps(_mm256_add_ps(b, a), _mm256_sub_ps(b, a));
-    __m256i intPart = _mm256_cvtps_epi32(intPartf);  // res = 2^intPart. Can be improved with AVX2!
-    __m128i ii0 = _mm_slli_epi32(_mm256_castsi256_si128(intPart), 23);
-    __m128i ii1 = _mm_slli_epi32(_mm256_extractf128_si256(intPart, 1), 23);
-    __m128i res_0 = _mm_add_epi32(ii0, _mm256_castsi256_si128(_mm256_castps_si256(res)));
-    __m128i res_1 = _mm_add_epi32(ii1, _mm256_extractf128_si256(_mm256_castps_si256(res), 1));
-    return _mm256_insertf128_ps(_mm256_castsi256_ps(_mm256_castsi128_si256(res_0)),
-                                _mm_castsi128_ps(res_1), 1);
-}
 #endif
 
 static inline void sincos_ps(__m256 x, __m256* s, __m256* c) {

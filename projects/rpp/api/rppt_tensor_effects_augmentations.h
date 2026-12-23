@@ -113,6 +113,11 @@ RppStatus rppt_spatter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
  * \details The salt and pepper noise augmentation adds SnP noise based on user defined noise/salt
  * probabilities, and user defined salt/pepper values for a batch of RGB(3 channel) / greyscale(1
  * channel) images with an NHWC/NCHW tensor layout.<br>
+ * - A pixel is replaced with probability noiseProbability, all of its channels together, and a
+ * replaced pixel takes saltValue with probability saltProbability and pepperValue otherwise. Both
+ * values are in [0, 1] and are scaled to the data type's range.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
+ * and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -154,6 +159,11 @@ RppStatus rppt_salt_and_pepper_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
  * \details The shot noise augmentation adds Poisson/shot noise based on a user defined
  * shotNoiseFactor, for a batch of RGB(3 channel) / greyscale(1 channel) images with an NHWC/NCHW
  * tensor layout.<br>
+ * - Each value becomes Poisson(v / shotNoiseFactor) * shotNoiseFactor, with v on a 0 to 255 scale
+ * for every data type. A factor of 0 leaves the image unchanged. Rates of 4 and above use a
+ * skew-corrected normal approximation.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
+ * and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -186,6 +196,10 @@ RppStatus rppt_shot_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
  * \details The gaussian noise augmentation adds Gaussian noise based on user defined means and
  * standard deviations, for a batch of RGB(3 channel) / greyscale(1 channel) images with an
  * NHWC/NCHW tensor layout.<br>
+ * - Each value becomes v + sqrt(v) * (N * stdDev + mean), with v in [0, 1] and N a standard normal,
+ * so darker pixels receive less noise.
+ * - The noise depends only on seed, the index of the image in the batch, the position within the ROI
+ * and the channel, so both backends and every layout give the same noise.
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
  * - dstPtr depth ranges - Will be same depth as srcPtr.
  * \image html img150x150.png Sample Input
@@ -383,6 +397,10 @@ RppStatus rppt_jitter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
 /*! \brief  Gaussian noise augmentation on HIP/HOST backend
  * \details This function adds gaussian noise to a batch of 4D tensors.
  *          Support added for u8 -> u8, f32 -> f32 datatypes.
+ *          Each value becomes v + N * stdDev + mean, with v on a [0, 1] scale and N a standard
+ *          normal. F32 results are not clamped.
+ *          The noise depends only on seed, the index of the volume in the batch, the position
+ *          within the ROI and the channel, so both backends and every layout give the same noise.
  * \image html input150x150x4.gif "Sample Input"
  * \image html effects_augmentations_gaussian_noise_150x150x4.gif "Sample Output"
  * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory
