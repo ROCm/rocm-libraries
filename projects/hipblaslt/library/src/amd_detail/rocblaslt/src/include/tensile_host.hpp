@@ -259,6 +259,14 @@ rocblaslt_status
                         std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                         size_t                                          maxWorkSpaceBytes);
 
+/**
+ * Whether getSolutionsFromUid can resolve UIDs for the handle's device, without
+ * logging: rocblaslt_status_success when it can, rocblaslt_status_not_supported
+ * when no UID map is loaded, rocblaslt_status_arch_mismatch for a device of another
+ * architecture, and rocblaslt_status_invalid_pointer when no library is loaded.
+ */
+rocblaslt_status solutionUidMapStatus(rocblaslt_handle handle);
+
 rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
                                      RocblasltContractionProblem& prob,
                                      std::shared_ptr<void>        gemmData,
@@ -376,8 +384,9 @@ bool topUpWithSizeIndependentSolutions(rocblaslt_handle                  handle,
                                        int                               requestedAlgoCount,
                                        size_t                            maxWorkSpaceBytes);
 
+// deviceId is the handle's device, not the thread's current one.
 TensileLite::ProblemOverride
-    RocblasltContractionProblem2ProblemOverride(const RocblasltContractionProblem&);
+    RocblasltContractionProblem2ProblemOverride(const RocblasltContractionProblem&, int deviceId);
 
 TensileLite::ProblemOverride TensileDataGemm2ProblemOverride(std::shared_ptr<void>);
 

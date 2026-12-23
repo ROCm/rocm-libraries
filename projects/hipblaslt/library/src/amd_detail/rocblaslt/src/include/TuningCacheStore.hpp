@@ -88,6 +88,11 @@ namespace TensileLite
      *
      * Each later schema takes the next number, and kCurrentTuningSchemaVersion
      * names the one this build writes.
+     *
+     * solution_uid is optional in every schema and takes no number of its own:
+     * readers pair cells by column name, so a reader without it still reads
+     * a row that has it, and a row without it, or with it empty, has no UID. A
+     * reader that knows the column refuses a row whose cell is not a UID.
      */
     enum class TuningSchemaVersion : uint32_t
     {
@@ -364,10 +369,16 @@ namespace TensileLite
      * in files written now, solution_name in some older files, and neither in
      * the oldest, which are trusted only when they were written by the running
      * build.
+     *
+     * A SolutionUID names the same solution in every build that has it, so
+     * replay looks a row's UID up first, still requiring the recorded name to
+     * match the solution it finds, and falls back to the index and name when
+     * the running library does not know the UID or the name differs.
      */
     struct TunedEntry
     {
         int32_t                    solutionIndex = -1;
+        uint64_t                   solutionUid   = 0; // 0: the row records none
         std::optional<std::string> kernelName;
         std::optional<std::string> solutionName;
 
@@ -406,15 +417,21 @@ namespace TensileLite
         // hand-written file, or from version 1 have none and count as final.
         std::optional<TuningSearch> search;
 
+        // The device a legacy row records in its gcnArchName and CUs cells, or
+        // empty and 0 for a row without them. The legacy key leaves them out,
+        // so lookups use them only to order the rows of one key.
+        std::string recordedArchName;
+        int32_t     recordedCuCount = 0;
+
         /**
-         * Two rows refer to the same algorithm only when the index and both names
-         * agree. Two rows can share an index while naming different kernels,
-         * and only one of them can still be valid.
+         * Two rows refer to the same algorithm only when the index, the UID and
+         * both names agree. Two rows can share an index while naming different
+         * kernels, and only one of them can still be valid.
          */
         bool sameIdentity(const TunedEntry& other) const
         {
-            return solutionIndex == other.solutionIndex && kernelName == other.kernelName
-                   && solutionName == other.solutionName;
+            return solutionIndex == other.solutionIndex && solutionUid == other.solutionUid
+                   && kernelName == other.kernelName && solutionName == other.solutionName;
         }
     };
 
@@ -662,12 +679,17 @@ namespace TensileLite
 
         bool addTo(Entries& entries, const ProblemOverride& key, const TunedEntry& entry)
         {
-            auto range = entries.equal_range(key);
+            const bool legacy = &entries == &m_legacy;
+            auto       range  = entries.equal_range(key);
             for(auto it = range.first; it != range.second; ++it)
+                // A legacy key leaves the device out, so the device a row
+                // records keeps rows tuned on different devices apart.
                 if(it->second.sameIdentity(entry)
-                   && (&entries == &m_legacy || it->second.complete == entry.complete))
+                   && (legacy ? it->second.recordedArchName == entry.recordedArchName
+                                    && it->second.recordedCuCount == entry.recordedCuCount
+                              : it->second.complete == entry.complete))
                 {
-                    if(&entries == &m_legacy)
+                    if(legacy)
                         it->second = entry;
                     else
                     {
@@ -701,6 +723,10 @@ namespace TensileLite
         // Rows without a kernel or solution name that were left out because
         // they were not written by the running build.
         uint64_t skippedUnnamed = 0;
+
+        // Rows left out because their solution_uid cell is not a SolutionUID.
+        // Such a row is refused rather than replayed on its index.
+        uint64_t skippedBadUid = 0;
 
         // The file's "Git Version:" line, or empty when it has none.
         std::string fileBuildStamp;
