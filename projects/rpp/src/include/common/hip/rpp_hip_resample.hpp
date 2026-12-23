@@ -101,7 +101,7 @@ __device__ __forceinline__ void store_channels(D* out, HipPlaneSteps d, const fl
                                                const Value& value) {
 #pragma unroll
     for (int c = 0; c < C; c++)
-        out[c * d.c] = from_working1<D, !NoClamp<Value>::value>(value(v[c], c));
+        out[c * d.c] = from_working1<D, !StoresUnclamped<Value>::value>(value(v[c], c));
 }
 
 // Tiled two-pass form. The block height is the launch's, at most Schedule::kBlockY.

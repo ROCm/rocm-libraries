@@ -125,9 +125,9 @@ struct CopyValue {
 };
 
 template <>
-struct IdentityValue<CopyValue> : std::true_type {};
+struct ReturnsInputUnchanged<CopyValue> : std::true_type {};
 template <>
-struct NoClamp<CopyValue> : std::true_type {};
+struct StoresUnclamped<CopyValue> : std::true_type {};
 
 }  // namespace rpp
 

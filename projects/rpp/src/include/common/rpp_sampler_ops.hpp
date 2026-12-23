@@ -124,7 +124,7 @@ struct SampleValue {
     }
 };
 template <>
-struct IdentityValue<SampleValue> : std::true_type {};
+struct ReturnsInputUnchanged<SampleValue> : std::true_type {};
 
 // Inverse maps. makeMap(b, roi) gives image b's map; map(x, y, sx, sy) gives the ROI-local source
 // coordinate of the output pixels (x .. x + lanes - 1, y), counted from the dst origin. A map with

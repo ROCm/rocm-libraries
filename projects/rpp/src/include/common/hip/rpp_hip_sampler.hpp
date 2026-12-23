@@ -106,7 +106,8 @@ __device__ __forceinline__ void sample_pixel(const S* in, HipPlaneSteps s, D* ou
                                              RoiXywh r, float sx, float sy, const Value& value) {
     constexpr int K = Interp::kTaps;
     // A single tap reads a stored value, which an identity value op keeps.
-    constexpr bool kClamp = !NoClamp<Value>::value && !(K == 1 && IdentityValue<Value>::value);
+    constexpr bool kClamp =
+        !StoresUnclamped<Value>::value && !(K == 1 && ReturnsInputUnchanged<Value>::value);
     const AxisTaps<Interp, B, float> ax(sx, r.w), ay(sy, r.h);
     const int firstX = static_cast<int>(ax.first), firstY = static_cast<int>(ay.first);
     float v[C];

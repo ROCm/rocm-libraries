@@ -55,7 +55,7 @@ namespace rpp {
 
 // Kept channels are copied as they are, including floats outside [0, 1].
 template <typename T>
-struct NoClamp<ChannelDropoutOp<T>> : std::true_type {};
+struct StoresUnclamped<ChannelDropoutOp<T>> : std::true_type {};
 
 // Dropping a channel is exact on raw bytes, so U8 and I8 skip the f32 widening.
 template <typename T>

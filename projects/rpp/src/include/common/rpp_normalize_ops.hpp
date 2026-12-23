@@ -46,7 +46,7 @@ struct NormalizeValue {
     }
 };
 template <>
-struct NoClamp<NormalizeValue> : std::true_type {};
+struct StoresUnclamped<NormalizeValue> : std::true_type {};
 
 // The NormalizeValue of image b, for tensors of `channels` entries per image; offsets are scaled
 // by offsetScale, the intensity_scale of the source type.

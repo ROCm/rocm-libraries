@@ -95,7 +95,7 @@ void move_pixels(const void* src, void* dst, int len, bool mirror) {
 
 // Whether span copies from S to D with value op Value can move the elements as they are.
 template <typename S, typename D, typename Value>
-constexpr bool kRawCopy = std::is_same_v<S, D> && IdentityValue<Value>::value;
+constexpr bool kRawCopy = std::is_same_v<S, D> && ReturnsInputUnchanged<Value>::value;
 
 // Copies len pixels from src to dst through value in float registers, kPx pixels per step; src
 // pixel len - 1 - x goes to dst pixel x when mirrored.
@@ -108,7 +108,7 @@ void copy_pixels_float(const Value value, const S* src, PlaneSteps ss, D* dst, P
     constexpr int kSM = IS::kStep / 8, kDM = ID::kStep / 8;
     // Pixels a PKD3 load reads past its step, which must stay inside the span.
     constexpr int kOver = SrcPkd ? (IS::kOverread3 + 2) / 3 : 0;
-    constexpr bool kClamp = !NoClamp<Value>::value;
+    constexpr bool kClamp = !StoresUnclamped<Value>::value;
 
     // kPx pixels from s, reversed when mirrored, to d.
     auto step = [&](const S* s, PlaneSteps sStep, D* d, PlaneSteps dStep) {
@@ -135,7 +135,7 @@ void copy_pixels_float(const Value value, const S* src, PlaneSteps ss, D* dst, P
                 }
             }
         }
-        if constexpr (!IdentityValue<Value>::value)
+        if constexpr (!ReturnsInputUnchanged<Value>::value)
             for (int c = 0; c < C; c++)
                 for (int r = 0; r < kRegs; r++) v[c][r] = value(vfloat8{v[c][r]}, c).v;
         for (int j = 0; j < kRegs / kDM; j++) {

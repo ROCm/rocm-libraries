@@ -42,7 +42,7 @@ struct CopyHipParams {
 }  // namespace
 
 template <>
-struct rpp::HipStoredPixelOp<CopyHipOp> : std::true_type {};
+struct rpp::HipOpOnStoredValues<CopyHipOp> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_copy_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

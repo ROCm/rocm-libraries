@@ -53,7 +53,7 @@ template <typename T, typename Op, bool Bytes = sizeof(T) == 1 && HostBytePixelO
 struct HostPixelVec {
     using IO = HostPixelIO<T>;
     static constexpr int kPixels = IO::kStep3 / 3, kRegs = IO::kStep3 / 24, kSpill = 0;
-    static constexpr bool kClamp = !NoClamp<Op>::value;
+    static constexpr bool kClamp = !StoresUnclamped<Op>::value;
 
     template <bool SrcPkd3, bool DstPkd3>
     static void step(const Op& op, T* s, Rpp32u sC, T* d, Rpp32u dC) {
@@ -110,7 +110,7 @@ struct HostPixelRow {
     // s and d are the row's first element; sC and dC the plane stride when not packed.
     template <bool SrcPkd3, bool DstPkd3>
     static void row(Op op, T* s, Rpp32u sC, T* d, Rpp32u dC, int width) {
-        constexpr bool kClamp = !NoClamp<Op>::value;
+        constexpr bool kClamp = !StoresUnclamped<Op>::value;
         constexpr int kSpill = (SrcPkd3 || DstPkd3) ? Vec::kSpill : 0;
         int x = 0;
         for (; 3 * (x + Vec::kPixels) + kSpill <= 3 * width; x += Vec::kPixels)

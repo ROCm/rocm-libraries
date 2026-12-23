@@ -104,7 +104,7 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
     };
 
     using Value = decltype(makeValue(0));
-    if constexpr (std::is_same_v<S, D> && IdentityValue<Value>::value && SrcPkd == DstPkd) {
+    if constexpr (std::is_same_v<S, D> && ReturnsInputUnchanged<Value>::value && SrcPkd == DstPkd) {
         // Pixel px, channel c of the block is e[at(px, c)].
         auto at = [](int px, int c) { return SrcPkd ? 3 * px + c : c * 8 + px; };
         S e[C * 8];
@@ -186,7 +186,7 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
     const auto value = makeValue(b);
     for (int c = 0; c < C; c++)
         for (int i = 0; i < 8; i++)
-            v[c].f1[i] = static_cast<float>(from_working1<D, !NoClamp<Value>::value>(
+            v[c].f1[i] = static_cast<float>(from_working1<D, !StoresUnclamped<Value>::value>(
                 value(v[c].f1[i] + PixelTraits<S>::kOffset, c)));
     overlay_fills<C>(m, fills, x0, y, [&](int px, int c, D x) {
         v[c].f1[px] = static_cast<float>(x);

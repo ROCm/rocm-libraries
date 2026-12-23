@@ -82,21 +82,21 @@ constexpr float intensity_scale() {
     return PixelTraits<T>::kMax / 255.0f;
 }
 
-// Ops whose results are stored as they are, without the clamp to dst's value range (lut writes
-// its table entries unchanged). Specialize for the op type, HOST and HIP alike.
 // The stored value of 0 intensity: 0, or -128 for I8.
 template <typename T>
 RPP_HOST_DEVICE T zero_intensity() {
     return static_cast<T>(0.0f - PixelTraits<T>::kOffset);
 }
 
+// Ops whose results are stored as they are, without the clamp to dst's value range (lut writes
+// its table entries unchanged). Specialize for the op type, HOST and HIP alike.
 template <typename Op>
-struct NoClamp : std::false_type {};
+struct StoresUnclamped : std::false_type {};
 
 // Value ops that return their input unchanged. Elements read exactly (copies, nearest neighbour)
 // are then stored as they are, floats unclamped.
 template <typename Value>
-struct IdentityValue : std::false_type {};
+struct ReturnsInputUnchanged : std::false_type {};
 
 // One or two source tensors with the same shape and strides, offset together.
 template <typename T, int N>

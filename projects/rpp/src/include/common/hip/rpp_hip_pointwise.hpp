@@ -66,7 +66,7 @@ __device__ __forceinline__ float4 vselect_ge(float4 x, float t, float4 a, float4
 template <typename S, typename D, int N, typename Op>
 __device__ __forceinline__ void apply_op8(const Op& op, d_float8* a, const d_float8* b) {
     constexpr float kOffset = PixelTraits<S>::kOffset;
-    constexpr bool kClamp = !NoClamp<Op>::value;
+    constexpr bool kClamp = !StoresUnclamped<Op>::value;
     for (int k = 0; k < 2; k++) {
         if constexpr (N == 1)
             a->f4[k] = from_working<D, kClamp>(op(a->f4[k] + kOffset));
@@ -269,7 +269,7 @@ struct ByteLutHipOp {
 
 // Generated entries are already clamped. Preserve caller-provided entries verbatim.
 template <typename D>
-struct NoClamp<ByteLutHipOp<D>> : std::true_type {};
+struct StoresUnclamped<ByteLutHipOp<D>> : std::true_type {};
 
 template <typename D, bool PerImage>
 struct ByteLutHipParams {

@@ -61,9 +61,9 @@ struct ChannelDropoutHipParams {
 
 // Kept channels are copied as they are, including floats outside [0, 1].
 template <>
-struct rpp::NoClamp<ChannelDropoutHipOp<1>> : std::true_type {};
+struct rpp::StoresUnclamped<ChannelDropoutHipOp<1>> : std::true_type {};
 template <>
-struct rpp::HipStoredPixelOp<ChannelDropoutHipOp<3>> : std::true_type {};
+struct rpp::HipOpOnStoredValues<ChannelDropoutHipOp<3>> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_channel_dropout_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

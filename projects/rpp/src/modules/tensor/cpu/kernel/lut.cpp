@@ -46,7 +46,7 @@ namespace rpp {
 template <>
 struct HostByteLut<LookupOp> : std::true_type {};
 template <>
-struct NoClamp<LookupOp> : std::true_type {};
+struct StoresUnclamped<LookupOp> : std::true_type {};
 
 }  // namespace rpp
 

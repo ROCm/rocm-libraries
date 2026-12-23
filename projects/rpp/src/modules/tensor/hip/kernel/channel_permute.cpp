@@ -51,7 +51,7 @@ struct ChannelPermuteHipParams {
 }  // namespace
 
 template <>
-struct rpp::HipStoredPixelOp<ChannelPermuteHipOp> : std::true_type {};
+struct rpp::HipOpOnStoredValues<ChannelPermuteHipOp> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_channel_permute_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

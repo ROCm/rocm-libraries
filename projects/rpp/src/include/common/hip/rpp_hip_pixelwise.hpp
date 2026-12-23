@@ -44,7 +44,7 @@ struct HipPixelwiseSchedule : HipBlockShape<> {};
 // Ops that only move or replace stored values set this to be called with (T& r, T& g, T& b) on one
 // pixel's elements as they are stored, so nothing is converted to float, rounded or clamped.
 template <typename Op>
-struct HipStoredPixelOp : std::false_type {};
+struct HipOpOnStoredValues : std::false_type {};
 
 // Applies op to the first n (at most 8) pixels moved from s to d as stored elements.
 template <typename T, bool SrcPkd3, bool DstPkd3, typename Full,
@@ -93,7 +93,7 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
         id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + (id_x + o.x) * (SrcPkd3 ? 3 : 1);
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x * (DstPkd3 ? 3 : 1);
     with_row_end(n, [&](auto full) {
-        if constexpr (HipStoredPixelOp<decltype(makeOp(0))>::value) {
+        if constexpr (HipOpOnStoredValues<decltype(makeOp(0))>::value) {
             apply_stored8<T, SrcPkd3, DstPkd3>(full, makeOp(id_z), src + srcIdx, srcNCH.y,
                                                dst + dstIdx, dstNCH.y, n);
         } else {
@@ -106,7 +106,7 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
             });
             const auto op = makeOp(id_z);
             constexpr float kOffset = PixelTraits<T>::kOffset;
-            constexpr bool kClamp = !NoClamp<std::decay_t<decltype(op)>>::value;
+            constexpr bool kClamp = !StoresUnclamped<std::decay_t<decltype(op)>>::value;
             for (int k = 0; k < 2; k++) {
                 float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
                        b = v.f8[2].f4[k] + kOffset;
@@ -128,7 +128,7 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
 // Applies makeOp(i)(r, g, b) to every pixel of image i's ROI (the whole image when roi is null),
 // for every image of the batch; the result is written at the dst origin. 3-channel images only, any
 // NCHW/NHWC pair. The op takes its three channels by reference as float4, in T's working range, or
-// as stored elements when HipStoredPixelOp is set.
+// as stored elements when HipOpOnStoredValues is set.
 template <typename T, typename MakeOp>
 RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
                         RpptRoiType roiType, Handle& handle, MakeOp makeOp) {

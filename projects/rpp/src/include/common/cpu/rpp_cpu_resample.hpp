@@ -235,7 +235,8 @@ void resample_image(const S* roiSrc, PlaneSteps s, D* dst, PlaneSteps d, int cha
                     for (auto& r : rows) r += pitch;
                 }
             });
-            store_row_planes<D, !NoClamp<Value>::value>(out, pitch, channels, x.size, dstRow, d);
+            store_row_planes<D, !StoresUnclamped<Value>::value>(out, pitch, channels, x.size,
+                                                               dstRow, d);
         }
     });
 }
@@ -321,7 +322,7 @@ RppStatus resample_host(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc
             D* out = dst + b * dstDesc->strides.nStride;
             const auto value = makeValue(b);
             if constexpr (std::is_same_v<S, D> &&
-                          IdentityValue<std::decay_t<decltype(value)>>::value) {
+                          ReturnsInputUnchanged<std::decay_t<decltype(value)>>::value) {
                 if (taps.x.picks() && taps.y.picks())
                     return pick_image(roiSrc, s, out, d, channels, r.w, taps, threads);
             }

@@ -102,7 +102,7 @@ struct HostVec {
     using IS = HostPixelIO<S>;
     using ID = HostPixelIO<D>;
     using Ss = Srcs<S, N>;
-    static constexpr bool kClamp = !NoClamp<Op>::value;
+    static constexpr bool kClamp = !StoresUnclamped<Op>::value;
     static constexpr int kStep3 = std::max(IS::kStep3, ID::kStep3);
     static constexpr int kStep = std::max(IS::kStep, ID::kStep), kSpill = IS::kOverread3;
     // A 3-channel step is R, G and B planes of kPlaneRegs registers each.
@@ -221,7 +221,7 @@ struct HostRow {
     static constexpr int kPixels = Vec::kStep3 / 3;
     // op on element j of every source.
     static D scalar(const Op& op, const Ss& s, std::ptrdiff_t j) {
-        constexpr bool kClamp = !NoClamp<Op>::value;
+        constexpr bool kClamp = !StoresUnclamped<Op>::value;
         if constexpr (N == 1)
             return ID::template from_float<kClamp>(op(IS::to_float(s.p[0][j])));
         else
