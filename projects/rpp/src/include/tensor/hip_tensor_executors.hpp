@@ -35,19 +35,15 @@ SOFTWARE.
 /**************************************** ARITHMETIC OPERATIONS
  * ****************************************/
 
-// -------------------- add_scalar --------------------
+// -------------------- arithmetic_scalar --------------------
 
-RppStatus hip_exec_add_scalar_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                     Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                     RpptROI3DPtr roiGenericPtrSrc, Rpp32f* addTensor,
-                                     RpptRoi3DType roiType, rpp::Handle& handle);
-
-// -------------------- fused_multiply_add_scalar --------------------
-
-RppStatus hip_exec_fused_multiply_add_scalar_tensor(
-    Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp32f* dstPtr,
-    RpptGenericDescPtr dstGenericDescPtr, RpptROI3DPtr roiGenericPtrSrc, Rpp32f* mulTensor,
-    Rpp32f* addTensor, RpptRoi3DType roiType, rpp::Handle& handle);
+// add_scalar, subtract_scalar, multiply_scalar and fused_multiply_add_scalar: src * mul + addSign *
+// add per volume. A null mulTensor means 1 and a null addTensor 0.
+RppStatus hip_exec_arithmetic_scalar_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                            Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                            const Rpp32f* mulTensor, const Rpp32f* addTensor,
+                                            Rpp32f addSign, const RpptROI3D* roiGenericPtrSrc,
+                                            RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- log_generic --------------------
 
@@ -69,20 +65,6 @@ template <typename T>
 RppStatus hip_exec_magnitude_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
                                     RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                                     RpptRoiType roiType, rpp::Handle& handle);
-
-// -------------------- multiply_scalar --------------------
-
-RppStatus hip_exec_multiply_scalar_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                          Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                          RpptROI3DPtr roiGenericPtrSrc, Rpp32f* mulTensor,
-                                          RpptRoi3DType roiType, rpp::Handle& handle);
-
-// -------------------- subtract_scalar --------------------
-
-RppStatus hip_exec_subtract_scalar_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                          Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                          RpptROI3DPtr roiGenericPtrSrc, Rpp32f* subtractTensor,
-                                          RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_arithmetic_operations --------------------
 

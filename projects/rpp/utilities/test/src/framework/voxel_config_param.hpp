@@ -41,7 +41,7 @@ SOFTWARE.
 
 namespace rpptest {
 
-enum class VoxelLayout { NCDHW1, NCDHW3, NDHWC3 };
+enum class VoxelLayout { NCDHW1, NCDHW3, NDHWC1, NDHWC3 };
 enum class Roi3D { XYZWHD, LTFRBB };
 
 // Spatial extent of the test volume; the channel count comes from VoxelLayout.
@@ -55,6 +55,8 @@ inline std::string voxel_layout_name(VoxelLayout l) {
             return "NCDHW1";
         case VoxelLayout::NCDHW3:
             return "NCDHW3";
+        case VoxelLayout::NDHWC1:
+            return "NDHWC1";
         case VoxelLayout::NDHWC3:
             return "NDHWC3";
     }
@@ -92,6 +94,9 @@ inline constexpr VoxelSize kDefaultVolume{2, 4, 12, 16};
 // Odd width and depth. Voxel tensors are dense, so this puts a tail at the end of the vector span
 // and live data right after the last store.
 inline constexpr VoxelSize kTailVolume{2, 3, 10, 19};
+
+// A batch of one with enough rows for HOST to split them across threads.
+inline constexpr VoxelSize kSingleVolume{1, 8, 64, 19};
 }  // namespace presets
 
 inline std::vector<VoxelConfig> make_voxel_configs(

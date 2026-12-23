@@ -33,7 +33,7 @@ namespace rpp {
 struct ArithmeticScalarSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{F32}, Layouts{NCDHW, NDHWC}),
-                       dst(kSameDType, Layouts{NCDHW, NDHWC}, kSameLayout)));
+                       dst(kSameDType, Layouts{NCDHW, NDHWC}, kSameLayout, kSameChannels)));
 
     // The kernels need the exact same layout, even for one channel.
     static RppStatus check(const DescView* d) {

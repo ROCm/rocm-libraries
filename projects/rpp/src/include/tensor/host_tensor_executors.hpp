@@ -31,21 +31,15 @@ SOFTWARE.
 /**************************************** ARITHMETIC OPERATIONS
  * ****************************************/
 
-// -------------------- add_scalar --------------------
+// -------------------- arithmetic_scalar --------------------
 
-RppStatus add_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                 Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                 Rpp32f* addTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                 RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle);
-
-// -------------------- fused_multiply_add_scalar --------------------
-
-RppStatus fused_multiply_add_scalar_host_tensor(
-    Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp32f* dstPtr,
-    RpptGenericDescPtr dstGenericDescPtr, Rpp32f* mulTensor, Rpp32f* addTensor,
-    RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType, RppLayoutParams layoutParams,
-    rpp::Handle& handle);
+// add_scalar, subtract_scalar, multiply_scalar and fused_multiply_add_scalar: src * mul + addSign *
+// add per volume. A null mulTensor means 1 and a null addTensor 0.
+RppStatus arithmetic_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                        Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                        const Rpp32f* mulTensor, const Rpp32f* addTensor,
+                                        Rpp32f addSign, const RpptROI3D* roiGenericPtrSrc,
+                                        RpptRoi3DType roiType, rpp::Handle& handle);
 
 // -------------------- log_generic --------------------
 
@@ -78,22 +72,6 @@ template <typename T>
 RppStatus magnitude_host_tensor(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle);
-
-// -------------------- multiply_scalar --------------------
-
-RppStatus multiply_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                      Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                      Rpp32f* mulTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                      RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                      rpp::Handle& handle);
-
-// -------------------- subtract_scalar --------------------
-
-RppStatus subtract_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                      Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                      Rpp32f* subtractTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                      RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                      rpp::Handle& handle);
 
 /**************************************** AUDIO AUGMENTATIONS
  * ****************************************/

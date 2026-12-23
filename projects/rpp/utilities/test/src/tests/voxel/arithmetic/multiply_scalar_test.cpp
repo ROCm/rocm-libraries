@@ -115,8 +115,9 @@ INSTANTIATE_TEST_SUITE_P(
     Voxel_Arithmetic, MultiplyScalarTest,
     ::testing::ValuesIn(voxel_with_params<MultiplyScalarParams>(
         make_voxel_configs({DType::F32},
-                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC3},
+                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC1,
+                            VoxelLayout::NDHWC3},
                            {Roi::Full, Roi::Partial}, {Roi3D::XYZWHD, Roi3D::LTFRBB},
-                           {presets::kDefaultVolume, presets::kTailVolume}),
+                           {presets::kDefaultVolume, presets::kTailVolume, presets::kSingleVolume}),
         {{80.0f}})),
     voxel_op_config_name<MultiplyScalarParams>);

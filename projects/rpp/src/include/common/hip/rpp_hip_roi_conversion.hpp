@@ -24,10 +24,9 @@ SOFTWARE.
 
 /**
  * @file rpp_hip_roi_conversion.hpp
- * @brief ROI format conversion for HIP image and volume kernels.
+ * @brief ROI format conversion for HIP image kernels.
  *
- * Converts batches of 2D ROIs between LTRB and XYWH in place. The 3D helper returns an XYZWHD
- * region without modifying the source.
+ * Converts batches of 2D ROIs between LTRB and XYWH in place.
  */
 
 #ifndef RPP_HIP_ROI_CONVERSION_H
@@ -99,21 +98,6 @@ SOFTWARE.
     HIP_CHECK_LAUNCH_RETURN();
 
     return RPP_SUCCESS;
-}
-
-// LTFRBB to XYZWHD
-
-__device__ __forceinline__ RpptRoiXyzwhd rpp_hip_roi3d_to_xyzwhd(const RpptROI3D* roiPtr,
-                                                                 RpptRoi3DType roiType) {
-    if (roiType == RpptRoi3DType::XYZWHD) return roiPtr->xyzwhdROI;
-
-    const RpptRoiLtfrbb& ltfrbb = roiPtr->ltfrbbROI;
-    RpptRoiXyzwhd xyzwhd;
-    xyzwhd.xyz = ltfrbb.ltf;
-    xyzwhd.roiWidth = ltfrbb.rbb.x - ltfrbb.ltf.x + 1;
-    xyzwhd.roiHeight = ltfrbb.rbb.y - ltfrbb.ltf.y + 1;
-    xyzwhd.roiDepth = ltfrbb.rbb.z - ltfrbb.ltf.z + 1;
-    return xyzwhd;
 }
 
 #endif  // RPP_HIP_ROI_CONVERSION_H

@@ -41,13 +41,6 @@ SOFTWARE.
 
 namespace {
 
-// HOST layout params of a voxel scalar op, from the channel dim of its layout.
-RppLayoutParams scalar_layout_params(RpptGenericDescPtr descPtr) {
-    return get_layout_params(descPtr->layout, descPtr->layout == RpptLayout::NCDHW
-                                                  ? descPtr->dims[1]
-                                                  : descPtr->dims[4]);
-}
-
 // tensor_add_tensor, tensor_subtract_tensor, tensor_multiply_tensor and tensor_divide_tensor.
 template <typename Spec>
 RppStatus tensor_arithmetic(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
@@ -97,20 +90,21 @@ RppStatus rppt_fused_multiply_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr src
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
+    if (!mulTensor || !addTensor) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return fused_multiply_add_scalar_host_tensor(
-                    src, srcGenericDescPtr, dst, dstGenericDescPtr, mulTensor, addTensor,
-                    roiGenericPtrSrc, roiType, scalar_layout_params(srcGenericDescPtr), handle);
+                return arithmetic_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                                     mulTensor, addTensor, 1.0f, roiGenericPtrSrc,
+                                                     roiType, handle);
             },
             [&] {
-                return RPP_HIP_CALL(hip_exec_fused_multiply_add_scalar_tensor(
-                    src, srcGenericDescPtr, dst, dstGenericDescPtr, roiGenericPtrSrc, mulTensor,
-                    addTensor, roiType, handle));
+                return RPP_HIP_CALL(hip_exec_arithmetic_scalar_tensor(
+                    src, srcGenericDescPtr, dst, dstGenericDescPtr, mulTensor, addTensor, 1.0f,
+                    roiGenericPtrSrc, roiType, handle));
             });
     });
 }
@@ -124,20 +118,21 @@ RppStatus rppt_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr,
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
+    if (!addTensor) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return add_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                              addTensor, roiGenericPtrSrc, roiType,
-                                              scalar_layout_params(srcGenericDescPtr), handle);
+                return arithmetic_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                                     nullptr, addTensor, 1.0f, roiGenericPtrSrc,
+                                                     roiType, handle);
             },
             [&] {
-                return RPP_HIP_CALL(hip_exec_add_scalar_tensor(src, srcGenericDescPtr, dst,
-                                                               dstGenericDescPtr, roiGenericPtrSrc,
-                                                               addTensor, roiType, handle));
+                return RPP_HIP_CALL(hip_exec_arithmetic_scalar_tensor(
+                    src, srcGenericDescPtr, dst, dstGenericDescPtr, nullptr, addTensor, 1.0f,
+                    roiGenericPtrSrc, roiType, handle));
             });
     });
 }
@@ -152,20 +147,21 @@ RppStatus rppt_subtract_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
+    if (!subtractTensor) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return subtract_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                                   subtractTensor, roiGenericPtrSrc, roiType,
-                                                   scalar_layout_params(srcGenericDescPtr), handle);
+                return arithmetic_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                                     nullptr, subtractTensor, -1.0f,
+                                                     roiGenericPtrSrc, roiType, handle);
             },
             [&] {
-                return RPP_HIP_CALL(hip_exec_subtract_scalar_tensor(
-                    src, srcGenericDescPtr, dst, dstGenericDescPtr, roiGenericPtrSrc,
-                    subtractTensor, roiType, handle));
+                return RPP_HIP_CALL(hip_exec_arithmetic_scalar_tensor(
+                    src, srcGenericDescPtr, dst, dstGenericDescPtr, nullptr, subtractTensor, -1.0f,
+                    roiGenericPtrSrc, roiType, handle));
             });
     });
 }
@@ -180,20 +176,21 @@ RppStatus rppt_multiply_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
     RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
+    if (!mulTensor) return RPP_ERROR_INVALID_ARGUMENTS;
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
         auto* src = rpp::tensor_ptr(srcPtr, srcGenericDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return multiply_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                                   mulTensor, roiGenericPtrSrc, roiType,
-                                                   scalar_layout_params(srcGenericDescPtr), handle);
+                return arithmetic_scalar_host_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
+                                                     mulTensor, nullptr, 1.0f, roiGenericPtrSrc,
+                                                     roiType, handle);
             },
             [&] {
-                return RPP_HIP_CALL(
-                    hip_exec_multiply_scalar_tensor(src, srcGenericDescPtr, dst, dstGenericDescPtr,
-                                                    roiGenericPtrSrc, mulTensor, roiType, handle));
+                return RPP_HIP_CALL(hip_exec_arithmetic_scalar_tensor(
+                    src, srcGenericDescPtr, dst, dstGenericDescPtr, mulTensor, nullptr, 1.0f,
+                    roiGenericPtrSrc, roiType, handle));
             });
     });
 }

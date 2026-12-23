@@ -113,8 +113,9 @@ INSTANTIATE_TEST_SUITE_P(
     Voxel_Arithmetic, AddScalarTest,
     ::testing::ValuesIn(voxel_with_params<AddScalarParams>(
         make_voxel_configs({DType::F32},
-                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC3},
+                           {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC1,
+                            VoxelLayout::NDHWC3},
                            {Roi::Full, Roi::Partial}, {Roi3D::XYZWHD, Roi3D::LTFRBB},
-                           {presets::kDefaultVolume, presets::kTailVolume}),
+                           {presets::kDefaultVolume, presets::kTailVolume, presets::kSingleVolume}),
         {{40.0f}})),
     voxel_op_config_name<AddScalarParams>);

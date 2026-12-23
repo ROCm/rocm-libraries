@@ -500,11 +500,11 @@ void fill_input_nd(T* buf, const RpptGenericDesc& d, DType dt, unsigned salt = 0
 // the ROI3D box and an in-box traversal.
 
 inline Rpp32u voxel_channels(VoxelLayout l) {
-    return l == VoxelLayout::NCDHW1 ? 1 : 3;
+    return l == VoxelLayout::NCDHW1 || l == VoxelLayout::NDHWC1 ? 1 : 3;
 }
 
 inline bool voxel_is_packed(VoxelLayout l) {
-    return l == VoxelLayout::NDHWC3;
+    return l == VoxelLayout::NDHWC1 || l == VoxelLayout::NDHWC3;
 }
 
 inline bool voxel_is_packed(const RpptGenericDesc& d) {
