@@ -22,13 +22,16 @@
  *      and use_k_hbm_direct refused (ROCKE_ERR_NOTIMPL) while V from HBM builds;
  *   7. a block_size of zero or below is rejected before anything divides by it;
  *   8. V from HBM with the fast paged-KV descriptor is refused with Python's
- *      text instead of reaching a descriptor the fast path never builds.
+ *      text instead of reaching a descriptor the fast path never builds;
+ *   9. the boundary-tile select refuses a keep callback that leaves a slot empty
+ *      (ROCKE_ERR_VALUE) and builds with a full one.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.instances.common.attention_tiled_2d_boundary_tile.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/lower_llvm.h"
@@ -457,8 +460,70 @@ static void test_3d_spec_guards(void)
     expect_3d_rejects("3d/i64_kv_addr", &spec, ROCKE_ERR_NOTIMPL, "use_i64_kv_addr");
 }
 
+/* --------------------------------------------------- boundary-tile keep mask */
+
+/* A keep callback that fills the first `filled` slots with `mask` and leaves the
+ * rest NULL. */
+struct keep_slots
+{
+    rocke_value_t* mask;
+    int filled;
+};
+
+static void fill_keep_slots(void* user, rocke_value_t** keep)
+{
+    const struct keep_slots* slots = (const struct keep_slots*)user;
+    for(int i = 0; i < slots->filled; ++i)
+        keep[i] = slots->mask;
+}
+
+/* The select refuses a keep callback that leaves a slot empty (Python's
+ * zip(strict=True) refuses a short list), instead of selecting on NULL. */
+static void test_boundary_tile_select_keep_slots(void)
+{
+    for(int filled = 1; filled <= 2; ++filled)
+    {
+        const char* what = filled == 2 ? "boundary_tile_select/full_keep_slots"
+                                       : "boundary_tile_select/short_keep_slots";
+        rocke_ir_builder_t b;
+        if(rocke_ir_builder_init(&b, "boundary_tile_select_keep") != ROCKE_OK)
+        {
+            fail(what, "rocke_ir_builder_init");
+            continue;
+        }
+        rocke_value_t* zero = rocke_b_const_i32(&b, 0);
+        rocke_value_t* one = rocke_b_const_i32(&b, 1);
+        rocke_value_t* scores[2] = {rocke_b_const_f32(&b, 1.0), rocke_b_const_f32(&b, 2.0)};
+        rocke_value_t* neg_inf = rocke_b_const_f32(&b, -1.0e30);
+        struct keep_slots slots = {rocke_b_cmp_lt(&b, zero, one), filled};
+        rocke_value_t* out[2] = {NULL, NULL};
+
+        rocke_attention_tiled_2d_boundary_tile_select(
+            &b, rocke_b_cmp_lt(&b, zero, one), scores, 2, fill_keep_slots, &slots, neg_inf, out);
+        if(filled == 2)
+        {
+            if(!rocke_ir_builder_ok(&b))
+                fail(what, b.err);
+            else if(out[0] == NULL || out[1] == NULL)
+                fail(what, "no result values after the branch");
+            else
+                printf("ok   %s (builds)\n", what);
+        }
+        else if(b.status != ROCKE_ERR_VALUE)
+        {
+            fail(what, "a short keep callback was not refused with ROCKE_ERR_VALUE");
+        }
+        else
+        {
+            expect_contains(what, b.err, "keep mask 1 of 2 was not produced");
+        }
+        rocke_ir_builder_free(&b);
+    }
+}
+
 int main(void)
 {
+    test_boundary_tile_select_keep_slots();
     test_2d_spec_guards();
     test_2d_reject_messages();
     test_supports_guards();
