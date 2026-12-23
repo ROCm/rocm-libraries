@@ -147,15 +147,19 @@ TEST(PreparedIteration, PublicAccessChecksAndValueReturningConversion) {
 TEST(PreparedIteration, HugeZeroStrideRunAndInvalidEmptyOrders) {
     const Layout layout(Shape{SIZE_MAX}, {0}, 0);
     size_t calls = 0;
-    detail::forEachLayoutOffsetPairRange(layout, layout, std::vector<size_t>{0}, SIZE_MAX - 2,
-                                         SIZE_MAX, [&](size_t, ptrdiff_t first, ptrdiff_t second) {
-                                             EXPECT_EQ(first, 0);
-                                             EXPECT_EQ(second, 0);
-                                             ++calls;
-                                         });
+    detail::forEachLayoutOffsetPairRunRange(
+        layout, layout, std::vector<size_t>{0}, SIZE_MAX - 2, SIZE_MAX,
+        [&](const detail::OffsetPairRun& run) {
+            run.forEach([&](size_t index, ptrdiff_t first, ptrdiff_t second) {
+                EXPECT_EQ(index, SIZE_MAX - 2 + calls);
+                EXPECT_EQ(first, 0);
+                EXPECT_EQ(second, 0);
+                ++calls;
+            });
+        });
     EXPECT_EQ(calls, 2);
-    EXPECT_THROW(detail::forEachLayoutOffsetPairRange(layout, layout, std::vector<size_t>{1}, 0, 0,
-                                                      [](size_t, ptrdiff_t, ptrdiff_t) {}),
+    EXPECT_THROW(detail::forEachLayoutOffsetPairRunRange(layout, layout, std::vector<size_t>{1}, 0,
+                                                         0, [](const detail::OffsetPairRun&) {}),
                  std::runtime_error);
 }
 

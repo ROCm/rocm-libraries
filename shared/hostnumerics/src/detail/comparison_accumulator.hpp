@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <type_traits>
 
 #include "comparison_common.hpp"
 #include "comparison_metrics.hpp"
+#include "comparison_value.hpp"
 
 namespace roc::hostnumerics::detail {
 // Whether long double can square and sum any finite binary64 magnitude without overflow or
@@ -112,35 +114,41 @@ class ComparisonAccumulator {
                      double observed, double expected,
                      const ExactRealEvidence* exactEvidence = nullptr);
 
-    void observeNorm(double observed, double expected) {
-        ++m_result.compared;
-        // A finite difference implies finite operands, which extended long double can square.
-        const double difference = std::abs(observed - expected);
-        if (SquareSum::fitsDirectly(difference) &&
-            (longDoubleSquaresBinary64 || (SquareSum::fitsDirectly(std::abs(observed)) &&
-                                           SquareSum::fitsDirectly(std::abs(expected))))) {
-            m_observedNorm.addDirect(std::abs(observed));
-            m_expectedNorm.addDirect(std::abs(expected));
-            m_differenceNorm.addDirect(difference);
-            return;
-        }
-        if (!std::isfinite(observed) || !std::isfinite(expected)) {
-            m_sawNonFinite = true;
-            const bool matchedNaNs =
-                m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
-            if (observed != expected && !matchedNaNs) m_differenceNorm.setInfinite();
-            return;
-        }
-        // With extended long double, only a difference beyond the range of double reaches here.
-        // It is handled inline because a call in the norm-only loop, even on this rare path,
-        // stops the compiler from keeping the loop's pointers and counter in registers.
-        if constexpr (longDoubleSquaresBinary64) {
-            m_observedNorm.addDirect(std::abs(observed));
-            m_expectedNorm.addDirect(std::abs(expected));
-            m_differenceNorm.add({std::abs(static_cast<long double>(observed) - expected), 0});
-        } else {
-            accumulateRealNormsOutOfRange(observed, expected, std::abs(observed),
-                                          std::abs(expected), difference);
+    template <typename Tag>
+    void observeNorms(OffsetPairRun run, std::span<const std::byte> observedStorage,
+                      std::span<const std::byte> expectedStorage) {
+        m_result.compared += run.count;
+        for (size_t i = 0; i < run.count; ++i) {
+            const double observed = loadComparisonScalar<Tag>(observedStorage, run.first[i]);
+            const double expected = loadComparisonScalar<Tag>(expectedStorage, run.second[i]);
+            // A finite difference implies finite operands, which extended long double can square.
+            const double difference = std::abs(observed - expected);
+            if (SquareSum::fitsDirectly(difference) &&
+                (longDoubleSquaresBinary64 || (SquareSum::fitsDirectly(std::abs(observed)) &&
+                                               SquareSum::fitsDirectly(std::abs(expected))))) {
+                m_observedNorm.addDirect(std::abs(observed));
+                m_expectedNorm.addDirect(std::abs(expected));
+                m_differenceNorm.addDirect(difference);
+                continue;
+            }
+            if (!std::isfinite(observed) || !std::isfinite(expected)) {
+                m_sawNonFinite = true;
+                const bool matchedNaNs =
+                    m_options.equalNaNs && std::isnan(observed) && std::isnan(expected);
+                if (observed != expected && !matchedNaNs) m_differenceNorm.setInfinite();
+                continue;
+            }
+            // With extended long double, only a difference beyond the range of double reaches here.
+            // It is handled inline because a call in the norm-only loop, even on this rare path,
+            // stops the compiler from keeping the loop's pointers and counter in registers.
+            if constexpr (longDoubleSquaresBinary64) {
+                m_observedNorm.addDirect(std::abs(observed));
+                m_expectedNorm.addDirect(std::abs(expected));
+                m_differenceNorm.add({std::abs(static_cast<long double>(observed) - expected), 0});
+            } else {
+                accumulateRealNormsOutOfRange(observed, expected, std::abs(observed),
+                                              std::abs(expected), difference);
+            }
         }
     }
 

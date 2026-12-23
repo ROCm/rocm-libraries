@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -221,8 +222,8 @@ ComponentResult compareComplexMagnitude(const ComparisonValue& observed,
                                         std::optional<double> realDifference = std::nullopt);
 
 template <typename Function>
-void forEachSelectedOffsetPair(const Layout& observedLayout, const Layout& expectedLayout,
-                               const ComparisonInvocation& invocation, Function&& function) {
+void forEachSelectedRun(const Layout& observedLayout, const Layout& expectedLayout,
+                        const ComparisonInvocation& invocation, Function&& function) {
     if (observedLayout.shape() != expectedLayout.shape())
         throw std::runtime_error("Comparison offset traversal shape mismatch.");
     const Shape& shape = observedLayout.shape();
@@ -230,15 +231,17 @@ void forEachSelectedOffsetPair(const Layout& observedLayout, const Layout& expec
     if (count == 0) return;
     if (invocation.firstContiguousIndex) {
         const size_t first = *invocation.firstContiguousIndex;
-        forEachLayoutOffsetPairRange(observedLayout, expectedLayout, invocation.indicesOrder, first,
-                                     first + count, std::forward<Function>(function));
+        forEachLayoutOffsetPairRunRange(observedLayout, expectedLayout, invocation.indicesOrder,
+                                        first, first + count, std::forward<Function>(function));
         return;
     }
-    forEachBoundCoordinate(shape, invocation,
-                           [&](size_t index, std::span<const size_t> coordinates) {
-                               function(index, preparedElementOffset(observedLayout, coordinates),
-                                        preparedElementOffset(expectedLayout, coordinates));
-                           });
+    forEachBoundCoordinate(
+        shape, invocation, [&](size_t index, std::span<const size_t> coordinates) {
+            function(OffsetPairRun{index,
+                                   {preparedElementOffset(observedLayout, coordinates), 0},
+                                   {preparedElementOffset(expectedLayout, coordinates), 0},
+                                   1});
+        });
 }
 
 }  // namespace detail
