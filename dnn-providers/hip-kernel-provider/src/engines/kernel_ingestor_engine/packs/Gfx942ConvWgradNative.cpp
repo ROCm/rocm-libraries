@@ -1152,35 +1152,17 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     return keep;
 }
 
-std::optional<native::WgradMatch> nativeMatch(const MatchContext& context,
-                                              const KernelDefinition& kernel)
-{
-    const auto matched = matchProblem(context);
-    auto plan = matched ? nativeKernelPlan(*matched, kernel) : std::nullopt;
-    if(!plan)
-    {
-        return std::nullopt;
-    }
-    AotPrepared scratch;
-    return native::WgradMatch{
-        native::WgradBinding{matched->binding.dy, matched->binding.x, matched->binding.dw},
-        std::move(*plan),
-        preparedOf(kernel, scratch).native->grouped};
-}
-
-bool nativeBindingsMatch(const BoundTokens& bound, const native::WgradBinding& binding)
-{
-    return tryGetBoundInt(bound, X_TOKEN) == std::optional<int64_t>(binding.x)
-           && tryGetBoundInt(bound, DY_TOKEN) == std::optional<int64_t>(binding.dy)
-           && tryGetBoundInt(bound, DW_TOKEN) == std::optional<int64_t>(binding.dw);
-}
-
 /// The native packs' dispatch symbols (the bundle's gfx942_conv_wgrad_aot_nchw_*.udd.json)
 /// and their handlers.
 void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
 {
     static const native::NativeWgradEngine s_engine{
-        ENGINE_NAME, "gfx942_conv_wgrad", &nativeMatch, &nativeBindingsMatch};
+        ENGINE_NAME,
+        "gfx942_conv_wgrad",
+        &native::matchWgrad<&matchProblem, &nativeKernelPlan, &preparedOf>,
+        DY_TOKEN,
+        X_TOKEN,
+        DW_TOKEN};
     static const compilation::KpackKernelLoader s_loader(gfx942ConvWgradAotKpackModuleCache());
     static const native::WgradDispatchHandlers s_handlers(s_engine, s_loader);
     s_handlers.registerSymbols(scope, "hipkernel.gfx942_conv_wgrad_aot");

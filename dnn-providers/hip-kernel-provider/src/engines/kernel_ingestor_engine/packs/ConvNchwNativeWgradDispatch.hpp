@@ -68,13 +68,55 @@ struct NativeWgradEngine
     /// What a failed HIP call names (conv_aot::checkHip).
     std::string_view hipContext;
     /// The plan of native @p kernel on the graph of @p context, or nullopt when the
-    /// engine's graph contract or the plan refuses it.
+    /// engine's graph contract or the plan refuses it (matchWgrad, below).
     std::optional<WgradMatch> (*match)(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                                        const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+    /// The engine's graph-matcher tokens that bind the dY, X and dW uids.
+    std::string_view dyToken;
+    std::string_view xToken;
+    std::string_view dwToken;
+
     /// Whether @p bound holds the engine's graph-matcher bindings of @p binding.
-    bool (*bindingsMatch)(const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
-                          const WgradBinding& binding);
+    bool bindingsMatch(const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+                       const WgradBinding& binding) const
+    {
+        using hipdnn_plugin_sdk::ingestor::tryGetBoundInt;
+        return tryGetBoundInt(bound, dyToken) == std::optional<int64_t>(binding.dy)
+               && tryGetBoundInt(bound, xToken) == std::optional<int64_t>(binding.x)
+               && tryGetBoundInt(bound, dwToken) == std::optional<int64_t>(binding.dw);
+    }
 };
+
+namespace detail
+{
+
+/// The scratch type of an engine's `preparedOf(kernel, scratch)` (unevaluated only).
+template <typename TPrepared>
+TPrepared preparedScratchOf(
+    const TPrepared& (*)(const hipdnn_plugin_sdk::ingestor::KernelDefinition&, TPrepared&));
+
+} // namespace detail
+
+/// NativeWgradEngine::match of an engine, from its own pieces: @p MatchProblem (the graph
+/// matcher: MatchContext -> an optional matched problem whose `binding` holds the dY, X
+/// and dW uids), @p KernelPlan ((matched problem, kernel) -> the kernel's optional
+/// WgradPlan, nullopt for every non-native kernel) and @p PreparedOf ((kernel, scratch) ->
+/// the kernel's prepared metadata, whose `native` instance is set for a native kernel).
+template <auto MatchProblem, auto KernelPlan, auto PreparedOf>
+std::optional<WgradMatch> matchWgrad(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                                     const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    const auto matched = MatchProblem(context);
+    auto plan = matched ? KernelPlan(*matched, kernel) : std::nullopt;
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    decltype(detail::preparedScratchOf(PreparedOf)) scratch;
+    return WgradMatch{WgradBinding{matched->binding.dy, matched->binding.x, matched->binding.dw},
+                      std::move(*plan),
+                      PreparedOf(kernel, scratch).native->grouped};
+}
 
 /// Whether @p kernel's metadata names a native-NCHW instance (make_conv_nchw_native_kdp.py):
 /// layout NCHW, direct_variant "none" and kernel_family 2, which no NHWC instance of the
@@ -238,6 +280,9 @@ private:
 class WgradDispatchHandler : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>
 {
 public:
+    /// Keeps references to @p engine and @p loader: both must outlive the handler (the
+    /// dispatch registry keeps the handler for the process, so both engines pass function
+    /// statics; never a temporary).
     WgradDispatchHandler(const NativeWgradEngine& engine,
                          const compilation::KpackKernelLoader& loader,
                          std::set<std::string> launchNames)
@@ -423,6 +468,7 @@ private:
 class WgradDispatchHandlers
 {
 public:
+    /// @p engine and @p loader must outlive the handlers (WgradDispatchHandler).
     WgradDispatchHandlers(const NativeWgradEngine& engine,
                           const compilation::KpackKernelLoader& loader)
         : _single(engine, loader, {})

@@ -308,6 +308,25 @@ TEST(TestGfx942ConvWgradAotNativeNchw, AChannelsFirstGraphIsServedByTheNativeKer
     expectReachesCodeLoading(handlerOf(SINGLE_DISPATCH), fixture, *bound, kernel);
 }
 
+// The handlers launch only the graph matcher's own dY / X / dW bindings
+// (NativeWgradEngine::bindingsMatch over the engine's uid tokens): each of them bound to
+// another uid is refused before any code loads.
+TEST(TestGfx942ConvWgradAotNativeNchw, PrepareRefusesBindingsOtherThanTheGraphMatchers)
+{
+    const auto kernel
+        = nativeKernel(SINGLE, "test_gfx942_conv_wgrad_native_bindings.kpack", SINGLE_LAUNCHES, 1);
+    const auto fixture = fixtureOf(singleShape());
+    const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    expectReachesCodeLoading(handlerOf(SINGLE_DISPATCH), fixture, *bound, kernel);
+    expectBindingRefusals(
+        handlerOf(SINGLE_DISPATCH),
+        fixture,
+        *bound,
+        kernel,
+        {"gfx942_conv_wgrad.dy.uid", "gfx942_conv_wgrad.x.uid", "gfx942_conv_wgrad.dw.uid"});
+}
+
 // An NHWC graph, or one mixing layouts, is not offered the native kernel (the engine's
 // NHWC kernels, with transposes for its NCHW operands, still serve the graph itself). A
 // depthwise filter [K, 1, R, R] is the same bytes in both layouts, so its NHWC strides
