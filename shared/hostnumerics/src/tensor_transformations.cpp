@@ -70,7 +70,7 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, detail::Stride
             const auto code = detail::preparedReadCode<SourceTag>(sourceStorage, source[i]);
             Intermediate value;
             if constexpr (UseFloat16Lookup)
-                value = detail::convertNativeScalar<Intermediate>(float16Values[code], options);
+                value = float16Values[code];
             else
                 value = detail::decodeScalarCode<SourceTag, Intermediate>(code, options);
             detail::preparedWriteCode<DestinationTag>(
@@ -79,6 +79,10 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, detail::Stride
         }
     };
 
+    // All floating encodings except FP64 decode exactly to float, component by component.
+    using Component =
+        std::conditional_t<scalarComponentType(SourceTag::type) == ScalarType::Float64, double,
+                           float>;
     constexpr ScalarCategory sourceCategory = scalarTypeInfo(SourceTag::type).category;
     if constexpr (sourceCategory == ScalarCategory::Boolean ||
                   sourceCategory == ScalarCategory::UnsignedInteger)
@@ -86,9 +90,9 @@ void copyConvertedRange(std::span<const std::byte> sourceStorage, detail::Stride
     else if constexpr (sourceCategory == ScalarCategory::SignedInteger)
         convert.template operator()<int64_t>();
     else if constexpr (sourceCategory == ScalarCategory::Complex)
-        convert.template operator()<std::complex<double>>();
+        convert.template operator()<std::complex<Component>>();
     else
-        convert.template operator()<double>();
+        convert.template operator()<Component>();
 }
 
 CopyConvertedRangeFunction copyConvertedRangeFunction(ScalarType sourceType,
