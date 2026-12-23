@@ -29,6 +29,12 @@
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 
+/* Python _4WGQA_EXP2_FAST_REFUSAL: the 4-wave GQA builders name their kernels from
+ * the 2D spec but choose their exponential themselves (both emit exp2_fast), so a
+ * spec with the use_exp2_fast knob on would carry the "e2f" name token on a kernel
+ * the knob does not change. */
+#define FWG_EXP2_FAST_REFUSAL "the gfx942 4-wave GQA builders do not support use_exp2_fast"
+
 #define FWG_LOG2E 1.4426950408889634
 /* Query heads sharing the 128-row M-tile under the head-fold (tile geometry). */
 #define FWG_FOLD_HEADS 4
@@ -154,6 +160,11 @@ bool rocke_gfx942_attention_4warp_gqa_supports_spec(const rocke_attention_tiled_
                                                     char* reason,
                                                     size_t reason_cap)
 {
+    if(spec != NULL && spec->use_exp2_fast)
+    {
+        fwg_set_msg(reason, reason_cap, FWG_EXP2_FAST_REFUSAL);
+        return false;
+    }
     return fwg_supports_spec(spec, arch, true, reason, reason_cap);
 }
 
@@ -1400,6 +1411,11 @@ static rocke_kernel_def_t*
         return NULL;
     if(!rocke_require_tiled_attention_arch(b, arch))
         return NULL;
+    if(spec->use_exp2_fast)
+    {
+        fwg_fail(b, ROCKE_ERR_NOTIMPL, FWG_EXP2_FAST_REFUSAL);
+        return NULL;
+    }
     if(spec->emit_lse)
     {
         /* This body has no LSE store; refuse rather than build a kernel that

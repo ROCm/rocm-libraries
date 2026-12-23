@@ -181,6 +181,13 @@ def _selector_problems():
         biases=("none", "softcap"),
         extras=({"waves_per_eu": 2}, {"target_ctas": 16, "num_cus": 304}),
     )
+    # Non-default masks: the bands the exp2_fast selector refuses.
+    yield from _grid(
+        heads=((32, 8), (64, 8)),
+        seqlens=(1, 512, 2048),
+        biases=("none",),
+        extras=({"causal_top_left": True}, {"right_bound": 1}),
+    )
 
 
 def test_selector_keys_cover_every_public_selector(engine):
@@ -481,6 +488,192 @@ def test_gfx942_spec_matches_python(engine):
         if diff:
             bad.append(f"{diff}: {p}")
     assert not bad, f"{len(bad)} spec mismatches, first ones:\n" + "\n".join(bad[:10])
+
+
+def _gfx942_exp2_fast_problems():
+    """Production-shaped gfx942 problems over the bodies ``use_exp2_fast`` decides on:
+    every head size, block size, group size, length, batch, window and sinks cell the
+    adopted bodies sit in, plus the cells beside them (another group size, block size
+    or feature), with and without softcap."""
+    for (
+        dtype,
+        hs,
+        bs,
+        (nq, nkv),
+        ns,
+        q,
+        sw,
+        sinks,
+        bias,
+    ) in itertools.product(
+        ("bf16", "fp16"),
+        (64, 128, 256),
+        (16, 32, 64),
+        (
+            (64, 8),
+            (32, 8),
+            (32, 4),
+            (16, 2),
+            (32, 32),
+            (40, 40),
+            (128, 8),
+            (28, 4),
+            (8, 1),
+        ),
+        (1, 4, 16),
+        (1, 256, 512, 768, 1024, 4096),
+        (0, 128),
+        (False, True),
+        ("none", "softcap"),
+    ):
+        yield _problem(
+            dtype=dtype,
+            head_size=hs,
+            block_size=bs,
+            num_query_heads=nq,
+            num_kv_heads=nkv,
+            num_seqs=ns,
+            total_q=q * ns,
+            max_seqlen_q=q,
+            max_seqlen_k=max(q, 512),
+            sliding_window=sw,
+            use_sinks=sinks,
+            num_cus=304,
+            num_kv_blocks=ns * -(-max(q, 512) // bs) + 8,
+            **_BIAS[bias],
+        )
+
+
+def test_gfx942_exp2_fast_selector_matches_python(engine):
+    """The native gfx942 body table takes the same decision as Python's on every
+    cell of the grid, and the grid reaches every (body, group size) the table lists
+    (three group sizes of a body listed for every group size) and both outcomes.
+
+    A cell the grid never reaches would leave a hand-copied row of the C table
+    unchecked, so a row that drifted there could not fail this test."""
+    arch = "gfx942"
+    bad = []
+    reached = {}
+    decisions = set()
+    for p in _gfx942_exp2_fast_problems():
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
+        want = au._enable_2d_exp2_fast(p, arch)
+        decisions.add(want)
+        if got["enable_2d_exp2_fast"] != want:
+            bad.append(f"cpp={got['enable_2d_exp2_fast']!r} py={want!r} {p}")
+        if want:
+            reached.setdefault(au._gfx942_2d_body(p, arch), set()).add(
+                p.num_queries_per_kv
+            )
+    assert not bad, f"{len(bad)} selector mismatches, first ones:\n" + "\n".join(
+        bad[:10]
+    )
+    assert decisions == {False, True}
+    assert set(reached) == set(au._GFX942_2D_EXP2_FAST_BODIES)
+    unreached = []
+    for body, groups in au._GFX942_2D_EXP2_FAST_BODIES.items():
+        if groups is None:
+            if len(reached[body]) < 3:
+                unreached.append(f"{body}: every group size, reached {reached[body]}")
+        elif not set(groups) <= reached[body]:
+            unreached.append(f"{body}: lists {groups}, reached {reached[body]}")
+    assert not unreached, "the grid misses table cells:\n" + "\n".join(unreached)
+
+
+@pytest.mark.parametrize("pin", (None, 1, 2, 3, 4))
+def test_gfx942_exp2_fast_wpe_pin_matches_python(engine, pin):
+    """A waves-per-EU pin other than the measured value keeps the knob off in both
+    engines (the selector and the built spec); a pin equal to it changes nothing."""
+    arch = "gfx942"
+    seen_on = 0
+    for dtype, hs, bs, heads, q, sinks in (
+        ("bf16", 128, 64, (32, 8), 512, False),
+        ("fp16", 128, 64, (32, 8), 512, False),
+        ("fp16", 64, 16, (32, 4), 1024, False),
+        ("bf16", 64, 16, (64, 8), 1024, True),
+    ):
+        p = _problem(
+            dtype=dtype,
+            head_size=hs,
+            block_size=bs,
+            num_query_heads=heads[0],
+            num_kv_heads=heads[1],
+            num_seqs=1,
+            total_q=q,
+            max_seqlen_q=q,
+            max_seqlen_k=q,
+            use_sinks=sinks,
+            num_cus=304,
+            num_kv_blocks=q // bs + 8,
+            waves_per_eu=pin,
+        )
+        want = au._enable_2d_exp2_fast(p, arch)
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
+        assert got["enable_2d_exp2_fast"] == want, p
+        assert want == (pin in (None, 2)), p
+        spec = engine.gfx942_attn_tiled_spec_from_problem(asdict(p), arch)
+        assert spec["use_exp2_fast"] == want, p
+        seen_on += want
+    assert seen_on == (4 if pin in (None, 2) else 0)
+
+
+@pytest.mark.parametrize("backend", (None, "llvm", "hipcc"))
+def test_gfx942_exp2_fast_compile_backend_matches_python(engine, backend):
+    """An explicit hipcc backend pin keeps the knob off in both engines' selectors;
+    llvm and no pin change nothing."""
+    arch = "gfx942"
+    seen_on = 0
+    for dtype, hs, bs, heads, q, sinks in (
+        ("bf16", 128, 64, (32, 8), 512, False),
+        ("fp16", 128, 64, (32, 8), 512, False),
+        ("fp16", 64, 16, (32, 4), 1024, False),
+        ("bf16", 64, 16, (64, 8), 1024, True),
+    ):
+        p = _problem(
+            dtype=dtype,
+            head_size=hs,
+            block_size=bs,
+            num_query_heads=heads[0],
+            num_kv_heads=heads[1],
+            num_seqs=1,
+            total_q=q,
+            max_seqlen_q=q,
+            max_seqlen_k=q,
+            use_sinks=sinks,
+            num_cus=304,
+            num_kv_blocks=q // bs + 8,
+            compile_backend=backend,
+        )
+        want = au._enable_2d_exp2_fast(p, arch)
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
+        assert got["enable_2d_exp2_fast"] == want, p
+        assert want == (backend != "hipcc"), p
+        seen_on += want
+    assert seen_on == (0 if backend == "hipcc" else 4)
+
+
+def test_gfx942_spec_matches_python_on_exp2_fast_bodies(engine):
+    arch = "gfx942"
+    bad = []
+    knob_on = 0
+    for p in _gfx942_exp2_fast_problems():
+        if au._gfx942_4warp_fast(p, arch) or p.select_path(arch) != "2d":
+            continue  # the 4-wave GQA builder has its own spec; 3D is another spec
+        py, py_err = _outcome(au._tiled_spec_from_problem, p, arch)
+        cpp, cpp_err = _outcome(
+            engine.gfx942_attn_tiled_spec_from_problem, asdict(p), arch
+        )
+        if py_err or cpp_err:
+            if py_err != cpp_err:
+                bad.append(f"raises {py_err} in Python, {cpp_err} in C++: {p}")
+            continue
+        py = asdict(py)
+        knob_on += py["use_exp2_fast"]
+        diff = _diff(py, cpp, set(py) & set(cpp))
+        if diff:
+            bad.append(f"{diff}: {p}")
+    assert not bad, f"{len(bad)} spec mismatches, first ones:\n" + "\n".join(bad[:10])
+    assert knob_on, "no cell resolved the knob on"
 
 
 # Python tiled-3D spec fields the C++ 3D spec has no slot for, per arch.

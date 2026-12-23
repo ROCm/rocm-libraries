@@ -399,8 +399,9 @@ mode. The missing selector and precision contract are described in §2.5.
   (non-transcendental ops) and reduce2d accept f64 with `vec=2`
   ([SUPPORT_MATRIX](../../python/rocke/instances/SUPPORT_MATRIX.md)).
   `exp2`, `log2`, `sqrt`, `rsqrt`, `rcp_fast`, `fma`, `fmax3`, `fmin3`, and
-  `vector_fma` reject f64 in both lowerings. `exp2_fast` rejects f64 in the
-  LLVM lowering and has no HIP lowering for any dtype. `tanh` accepts only
+  `vector_fma` reject f64 in both lowerings. `exp2_fast` takes f32 only in the
+  LLVM lowering and lowers to `__builtin_amdgcn_exp2f` in the HIP lowering
+  (fp16/bf16 promoted through f32, f64 rejected). `tanh` accepts only
   f32: the builder rejects any other operand type. `cvt_f32_to_f64` (exact)
   and `cvt_f64_to_f32` (round to nearest even) are the only conversions;
   `cast_to_f32` / `cast_f32_to` refuse f64, and there are no direct f16/bf16

@@ -1138,6 +1138,65 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(57, s);
         s->use_v_hbm_direct = true;
         break;
+
+    /* --- idx61-74: use_exp2_fast on. Each row is an existing config with the knob
+     * on (the Python emitter's _EXP2_FAST_BASES, in the same order). */
+    case 61: /* 16x16, plain */
+        make_spec(36, s);
+        s->use_exp2_fast = true;
+        break;
+    case 62: /* 16x16, register-P */
+        make_spec(7, s);
+        s->use_exp2_fast = true;
+        break;
+    case 63: /* non-transposed 32x32, LSE */
+        make_spec(15, s);
+        s->use_exp2_fast = true;
+        break;
+    case 64: /* transposed 32x32 */
+        make_spec(5, s);
+        s->use_exp2_fast = true;
+        break;
+    case 65: /* transposed, conflict-free V store */
+        make_spec(18, s);
+        s->use_exp2_fast = true;
+        break;
+    case 66: /* fp16 K ring */
+        make_spec(27, s);
+        s->use_exp2_fast = true;
+        break;
+    case 67: /* bf16 K ring, mask limit */
+        make_spec(28, s);
+        s->use_exp2_fast = true;
+        break;
+    case 68: /* 16x16, sinks, sliding window */
+        make_spec(0, s);
+        s->use_exp2_fast = true;
+        break;
+    case 69: /* fp16, sinks, softcap */
+        make_spec(1, s);
+        s->use_exp2_fast = true;
+        break;
+    case 70: /* transposed, sinks, ALiBi, QQ bias, sliding window */
+        make_spec(23, s);
+        s->use_exp2_fast = true;
+        break;
+    case 71: /* fp16 transposed, softcap, ALiBi */
+        make_spec(24, s);
+        s->use_exp2_fast = true;
+        break;
+    case 72: /* transposed, LSE */
+        make_spec(13, s);
+        s->use_exp2_fast = true;
+        break;
+    case 73: /* causal mask phase split, conflict-free V store */
+        make_spec(31, s);
+        s->use_exp2_fast = true;
+        break;
+    case 74: /* narrow, mask phase split, softcap, sinks */
+        make_spec(32, s);
+        s->use_exp2_fast = true;
+        break;
     default:
         return -1;
     }

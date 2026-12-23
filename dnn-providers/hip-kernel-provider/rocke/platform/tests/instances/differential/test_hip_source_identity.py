@@ -84,7 +84,6 @@ import run_diff
 # check cannot pass by both refusing everything alike. A listed family that
 # starts to lower a kernel fails until it is removed here.
 FAMILIES_WITHOUT_HIP_LOWERING = {
-    "attention_strided_kv": "math.exp2_fast",
     "buffer_atomic_fadd": "tile.buffer_atomic_fadd_f32",
     "coalesced_loader_async": "tile.global_load_async_to_lds",
     "conv_dgrad_patch_wmma": "tile.tensor_load_to_lds",
@@ -99,12 +98,6 @@ FAMILIES_WITHOUT_HIP_LOWERING = {
     "conv_fwd_small_wmma": "tile.tensor_load_to_lds",
     "conv_winograd_fused_1d_wmma": "tile.global_load_async_to_lds; s_waitcnt where "
     "a target has split wait counters",
-    "gfx1151_wmma_fmha_decode": "math.exp2_fast; the bf16 WMMA atoms",
-    "gfx1151_wmma_fmha_fwd_v2": "math.exp2_fast; the bf16 WMMA atoms",
-    "gfx942_attention_4warp_gqa": "math.exp2_fast",
-    "gfx942_attention_tiled_3d": "math.exp2_fast; tile.readlane",
-    "gfx950_attention_tiled_3d": "math.exp2_fast; tile.readlane",
-    "gfx950_gdn_decode": "math.exp2_fast",
     "xf32_bf16x3_mma": "the emulated XF32 atoms, which only the LLVM path expands",
 }
 

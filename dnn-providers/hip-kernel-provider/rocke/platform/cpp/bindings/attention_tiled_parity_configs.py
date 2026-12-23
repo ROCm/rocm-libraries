@@ -301,78 +301,6 @@ GFX942_ATTENTION_TILED_2D = [
         "use_i64_kv_addr": True,
     },
     {
-        "head_size": 128,
-        "block_size": 32,
-        "num_query_heads": 8,
-        "num_kv_heads": 1,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 2,
-        "block_m_per_warp": 32,
-        "tile_size": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_single_buffer": False,
-        "use_q_direct_global": True,
-    },
-    {
-        "head_size": 128,
-        "block_size": 32,
-        "num_query_heads": 8,
-        "num_kv_heads": 1,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 2,
-        "block_m_per_warp": 32,
-        "tile_size": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_single_buffer": False,
-        "use_k_hbm_direct": True,
-    },
-    {
-        "head_size": 64,
-        "block_size": 32,
-        "num_query_heads": 32,
-        "num_kv_heads": 8,
-        "dtype": "fp16",
-        "use_sinks": True,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 4,
-        "block_m_per_warp": 32,
-        "tile_size": 64,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_hbm_direct": True,
-    },
-    {
-        "head_size": 128,
-        "block_size": 64,
-        "num_query_heads": 32,
-        "num_kv_heads": 8,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_seqs": 1,
-        "num_warps": 2,
-        "waves_per_eu": 2,
-        "tile_size": 64,
-        "block_m_per_warp": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_transposed_scalar_state": True,
-        "use_transposed_mask_once": True,
-        "use_k_single_buffer": True,
-        "kv_cache_policy": "all",
-        "use_k_hbm_direct": True,
-    },
-    {
         "head_size": 64,
         "block_size": 64,
         "num_query_heads": 32,
@@ -3294,6 +3222,83 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx56-59: Q read from global memory, K read from global memory, four warps with
+# sinks and K from global memory, and a one-slot K stub with K from global memory.
+GFX942_ATTENTION_TILED_2D += [
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_q_direct_global": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 64,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "fp16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 4,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_k_hbm_direct": True,
+    },
+]
+
 # idx60: K and V both read from global memory, so neither takes page copies.
 GFX942_ATTENTION_TILED_2D += [
     {
@@ -3314,6 +3319,14 @@ GFX942_ATTENTION_TILED_2D += [
         "use_k_hbm_direct": True,
         "use_v_hbm_direct": True,
     },
+]
+
+# idx61-74: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
+# the same order. This stays the last GFX942_ATTENTION_TILED_2D block: the bases are
+# looked up by emitter index.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
+    for _base in (36, 7, 15, 5, 18, 27, 28, 0, 1, 23, 24, 13, 31, 32)
 ]
 
 
@@ -4033,6 +4046,12 @@ GFX950_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx124-140: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
+# the same order.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
+    for _base in (0, 29, 83, 38, 43, 48, 55, 53, 85, 78, 15, 109, 94, 64, 62, 60, 67)
+]
 
 GFX942_ATTENTION_TILED_3D += [
     {

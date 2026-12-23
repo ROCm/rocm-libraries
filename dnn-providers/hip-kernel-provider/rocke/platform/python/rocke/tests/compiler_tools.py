@@ -13,8 +13,11 @@ skips everywhere looks green and checks nothing.
 
 from __future__ import annotations
 
+import functools
 import os
+import re
 import shutil
+import subprocess
 import unittest
 from typing import NoReturn
 
@@ -57,13 +60,71 @@ def require_hsaco_tools() -> None:
         )
 
 
+# What clang prints, one ``error:`` line each, when the host has no HIP installation to supply the
+# headers: a HIP header that is not found (``fatal error: 'hip/hip_runtime.h' file not found``), or
+# no ROCm / HIP runtime directory at all (``cannot find HIP runtime``, ``cannot find ROCm ...``).
+# A header outside ``hip/`` that is not found (``stddef.h``) is a broken host toolchain, not a
+# missing HIP installation.
+_MISSING_HIP_INSTALLATION = re.compile(
+    r"'?hip/[^'\s]+'? file not found|cannot find HIP runtime|cannot find ROCm"
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _hip_headers_error(amdclang: str) -> str:
+    """Why ``amdclang`` cannot preprocess the includes the HIP lowering emits
+    (``<hip/hip_runtime.h>``, ``<hip/hip_fp16.h>``), or the empty string when it
+    can.
+
+    The probe is host-side preprocessing only (``--offload-host-only -E``): it names
+    no GPU target, so it says nothing about which arches the compiler can build for
+    and cannot fail a test of one arch because of another. A failure whose every
+    ``error:`` line shows a missing HIP installation (a HIP header that is not
+    found, no HIP or ROCm directory) returns those lines, joined with ``"; "`` (not
+    clang's trailing ``N errors generated.``), for the caller to skip or fail on.
+    Any other failure (a compiler that crashes or rejects the headers, a host
+    header such as ``stddef.h`` that is not found, a missing-HIP line beside any
+    other error line, or no ``error:`` line at all) is not a missing prerequisite
+    and raises ``RuntimeError`` with the full stderr, in every environment."""
+    probe = subprocess.run(
+        [amdclang, "-x", "hip", "--offload-host-only", "-E", "-"],
+        input="#include <hip/hip_runtime.h>\n#include <hip/hip_fp16.h>\n",
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if probe.returncode == 0:
+        return ""
+    stderr = probe.stderr.strip()
+    error_lines = [line.strip() for line in stderr.splitlines() if "error:" in line]
+    if error_lines and all(
+        _MISSING_HIP_INSTALLATION.search(line) for line in error_lines
+    ):
+        return "; ".join(error_lines)
+    raise RuntimeError(
+        f"{amdclang} exited with status {probe.returncode} preprocessing the HIP "
+        f"headers, and not because a HIP installation is missing:\n"
+        f"{stderr or '(no output)'}"
+    )
+
+
 def require_hip_compiler() -> None:
     """Skip the running test (see :func:`require_tools_or_skip`) unless
     ``amdclang++``, which ``rocke.helpers.compile.compile_kernel_via_hip`` runs, is
-    on PATH. A case whose subject is the HIP compile route calls it before it
-    compiles; a case that only checks a kernel compiles through COMGR instead,
-    which every test environment has."""
-    if shutil.which("amdclang++") is None:
+    on PATH and finds the HIP headers the lowered source includes. A case whose
+    subject is the HIP compile route calls it before it compiles; a case that only
+    checks a kernel compiles through COMGR instead, which every test environment
+    has. Once both are there a compile failure is the test's to report. The header
+    probe names no GPU target, so the helper serves every arch's HIP cases alike; a
+    probe that fails for a reason other than a missing HIP installation raises
+    ``RuntimeError`` (see :func:`_hip_headers_error`) instead of skipping."""
+    amdclang = shutil.which("amdclang++")
+    if amdclang is None:
         require_tools_or_skip(
             "amdclang++ is not on PATH (compile_kernel_via_hip runs it)"
+        )
+    error = _hip_headers_error(amdclang)
+    if error:
+        require_tools_or_skip(
+            f"amdclang++ cannot find the HIP headers the lowered source includes: {error}"
         )

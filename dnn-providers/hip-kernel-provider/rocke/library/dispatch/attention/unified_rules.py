@@ -47,6 +47,7 @@ from .axes import (
 )
 from .common import (
     ATTENTION_ABI_VERSION,
+    DEFAULT_OFF_KERNEL_OPTIONS,
     DEFAULT_OFF_REDUCE_OPTIONS,
     AttentionRequest,
     AttentionTuningSpec,
@@ -373,7 +374,12 @@ class UnifiedSpace(WavesPerEuSpace):
             "kernel": {
                 name: value
                 for name, value in _declared_defaults(type(kernel.kernel_spec))
-                if name not in recorded and name not in _LSE_OUTPUT_FIELDS
+                if name not in recorded
+                and name not in _LSE_OUTPUT_FIELDS
+                and not (
+                    name in DEFAULT_OFF_KERNEL_OPTIONS.get(self.arch, ())
+                    and value is False
+                )
             },
             "reduce": (
                 None
