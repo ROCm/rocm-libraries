@@ -50,6 +50,7 @@
 #include <Tensile/Debug.hpp>
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/Predicates.hpp>
+#include <Tensile/ContractionSolution.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <Tensile/UtilsOrigami.hpp>
 
@@ -370,7 +371,7 @@ namespace TensileLite
             const bool debug = Debug::Instance().printPropertyEvaluation();
             const bool uso   = problem.getParams().uniformSummationOrder() != 0;
 
-            ResidualTerms const* residual = debug || uso ? nullptr : residualTerms();
+            ResidualTerms const* residual = debug ? nullptr : residualTerms();
             auto termsOf = [residual](size_t position) -> std::vector<Term const*> const* {
                 return residual && residual->reduced[position] ? &residual->terms[position]
                                                                : nullptr;
@@ -380,6 +381,11 @@ namespace TensileLite
             // nullptr for the whole predicate.
             auto matches = [&](std::shared_ptr<MySolution> const& solution,
                                std::vector<Term const*> const*    terms = nullptr) {
+                // The check reads the same solution, problem and device throughout;
+                // with property printing on it resolves each launch afresh.
+                std::optional<ClusteredSettingsScope> settingsScope;
+                if(!debug)
+                    settingsScope.emplace();
                 Task task(hardware, problem, *solution);
                 const bool hwMatch = (*(solution->hardwarePredicate))(hardware);
                 // With uniform summation order off, the filter stays
@@ -387,18 +393,19 @@ namespace TensileLite
                 // The extra conjuncts in
                 // softwarePredicate() (taskPredicate, StreamK dynamic queue) are
                 // real filters, so they stay behind the check.
-                const bool swMatch = uso ? softwarePredicate(SolutionLibrarySearchType::DEFAULT,
-                                                             task,
-                                                             hardware,
-                                                             *solution,
-                                                             problem)
-                                         : (terms ? std::all_of(terms->begin(),
-                                                                terms->end(),
-                                                                [&problem](Term const* term) {
-                                                                    return (*term)(problem);
-                                                                })
-                                                  : (*(solution->problemPredicate))(problem))
-                                               && solution->deviceScalarAlphaSupported(problem);
+                // The problem predicate, or the terms of it the row conjunction the
+                // problem matched on the way here leaves.
+                auto const problemMatches = [&] {
+                    return terms ? std::all_of(terms->begin(),
+                                               terms->end(),
+                                               [&problem](Term const* term) {
+                                                   return (*term)(problem);
+                                               })
+                                 : (*(solution->problemPredicate))(problem);
+                };
+                const bool swMatch
+                    = uso ? defaultSoftwarePredicate(task, hardware, *solution, problem, problemMatches)
+                          : problemMatches() && solution->deviceScalarAlphaSupported(problem);
                 const bool predicateMatch
                     = hwMatch && swMatch && clusterFitsBesideOtherWork(*solution, problem);
 

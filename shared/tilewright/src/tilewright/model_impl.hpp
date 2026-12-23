@@ -460,5 +460,31 @@ std::vector<Result> rank_keys(const Model& model,
                               const std::vector<double>* prior,
                               const LaunchModel* launch = nullptr);
 
+// Per key of `keys`, the sum of `prior`'s weighted terms (PriorFeature) of
+// its first config for `problem` on `usable` CUs, as a cascade computes it;
+// empty where the prior does not apply to the problem.
+std::vector<double> first_pass_terms(const FirstPassPrior& prior,
+                                     const std::vector<Config>& configs,
+                                     const PoolKeys& keys,
+                                     const Problem& problem,
+                                     std::size_t usable);
+
+// first_pass_terms with each key's sum formed from the pool's distinct values
+// alone, key by key; the cascade forms it once per pair and per side of keys
+// and must give the same bits.
+std::vector<double> first_pass_terms_per_key(const FirstPassPrior& prior,
+                                             const std::vector<Config>& configs,
+                                             const PoolKeys& keys,
+                                             const Problem& problem,
+                                             std::size_t usable);
+
+// The `width` of `candidates` (ascending, more than `width` > 0) that a
+// cascade keeps by the values `by` (one per candidate index) with the kernels
+// `k`: the largest, ties to the earlier candidate, -0 equal to +0; ascending.
+std::vector<std::size_t> cascade_keeps(const std::vector<float>& by,
+                                       const std::vector<std::size_t>& candidates,
+                                       std::size_t width,
+                                       const Kernels& k);
+
 }  // namespace detail
 }  // namespace tilewright

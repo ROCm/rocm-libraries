@@ -315,8 +315,11 @@ namespace TensileLite
      * When followsRule() holds for the kernel and the device, plan() hands
      * what it recorded of each kernel to resolveDefaultPersistentLaunch(), the
      * function resolvePersistentSettings() decides that launch with, and to
-     * the uniform-summation-order and workspace steps the two share; otherwise
-     * it calls resolvePersistentSettings(), as resolvedPlan() does.
+     * the uniform-summation-order and workspace steps the two share. A kernel
+     * of the spatial-cluster layout it plans under rule version 4 from what
+     * it recorded of the kernel, as resolveClusteredStreamKSettings()
+     * schedules it (clusterRulePlan()), on such a device. Otherwise it calls
+     * resolvePersistentSettings(), as resolvedPlan() does.
      */
     template <typename MySolution>
     class TilewrightLaunch : public tilewright::LaunchModel
@@ -399,6 +402,17 @@ namespace TensileLite
             m_kernels.reserve(m_solutions.size());
             for(auto const& solution : m_solutions)
                 m_kernels.push_back(kernelLaunch(*solution, m_ruleVersion));
+            m_clustered.assign(m_solutions.size(), 0);
+            for(size_t i = 0; i < m_solutions.size(); ++i)
+            {
+                auto cluster = clusterLaunch(*m_solutions[i], m_ruleVersion);
+                if(!cluster)
+                    continue;
+                if(m_clusters.empty())
+                    m_clusters.resize(m_solutions.size());
+                m_clusters[i]  = *cluster;
+                m_clustered[i] = 1;
+            }
         }
 
         std::string id() const override
@@ -560,16 +574,37 @@ namespace TensileLite
                        || (!device.streamKDP && !(scope && packedFreeIndices(scope->problem())))))
                     return rulePlan(kernel, device, problem, context, m_ruleVersion);
             }
+            else if(m_clustered[config.index])
+            {
+                DeviceLaunch const device
+                    = scope ? scopeDeviceLaunch(*scope) : deviceLaunch(hardware);
+                if(device.rule)
+                {
+                    auto const& launchProblem
+                        = launchProblemOf(scope,
+                                          problem,
+                                          context,
+                                          m_ruleVersion,
+                                          m_solutions[config.index]->problemType.computeType);
+                    if(auto const planned
+                       = clusterRulePlan(m_clusters[config.index], device, scope, launchProblem))
+                        return *planned;
+                }
+            }
             return resolvedPlan(config.index, scope, hardware, problem, context);
         }
 
-        // Every line of the record plan() reads of the config's kernel
+        // Every line of the records plan() reads of the config's kernel
         // (LaunchModel::prefetch); nothing for a pool position plan() would
         // refuse.
         void prefetch(tilewright::Config const& config) const noexcept override
         {
             if(config.index < m_kernels.size())
+            {
                 prefetchLines(&m_kernels[config.index], sizeof(KernelLaunch));
+                if(m_clustered[config.index])
+                    prefetchLines(&m_clusters[config.index], sizeof(ClusterLaunch));
+            }
         }
 
         // The plan resolvePersistentSettings() launches with, which plan()
@@ -642,13 +677,16 @@ namespace TensileLite
 
         // What plan() reads of the device and of the debug settings.
         // streamKDP is Debug::useStreamKDataParrallel(), which the workspace
-        // fit of a rule version 3 launch reads.
+        // fit of a rule version 3 launch and a spatial-cluster schedule
+        // read, skFullTiles AMDGPU::skFullTiles, which a spatial-cluster
+        // schedule's split reads.
         struct DeviceLaunch
         {
             bool                       rule         = false;
             bool                       streamKDP    = false;
             size_t                     computeUnits = 0;
             origami::hardware_t const* analytical   = nullptr;
+            int                        skFullTiles  = 0;
         };
 
         static KernelLaunch kernelLaunch(MySolution const& solution, int ruleVersion)
@@ -705,7 +743,8 @@ namespace TensileLite
             return {.rule         = true,
                     .streamKDP    = Debug::Instance().useStreamKDataParrallel(),
                     .computeUnits = static_cast<size_t>(device.computeUnitCount),
-                    .analytical   = device.analyticalHardware.get()};
+                    .analytical   = device.analyticalHardware.get(),
+                    .skFullTiles  = device.skFullTiles};
         }
 
         // deviceLaunch() of the scope's device, reused by the plans of one
@@ -846,9 +885,9 @@ namespace TensileLite
             auto const& kernel        = m_kernels[index];
             auto const& launchProblem = launchProblemOf(
                 scope, problem, context, m_ruleVersion, solution.problemType.computeType);
-            size_t      tiles         = launchProblem.getNumTiles(solution.sizeMapping, 1);
             if(!kernel.persistent)
             {
+                size_t tiles = launchProblem.getNumTiles(solution.sizeMapping, 1);
                 // getNumTiles leaves the batch out of a non-persistent launch,
                 // which takes it as the grid's z dimension.
                 if(kernel.batchInGrid)
@@ -875,14 +914,443 @@ namespace TensileLite
         // blocks.
         static tilewright::LaunchPlan clusterPlan(StreamK::ClusterSchedule const& cluster)
         {
-            tilewright::LaunchPlan plan{.dynamic_queue = false, .grid_wgs = cluster.physicalGrid};
-            if(cluster.wholeBlocksOnly)
+            return clusterPlan(cluster.physicalGrid,
+                               cluster.wholeBlocksOnly,
+                               cluster.parallelSplits,
+                               cluster.partialSlots);
+        }
+
+        static tilewright::LaunchPlan clusterPlan(size_t   physicalGrid,
+                                                  bool     wholeBlocksOnly,
+                                                  uint32_t parallelSplits,
+                                                  size_t   partialSlots)
+        {
+            tilewright::LaunchPlan plan{.dynamic_queue = false, .grid_wgs = physicalGrid};
+            if(wholeBlocksOnly)
                 return plan;
-            if(cluster.parallelSplits >= 2)
+            if(parallelSplits >= 2)
                 plan.partial_reduction = tilewright::PartialReduction::Parallel;
-            else if(cluster.partialSlots > 0)
+            else if(partialSlots > 0)
                 plan.partial_reduction = tilewright::PartialReduction::Tree;
             return plan;
+        }
+
+        // What resolveClusteredStreamKSettings() reads of a kernel of the
+        // spatial-cluster layout, of its own and through getSKReduction(),
+        // calculateGrid() (for a kernel that packs no batch dimension) and
+        // selectStaticGrid().
+        struct ClusterLaunch
+        {
+            // makeOrigamiConfig() with the workspace selectStaticGrid() gives a
+            // spatial-cluster launch, for a launch of tree reduction.
+            origami::config_t gridTree          = {};
+            size_t            tileM             = 0;
+            size_t            tileN             = 0;
+            size_t            depthU            = 0;
+            size_t            clusterX          = 0;
+            size_t            clusterY          = 0;
+            size_t            workGroupX        = 0;
+            size_t            workGroupY        = 0;
+            size_t            workGroupZ        = 0;
+            size_t            workspacePerElemC = 0;
+            size_t            kGranularity      = 1;
+            int               occupancy         = 0;
+            // getSKReduction()'s terms of the kernel and its problem type that
+            // reduce in a tree whatever the problem.
+            bool treeOnly = false;
+            // uniformSummationOrderKernelObstacle() objects.
+            bool usoObstacle       = false;
+            bool perTileExtraIters = false;
+        };
+
+        // The record of a kernel of the spatial-cluster layout whose
+        // descriptor validates and that packs no batch dimension, under rule
+        // version 4 or later (clusterPlan() of its schedule); none for any
+        // other kernel.
+        static std::optional<ClusterLaunch> clusterLaunch(MySolution const& solution,
+                                                          int               ruleVersion)
+        {
+            auto const& sm = solution.sizeMapping;
+            if(ruleVersion < 4 || !sm.isStreamK() || !solution.usesStreamKSpatialCluster()
+               || sm.packBatchDims != 0 || sm.macroTile.x == 0 || sm.macroTile.y == 0
+               || sm.depthU == 0)
+                return std::nullopt;
+            try
+            {
+                solution.validatePersistentLoopArgsVersion();
+                solution.validatePersistentLoopArgs();
+            }
+            catch(std::exception const&)
+            {
+                return std::nullopt;
+            }
+            auto const&   pt = solution.problemType;
+            ClusterLaunch kernel;
+            kernel.gridTree                           = makeOrigamiConfig(solution);
+            kernel.gridTree.workspace_size            = std::numeric_limits<size_t>::max();
+            kernel.gridTree.workspace_size_per_elem_c = sm.workspaceSizePerElemC;
+            kernel.gridTree.reduction_strategy        = origami::reduction_t::tree;
+            kernel.tileM                              = static_cast<size_t>(sm.macroTile.x);
+            kernel.tileN                              = static_cast<size_t>(sm.macroTile.y);
+            kernel.depthU                             = static_cast<size_t>(sm.depthU);
+            kernel.clusterX                           = sm.clusterDim.x;
+            kernel.clusterY                           = sm.clusterDim.y;
+            kernel.workGroupX                         = sm.workGroupSize.x;
+            kernel.workGroupY                         = sm.workGroupSize.y;
+            kernel.workGroupZ                         = sm.workGroupSize.z;
+            kernel.workspacePerElemC                  = sm.workspaceSizePerElemC;
+            kernel.kGranularity                       = solution.skKGranularity();
+            kernel.occupancy                          = sm.CUOccupancy;
+            kernel.treeOnly = solution.handwrittenCustomKernel() || pt.sparse || pt.useGradient
+                              || sm.useSubtileImpl || pt.useInitialStridesCD;
+            kernel.usoObstacle       = solution.uniformSummationOrderKernelObstacle() != nullptr;
+            kernel.perTileExtraIters = solution.internalArgsSupport.perTileExtraIters;
+            return kernel;
+        }
+
+        // What resolveClusteredStreamKSettings() reads of a launch problem, the
+        // same for every kernel: the shapes getSKReduction() and
+        // selectStaticGrid() hand origami, calculateGrid()'s work items before
+        // the macro tile (transposed as it transposes them) and the checked
+        // product of the bound sizes. Not `ok` where every kernel's schedule
+        // would throw (an overflow, a value past its 32-bit argument) or the
+        // problem is grouped.
+        struct ClusterProblem
+        {
+            bool               ok          = false;
+            bool               strided     = false;
+            bool               uso         = false;
+            bool               packedFree  = false;
+            bool               outputFits  = false;
+            size_t             itemsX      = 0;
+            size_t             itemsY      = 0;
+            size_t             batches     = 0;
+            size_t             k           = 0;
+            size_t             workspace   = 0;
+            size_t             outputBytes = 0;
+            origami::problem_t reductionShape{};
+            origami::problem_t gridShape{};
+        };
+
+        static ClusterProblem clusterProblem(MyProblem const& problem)
+        {
+            ClusterProblem view;
+            if(problem.groupedGemm())
+                return view;
+            bool       fits = true;
+            auto const mul  = [&fits](size_t a, size_t b) {
+                if(b != 0 && a > std::numeric_limits<size_t>::max() / b)
+                    fits = false;
+                return a * b;
+            };
+            size_t x = 1, y = 1, z = 1, batch = 1, itemsX = 1, itemsY = 1, batches = 1, k = 1;
+            for(size_t i = 0; i < problem.freeIndicesA().size(); ++i)
+            {
+                x *= problem.freeSizeA(i);
+                itemsX = mul(itemsX, problem.freeSizeA(i));
+            }
+            for(size_t i = 0; i < problem.freeIndicesB().size(); ++i)
+            {
+                y *= problem.freeSizeB(i);
+                itemsY = mul(itemsY, problem.freeSizeB(i));
+            }
+            for(size_t i = 0; i < problem.boundIndices().size(); ++i)
+            {
+                z *= problem.boundSize(i);
+                k = mul(k, problem.boundSize(i));
+            }
+            for(size_t i = 0; i < problem.batchIndices().size(); ++i)
+            {
+                batch *= problem.batchSize(i);
+                batches = mul(batches, problem.batchSize(i));
+            }
+            if(problem.transposeC01())
+                std::swap(itemsX, itemsY);
+            size_t const limit = std::numeric_limits<uint32_t>::max();
+            if(!fits || itemsX > limit || itemsY > limit || batches > limit || k > limit)
+                return view;
+            auto const& params        = problem.getParams();
+            int const   smCountTarget = params.smCountTarget();
+            view.strided    = problem.batchMode() == MyProblem::BATCHMODE::STRIDED;
+            view.uso        = params.uniformSummationOrder() != 0;
+            view.packedFree = problem.freeIndicesA().size() > 1 || problem.freeIndicesB().size() > 1;
+            view.itemsX     = itemsX;
+            view.itemsY     = itemsY;
+            view.batches    = batches;
+            view.k          = k;
+            view.workspace  = problem.workspaceSize();
+            view.outputBytes
+                = mul(problem.d().totalLogicalElements(), problem.computeTypeElementSize());
+            view.outputFits     = fits;
+            view.reductionShape = {
+                .size    = {x, y, z},
+                .batch   = batch,
+                .num_cus = static_cast<size_t>(smCountTarget),
+            };
+            view.gridShape = {
+                .size        = {x, y, z},
+                .batch       = batch,
+                .num_cus     = smCountTarget > 0 ? static_cast<size_t>(smCountTarget) : 0,
+                .a_transpose = problem.transA() ? origami::transpose_t::T : origami::transpose_t::N,
+                .b_transpose = problem.transB() ? origami::transpose_t::T : origami::transpose_t::N,
+                .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
+                .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
+                .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
+            };
+            view.ok = true;
+            return view;
+        }
+
+        // clusterProblem() of the scope's launch problem, reused by the plans
+        // of one ranking. launchProblemOf() rewrites its copy for a context
+        // only in the four settings compared here.
+        static ClusterProblem const& scopeClusterProblem(Scope const& scope, MyProblem const& problem)
+        {
+            struct Cached
+            {
+                std::uint64_t    scope         = 0;
+                MyProblem const* problem       = nullptr;
+                size_t           workspace     = 0;
+                int              uso           = 0;
+                int              smCountTarget = 0;
+                int              scheduling    = 0;
+                ClusterProblem   view;
+            };
+            static thread_local Cached cached;
+            auto const&                params = problem.getParams();
+            if(cached.scope != scope.id() || cached.problem != &problem
+               || cached.workspace != problem.workspaceSize()
+               || cached.uso != static_cast<int>(params.uniformSummationOrder())
+               || cached.smCountTarget != params.smCountTarget()
+               || cached.scheduling != params.streamKTileSchedulingMode())
+            {
+                cached.scope         = 0;
+                cached.view          = clusterProblem(problem);
+                cached.scope         = scope.id();
+                cached.problem       = &problem;
+                cached.workspace     = problem.workspaceSize();
+                cached.uso           = static_cast<int>(params.uniformSummationOrder());
+                cached.smCountTarget = params.smCountTarget();
+                cached.scheduling    = params.streamKTileSchedulingMode();
+            }
+            return cached.view;
+        }
+
+        // The plan of resolveClusteredStreamKSettings() for `problem` (the
+        // launch problem resolvedPlan() hands it) on a device whose `rule`
+        // holds, from the kernel's record: its getSKReduction(), its geometry
+        // (calculateGrid()), the grid of selectStaticGrid() for a device's
+        // default persistent settings, and the schedule, each step as that
+        // function takes it. None where it would throw (an overflow, a grouped
+        // problem, a grid limit): resolvePersistentSettings() then plans it.
+        static std::optional<tilewright::LaunchPlan> clusterRulePlan(ClusterLaunch const& kernel,
+                                                                     DeviceLaunch const&  device,
+                                                                     Scope const*         scope,
+                                                                     MyProblem const&     problem)
+        {
+            if(device.computeUnits == 0 || device.analytical == nullptr)
+                return std::nullopt;
+            try
+            {
+                if(scope == nullptr)
+                {
+                    ClusterProblem const view = clusterProblem(problem);
+                    if(!view.ok)
+                        return std::nullopt;
+                    return clusterSchedulePlan(kernel, device, view);
+                }
+                ClusterProblem const& view = scopeClusterProblem(*scope, problem);
+                if(!view.ok)
+                    return std::nullopt;
+                return clusterSchedulePlan(kernel, device, view);
+            }
+            catch(std::exception const&)
+            {
+                return std::nullopt;
+            }
+        }
+
+        static std::optional<tilewright::LaunchPlan> clusterSchedulePlan(ClusterLaunch const&  kernel,
+                                                                         DeviceLaunch const&   device,
+                                                                         ClusterProblem const& view)
+        {
+            bool       fits = true;
+            auto const mul  = [&fits](size_t a, size_t b) {
+                if(b != 0 && a > std::numeric_limits<size_t>::max() / b)
+                    fits = false;
+                return a * b;
+            };
+            auto const fits32 = [](size_t value) {
+                return value <= std::numeric_limits<uint32_t>::max();
+            };
+
+            // getSKReduction()
+            auto reduction = origami::reduction_t::tree;
+            if(!kernel.treeOnly && view.strided)
+            {
+                origami::config_t const config = {
+                    .mt = {kernel.tileM, kernel.tileN, kernel.depthU},
+                };
+                reduction = origami::streamk::select_reduction(view.reductionShape,
+                                                               *device.analytical,
+                                                               config,
+                                                               origami::grid_selection_t::k_split_aware);
+                if(view.uso
+                   && !(reduction == origami::reduction_t::parallel && !kernel.usoObstacle
+                        && !view.packedFree))
+                    reduction = origami::reduction_t::tree;
+            }
+
+            // spatialClusterGeometry()
+            size_t const tilesX      = view.itemsX / kernel.tileM + (view.itemsX % kernel.tileM != 0);
+            size_t const tilesY      = view.itemsY / kernel.tileN + (view.itemsY % kernel.tileN != 0);
+            size_t const totalTiles  = mul(mul(tilesX, tilesY), view.batches);
+            size_t const blocksM     = tilesX / kernel.clusterX + (tilesX % kernel.clusterX != 0);
+            size_t const blocksN     = tilesY / kernel.clusterY + (tilesY % kernel.clusterY != 0);
+            size_t const blocks      = mul(mul(blocksM, blocksN), view.batches);
+            size_t const clusterSize = mul(kernel.clusterX, kernel.clusterY);
+            if(!fits || !fits32(totalTiles))
+                return std::nullopt;
+            size_t const k     = view.k;
+            size_t const iters = std::max(size_t{1}, k / kernel.depthU + (k % kernel.depthU != 0));
+            size_t const totalIters = mul(blocks, iters);
+            if(!fits || !fits32(totalIters))
+                return std::nullopt;
+            if(blocks == 0)
+                return clusterPlan(0, true, 1, 0);
+
+            // getPersistentGridImpl() through selectStaticGrid()
+            origami::config_t        withReduction;
+            origami::config_t const* config = &kernel.gridTree;
+            if(reduction != origami::reduction_t::tree)
+            {
+                withReduction                    = kernel.gridTree;
+                withReduction.reduction_strategy = reduction;
+                config                           = &withReduction;
+            }
+            size_t const selectedGrid = origami::streamk::select_grid_size(
+                view.gridShape, *device.analytical, *config, origami::grid_selection_t::k_split_aware);
+
+            // The schedule
+            bool const   wholeTileGrid = selectedGrid == totalTiles;
+            size_t const blockPeers    = mul(blocks, clusterSize);
+            if(!fits)
+                return std::nullopt;
+            size_t physicalBudget = wholeTileGrid ? blockPeers : selectedGrid;
+            if(reduction == origami::reduction_t::parallel && selectedGrid > totalTiles)
+                physicalBudget = mul(blockPeers, std::min(selectedGrid / totalTiles, iters));
+            else if(selectedGrid > totalTiles)
+                physicalBudget = std::max(physicalBudget, blockPeers);
+            size_t const threads
+                = mul(mul(kernel.workGroupX, kernel.workGroupY), kernel.workGroupZ);
+            size_t const residentBudget
+                = mul(device.computeUnits, static_cast<size_t>(std::max(kernel.occupancy, 1)));
+            if(!fits || threads == 0)
+                return std::nullopt;
+            size_t const launchLimit = std::numeric_limits<uint32_t>::max() / threads;
+            size_t const maxPhysical
+                = wholeTileGrid ? launchLimit
+                                : std::min({launchLimit, size_t{StreamKFlagElements}, residentBudget});
+            if(maxPhysical < clusterSize)
+                return std::nullopt;
+            physicalBudget = std::max(physicalBudget, clusterSize);
+            size_t grid
+                = std::min({physicalBudget / clusterSize, maxPhysical / clusterSize, totalIters});
+
+            bool       wholeBlocksOnly = false;
+            uint32_t   parallelSplits  = 1;
+            size_t     partialSlots    = 0;
+            auto const wholeBlocks     = [&] {
+                reduction       = origami::reduction_t::tree;
+                wholeBlocksOnly = true;
+                grid            = std::min(grid, blocks);
+            };
+            if(reduction == origami::reduction_t::parallel && k != 0 && !device.streamKDP)
+            {
+                size_t const factor = std::min(grid / blocks, iters);
+                if(factor >= 2)
+                {
+                    grid = mul(blocks, factor);
+                    if(!view.outputFits)
+                        return std::nullopt;
+                    size_t const ideal = mul(view.outputBytes, factor);
+                    if(!fits)
+                        return std::nullopt;
+                    if(ideal <= view.workspace)
+                    {
+                        parallelSplits = static_cast<uint32_t>(factor);
+                        partialSlots   = mul(totalTiles, factor);
+                    }
+                    else
+                        wholeBlocks();
+                    size_t const physicalGrid = mul(grid, clusterSize);
+                    if(!fits)
+                        return std::nullopt;
+                    return clusterPlan(physicalGrid, wholeBlocksOnly, parallelSplits, partialSlots);
+                }
+                reduction = origami::reduction_t::tree;
+            }
+            if(k == 0 || device.streamKDP || wholeTileGrid)
+                wholeBlocks();
+            else
+            {
+                int const fullTiles = static_cast<int>(
+                    std::min(static_cast<size_t>(std::max(device.skFullTiles, 0)), blocks / grid));
+                auto split = StreamK::Static::computeSplit(
+                    blocks, iters, grid, fullTiles, false, kernel.kGranularity);
+                if(view.uso
+                   && !StreamK::Static::isRowUniform(split,
+                                                     blocks,
+                                                     iters,
+                                                     grid,
+                                                     kernel.perTileExtraIters,
+                                                     true,
+                                                     kernel.kGranularity))
+                {
+                    size_t factor = grid / blocks;
+                    while(factor >= 2 && (iters % factor != 0 || iters / factor < 8))
+                        --factor;
+                    if(factor >= 2)
+                    {
+                        grid = mul(blocks, factor);
+                        if(!fits)
+                            return std::nullopt;
+                        split = StreamK::Static::computeSplit(
+                            blocks, iters, grid, 0, false, kernel.kGranularity);
+                    }
+                    else
+                    {
+                        wholeBlocks();
+                        split = {};
+                    }
+                }
+                bool const hasPartials
+                    = split.extraIters != 0 || split.args.itersPerWG % iters != 0;
+                if(!hasPartials)
+                    wholeBlocks();
+                else if(iters >= (size_t{1} << 16) || split.args.itersPerWG >= (size_t{1} << 16)
+                        || totalIters >= (size_t{1} << 24))
+                    wholeBlocks();
+                else
+                {
+                    size_t const slots = mul(grid, clusterSize);
+                    size_t const tileBytes
+                        = mul(mul(kernel.tileM, kernel.tileN), kernel.workspacePerElemC);
+                    if(!fits || tileBytes == 0)
+                        return std::nullopt;
+                    size_t const ideal = mul(slots, tileBytes);
+                    if(!fits)
+                        return std::nullopt;
+                    if(ideal > view.workspace)
+                        wholeBlocks();
+                    else
+                        partialSlots = slots;
+                }
+            }
+            size_t const physicalGrid = mul(grid, clusterSize);
+            if(!fits)
+                return std::nullopt;
+            return clusterPlan(physicalGrid, wholeBlocksOnly, parallelSplits, partialSlots);
         }
 
         void checkIndex(size_t index) const
@@ -946,6 +1414,23 @@ namespace TensileLite
             }
         }
 
+        // Whether `problem` holds the workspace, uniform summation order, CU
+        // budget and scheduling mode launchProblemOf() gives its copy for
+        // `context` (`uso`, `workspace`).
+        static bool holdsLaunchSettings(MyProblem const&                    problem,
+                                        tilewright::ExecutionContext const& context,
+                                        bool                                uso,
+                                        size_t                              workspace)
+        {
+            auto const& params = problem.getParams();
+            return problem.workspaceSize() == workspace
+                   && params.uniformSummationOrder() == (uso ? 1 : 0)
+                   && params.smCountTarget()
+                          == static_cast<int>(std::min<size_t>(
+                              context.cu_budget, std::numeric_limits<int>::max()))
+                   && params.streamKTileSchedulingMode() == schedulingMode(context.schedule);
+        }
+
         // The scope's problem, or one made from `problem` with the kernel's
         // compute type `computeType` (the scalars' and the partials' type),
         // under `context` as rule `ruleVersion` reads it: versions 1 and 2
@@ -975,6 +1460,10 @@ namespace TensileLite
             bool const   uso = ruleVersion >= 3 && context.uniform_summation_order;
             size_t const workspace
                 = ruleVersion >= 3 ? context.workspace_bytes : std::numeric_limits<size_t>::max();
+            // A copy of the scope's problem that would hold the same values is not
+            // made.
+            if(scope && holdsLaunchSettings(scope->problem(), context, uso, workspace))
+                return scope->problem();
             bool const reuse = cached.launch && cached.cuBudget == context.cu_budget
                                && cached.schedule == context.schedule && cached.uso == uso
                                && cached.workspace == workspace
@@ -1015,12 +1504,17 @@ namespace TensileLite
         // On huge pages: plan() reads the records of the tier's kernels on
         // every ranking, scattered over the pool.
         std::vector<KernelLaunch, HugePageAllocator<KernelLaunch>> m_kernels;
+        // Indexed by pool position: whether the kernel has a ClusterLaunch,
+        // and the record (empty when no kernel has one).
+        std::vector<std::uint8_t>                                    m_clustered;
+        std::vector<ClusterLaunch, HugePageAllocator<ClusterLaunch>> m_clusters;
         std::shared_ptr<Hardware const>                            m_device;
         int                                                        m_ruleVersion;
     };
 
-    // What TilewrightRanker does beyond the model's ranking, each off unless
-    // the environment turns it on (fromEnvironment()):
+    // What TilewrightRanker does beyond the model's ranking, as the environment
+    // sets it (fromEnvironment()). The first four are off unless it turns them
+    // on:
     //  * paddedPitchRule (TENSILE_TILEWRIGHT_PADDED_PITCH_RULE=1): a model
     //    without a device envelope (feature catalogs v3 and v4, which read no
     //    leading dimension) ranks the kernels without a cluster ahead of the
@@ -1040,12 +1534,37 @@ namespace TensileLite
     //  * cuMasked (HSA_CU_MASK set): the process's queues run on CU masks,
     //    which the ranker does not map to a cluster bound, so without wgpsPerSe
     //    it ranks no clustered config.
+    // The other three follow the sidecars a model ships next to its
+    // tilewright_index; a variable set to 0 turns each off, and an empty one
+    // counts as unset:
+    //  * firstPassPrior (TENSILE_TILEWRIGHT_PRIOR): a model that ships a
+    //    first-pass prior, `<model>.tilewright.prior`, ranks with it
+    //    (tilewright::FirstPassPrior): its cascade keeps the candidates the
+    //    prior's first-pass score prefers;
+    //  * cellVeto (TENSILE_TILEWRIGHT_VETO): a model that ships a cell veto,
+    //    `<model>.tilewright.veto`, ranks without the candidates the veto names
+    //    for the cell a problem reaches (tilewright::cell_veto_filter);
+    //  * int8FirstPassRows (TENSILE_TILEWRIGHT_INT8_ROWS): the first pass of a
+    //    cascade reads the item embeddings at int8
+    //    (tilewright::FirstPassRows::Int8); what it keeps is scored as without.
+    //    Unset (-1), for a model that ranks with a first-pass prior; set to 1,
+    //    for every model (int8RowsFor()).
     struct TilewrightRankerOptions
     {
         bool   paddedPitchRule     = false;
         size_t envelopeCascadeKeys = 0;
         size_t wgpsPerSe           = 0;
         bool   cuMasked            = false;
+        bool   firstPassPrior      = true;
+        bool   cellVeto            = true;
+        int    int8FirstPassRows   = -1;
+
+        // Whether the rankers of a model read int8 first-pass rows, given
+        // whether the model ranks with a first-pass prior.
+        bool int8RowsFor(bool ranksWithPrior) const
+        {
+            return int8FirstPassRows < 0 ? ranksWithPrior : int8FirstPassRows != 0;
+        }
 
         static TilewrightRankerOptions fromEnvironment()
         {
@@ -1064,6 +1583,12 @@ namespace TensileLite
             }
             if(char const* mask = std::getenv("HSA_CU_MASK"))
                 options.cuMasked = mask[0] != '\0';
+            if(char const* prior = std::getenv("TENSILE_TILEWRIGHT_PRIOR"); prior && *prior)
+                options.firstPassPrior = std::strtol(prior, nullptr, 0) != 0;
+            if(char const* veto = std::getenv("TENSILE_TILEWRIGHT_VETO"); veto && *veto)
+                options.cellVeto = std::strtol(veto, nullptr, 0) != 0;
+            if(char const* rows = std::getenv("TENSILE_TILEWRIGHT_INT8_ROWS"); rows && *rows)
+                options.int8FirstPassRows = std::strtol(rows, nullptr, 0) != 0 ? 1 : 0;
             return options;
         }
     };
@@ -1094,6 +1619,22 @@ namespace TensileLite
      * its next member. A model without the flag never reads the guards: the
      * blocklist leaves its kernels out whole. A flagged model whose guards file
      * is missing or malformed is unusable.
+     *
+     * A model can ship a first-pass prior next to its blocklist,
+     * `<model>.tilewright.prior` (tilewright::FirstPassPrior, the format of
+     * tilewright::parse_first_pass_prior), which every ranker of the model
+     * ranks with unless TENSILE_TILEWRIGHT_PRIOR=0. Without the file, or with a
+     * file that is malformed or fit for another model, the model ranks without
+     * one. The rankers of a model that ranks with a prior read int8 first-pass
+     * rows unless TENSILE_TILEWRIGHT_INT8_ROWS=0; with
+     * TENSILE_TILEWRIGHT_INT8_ROWS=1 those of every model do.
+     *
+     * A model can ship a cell veto next to its blocklist,
+     * `<model>.tilewright.veto` (tilewright::CellVeto, the format of
+     * tilewright::parse_cell_veto): unless TENSILE_TILEWRIGHT_VETO=0, every
+     * ranker of the model leaves out of a ranking the candidates the veto names
+     * for the cell the problem reaches. Without the file, or with a file that
+     * is malformed or was built for another model, the model ranks without one.
      */
     class TilewrightRanker
     {
@@ -1123,28 +1664,39 @@ namespace TensileLite
         // `blocked` flags the pool positions `blocklist` left out of `configs`,
         // `unresolved` lists its names that match no kernel of the pool,
         // `library` names the library for warnings, `guarded` holds per pool
-        // position the least free sizes `guards` admit (empty: none), and
+        // position the least free sizes `guards` admit (empty: none),
         // `clustered` flags the configs whose kernel launches clusters of more
         // than one tile, which options.paddedPitchRule reads (empty: the rule
-        // does not apply).
-        TilewrightRanker(tilewright::ModelPtr                           model,
-                         std::vector<tilewright::Config>                configs,
-                         std::shared_ptr<const tilewright::LaunchModel> launch     = nullptr,
-                         std::string                                    arch       = {},
-                         Blocklist                                      blocklist  = nullptr,
-                         std::vector<bool>                              blocked    = {},
-                         std::vector<std::string>                       unresolved = {},
-                         std::string                                    library    = {},
-                         Guards                                         guards     = nullptr,
-                         std::vector<GuardBounds>                       guarded    = {},
-                         Options                                        options    = {},
-                         std::vector<bool>                              clustered  = {})
+        // does not apply), `filter` leaves configs out of each ranking
+        // (tilewright::ConfigFilter; null: none) and `prior` chooses what the
+        // model's cascade keeps (tilewright::FirstPassPrior; null: none), whose
+        // first pass reads int8 rows as options.int8RowsFor() says.
+        TilewrightRanker(tilewright::ModelPtr                              model,
+                         std::vector<tilewright::Config>                   configs,
+                         std::shared_ptr<const tilewright::LaunchModel>    launch     = nullptr,
+                         std::string                                       arch       = {},
+                         Blocklist                                         blocklist  = nullptr,
+                         std::vector<bool>                                 blocked    = {},
+                         std::vector<std::string>                          unresolved = {},
+                         std::string                                       library    = {},
+                         Guards                                            guards     = nullptr,
+                         std::vector<GuardBounds>                          guarded    = {},
+                         Options                                           options    = {},
+                         std::vector<bool>                                 clustered  = {},
+                         std::shared_ptr<const tilewright::ConfigFilter>   filter     = nullptr,
+                         std::shared_ptr<const tilewright::FirstPassPrior> prior      = nullptr)
             : m_candidates(std::move(model),
                            std::move(configs),
                            tilewright::PoolOptions{.tie_break = tilewright::TieBreak::PoolOrder,
                                                    .launch    = launch,
                                                    .envelope_cascade_keys
-                                                   = options.envelopeCascadeKeys})
+                                                   = options.envelopeCascadeKeys,
+                                                   .filter           = std::move(filter),
+                                                   .first_pass_prior = prior,
+                                                   .first_pass_rows
+                                                   = options.int8RowsFor(prior != nullptr)
+                                                         ? tilewright::FirstPassRows::Int8
+                                                         : tilewright::FirstPassRows::Fp32})
             , m_arch(std::move(arch))
             , m_blocklist(std::move(blocklist))
             , m_blocked(std::move(blocked))
@@ -1372,6 +1924,164 @@ namespace TensileLite
             return guards;
         }
 
+        // The first-pass prior of the model `modelStem` names in the
+        // directory of `logicFile`, next to its tilewright_index
+        // (tilewright::load_first_pass_prior). Null when there is no such
+        // file, and with a warning when it cannot be read, is malformed or was
+        // fit for another model (tilewright::first_pass_prior_fits): the
+        // model then ranks without a prior.
+        static std::shared_ptr<const tilewright::FirstPassPrior>
+            loadFirstPassPrior(std::string const&       logicFile,
+                               std::string const&       modelStem,
+                               tilewright::Model const& model)
+        {
+            std::string dir = ".";
+            logicStem(logicFile, &dir);
+            std::filesystem::path const path = std::filesystem::path(dir) / (modelStem + PriorSuffix);
+            std::error_code             ec;
+            if(!std::filesystem::exists(path, ec))
+            {
+                if(diagnostics())
+                    std::cerr << "[TILEWRIGHT_DIAG TENSILELITE] " << logicStem(logicFile)
+                              << " first_pass_prior none (no " << path.string() << ")"
+                              << std::endl;
+                return nullptr;
+            }
+            std::string error;
+            auto        prior = tilewright::load_first_pass_prior(path.string(), &error);
+            if(prior && !tilewright::first_pass_prior_fits(model, *prior, &error))
+            {
+                error = path.string() + " was fit for another model: " + error;
+                prior = nullptr;
+            }
+            if(!prior)
+            {
+                std::cerr << "hipBLASLt Warning: the tilewright first-pass prior for "
+                          << logicStem(logicFile) << " could not be used (" << error
+                          << "); ranking without it.\n";
+                return nullptr;
+            }
+            if(diagnostics())
+            {
+                size_t weighted = 0;
+                for(double const weight : prior->weights)
+                    weighted += weight != 0.0 ? 1 : 0;
+                std::cerr << "[TILEWRIGHT_DIAG TENSILELITE] " << logicStem(logicFile)
+                          << " first_pass_prior=" << path.string() << " features=" << weighted
+                          << " scale="
+                          << (prior->scale_by == tilewright::FirstPassPrior::Scale::StdE ? "std_e"
+                                                                                       : "unit")
+                          << "*" << prior->scale << std::endl;
+            }
+            return prior;
+        }
+
+        // The first-pass prior load() read for `model`, which every ranker
+        // make() builds of the model ranks with (the bank pool's among them);
+        // null when it read none. With `read`, records it as that prior.
+        static std::shared_ptr<const tilewright::FirstPassPrior> firstPassPrior(
+            tilewright::ModelPtr const&                                      model,
+            std::optional<std::shared_ptr<const tilewright::FirstPassPrior>> read = std::nullopt)
+        {
+            using Entry = std::pair<std::weak_ptr<const tilewright::Model>,
+                                    std::shared_ptr<const tilewright::FirstPassPrior>>;
+            static std::mutex         mutex;
+            static std::vector<Entry> entries;
+            std::lock_guard<std::mutex> lock(mutex);
+            entries.erase(std::remove_if(entries.begin(),
+                                         entries.end(),
+                                         [](Entry const& e) { return e.first.expired(); }),
+                          entries.end());
+            for(Entry& e : entries)
+            {
+                if(e.first.lock() == model)
+                {
+                    if(read)
+                        e.second = *read;
+                    return e.second;
+                }
+            }
+            if(read)
+                entries.emplace_back(model, *read);
+            return read ? *read : nullptr;
+        }
+
+        // The cell veto of the model `modelStem` names in the directory of
+        // `logicFile`, next to its tilewright_index (tilewright::load_cell_veto).
+        // Null when there is no such file, and with a warning when it cannot be
+        // read, is malformed or was built for another model
+        // (tilewright::cell_veto_fits): the model then ranks without a veto.
+        static std::shared_ptr<const tilewright::CellVeto> loadCellVeto(std::string const& logicFile,
+                                                                       std::string const& modelStem,
+                                                                       tilewright::Model const& model)
+        {
+            std::string dir = ".";
+            logicStem(logicFile, &dir);
+            std::filesystem::path const path = std::filesystem::path(dir) / (modelStem + VetoSuffix);
+            std::error_code             ec;
+            if(!std::filesystem::exists(path, ec))
+            {
+                if(diagnostics())
+                    std::cerr << "[TILEWRIGHT_DIAG TENSILELITE] " << logicStem(logicFile)
+                              << " cell_veto none (no " << path.string() << ")" << std::endl;
+                return nullptr;
+            }
+            std::string error;
+            auto        veto = tilewright::load_cell_veto(path.string(), &error);
+            if(veto && !tilewright::cell_veto_fits(model, *veto, &error))
+            {
+                error = path.string() + " was built for another model: " + error;
+                veto  = nullptr;
+            }
+            if(!veto)
+            {
+                std::cerr << "hipBLASLt Warning: the tilewright cell veto for "
+                          << logicStem(logicFile) << " could not be used (" << error
+                          << "); ranking without it.\n";
+                return nullptr;
+            }
+            if(diagnostics())
+            {
+                size_t keys = 0;
+                for(auto const& cell : veto->cells)
+                    keys += cell.second.size();
+                std::cerr << "[TILEWRIGHT_DIAG TENSILELITE] " << logicStem(logicFile)
+                          << " cell_veto=" << path.string() << " cells=" << veto->cells.size()
+                          << " keys=" << keys << std::endl;
+            }
+            return veto;
+        }
+
+        // The cell veto load() read for `model`, which every ranker make()
+        // builds of the model ranks with (the bank pool's among them); null
+        // when it read none. With `read`, records it as that veto.
+        static std::shared_ptr<const tilewright::CellVeto> cellVeto(
+            tilewright::ModelPtr const&                                model,
+            std::optional<std::shared_ptr<const tilewright::CellVeto>> read = std::nullopt)
+        {
+            using Entry = std::pair<std::weak_ptr<const tilewright::Model>,
+                                    std::shared_ptr<const tilewright::CellVeto>>;
+            static std::mutex         mutex;
+            static std::vector<Entry> entries;
+            std::lock_guard<std::mutex> lock(mutex);
+            entries.erase(std::remove_if(entries.begin(),
+                                         entries.end(),
+                                         [](Entry const& e) { return e.first.expired(); }),
+                          entries.end());
+            for(Entry& e : entries)
+            {
+                if(e.first.lock() == model)
+                {
+                    if(read)
+                        e.second = *read;
+                    return e.second;
+                }
+            }
+            if(read)
+                entries.emplace_back(model, *read);
+            return read ? *read : nullptr;
+        }
+
         // A ranker over `poolSize` kernels of `arch` whose kernel i is
         // solutionAt(i), without the kernels `blocklist` names (blocklistKey())
         // unless `guards` names them too, and with the kernels `guards` names
@@ -1487,6 +2197,15 @@ namespace TensileLite
                                         > 1);
                 }
             }
+            std::shared_ptr<const tilewright::ConfigFilter> filter;
+            std::shared_ptr<const tilewright::FirstPassPrior> prior;
+            if(chosen.firstPassPrior)
+                prior = firstPassPrior(model);
+            if(chosen.cellVeto)
+            {
+                if(auto const veto = cellVeto(model))
+                    filter = tilewright::cell_veto_filter(model, veto, configs);
+            }
 
             auto ranker = std::make_shared<const TilewrightRanker>(std::move(model),
                                                                    std::move(configs),
@@ -1499,7 +2218,9 @@ namespace TensileLite
                                                                    std::move(guards),
                                                                    std::move(guarded),
                                                                    chosen,
-                                                                   std::move(clustered));
+                                                                   std::move(clustered),
+                                                                   std::move(filter),
+                                                                   std::move(prior));
             if(prepare && Debug::Instance().tilewrightPrepare())
             {
                 auto const start = std::chrono::steady_clock::now();
@@ -1555,6 +2276,18 @@ namespace TensileLite
                             "it was trained with kernel guards and there is no " + modelStem
                             + GuardsSuffix);
                 }
+                static Options const environment = Options::fromEnvironment();
+                std::shared_ptr<const tilewright::FirstPassPrior> prior;
+                if(environment.firstPassPrior)
+                {
+                    prior = loadFirstPassPrior(logicFile, modelStem, *model);
+                    firstPassPrior(model, prior);
+                }
+                if(environment.cellVeto)
+                    cellVeto(model, loadCellVeto(logicFile, modelStem, *model));
+                if(environment.int8RowsFor(prior != nullptr) && diagnostics())
+                    std::cerr << "[TILEWRIGHT_DIAG TENSILELITE] " << logicStem(logicFile)
+                              << " first_pass_rows=int8" << std::endl;
                 return make(
                     std::move(model),
                     solutions.size(),
@@ -1736,7 +2469,7 @@ namespace TensileLite
             tilewright::Hardware const tilewrightHardware = {
                 .N_CU         = hardware.N_CU,
                 .lds_capacity = hardware.lds_capacity,
-                .L2_capacity  = hardware.L2_capacity,
+                .L2_capacity  = trainedL2Capacity(device, hardware),
                 .device       = described,
             };
             // With the padded-pitch rule, the kernels without a cluster are
@@ -1797,6 +2530,8 @@ namespace TensileLite
                 // A note that cannot be built changes no selection.
                 try
                 {
+                    if(!m_hardwareNoted.exchange(true))
+                        std::cerr << hardwareNote(tilewrightHardware, hardware) << std::endl;
                     auto const note = positions.empty()
                                           ? unsupportedContextNote(context, tilewrightHardware)
                                           : nearestContextNote(context, tilewrightHardware);
@@ -1824,6 +2559,45 @@ namespace TensileLite
                 }
             }
             return positions;
+        }
+
+        // The L2 capacity every catalog ranks with: the one the training
+        // pipeline reads (HIP's l2CacheSize, as hipDescriptor() reads it),
+        // not origami's L2_capacity, which follows origami's own cache model
+        // and differs from HIP's on some architectures. Origami's where HIP
+        // gives none.
+        static size_t trainedL2Capacity(hip::HipAMDGPU const&      device,
+                                        origami::hardware_t const& analytical) noexcept
+        {
+            return device.properties.l2CacheSize > 0
+                       ? static_cast<size_t>(device.properties.l2CacheSize)
+                       : analytical.L2_capacity;
+        }
+
+        // The TILEWRIGHT_DIAG line of the hardware the ranker hands the engine
+        // (`given`), printed by its first ranking: the three values every
+        // catalog reads, origami's L2 beside them, and the device descriptor
+        // (all 0 for a model that does not read the device).
+        std::string hardwareNote(tilewright::Hardware const& given,
+                                 origami::hardware_t const&  analytical) const
+        {
+            auto const&        d = given.device;
+            std::ostringstream line;
+            line << "[TILEWRIGHT_DIAG TENSILELITE] arch=" << m_arch << " library=" << m_library
+                 << " engine_hardware: n_cu=" << given.N_CU
+                 << " lds_bytes=" << given.lds_capacity << " l2_bytes=" << given.L2_capacity
+                 << " origami_l2_bytes=" << analytical.L2_capacity
+                 << " reads_device=" << (m_readsDevice ? 1 : 0) << " device_cus=" << d.cus
+                 << " device_xccs=" << d.xccs << " device_lds_bytes=" << d.lds_bytes
+                 << " device_l2_bytes=" << d.l2_bytes
+                 << " device_memory_clock_khz=" << d.memory_clock_khz
+                 << " device_memory_bus_bits=" << d.memory_bus_bits
+                 << " device_engine_clock_khz=" << d.engine_clock_khz
+                 << " device_se_per_xcc=" << d.se_per_xcc
+                 << " device_wgp_per_se=" << d.wgp_per_se
+                 << " device_memory_partitions=" << d.memory_partitions
+                 << " device_llc_bytes=" << d.llc_bytes;
+            return line.str();
         }
 
         // The HIP device `device` stands for: its deviceId, else the current
@@ -2474,6 +3248,8 @@ namespace TensileLite
 
         static constexpr char const* BlocklistSuffix = ".tilewright.blocklist";
         static constexpr char const* GuardsSuffix    = ".tilewright.guards";
+        static constexpr char const* PriorSuffix     = ".tilewright.prior";
+        static constexpr char const* VetoSuffix      = ".tilewright.veto";
 
         // The name tokens, an abbreviated parameter and its value, that builds
         // of TensileLite spell differently for one kernel: IA (InterleaveAlpha),
@@ -2718,7 +3494,8 @@ namespace TensileLite
         // and the contexts envelopeNote() reported, the devices and contexts
         // envelopeNote() checked (once each: they give the same values every
         // time), the configs whose kernel launches clusters (empty: no
-        // padded-pitch rule), and whether the rule's line was printed.
+        // padded-pitch rule), and whether the rule's line and the hardware
+        // line were printed.
         bool                                            m_readsDevice = false;
         tilewright::DeviceDescriptor                    m_trainingDevice;
         // The cluster bound, in workgroups, the options give every ranking
@@ -2733,6 +3510,7 @@ namespace TensileLite
         mutable std::set<EnvelopeCheck>                 m_envelopeChecked;
         std::vector<bool>                               m_clustered;
         mutable std::atomic<bool>                       m_pitchNoted{false};
+        mutable std::atomic<bool>                       m_hardwareNoted{false};
         // The notes' thread-local fast paths tell rankers apart by it.
         std::uint64_t const m_id = nextRankerId();
     };

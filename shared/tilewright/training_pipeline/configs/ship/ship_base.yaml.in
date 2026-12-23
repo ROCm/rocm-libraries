@@ -1,0 +1,216 @@
+# Shipping recipe, shared by every datatype (gfx1250). scripts/ship_render_config.py merges a datatype profile
+# (configs/ship/dtype_<name>.yaml) over this file, fills its placeholders (host profile, --set) and merges the host
+# profile's config overlay last. The result serves the label run (run_orchestrator.py: exhaustive labels, icache
+# rotation, the int32 operand bounds incl. the per-operand byte rule, the analytic caps sampler, the no-rerun stop,
+# held-out lists) and the CPU retrain (scripts/ship_retrain.sh: stage05's held-out / L2 guards and recipe flags,
+# stage06's package). validate_config refuses a config with ship.enabled that leaves a correction off (lib/ship.py
+# recipe_problems) unless ship.allow_off names it.
+# A host's device values, seed, devices and paths come from its host profile; shapes a host must not run are
+# seed.exclude rules of its config overlay. Pre-split cells: a pre-split file copied into the run directory as
+# presplit_splits.json before round 0 is read as round 0's splits (lib/subcells.py), so every round from 1 on samples
+# the pre-split leaves (accuracy splits only after that).
+config_id: @CONFIG_ID@
+arch: gfx1250
+hardware:
+  n_cu: @N_CU@
+  lds_bytes: @LDS_BYTES@
+  # HIP's l2CacheSize: the value the ranker hands the engine; training must read the same (ship.hip_l2_bytes).
+  l2_bytes: @L2_BYTES@
+  num_xcd: @NUM_XCD@
+runtime:
+  devices: @DEVICES@
+  rocm_libraries_root: @SRC@
+  build_dir: @BUILD@
+  min_free_gb: 80
+  stage_retries: 1
+  env:
+    HIPBLASLT_ICACHE_ROTATE_COPIES: "16"
+    TW_BENCH_FLUSH: "false"
+    TW_HOST_SHAPE_RULE: "op31,ob31"
+    TW_FAULT_RERUN: "0"
+    TW_SHAPE_CAPS: "@CAPS@"
+seed:
+  target_per_cell: 32
+  shapes_per_cell: 16
+  weak_cell_factor: 1.0
+  large_k_factor: 1.5
+  seed: @SEED@
+  n_strata: 2
+  targeted_max_per_leaf: 4
+bench:
+  blocks_per_gpu: 50
+  min_block_lines: 20
+  heavy_operand_gib: 4
+  device_memory_gib: @DEVICE_MEMORY_GIB@
+  warmup_pass: false
+  startup_grace_s: 2400
+  stall_timeout_s: 7200
+  skip_slow_solution_ratio: 0.45
+  rotating_mb: 512
+  rotating_target_blocks: 16
+  kernel_order: shuffled
+  order_seed: 42
+  sacrificial_kernel: true
+  rebench:
+    enabled: true
+    tolerance: 0.15
+    fast_below_us: 100
+    fast_runs: 2
+    runs: 1
+    slow_runs: 1
+  sustained:
+    enabled: false
+  adaptive:
+    warmup_time: 1.0
+    sample_time: 0.5
+    measure_time: 1.5
+    max_measure_time: 8.0
+    min_iters: 3
+    max_iters: 0
+    noise_threshold: 0.05
+    stability_threshold: 0.05
+    stability_window: 32
+    stability_interval: 16
+  timing:
+    preheat_ms: 500.0
+    candidate_passes: 2
+planner:
+  enabled: true
+  mode: exhaustive
+contexts:
+  list:
+  - cu_budget: 0
+  - cu_fraction: 0.75
+    cotenant: true
+    fraction: 0.1
+  - cu_fraction: 0.5
+    cotenant: true
+    fraction: 0.1
+  - cu_fraction: 0.25
+    cotenant: true
+    fraction: 0.1
+  - cu_fraction: 0.125
+    cotenant: true
+    fraction: 0.1
+    enabled: true
+  holdout: []
+  seed: 42
+  replan: false
+  workspaces: []
+  cotenant_binary: @COTENANT@
+  path_append:
+  - @ROCM@/bin
+train:
+  workers: 32
+  threads_per_worker: 0
+  device: cpu
+  eval_sample_frac: 1.0
+  # In-run per-round models only steer the next round's draws (catalog v3); the shipping
+  # model is the retrain's (scripts/ship_retrain.sh: catalog v4p, enforced by stage05 under ship.enabled).
+  catalog: v3
+  attribute_spec:
+  - {name: cluster_dim_x, default: 1, transform: identity}
+  - {name: cluster_dim_y, default: 1, transform: identity}
+  - {name: temporal_hint_a, default: 0, transform: identity}
+  - {name: temporal_hint_b, default: 0, transform: identity}
+  - {name: temporal_hint_d, default: 0, transform: identity}
+  whitelist: none
+  smart_k: 0
+  cascade_k: 32
+  stage1_recall_weight: 0.1
+  served_candidates: true
+  non_temporal_rule: false
+  non_temporal_family_rule: false
+  trained_key_gate: true
+  pseudo_negatives: targeted
+  unmeasured_samples: 16
+  unmeasured_margin: 1.0
+  unmeasured_weight: 0.1
+  repeat_aggregation: median
+  recipe: pooled_ft
+  pooled_epochs: 12
+  pooled_batch_gemms: 64
+  pooled_lr: 0.002
+  pooled_eval_points: 24
+  fine_tune_epochs: 12
+  fine_tune_lr: 0.001
+  pooled_threads: 32
+  schedules:
+  - default
+  min_cell_gemms: 16
+  off_list_sel_eff: auto
+  off_list_fallback: 0.83
+  on_cell_failure: carry
+  carry_max_fraction: 0.25
+validate:
+  min_cell_gemms: 8
+  split_floor: 0.83
+  split_min_improvement: 0.02
+  split_after_attempts: 1
+  max_split_depth: 6
+  # The tree starts pre-split (scripts/ship_tree.py / the label run's imported pre-split rounds): accuracy splits only.
+  structural_split_min_octaves: 0.0
+  structural_split_max_depth: 2
+full:
+  total_rounds: 8
+  final_retrain:
+    enabled: true
+    gate: none
+gate:
+  repair: true
+audit:
+  dir: null
+  build: before
+  v2: rounds
+  sustained: false
+  official: v2
+  held_out: @HELD_OUT@
+deploy:
+  on_final_round: true
+  stop_when_target_reached: false
+  weight_dtype: int8
+  rocm_libraries_to_deploy: null
+  targets:
+  - gfx1250
+  apply_patch: false
+  build_after_apply: false
+  build_jobs: null
+correctness:
+  enabled: false
+  lists: @BLOCKLISTS@
+hazards:
+  enabled: false
+stage07:
+  build_dir: null
+  parity_sample_trained: 0
+  parity_sample_audit: 0
+  bench_yamls: []
+stage08:
+  datasets: []
+report:
+  origami_reference: true
+ship:
+  enabled: true
+  # true in the retrain's config (recipe flags checked, package written), false in the label run's
+  package: @PACKAGE@
+  hip_l2_bytes: @L2_BYTES@
+  # Held-out lists beyond audit.held_out (e.g. a datatype's own evaluation sets), named at render time.
+  held_out: @EXTRA_HELD_OUT@
+  # The serving width of the main bin; every width in cascade_variants is staged beside it (variant_c<K>/) with the
+  # same sidecars; a repack (stage06 only) changes it.
+  cascade_keys: @CASCADE@
+  cascade_variants: @CASCADE_VARIANTS@
+  int8_rows: true
+  allow_off: []
+  prior:
+    enabled: true
+    fit_sets: @PRIOR_FIT_SETS@
+    full_device_only: true
+    max_gemms: 0
+    iters: 400
+    lr: 0.2
+    l2: 0.001
+  veto:
+    enabled: true
+    thr: 0.5
+    nmin: 8

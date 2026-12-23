@@ -3,9 +3,9 @@
 
 # Checks that the Tensile library directory LIBRARY_DIR holds the weights
 # directory WEIGHTS_DIR as tilewright_install_models.cmake installs it: the
-# tilewright_index and every model, blocklist and guards file, each equal to
-# its shipped copy, and no blocklist or guards file the directory does not
-# ship.
+# tilewright_index and every model, blocklist, guards, first-pass prior and
+# cell veto file, each equal to its shipped copy, and no blocklist, guards,
+# prior or veto file the directory does not ship.
 #
 # Invoked as cmake -DWEIGHTS_DIR=<dir> -DLIBRARY_DIR=<dir> -P <this file>.
 
@@ -20,7 +20,8 @@ if(NOT EXISTS "${WEIGHTS_DIR}/tilewright_index")
 endif()
 
 file(GLOB _shipped LIST_DIRECTORIES false "${WEIGHTS_DIR}/tilewright_index" "${WEIGHTS_DIR}/*.tilewright.bin"
-     "${WEIGHTS_DIR}/*.tilewright.blocklist" "${WEIGHTS_DIR}/*.tilewright.guards")
+     "${WEIGHTS_DIR}/*.tilewright.blocklist" "${WEIGHTS_DIR}/*.tilewright.guards"
+     "${WEIGHTS_DIR}/*.tilewright.prior" "${WEIGHTS_DIR}/*.tilewright.veto")
 set(_names)
 set(_wrong)
 foreach(_file IN LISTS _shipped)
@@ -38,7 +39,8 @@ foreach(_file IN LISTS _shipped)
 endforeach()
 
 file(GLOB _sidecars LIST_DIRECTORIES false "${LIBRARY_DIR}/*.tilewright.blocklist"
-     "${LIBRARY_DIR}/*.tilewright.guards")
+     "${LIBRARY_DIR}/*.tilewright.guards" "${LIBRARY_DIR}/*.tilewright.prior"
+     "${LIBRARY_DIR}/*.tilewright.veto")
 foreach(_sidecar IN LISTS _sidecars)
     cmake_path(GET _sidecar FILENAME _name)
     if(NOT _name IN_LIST _names)

@@ -203,16 +203,29 @@ def _load_one_splits_file(path: Path) -> Dict[str, SplitRule]:
     return out
 
 
+# In a run directory: the splits round 0 hands to every later round (round 0 has no stage04b).
+PRESPLIT_FILE = "presplit_splits.json"
+
+
+def _splits_path(rd: Path) -> Path:
+    own = rd / "stage04b" / "splits.json"
+    pre = rd.parent / PRESPLIT_FILE
+    if rd.name == "round_0" and not own.exists() and pre.exists():
+        return pre
+    return own
+
+
 def load_cumulative_split_tree(round_dirs: Iterable[Path]) -> Dict[str, SplitRule]:
     """Merge every `<round>/stage04b/splits.json` of `round_dirs` (in order;
-    a later round's rule for the same parent wins) into one tree mapping a
+    a later round's rule for the same parent wins; round 0, which has none,
+    takes PRESPLIT_FILE of its run directory, if any) into one tree mapping a
     parent label to its rule. After each directory's splits, the splits its
     bundle revoked (`revoked_parents`) leave the tree with every rule under
     them, so that a directory given later may split again only what no
     bundle before it revoked."""
     tree: Dict[str, SplitRule] = {}
     for rd in round_dirs:
-        tree.update(_load_one_splits_file(Path(rd) / "stage04b" / "splits.json"))
+        tree.update(_load_one_splits_file(_splits_path(Path(rd))))
         for parent in revoked_parents(rd):
             revoke(tree, parent)
     return tree

@@ -213,6 +213,7 @@ from lib import provenance as prov  # noqa: E402
 from lib import repeats  # noqa: E402
 from lib import run_analysis as ra  # noqa: E402
 from lib import run_readings  # noqa: E402
+from lib import ship as shiplib  # noqa: E402
 from lib import standins as sl  # noqa: E402
 from lib import subcells as sc  # noqa: E402
 from lib import ui  # noqa: E402
@@ -478,7 +479,8 @@ def _solution_id(row: Mapping[str, Any]) -> Optional[int]:
 def _row_rejection(row: Mapping[str, Any], layouts: bool = False) -> Optional[str]:
     """The load counter of a row that does not become a candidate, or None.
     Without `layouts` a row benched with a padded layout is one: only
-    feature catalog v5 reads leading dimensions and batch strides."""
+    feature catalogs v4p and v5 read leading dimensions (v5 batch strides
+    too)."""
     try:
         us = float(row["us"])
     except (KeyError, TypeError, ValueError):
@@ -2758,6 +2760,36 @@ def stage1_recall_loss(
     return -(pair_w * target * log_d).sum() / total
 
 
+def catastrophe_hinge(
+    scores: torch.Tensor,
+    us: torch.Tensor,
+    winner_us: torch.Tensor,
+    gemm_idx: torch.Tensor,
+    n_gemms: int,
+    *,
+    margin: float,
+    ratio: float,
+    tol: float,
+    weights: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Mean over GEMMs of the summed hinge relu(s_bad - s_ref + margin) over
+    each GEMM's pairs more than `ratio` times slower than its winner, s_ref
+    being the best score among the pairs within `tol` (log ratio) of the
+    winner: the softmax's gradient fades once a slow pair is below the
+    winners; this keeps catastrophic pairs a margin below them."""
+    log_ratio = torch.log(us.clamp(min=1e-9) / winner_us.clamp(min=1e-9))
+    top = log_ratio <= tol + 1e-12
+    ref = torch.full((n_gemms,), float("-inf"), device=scores.device, dtype=scores.dtype)
+    ref = ref.scatter_reduce(0, gemm_idx[top], scores[top], reduce="amax", include_self=True)
+    bad = log_ratio > math.log(float(ratio))
+    viol = torch.relu(scores[bad] - ref.index_select(0, gemm_idx[bad]) + float(margin))
+    per_gemm = torch.zeros(n_gemms, device=scores.device, dtype=scores.dtype)
+    per_gemm = per_gemm.scatter_add(0, gemm_idx[bad], viol)
+    if weights is None:
+        return per_gemm.sum() / float(n_gemms)
+    return (weights * per_gemm).sum() / weights.sum()
+
+
 class KeyIndex:
     """The pair that stands for each whitelist key in each GEMM of a list,
     as `_student_score_cache` accounts for it: the key's fastest solution
@@ -2980,12 +3012,17 @@ def distill_step(
     stage1_recall_weight: float,
     grad_clip_norm: float,
     weights: Optional[torch.Tensor] = None,
+    catastrophe_weight: float = 0.0,
+    catastrophe_margin: float = 2.0,
+    catastrophe_ratio: float = 2.0,
+    tol: float = 0.0,
 ) -> float:
     """One optimizer step at learning rate `rate` on the loss of `gemms`
     (indices into `pairs`): `listwise_loss` against the targets and the
     teacher's probabilities, plus `stage1_recall_weight` times
-    `stage1_recall_loss`, gradients clipped to `grad_clip_norm` (0: not
-    clipped). Returns the loss."""
+    `stage1_recall_loss` and `catastrophe_weight` times `catastrophe_hinge`,
+    gradients clipped to `grad_clip_norm` (0: not clipped). Returns the
+    loss."""
     for group in optim.param_groups:
         group["lr"] = rate
     idx, local = pairs.batch(gemms)
@@ -3005,6 +3042,18 @@ def distill_step(
     if stage1_recall_weight > 0:
         loss = loss + float(stage1_recall_weight) * stage1_recall_loss(
             dot, scores, local, len(gemms), weights=weights
+        )
+    if catastrophe_weight > 0:
+        loss = loss + float(catastrophe_weight) * catastrophe_hinge(
+            scores,
+            pairs.us.index_select(0, idx),
+            pairs.win.index_select(0, idx),
+            local,
+            len(gemms),
+            margin=catastrophe_margin,
+            ratio=catastrophe_ratio,
+            tol=tol,
+            weights=weights,
         )
     optim.zero_grad()
     loss.backward()
@@ -3075,6 +3124,9 @@ def train_cell(
     unmeasured_weight: float = 0.3,
     pseudo_negatives: str = "random",
     stage1_recall_weight: float = 0.0,
+    catastrophe_weight: float = 0.0,
+    catastrophe_margin: float = 2.0,
+    catastrophe_ratio: float = 2.0,
 ) -> Dict[str, Any]:
     """Train one cell from freshly initialized weights (seeded by `seed`).
     With `clip` the entry carries the training features' bounds
@@ -3382,6 +3434,10 @@ def train_cell(
                         stage1_recall_weight=stage1_recall_weight,
                         grad_clip_norm=grad_clip_norm,
                         weights=None if gemm_w is None else gemm_w[sel],
+                        catastrophe_weight=catastrophe_weight,
+                        catastrophe_margin=catastrophe_margin,
+                        catastrophe_ratio=catastrophe_ratio,
+                        tol=tol,
                     )
                 )
                 step += 1
@@ -3523,10 +3579,22 @@ class DistillSpec:
     weight_dtype: str
     unmeasured_weight: float
     device: str
+    catastrophe_weight: float = 0.0
+    catastrophe_margin: float = 2.0
+    catastrophe_ratio: float = 2.0
 
     @property
     def tol(self) -> float:
         return math.log1p(max(float(self.tie_tolerance), 0.0))
+
+    def hinge(self) -> Dict[str, float]:
+        """distill_step's catastrophe_hinge arguments."""
+        return {
+            "catastrophe_weight": self.catastrophe_weight,
+            "catastrophe_margin": self.catastrophe_margin,
+            "catastrophe_ratio": self.catastrophe_ratio,
+            "tol": self.tol,
+        }
 
 
 @dataclass
@@ -3808,6 +3876,7 @@ def train_pooled_student(
                     T=spec.T,
                     stage1_recall_weight=spec.stage1_recall_weight,
                     grad_clip_norm=spec.grad_clip_norm,
+                    **spec.hinge(),
                 )
             )
             step += 1
@@ -3978,6 +4047,7 @@ def fine_tune_cell(
                         T=spec.T,
                         stage1_recall_weight=spec.stage1_recall_weight,
                         grad_clip_norm=spec.grad_clip_norm,
+                        **spec.hinge(),
                     )
                 )
                 steps += 1
@@ -4062,6 +4132,9 @@ def distill_spec(args: argparse.Namespace) -> DistillSpec:
         weight_dtype=args.weight_dtype,
         unmeasured_weight=args.unmeasured_weight,
         device=args.device,
+        catastrophe_weight=args.catastrophe_weight,
+        catastrophe_margin=args.catastrophe_margin,
+        catastrophe_ratio=args.catastrophe_ratio,
     )
 
 
@@ -5550,6 +5623,16 @@ def arg_parser(
         help="weight of a loss training the embedding term alone to rank as "
         "the full score does, for the cascade's first stage (0: off)",
     )
+    ap.add_argument(
+        "--catastrophe-weight",
+        type=float,
+        default=0.0,
+        help="weight of a hinge keeping every pair more than --catastrophe-ratio "
+        "times slower than its GEMM's winner --catastrophe-margin below the "
+        "best-scored near-winner (0: off)",
+    )
+    ap.add_argument("--catastrophe-margin", type=float, default=2.0)
+    ap.add_argument("--catastrophe-ratio", type=float, default=2.0)
     ap.add_argument("--weight-decay", type=float, default=1e-4)
     ap.add_argument("--grad-clip-norm", type=float, default=1.0)
     ap.add_argument(
@@ -5810,6 +5893,15 @@ def main() -> int:
     except (ValueError, RuntimeError, OSError) as e:
         ui.err("hardware", str(e))
         raise SystemExit(1)
+    ship_record: Dict[str, Any] = {}
+    if shiplib.enabled(cfg):
+        try:
+            ship_record["training_hardware"] = shiplib.check_training_hardware(
+                cfg, hardware, args.arch, args.enriched_csv_dir
+            )
+        except shiplib.ShipError as e:
+            ui.err("ship", str(e))
+            raise SystemExit(1)
     try:
         catalog = resolve_options(args, cfg)
     except (ValueError, OSError) as e:
@@ -5844,6 +5936,9 @@ def main() -> int:
             ("unmeasured_margin", lambda v: v >= 0),
             ("unmeasured_weight", lambda v: 0 < v <= 1),
             ("stage1_recall_weight", lambda v: v >= 0),
+            ("catastrophe_weight", lambda v: v >= 0),
+            ("catastrophe_margin", lambda v: v >= 0),
+            ("catastrophe_ratio", lambda v: v > 1),
             ("pooled_epochs", lambda v: v >= 1),
             ("pooled_batch_gemms", lambda v: v >= 0),
             ("pooled_lr", lambda v: v > 0),
@@ -6057,7 +6152,7 @@ def main() -> int:
         aggregation=args.repeat_aggregation,
         blocklist=blocklist,
         pool_indices=None if lib_pool is None else lib_pool.indices,
-        layouts=reads_device,
+        layouts=fs.reads_layout(catalog.name),
         devices=reads_device,
     )
     if load_stats.get("rows_padded_layout") and not args.quiet:
@@ -6088,6 +6183,23 @@ def main() -> int:
                 f"non-default schedule: v2 models are trained for exclusive use only",
             )
     all_gemms = [g for gs in cells.values() for g in gs]
+    if shiplib.enabled(cfg):
+        problems = shiplib.command_problems(cfg, args, catalog.name) if shiplib.packaging(cfg) else []
+        if problems:
+            ui.err("ship", "not the shipping recipe: " + "; ".join(problems))
+            raise SystemExit(1)
+        try:
+            ship_record["held_out"] = shiplib.enforce_held_out(cfg, all_gemms, "stage05")
+        except shiplib.ShipError as e:
+            ui.err("ship", str(e))
+            raise SystemExit(1)
+        if not args.quiet:
+            ho = ship_record["held_out"]
+            ui.ok(
+                "held-out",
+                f"0 of {len(all_gemms):,} training GEMMs in the held-out union "
+                f"({ho['n_gemms']:,} GEMMs, {ho['gemms_sha256'][:16]})",
+            )
     unread = attributes_no_kernel_carries(all_gemms, catalog.spec) if v3 else []
     if unread:
         ui.warn(
@@ -6322,6 +6434,9 @@ def main() -> int:
         unmeasured_weight=args.unmeasured_weight,
         pseudo_negatives=args.pseudo_negatives,
         stage1_recall_weight=args.stage1_recall_weight,
+        catastrophe_weight=args.catastrophe_weight,
+        catastrophe_margin=args.catastrophe_margin,
+        catastrophe_ratio=args.catastrophe_ratio,
     )
     margins = boundaries.margin_pools(
         cells,
@@ -6812,6 +6927,25 @@ def main() -> int:
     else:
         tier_path.unlink(missing_ok=True)
     write_json(Path(args.output_dir) / MODEL_OPTIONS_FILE, model_options(args, catalog))
+    if shiplib.enabled(cfg):
+        shiplib.write_inputs(
+            Path(args.output_dir) / shiplib.INPUTS_FILE,
+            {
+                "enriched_csv_dir": [os.path.abspath(d) for d in args.enriched_csv_dir],
+                "current_round_dir": (
+                    os.path.abspath(args.current_round_dir) if args.current_round_dir else None
+                ),
+                "prior_round_dir": [os.path.abspath(d) for d in (args.prior_round_dir or [])],
+                "library_dir": os.path.abspath(args.library_dir) if args.library_dir else None,
+                "library_stem": args.library_stem,
+                "catalog": catalog.name,
+                "validation_frac": args.validation_frac,
+                "seed": args.seed,
+                "cascade_k": args.cascade_k,
+                "config_yaml": os.path.abspath(args.config_yaml),
+                **ship_record,
+            },
+        )
     if library is not None:
         write_json(
             Path(args.output_dir) / MEMBER_ORDER_FILE,

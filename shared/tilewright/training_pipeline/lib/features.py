@@ -1719,13 +1719,98 @@ def v5_feature_vectors(
     return q, it, x
 
 
-CATALOG_NAMES: Tuple[str, ...] = ("v2", "v3", "v4", "v5")
+# ── catalog v4p (MLREC_v3 files with the v4p catalog hash) ───────────────────
+#
+# v4 with the operands' real pitch (`lda` / `ldb` of the problem kwargs, the
+# tight value when absent or 0) in the row alignments and so in the clustered x
+# misaligned term, as v5 reads them, without v5's device features: on a tight
+# problem every feature is v4's. A v4p run keeps the rows benched with a padded
+# layout as GEMMs of their own, as a v5 run does.
+
+V4P_QUERY_EXTRA: Tuple[str, ...] = ("a_pitch_align", "b_pitch_align")
+V4P_INTERACTION_EXTRA: Tuple[str, ...] = (
+    "log2_cluster_wgs",
+    "cluster_fill",
+    "log2_mc_traffic_ratio",
+    "log2_mc_bytes_per_cu",
+    "cluster_pitch_misaligned",
+    "log2_cluster_waves",
+)
+
+
+def v4p_query_feature_names() -> List[str]:
+    return v3_query_feature_names() + list(V4P_QUERY_EXTRA)
+
+
+def v4p_item_feature_names(spec: AttributeSpec = ()) -> List[str]:
+    return v3_item_feature_names(spec)
+
+
+def v4p_interaction_feature_names() -> List[str]:
+    return v3_interaction_feature_names() + list(V4P_INTERACTION_EXTRA)
+
+
+def v4p_catalog_hash() -> str:
+    """Hash of the v4p base names (no attribute features), as
+    `v3_catalog_hash` is of v3's."""
+    names = (
+        v4p_query_feature_names()
+        + v4p_item_feature_names()
+        + v4p_interaction_feature_names()
+    )
+    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()[:16]
+
+
+def v4p_feature_vectors(
+    problem_kwargs: Mapping[str, Any],
+    config_kwargs: Mapping[str, Any],
+    attributes: Optional[Mapping[str, int]] = None,
+    *,
+    hardware: DeviceHardware,
+    constants: ArchConstants,
+    context: ExecutionContext = EXCLUSIVE,
+    spec: AttributeSpec = (),
+    plan: LaunchPlan = DEFAULT_LAUNCH,
+) -> Tuple[List[float], List[float], List[float]]:
+    """(query, item, interaction) vectors of one pair under the v4p catalog,
+    in `v4p_*_feature_names` order: `v4_feature_vectors` with the row
+    alignments of the operands' pitch (`pitch_dims`). `problem_kwargs` may
+    hold the LAYOUT_KEYS."""
+    base = {k: v for k, v in problem_kwargs.items() if k not in LAYOUT_KEYS}
+    q, it, x = v3_feature_vectors(
+        base,
+        config_kwargs,
+        attributes,
+        hardware=hardware,
+        constants=constants,
+        context=context,
+        spec=spec,
+        plan=plan,
+    )
+    pitch_a, pitch_b = pitch_dims(problem_kwargs)
+    align_a = row_align_bytes(pitch_a, problem_kwargs.get("a_dtype"))
+    align_b = row_align_bytes(pitch_b, problem_kwargs.get("b_dtype"))
+    q += [math.log2(align_a) / 8.0, math.log2(align_b) / 8.0]
+    x += cluster_features(
+        base,
+        config_kwargs,
+        spec_cluster_dims(spec, attributes),
+        align_a,
+        align_b,
+        context.effective_cus(int(hardware.n_cu)),
+    )
+    return q, it, x
+
+
+CATALOG_NAMES: Tuple[str, ...] = ("v2", "v3", "v4", "v5", "v4p")
 # The catalogs of MLREC_v3 files: they share the format, view keys, serving
 # rules and attribute specs, and differ in their features and hash.
-V3_FAMILY: Tuple[str, ...] = ("v3", "v4", "v5")
+V3_FAMILY: Tuple[str, ...] = ("v3", "v4", "v5", "v4p")
 # The catalogs that read the device descriptor, whose model files record a
 # device envelope.
 DEVICE_CATALOGS: Tuple[str, ...] = ("v5",)
+# The catalogs that read the operands' leading dimensions (LAYOUT_KEYS).
+LAYOUT_CATALOGS: Tuple[str, ...] = ("v4p", "v5")
 
 
 def is_v3_family(name: Any) -> bool:
@@ -1737,6 +1822,8 @@ def catalog_hash(name: str) -> str:
     """The feature catalog hash a model file of catalog `name` records."""
     if name == "v5":
         return v5_catalog_hash()
+    if name == "v4p":
+        return v4p_catalog_hash()
     if name == "v4":
         return v4_catalog_hash()
     if name == "v3":
@@ -1762,6 +1849,12 @@ def catalog_feature_names(
             v5_item_feature_names(spec),
             v5_interaction_feature_names(),
         )
+    if name == "v4p":
+        return (
+            v4p_query_feature_names(),
+            v4p_item_feature_names(spec),
+            v4p_interaction_feature_names(),
+        )
     if name == "v4":
         return (
             v4_query_feature_names(),
@@ -1780,12 +1873,20 @@ def catalog_vectors(name: str) -> Callable[..., Tuple[List[float], List[float], 
     an MLREC_v3 catalog."""
     if name == "v5":
         return v5_feature_vectors
+    if name == "v4p":
+        return v4p_feature_vectors
     return v4_feature_vectors if name == "v4" else v3_feature_vectors
 
 
 def reads_device(name: Any) -> bool:
     """Whether catalog `name` reads the device descriptor (DEVICE_CATALOGS)."""
     return str(name or "v2") in DEVICE_CATALOGS
+
+
+def reads_layout(name: Any) -> bool:
+    """Whether catalog `name` reads the operands' leading dimensions
+    (LAYOUT_CATALOGS)."""
+    return str(name or "v2") in LAYOUT_CATALOGS
 
 
 @dataclass(frozen=True)
@@ -1837,16 +1938,17 @@ class Catalog:
         training_device: Any = None,
     ) -> Tuple[List[float], List[float], List[float]]:
         """(query, item, interaction) vectors of one pair; v2 reads neither
-        attributes, the context nor a launch, and only v5 reads the problem's
-        LAYOUT_KEYS, the device descriptor (the model's `training_device` for
-        hardware without one) and a device `envelope` (None: none)."""
+        attributes, the context nor a launch, only v4p and v5 read the
+        problem's LAYOUT_KEYS, and only v5 the device descriptor (the model's
+        `training_device` for hardware without one) and a device `envelope`
+        (None: none)."""
         if self.name == "v2":
             return feature_vectors(
                 problem_kwargs, config_kwargs, hardware=hardware, constants=constants
             )
         if reads_device(self.name):
             hardware = served_hardware(hardware, training_device)
-        else:
+        elif not reads_layout(self.name):
             problem_kwargs = {k: v for k, v in problem_kwargs.items() if k not in LAYOUT_KEYS}
         plan = DEFAULT_LAUNCH
         if self.launch is not None:

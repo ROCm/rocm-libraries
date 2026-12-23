@@ -300,7 +300,7 @@ TEST_CASE("v5 models load and describe their device envelope", "[v5][loader]") {
   CHECK(info.item_dim == kV5I + 2);
   CHECK(info.inter_dim == kV5X);
   CHECK(tw::feature_catalog_hashes() ==
-        std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash});
+        std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash, "3fa1c4384ef42bfd"});
   REQUIRE(info.device_envelope.size() == 3);
   for (std::size_t i = 0; i < envelope.size(); ++i) {
     CHECK(info.device_envelope[i].axis == envelope[i].axis);

@@ -3588,11 +3588,18 @@ class _Guard:
             "why": FAULT_WHY,
         }
         stem = f"{block.name}_line{rec['yaml_line']}"
+        keep_out = False
         if code == node_faults.LAUNCH_FAILURE:
             rec["decision"], rec["reason"] = FAULT_STOP, "error 719 (launch failure)"
         elif wedge is not None:
             rec["decision"] = FAULT_STOP
             rec["reason"] = "error 700 (memory access fault) that left its GPU wedged"
+        elif os.environ.get("TW_FAULT_RERUN", "1") == "0":
+            # With re-runs off, a line whose bench reports a fatal error is kept out
+            # of the run (as below) and not benched again, and the node stops.
+            rec["decision"] = FAULT_STOP
+            rec["reason"] = "TW_FAULT_RERUN=0: the line is kept out of the run, not re-run"
+            keep_out = True
         else:
             rerun = self._rerun_line(device, line, bench_binary, stem)
             rec["rerun"] = rerun
@@ -3621,14 +3628,15 @@ class _Guard:
         except OSError as e:
             ui.warn("fault", f"could not keep the fault record: {e}")
         where = f"{block.name} on gpu{device}, yaml line {rec['yaml_line']}"
-        if rec["decision"] == FAULT_LINE:
+        if rec["decision"] == FAULT_LINE or keep_out:
             self._note_hung(rec, device)
             try:
                 self.state.quarantine_lines([rec])
             except OSError as e:
                 ui.warn("fault", f"could not record the faulting line in the run: {e}")
             ui.warn("fault", f"{where}: {rec['reason']}; the line is quarantined")
-            return rec
+            if not keep_out:
+                return rec
         node = node_faults.node_name()
         kept = ("code", "block", "device", "gpu", "yaml_line", "shape", "stage")
         try:

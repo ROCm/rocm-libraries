@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,7 @@ from .dat import mx_block_size_for_scale_mode
 from .fs import atomic_write_text
 from .grid import BANY_VALUES, TIER_RANGES_K, TIER_RANGES_MN
 from .hardware import kfd_topology
+from . import caps_sampler as _caps_sampler
 
 ShapeTuple = Tuple[int, int, int, int]
 
@@ -216,7 +218,9 @@ def device_memory_budget(
 # ── exclusion rules ──────────────────────────────────────────────────────────
 
 # `<bound>_<axis>`: min_* is an inclusive lower bound, max_* an inclusive upper
-# bound; axis `mn` is min(M, N).
+# bound; axis `mn` is min(M, N), `mnp` M * N, `mnb` M * N * batch and `op` the
+# largest operand in elements, max(M * K, N * K, M * N) * batch.
+# `k_not_multiple_of: q` holds when K is not a multiple of q (q >= 2).
 EXCLUDE_KEYS = (
     "min_m",
     "max_m",
@@ -228,6 +232,13 @@ EXCLUDE_KEYS = (
     "max_batch",
     "min_mn",
     "max_mn",
+    "min_mnp",
+    "max_mnp",
+    "min_mnb",
+    "max_mnb",
+    "min_op",
+    "max_op",
+    "k_not_multiple_of",
 )
 ExcludeRule = Tuple[Tuple[str, int], ...]
 
@@ -236,8 +247,11 @@ def parse_exclude_rules(rules: Any) -> Tuple[ExcludeRule, ...]:
     """Validate `seed.exclude`: a list of non-empty mappings from EXCLUDE_KEYS
     to integers. A shape is excluded when it satisfies every bound of at least
     one rule, so `[{max_mn: 8}, {min_k: 65536}]` drops shapes with
-    min(M, N) <= 8 and shapes with K >= 65536. Raises ValueError on anything
-    else, since a mistyped rule would otherwise exclude nothing."""
+    min(M, N) <= 8 and shapes with K >= 65536. A single shape is the rule
+    whose min and max bounds of M, N, K (and batch) are its own; shapes a
+    host must not run are listed this way in that host's run config. Raises
+    ValueError on anything else, since a mistyped rule would otherwise
+    exclude nothing."""
     if rules is None:
         return ()
     if not isinstance(rules, (list, tuple)):
@@ -259,16 +273,31 @@ def parse_exclude_rules(rules: Any) -> Tuple[ExcludeRule, ...]:
             v = rule[key]
             if isinstance(v, bool) or not isinstance(v, int):
                 raise ValueError(f"seed.exclude[{i}].{key} must be an integer")
+            if key == "k_not_multiple_of" and v < 2:
+                raise ValueError(f"seed.exclude[{i}].{key} must be at least 2")
             bounds.append((key, int(v)))
         out.append(tuple(bounds))
     return tuple(out)
 
 
 def is_excluded(m: int, n: int, k: int, b: int, rules: Iterable[ExcludeRule]) -> bool:
-    values = {"m": m, "n": n, "k": k, "batch": b, "mn": min(m, n)}
+    values = {
+        "m": m,
+        "n": n,
+        "k": k,
+        "batch": b,
+        "mn": min(m, n),
+        "mnp": m * n,
+        "mnb": m * n * b,
+        "op": max(m * k, n * k, m * n) * b,
+    }
     for rule in rules:
         if all(
-            (values[key[4:]] >= v) if key.startswith("min_") else (values[key[4:]] <= v)
+            (k % v != 0)
+            if key == "k_not_multiple_of"
+            else (values[key[4:]] >= v)
+            if key.startswith("min_")
+            else (values[key[4:]] <= v)
             for key, v in rule
         ):
             return True
@@ -336,6 +365,27 @@ class ShapeFilter:
             mx_block_size_for_scale_mode(self.scale_b),
         )
 
+    @property
+    def max_bpe(self) -> float:
+        """Bytes per element of the widest of A, B, C and D."""
+        return max(bytes_per_element(t) for t in (self.a_type, self.b_type, self.c_type, self.d_type))
+
+    def operand_bytes(self, m: int, n: int, k: int, b: int) -> Tuple[float, ...]:
+        """Bytes of A, B, C and D at their own element sizes, then of the MX block-scale tensors of A and B
+        (one byte per block of K), batch included."""
+        b = max(1, int(b))
+        out = [
+            m * k * b * bytes_per_element(self.a_type),
+            n * k * b * bytes_per_element(self.b_type),
+            m * n * b * bytes_per_element(self.c_type),
+            m * n * b * bytes_per_element(self.d_type),
+        ]
+        for scale, rows in ((self.scale_a, m), (self.scale_b, n)):
+            block = mx_block_size_for_scale_mode(scale)
+            if block > 0:
+                out.append(b * rows * math.ceil(k / block))
+        return tuple(out)
+
     def footprint_bytes(self, m: int, n: int, k: int, b: int) -> int:
         return footprint_bytes(
             m,
@@ -370,9 +420,46 @@ class ShapeFilter:
         return True
 
     def accepts(self, m: int, n: int, k: int, b: int) -> bool:
-        return self.is_benchable(m, n, k, b) and not is_excluded(
-            m, n, k, b, self.exclude
+        return (
+            self.is_benchable(m, n, k, b)
+            and not is_excluded(m, n, k, b, self.exclude)
+            and not host_rule_excluded(
+                m, n, k, b, HOST_RULE_CLAUSES, self.max_bpe, self.operand_bytes(m, n, k, b)
+            )
+            and (_caps_sampler.active() is None or _caps_sampler.active().within(m, n, k, b))
         )
+
+
+# Operand bounds a run applies to every draw (TW_HOST_SHAPE_RULE, a comma list of
+# HOST_RULES; empty: none). Shapes a particular host must not run are `seed.exclude`
+# rules of that host's run config.
+HOST_RULES = ("op31", "ob31")
+HOST_RULE_CLAUSES = frozenset(
+    c.strip() for c in os.environ.get("TW_HOST_SHAPE_RULE", "").split(",") if c.strip()
+)
+
+
+def host_rule_excluded(
+    m: int,
+    n: int,
+    k: int,
+    b: int,
+    clauses: Iterable[str],
+    bpe: float = 2.0,
+    operand_bytes: Optional[Tuple[float, ...]] = None,
+) -> bool:
+    """op31: an operand of 2^31 elements or more (batch included); ob31: an operand of 2^31 bytes or more
+    at `bpe` bytes per element, or, given `operand_bytes` (ShapeFilter.operand_bytes), the largest of them
+    (batch included; the bench packs every operand). Both keep every element and byte offset of an
+    operand inside a signed 32-bit integer."""
+    if not clauses:
+        return False
+    big = max(m * k, n * k, m * n)
+    if "op31" in clauses and big * b >= 1 << 31:
+        return True
+    if "ob31" in clauses and (max(operand_bytes) if operand_bytes else big * b * bpe) >= 1 << 31:
+        return True
+    return False
 
 
 # ── per-cell shape synthesis ─────────────────────────────────────────────────
@@ -523,6 +610,24 @@ def synthesize_cell_shapes(
     the arguments and the state of `rng`."""
     if n <= 0:
         return []
+    caps = _caps_sampler.active()
+    if caps is not None:
+        mt, nt, kt, bt = cell.split("|")
+        box = [TIER_RANGES_MN[mt], TIER_RANGES_MN[nt], TIER_RANGES_K[kt]]
+        for i, ax in enumerate("MNK"):
+            if axis_bounds and ax in axis_bounds:
+                lo, hi = axis_bounds[ax]
+                box[i] = (max(box[i][0], lo), min(box[i][1], hi))
+        return caps.synthesize(
+            tuple(box),
+            bt != "Bnone",
+            n,
+            rng,
+            shape_filter.accepts,
+            n_strata=n_strata,
+            excluded=_caps_sampler.EXCLUDED,
+            batched_max_dim=_BATCHED_MAX_DIM,
+        )
     mt, nt, kt, bt = cell.split("|")
     m_lo, m_hi = TIER_RANGES_MN[mt]
     n_lo, n_hi = TIER_RANGES_MN[nt]

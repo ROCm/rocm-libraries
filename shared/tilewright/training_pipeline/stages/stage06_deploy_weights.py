@@ -291,6 +291,7 @@ from lib import mlrec  # noqa: E402
 from lib import provenance as prov  # noqa: E402
 from lib import repeats  # noqa: E402
 from lib import run_bundles  # noqa: E402
+from lib import ship as shiplib  # noqa: E402
 from lib import standins as sl  # noqa: E402
 from lib import subcells as sc  # noqa: E402
 from lib import tilewright_index as twi  # noqa: E402
@@ -659,7 +660,7 @@ def check_v3_catalog(
     names: List[List[str]],
     tw: Optional[Any],
 ) -> None:
-    if bundle.get("catalog") not in ("v3", "v4", "v5"):
+    if not fs.is_v3_family(bundle.get("catalog")):
         raise DeployError(f"unknown bundle catalog {bundle.get('catalog')!r}")
     try:
         catalog = fs.Catalog(
@@ -705,7 +706,7 @@ def deployed_serving(
     the config asks for the drift fallback or stand-ins."""
     keep = drift_keep_ppm(cfg)
     depth = standins_depth(cfg)
-    if str(bundle.get("catalog") or "v2") not in ("v3", "v4", "v5"):
+    if not fs.is_v3_family(bundle.get("catalog")):
         if keep is not None:
             raise DeployError(
                 f"deploy.drift_fallback: {what} is not an MLREC_v3 bundle; the drift "
@@ -2942,6 +2943,37 @@ def _deploy(
             (json.dumps(record, indent=2) + "\n").encode(),
         )
 
+    if shiplib.packaging(cfg):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import stage05_train as s05  # noqa: E402
+
+        consts = hardware.arch_constants(arch)
+
+        def _pack_at(cascade: int) -> bytes:
+            b = dict(bundle, serving=dict(bundle.get("serving") or {}, cascade_keys=int(cascade)))
+            out = mlrec.write_model(b, None, arch, consts, dtype, provenance)
+            if guards:
+                out = mlrec.with_kernel_guards(out)
+            elif evaluated_guarded:
+                out = mlrec.without_kernel_guards(out)
+            return out
+
+        try:
+            record["ship"] = shiplib.build_package(
+                s05=s05,
+                cfg=cfg,
+                train_dir=train_dir,
+                out_dir=out_dir,
+                staging=staging,
+                arch=arch,
+                stem=stem,
+                logic_name=logic_name,
+                library_dir=pool_dir,
+                pack=_pack_at,
+                say=(lambda *a: None) if quiet else (lambda *a: ui.info("ship", " ".join(str(x) for x in a))),
+            )
+        except shiplib.ShipError as e:
+            raise DeployError(f"shipping package: {e}") from None
     if not passed:
         record["not_deployed"] = why
         _write_record()

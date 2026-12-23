@@ -458,7 +458,7 @@ class Parser {
     if (catalog == nullptr || catalog->format_version != 3)
       return fail("feature catalog hash '" + printable(model_->feature_hash) +
                   "' does not match the engine's MLREC_v3 catalogs '" + v3_catalog().hash +
-                  "', '" + v4_catalog().hash + "' and '" + v5_catalog().hash + "'");
+                  "', '" + v4_catalog().hash + "', '" + v5_catalog().hash + "' and '" + v4p_catalog().hash + "'");
     model_->catalog         = catalog;
     std::uint64_t spec_hash = 0;
     if (!r.u64(&spec_hash, "feature_spec_hash") || !r.label(&model_->arch, "arch")) return false;

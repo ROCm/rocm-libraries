@@ -753,8 +753,8 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_ENABLE_ROCROLLER)
     # The tilewright models of a library subtree ship in
     # shared/tilewright/weights/<arch>/<subtree>/, where <arch> is the
     # logic the subtree is built from: the subtree itself, as in
-    # gfx950/gfx950/. TensileLite looks a model, and its blocklist and
-    # guards, up in the directory the library logic was loaded from, so each
+    # gfx950/gfx950/. TensileLite looks a model, and its blocklist, guards,
+    # prior and veto, up in the directory the library logic was loaded from, so each
     # library subtree gets its own copy. The libraries of an architecture's
     # other logic directories (gfx950_id75a3, gfx1250_96cu, ...) build into the
     # architecture's library subtree; their models are rows of the
@@ -829,6 +829,12 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_ENABLE_ROCROLLER)
         # enable_testing() holds only in the scope it runs in, so not in the function.
         if(HIPBLASLT_BUILD_TESTING OR BUILD_TESTING)
             enable_testing()
+            add_test(
+                NAME hipblaslt.tilewright-model-scripts
+                COMMAND ${CMAKE_COMMAND} "-DSCRIPTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cmake"
+                        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/tilewright-model-scripts"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tilewright_models_test.cmake"
+            )
         endif()
         cmake_language(DEFER CALL hipblaslt_add_tilewright_models)
     endif()

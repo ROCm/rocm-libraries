@@ -1058,9 +1058,23 @@ _V5_GOLDEN_CASES = (
 )  # fmt: skip
 
 
+# The v4p catalog adds to v4's a TN problem whose A and B are padded (A to a
+# 16-byte pitch, B to a 2-byte one), v5's first case without its descriptor.
+_V4P_GOLDEN_CASES = (
+    (
+        dict(_golden_problem(4096, 5120, 8192, 1, "T", "N", "bfloat16", "bfloat16", "bfloat16"),
+             lda=8200, ldb=8193),
+        _golden_config((256, 256, 64), (16, 16, 32), (0, 0)),
+        (240, 65536, 2097152), (0, "default"), fs.LaunchPlan(False, 240, "none"),
+    ),
+)  # fmt: skip
+
+
 def golden_cases(catalog: str = "v3") -> Tuple[Any, ...]:
     """The golden inputs whose features `feature_spec_hash` covers for
     MLREC_v3 catalog `catalog`."""
+    if catalog == "v4p":
+        return _GOLDEN_CASES + _V4_GOLDEN_CASES + _V4P_GOLDEN_CASES
     if catalog == "v5":
         xccs, memory_khz, bus_bits, engine_khz = _V5_GOLDEN_DEVICE
         earlier = tuple(

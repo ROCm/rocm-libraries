@@ -219,7 +219,7 @@ TEST_CASE("v4 models load and describe themselves", "[v4][loader]") {
   CHECK(info.item_dim == kV4I + 2);
   CHECK(info.inter_dim == kV4X);
   CHECK(tw::feature_catalog_hashes() ==
-        std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash});
+        std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash, "3fa1c4384ef42bfd"});
   CHECK(m->cluster_reads == std::array<int, 2>{{0, 1}});
 
   // The cluster dims are found wherever the spec lists them, and read as 1
@@ -234,6 +234,30 @@ TEST_CASE("v4 models load and describe themselves", "[v4][loader]") {
 // Frozen: a trainer that writes v4 files computes the same values. A new
 // value means the v4 features changed, which needs every v4 model to be
 // trained again.
+// Catalog v4p is v4 with the row alignments of the operands' pitch: on every
+// golden case without a padded pitch its features are v4's, bit for bit, and
+// it adds a TN case whose A and B are padded.
+TEST_CASE("v4p is v4 with the pitch's row alignment", "[v4][catalog]") {
+  const auto golden_lines = [](const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t at = text.find("\ngolden\t"); at != std::string::npos;
+         at = text.find("\ngolden\t", at + 1))
+      out.push_back(text.substr(at + 1, text.find('\n', at + 1) - at - 1));
+    return out;
+  };
+  const auto spec      = attribute_features(cluster_attributes());
+  const std::string v4  = tw::detail::feature_spec_text(tw::detail::v4_catalog(), spec);
+  const std::string v4p = tw::detail::feature_spec_text(tw::detail::v4p_catalog(), spec);
+  const std::vector<std::string> a = golden_lines(v4), b = golden_lines(v4p);
+  REQUIRE(a.size() == 6);
+  REQUIRE(b.size() == 7);
+  for (std::size_t c = 0; c < a.size(); ++c) CHECK(b[c] == a[c]);
+  CHECK(v4p.rfind("3fa1c4384ef42bfd\nversion\t3\nquery\tlog2_m,log2_n,", 0) == 0);
+  CHECK(mentions(v4p, ",schedule_auto,a_pitch_align,b_pitch_align\nitem\tlog2_mt_m,"));
+  CHECK(mentions(v4p, ",log2_mc_bytes_per_cu,cluster_pitch_misaligned,log2_cluster_waves\n"));
+  CHECK(tw::detail::find_catalog("3fa1c4384ef42bfd") == &tw::detail::v4p_catalog());
+}
+
 TEST_CASE("the v4 feature spec hash covers names, the spec and golden features", "[v4][catalog]") {
   CHECK(spec_hash({}, kV4Hash) == 0x1c45a079905d0d31ull);
   CHECK(spec_hash(sample_attributes(), kV4Hash) == 0x99596337cecee52cull);

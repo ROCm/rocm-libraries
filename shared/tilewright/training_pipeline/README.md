@@ -5616,6 +5616,67 @@ with the misses; Origami appears only on the same GEMMs (`paired`) and is
 printed only with `--origami-reference`. Stage 8 is report-only: its
 datasets never select cells or feed a decision.
 
+### Shipping recipe
+
+A config with `ship.enabled` is a shipping config. Config validation refuses
+one that leaves a part of the recipe off (`lib/ship.py` `recipe_problems`)
+unless `ship.allow_off` names it: exhaustive labels with code-object
+rotation (`runtime.env` `HIPBLASLT_ICACHE_ROTATE_COPIES` above 0 and
+`TW_BENCH_FLUSH=false`), the operand bounds `op31` and `ob31` in
+`TW_HOST_SHAPE_RULE`, `TW_FAULT_RERUN=0`, an analytic caps file
+(`TW_SHAPE_CAPS`), held-out lists, `hardware.l2_bytes` equal to
+`ship.hip_l2_bytes`, cascade training over trained keys (`train.whitelist`
+none, `smart_k` 0, `stage1_recall_weight` 0.1, `trained_key_gate`,
+`served_candidates`), int8 weights and a pre-split tree
+(`validate.structural_split_min_octaves` 0). Under `ship.enabled`, stage05
+refuses to train on any GEMM of the held-out union and on L2 features other
+than HIP's `l2CacheSize` (the value the ranker hands the engine, also
+checked against every `platform.json` of the training data); with
+`ship.package` it also refuses any other command-line recipe (catalog v4p,
+`--cascade-k`, `--served-candidates`, `--weight-dtype int8`,
+`--catastrophe-weight 0`, a pre-split `--current-round-dir`, the served
+pool). stage06 then writes `<out dir>/package`: the bin at
+`ship.cascade_keys` and one per `ship.cascade_variants` width
+(`variant_c<K>/`), the first-pass prior and per-cell veto sidecars (bound to
+the model: catalog, spec hash, trained keys, training data), the blocklist,
+the index fragment, `ENABLE.md`, `ship_config.yaml`, `ship_record.json` and
+`MANIFEST.sha256`.
+
+Environment variables of the label run (`runtime.env`):
+
+- `TW_HOST_SHAPE_RULE`: a comma list of operand bounds every draw applies:
+  `op31` (an operand of 2^31 elements or more, batch included) and `ob31` (an
+  operand of 2^31 bytes or more, each operand at its own element size, MX
+  scale tensors included). Validation refuses any other clause; shapes a
+  host must not run are `seed.exclude` rules of its config.
+- `TW_FAULT_RERUN=0`: a line whose bench reports a fatal error is not
+  benched again; stage03 keeps it out of the run and stops the node.
+- `TW_SHAPE_CAPS`: the caps file of the pool (`lib/caps_sampler.py`): the
+  regime caps of the sampled space and the multiples of M, N and K every
+  kernel of the pool asserts; stage01 draws every cell inside them.
+- `TW_EXTRA_SHAPES` / `TW_EXTRA_SHAPES_FROM_ROUND`: a CSV of extra GEMMs
+  (columns batch, M, N, K) the active rounds from that index on draw once.
+- `TW_BENCH_FLUSH`: the bench's `--flush` (true); false for a run that times
+  under code-object rotation.
+
+A pre-split file copied into the run directory as `presplit_splits.json`
+before round 0 is read as round 0's splits (`lib/subcells.py`), so every
+round from 1 on samples the pre-split leaves.
+
+Templates and scripts: `scripts/ship_render_config.py` renders a shipping
+config from `configs/ship/ship_base.yaml.in` and a datatype profile
+(`configs/ship/dtype_<name>.yaml`); the data files the profile names (caps,
+blocklist, extra-shape and held-out lists) come from the run's
+configuration directory (`--cfg-dir`, not in the repository), the device
+values, seed, devices and paths from a host profile (`--host`), whose
+`config` overlay is merged last. `EXTRA_HELD_OUT` names held-out lists
+beyond the profile's (for instance a datatype's own evaluation sets).
+`scripts/ship_retrain.sh CONFIG OUT LIBDIR SRC_SPEC...` is the CPU retrain in
+one command: `scripts/ship_merge.py` merges the labelled sources (held-out
+GEMMs dropped, one source per GEMM), `scripts/ship_tree.py` builds the
+pre-split tree, then stage05 with the recipe's flags and stage06 with the
+package.
+
 ## Run directory
 
 ```
@@ -6088,8 +6149,12 @@ otherwise (*Running*).
 `shapes_per_cell` (new shapes per leaf in an active round, 150), `seed` (42;
 each round derives its own seed from it), `n_strata` (log-strata per axis
 within a cell, 1), `exclude` (shape regions left out, a list of rules with
-`min_` / `max_` bounds on `m`, `n`, `k`, `batch` and `mn` = min(M, N); a shape
-is left out when it meets every bound of a rule), `targeted_per_tail_gemm`
+`min_` / `max_` bounds on `m`, `n`, `k`, `batch`, `mn` = min(M, N), `mnp` =
+M * N, `mnb` = M * N * batch and `op` = the largest operand in elements,
+max(M * K, N * K, M * N) * batch, and `k_not_multiple_of` (K is not a
+multiple of the value, at least 2); a shape is left out when it meets every
+bound of a rule, so a single shape is the rule whose bounds are its own:
+shapes a host must not run are listed this way in that host's config), `targeted_per_tail_gemm`
 (4: new shapes near each tail GEMM of the previous round's stage04b, 0 off;
 see *Targeted shapes (stage01)*), `targeted_max_per_leaf` (32: at most that
 many per leaf), `targeted_seed` (`list`: null, a CSV of registered anchor
@@ -6411,6 +6476,19 @@ and a problem), `shapes` ([]: problems as `[M, N, K]` or `[M, N, K,
 batch]`), `per_cell` (1: problems drawn in every cell of the grid; 0
 none), `seed` (0: the seed of that draw), `stall_s` (120: seconds a screen
 bench may print nothing)).
+
+**`ship`** (see *Shipping recipe*): `enabled` (false), `package` (true:
+stage05 checks the recipe's command-line flags and stage06 writes the
+package; false in a label run's config), `hip_l2_bytes` (null: HIP's
+`l2CacheSize` of the device, which `hardware.l2_bytes` must equal),
+`held_out` ([]: held-out lists beyond `audit.held_out`), `cascade_keys` (32:
+the main bin's cascade width), `cascade_variants` ([]: other widths, staged
+beside it), `int8_rows` (true), `allow_off` ([]: names of recipe checks a
+config turns off), `prior` (`enabled` true, `fit_sets` [] (`name`, `dirs`;
+empty: the training data's validation split), `val_seed` (null: stage05's
+seed), `val_frac` (null: stage05's), `full_device_only` (true), `max_gemms`
+(0: all), `iters` (400), `lr` (0.2), `l2` (0.001)) and `veto` (`enabled`
+true, `thr` (0.5), `nmin` (8)).
 
 ## Tests
 

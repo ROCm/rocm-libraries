@@ -59,7 +59,7 @@ def tilewright_errors(
             f"feature catalog hash mismatch: tilewright module "
             f"{have()} vs lib/features.py {features.feature_names_hash()}"
         ]
-    if catalog in ("v3", "v4", "v5"):
+    if features.is_v3_family(catalog):
         hashes = getattr(tilewright, "feature_catalog_hashes", None)
         listed = list(hashes()) if callable(hashes) else []
         want = features.catalog_hash(catalog)

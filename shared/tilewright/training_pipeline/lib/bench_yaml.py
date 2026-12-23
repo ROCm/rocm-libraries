@@ -9,6 +9,7 @@ describing one GEMM with all its bench knobs inline. Reading is regex based
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -37,7 +38,9 @@ DEFAULT_LINE_KNOBS = {
     "beta": 0,
     "initialization": "trig_float",
     "use_gpu_timer": 1,
-    "flush": "true",
+    # A run that times under code-object rotation (HIPBLASLT_ICACHE_ROTATE_COPIES in runtime.env)
+    # sets TW_BENCH_FLUSH=false there: the rotation, not --flush, keeps each timed call cold.
+    "flush": os.environ.get("TW_BENCH_FLUSH", "true"),
     "rotating": 512,
     "print_kernel_info": 1,
     "requested_solution_num": -1,

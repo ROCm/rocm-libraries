@@ -36,7 +36,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1482,6 +1484,61 @@ TEST(PredictionLibraryTest, TilewrightOptionsComeFromTheEnvironment)
         setenv("HSA_CU_MASK", kept.c_str(), 1);
     else
         unsetenv("HSA_CU_MASK");
+}
+
+// The prior and the veto a model ships are read, and the rankers of a model
+// that ranks with a prior read int8 first-pass rows, unless a variable set to
+// 0 turns that off; TENSILE_TILEWRIGHT_INT8_ROWS=1 gives every model int8
+// rows. An empty value counts as unset, as do the options' defaults.
+TEST(PredictionLibraryTest, TilewrightSidecarOptionsAreOnUnlessTheEnvironmentTurnsThemOff)
+{
+    std::vector<std::pair<std::string, std::optional<std::string>>> kept;
+    for(char const* name :
+        {"TENSILE_TILEWRIGHT_PRIOR", "TENSILE_TILEWRIGHT_VETO", "TENSILE_TILEWRIGHT_INT8_ROWS"})
+    {
+        char const* value = std::getenv(name);
+        kept.emplace_back(name, value != nullptr ? std::optional<std::string>(value) : std::nullopt);
+    }
+    auto const withEach = [&](char const* value) {
+        for(auto const& entry : kept)
+        {
+            if(value != nullptr)
+                setenv(entry.first.c_str(), value, 1);
+            else
+                unsetenv(entry.first.c_str());
+        }
+        return TilewrightRanker::Options::fromEnvironment();
+    };
+
+    for(auto const& options : {TilewrightRanker::Options{}, withEach(nullptr), withEach("")})
+    {
+        EXPECT_FALSE(options.paddedPitchRule);
+        EXPECT_TRUE(options.firstPassPrior);
+        EXPECT_TRUE(options.cellVeto);
+        EXPECT_EQ(options.int8FirstPassRows, -1);
+        EXPECT_TRUE(options.int8RowsFor(true));
+        EXPECT_FALSE(options.int8RowsFor(false));
+    }
+    auto const off = withEach("0");
+    EXPECT_FALSE(off.firstPassPrior);
+    EXPECT_FALSE(off.cellVeto);
+    EXPECT_EQ(off.int8FirstPassRows, 0);
+    EXPECT_FALSE(off.int8RowsFor(true));
+    EXPECT_FALSE(off.int8RowsFor(false));
+    auto const on = withEach("1");
+    EXPECT_TRUE(on.firstPassPrior);
+    EXPECT_TRUE(on.cellVeto);
+    EXPECT_EQ(on.int8FirstPassRows, 1);
+    EXPECT_TRUE(on.int8RowsFor(true));
+    EXPECT_TRUE(on.int8RowsFor(false));
+
+    for(auto const& entry : kept)
+    {
+        if(entry.second)
+            setenv(entry.first.c_str(), entry.second->c_str(), 1);
+        else
+            unsetenv(entry.first.c_str());
+    }
 }
 
 #if defined(TILEWRIGHT_TEST_MODEL_WRITER)
@@ -4197,6 +4254,275 @@ TEST(PredictionLibraryTest, ADeviceOfACuCountWithAFileOfItsOwnIsServedFromTheTra
     EXPECT_TRUE(startsWith(solutionIndices(plainRows->findTopSolutions(problem, cuDevice, 3)), plainOwn));
     EXPECT_EQ(solutionIndices(plainRows->findTopSolutions(problem, cuDevice, 1)),
               (std::vector<int>{plainOwn.front()}));
+}
+
+namespace
+{
+    // A first-pass prior of one weight bound to `model` by its catalog and
+    // spec hash, or with `other` to a model of another spec hash.
+    std::string priorTextFor(tilewright::Model const& model, bool other = false)
+    {
+        auto const info = tilewright::describe(model);
+        return "tilewright_first_pass_prior 1\ncatalog " + info.feature_catalog_hash + "\nspec_hash "
+               + std::to_string(info.feature_spec_hash + (other ? 1 : 0))
+               + "\nweight log_tile_fit 0.5\n";
+    }
+
+    // The view key of `config` for a model of feature catalog v3 that reads
+    // no attribute, as a cell veto names it: 16 lowercase hex digits of the
+    // FNV-1a hash of the signature's eight 64-bit fields.
+    std::string vetoKeyOf(tilewright::Config const& config)
+    {
+        std::uint64_t hash = 0xCBF29CE484222325ull;
+        for(std::int64_t const field : {static_cast<std::int64_t>(config.mt.m),
+                                        static_cast<std::int64_t>(config.mt.n),
+                                        static_cast<std::int64_t>(config.mt.k),
+                                        static_cast<std::int64_t>(config.mi.m),
+                                        static_cast<std::int64_t>(config.mi.n),
+                                        static_cast<std::int64_t>(config.mi.k),
+                                        static_cast<std::int64_t>(config.cache_hints_a),
+                                        static_cast<std::int64_t>(config.cache_hints_b)})
+        {
+            for(int byte = 0; byte < 8; byte++)
+                hash = (hash ^ static_cast<unsigned char>(static_cast<std::uint64_t>(field) >> (8 * byte)))
+                       * 0x100000001B3ull;
+        }
+        char text[17];
+        std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(hash));
+        return text;
+    }
+
+    // A cell veto of the key of kernel 33 of keyTable in the one cell of
+    // `model`, a writeV3Model model.
+    std::string vetoTextOf33(tilewright::Model const& model)
+    {
+        SolutionMap<ContractionSolution> solutions;
+        addKeyKernels(solutions);
+        auto const names  = tilewright::attribute_names(model);
+        auto const config = TilewrightRanker::makeConfig(
+            solutions.at(33)->sizeMapping, solutions.at(33)->name(), 2, &names);
+        return "tilewright_cell_veto 1\ncell " + tilewright::cell_label(model, 0) + " "
+               + vetoKeyOf(config) + "\n";
+    }
+}
+
+// A prior or a veto next to the index is read when it fits the model; one that
+// is malformed or fits another model is ignored with a warning, and a missing
+// one silently.
+TEST(PredictionLibraryTest, TilewrightReadsAPriorAndAVetoThatFitTheModelNextToTheIndex)
+{
+    ScratchDir        dir("tensilelite_tilewright_sidecar_loaders");
+    std::string const logic = (dir.path() / "TensileLibrary_Probe_gfx950.dat").string();
+    auto const        model = tilewright::load_model(writeV3Model(dir, 0, {}).string());
+    ASSERT_NE(model, nullptr);
+    // What `load` returns, and what it writes to std::cerr.
+    auto const capture = [](auto load) {
+        std::ostringstream captured;
+        auto* const        saved = std::cerr.rdbuf(captured.rdbuf());
+        auto               read  = load();
+        std::cerr.rdbuf(saved);
+        return std::make_pair(read, captured.str());
+    };
+    auto const quiet = [&](auto load) {
+        auto const [read, written] = capture(load);
+        EXPECT_EQ(written, "");
+        return read;
+    };
+    auto const warned = [&](auto load, std::string const& what) {
+        auto const [read, warning] = capture(load);
+        EXPECT_NE(warning.find("hipBLASLt Warning: the tilewright " + what
+                               + " for TensileLibrary_Probe_gfx950 could not be used"),
+                  std::string::npos)
+            << warning;
+        EXPECT_NE(warning.find("ranking without it"), std::string::npos) << warning;
+        return read;
+    };
+    auto const prior = [&] { return TilewrightRanker::loadFirstPassPrior(logic, "probe", *model); };
+    auto const veto  = [&] { return TilewrightRanker::loadCellVeto(logic, "probe", *model); };
+
+    EXPECT_EQ(quiet(prior), nullptr);
+    EXPECT_EQ(quiet(veto), nullptr);
+
+    std::ofstream(dir.path() / "probe.tilewright.prior") << priorTextFor(*model);
+    std::ofstream(dir.path() / "probe.tilewright.veto") << vetoTextOf33(*model);
+    auto const readPrior = quiet(prior);
+    ASSERT_NE(readPrior, nullptr);
+    EXPECT_EQ(readPrior->weights[0], 0.5);
+    auto const readVeto = quiet(veto);
+    ASSERT_NE(readVeto, nullptr);
+    ASSERT_EQ(readVeto->cells.size(), 1u);
+    EXPECT_EQ(readVeto->cells[0].first, tilewright::cell_label(*model, 0));
+    EXPECT_EQ(TilewrightRanker::loadFirstPassPrior(logic, "other", *model), nullptr);
+
+    std::ofstream(dir.path() / "probe.tilewright.prior") << priorTextFor(*model, true);
+    std::ofstream(dir.path() / "probe.tilewright.veto")
+        << "tilewright_cell_veto 1\ncell no-such-cell " << vetoKeyOf(tilewright::Config{}) << "\n";
+    EXPECT_EQ(warned(prior, "first-pass prior"), nullptr);
+    EXPECT_EQ(warned(veto, "cell veto"), nullptr);
+
+    std::ofstream(dir.path() / "probe.tilewright.prior") << "weight log_tile_fit 1\n";
+    std::ofstream(dir.path() / "probe.tilewright.veto") << "tilewright_cell_veto 2\n";
+    EXPECT_EQ(warned(prior, "first-pass prior"), nullptr);
+    EXPECT_EQ(warned(veto, "cell veto"), nullptr);
+}
+
+namespace
+{
+    // What a library ranks with when it loads keyTable with a writeV3Model
+    // model under the three variables (null: unset), with TILEWRIGHT_DIAG on.
+    struct SidecarCase
+    {
+        char const* prior;
+        char const* veto;
+        char const* rows;
+        // The model ships a prior (bound to it, or with `misfit` to another
+        // model) and a veto of kernel 33's key.
+        bool files;
+        bool misfit;
+        // What load() reads and ranks with.
+        bool readsPrior;
+        bool readsVeto;
+        bool int8Rows;
+    };
+
+    // Loads as `c` says and exits: 0 when the TILEWRIGHT_DIAG lines name the
+    // sidecars load() read (or that it found none) and int8 rows exactly as
+    // `c` expects, a prior fit for another model was ignored with a warning,
+    // and kernel 33 is ranked exactly when no veto is read.
+    [[noreturn]] void loadSidecarsAndExit(SidecarCase const& c)
+    {
+        setenv("TILEWRIGHT_DIAG", "1", 1);
+        std::pair<char const*, char const*> const variables[]
+            = {{"TENSILE_TILEWRIGHT_PRIOR", c.prior},
+               {"TENSILE_TILEWRIGHT_VETO", c.veto},
+               {"TENSILE_TILEWRIGHT_INT8_ROWS", c.rows}};
+        for(auto const& [name, value] : variables)
+        {
+            if(value != nullptr)
+                setenv(name, value, 1);
+            else
+                unsetenv(name);
+        }
+        std::ostringstream captured;
+        auto* const        saved  = std::cerr.rdbuf(captured.rdbuf());
+        int                status = 0;
+        {
+            ScratchDir dir("tensilelite_tilewright_sidecar_defaults");
+            auto const path  = writeV3Model(dir, 0, {});
+            auto const model = tilewright::load_model(path.string());
+            if(c.files && model)
+            {
+                std::ofstream(dir.path() / "probe.tilewright.prior") << priorTextFor(*model, c.misfit);
+                std::ofstream(dir.path() / "probe.tilewright.veto") << vetoTextOf33(*model);
+            }
+            SolutionMap<ContractionSolution>    solutions;
+            ContractionProblemPredictionLibrary lib;
+            addKeyKernels(solutions);
+            loadWithTilewright(dir, path, keyTable, solutions, lib);
+            if(!model || !lib.tilewright_ranker)
+                status = 2;
+            else
+            {
+                auto const ranked = lib.tilewright_ranker->rank(
+                    TensileLite::testing::dummyProblem(), makeGfx950Device(), -1);
+                bool const ranks33 = std::find(ranked.begin(), ranked.end(), 2u) != ranked.end();
+                if(ranked.empty() || ranks33 == c.readsVeto)
+                    status = 3;
+            }
+        }
+        std::cerr.rdbuf(saved);
+        std::string const text = captured.str();
+        bool const priorOn = c.prior == nullptr || std::strcmp(c.prior, "0") != 0;
+        bool const vetoOn  = c.veto == nullptr || std::strcmp(c.veto, "0") != 0;
+        if(status == 0 && occurrences(text, " first_pass_prior=") != (c.readsPrior ? 1u : 0u))
+            status = 4;
+        if(status == 0 && occurrences(text, " first_pass_prior none") != (priorOn && !c.files ? 1u : 0u))
+            status = 5;
+        if(status == 0 && occurrences(text, " cell_veto=") != (c.readsVeto ? 1u : 0u))
+            status = 6;
+        if(status == 0 && occurrences(text, " cell_veto none") != (vetoOn && !c.files ? 1u : 0u))
+            status = 7;
+        if(status == 0 && occurrences(text, " first_pass_rows=int8") != (c.int8Rows ? 1u : 0u))
+            status = 8;
+        if(status == 0
+           && occurrences(text, "first-pass prior for TensileLibrary_Probe_gfx950 could not be used")
+                  != (priorOn && c.misfit ? 1u : 0u))
+            status = 9;
+        std::exit(status);
+    }
+}
+
+// The sidecars a model ships act unless a variable set to 0 turns them off:
+// load() reads the prior and the veto and gives a model that ranks with a
+// prior int8 first-pass rows; TENSILE_TILEWRIGHT_INT8_ROWS=1 gives every model
+// int8 rows, and a prior fit for another model is ignored, int8 rows with it.
+TEST(PredictionLibraryTest, TilewrightRanksWithTheSidecarsAModelShipsUnlessTurnedOff)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    std::vector<std::pair<std::string, SidecarCase>> const cases = {
+        {"unset", {nullptr, nullptr, nullptr, true, false, true, true, true}},
+        {"unset without files", {nullptr, nullptr, nullptr, false, false, false, false, false}},
+        {"empty", {"", "", "", true, false, true, true, true}},
+        {"0", {"0", "0", "0", true, false, false, false, false}},
+        {"1", {"1", "1", "1", true, false, true, true, true}},
+        {"int8 1 without files", {nullptr, nullptr, "1", false, false, false, false, true}},
+        {"prior 0", {"0", nullptr, nullptr, true, false, false, true, false}},
+        {"int8 0", {nullptr, nullptr, "0", true, false, true, true, false}},
+        {"misfit prior", {nullptr, nullptr, nullptr, true, true, false, true, false}},
+    };
+    for(auto const& [name, c] : cases)
+    {
+        SCOPED_TRACE(name);
+        EXPECT_EXIT(loadSidecarsAndExit(c), ::testing::ExitedWithCode(0), "");
+    }
+}
+
+namespace
+{
+    // Ranks with a writeV3Model model on the gfx950 device whose HIP L2 is
+    // twice origami's, TILEWRIGHT_DIAG on, and exits: 0 when the ranker's
+    // hardware line names HIP's L2 as the one it hands the engine.
+    [[noreturn]] void rankWithHipsL2AndExit()
+    {
+        setenv("TILEWRIGHT_DIAG", "1", 1);
+        std::ostringstream captured;
+        auto* const        saved = std::cerr.rdbuf(captured.rdbuf());
+        auto               device = makeGfx950Device();
+        device.properties         = hipDeviceProp_t{};
+        size_t const origami      = device.analyticalHardware->L2_capacity;
+        device.properties.l2CacheSize = static_cast<int>(2 * origami);
+        bool ranked                   = false;
+        {
+            ScratchDir dir("tensilelite_tilewright_l2");
+            auto const pool   = clusteredPool();
+            auto const ranker = boundedRanker(writeV3Model(dir, 0, {}), pool, 0, false);
+            ranked = !ranker->rank(stridedGemm(1, 1024, 1024, 1024, 1024), device, -1).empty();
+        }
+        std::cerr.rdbuf(saved);
+        std::string const text = captured.str();
+        std::string const want = " l2_bytes=" + std::to_string(2 * origami)
+                                 + " origami_l2_bytes=" + std::to_string(origami) + " ";
+        if(!ranked)
+            std::exit(2);
+        if(occurrences(text, "engine_hardware:") != 1 || occurrences(text, want) != 1)
+            std::exit(3);
+        std::exit(0);
+    }
+}
+
+// The ranker hands every catalog HIP's l2CacheSize, the L2 the models are
+// trained with, and origami's L2 only where HIP gives none.
+TEST(PredictionLibraryTest, TilewrightHandsTheEngineHipsL2)
+{
+    auto device       = makeGfx950Device();
+    device.properties = hipDeviceProp_t{};
+    auto const& analytical = *device.analyticalHardware;
+    EXPECT_EQ(TilewrightRanker::trainedL2Capacity(device, analytical), analytical.L2_capacity);
+    device.properties.l2CacheSize = static_cast<int>(2 * analytical.L2_capacity);
+    EXPECT_EQ(TilewrightRanker::trainedL2Capacity(device, analytical), 2 * analytical.L2_capacity);
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(rankWithHipsL2AndExit(), ::testing::ExitedWithCode(0), "");
 }
 #endif
 

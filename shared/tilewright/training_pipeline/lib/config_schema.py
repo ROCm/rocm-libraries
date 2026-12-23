@@ -129,6 +129,13 @@ EXCLUDE_KEYS = (
     "max_batch",
     "min_mn",
     "max_mn",
+    "min_mnp",
+    "max_mnp",
+    "min_mnb",
+    "max_mnb",
+    "min_op",
+    "max_op",
+    "k_not_multiple_of",
 )
 # stage01's --strong-cell-margin default (STRONG_CELL_MARGIN there; a test
 # holds them equal).
@@ -216,7 +223,12 @@ SCHEMA = _section(
                 "strong_cell_margin": _num(default=STRONG_CELL_MARGIN, minimum=0.0),
                 "large_k_factor": _num(default=1.0, minimum=1.0),
                 "exclude": _list(
-                    _section({key: _int(minimum=0) for key in EXCLUDE_KEYS})
+                    _section(
+                        {
+                            key: _int(minimum=2 if key == "k_not_multiple_of" else 0)
+                            for key in EXCLUDE_KEYS
+                        }
+                    )
                 ),
             }
         ),
@@ -920,6 +932,45 @@ SCHEMA = _section(
                             minimum=0,
                             exclusive_minimum=True,
                         ),
+                    }
+                ),
+            }
+        ),
+        # The shipping recipe (lib/ship.py): stage05's held-out and L2
+        # guards, stage06's package, validate_config's recipe checks.
+        "ship": _section(
+            {
+                "enabled": _bool(default=False),
+                # A retrain config (scripts/ship_render_config.py --mode retrain): stage05 checks the recipe's
+                # flags and stage06 writes the package. A label run's in-run stages do neither.
+                "package": _bool(default=True),
+                "hip_l2_bytes": _int(nullable=True, minimum=1),
+                "held_out": _list(_str(), default=[]),
+                "cascade_keys": _int(default=32, minimum=0),
+                "cascade_variants": _list(_int(minimum=0), default=[]),
+                "int8_rows": _bool(default=True),
+                "allow_off": _list(_str(), default=[]),
+                "prior": _section(
+                    {
+                        "enabled": _bool(default=True),
+                        "fit_sets": _list(
+                            _section({"name": _str(required=True), "dirs": _str(required=True)}),
+                            default=[],
+                        ),
+                        "val_seed": _int(nullable=True),
+                        "val_frac": _num(nullable=True, minimum=0, maximum=1),
+                        "full_device_only": _bool(default=True),
+                        "max_gemms": _int(default=0, minimum=0),
+                        "iters": _int(default=400, minimum=1),
+                        "lr": _num(default=0.2, minimum=0, exclusive_minimum=True),
+                        "l2": _num(default=0.001, minimum=0),
+                    }
+                ),
+                "veto": _section(
+                    {
+                        "enabled": _bool(default=True),
+                        "thr": _num(default=0.5, minimum=0, maximum=1, exclusive_minimum=True),
+                        "nmin": _int(default=8, minimum=1),
                     }
                 ),
             }

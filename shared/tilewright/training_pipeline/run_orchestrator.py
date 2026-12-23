@@ -211,6 +211,7 @@ from lib import procs  # noqa: E402
 from lib import rebench as rebenchlib  # noqa: E402
 from lib import run_bundles as rb  # noqa: E402
 from lib import run_layout  # noqa: E402
+from lib import ship as shiplib  # noqa: E402
 from lib import stage08_datasets as dslib  # noqa: E402
 from lib import subcells as sc  # noqa: E402
 from lib import sustained as suslib  # noqa: E402
@@ -886,6 +887,8 @@ def validate_config(
     if len(set(dirs)) != len(dirs):
         errors.append("deploy.targets: duplicate target directories")
     _block_scale_config_checks(cfg, errors)
+    errors.extend(f"ship: {p}" for p in shiplib.recipe_problems(cfg))
+    errors.extend(shiplib.host_rule_problems(cfg))
     known = hllib.QUEUE_COUNTS.get(archlib.canonical_arch(arch))
     num_xcd = cfg_get(cfg, "hardware.num_xcd")
     if num_xcd is not None and known is not None and num_xcd != known:

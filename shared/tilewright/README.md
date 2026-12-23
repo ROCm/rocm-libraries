@@ -183,6 +183,69 @@ every config in. hipBLASLt takes the bound from `TENSILE_TILEWRIGHT_WGPS_PER_SE`
 and with `HSA_CU_MASK` set and no such bound it ranks no clustered kernel, so
 a CU mask changes the kernels it selects.
 
+**Config filter.** An integration may leave configs out of each ranking by a
+rule of its own framework (`PoolOptions::filter`, a `ConfigFilter`): for every
+ranking that reaches a trained cell, `drop(problem, hardware, context,
+dropped)` lists the `Config::index` of the configs that ranking leaves out.
+The ranking is then that of the pool without them, and they are unscored: they
+join no tier, take no slot of the cascade and are not counted by `min_scored`,
+and a view key is scored, planned and served with its first config left in.
+What the pool holds as a whole still counts every config (the non-temporal
+variants it holds, its kernel families, degraded cells and stand-ins), and a
+`CandidateSet` keeps every cache it built. A ranking that leaves configs out
+is not remembered by the re-rank memo, and a filter that leaves nothing out
+ranks exactly as no filter.
+
+**Cell veto.** A model can come with a cell veto (`CellVeto`): per trained
+cell, named by its label, the view-key hashes of the candidates that no
+ranking reaching the cell offers. `parse_cell_veto` and `load_cell_veto` read
+a veto file (`tilewright_cell_veto 1`, then at most once each the `catalog`,
+`spec_hash`, `trained_keys` and `training_data` of the model it was built for,
+and at most one `cell <label> <hash> ...` line per cell, each hash 16
+lowercase hex digits), `cell_veto_fits` checks that it fits the model (each
+field it sets is the model's, and each cell it names is one of the model's),
+and `cell_veto_filter` makes the config filter that leaves every config of a
+named key out of the rankings that reach the cell. The filter depends on the
+cell alone (`ConfigFilter::by_cell`), so a `CandidateSet` builds its masks
+once per cell. A key it leaves out is never kept, planned or scored, but still
+takes its part where a ranking forms its tiers: in the first pass's scale (the
+`sigma` of a first-pass prior, below), so that a prior fit without the veto
+keeps its scale, and as a feasible key of the whitelist tier and of the
+trained-key gate, so that a veto of every key such a tier holds does not make
+the cell fall back to its other feasible keys or to untrained ones (tier 2
+still joins when `min_scored` exceeds the configs the whitelist tier keeps).
+hipBLASLt reads `<model>.tilewright.veto` next to the
+model's `tilewright_index` unless `TENSILE_TILEWRIGHT_VETO=0`; a veto that is
+malformed or was built for another model is ignored with a warning.
+
+**First-pass prior.** A cascade keeps its candidates for the full score by the
+embedding term `E` alone, which reads nothing of how a kernel's tiles fit the
+problem. A pool can carry a model's first-pass prior
+(`PoolOptions::first_pass_prior`, a `FirstPassPrior`): the cascade then keeps
+the candidates with the largest `E + scale * sigma * sum(w_f * term_f)`, where
+`sigma` is the standard deviation of `E` over the tier's candidates and the
+terms are closed forms of the problem's sizes, the config's macro tile and
+depth, its `cluster_dim_x` and `cluster_dim_y` attributes and the usable CUs
+(`PriorFeature`: tile fit, tile-wave efficiency, K fit, cluster fill,
+cluster-wave efficiency, tile area and cluster size). The full scores, and so
+the order of what is kept, are unchanged; a prior of zero weights ranks
+exactly as none. Weights come from a prior file (`parse_first_pass_prior`,
+`load_first_pass_prior`) that names the model it was fit for
+(`first_pass_prior_fits`); a `CandidateSet` refuses a prior fit for another
+model. hipBLASLt reads `<model>.tilewright.prior` next to the model's
+`tilewright_index` unless `TENSILE_TILEWRIGHT_PRIOR=0`; a prior that is
+malformed or was fit for another model is ignored with a warning.
+
+**First-pass rows.** With `PoolOptions::first_pass_rows` set to
+`FirstPassRows::Int8`, the first pass of a cascade reads a copy of the item
+embeddings at int8, one scale per item, for its candidates' `E`, `sigma` and
+what it keeps; the keys it keeps are scored from the fp32 embeddings, so a key
+a ranking keeps scores as with fp32 rows, while which keys it keeps can
+differ. `rank_configs` reads fp32 rows either way. hipBLASLt reads int8 rows
+for a model that ranks with a first-pass prior unless
+`TENSILE_TILEWRIGHT_INT8_ROWS=0`, and for every model with
+`TENSILE_TILEWRIGHT_INT8_ROWS=1`.
+
 The declared range is a field of the file's header, which the CRC does not cover
 (it covers the payload alone), so a model file may declare a range other than
 the one it was trained on without retraining. The shipped gfx950 models other
@@ -906,7 +969,9 @@ kernels of the library it was trained on, the file without a CU-count part
 (see *Trained-library routing* below). The directory
 also holds the models' blocklists (`<model>.tilewright.blocklist`, see above),
 the guards of the models trained with them (`<model>.tilewright.guards`),
-both named after the model file up to its first `.`, and a `tilewright_index`
+their first-pass priors (`<model>.tilewright.prior`) and cell vetoes
+(`<model>.tilewright.veto`), each named after the model file up to its first
+`.`, and a `tilewright_index`
 that maps Tensile library keys to model files:
 
 ```
@@ -956,14 +1021,18 @@ The model files are ordinary binary files in the repository (marked `binary` in
 `shared/tilewright/weights/.gitattributes`), so any checkout that includes
 tilewright has them.
 hipBLASLt's build target `hipblaslt-tilewright-models` (part of the default
-build) copies each subtree's index, models and sidecars next to its Tensile
-library files (`library/<subtree>/`, installed under
-`lib/hipblaslt/library/<subtree>/`) and checks the copies; a file that two
-weights directories ship for one subtree fails the build. CMake creates the
+build) copies each subtree's index, models and sidecars (blocklists, guards,
+first-pass priors and cell vetoes) next to its Tensile library files
+(`library/<subtree>/`, installed under `lib/hipblaslt/library/<subtree>/`),
+removes the sidecars there that the subtree no longer ships, and checks the
+copies; a file that two weights directories ship for one subtree fails the
+build. CMake creates the
 target at the end of hipBLASLt's top-level directory, after the device
 libraries' target, and fails the configure when models ship for a target
 architecture but that target does not exist; with testing on,
-`hipblaslt.tilewright-models.<subtree>` checks the copies again. TensileLite
+`hipblaslt.tilewright-models.<subtree>` checks the copies again and
+`hipblaslt.tilewright-model-scripts` tests the copy and the check on a
+scratch directory. TensileLite
 finds them only for libraries loaded from per-logic files, which is
 hipBLASLt's default layout (`HIPBLASLT_ENABLE_LAZY_LOAD=ON`).
 

@@ -96,6 +96,24 @@ minus one times that many more there, inside its box, under the same
 filter, history dedup and exclusions, from a stream of its own, so its
 other draws stay as they are.
 
+Transition-band stratum (same rounds; `band_shapes`; only with a caps file,
+TW_SHAPE_CAPS, that sets band_short_max, band_long_max and band_share):
+band_share times the round's leaf draws, rounded half up, split evenly over
+the leaves whose box reaches the band beyond the both-large cap (one side
+in (both_large_min, band_short_max], the other in (both_large_max_dim,
+band_long_max]), drawn there by the caps sampler under the same filter,
+history dedup and exclusions, from a stream of its own per leaf, after the
+targeted draws, so every other draw stays as it is.
+
+Extra shapes (active rounds with index >= TW_EXTRA_SHAPES_FROM_ROUND; only
+with TW_EXTRA_SHAPES = a CSV with columns batch, M, N and K): the listed
+GEMMs themselves join the round, each that no held-out list holds, no
+earlier round drew, no other draw of this round holds and the filter
+accepts (device memory, int32, cost caps, seed.exclude, the host rule, the
+caps); categorization.json records the list (path, sha256) and every row
+left out with why. History dedup makes the list a one-time addition: the
+next round finds its shapes in the history.
+
 Outputs in `--out-dir`:
 
   shapes.yaml          hipblaslt-bench yaml, shuffled so that stage03's
@@ -132,6 +150,7 @@ if str(PIPELINE_DIR) not in sys.path:
 
 import yaml  # noqa: E402
 
+from lib import caps_sampler as _caps_sampler  # noqa: E402
 from lib import held_out as hol  # noqa: E402
 from lib import subcells as sc  # noqa: E402
 from lib import ui  # noqa: E402
@@ -162,6 +181,9 @@ TARGETED_PER_GEMM = 4
 TARGETED_MAX_PER_LEAF = 32
 # The very-large-K stratum: shapes with K above this (`--large-k-factor`).
 LARGE_K_ABOVE = 32768
+# The extra-shape list and the first round that adds it (stage01's environment: the run's runtime.env).
+EXTRA_SHAPES_ENV = "TW_EXTRA_SHAPES"
+EXTRA_FROM_ENV = "TW_EXTRA_SHAPES_FROM_ROUND"
 # How far above stage04b's threshold a pass must read for its leaf to be
 # strong (`--strong-cell-margin`).
 STRONG_CELL_MARGIN = 0.03
@@ -599,6 +621,93 @@ def large_k_shapes(
                 new.append(s)
         if new:
             out[leaf] = new
+    return out
+
+
+def band_shapes(
+    per_cell: Mapping[str, int],
+    total: int,
+    round_seed: int,
+    shape_filter: ShapeFilter,
+    *,
+    n_strata: int,
+    taken: Set[ShapeTuple],
+) -> Dict[str, List[ShapeTuple]]:
+    """{leaf: shapes}: the transition-band stratum, `total` shapes split
+    evenly over the unbatched leaves of `per_cell` (target > 0) whose box
+    reaches the band (lib/caps_sampler.py `band_boxes`), the first leaves in
+    label order taking what does not divide, each drawn in the band part of
+    its box, none of them in `taken`, which they join; fewer when the band
+    holds no more. Each leaf draws from its own stream."""
+    caps = _caps_sampler.active()
+    if caps is None or total <= 0:
+        return {}
+    boxes = {}
+    for leaf in sorted(c for c, v in per_cell.items() if v > 0):
+        if sc.base_cell(leaf).split("|")[3] != "Bnone":
+            continue
+        parts = caps.band_boxes(leaf_box(leaf))
+        if parts:
+            boxes[leaf] = parts
+    out: Dict[str, List[ShapeTuple]] = {}
+    if not boxes:
+        return out
+    share, rest = divmod(total, len(boxes))
+    for i, leaf in enumerate(sorted(boxes)):
+        want = share + (1 if i < rest else 0)
+        rng = random.Random(derive_seed(round_seed, "band", leaf))
+        parts = boxes[leaf]
+        new: List[ShapeTuple] = []
+        for j, box in enumerate(parts):
+            w = want // len(parts) + (1 if j < want % len(parts) else 0)
+            if w <= 0:
+                continue
+            drawn = caps.synthesize(
+                box,
+                False,
+                w * 3,
+                rng,
+                shape_filter.accepts,
+                n_strata=n_strata,
+                excluded=_caps_sampler.EXCLUDED,
+                band=True,
+            )
+            got = 0
+            for s in drawn:
+                if got >= w:
+                    break
+                if s not in taken:
+                    taken.add(s)
+                    new.append(s)
+                    got += 1
+        if new:
+            out[leaf] = new
+    return out
+
+
+def read_extra_shapes(path: Path) -> List[ShapeTuple]:
+    """The GEMMs of an extra-shape list (TW_EXTRA_SHAPES): the rows of a CSV
+    file with columns batch, M, N and K (any case; other columns ignored), as
+    (M, N, K, B), in file order, each once. ValueError naming the file and
+    row otherwise."""
+    out: List[ShapeTuple] = []
+    seen: Set[ShapeTuple] = set()
+    with Path(path).open(newline="") as f:
+        rows = csv.DictReader(f)
+        cols = {c.strip().lower(): c for c in rows.fieldnames or []}
+        missing = [c for c in ("batch", "m", "n", "k") if c not in cols]
+        if missing:
+            raise ValueError(f"{path}: no column {', '.join(missing)}")
+        for i, row in enumerate(rows, 2):
+            try:
+                s = tuple(int(str(row[cols[c]]).strip()) for c in ("m", "n", "k", "batch"))
+            except (TypeError, ValueError):
+                raise ValueError(f"{path}:{i}: batch, M, N and K must be whole numbers")
+            if min(s) < 1:
+                raise ValueError(f"{path}:{i}: batch, M, N and K must be at least 1")
+            if s not in seen:
+                seen.add(s)
+                out.append(s)
     return out
 
 
@@ -1168,6 +1277,7 @@ def main() -> int:
             "exclude",
             f"excluded shapes: {len(excluded):,} from {len(held)} held-out list(s)",
         )
+    _caps_sampler.set_excluded(excluded)
     t0 = time.time()
     result = sample_shapes(
         per_cell,
@@ -1324,6 +1434,107 @@ def main() -> int:
             + ")",
         )
 
+    caps = _caps_sampler.active()
+    band: Dict[str, List[ShapeTuple]] = {}
+    band_record: Optional[Dict[str, Any]] = None
+    if caps is not None and caps.band_short:
+        band_total = (
+            _half_up(caps.band_share * len(result.shapes))
+            if args.mode == "active" and args.only_cells is None
+            else 0
+        )
+        band = band_shapes(
+            per_cell,
+            band_total,
+            round_seed,
+            shape_filter,
+            n_strata=args.n_strata,
+            taken=set(history) | excluded | set(result.shapes) | set(stratum) | set(extra),
+        )
+        band_record = {
+            "share": caps.band_share,
+            "short_max": caps.band_short,
+            "long_max": caps.band_long,
+            "long_above": caps.both_max,
+            "n_target": band_total,
+            "n_shapes": sum(len(v) for v in band.values()),
+            "per_cell": {leaf: len(v) for leaf, v in sorted(band.items())},
+        }
+    band_list = [s for leaf in sorted(band) for s in band[leaf]]
+    leaked = set(band_list) & excluded
+    if leaked:
+        ui.err(
+            "exclude",
+            f"{len(leaked)} transition-band shapes are held out "
+            f"(e.g. {sorted(leaked)[0]}); nothing written",
+        )
+        return 1
+    if not args.quiet and band_record is not None:
+        ui.ok(
+            "band",
+            f"{len(band_list):,} of {band_record['n_target']:,} shapes in the transition band "
+            f"(short side <= {caps.band_short}, long side {caps.both_max + 1}-{caps.band_long}) "
+            f"in {len(band)} leaves",
+        )
+    xlist: List[ShapeTuple] = []
+    xcells: Dict[str, int] = {}
+    xrecord: Optional[Dict[str, Any]] = None
+    xpath = os.environ.get(EXTRA_SHAPES_ENV, "").strip()
+    if xpath and args.mode == "active" and args.only_cells is None:
+        try:
+            from_round = int(os.environ.get(EXTRA_FROM_ENV, "0") or 0)
+            listed = read_extra_shapes(Path(xpath))
+            xsha = hashlib.sha256(Path(xpath).read_bytes()).hexdigest()
+        except (OSError, ValueError) as e:
+            ui.err("extra", str(e))
+            return 1
+        dropped: Dict[str, List[List[int]]] = {
+            "held_out": [],
+            "history": [],
+            "drawn": [],
+            "filter": [],
+        }
+        if round_index >= from_round:
+            drawn_now = set(result.shapes) | set(stratum) | set(extra) | set(band_list)
+            for s in listed:
+                why = (
+                    "held_out"
+                    if s in excluded
+                    else "history"
+                    if s in history
+                    else "drawn"
+                    if s in drawn_now
+                    else "filter"
+                    if not shape_filter.accepts(*s)
+                    else None
+                )
+                if why is None:
+                    xlist.append(s)
+                else:
+                    dropped[why].append(list(s))
+        for m, n, k, b in xlist:
+            leaf = sc.assign_subcell(cell_key(m, n, k, b), m, n, k, b, split_tree)
+            xcells[leaf] = xcells.get(leaf, 0) + 1
+        xrecord = {
+            "list": xpath,
+            "sha256": xsha,
+            "from_round": from_round,
+            "applied": round_index >= from_round,
+            "n_listed": len(listed),
+            "n_shapes": len(xlist),
+            "n_dropped": {why: len(v) for why, v in dropped.items()},
+            "dropped": dropped,
+            "per_cell": dict(sorted(xcells.items())),
+        }
+        if not args.quiet:
+            ui.ok(
+                "extra",
+                f"{len(xlist):,} of {len(listed):,} listed GEMMs join the round "
+                f"({xpath}, from round {from_round}; left out: "
+                + ", ".join(f"{why} {len(v)}" for why, v in dropped.items())
+                + ")",
+            )
+
     seeded_record = (
         {
             "list": str(args.targeted_seed),
@@ -1346,7 +1557,7 @@ def main() -> int:
         ui.banner("Stage 3/3  Write outputs", ui.C.BLUE)
     shape_objs = [
         Shape(m=s[0], n=s[1], k=s[2], batch=s[3])
-        for s in result.shapes + stratum + extra
+        for s in result.shapes + stratum + extra + band_list + xlist
     ]
     # stage03 benches contiguous blocks of this file, one process each, and
     # finishes with its slowest block; a shuffled file makes every block a
@@ -1367,7 +1578,7 @@ def main() -> int:
             "round_index": round_index,
             "round_seed": round_seed,
             "config_yaml": str(args.config_yaml),
-            "n_final": len(result.shapes) + len(stratum) + len(extra),
+            "n_final": len(result.shapes) + len(stratum) + len(extra) + len(band_list) + len(xlist),
             "n_reused": len(result.reused),
             "n_history_dropped": result.n_history_dropped,
             "exclude_shapes_yaml": [str(p) for p in (args.exclude_shapes_yaml or [])],
@@ -1381,6 +1592,9 @@ def main() -> int:
             },
             "exclude": [dict(rule) for rule in shape_filter.exclude],
             "n_strata": args.n_strata,
+            "shape_caps": (
+                _caps_sampler.active().record() if _caps_sampler.active() is not None else None
+            ),
             "min_cell_gemms": int(args.min_cell_gemms or 0),
             "target_per_cell_default": (
                 args.target_per_cell if args.mode == "initial" else args.shapes_per_cell
@@ -1403,6 +1617,8 @@ def main() -> int:
                 "n_shapes": len(stratum),
                 "per_cell": {leaf: len(v) for leaf, v in sorted(large_k.items())},
             },
+            **({"band": band_record} if band_record is not None else {}),
+            **({"extra_shapes": xrecord} if xrecord is not None else {}),
         },
     )
     targeted_path = args.out_dir / TARGETED_FILE
@@ -1449,6 +1665,8 @@ def main() -> int:
                         "n_targeted": targeted_per_cell.get(cell, 0),
                         "n_seeded": seeded_per_cell.get(cell, 0),
                         "n_large_k": len(large_k.get(cell, ())),
+                        **({"n_band": len(band.get(cell, ()))} if band_record is not None else {}),
+                        **({"n_extra": xcells.get(cell, 0)} if xrecord is not None else {}),
                     }
                     for cell, info in plan.items()
                 },
@@ -1461,7 +1679,7 @@ def main() -> int:
         ui.banner("Done", ui.C.GREEN)
         ui.ok(
             "done",
-            f"total shapes  : {len(result.shapes) + len(stratum) + len(extra):,}",
+            f"total shapes  : {len(result.shapes) + len(stratum) + len(extra) + len(band_list) + len(xlist):,}",
         )
         ui.ok("done", f"output dir    : {args.out_dir}")
     return 0

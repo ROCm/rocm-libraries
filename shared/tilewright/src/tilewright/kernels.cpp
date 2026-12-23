@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <vector>
 
 // __builtin_cpu_supports needs compiler-rt's CPU model, which MSVC-target links
@@ -154,6 +155,93 @@ void whiten_batch_scalar(float* X,
   }
 }
 
+bool finite_bits(float v) {
+  std::uint32_t bits;
+  std::memcpy(&bits, &v, sizeof bits);
+  return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+float finite_or_lowest(float v) { return finite_bits(v) ? v : -std::numeric_limits<float>::infinity(); }
+
+// The rows of one block through linear_block_rows' row dot product.
+template <float (*Dot)(const float*, const float*, std::size_t)>
+void block_terms_rows(const float* W,
+                      const float* x,
+                      std::size_t m,
+                      std::size_t k,
+                      float divisor,
+                      float* out) {
+  thread_local std::vector<float> row;
+  row.resize(k);
+  for (std::size_t i = 0; i < m; ++i) {
+    for (std::size_t j = 0; j < k; ++j) row[j] = W[j * 16 + i];
+    out[i] = finite_or_lowest(Dot(row.data(), x, k) / divisor);
+  }
+}
+
+void block_terms8_scalar(const std::int8_t* W,
+                         const float* scale,
+                         const float* x,
+                         std::size_t m,
+                         std::size_t k,
+                         float divisor,
+                         float* out) {
+  thread_local std::vector<float> row;
+  row.resize(k);
+  for (std::size_t i = 0; i < m; ++i) {
+    for (std::size_t j = 0; j < k; ++j) row[j] = static_cast<float>(W[j * 16 + i]);
+    out[i] = finite_or_lowest(dot_scalar(row.data(), x, k) * scale[i] / divisor);
+  }
+}
+
+void first_pass_values_scalar(const float* e,
+                              const double* sums,
+                              double factor,
+                              std::size_t n,
+                              std::uint32_t* value) {
+  for (std::size_t i = 0; i < n; ++i)
+    value[i] = order_value(finite_bits(e[i])
+                               ? static_cast<float>(static_cast<double>(e[i]) + factor * sums[i])
+                               : e[i]);
+}
+
+void group_most_scalar(const std::uint32_t* value,
+                       std::size_t n,
+                       std::size_t groups,
+                       std::uint32_t* most) {
+  std::fill(most, most + groups, 0u);
+  for (std::size_t i = 0, g = 0; i < n; ++i) {
+    most[g] = std::max(most[g], value[i]);
+    g       = g + 1 == groups ? 0 : g + 1;
+  }
+}
+
+std::size_t keys_at_least_scalar(const std::uint32_t* value,
+                                 const std::size_t* index,
+                                 std::size_t n,
+                                 std::uint32_t threshold,
+                                 std::uint64_t* out) {
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    out[count] = (std::uint64_t{value[i]} << 32) |
+                 (0xFFFFFFFFull - static_cast<std::uint32_t>(index[i]));
+    count += value[i] >= threshold ? 1 : 0;
+  }
+  return count;
+}
+
+double finite_sum_scalar(const float* v, std::size_t n, std::size_t* count) {
+  double sum    = 0.0;
+  std::size_t c = 0;
+  for (std::size_t i = 0; i < n; ++i)
+    if (finite_bits(v[i])) {
+      sum += v[i];
+      ++c;
+    }
+  *count = c;
+  return sum;
+}
+
 const Kernels kScalar = {Isa::Scalar,
                          &linear_scalar<false>,
                          &linear_scalar<true>,
@@ -161,7 +249,13 @@ const Kernels kScalar = {Isa::Scalar,
                          &linear_block_rows<&linear_scalar<true>, &dot_scalar>,
                          &dot_scalar,
                          &interaction_batch_scalar,
-                         &whiten_batch_scalar};
+                         &whiten_batch_scalar,
+                         &block_terms_rows<&dot_scalar>,
+                         &block_terms8_scalar,
+                         &first_pass_values_scalar,
+                         &group_most_scalar,
+                         &keys_at_least_scalar,
+                         &finite_sum_scalar};
 
 #if TILEWRIGHT_X86_DISPATCH
 
@@ -640,6 +734,198 @@ TILEWRIGHT_AVX512 void interaction_batch_avx512(const float* W,
   for (std::size_t c = 0; c < nc; ++c) out[c] = s[c];
 }
 
+// linear_blocks_avx512_t of one fp32 block without a bias, then the division
+// and the non-finite lanes in the vector.
+TILEWRIGHT_AVX512 void block_terms_avx512(const float* W,
+                                          const float* x,
+                                          std::size_t m,
+                                          std::size_t k,
+                                          float divisor,
+                                          float* out) {
+  const std::size_t kv = k & ~static_cast<std::size_t>(15);
+  const __mmask16 mask = static_cast<__mmask16>((1u << m) - 1u);
+  __m512 a[16];
+  for (int l = 0; l < 16; ++l) a[l] = _mm512_setzero_ps();
+  for (std::size_t j = 0; j < kv; j += 16)
+    for (int l = 0; l < 16; ++l)
+      a[l] = _mm512_fmadd_ps(_mm512_loadu_ps(W + (j + l) * 16), _mm512_set1_ps(x[j + l]), a[l]);
+  for (int l = 0; l < 8; ++l) a[l] = _mm512_add_ps(a[l], a[l + 8]);
+  for (int l = 0; l < 4; ++l) a[l] = _mm512_add_ps(a[l], a[l + 4]);
+  __m512 v = _mm512_add_ps(_mm512_add_ps(a[0], a[2]), _mm512_add_ps(a[1], a[3]));
+  for (std::size_t j = kv; j < k; ++j)
+    v = _mm512_add_ps(v, _mm512_mul_ps(_mm512_loadu_ps(W + j * 16), _mm512_set1_ps(x[j])));
+  v = _mm512_div_ps(v, _mm512_set1_ps(divisor));
+  const __m512i exponent = _mm512_set1_epi32(0x7F800000);
+  const __mmask16 finite =
+      _mm512_cmpneq_epi32_mask(_mm512_and_si512(_mm512_castps_si512(v), exponent), exponent);
+  v = _mm512_mask_blend_ps(finite, _mm512_set1_ps(-std::numeric_limits<float>::infinity()), v);
+  // A whole block is stored unmasked, so that loads of it can take the data
+  // from the store.
+  if (m == 16)
+    _mm512_storeu_ps(out, v);
+  else
+    _mm512_mask_storeu_ps(out, mask, v);
+}
+
+// Column j of an int8 block as fp32, exactly.
+TILEWRIGHT_AVX512 inline __m512 int8_column_avx512(const std::int8_t* W, std::size_t j) {
+  return _mm512_cvtepi32_ps(
+      _mm512_cvtepi8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(W + j * 16))));
+}
+
+// block_terms_avx512 of one int8 block, then the rows' scales.
+TILEWRIGHT_AVX512 void block_terms8_avx512(const std::int8_t* W,
+                                           const float* scale,
+                                           const float* x,
+                                           std::size_t m,
+                                           std::size_t k,
+                                           float divisor,
+                                           float* out) {
+  const std::size_t kv = k & ~static_cast<std::size_t>(15);
+  const __mmask16 mask = static_cast<__mmask16>((1u << m) - 1u);
+  __m512 a[16];
+  for (int l = 0; l < 16; ++l) a[l] = _mm512_setzero_ps();
+  for (std::size_t j = 0; j < kv; j += 16)
+    for (int l = 0; l < 16; ++l)
+      a[l] = _mm512_fmadd_ps(int8_column_avx512(W, j + l), _mm512_set1_ps(x[j + l]), a[l]);
+  for (int l = 0; l < 8; ++l) a[l] = _mm512_add_ps(a[l], a[l + 8]);
+  for (int l = 0; l < 4; ++l) a[l] = _mm512_add_ps(a[l], a[l + 4]);
+  __m512 v = _mm512_add_ps(_mm512_add_ps(a[0], a[2]), _mm512_add_ps(a[1], a[3]));
+  for (std::size_t j = kv; j < k; ++j)
+    v = _mm512_add_ps(v, _mm512_mul_ps(int8_column_avx512(W, j), _mm512_set1_ps(x[j])));
+  v = _mm512_div_ps(_mm512_mul_ps(v, _mm512_loadu_ps(scale)), _mm512_set1_ps(divisor));
+  const __m512i exponent = _mm512_set1_epi32(0x7F800000);
+  const __mmask16 finite =
+      _mm512_cmpneq_epi32_mask(_mm512_and_si512(_mm512_castps_si512(v), exponent), exponent);
+  v = _mm512_mask_blend_ps(finite, _mm512_set1_ps(-std::numeric_limits<float>::infinity()), v);
+  if (m == 16)
+    _mm512_storeu_ps(out, v);
+  else
+    _mm512_mask_storeu_ps(out, mask, v);
+}
+
+// order_value of 16 floats.
+TILEWRIGHT_AVX512 inline __m512i order_values_avx512(__m512 v) {
+  const __m512i bits = _mm512_castps_si512(v);
+  const __m512i top  = _mm512_set1_epi32(static_cast<int>(0x80000000u));
+  const __m512i flip = _mm512_xor_si512(bits, _mm512_or_si512(_mm512_srai_epi32(bits, 31), top));
+  return _mm512_mask_add_epi32(
+      flip, _mm512_cmpeq_epi32_mask(bits, top), flip, _mm512_set1_epi32(1));
+}
+
+TILEWRIGHT_AVX512 void first_pass_values_avx512(const float* e,
+                                                const double* sums,
+                                                double factor,
+                                                std::size_t n,
+                                                std::uint32_t* value) {
+  const __m512d f        = _mm512_set1_pd(factor);
+  const __m512i exponent = _mm512_set1_epi32(0x7F800000);
+  std::size_t i          = 0;
+  for (; i + 16 <= n; i += 16) {
+    const __m512 ev = _mm512_loadu_ps(e + i);
+    const __m256 lo = _mm512_castps512_ps256(ev);
+    const __m256 hi = _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(ev), 1));
+    const __m256 sl =
+        _mm512_cvtpd_ps(_mm512_add_pd(_mm512_cvtps_pd(lo), _mm512_mul_pd(f, _mm512_loadu_pd(sums + i))));
+    const __m256 sh = _mm512_cvtpd_ps(
+        _mm512_add_pd(_mm512_cvtps_pd(hi), _mm512_mul_pd(f, _mm512_loadu_pd(sums + i + 8))));
+    const __m512 s = _mm512_castpd_ps(_mm512_insertf64x4(
+        _mm512_castpd256_pd512(_mm256_castps_pd(sl)), _mm256_castps_pd(sh), 1));
+    const __mmask16 finite =
+        _mm512_cmpneq_epi32_mask(_mm512_and_si512(_mm512_castps_si512(ev), exponent), exponent);
+    _mm512_storeu_si512(value + i, order_values_avx512(_mm512_mask_blend_ps(finite, ev, s)));
+  }
+  first_pass_values_scalar(e + i, sums + i, factor, n - i, value + i);
+}
+
+TILEWRIGHT_AVX512 void group_most_avx512(const std::uint32_t* value,
+                                         std::size_t n,
+                                         std::size_t groups,
+                                         std::uint32_t* most) {
+  std::fill(most, most + groups, 0u);
+  std::size_t base = 0;
+  for (; base + groups <= n; base += groups)
+    for (std::size_t g = 0; g < groups; g += 16)
+      _mm512_storeu_si512(most + g,
+                          _mm512_max_epu32(_mm512_loadu_si512(most + g),
+                                           _mm512_loadu_si512(value + base + g)));
+  for (std::size_t g = 0; base + g < n; ++g) most[g] = std::max(most[g], value[base + g]);
+}
+
+// The selected keys are compressed in a register and stored whole: `out`
+// holds n + 8 values.
+TILEWRIGHT_AVX512 std::size_t keys_at_least_avx512(const std::uint32_t* value,
+                                                   const std::size_t* index,
+                                                   std::size_t n,
+                                                   std::uint32_t threshold,
+                                                   std::uint64_t* out) {
+  static_assert(sizeof(std::size_t) == 8, "64-bit indices");
+  const __m512i t    = _mm512_set1_epi64(static_cast<long long>(threshold));
+  const __m512i low  = _mm512_set1_epi64(0xFFFFFFFFll);
+  std::size_t count  = 0;
+  std::size_t i      = 0;
+  for (; i + 8 <= n; i += 8) {
+    const __m512i v =
+        _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(value + i)));
+    const __m512i c   = _mm512_and_si512(_mm512_loadu_si512(index + i), low);
+    const __m512i key = _mm512_or_si512(_mm512_slli_epi64(v, 32), _mm512_sub_epi64(low, c));
+    const __mmask8 keep = _mm512_cmpge_epu64_mask(v, t);
+    _mm512_storeu_si512(out + count, _mm512_maskz_compress_epi64(keep, key));
+    count += static_cast<std::size_t>(__builtin_popcount(keep));
+  }
+  return count + keys_at_least_scalar(value + i, index + i, n - i, threshold, out + count);
+}
+
+// While the exponents of the nonzero finite values span at most
+// 28 - ceil(log2(count)) binades, each is a whole multiple of the least one's
+// unit in the last place and every sum of some of them needs fewer than 53
+// bits of such units: every partial sum is exact in double, in any order, so
+// the lanes' sums give the sum in order of i. Otherwise it is formed in order.
+TILEWRIGHT_AVX512 double finite_sum_avx512(const float* v, std::size_t n, std::size_t* count) {
+  const __m512i exponent  = _mm512_set1_epi32(0x7F800000);
+  const __m512i magnitude = _mm512_set1_epi32(0x7FFFFFFF);
+  const __m512i one       = _mm512_set1_epi32(1);
+  __m512d a0 = _mm512_setzero_pd(), a1 = a0;
+  __m512i lowest = _mm512_set1_epi32(0xFF), highest = _mm512_setzero_si512();
+  std::size_t c = 0, i = 0;
+  for (; i + 16 <= n; i += 16) {
+    const __m512 x          = _mm512_loadu_ps(v + i);
+    const __m512i bits      = _mm512_castps_si512(x);
+    const __m512i e         = _mm512_and_si512(bits, exponent);
+    const __mmask16 fin     = _mm512_cmpneq_epi32_mask(e, exponent);
+    const __mmask16 nonzero = _mm512_mask_test_epi32_mask(fin, bits, magnitude);
+    // A subnormal's unit in the last place is that of exponent 1.
+    const __m512i ex = _mm512_max_epu32(_mm512_srli_epi32(e, 23), one);
+    lowest           = _mm512_mask_min_epu32(lowest, nonzero, lowest, ex);
+    highest          = _mm512_mask_max_epu32(highest, nonzero, highest, ex);
+    c += static_cast<std::size_t>(__builtin_popcount(fin));
+    const __m512 f = _mm512_maskz_mov_ps(fin, x);
+    a0             = _mm512_add_pd(a0, _mm512_cvtps_pd(_mm512_castps512_ps256(f)));
+    a1             = _mm512_add_pd(
+        a1, _mm512_cvtps_pd(_mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(f), 1))));
+  }
+  std::uint32_t lo = _mm512_reduce_min_epu32(lowest), hi = _mm512_reduce_max_epu32(highest);
+  double tail = 0.0;
+  for (; i < n; ++i) {
+    std::uint32_t b;
+    std::memcpy(&b, &v[i], sizeof b);
+    if ((b & 0x7F800000u) == 0x7F800000u) continue;
+    ++c;
+    tail += v[i];
+    if ((b & 0x7FFFFFFFu) == 0) continue;
+    const std::uint32_t ex = std::max<std::uint32_t>((b >> 23) & 0xFFu, 1u);
+    lo                     = std::min(lo, ex);
+    hi                     = std::max(hi, ex);
+  }
+  std::uint32_t bits = 0;
+  while ((std::size_t{1} << bits) < c && bits < 28) ++bits;
+  if (hi < lo || hi - lo <= 28 - bits) {
+    *count = c;
+    return _mm512_reduce_add_pd(_mm512_add_pd(a0, a1)) + tail;
+  }
+  return finite_sum_scalar(v, n, count);
+}
+
 const Kernels kAvx2   = {Isa::Avx2,
                          &linear_avx2<false>,
                          &linear_avx2<true>,
@@ -647,7 +933,13 @@ const Kernels kAvx2   = {Isa::Avx2,
                          &linear_block_rows<&linear_avx2<true>, &dot_avx2>,
                          &dot_avx2,
                          &interaction_batch_avx2,
-                         &whiten_batch_avx2};
+                         &whiten_batch_avx2,
+                         &block_terms_rows<&dot_avx2>,
+                         &block_terms8_scalar,
+                         &first_pass_values_scalar,
+                         &group_most_scalar,
+                         &keys_at_least_scalar,
+                         &finite_sum_scalar};
 const Kernels kAvx512 = {Isa::Avx512,
                          &linear_avx512<false>,
                          &linear_avx512<true>,
@@ -655,7 +947,13 @@ const Kernels kAvx512 = {Isa::Avx512,
                          &linear_blocks_avx512<true>,
                          &dot_avx512,
                          &interaction_batch_avx512,
-                         &whiten_batch_avx512};
+                         &whiten_batch_avx512,
+                         &block_terms_avx512,
+                         &block_terms8_avx512,
+                         &first_pass_values_avx512,
+                         &group_most_avx512,
+                         &keys_at_least_avx512,
+                         &finite_sum_avx512};
 
 bool cpu_supports(Isa isa) {
   __builtin_cpu_init();

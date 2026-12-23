@@ -1,0 +1,14 @@
+# tilewright first-pass prior: weights of the six generic terms, fit on the model's training-validation
+# GEMMs (full device); the cascade keeps candidates by E + std(E) * sum(weight * term).
+tilewright_first_pass_prior 1
+catalog 3fa1c4384ef42bfd
+spec_hash 18243583789809279075
+trained_keys 93
+training_data sha256:d27958807232fff20380d51dba2b0428a8ebd7ac2f1d478cc3acf4712e09cf25
+scale std_e 1
+weight log_tile_fit 1.6267224642005174
+weight log_tile_wave_efficiency 0.6274101684190163
+weight log_k_fit 0.8510613507311652
+weight log_cluster_fill 0.0
+weight log_cluster_wave_efficiency 0.6274101684190172
+weight log_tile_area_over_mn 0.6972426610093431

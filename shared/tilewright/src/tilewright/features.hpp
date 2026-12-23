@@ -158,6 +158,10 @@ const FeatureCatalog& v4_catalog() noexcept;
 // bandwidth and engine clock, and the L2 of every XCC.
 const FeatureCatalog& v5_catalog() noexcept;
 
+// The v4p catalog of MLREC_v3 files: v4 with the row alignments of the
+// operands' real pitch, as v5 reads them, and no device features.
+const FeatureCatalog& v4p_catalog() noexcept;
+
 // Sets Model::cluster_reads from Model::attribute_reads.
 void resolve_cluster_reads(Model& model) noexcept;
 

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <limits>
@@ -23,6 +24,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -249,15 +251,10 @@ bool walk_bounds(const Model& model,
 }
 
 // A key of embedding term `v` (finite or -inf) of candidate `c` that is larger
-// exactly when the candidate is better: a larger term, or an equal one and a
-// smaller index. -0 and +0 are equal terms.
+// exactly when the candidate is better: a larger term (order_value), or an
+// equal one and a smaller index.
 inline std::uint64_t order_key(float v, std::size_t c) {
-  std::uint32_t bits;
-  std::memcpy(&bits, &v, sizeof bits);
-  const std::uint32_t ordered =
-      (bits ^ (static_cast<std::uint32_t>(static_cast<std::int32_t>(bits) >> 31) | 0x80000000u)) +
-      (bits == 0x80000000u ? 1u : 0u);
-  return (std::uint64_t{ordered} << 32) | (0xFFFFFFFFull - static_cast<std::uint32_t>(c));
+  return (std::uint64_t{order_value(v)} << 32) | (0xFFFFFFFFull - static_cast<std::uint32_t>(c));
 }
 
 inline std::size_t order_key_index(std::uint64_t key) {
@@ -704,6 +701,29 @@ bool prior_before(double a, double b) {
 
 constexpr std::uint32_t kNoSlot = ~std::uint32_t{0};
 
+// The allocator of matrices in the BlockWeights layout, whose block rows of
+// 16 floats are then each one cache line.
+template <class T>
+struct LineAllocator {
+  using value_type = T;
+  LineAllocator()  = default;
+  template <class U>
+  LineAllocator(const LineAllocator<U>&) noexcept {}
+  T* allocate(std::size_t n) {
+    return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t{64}));
+  }
+  void deallocate(T* p, std::size_t) noexcept { ::operator delete(p, std::align_val_t{64}); }
+  template <class U>
+  bool operator==(const LineAllocator<U>&) const noexcept {
+    return true;
+  }
+  template <class U>
+  bool operator!=(const LineAllocator<U>&) const noexcept {
+    return false;
+  }
+};
+using BlockRows = std::vector<float, LineAllocator<float>>;
+
 // Pool data a CandidateSet keeps for one cell, per view key: the cell's
 // whitelisted keys with their item embeddings and, with `all_keys`, the item
 // embeddings of the other keys. With a trained-key gate, `whitelist_keys`,
@@ -720,7 +740,7 @@ struct CellCache {
   // the views outside the cell's own whitelist, which admits or rejects a
   // view as a whole, its stand-ins' views among them: a tier that is not the
   // whitelist ranks those like any other key.
-  std::vector<float> other_emb;
+  BlockRows other_emb;
   bool all_keys = false;
   // With `pruned`, the keys never_feasible keeps for the cell, ascending:
   // all of them, and those without a cache hint; every other key fails the
@@ -750,8 +770,15 @@ struct CellCache {
   // per view its row there or kNoSlot; empty without such views. They are
   // scattered over other_emb, so a cascade reads them here.
   std::vector<std::uint32_t> kept_row;
-  std::vector<float> kept_emb;
+  BlockRows kept_emb;
   std::size_t kept_views = 0;
+  // With `all_keys` and FirstPassRows::Int8 (fill_int8_rows): other_emb at
+  // int8 in its layout, q standing for other_scale8[v] * q in the row of view
+  // v, which the first pass of a cascade reads; and other_emb's rows in fp32
+  // one after another (view v from v * embed_dim), whose embedding terms the
+  // full score of the keys the cascade keeps reads. Empty otherwise.
+  std::vector<std::int8_t, LineAllocator<std::int8_t>> other_emb8;
+  BlockRows other_scale8, other_rows;
 };
 
 inline std::size_t cache_bytes(const CellCache& c) noexcept {
@@ -760,7 +787,42 @@ inline std::size_t cache_bytes(const CellCache& c) noexcept {
           c.plain_and_kept.size() + c.kept_row.size()) *
              sizeof(std::uint32_t) +
          c.possible_shape.size() * sizeof(CellCache::Possible) +
-         (c.whitelist_emb.size() + c.other_emb.size() + c.kept_emb.size()) * sizeof(float);
+         (c.whitelist_emb.size() + c.other_emb.size() + c.kept_emb.size() + c.other_scale8.size() +
+          c.other_rows.size()) *
+             sizeof(float) +
+         c.other_emb8.size();
+}
+
+// c.other_emb8, c.other_scale8 and c.other_rows from c.other_emb, which holds
+// `views` rows of `e` values: per view, scale = (largest magnitude of its row)
+// / 127, 1 for a row of zeros and NaN for a row with a value that is not
+// finite, and q = x / scale rounded to the nearest, ties to even (0 in a row
+// that is not finite), within [-127, 127].
+inline void fill_int8_rows(CellCache& c, std::size_t views, std::size_t e) {
+  const std::size_t padded = (views + 15) / 16 * 16;
+  c.other_emb8.assign(padded * e, 0);
+  c.other_scale8.assign(padded, 1.0f);
+  c.other_rows.assign(views * e, 0.0f);
+  for (std::size_t v = 0; v < views; ++v) {
+    const auto at    = [&](std::size_t j) { return (v / 16 * e + j) * 16 + v % 16; };
+    float most       = 0.0f;
+    bool finite_row  = true;
+    for (std::size_t j = 0; j < e; ++j) {
+      const float x           = c.other_emb[at(j)];
+      c.other_rows[v * e + j] = x;
+      finite_row              = finite_row && std::isfinite(x);
+      most                    = std::max(most, std::fabs(x));
+    }
+    if (!finite_row) {
+      c.other_scale8[v] = std::numeric_limits<float>::quiet_NaN();
+      continue;
+    }
+    const float scale = most > 0.0f ? most / 127.0f : 1.0f;
+    c.other_scale8[v] = scale;
+    for (std::size_t j = 0; j < e; ++j)
+      c.other_emb8[at(j)] = static_cast<std::int8_t>(
+          std::min(std::max(std::nearbyint(c.other_emb[at(j)] / scale), -127.0f), 127.0f));
+  }
 }
 
 // What rankings read of a CellCache's whitelist.
@@ -815,6 +877,127 @@ inline const float* cached_embedding(const WhitelistView& wl,
   return row;
 }
 
+// What a FirstPassPrior reads of a pool's keys: per key, its first config's
+// macro tile, depth and cluster sides (each at least 1), as indices into the
+// pool's distinct values, so that a ranking computes what depends on the
+// problem once per distinct value. A pool with more distinct values of one
+// kind than 16-bit indices hold is not `valid` and ranks without its prior.
+struct PriorPool {
+  struct Key {
+    std::uint16_t m, n, depth, m_side, n_side, size;
+  };
+  std::vector<std::uint64_t> tile_m, tile_n, depth, size;  // distinct, ascending
+  // Distinct (index into tile_m, cluster_dim_x) and (index into tile_n,
+  // cluster_dim_y), ascending.
+  std::vector<std::pair<std::uint32_t, std::uint64_t>> m_side, n_side;
+  std::vector<Key> key;
+  // The distinct (m, n) of the keys (pairs) and their distinct (m_side,
+  // n_side) (sides), ascending; a side lies in one pair and has one size. A
+  // ranking computes what depends on the problem and a pair or a side once
+  // per pair and per side.
+  struct Pair {
+    std::uint16_t m, n;
+  };
+  struct Side {
+    std::uint32_t pair;
+    std::uint16_t m_side, n_side, size;
+  };
+  std::vector<Pair> pairs;
+  std::vector<Side> sides;
+  std::vector<std::uint32_t> key_pair, key_side;  // per key
+  bool valid = false;
+};
+
+namespace {
+
+// The attribute `name` of `c`, at least 1 and at most 2^20; 1 without it.
+std::uint64_t side_of(const Config& c, const char* name) {
+  for (const Attribute& a : c.attributes)
+    if (a.name == name)
+      return static_cast<std::uint64_t>(std::clamp<std::int64_t>(a.value, 1, std::int64_t{1} << 20));
+  return 1;
+}
+
+template <class T>
+std::vector<T> distinct(std::vector<T> v) {
+  std::sort(v.begin(), v.end());
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+  return v;
+}
+
+template <class T>
+std::size_t position_of(const std::vector<T>& sorted, const T& v) {
+  return static_cast<std::size_t>(std::lower_bound(sorted.begin(), sorted.end(), v) - sorted.begin());
+}
+
+}  // namespace
+
+PriorPool prior_pool(const std::vector<Config>& configs, const PoolKeys& keys) {
+  const std::size_t nk = keys.first.size();
+  std::vector<std::uint64_t> m(nk), n(nk), depth(nk), x(nk), y(nk), size(nk);
+  for (std::size_t key = 0; key < nk; ++key) {
+    const Config& c = configs[keys.first[key]];
+    m[key]          = std::max<std::uint64_t>(c.mt.m, 1);
+    n[key]          = std::max<std::uint64_t>(c.mt.n, 1);
+    depth[key]      = std::max<std::uint64_t>(c.mt.k, 1);
+    x[key]          = side_of(c, "cluster_dim_x");
+    y[key]          = side_of(c, "cluster_dim_y");
+    size[key]       = x[key] * y[key];
+  }
+  PriorPool p;
+  p.tile_m = distinct(m);
+  p.tile_n = distinct(n);
+  p.depth  = distinct(depth);
+  p.size   = distinct(size);
+  std::vector<std::pair<std::uint32_t, std::uint64_t>> ms(nk), ns(nk);
+  for (std::size_t key = 0; key < nk; ++key) {
+    ms[key] = {static_cast<std::uint32_t>(position_of(p.tile_m, m[key])), x[key]};
+    ns[key] = {static_cast<std::uint32_t>(position_of(p.tile_n, n[key])), y[key]};
+  }
+  p.m_side = distinct(ms);
+  p.n_side = distinct(ns);
+  constexpr std::size_t kMost = std::size_t{1} << 16;
+  if (p.tile_m.size() > kMost || p.tile_n.size() > kMost || p.depth.size() > kMost ||
+      p.size.size() > kMost || p.m_side.size() > kMost || p.n_side.size() > kMost)
+    return p;
+  p.key.resize(nk);
+  for (std::size_t key = 0; key < nk; ++key)
+    p.key[key] = {static_cast<std::uint16_t>(position_of(p.tile_m, m[key])),
+                  static_cast<std::uint16_t>(position_of(p.tile_n, n[key])),
+                  static_cast<std::uint16_t>(position_of(p.depth, depth[key])),
+                  static_cast<std::uint16_t>(position_of(p.m_side, ms[key])),
+                  static_cast<std::uint16_t>(position_of(p.n_side, ns[key])),
+                  static_cast<std::uint16_t>(position_of(p.size, size[key]))};
+  // Pairs and sides by their indices, as 32-bit codes.
+  std::vector<std::uint32_t> pair_code(nk), side_code(nk);
+  for (std::size_t key = 0; key < nk; ++key) {
+    const PriorPool::Key& q = p.key[key];
+    pair_code[key]          = std::uint32_t{q.m} << 16 | q.n;
+    side_code[key]          = std::uint32_t{q.m_side} << 16 | q.n_side;
+  }
+  const std::vector<std::uint32_t> pairs = distinct(pair_code), sides = distinct(side_code);
+  p.pairs.reserve(pairs.size());
+  for (const std::uint32_t code : pairs)
+    p.pairs.push_back({static_cast<std::uint16_t>(code >> 16), static_cast<std::uint16_t>(code & 0xFFFFu)});
+  p.sides.reserve(sides.size());
+  for (const std::uint32_t code : sides) {
+    const std::size_t a = code >> 16, b = code & 0xFFFFu;
+    const std::uint32_t pair = std::uint32_t{p.m_side[a].first} << 16 | p.n_side[b].first;
+    p.sides.push_back({static_cast<std::uint32_t>(position_of(pairs, pair)),
+                       static_cast<std::uint16_t>(a),
+                       static_cast<std::uint16_t>(b),
+                       static_cast<std::uint16_t>(position_of(p.size, p.m_side[a].second * p.n_side[b].second))});
+  }
+  p.key_pair.resize(nk);
+  p.key_side.resize(nk);
+  for (std::size_t key = 0; key < nk; ++key) {
+    p.key_pair[key] = static_cast<std::uint32_t>(position_of(pairs, pair_code[key]));
+    p.key_side[key] = static_cast<std::uint32_t>(position_of(sides, side_code[key]));
+  }
+  p.valid = true;
+  return p;
+}
+
 class CellCacheSource {
  public:
   virtual ~CellCacheSource() = default;
@@ -837,6 +1020,20 @@ class CellCacheSource {
   // whitelist on the source's pool (active_standins); empty for a model
   // without them. Set once, before the source ranks.
   std::vector<std::vector<std::uint64_t>> standins;
+  // For a pool with a filter: (Config::index, position) of every config,
+  // ascending (index_order), empty when each config's index is its
+  // position. Set once, before the source ranks.
+  std::vector<std::pair<std::size_t, std::size_t>> by_index;
+  // For a pool with a first-pass prior (`has_prior`): what it reads of the
+  // pool's keys. Set once, before the source ranks.
+  PriorPool prior;
+  bool has_prior = false;
+  // For a pool whose filter decides by cell (ConfigFilter::by_cell): per
+  // model cell, a mark per key the filter leaves out with every config
+  // (empty: none), and the positions of the configs it leaves out of keys
+  // that keep others. Set once, before the source ranks.
+  std::vector<std::vector<unsigned char>> cut_keys;
+  std::vector<std::vector<std::size_t>> cut_partial;
 #if TW_LEVER_MEMO
   // Distinct for every source of the process, so that a ranking remembered
   // for one never answers for another built at the same address.
@@ -967,6 +1164,31 @@ struct Scratch {
   ScratchVector<LaunchPlan> plans;
   ScratchVector<std::uint64_t> ordered, spare;
   BatchBuffer x_batch, h_batch;
+  // Of a ranking whose pool's filter leaves configs out (ConfigFilter): config
+  // c is out when cut[c] == cut_epoch, key k holds one when cut_key[k] ==
+  // cut_epoch, and then cut_kept[k] of its configs are left in. They have an
+  // epoch of their own, which a ranking keeps when it builds its tiers again.
+  // `filtered` holds the indices the filter gives, `filtered_at` their
+  // positions in the pool.
+  std::uint32_t cut_epoch = 0;
+  ScratchVector<std::uint32_t> cut, cut_key;
+  ScratchVector<std::size_t> cut_kept;
+  std::vector<std::size_t> filtered, filtered_at;
+  // Without a source, a by-cell filter's masked keys and its other configs'
+  // positions (ConfigFilter::by_cell); and a tier without its masked keys.
+  std::vector<unsigned char> cell_mask;
+  std::vector<std::size_t> cell_partial, cell_count;
+  ScratchVector<std::size_t> unmasked;
+  // Of a ranking whose cascade a first-pass prior orders: the candidates'
+  // first-pass scores, PriorTerms' values per distinct value of the pool and
+  // per pair and side (PriorPool), and the candidates' sums of terms.
+  ScratchVector<float> stage1;
+  ScratchVector<double> prior_reals, prior_groups, prior_sums;
+  ScratchVector<std::uint64_t> prior_counts;
+  // Of a cascade: the candidates' embedding terms and order values in the
+  // order of the candidates, and the most of each group of values.
+  ScratchVector<float> cascade_terms;
+  ScratchVector<std::uint32_t> order_values, group_most;
 #if TW_LEVER_MEMO
   // The thread's last ranking whose scored tier was a cell whitelist alone,
   // with the stand-ins that joined it: its scores stay in `score`, its tier
@@ -1019,12 +1241,289 @@ struct Scratch {
     }
     return ++epoch;
   }
+
+  // The cut epoch of a new ranking over `n` configs in `nk` keys.
+  std::uint32_t next_cut(std::size_t n, std::size_t nk) {
+    if (cut.size() < n) cut.resize(n, 0);
+    if (cut_key.size() < nk) {
+      cut_key.resize(nk, 0);
+      cut_kept.resize(nk, 0);
+    }
+    if (cut_epoch >= kMaxEpoch) {
+      std::fill(cut.begin(), cut.end(), 0u);
+      std::fill(cut_key.begin(), cut_key.end(), 0u);
+      cut_epoch = 0;
+    }
+    return ++cut_epoch;
+  }
 };
 
 Scratch& scratch() {
   thread_local Scratch s;
   return s;
 }
+
+// Keeps in `candidates` (ascending, more than `width` > 0, each below 2^32)
+// the `width` whose keys (value[i] << 32) | (0xFFFFFFFF - candidates[i]) are
+// largest, ascending: what select_largest keeps of every candidate's key
+// (order_key, of a term whose order_value is value[i]). With enough
+// candidates only those whose value reaches a threshold take part: the
+// width-th largest of the most of each of at least 2 * width groups of them.
+// At least `width` candidates reach it, so the kept candidates, whose values
+// are at least the width-th largest key's, are among them.
+void keep_largest(const Kernels& k,
+                  const ScratchVector<std::uint32_t>& value,
+                  ScratchVector<std::size_t>& candidates,
+                  std::size_t width,
+                  Scratch& s) {
+  const std::size_t n                   = candidates.size();
+  const std::size_t groups              = (2 * width + 15) / 16 * 16;
+  ScratchVector<std::uint64_t>& ordered = s.ordered;
+  ordered.resize(n + 8);  // keys_at_least may store 8 keys past those it keeps
+  std::uint32_t threshold = 0;
+  if (n >= 2 * groups) {
+    ScratchVector<std::uint32_t>& most = s.group_most;
+    most.resize(groups);
+    k.group_most(value.data(), n, groups, most.data());
+    std::nth_element(most.begin(),
+                     most.begin() + static_cast<std::ptrdiff_t>(width - 1),
+                     most.end(),
+                     std::greater<std::uint32_t>());
+    threshold = most[width - 1];
+  }
+  const std::size_t count = k.keys_at_least(value.data(), candidates.data(), n, threshold, ordered.data());
+  s.spare.resize(count);
+  select_largest(ordered.data(), count, width, s.spare.data());
+  candidates.resize(width);
+  for (std::size_t i = 0; i < width; ++i) candidates[i] = order_key_index(ordered[i]);
+  std::sort(candidates.begin(), candidates.end());
+}
+
+// Natural logs of the counts below kLogCounts, at their index.
+constexpr std::uint64_t kLogCounts = 4096;
+
+const double* log_counts() {
+  static const std::vector<double> table = [] {
+    std::vector<double> t(kLogCounts, 0.0);
+    for (std::uint64_t i = 1; i < kLogCounts; ++i) t[i] = std::log(static_cast<double>(i));
+    return t;
+  }();
+  return table.data();
+}
+
+// v >= 1.
+inline double log_count(const double* table, std::uint64_t v) {
+  return v < kLogCounts ? table[v] : std::log(static_cast<double>(v));
+}
+
+// The base-2 log of `v` when it is a power of two, else 64.
+inline std::uint64_t shift_of(std::uint64_t v) {
+  if (v == 0 || (v & (v - 1)) != 0) return 64;
+  std::uint64_t s = 0;
+  while ((std::uint64_t{1} << s) != v) ++s;
+  return s;
+}
+
+// ceil(v / d) for v, d >= 1, with `shift` = shift_of(d).
+inline std::uint64_t ceil_div(std::uint64_t v, std::uint64_t d, std::uint64_t shift) {
+  return (shift < 64 ? (v - 1) >> shift : (v - 1) / d) + 1;
+}
+
+// A FirstPassPrior's weighted sum of terms (PriorFeature) for the keys of a
+// pool (PriorPool) in one ranking. start() computes what depends on the
+// problem once per distinct value of the pool, into `reals` and `counts`.
+class PriorTerms {
+ public:
+  // False, leaving the ranking to the embedding term, where the pool is not
+  // valid, the context has no usable CU or a tile count could exceed 2^62.
+  bool start(const FirstPassPrior& prior,
+             const PriorPool& pool,
+             const Problem& p,
+             std::size_t usable,
+             ScratchVector<double>& reals,
+             ScratchVector<std::uint64_t>& counts) {
+    if (!pool.valid || usable == 0) return false;
+    const double* const lg = log_counts();
+    table_                 = lg;
+    const std::uint64_t M  = std::max<std::uint64_t>(p.size.m, 1);
+    const std::uint64_t N  = std::max<std::uint64_t>(p.size.n, 1);
+    const std::uint64_t K  = std::max<std::uint64_t>(p.size.k, 1);
+    b_                     = std::max<std::uint64_t>(p.batch, 1);
+    u_                     = usable;
+    u_shift_               = shift_of(u_);
+    constexpr std::uint64_t kMostTiles = std::uint64_t{1} << 62;
+    const std::uint64_t tm_most        = (M - 1) / pool.tile_m.front() + 1;
+    const std::uint64_t tn_most        = (N - 1) / pool.tile_n.front() + 1;
+    if (tm_most > kMostTiles / tn_most || tm_most * tn_most > kMostTiles / b_) return false;
+    const std::size_t nm = pool.tile_m.size(), nn = pool.tile_n.size(), nd = pool.depth.size();
+    const std::size_t nms = pool.m_side.size(), nns = pool.n_side.size(), ns = pool.size.size();
+    reals.resize(3 * nm + 3 * nn + nd + nms + nns + 2 * ns);
+    counts.resize(nm + nn + nms + nns + 2 * ns);
+    double* r        = reals.data();
+    std::uint64_t* c = counts.data();
+    const auto take  = [](auto*& at, std::size_t count) {
+      auto* const out = at;
+      at += count;
+      return out;
+    };
+    double* const ltm   = take(r, nm);
+    double* const lfm   = take(r, nm);
+    double* const lmtm  = take(r, nm);
+    double* const ltn   = take(r, nn);
+    double* const lfn   = take(r, nn);
+    double* const lmtn  = take(r, nn);
+    double* const lkf   = take(r, nd);
+    double* const lbm   = take(r, nms);
+    double* const lbn   = take(r, nns);
+    double* const lslot = take(r, ns);
+    double* const lsize = take(r, ns);
+    std::uint64_t* const tm    = take(c, nm);
+    std::uint64_t* const tn    = take(c, nn);
+    std::uint64_t* const bm    = take(c, nms);
+    std::uint64_t* const bn    = take(c, nns);
+    std::uint64_t* const slots = take(c, ns);
+    std::uint64_t* const shift = take(c, ns);
+    floor_                     = std::log(1e-9);
+    const double lM = log_count(lg, M), lN = log_count(lg, N), lK = log_count(lg, K);
+    lb_   = log_count(lg, b_);
+    lu_   = log_count(lg, u_);
+    lmn1_ = std::log(static_cast<double>(M) * static_cast<double>(N) + 1.0);
+    for (std::size_t i = 0; i < nm; ++i) {
+      const std::uint64_t t = pool.tile_m[i];
+      tm[i]                 = (M - 1) / t + 1;
+      ltm[i]                = log_count(lg, tm[i]);
+      lmtm[i]               = log_count(lg, t);
+      lfm[i]                = lM - (ltm[i] + lmtm[i]);
+    }
+    for (std::size_t i = 0; i < nn; ++i) {
+      const std::uint64_t t = pool.tile_n[i];
+      tn[i]                 = (N - 1) / t + 1;
+      ltn[i]                = log_count(lg, tn[i]);
+      lmtn[i]               = log_count(lg, t);
+      lfn[i]                = lN - (ltn[i] + lmtn[i]);
+    }
+    for (std::size_t i = 0; i < nd; ++i) {
+      const std::uint64_t d = pool.depth[i];
+      lkf[i] = std::max(lK - (log_count(lg, (K - 1) / d + 1) + log_count(lg, d)), floor_);
+    }
+    for (std::size_t i = 0; i < nms; ++i) {
+      bm[i]  = (tm[pool.m_side[i].first] - 1) / pool.m_side[i].second + 1;
+      lbm[i] = log_count(lg, bm[i]);
+    }
+    for (std::size_t i = 0; i < nns; ++i) {
+      bn[i]  = (tn[pool.n_side[i].first] - 1) / pool.n_side[i].second + 1;
+      lbn[i] = log_count(lg, bn[i]);
+    }
+    for (std::size_t i = 0; i < ns; ++i) {
+      slots[i] = std::max<std::uint64_t>(u_ / pool.size[i], 1);
+      shift[i] = shift_of(slots[i]);
+      lslot[i] = log_count(lg, slots[i]);
+      lsize[i] = log_count(lg, pool.size[i]);
+    }
+    key_ = pool.key.data();
+    ltm_ = ltm, lfm_ = lfm, lmtm_ = lmtm, ltn_ = ltn, lfn_ = lfn, lmtn_ = lmtn, lkf_ = lkf;
+    lbm_ = lbm, lbn_ = lbn, lslot_ = lslot, lsize_ = lsize;
+    tm_ = tm, tn_ = tn, bm_ = bm, bn_ = bn, slots_ = slots, shift_ = shift;
+    for (std::size_t f = 0; f < kTerms; ++f) w_[f] = prior.weights[f];
+    return true;
+  }
+
+  // After start(): what operator() computes from a key's pair and side alone
+  // (PriorPool), once per pair and per side of `pool`, into `values`, in
+  // steps: groups_begin() returns how many pairs and sides there are, and
+  // groups_next(n) computes up to n more, pairs first, and returns how many
+  // are left. groups() computes them all.
+  std::size_t groups_begin(const PriorPool& pool, ScratchVector<double>& values) {
+    pairs_ = pool.pairs.data();
+    sides_ = pool.sides.data();
+    np_    = pool.pairs.size();
+    ns_    = pool.sides.size();
+    next_  = 0;
+    values.resize(3 * np_ + 3 * ns_);
+    pair_out_ = values.data();
+    side_out_ = pair_out_ + 3 * np_;
+    pair_     = pair_out_;
+    side_     = side_out_;
+    key_pair_ = pool.key_pair.data();
+    key_side_ = pool.key_side.data();
+    return np_ + ns_;
+  }
+
+  std::size_t groups_next(std::size_t count) {
+    const std::size_t end = std::min(np_ + ns_, next_ + count);
+    for (; next_ < end && next_ < np_; ++next_) {
+      const std::size_t i       = next_;
+      const std::size_t m       = pairs_[i].m, n = pairs_[i].n;
+      const std::uint64_t tiles = tm_[m] * tn_[n] * b_;
+      const std::uint64_t waves = ceil_div(tiles, u_, u_shift_);
+      const double lt           = ltm_[m] + ltn_[n] + lb_;
+      pair_out_[3 * i]          = w_[0] * std::max(lfm_[m] + lfn_[n], floor_) +
+                         w_[1] * std::max(lt - log_count(table_, waves) - lu_, floor_);
+      pair_out_[3 * i + 1] = w_[5] * (lmtm_[m] + lmtn_[n] - lmn1_);
+      pair_out_[3 * i + 2] = lt;
+    }
+    for (; next_ < end; ++next_) {
+      const std::size_t j            = next_ - np_;
+      const PriorPool::Side& q       = sides_[j];
+      const std::uint64_t clusters   = bm_[q.m_side] * bn_[q.n_side] * b_;
+      const std::uint64_t slot_waves = ceil_div(clusters, slots_[q.size], shift_[q.size]);
+      const double lc                = lbm_[q.m_side] + lbn_[q.n_side] + lb_;
+      side_out_[3 * j] = w_[3] * std::max(pair_out_[3 * q.pair + 2] - lc - lsize_[q.size], floor_);
+      side_out_[3 * j + 1] =
+          w_[4] * std::max(lc - log_count(table_, slot_waves) - lslot_[q.size], floor_);
+      side_out_[3 * j + 2] = w_[6] * lsize_[q.size];
+    }
+    return np_ + ns_ - next_;
+  }
+
+  void groups(const PriorPool& pool, ScratchVector<double>& values) {
+    groups_next(groups_begin(pool, values));
+  }
+
+  // After groups(): operator() of `key`, the same operations on the same
+  // values in the same order.
+  double grouped(std::size_t key) const {
+    const double* const p = pair_ + 3 * key_pair_[key];
+    const double* const q = side_ + 3 * key_side_[key];
+    return p[0] + w_[2] * lkf_[key_[key].depth] + q[0] + q[1] + p[1] + q[2];
+  }
+
+  // sum over f of weights[f] * term_f of `key`.
+  double operator()(std::size_t key) const {
+    const PriorPool::Key& q        = key_[key];
+    const std::uint64_t tiles      = tm_[q.m] * tn_[q.n] * b_;
+    const std::uint64_t clusters   = bm_[q.m_side] * bn_[q.n_side] * b_;
+    const std::uint64_t waves      = ceil_div(tiles, u_, u_shift_);
+    const std::uint64_t slot_waves = ceil_div(clusters, slots_[q.size], shift_[q.size]);
+    const double lt                = ltm_[q.m] + ltn_[q.n] + lb_;
+    const double lc                = lbm_[q.m_side] + lbn_[q.n_side] + lb_;
+    return w_[0] * std::max(lfm_[q.m] + lfn_[q.n], floor_) +
+           w_[1] * std::max(lt - log_count(table_, waves) - lu_, floor_) + w_[2] * lkf_[q.depth] +
+           w_[3] * std::max(lt - lc - lsize_[q.size], floor_) +
+           w_[4] * std::max(lc - log_count(table_, slot_waves) - lslot_[q.size], floor_) +
+           w_[5] * (lmtm_[q.m] + lmtn_[q.n] - lmn1_) + w_[6] * lsize_[q.size];
+  }
+
+ private:
+  static constexpr std::size_t kTerms = static_cast<std::size_t>(PriorFeature::Count);
+  static_assert(kTerms == 7, "PriorTerms computes seven terms");
+  const double* table_         = nullptr;
+  const PriorPool::Key* key_   = nullptr;
+  const double *ltm_ = nullptr, *lfm_ = nullptr, *lmtm_ = nullptr, *ltn_ = nullptr, *lfn_ = nullptr,
+               *lmtn_ = nullptr, *lkf_ = nullptr, *lbm_ = nullptr, *lbn_ = nullptr,
+               *lslot_ = nullptr, *lsize_ = nullptr;
+  const std::uint64_t *tm_ = nullptr, *tn_ = nullptr, *bm_ = nullptr, *bn_ = nullptr,
+                      *slots_ = nullptr, *shift_ = nullptr;
+  const double *pair_ = nullptr, *side_ = nullptr;
+  double *pair_out_ = nullptr, *side_out_ = nullptr;
+  const std::uint32_t *key_pair_ = nullptr, *key_side_ = nullptr;
+  const PriorPool::Pair* pairs_ = nullptr;
+  const PriorPool::Side* sides_ = nullptr;
+  std::size_t np_ = 0, ns_ = 0, next_ = 0;
+  std::uint64_t b_ = 1, u_ = 1, u_shift_ = 0;
+  double lb_ = 0.0, lu_ = 0.0, lmn1_ = 0.0, floor_ = 0.0;
+  double w_[kTerms] = {};
+};
 
 #if TW_LEVER_MEMO
 // Whether the remembered ranking's inputs equal `p`, `h` and `c`, every field
@@ -1179,7 +1678,15 @@ void replay_memo(Scratch& s,
 // on the pool (active_standins; null for none); a source's cell cache holds
 // their keys after the cell's own. `envelope_cascade` is the cascade width on
 // a device outside the model's device envelope (PoolOptions::
-// envelope_cascade_keys); `hardware` is the served hardware.
+// envelope_cascade_keys); `hardware` is the served hardware. `cut` holds the
+// positions of the configs the pool's filter leaves out (ConfigFilter), each
+// below configs.size() and possibly more than once; null or empty for none.
+// `masked` marks per key the keys a by-cell filter leaves out with every
+// config (ConfigFilter::by_cell): they take their part in the first pass's
+// std(E), but the cascade never keeps them and they are never planned or
+// scored; null for none.
+// `first_pass` orders the cascade's candidates (FirstPassPrior); null for
+// none.
 void rank_in_cell(const Model& model,
                   std::size_t cell_index,
                   const Problem& problem,
@@ -1194,6 +1701,9 @@ void rank_in_cell(const Model& model,
                   bool degraded,
                   const std::vector<std::uint64_t>* standins,
                   std::size_t envelope_cascade,
+                  const std::vector<std::size_t>* cut,
+                  const unsigned char* masked,
+                  const FirstPassPrior* first_pass,
                   const Output& out) {
   // The pool's arrays and, below, the cell's whitelist and tensors as copied
   // into the source's HotArena once its prepare() has made one, else in place.
@@ -1202,16 +1712,17 @@ void rank_in_cell(const Model& model,
   if (arena != nullptr && arena->keys != &keys) arena = nullptr;
   std::optional<PoolView> own_pool;
   const PoolView& pool = arena != nullptr ? arena->pool : own_pool.emplace(keys);
+  const bool cutting   = cut != nullptr && !cut->empty();
 #if TW_LEVER_MEMO
   const LaunchModel* const pool_launch = launch;
   {
     Scratch& sm      = scratch();
     Scratch::Memo& m = sm.memo;
-    bool hit         = m.valid && source != nullptr && prior == nullptr && m.source == source &&
-               m.serial == source->serial && m.model == &model && m.keys == &keys &&
-               m.launch == launch && m.cell == cell_index && min_scored <= m.survivor_configs &&
-               m.epoch == sm.epoch && sm.epoch < Scratch::kMaxEpoch &&
-               same_ranking_inputs(m, problem, hardware, context);
+    bool hit         = m.valid && !cutting && source != nullptr && prior == nullptr &&
+               m.source == source && m.serial == source->serial && m.model == &model &&
+               m.keys == &keys && m.launch == launch && m.cell == cell_index &&
+               min_scored <= m.survivor_configs && m.epoch == sm.epoch &&
+               sm.epoch < Scratch::kMaxEpoch && same_ranking_inputs(m, problem, hardware, context);
     m.valid = false;
 #if TW_LEVER_MEMO_CHECK
     if (hit && m.planned && !same_plans(sm, *launch, configs, keys, problem, context)) {
@@ -1239,8 +1750,38 @@ void rank_in_cell(const Model& model,
                                             : WhitelistView();
   const Kernels& k     = kernels();
   Scratch& s           = scratch();
-  const auto size_of   = [&](std::size_t key) {
-    return pool.member_begin[key + 1] - pool.member_begin[key];
+  // The configs left out, and the keys that hold one: such a key counts and
+  // serves the configs it keeps, and is no candidate without one.
+  std::uint32_t cut_epoch = 0;
+  if (cutting) {
+    cut_epoch = s.next_cut(n, nk);
+    for (const std::size_t ci : *cut) {
+      if (s.cut[ci] == cut_epoch) continue;
+      s.cut[ci]             = cut_epoch;
+      const std::size_t key = pool.key_of[ci];
+      if (s.cut_key[key] != cut_epoch) {
+        s.cut_key[key]  = cut_epoch;
+        s.cut_kept[key] = pool.member_begin[key + 1] - pool.member_begin[key];
+      }
+      --s.cut_kept[key];
+    }
+  }
+  const auto cut_config = [&](std::size_t ci) { return cutting && s.cut[ci] == cut_epoch; };
+  const auto cut_in     = [&](std::size_t key) { return cutting && s.cut_key[key] == cut_epoch; };
+  const auto live       = [&](std::size_t key) { return !cut_in(key) || s.cut_kept[key] != 0; };
+  const auto size_of    = [&](std::size_t key) {
+    const std::size_t configs_left =
+        cut_in(key) ? s.cut_kept[key] : pool.member_begin[key + 1] - pool.member_begin[key];
+    return masked == nullptr
+               ? configs_left
+               : configs_left & (std::size_t{0} - static_cast<std::size_t>(masked[key] == 0));
+  };
+  // The config a key is planned and scored with: its first left in.
+  const auto first_of = [&](std::size_t key) {
+    if (cut_in(key))
+      for (std::size_t m = pool.member_begin[key]; m < pool.member_begin[key + 1]; ++m)
+        if (!cut_config(pool.members[m])) return pool.members[m];
+    return pool.first[key];
   };
 
   std::uint32_t epoch = s.next_epoch(nk);
@@ -1275,7 +1816,7 @@ void rank_in_cell(const Model& model,
       problem, hardware, keys.nt_a, keys.nt_b, model.soft_rules, model.alignment_veto);
   const auto feasible = [&](std::size_t key) {
     std::uint32_t& f = s.feasible[key];
-    if (f < 2 * epoch) f = 2 * epoch + (rules(pool.shape[key]) ? 1 : 0);
+    if (f < 2 * epoch) f = 2 * epoch + (live(key) && rules(pool.shape[key]) ? 1 : 0);
     return f == 2 * epoch + 1;
   };
   TILEWRIGHT_STAGE_LAP(Setup);
@@ -1391,18 +1932,34 @@ void rank_in_cell(const Model& model,
       return;
     }
     if (plain_pass && !hinted) {
-      for (const std::uint32_t key : cache->plain) f(key);
+      for (const std::uint32_t key : cache->plain)
+        if (live(key)) f(key);
       return;
     }
     if (!listed_passing) {
       list_passing();
       listed_passing = true;
     }
-    for (std::size_t i = 0; i < n_passing; ++i) f(passing[i]);
+    for (std::size_t i = 0; i < n_passing; ++i)
+      if (live(passing[i])) f(passing[i]);
   };
   const auto add_feasible = [&](std::size_t key) {
     tier1.push_back(key);
     tier1_configs += size_of(key);
+  };
+  // Takes the keys without a config left in out of `tier` (as copied from a
+  // cell cache's lists) and the configs left out out of `tier_configs`.
+  const auto leave_out_cut = [&](ScratchVector<std::size_t>& tier, std::size_t& tier_configs) {
+    if (!cutting) return;
+    std::size_t at = 0;
+    for (const std::size_t key : tier) {
+      if (s.cut_key[key] == cut_epoch) {
+        tier_configs -= pool.member_begin[key + 1] - pool.member_begin[key] - s.cut_kept[key];
+        if (s.cut_kept[key] == 0) continue;
+      }
+      tier[at++] = key;
+    }
+    tier.resize(at);
   };
   bool tier1_is_whitelist = have_whitelist;
   // The cell's stand-ins join its whitelist only while it keeps a feasible
@@ -1435,9 +1992,11 @@ void rank_in_cell(const Model& model,
       if (plain_pass && !hinted) {
         tier1.assign(cache->plain.begin(), cache->plain.end());
         tier1_configs = cache->plain_configs;
+        leave_out_cut(tier1, tier1_configs);
       } else if (plain_pass && hinted_tile && rules.only_kept_hinted_may_pass()) {
         tier1.assign(plain_and_kept().begin(), plain_and_kept().end());
         tier1_configs = cache->plain_configs + cache->kept_configs;
+        leave_out_cut(tier1, tier1_configs);
       } else {
         each_feasible(add_feasible);
       }
@@ -1476,7 +2035,7 @@ void rank_in_cell(const Model& model,
       if (s.in_tier1[key] != epoch) tier2.push_back(key);
     });
   TILEWRIGHT_STAGE_LAP(Feasibility);
-  if (cache != nullptr && (!tier1_is_whitelist || !tier2.empty())) {
+  if (cache != nullptr && !cache->all_keys && (!tier1_is_whitelist || !tier2.empty())) {
     held  = source->cache(cell_index, *weights, true);
     cache = held.get();
     if (hot == nullptr) wl = WhitelistView(*cache);
@@ -1567,7 +2126,15 @@ void rank_in_cell(const Model& model,
   // kept, or -inf where it is not finite.
   ScratchVector<float>& emb = s.emb;
   bool scored               = false;
-  const auto cascade_by     = [&](ScratchVector<std::size_t>& candidates,
+  // What a first-pass prior reads of the pool: the source's, else built for
+  // this ranking when first needed.
+  std::optional<PriorPool> own_prior;
+  const auto prior_pool_of = [&]() -> const PriorPool& {
+    if (source != nullptr && source->has_prior) return source->prior;
+    if (!own_prior) own_prior.emplace(prior_pool(configs, keys));
+    return *own_prior;
+  };
+  const auto cascade_by = [&](ScratchVector<std::size_t>& candidates,
                               std::size_t tier_configs,
                               std::size_t before,
                               const auto& configs_of,
@@ -1578,8 +2145,26 @@ void rank_in_cell(const Model& model,
       return tier_configs;
     scored = true;
     if (emb.size() < nk) emb.resize(nk);
-    const auto better = [&](std::size_t a, std::size_t b) {
-      return emb[a] > emb[b] || (!(emb[b] > emb[a]) && a < b);
+    const std::size_t nc = candidates.size();
+    // Every candidate has a config, so the best `width` hold at least `width`
+    // configs: then they alone are kept.
+    const bool keep_width = before + width >= min_scored && nk <= 0xFFFFFFFFull;
+    std::optional<PriorTerms> terms;
+    const bool prior = first_pass != nullptr && terms.emplace().start(*first_pass,
+                                                                      prior_pool_of(),
+                                                                      problem,
+                                                                      static_cast<std::size_t>(hw.N_eff),
+                                                                      s.prior_reals,
+                                                                      s.prior_counts);
+    // The embedding terms in the order of the candidates as well.
+    ScratchVector<float>& in_order = s.cascade_terms;
+    in_order.resize(nc);
+    const bool std_e  = prior && first_pass->scale_by == FirstPassPrior::Scale::StdE;
+    double sum        = 0.0;
+    std::size_t count = 0;
+    const auto put    = [&](std::size_t i, std::size_t c, float v) {
+      emb[c]      = v;
+      in_order[i] = v;
     };
     if (cache != nullptr) {
       // Candidates of a tier that is not a whitelist are outside the cell's
@@ -1588,80 +2173,153 @@ void rank_in_cell(const Model& model,
       // Every block of 16 rows that holds a candidate, at once; the
       // candidates are ascending.
       const std::size_t views = keys.views();
-      float raw[16]           = {};
-      std::size_t block       = views;
+      alignas(64) float raw[16] = {};
+      std::size_t block         = views;
+      const auto terms_of       = [&](const BlockRows& rows,
+                                std::size_t at,
+                                std::size_t total,
+                                float* out) {
+        k.block_terms(&rows[at * 16 * e],
+                      q_emb.data(),
+                      std::min<std::size_t>(16, total - at * 16),
+                      e,
+                      w.temperature,
+                      out);
+      };
+      // Outside the family region's kept rows, the first pass reads
+      // other_emb or its int8 copy (FirstPassRows::Int8).
+      const bool int8_rows   = !cache->other_emb8.empty();
+      const auto first_terms = [&](std::size_t at, float* out) {
+        if (int8_rows)
+          k.block_terms8(&cache->other_emb8[at * 16 * e],
+                         &cache->other_scale8[at * 16],
+                         q_emb.data(),
+                         std::min<std::size_t>(16, views - at * 16),
+                         e,
+                         w.temperature,
+                         out);
+        else
+          terms_of(cache->other_emb, at, views, out);
+      };
       if (!rules.family_region() || cache->kept_row.empty()) {
-        for (const std::size_t c : candidates) {
+        for (std::size_t i = 0; i < nc;) {
+          const std::size_t c = candidates[i];
+          // A block whose 16 rows are the next 16 candidates.
+          if (c % 16 == 0 && nc - i >= 16 && candidates[i + 15] == c + 15) {
+            block = c / 16;
+            first_terms(block, raw);
+            std::memcpy(&emb[c], raw, sizeof raw);
+            std::memcpy(&in_order[i], raw, sizeof raw);
+            i += 16;
+            continue;
+          }
           if (c / 16 != block) {
             block = c / 16;
-            const BlockWeights rows{
-                BlockWeights::Type::F32, &cache->other_emb[block * 16 * e], 1.0f};
-            k.linear_blocks(
-                rows, nullptr, q_emb.data(), std::min<std::size_t>(16, views - block * 16), e, raw);
+            first_terms(block, raw);
           }
-          const float v = raw[c % 16] / w.temperature;
-          emb[c]        = finite(v) ? v : -std::numeric_limits<float>::infinity();
+          put(i, c, raw[c % 16]);
+          ++i;
         }
       } else {
         float kept_raw[16]     = {};
         std::size_t kept_block = cache->kept_views;
-        for (const std::size_t c : candidates) {
+        for (std::size_t i = 0; i < nc; ++i) {
+          const std::size_t c   = candidates[i];
           const std::uint32_t r = cache->kept_row[c];
-          float raw_c           = 0.0f;
           if (r == kNoSlot) {
             if (c / 16 != block) {
               block = c / 16;
-              const BlockWeights rows{
-                  BlockWeights::Type::F32, &cache->other_emb[block * 16 * e], 1.0f};
-              k.linear_blocks(rows,
-                              nullptr,
-                              q_emb.data(),
-                              std::min<std::size_t>(16, views - block * 16),
-                              e,
-                              raw);
+              terms_of(cache->other_emb, block, views, raw);
             }
-            raw_c = raw[c % 16];
+            put(i, c, raw[c % 16]);
           } else {
             if (r / 16 != kept_block) {
               kept_block = r / 16;
-              const BlockWeights rows{
-                  BlockWeights::Type::F32, &cache->kept_emb[kept_block * 16 * e], 1.0f};
-              k.linear_blocks(rows,
-                              nullptr,
-                              q_emb.data(),
-                              std::min<std::size_t>(16, cache->kept_views - kept_block * 16),
-                              e,
-                              kept_raw);
+              terms_of(cache->kept_emb, kept_block, cache->kept_views, kept_raw);
             }
-            raw_c = kept_raw[r % 16];
+            put(i, c, kept_raw[r % 16]);
           }
-          const float v = raw_c / w.temperature;
-          emb[c]        = finite(v) ? v : -std::numeric_limits<float>::infinity();
         }
       }
     } else {
-      for (std::size_t c : candidates) {
+      for (std::size_t i = 0; i < nc; ++i) {
+        const std::size_t c   = candidates[i];
         const std::size_t key = item_key(c);
         cat.item(model, configs[keys.first[key]], keys.attributes(key), i_feat.data());
         item_embedding(
             k, cell, *weights, i_feat.data(), i_dim, norm.data(), h0.data(), i_emb.data());
         const float v = k.dot(q_emb.data(), i_emb.data(), e) / w.temperature;
-        emb[c]        = finite(v) ? v : -std::numeric_limits<float>::infinity();
+        put(i, c, finite(v) ? v : -std::numeric_limits<float>::infinity());
       }
     }
+    // Sigma's sum of the finite terms, in the order of the candidates.
+    if (std_e) sum = k.finite_sum(in_order.data(), nc, &count);
+    // The candidates are kept by their first-pass scores, computed in double
+    // and rounded once, where a prior applies; else by their embedding
+    // terms. The full score still reads `emb`.
+    ScratchVector<std::uint32_t>& value = s.order_values;
+    value.resize(nc);
+    const ScratchVector<float>* kept_by = &emb;
+    if (prior) {
+      PriorTerms& term = *terms;
+      // What the prior computes per pair and side of keys (PriorTerms::
+      // groups_next) does not read the embedding terms; it is computed beside
+      // sigma's sum of squares, whose additions wait on each other.
+      std::size_t left = term.groups_begin(prior_pool_of(), s.prior_groups);
+      double sigma     = 1.0;
+      if (std_e) {
+        const double mean      = count > 0 ? sum / static_cast<double>(count) : 0.0;
+        const std::size_t step = left / (nc / 16 + 1) + 1;
+        double squares         = 0.0;
+        for (std::size_t at = 0; at < nc; at += 16) {
+          for (std::size_t i = at; i < std::min(nc, at + 16); ++i)
+            if (finite(in_order[i])) {
+              const double d = in_order[i] - mean;
+              squares += d * d;
+            }
+          if (left > 0) left = term.groups_next(step);
+        }
+        sigma = count > 0 ? std::sqrt(squares / static_cast<double>(count)) : 0.0;
+      }
+      if (left > 0) term.groups_next(left);
+      ScratchVector<double>& sums = s.prior_sums;
+      sums.resize(nc);
+      for (std::size_t i = 0; i < nc; ++i) sums[i] = term.grouped(item_key(candidates[i]));
+      const double factor = first_pass->scale * sigma;
+      if (keep_width) {
+        k.first_pass_values(in_order.data(), sums.data(), factor, nc, value.data());
+      } else {
+        ScratchVector<float>& stage1 = s.stage1;
+        if (stage1.size() < nk) stage1.resize(nk);
+        for (std::size_t i = 0; i < nc; ++i)
+          stage1[candidates[i]] =
+              finite(in_order[i])
+                  ? static_cast<float>(static_cast<double>(in_order[i]) + factor * sums[i])
+                  : in_order[i];
+        kept_by = &stage1;
+      }
+    } else if (keep_width) {
+      for (std::size_t i = 0; i < nc; ++i) value[i] = order_value(in_order[i]);
+    }
+    // Masked keys took their part in sigma above; the cascade keeps none.
+    if (masked != nullptr) {
+      if (keep_width) {
+        for (std::size_t i = 0; i < nc; ++i)
+          value[i] &= 0u - static_cast<std::uint32_t>(masked[item_key(candidates[i])] == 0);
+      } else {
+        ScratchVector<float>& by_masked = prior ? s.stage1 : emb;
+        for (std::size_t i = 0; i < nc; ++i)
+          if (masked[item_key(candidates[i])] != 0)
+            by_masked[candidates[i]] = -std::numeric_limits<float>::infinity();
+      }
+    }
+    const ScratchVector<float>& by = *kept_by;
+    const auto better              = [&](std::size_t a, std::size_t b) {
+      return by[a] > by[b] || (!(by[b] > by[a]) && a < b);
+    };
     TILEWRIGHT_STAGE_LAP(Stage1);
-    // Every candidate has a config, so the best `width` hold at least `width`
-    // configs.
-    if (before + width >= min_scored && nk <= 0xFFFFFFFFull) {
-      ScratchVector<std::uint64_t>& ordered = s.ordered;
-      ordered.resize(candidates.size());
-      for (std::size_t i = 0; i < candidates.size(); ++i)
-        ordered[i] = order_key(emb[candidates[i]], candidates[i]);
-      s.spare.resize(ordered.size());
-      select_largest(ordered.data(), ordered.size(), width, s.spare.data());
-      candidates.resize(width);
-      for (std::size_t i = 0; i < width; ++i) candidates[i] = order_key_index(ordered[i]);
-      std::sort(candidates.begin(), candidates.end());
+    if (keep_width) {
+      keep_largest(k, value, candidates, width, s);
       std::size_t kept = 0;
       for (const std::size_t c : candidates) kept += configs_of(c);
       TILEWRIGHT_STAGE_LAP(TopW);
@@ -1757,20 +2415,40 @@ void rank_in_cell(const Model& model,
   // position `reuse_from` on are that tier's, whose embedding terms the
   // cascade computed. A non-finite embedding term makes the total non-finite
   // either way, so the cascade's -inf stands for it.
-  const auto rank_tier = [&](const ScratchVector<std::size_t>& tier, std::size_t reuse_from) {
+  const auto rank_tier = [&](const ScratchVector<std::size_t>& given, std::size_t reuse_given) {
+    // Masked keys are neither planned nor scored.
+    const ScratchVector<std::size_t>* unmasked = &given;
+    std::size_t reuse_from                     = reuse_given;
+    if (masked != nullptr) {
+      ScratchVector<std::size_t>& u = s.unmasked;
+      u.clear();
+      reuse_from = 0;
+      for (std::size_t i = 0; i < given.size(); ++i) {
+        if (masked[given[i]] != 0) continue;
+        if (i < reuse_given) ++reuse_from;
+        u.push_back(given[i]);
+      }
+      unmasked = &u;
+    }
+    const ScratchVector<std::size_t>& tier = *unmasked;
     ranked.clear();
     // The keys' scattered data is requested at once rather than as each key
     // is scored, and their plans asked for before any is scored.
     for (const std::size_t key : tier) {
       prefetch(&pool.first[key]);
       if (x_kernel != nullptr) prefetch(x_kernel + key * cat.inter_kernel_dim);
+      if (cache != nullptr && !cache->other_rows.empty()) {
+        const float* row = &cache->other_rows[keys.view(key) * e];
+        for (std::size_t at = 0; at < e; at += 16) prefetch(row + at);
+        prefetch(row + e - 1);
+      }
     }
     for (const std::size_t key : tier) prefetch(&configs[pool.first[key]]);
     ScratchVector<LaunchPlan>& plans = s.plans;
     plans.assign(tier.size(), LaunchPlan{});
     if (launch != nullptr)
       for (std::size_t i = 0; i < tier.size(); ++i)
-        plans[i] = launch->plan(configs[pool.first[tier[i]]], problem, context);
+        plans[i] = launch->plan(configs[first_of(tier[i])], problem, context);
     TILEWRIGHT_STAGE_LAP(Launch);
     float emb_score[kBatch], inter[kBatch];
     for (std::size_t b0 = 0; b0 < tier.size(); b0 += kBatch) {
@@ -1778,10 +2456,15 @@ void rank_in_cell(const Model& model,
       const bool batched   = nc >= kMinBatch;
       for (std::size_t c = 0; c < nc; ++c) {
         const std::size_t key = tier[b0 + c];
-        const Config& cfg     = configs[pool.first[key]];
+        const Config& cfg     = configs[first_of(key)];
         const std::int64_t* a = pool.attributes(key);
         if (b0 + c >= reuse_from) {
-          emb_score[c] = emb[keys.view(key)];
+          // The cascade's term of an int8 row stands in for the fp32 one only
+          // in the first pass.
+          emb_score[c] = cache != nullptr && !cache->other_rows.empty()
+                             ? k.dot(q_emb.data(), &cache->other_rows[keys.view(key) * e], e) /
+                                   w.temperature
+                             : emb[keys.view(key)];
         } else {
           const float* ie = nullptr;
           if (cache != nullptr) {
@@ -1873,7 +2556,7 @@ void rank_in_cell(const Model& model,
     for (std::size_t i = 0; i < end && order.size() < out.limit;) {
       std::size_t j = i + 1;
       while (j < end && score[ranked[j]] == score[ranked[i]]) ++j;
-      if (j == i + 1 && prior == nullptr) {
+      if (j == i + 1 && prior == nullptr && !cut_in(ranked[i])) {
         const std::size_t key = ranked[i];
         order.insert(
             order.end(),
@@ -1884,7 +2567,7 @@ void rank_in_cell(const Model& model,
         for (std::size_t r = i; r < j; ++r)
           for (std::size_t m = pool.member_begin[ranked[r]]; m < pool.member_begin[ranked[r] + 1];
                ++m)
-            run.push_back(pool.members[m]);
+            if (!cut_config(pool.members[m])) run.push_back(pool.members[m]);
         if (j > i + 1) std::sort(run.begin(), run.end());
         if (prior != nullptr)
           std::stable_sort(run.begin(), run.end(), [&](std::size_t a, std::size_t b) {
@@ -1903,7 +2586,8 @@ void rank_in_cell(const Model& model,
             : scored && merged            ? whitelist_keys
                                           : tier1.size());
 #if TW_LEVER_MEMO
-  if (source != nullptr && prior == nullptr && tier1_is_whitelist && tier2.empty() && !degraded) {
+  if (source != nullptr && prior == nullptr && tier1_is_whitelist && tier2.empty() && !degraded &&
+      !cutting) {
     Scratch::Memo& m   = s.memo;
     m.valid            = true;
     m.source           = source;
@@ -1937,17 +2621,52 @@ void rank_in_cell(const Model& model,
     TILEWRIGHT_STAGE_END(Results);
     return;
   }
-  // Every member of a scored key is in `order`.
+  // Every member of a scored key that is left in is in `order`.
   results.resize(n);
   std::size_t pos = 0;
   for (std::size_t ci : order)
     results[pos++] = Result{ci, static_cast<double>(score[pool.key_of[ci]]), true};
   for (std::size_t j = 0; j < n; ++j)
-    if (s.scored[pool.key_of[j]] != epoch) results[pos++] = Result{j, 0.0, false};
+    if (s.scored[pool.key_of[j]] != epoch || cut_config(j)) results[pos++] = Result{j, 0.0, false};
   TILEWRIGHT_STAGE_END(Results);
 }
 
-// `keys` null: built from `configs`. `envelope_cascade` as rank_in_cell.
+// (Config::index, position) of every config of `configs`, ascending; empty
+// when the index of each config is its position.
+std::vector<std::pair<std::size_t, std::size_t>> index_order(const std::vector<Config>& configs) {
+  std::vector<std::pair<std::size_t, std::size_t>> order;
+  std::size_t at = 0;
+  while (at < configs.size() && configs[at].index == at) ++at;
+  if (at == configs.size()) return order;
+  order.reserve(configs.size());
+  for (std::size_t i = 0; i < configs.size(); ++i) order.emplace_back(configs[i].index, i);
+  std::sort(order.begin(), order.end());
+  return order;
+}
+
+// The positions, in a pool of `n` configs whose index_order is `by_index`, of
+// the configs whose index is one of `indices`, into `out`.
+void cut_positions(const std::vector<std::size_t>& indices,
+                   std::size_t n,
+                   const std::vector<std::pair<std::size_t, std::size_t>>& by_index,
+                   std::vector<std::size_t>& out) {
+  out.clear();
+  if (by_index.empty()) {
+    for (const std::size_t i : indices)
+      if (i < n) out.push_back(i);
+    return;
+  }
+  for (const std::size_t i : indices)
+    for (auto it = std::lower_bound(
+             by_index.begin(), by_index.end(), std::make_pair(i, std::size_t{0}));
+         it != by_index.end() && it->first == i;
+         ++it)
+      out.push_back(it->second);
+}
+
+// `keys` null: built from `configs`. `envelope_cascade` and `first_pass` as
+// rank_in_cell. `filter` leaves configs out of the ranking (ConfigFilter);
+// null for none.
 void rank_pool(const Model& model,
                const Problem& problem,
                const Hardware& given,
@@ -1959,7 +2678,9 @@ void rank_pool(const Model& model,
                const std::vector<double>* prior,
                const CellCacheSource* source,
                const LaunchModel* launch,
+               const ConfigFilter* filter,
                std::size_t envelope_cascade,
+               const FirstPassPrior* first_pass,
                const Output& out) {
   TILEWRIGHT_STAGE_BEGIN();
   const std::size_t n = configs.size();
@@ -1977,6 +2698,51 @@ void rank_pool(const Model& model,
   if (cell < 0) return write_unscored(n, out);
   const std::vector<double>* order_prior = tie_break == TieBreak::Prior ? prior : nullptr;
   const std::size_t ci                   = static_cast<std::size_t>(cell);
+  // The positions of the configs the filter leaves out of this ranking.
+  const std::vector<std::size_t>* cut = nullptr;
+  const unsigned char* masked         = nullptr;
+  const bool by_cell                  = filter != nullptr && filter->by_cell();
+  if (by_cell && source != nullptr) {
+    if (ci < source->cut_keys.size() && !source->cut_keys[ci].empty()) masked = source->cut_keys[ci].data();
+    if (ci < source->cut_partial.size() && !source->cut_partial[ci].empty()) cut = &source->cut_partial[ci];
+  } else if (filter != nullptr && !by_cell) {
+    Scratch& s = scratch();
+    s.filtered.clear();
+    filter->drop(problem, given, context, s.filtered);
+    if (!s.filtered.empty()) {
+      if (source != nullptr)
+        cut_positions(s.filtered, n, source->by_index, s.filtered_at);
+      else
+        cut_positions(s.filtered, n, index_order(configs), s.filtered_at);
+      if (!s.filtered_at.empty()) cut = &s.filtered_at;
+    }
+  }
+  // Without a source, a by-cell filter's configs in the pool `k`: the keys
+  // that lose every config are masked, the other configs cut.
+  const auto cell_cut = [&](const PoolKeys& k) {
+    if (!by_cell || source != nullptr) return;
+    Scratch& s = scratch();
+    s.filtered.clear();
+    filter->cell_drops(model, cell, s.filtered);
+    cut_positions(s.filtered, n, index_order(configs), s.filtered_at);
+    std::sort(s.filtered_at.begin(), s.filtered_at.end());
+    s.filtered_at.erase(std::unique(s.filtered_at.begin(), s.filtered_at.end()), s.filtered_at.end());
+    const std::size_t nk = k.first.size();
+    s.cell_count.assign(nk, 0);
+    s.cell_mask.assign(nk, 0);
+    s.cell_partial.clear();
+    for (const std::size_t p : s.filtered_at) ++s.cell_count[k.key_of[p]];
+    bool any = false;
+    for (std::size_t key = 0; key < nk; ++key)
+      if (s.cell_count[key] == k.member_begin[key + 1] - k.member_begin[key]) {
+        s.cell_mask[key] = 1;
+        any              = true;
+      }
+    for (const std::size_t p : s.filtered_at)
+      if (s.cell_mask[k.key_of[p]] == 0) s.cell_partial.push_back(p);
+    masked = any ? s.cell_mask.data() : nullptr;
+    cut    = s.cell_partial.empty() ? nullptr : &s.cell_partial;
+  };
   // A candidate set fixed its cells' bits and stand-ins when it was built; any
   // other pool gets the routed cell's from the same functions.
   std::vector<std::uint64_t> hashes, standins;
@@ -1997,6 +2763,7 @@ void rank_pool(const Model& model,
     return &standins;
   };
   if (keys != nullptr) {
+    cell_cut(*keys);
     const bool is_degraded = degraded(*keys);
     return rank_in_cell(model,
                         ci,
@@ -2012,9 +2779,13 @@ void rank_pool(const Model& model,
                         is_degraded,
                         stand_ins(*keys),
                         envelope_cascade,
+                        cut,
+                        masked,
+                        first_pass,
                         out);
   }
   const PoolKeys built   = pool_keys(model, configs, launch);
+  cell_cut(built);
   const bool is_degraded = degraded(built);
   rank_in_cell(model,
                ci,
@@ -2030,6 +2801,9 @@ void rank_pool(const Model& model,
                is_degraded,
                stand_ins(built),
                envelope_cascade,
+               cut,
+               masked,
+               first_pass,
                out);
 }
 
@@ -2044,7 +2818,9 @@ std::vector<Result> rank_all(const Model& model,
                              const std::vector<double>* prior,
                              const CellCacheSource* source,
                              const LaunchModel* launch,
-                             std::size_t envelope_cascade = 0) {
+                             const ConfigFilter* filter,
+                             std::size_t envelope_cascade    = 0,
+                             const FirstPassPrior* first_pass = nullptr) {
   std::vector<Result> results;
   rank_pool(model,
             problem,
@@ -2057,7 +2833,9 @@ std::vector<Result> rank_all(const Model& model,
             prior,
             source,
             launch,
+            filter,
             envelope_cascade,
+            first_pass,
             Output{results, std::numeric_limits<std::size_t>::max(), true});
   return results;
 }
@@ -2073,7 +2851,9 @@ std::vector<Result> rank_fitting(const Model& model,
                                  TieBreak tie_break,
                                  const std::vector<double>* prior,
                                  const LaunchModel* launch,
-                                 std::size_t envelope_cascade) {
+                                 const ConfigFilter* filter,
+                                 std::size_t envelope_cascade,
+                                 const FirstPassPrior* first_pass) {
   const std::size_t wgp_per_se = hardware.device.wgp_per_se;
   if (wgp_per_se != 0) {
     std::vector<std::size_t> cluster;
@@ -2101,7 +2881,9 @@ std::vector<Result> rank_fitting(const Model& model,
                    fitting_prior(prior, position, configs.size(), storage),
                    nullptr,
                    launch,
-                   envelope_cascade);
+                   filter,
+                   envelope_cascade,
+                   first_pass);
       widen_results(results, position, configs.size(), true);
       return results;
     }
@@ -2117,7 +2899,9 @@ std::vector<Result> rank_fitting(const Model& model,
                   prior,
                   nullptr,
                   launch,
-                  envelope_cascade);
+                  filter,
+                  envelope_cascade,
+                  first_pass);
 }
 
 }  // namespace
@@ -2146,6 +2930,57 @@ void check_launch(const Model& model, const LaunchModel* launch) {
   if (got != want)
     throw std::invalid_argument("tilewright: the model was trained with launch model '" + want +
                                 "' and the candidate set's launch model is '" + got + "'");
+}
+
+void check_first_pass_prior(const Model& model, const FirstPassPrior* prior) {
+  std::string why;
+  if (prior != nullptr && !first_pass_prior_fits(model, *prior, &why))
+    throw std::invalid_argument("tilewright: the first-pass prior was fit for another model (" +
+                                why + ")");
+}
+
+std::vector<double> first_pass_terms(const FirstPassPrior& prior,
+                                     const std::vector<Config>& configs,
+                                     const PoolKeys& keys,
+                                     const Problem& problem,
+                                     std::size_t usable) {
+  const PriorPool pool = prior_pool(configs, keys);
+  ScratchVector<double> reals, groups;
+  ScratchVector<std::uint64_t> counts;
+  PriorTerms terms;
+  std::vector<double> out;
+  if (!terms.start(prior, pool, problem, usable, reals, counts)) return out;
+  terms.groups(pool, groups);
+  out.reserve(keys.first.size());
+  for (std::size_t key = 0; key < keys.first.size(); ++key) out.push_back(terms.grouped(key));
+  return out;
+}
+
+std::vector<std::size_t> cascade_keeps(const std::vector<float>& by,
+                                       const std::vector<std::size_t>& candidates,
+                                       std::size_t width,
+                                       const Kernels& k) {
+  ScratchVector<std::uint32_t> value(candidates.size());
+  for (std::size_t i = 0; i < candidates.size(); ++i) value[i] = order_value(by[candidates[i]]);
+  ScratchVector<std::size_t> kept(candidates.begin(), candidates.end());
+  keep_largest(k, value, kept, width, scratch());
+  return std::vector<std::size_t>(kept.begin(), kept.end());
+}
+
+std::vector<double> first_pass_terms_per_key(const FirstPassPrior& prior,
+                                             const std::vector<Config>& configs,
+                                             const PoolKeys& keys,
+                                             const Problem& problem,
+                                             std::size_t usable) {
+  const PriorPool pool = prior_pool(configs, keys);
+  ScratchVector<double> reals;
+  ScratchVector<std::uint64_t> counts;
+  PriorTerms terms;
+  std::vector<double> out;
+  if (!terms.start(prior, pool, problem, usable, reals, counts)) return out;
+  out.reserve(keys.first.size());
+  for (std::size_t key = 0; key < keys.first.size(); ++key) out.push_back(terms(key));
+  return out;
 }
 
 int route_cell(const Model& model, const Problem& problem) noexcept {
@@ -2310,7 +3145,8 @@ std::vector<Result> rank_keys(const Model& model,
                   tie_break,
                   prior,
                   nullptr,
-                  launch);
+                  launch,
+                  nullptr);
 }
 
 }  // namespace detail
@@ -2820,6 +3656,7 @@ struct CandidateSet::Impl final : detail::CellCacheSource {
         for (std::size_t j = 0; j < e; ++j)
           built->other_emb[(v / 16 * e + j) * 16 + v % 16] = row[j];
       }
+      if (options.first_pass_rows == FirstPassRows::Int8) detail::fill_int8_rows(*built, nv, e);
       std::vector<std::size_t> kept;
       for (const std::uint32_t key : built->kept_hinted) {
         const std::size_t v = keys.view(key);
@@ -2883,10 +3720,31 @@ CandidateSet::CandidateSet(ModelPtr model, std::vector<Config> configs, PoolOpti
   if (!model) throw std::invalid_argument("tilewright::CandidateSet requires a model");
   detail::check_attributes(configs);
   detail::check_launch(*model, options.launch.get());
+  detail::check_first_pass_prior(*model, options.first_pass_prior.get());
   const detail::FeatureCatalog& cat = *model->catalog;
   impl_                             = std::make_unique<Impl>();
   impl_->options                    = options;
   impl_->keys                       = detail::pool_keys(*model, configs, options.launch.get());
+  if (options.filter) impl_->by_index = detail::index_order(configs);
+  if (options.first_pass_prior) {
+    impl_->prior     = detail::prior_pool(configs, impl_->keys);
+    impl_->has_prior = true;
+    if (detail::env_knobs().diag) {
+      std::fprintf(stderr,
+                   "[TILEWRIGHT_DIAG FIRST_PASS_PRIOR] keys=%zu valid=%d tiles=%zux%zu depths=%zu "
+                   "cluster_sizes=%zu scale=%s*%g\n",
+                   impl_->keys.first.size(),
+                   impl_->prior.valid ? 1 : 0,
+                   impl_->prior.tile_m.size(),
+                   impl_->prior.tile_n.size(),
+                   impl_->prior.depth.size(),
+                   impl_->prior.size.size(),
+                   options.first_pass_prior->scale_by == FirstPassPrior::Scale::StdE ? "std_e"
+                                                                                     : "unit",
+                   options.first_pass_prior->scale);
+      std::fflush(stderr);
+    }
+  }
   impl_->cluster.reserve(configs.size());
   for (const Config& c : configs) {
     impl_->cluster.push_back(detail::cluster_workgroups(c));
@@ -2962,6 +3820,33 @@ CandidateSet::CandidateSet(ModelPtr model, std::vector<Config> configs, PoolOpti
       std::fflush(stderr);
     }
   }
+  if (options.filter && options.filter->by_cell()) {
+    const detail::PoolKeys& k = impl_->keys;
+    const std::size_t cells   = model->cells.size();
+    impl_->cut_keys.assign(cells, {});
+    impl_->cut_partial.assign(cells, {});
+    std::vector<std::size_t> dropped, at, count(nk);
+    for (std::size_t c = 0; c < cells; ++c) {
+      dropped.clear();
+      options.filter->cell_drops(*model, static_cast<int>(c), dropped);
+      detail::cut_positions(dropped, impl_->configs.size(), impl_->by_index, at);
+      if (at.empty()) continue;
+      std::sort(at.begin(), at.end());
+      at.erase(std::unique(at.begin(), at.end()), at.end());
+      std::fill(count.begin(), count.end(), std::size_t{0});
+      for (const std::size_t p : at) ++count[k.key_of[p]];
+      std::vector<unsigned char> whole(nk, 0);
+      bool any = false;
+      for (std::size_t key = 0; key < nk; ++key)
+        if (count[key] == k.member_begin[key + 1] - k.member_begin[key]) {
+          whole[key] = 1;
+          any        = true;
+        }
+      for (const std::size_t p : at)
+        if (whole[k.key_of[p]] == 0) impl_->cut_partial[c].push_back(p);
+      if (any) impl_->cut_keys[c] = std::move(whole);
+    }
+  }
   impl_->slots  = std::make_unique<Impl::Slot[]>(model->cells.size());
   impl_->bounds = detail::cell_bounds(*model);
   impl_->model  = std::move(model);
@@ -3035,7 +3920,9 @@ std::vector<Result> CandidateSet::rank(const Problem& problem,
                           prior,
                           impl_.get(),
                           impl_->options.launch.get(),
-                          impl_->options.envelope_cascade_keys);
+                          impl_->options.filter.get(),
+                          impl_->options.envelope_cascade_keys,
+                          impl_->options.first_pass_prior.get());
 }
 
 std::vector<Result> CandidateSet::rank_top(const Problem& problem,
@@ -3077,7 +3964,9 @@ void CandidateSet::rank_top(const Problem& problem,
                     prior,
                     impl_.get(),
                     impl_->options.launch.get(),
+                    impl_->options.filter.get(),
                     impl_->options.envelope_cascade_keys,
+                    impl_->options.first_pass_prior.get(),
                     detail::Output{out, k, false});
 }
 
@@ -3116,8 +4005,18 @@ std::vector<Result> rank_configs(const Model& model,
                                  TieBreak tie_break,
                                  const std::vector<double>* prior) {
   detail::check_attributes(configs);
-  return detail::rank_fitting(
-      model, problem, hardware, context, configs, min_scored, tie_break, prior, nullptr, 0);
+  return detail::rank_fitting(model,
+                              problem,
+                              hardware,
+                              context,
+                              configs,
+                              min_scored,
+                              tie_break,
+                              prior,
+                              nullptr,
+                              nullptr,
+                              0,
+                              nullptr);
 }
 
 std::vector<Result> rank_configs(const Model& model,
@@ -3130,6 +4029,7 @@ std::vector<Result> rank_configs(const Model& model,
                                  const std::vector<double>* prior) {
   detail::check_attributes(configs);
   detail::check_launch(model, options.launch.get());
+  detail::check_first_pass_prior(model, options.first_pass_prior.get());
   return detail::rank_fitting(model,
                               problem,
                               hardware,
@@ -3139,7 +4039,9 @@ std::vector<Result> rank_configs(const Model& model,
                               options.tie_break,
                               prior,
                               options.launch.get(),
-                              options.envelope_cascade_keys);
+                              options.filter.get(),
+                              options.envelope_cascade_keys,
+                              options.first_pass_prior.get());
 }
 
 bool supports(const Model& model,
@@ -3222,7 +4124,8 @@ std::vector<std::string> feature_catalog_hashes() {
   return {detail::v2_catalog().hash,
           detail::v3_catalog().hash,
           detail::v4_catalog().hash,
-          detail::v5_catalog().hash};
+          detail::v5_catalog().hash,
+          detail::v4p_catalog().hash};
 }
 
 ModelInfo describe(const Model& model) {
@@ -3313,6 +4216,359 @@ Features compute_features(const Model& model,
   cat.item(model, config, attrs, f.item.data());
   cat.inter(model, problem, config, attrs, hw, plan, f.interaction.data());
   return f;
+}
+
+const char* prior_feature_name(PriorFeature feature) noexcept {
+  switch (feature) {
+    case PriorFeature::LogTileFit: return "log_tile_fit";
+    case PriorFeature::LogTileWaveEfficiency: return "log_tile_wave_efficiency";
+    case PriorFeature::LogKFit: return "log_k_fit";
+    case PriorFeature::LogClusterFill: return "log_cluster_fill";
+    case PriorFeature::LogClusterWaveEfficiency: return "log_cluster_wave_efficiency";
+    case PriorFeature::LogTileAreaOverMn: return "log_tile_area_over_mn";
+    case PriorFeature::LogClusterSize: return "log_cluster_size";
+    case PriorFeature::Count: break;
+  }
+  return "";
+}
+
+namespace {
+
+bool parse_real(const std::string& s, double* out) {
+  if (s.empty()) return false;
+  char* end      = nullptr;
+  const double v = std::strtod(s.c_str(), &end);
+  if (end != s.c_str() + s.size() || !detail::finite(v)) return false;
+  *out = v;
+  return true;
+}
+
+bool parse_count(const std::string& s, std::uint64_t* out) {
+  if (s.empty() || s.size() > 20 || s.find_first_not_of("0123456789") != std::string::npos)
+    return false;
+  std::uint64_t v = 0;
+  for (const char c : s) {
+    const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+    if (v > (~std::uint64_t{0} - digit) / 10) return false;
+    v = v * 10 + digit;
+  }
+  *out = v;
+  return true;
+}
+
+}  // namespace
+
+std::shared_ptr<const FirstPassPrior> parse_first_pass_prior(const std::string& text,
+                                                             std::string* error) {
+  constexpr std::size_t kTerms = static_cast<std::size_t>(PriorFeature::Count);
+  std::size_t number           = 0;
+  const auto fail              = [&](const std::string& why) {
+    if (error != nullptr) *error = "line " + std::to_string(number) + ": " + why;
+    return std::shared_ptr<const FirstPassPrior>();
+  };
+  auto prior        = std::make_shared<FirstPassPrior>();
+  bool versioned    = false;
+  bool weighted     = false;
+  bool seen[kTerms] = {};
+  std::vector<std::string> once;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    ++number;
+    std::istringstream words(line);
+    std::vector<std::string> f;
+    for (std::string w; words >> w;) f.push_back(w);
+    if (f.empty() || f[0][0] == '#') continue;
+    if (!versioned) {
+      if (f.size() != 2 || f[0] != "tilewright_first_pass_prior")
+        return fail("the first line is not `tilewright_first_pass_prior 1`");
+      if (f[1] != "1") return fail("format version " + f[1] + " is not 1");
+      versioned = true;
+      continue;
+    }
+    if (f[0] == "weight") {
+      if (f.size() != 3) return fail("not `weight <feature> <value>`");
+      std::size_t t = 0;
+      while (t < kTerms && f[1] != prior_feature_name(static_cast<PriorFeature>(t))) ++t;
+      if (t == kTerms) return fail("unknown feature " + f[1]);
+      if (seen[t]) return fail("a second weight of " + f[1]);
+      if (!parse_real(f[2], &prior->weights[t])) return fail("weight " + f[2] + " is not a finite number");
+      seen[t]  = true;
+      weighted = true;
+      continue;
+    }
+    if (std::find(once.begin(), once.end(), f[0]) != once.end()) return fail("a second " + f[0]);
+    once.push_back(f[0]);
+    if (f[0] == "scale") {
+      if (f.size() != 3 || (f[1] != "std_e" && f[1] != "unit"))
+        return fail("not `scale std_e <value>` or `scale unit <value>`");
+      prior->scale_by = f[1] == "std_e" ? FirstPassPrior::Scale::StdE : FirstPassPrior::Scale::Unit;
+      if (!parse_real(f[2], &prior->scale)) return fail("scale " + f[2] + " is not a finite number");
+    } else if (f[0] == "catalog" || f[0] == "training_data") {
+      if (f.size() != 2) return fail("not `" + f[0] + " <hash>`");
+      (f[0] == "catalog" ? prior->catalog : prior->training_data) = f[1];
+    } else if (f[0] == "spec_hash" || f[0] == "trained_keys") {
+      std::uint64_t v = 0;
+      if (f.size() != 2 || !parse_count(f[1], &v)) return fail("not `" + f[0] + " <decimal>`");
+      if (f[0] == "spec_hash")
+        prior->spec_hash = v;
+      else
+        prior->trained_keys = static_cast<std::size_t>(v);
+    } else {
+      return fail("unknown field " + f[0]);
+    }
+  }
+  if (!versioned) return fail("no `tilewright_first_pass_prior 1` line");
+  if (!weighted) return fail("no weight");
+  return prior;
+}
+
+std::shared_ptr<const FirstPassPrior> load_first_pass_prior(const std::string& path,
+                                                            std::string* error) noexcept {
+  try {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    if (in) text << in.rdbuf();
+    if (!in || in.bad()) {
+      if (error != nullptr) *error = "cannot read " + path;
+      return nullptr;
+    }
+    std::string why;
+    auto prior = parse_first_pass_prior(text.str(), &why);
+    if (!prior && error != nullptr) *error = path + " " + why;
+    return prior;
+  } catch (...) {
+    if (error != nullptr) *error = "cannot read " + path;
+    return nullptr;
+  }
+}
+
+bool first_pass_prior_fits(const Model& model, const FirstPassPrior& prior, std::string* why) {
+  const auto differs = [&](const std::string& field, const std::string& own, const std::string& model_value) {
+    if (why != nullptr) *why = field + " " + own + ", the model's " + model_value;
+    return false;
+  };
+  const std::string catalog = model.feature_hash;
+  if (!prior.catalog.empty() && prior.catalog != catalog)
+    return differs("catalog", prior.catalog, catalog);
+  if (prior.spec_hash != 0 && prior.spec_hash != model.feature_spec_hash)
+    return differs("spec_hash", std::to_string(prior.spec_hash), std::to_string(model.feature_spec_hash));
+  if (prior.trained_keys != 0 && prior.trained_keys != model.trained_keys.size())
+    return differs("trained_keys",
+                   std::to_string(prior.trained_keys),
+                   std::to_string(model.trained_keys.size()));
+  if (!prior.training_data.empty() && prior.training_data != model.provenance.training_data_hash)
+    return differs("training_data", prior.training_data, model.provenance.training_data_hash);
+  return true;
+}
+
+std::vector<double> prior_terms(const Problem& problem, const Config& config, std::size_t usable_cus) {
+  const auto log_of = [](double ratio) { return std::log(std::max(ratio, 1e-9)); };
+  const std::uint64_t M  = std::max<std::uint64_t>(problem.size.m, 1);
+  const std::uint64_t N  = std::max<std::uint64_t>(problem.size.n, 1);
+  const std::uint64_t K  = std::max<std::uint64_t>(problem.size.k, 1);
+  const std::uint64_t B  = std::max<std::uint64_t>(problem.batch, 1);
+  const std::uint64_t U  = std::max<std::uint64_t>(usable_cus, 1);
+  const std::uint64_t mm = std::max<std::uint64_t>(config.mt.m, 1);
+  const std::uint64_t mn = std::max<std::uint64_t>(config.mt.n, 1);
+  const std::uint64_t d  = std::max<std::uint64_t>(config.mt.k, 1);
+  const std::uint64_t cx = detail::side_of(config, "cluster_dim_x");
+  const std::uint64_t cy = detail::side_of(config, "cluster_dim_y");
+  const std::uint64_t tm = (M - 1) / mm + 1, tn = (N - 1) / mn + 1, tiles = tm * tn * B;
+  const std::uint64_t size = cx * cy, clusters = ((tm - 1) / cx + 1) * ((tn - 1) / cy + 1) * B;
+  const std::uint64_t slots = std::max<std::uint64_t>(U / size, 1);
+  const auto db             = [](std::uint64_t v) { return static_cast<double>(v); };
+  return {log_of((db(M) / (db(tm) * db(mm))) * (db(N) / (db(tn) * db(mn)))),
+          log_of(db(tiles) / (std::ceil(db(tiles) / db(U)) * db(U))),
+          log_of(db(K) / (db((K - 1) / d + 1) * db(d))),
+          log_of(db(tiles) / (db(clusters) * db(size))),
+          log_of(db(clusters) / (std::ceil(db(clusters) / db(slots)) * db(slots))),
+          std::log(db(mm) * db(mn)) - std::log(db(M) * db(N) + 1.0),
+          std::log(db(size))};
+}
+
+
+namespace {
+
+bool parse_hash64(const std::string& s, std::uint64_t* out) {
+  if (s.size() != 16 || s.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+  std::uint64_t v = 0;
+  for (const char c : s) v = v << 4 | static_cast<std::uint64_t>(c <= '9' ? c - '0' : c - 'a' + 10);
+  *out = v;
+  return true;
+}
+
+// The cell veto's filter: per model cell, the Config::index of the configs it
+// leaves out, ascending.
+class CellVetoFilter final : public ConfigFilter {
+ public:
+  CellVetoFilter(ModelPtr model, std::vector<std::vector<std::size_t>> drops)
+      : model_(std::move(model)), drops_(std::move(drops)) {}
+
+  void drop(const Problem& problem,
+            const Hardware&,
+            const ExecutionContext&,
+            std::vector<std::size_t>& dropped) const override {
+    append(detail::route_cell(*model_, problem), dropped);
+  }
+  bool by_cell() const override { return true; }
+  void cell_drops(const Model& model, int cell, std::vector<std::size_t>& dropped) const override {
+    if (&model == model_.get()) append(cell, dropped);
+  }
+
+ private:
+  void append(int cell, std::vector<std::size_t>& dropped) const {
+    if (cell < 0 || static_cast<std::size_t>(cell) >= drops_.size()) return;
+    const std::vector<std::size_t>& d = drops_[static_cast<std::size_t>(cell)];
+    dropped.insert(dropped.end(), d.begin(), d.end());
+  }
+
+  ModelPtr model_;
+  std::vector<std::vector<std::size_t>> drops_;
+};
+
+}  // namespace
+
+std::shared_ptr<const CellVeto> parse_cell_veto(const std::string& text, std::string* error) {
+  std::size_t number = 0;
+  const auto fail    = [&](const std::string& why) {
+    if (error != nullptr) *error = "line " + std::to_string(number) + ": " + why;
+    return std::shared_ptr<const CellVeto>();
+  };
+  auto veto      = std::make_shared<CellVeto>();
+  bool versioned = false;
+  std::vector<std::string> once, labels;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    ++number;
+    std::istringstream words(line);
+    std::vector<std::string> f;
+    for (std::string w; words >> w;) f.push_back(w);
+    if (f.empty() || f[0][0] == '#') continue;
+    if (!versioned) {
+      if (f.size() != 2 || f[0] != "tilewright_cell_veto")
+        return fail("the first line is not `tilewright_cell_veto 1`");
+      if (f[1] != "1") return fail("format version " + f[1] + " is not 1");
+      versioned = true;
+      continue;
+    }
+    if (f[0] == "cell") {
+      if (f.size() < 3) return fail("not `cell <label> <hash> ...`");
+      if (std::find(labels.begin(), labels.end(), f[1]) != labels.end())
+        return fail("a second line of cell " + f[1]);
+      labels.push_back(f[1]);
+      std::vector<std::uint64_t> hashes;
+      for (std::size_t i = 2; i < f.size(); ++i) {
+        std::uint64_t h = 0;
+        if (!parse_hash64(f[i], &h)) return fail("view-key hash " + f[i] + " is not 16 lowercase hex digits");
+        hashes.push_back(h);
+      }
+      std::sort(hashes.begin(), hashes.end());
+      hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
+      veto->cells.emplace_back(f[1], std::move(hashes));
+      continue;
+    }
+    if (std::find(once.begin(), once.end(), f[0]) != once.end()) return fail("a second " + f[0]);
+    once.push_back(f[0]);
+    if (f[0] == "catalog" || f[0] == "training_data") {
+      if (f.size() != 2) return fail("not `" + f[0] + " <hash>`");
+      (f[0] == "catalog" ? veto->catalog : veto->training_data) = f[1];
+    } else if (f[0] == "spec_hash" || f[0] == "trained_keys") {
+      std::uint64_t v = 0;
+      if (f.size() != 2 || !parse_count(f[1], &v)) return fail("not `" + f[0] + " <decimal>`");
+      if (f[0] == "spec_hash")
+        veto->spec_hash = v;
+      else
+        veto->trained_keys = static_cast<std::size_t>(v);
+    } else {
+      return fail("unknown field " + f[0]);
+    }
+  }
+  if (!versioned) return fail("no `tilewright_cell_veto 1` line");
+  return veto;
+}
+
+std::shared_ptr<const CellVeto> load_cell_veto(const std::string& path, std::string* error) noexcept {
+  try {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    if (in) text << in.rdbuf();
+    if (!in || in.bad()) {
+      if (error != nullptr) *error = "cannot read " + path;
+      return nullptr;
+    }
+    std::string why;
+    auto veto = parse_cell_veto(text.str(), &why);
+    if (!veto && error != nullptr) *error = path + " " + why;
+    return veto;
+  } catch (...) {
+    if (error != nullptr) *error = "cannot read " + path;
+    return nullptr;
+  }
+}
+
+bool cell_veto_fits(const Model& model, const CellVeto& veto, std::string* why) {
+  const auto differs = [&](const std::string& field, const std::string& own, const std::string& model_value) {
+    if (why != nullptr) *why = field + " " + own + ", the model's " + model_value;
+    return false;
+  };
+  if (!veto.catalog.empty() && veto.catalog != model.feature_hash)
+    return differs("catalog", veto.catalog, model.feature_hash);
+  if (veto.spec_hash != 0 && veto.spec_hash != model.feature_spec_hash)
+    return differs("spec_hash", std::to_string(veto.spec_hash), std::to_string(model.feature_spec_hash));
+  if (veto.trained_keys != 0 && veto.trained_keys != model.trained_keys.size())
+    return differs("trained_keys",
+                   std::to_string(veto.trained_keys),
+                   std::to_string(model.trained_keys.size()));
+  if (!veto.training_data.empty() && veto.training_data != model.provenance.training_data_hash)
+    return differs("training_data", veto.training_data, model.provenance.training_data_hash);
+  for (const auto& cell : veto.cells) {
+    bool found = false;
+    for (const detail::Cell& c : model.cells) found = found || c.label == cell.first;
+    if (!found) {
+      if (why != nullptr) *why = "cell " + cell.first + ", which the model does not have";
+      return false;
+    }
+  }
+  return true;
+}
+
+std::shared_ptr<const ConfigFilter> cell_veto_filter(ModelPtr model,
+                                                     std::shared_ptr<const CellVeto> veto,
+                                                     const std::vector<Config>& configs) {
+  if (!model || !veto) throw std::invalid_argument("tilewright::cell_veto_filter needs a model and a veto");
+  std::string why;
+  if (!cell_veto_fits(*model, *veto, &why))
+    throw std::invalid_argument("tilewright: the cell veto does not fit the model: " + why);
+  if (model->format_version < 3)
+    throw std::invalid_argument("tilewright: a cell veto names view keys, which MLREC_v2 models lack");
+  detail::check_attributes(configs);
+  const detail::FeatureCatalog& cat = *model->catalog;
+  const detail::PoolKeys keys       = detail::pool_keys(*model, configs, nullptr);
+  std::vector<std::pair<std::uint64_t, std::size_t>> by_hash;
+  by_hash.reserve(keys.first.size());
+  std::uint64_t view_key[detail::kMaxViewKeySize];
+  for (std::size_t key = 0; key < keys.first.size(); ++key) {
+    cat.view_key(*model, configs[keys.first[key]], keys.attributes(key), view_key);
+    by_hash.emplace_back(detail::view_key_hash(view_key, model->view_key_size), key);
+  }
+  std::sort(by_hash.begin(), by_hash.end());
+  std::vector<std::vector<std::size_t>> drops(model->cells.size());
+  for (const auto& cell : veto->cells) {
+    std::size_t c = 0;
+    while (c < model->cells.size() && model->cells[c].label != cell.first) ++c;
+    std::vector<std::size_t>& d = drops[c];
+    for (const std::uint64_t h : cell.second)
+      for (auto it = std::lower_bound(by_hash.begin(), by_hash.end(), std::make_pair(h, std::size_t{0}));
+           it != by_hash.end() && it->first == h;
+           ++it)
+        for (std::size_t m = keys.member_begin[it->second]; m < keys.member_begin[it->second + 1]; ++m)
+          d.push_back(configs[keys.members[m]].index);
+    std::sort(d.begin(), d.end());
+    d.erase(std::unique(d.begin(), d.end()), d.end());
+  }
+  return std::make_shared<const CellVetoFilter>(std::move(model), std::move(drops));
 }
 
 }  // namespace tilewright

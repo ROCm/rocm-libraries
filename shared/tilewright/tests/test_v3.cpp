@@ -212,7 +212,7 @@ TEST_CASE("v3 models load and describe themselves", "[v3][loader]") {
   CHECK(tw::attribute_names(*m) ==
         std::vector<std::string>{"param_a", "param_b", "param_c", "param_d"});
   const std::vector<std::string> hashes = tw::feature_catalog_hashes();
-  CHECK(hashes == std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash});
+  CHECK(hashes == std::vector<std::string>{tw::feature_catalog_hash(), kV3Hash, kV4Hash, kV5Hash, "3fa1c4384ef42bfd"});
 
   const tw::ModelInfo plain = tw::describe(*load_spec(v3_one_cell("Large|Large|LargeK|Bnone")));
   CHECK(plain.item_dim == kV3I);

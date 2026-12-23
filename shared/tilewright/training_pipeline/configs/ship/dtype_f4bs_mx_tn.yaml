@@ -1,0 +1,38 @@
+# MXFP4 TN (F4BS_MX: E2M1 data, E8M0 scale per 32 elements of K, bf16 out) on gfx1250: the datatype profile
+# scripts/ship_render_config.py merges over ship_base.yaml.in.
+name: f4bs_mx_tn
+config_stem: gfx1250_f4bs_mx_tn_ship
+config:
+  hipblaslt:
+    a_type: f4_r
+    b_type: f4_r
+    c_type: bf16_r
+    d_type: bf16_r
+    scale_type: f32_r
+    compute_type: c_f32_r
+    # hipblaslt-bench scaling format 3 = Block_32_UE8M0 (MX).
+    scaleA: 3
+    scaleB: 3
+    transA: T
+    transB: N
+    library_stem: TensileLibrary_F4F4_BF4_HA_MXAE8B32_MXBE8B32_Bias_SAB_SAV_UA_Type_F4B_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250
+    logic_name: gfx1250_Cijk_Alik_Bljk_F4BS_MXAE8B32_MXBE8B32_BH_BiasSB_HAS_SAB_SAV_UserArgs
+  # The runtime's pool is the Prediction table alone (the library has no bank rows).
+  library:
+    kind: origami
+  runtime:
+    env:
+      # The extra-shape list joins the first drawn round (round 1, after round 0's base cells), once.
+      TW_EXTRA_SHAPES: "@EXTRA_SHAPES@"
+      TW_EXTRA_SHAPES_FROM_ROUND: "@EXTRA_FROM_ROUND@"
+# Files the renderer takes from the run's configuration directory (--cfg-dir) unless given (--set): the pool's caps
+# (their m_mult / n_mult / k_mult are the multiples every kernel of the pool asserts; the sampler draws onto them),
+# the extra-shape list and the held-out lists. No blocklist by default. The datatype's own evaluation sets are held
+# out too: name them at render time (EXTRA_HELD_OUT, comma-separated paths).
+files:
+  CAPS: caps_f4bs_mx_tn.json
+  EXTRA_SHAPES: extra_shapes_f4bs_mx_tn.csv
+  HELD_OUT: held_out_union.yaml
+defaults:
+  BLOCKLISTS: ""
+  EXTRA_FROM_ROUND: "1"

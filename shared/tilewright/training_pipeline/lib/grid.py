@@ -86,3 +86,24 @@ TIER_RANGES_K = {
 # matrices, so synthesis draws B from the values that keep each sampled
 # (M, N, K) benchable rather than uniformly from this list.
 BANY_VALUES = (2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
+
+
+def _apply_shape_caps() -> None:
+    """Under sampling caps (TW_SHAPE_CAPS, lib/caps_sampler.py) the open-ended tiers end at the caps'
+    hard limits, and the batch counts reach the batch cap: the caps bound every regime inside them."""
+    global BANY_VALUES
+    import json
+    import os
+
+    path = os.environ.get("TW_SHAPE_CAPS", "").strip()
+    if not path:
+        return
+    with open(path, encoding="utf-8") as f:
+        caps = json.load(f)
+    TIER_RANGES_MN["Large"] = (TIER_RANGES_MN["Large"][0], int(caps["m_cap_hard"]))
+    TIER_RANGES_K["LargeK"] = (TIER_RANGES_K["LargeK"][0], int(caps["k_cap_hard"]))
+    top = int(caps["b_cap_hard"])
+    BANY_VALUES = tuple(1 << i for i in range(1, top.bit_length()) if 1 << i <= top)
+
+
+_apply_shape_caps()

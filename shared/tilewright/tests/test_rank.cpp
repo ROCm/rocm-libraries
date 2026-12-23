@@ -756,6 +756,169 @@ TEST_CASE("block weights give the bits of their row-major values", "[kernels]") 
   }
 }
 
+TEST_CASE("block terms are the block's dot products over the divisor, -inf where not finite", "[kernels]") {
+  using tw::detail::Isa;
+  using Type = tw::detail::BlockWeights::Type;
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  const float inf = std::numeric_limits<float>::infinity();
+  const tw::detail::Kernels* scalar = tw::detail::kernels_for(Isa::Scalar);
+  REQUIRE(scalar != nullptr);
+  for (Isa isa : {Isa::Scalar, Isa::Avx2, Isa::Avx512}) {
+    const tw::detail::Kernels* k = tw::detail::kernels_for(isa);
+    if (k == nullptr) continue;
+    for (std::size_t m : {1, 2, 7, 15, 16})
+      for (std::size_t kk : {0, 1, 15, 16, 17, 33, 64, 80, 96, 131})
+        for (const float divisor : {0.879f, 1.0f, 0.1f, 1e-38f, -3.0f}) {
+          std::vector<float> W(16 * kk), x(kk);
+          for (float& v : W) v = u(rng);
+          for (float& v : x) v = (rng() % 7 == 0) ? 0.0f : u(rng);
+          if (kk > 0 && m > 1) W[1] = rng() % 2 == 0 ? inf : std::numeric_limits<float>::quiet_NaN();
+          if (kk > 2 && m > 2) W[2 * 16 + 2] = 3e38f;
+          std::vector<float> got(16, -7.0f), dots(16, 0.0f), want(16, -7.0f);
+          k->block_terms(W.data(), x.data(), m, kk, divisor, got.data());
+          const tw::detail::BlockWeights block{Type::F32, W.data(), 1.0f};
+          k->linear_blocks(block, nullptr, x.data(), m, kk, dots.data());
+          for (std::size_t i = 0; i < m; ++i) {
+            const float v = dots[i] / divisor;
+            want[i]       = std::isfinite(v) ? v : -inf;
+          }
+          REQUIRE(std::memcmp(got.data(), want.data(), 16 * sizeof(float)) == 0);
+          std::vector<float> base(16, -7.0f);
+          scalar->block_terms(W.data(), x.data(), m, kk, divisor, base.data());
+          REQUIRE(std::memcmp(got.data(), base.data(), 16 * sizeof(float)) == 0);
+        }
+  }
+}
+
+TEST_CASE("int8 block terms are the rows' dot products times their scales over the divisor", "[kernels]") {
+  using tw::detail::Isa;
+  std::mt19937 rng(29);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  const float inf = std::numeric_limits<float>::infinity();
+  const tw::detail::Kernels* scalar = tw::detail::kernels_for(Isa::Scalar);
+  REQUIRE(scalar != nullptr);
+  for (Isa isa : {Isa::Scalar, Isa::Avx2, Isa::Avx512}) {
+    const tw::detail::Kernels* k = tw::detail::kernels_for(isa);
+    if (k == nullptr) continue;
+    for (std::size_t m : {1, 2, 7, 15, 16})
+      for (std::size_t kk : {0, 1, 15, 16, 17, 33, 64, 80, 96, 131})
+        for (const float divisor : {0.879f, 1.0f, 0.1f, 1e-38f, -3.0f}) {
+          std::vector<std::int8_t> W(16 * kk);
+          std::vector<float> x(kk), scale(16), row(kk);
+          for (std::int8_t& q : W) q = static_cast<std::int8_t>(static_cast<int>(rng() % 255) - 127);
+          for (float& v : x) v = (rng() % 7 == 0) ? 0.0f : u(rng);
+          for (float& s : scale) s = std::fabs(u(rng)) / 127.0f;
+          scale[0] = 1.0f;
+          if (m > 1) scale[1] = std::numeric_limits<float>::quiet_NaN();
+          if (m > 2) scale[2] = 3e38f;
+          if (m > 3) scale[3] = inf;
+          std::vector<float> got(16, -7.0f), want(16, -7.0f), base(16, -7.0f);
+          k->block_terms8(W.data(), scale.data(), x.data(), m, kk, divisor, got.data());
+          for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t j = 0; j < kk; ++j) row[j] = static_cast<float>(W[j * 16 + i]);
+            const float v = scalar->dot(row.data(), x.data(), kk) * scale[i] / divisor;
+            want[i]       = std::isfinite(v) ? v : -inf;
+          }
+          REQUIRE(std::memcmp(got.data(), want.data(), 16 * sizeof(float)) == 0);
+          scalar->block_terms8(W.data(), scale.data(), x.data(), m, kk, divisor, base.data());
+          REQUIRE(std::memcmp(got.data(), base.data(), 16 * sizeof(float)) == 0);
+        }
+  }
+}
+
+TEST_CASE("first-pass values, group maxima and kept keys agree across kernel variants", "[kernels]") {
+  using tw::detail::Isa;
+  const tw::detail::Kernels* scalar = tw::detail::kernels_for(Isa::Scalar);
+  REQUIRE(scalar != nullptr);
+  std::mt19937 rng(41);
+  std::uniform_real_distribution<float> u(-50.0f, 50.0f);
+  const float inf    = std::numeric_limits<float>::infinity();
+  const float odd[]  = {0.0f, -0.0f, -inf, inf, 3e38f, -3e38f, 1e-40f, std::numeric_limits<float>::quiet_NaN()};
+  for (Isa isa : {Isa::Avx2, Isa::Avx512}) {
+    const tw::detail::Kernels* k = tw::detail::kernels_for(isa);
+    if (k == nullptr) continue;
+    for (std::size_t n : {0, 1, 7, 8, 15, 16, 17, 63, 64, 65, 200, 1029}) {
+      std::vector<float> e(n);
+      std::vector<double> sums(n);
+      std::vector<std::size_t> index(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        e[i]     = rng() % 9 == 0 ? odd[rng() % 8] : u(rng);
+        sums[i]  = rng() % 11 == 0 ? 1e300 : static_cast<double>(u(rng)) / 3.0;
+        index[i] = 3 * i + rng() % 3;
+      }
+      for (const double factor : {0.0, 1.0, 0.37, -2.5e-3}) {
+        std::vector<std::uint32_t> a(n + 1, 7u), b(n + 1, 7u);
+        scalar->first_pass_values(e.data(), sums.data(), factor, n, a.data());
+        k->first_pass_values(e.data(), sums.data(), factor, n, b.data());
+        REQUIRE(a == b);
+        for (std::size_t i = 0; i < n; ++i) {
+          const float s = std::isfinite(e[i]) ? static_cast<float>(static_cast<double>(e[i]) + factor * sums[i]) : e[i];
+          REQUIRE(a[i] == tw::detail::order_value(s));
+        }
+        for (std::size_t groups : {16, 32, 64}) {
+          std::vector<std::uint32_t> ma(groups, 9u), mb(groups, 9u);
+          scalar->group_most(a.data(), n, groups, ma.data());
+          k->group_most(a.data(), n, groups, mb.data());
+          REQUIRE(ma == mb);
+        }
+        for (const std::uint32_t threshold : {0u, 0x80000000u, a.empty() ? 0u : a[n / 2], 0xFFFFFFFFu}) {
+          std::vector<std::uint64_t> ka(n + 8, 1u), kb(n + 8, 2u);
+          const std::size_t ca = scalar->keys_at_least(a.data(), index.data(), n, threshold, ka.data());
+          const std::size_t cb = k->keys_at_least(a.data(), index.data(), n, threshold, kb.data());
+          REQUIRE(ca == cb);
+          REQUIRE(std::equal(ka.begin(), ka.begin() + static_cast<std::ptrdiff_t>(ca), kb.begin()));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("finite sums are the in-order double sums in every kernel variant", "[kernels]") {
+  using tw::detail::Isa;
+  std::mt19937 rng(43);
+  const float inf   = std::numeric_limits<float>::infinity();
+  const float odd[] = {0.0f, -0.0f, -inf, inf, 1e-40f, -1e-40f, std::numeric_limits<float>::quiet_NaN(), 3e38f};
+  std::uniform_real_distribution<float> unit(-1.0f, 1.0f), wide(-30.0f, 30.0f), narrow(1.0f, 30.0f);
+  const auto in_order = [](const std::vector<float>& v, std::size_t* count) {
+    double sum    = 0.0;
+    std::size_t c = 0;
+    for (const float x : v)
+      if (std::isfinite(x)) {
+        sum += x;
+        ++c;
+      }
+    *count = c;
+    return sum;
+  };
+  for (Isa isa : {Isa::Scalar, Isa::Avx2, Isa::Avx512}) {
+    const tw::detail::Kernels* k = tw::detail::kernels_for(isa);
+    if (k == nullptr) continue;
+    for (std::size_t n : {0, 1, 7, 15, 16, 17, 64, 200, 1015, 1029, 5000}) {
+      // Few binades (summed in lanes), many (summed in order), the edge
+      // values, sums that cancel to +0, and zeros among non-finite values.
+      for (int kind = 0; kind < 6; ++kind) {
+        std::vector<float> v(n);
+        for (std::size_t i = 0; i < n; ++i) {
+          switch (kind) {
+            case 0: v[i] = rng() % 2 == 0 ? narrow(rng) : -narrow(rng); break;
+            case 1: v[i] = wide(rng); break;
+            case 2: v[i] = std::ldexp(unit(rng), static_cast<int>(rng() % 60) - 30); break;
+            case 3: v[i] = rng() % 5 == 0 ? odd[rng() % 8] : wide(rng); break;
+            case 4: v[i] = i % 2 == 0 ? 1.5f : -1.5f; break;
+            default: v[i] = rng() % 3 == 0 ? -inf : (rng() % 2 == 0 ? 0.0f : -0.0f); break;
+          }
+        }
+        std::size_t ca = 0, cb = 0;
+        const double a = in_order(v, &ca);
+        const double b = k->finite_sum(v.data(), n, &cb);
+        REQUIRE(ca == cb);
+        REQUIRE(std::memcmp(&a, &b, sizeof a) == 0);
+      }
+    }
+  }
+}
+
 TEST_CASE("the batched interaction kernel scores each column like one input", "[kernels]") {
   using tw::detail::Isa;
   using tw::detail::kBatch;

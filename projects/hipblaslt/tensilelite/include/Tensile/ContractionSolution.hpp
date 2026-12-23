@@ -588,6 +588,22 @@ namespace TensileLite
         uniformSummationOrderSelectionTallyReport(size_t& examined, size_t& refused);
 
     /**
+     * While one lives on a thread, ContractionSolution::
+     * resolveClusteredStreamKSettings() returns the settings it last resolved
+     * on that thread when asked again for the same solution, problem and
+     * hardware objects. Open one only around a span in which none of them
+     * changes, such as one predicate check of a solution.
+     */
+    class TENSILELITEHOST_EXPORT ClusteredSettingsScope
+    {
+    public:
+        ClusteredSettingsScope();
+        ~ClusteredSettingsScope();
+        ClusteredSettingsScope(ClusteredSettingsScope const&)            = delete;
+        ClusteredSettingsScope& operator=(ClusteredSettingsScope const&) = delete;
+    };
+
+    /**
      * Represents a single kernel or set of kernels that can perform a single
      * tensor contraction.
      *
@@ -1456,6 +1472,9 @@ namespace TensileLite
         // heuristic. Null recomputes.
         StreamKSettings resolveClusteredStreamKSettings(Problem const& problem,
                                                          Hardware const& hardware) const;
+        // resolveClusteredStreamKSettings() without a ClusteredSettingsScope.
+        StreamKSettings resolveClusteredStreamKSettingsOnce(Problem const&  problem,
+                                                            Hardware const& hardware) const;
 
         StreamKSettings resolveStreamKSettings(Problem const&  problem,
                                                Hardware const& hardware,

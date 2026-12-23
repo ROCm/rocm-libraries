@@ -615,13 +615,15 @@ void build_inter_problem(const Problem& p, const HwView& hw, float* out) {
 }
 
 // Writes the interaction features before `bw_occ` (35 values) and returns
-// min(tiles of the whole grid, N_eff).
+// min(tiles of the whole grid, N_eff); sets *tiles_total, when non-null, to
+// the tiles of the whole grid as its features count them.
 double build_inter_pair_common(const Problem& p,
                                const Config& c,
                                const HwView& hw,
                                const float* kernel,
                                const float* problem,
-                               float* out) {
+                               float* out,
+                               double* tiles_total = nullptr) {
   const double m    = static_cast<double>(p.size.m);
   const double n    = static_cast<double>(p.size.n);
   const double k    = static_cast<double>(p.size.k);
@@ -664,7 +666,10 @@ double build_inter_pair_common(const Problem& p,
   out[i++] = count_log2(waves);
   out[i++] = static_cast<float>(wave_eff);
   out[i++] = static_cast<float>(dlog2(std::max(rho, 0.001)));
-  out[i++] = static_cast<float>(dlog2(std::max(batch_tiles_ratio, 0.001)));
+  // b * num_tiles is num_tiles * b: the ratio is rho.
+  out[i] = batch_tiles_ratio == rho ? out[i - 1]
+                                    : static_cast<float>(dlog2(std::max(batch_tiles_ratio, 0.001)));
+  ++i;
   out[i++] = static_cast<float>(util_out);
   out[i++] = static_cast<float>(util_3d);
   out[i++] = static_cast<float>(std::min((mt_m * mt_n) / std::max(mn, 1.0), 1.0));
@@ -696,6 +701,7 @@ double build_inter_pair_common(const Problem& p,
   out[i++] = kernel[7];
   out[i++] = kernel[8];
   out[i++] = kernel[9];
+  if (tiles_total != nullptr) *tiles_total = num_tiles_total;
   return std::min(num_tiles_total, N_CU);
 }
 
@@ -854,7 +860,8 @@ void v3_inter_pair(const Problem& p,
                    const LaunchPlan& plan,
                    float* out) {
   float common[kV2PairCommon];
-  const double active_cus = build_inter_pair_common(p, c, hw, kernel, problem, common);
+  double tiles_total      = 0.0;
+  const double active_cus = build_inter_pair_common(p, c, hw, kernel, problem, common, &tiles_total);
   std::copy(common, common + kV2PairGrvw, out);
   std::copy(common + kV2PairGrvw + 2, common + kV2PairCommon, out + kV2PairGrvw);
 
@@ -864,15 +871,18 @@ void v3_inter_pair(const Problem& p,
   const double grid        = static_cast<double>(wgs);
   const double waves       = std::ceil(grid / hw.N_eff);
   const PartialReduction r = plan.partial_reduction;
+  // A grid of the whole grid's tiles has their count's features (common's
+  // log2_num_tiles_total and log2_rho), and a ratio of 1 a log of +0.
+  const bool whole         = grid == tiles_total;
+  const double per_wg      = std::max(static_cast<double>(tiles) / std::max(grid, 1.0), 0.001);
   std::size_t i            = kV3PairCommon;
   out[i++]                 = static_cast<float>(active_cus / hw.N_eff);
   out[i++]                 = plan.dynamic_queue ? 1.0f : 0.0f;
-  out[i++]                 = count_log2(grid);
-  out[i++]                 = static_cast<float>(dlog2(std::max(grid / hw.N_eff, 0.001)));
-  out[i++]                 = count_log2(waves);
-  out[i++]                 = static_cast<float>(waves > 0 ? grid / (waves * hw.N_eff) : 1.0);
-  out[i++] =
-      static_cast<float>(dlog2(std::max(static_cast<double>(tiles) / std::max(grid, 1.0), 0.001)));
+  out[i++]                 = whole ? common[1] : count_log2(grid);
+  out[i++] = whole ? common[5] : static_cast<float>(dlog2(std::max(grid / hw.N_eff, 0.001)));
+  out[i++] = count_log2(waves);
+  out[i++] = static_cast<float>(waves > 0 ? grid / (waves * hw.N_eff) : 1.0);
+  out[i++] = per_wg == 1.0 ? 0.0f : static_cast<float>(dlog2(per_wg));
   out[i++] = wgs > 0 && tiles % wgs != 0 ? 1.0f : 0.0f;
   out[i++] = r == PartialReduction::Tree ? 1.0f : 0.0f;
   out[i++] = r == PartialReduction::Parallel ? 1.0f : 0.0f;
@@ -1020,6 +1030,12 @@ void row_alignments(const Problem& p, double* a, double* b) {
   *b = row_align_bytes(p.b_transpose == Transpose::T ? p.size.n : p.size.k, p.b_dtype);
 }
 
+// dlog2(kClusterAlignedBytes), computed once.
+double log2_aligned_bytes() {
+  static const double value = dlog2(kClusterAlignedBytes);
+  return value;
+}
+
 void v4_query_features(const Problem& p, const HwView& hw, float* out) {
   v3_query_features(p, hw, out);
   double a = 0.0, b = 0.0;
@@ -1061,16 +1077,17 @@ void v4_cluster_features(const Problem& p,
   row_alignments(p, &align_a, &align_b);
   const double worst =
       std::min(std::max(std::min(align_a, align_b), 1.0), kClusterAlignedBytes);
-  const double misaligned = size > 1.0 ? 1.0 - dlog2(worst) / dlog2(kClusterAlignedBytes) : 0.0;
+  const double misaligned = size > 1.0 ? 1.0 - dlog2(worst) / log2_aligned_bytes() : 0.0;
   const std::uint64_t slots = std::max<std::uint64_t>(
       static_cast<std::uint64_t>(hw.N_eff) / static_cast<std::uint64_t>(size), 1);
   const double cluster_waves = std::ceil(blocks_m * blocks_n * b_f / static_cast<double>(slots));
-  out[0] = static_cast<float>(dlog2(size));
+  // count_log2 of a whole number is static_cast<float>(dlog2) of it.
+  out[0] = count_log2(size);
   out[1] = static_cast<float>(fill);
   out[2] = static_cast<float>(dlog2(mc_ratio));
   out[3] = static_cast<float>(dlog2(std::max(traffic / hw.N_eff, 1.0)));
   out[4] = static_cast<float>(misaligned);
-  out[5] = static_cast<float>(dlog2(std::max(cluster_waves, 1.0)));
+  out[5] = count_log2(cluster_waves);
 }
 
 void v4_inter_pair(const Problem& p,
@@ -1221,16 +1238,17 @@ void v5_pair_features(const Problem& p,
   pitch_alignments(p, &align_a, &align_b);
   const double worst =
       std::min(std::max(std::min(align_a, align_b), 1.0), kClusterAlignedBytes);
-  const double misaligned = size > 1.0 ? 1.0 - dlog2(worst) / dlog2(kClusterAlignedBytes) : 0.0;
+  const double misaligned = size > 1.0 ? 1.0 - dlog2(worst) / log2_aligned_bytes() : 0.0;
   const std::uint64_t slots = std::max<std::uint64_t>(
       static_cast<std::uint64_t>(hw.N_eff) / static_cast<std::uint64_t>(size), 1);
   const double cluster_waves = std::ceil(blocks_m * blocks_n * b_f / static_cast<double>(slots));
-  out[0] = static_cast<float>(dlog2(size));
+  // count_log2 of a whole number is static_cast<float>(dlog2) of it.
+  out[0] = count_log2(size);
   out[1] = static_cast<float>(fill);
   out[2] = static_cast<float>(dlog2(mc_ratio));
   out[3] = static_cast<float>(dlog2(std::max(traffic / hw.N_eff, 1.0)));
   out[4] = static_cast<float>(misaligned);
-  out[5] = static_cast<float>(dlog2(std::max(cluster_waves, 1.0)));
+  out[5] = count_log2(cluster_waves);
 
   // Clusters one XCC holds at once (at least one), and the waves of whole
   // clusters over every XCC's.
@@ -1247,8 +1265,8 @@ void v5_pair_features(const Problem& p,
   const double t_cmp = work * l_mt / (hw.N_eff * hw.engine_hz) * 1.0e6;
   const double t_traffic = (traffic + m_f * n_f * (bpe_c + bpe_d) * b_f) / hw.bandwidth * 1.0e6;
   const double l2_working_set = (nt_m * mt_m * mt_k * bpe_a) + (nt_n * mt_n * mt_k * bpe_b);
-  out[6]  = static_cast<float>(dlog2(slots_xcc));
-  out[7]  = static_cast<float>(dlog2(std::max(waves_xcc, 1.0)));
+  out[6]  = count_log2(slots_xcc);
+  out[7]  = count_log2(waves_xcc);
   out[8]  = static_cast<float>(dlog2(std::max(t_cmp, kV5Floor)));
   out[9]  = static_cast<float>(dlog2(std::max(t_traffic, kV5Floor)));
   out[10] = static_cast<float>(t_traffic + t_cmp > 0.0 ? t_traffic / (t_traffic + t_cmp) : 0.0);
@@ -1312,7 +1330,122 @@ constexpr FeatureCatalog kCatalogV5 = {"b4f03f6e64fd0e40",
                                        &v5_inter_pair,
                                        true};
 
-constexpr const FeatureCatalog* kCatalogs[] = {&kCatalogV2, &kCatalogV3, &kCatalogV4, &kCatalogV5};
+// ── catalog v4p (MLREC_v3 files) ────────────────────────────────────────────
+// v4 with the operands' real pitch (Problem::lda and ldb; the tight value
+// where 0) in the row alignments and so in the clustered x misaligned term,
+// as v5 reads them, without v5's device features: on a tight problem every
+// feature is v4's. A trainer that writes v4p models computes the same values
+// with the same double operations in the same order.
+
+constexpr const char* kV4pQueryExtra[] = {"a_pitch_align", "b_pitch_align"};
+constexpr const char* kV4pInterExtra[] = {"log2_cluster_wgs",
+                                          "cluster_fill",
+                                          "log2_mc_traffic_ratio",
+                                          "log2_mc_bytes_per_cu",
+                                          "cluster_pitch_misaligned",
+                                          "log2_cluster_waves"};
+
+void v4p_query_features(const Problem& p, const HwView& hw, float* out) {
+  v3_query_features(p, hw, out);
+  double a = 0.0, b = 0.0;
+  pitch_alignments(p, &a, &b);
+  out[kV3QueryDim]     = static_cast<float>(dlog2(a) / 8.0);
+  out[kV3QueryDim + 1] = static_cast<float>(dlog2(b) / 8.0);
+}
+
+void v4p_cluster_features(const Problem& p,
+                         const Config& c,
+                         const std::int64_t* attrs,
+                         const Model& m,
+                         const HwView& hw,
+                         float* out) {
+  const std::int64_t x = m.cluster_reads[0] >= 0 ? attrs[m.cluster_reads[0]] : 1;
+  const std::int64_t y = m.cluster_reads[1] >= 0 ? attrs[m.cluster_reads[1]] : 1;
+  const double cdx     = static_cast<double>(std::max<std::int64_t>(x, 1));
+  const double cdy     = static_cast<double>(std::max<std::int64_t>(y, 1));
+  const double m_f     = static_cast<double>(p.size.m);
+  const double n_f     = static_cast<double>(p.size.n);
+  const double k_f     = static_cast<double>(p.size.k);
+  const double b_f     = static_cast<double>(p.batch);
+  const double mt_m    = static_cast<double>(std::max<std::size_t>(c.mt.m, 1));
+  const double mt_n    = static_cast<double>(std::max<std::size_t>(c.mt.n, 1));
+  const double mt_k    = static_cast<double>(std::max<std::size_t>(c.mt.k, 1));
+  const double bpe_a   = bpe_for_dtype(p.a_dtype);
+  const double bpe_b   = bpe_for_dtype(p.b_dtype);
+  const double nt_m    = std::ceil(m_f / mt_m);
+  const double nt_n    = std::ceil(n_f / mt_n);
+  const double k_iters = std::ceil(k_f / mt_k);
+  const double size    = cdx * cdy;
+  const double blocks_m = std::ceil(nt_m / cdx);
+  const double blocks_n = std::ceil(nt_n / cdy);
+  const double fill     = (nt_m * nt_n) / std::max(blocks_m * cdx * blocks_n * cdy, 1.0);
+  const double mc_ratio = (mt_m / cdy + mt_n / cdx) / (mt_m + mt_n);
+  const double traffic =
+      b_f * nt_m * nt_n * k_iters * mt_k * (mt_m * bpe_a / cdy + mt_n * bpe_b / cdx);
+  double align_a = 0.0, align_b = 0.0;
+  pitch_alignments(p, &align_a, &align_b);
+  const double worst =
+      std::min(std::max(std::min(align_a, align_b), 1.0), kClusterAlignedBytes);
+  const double misaligned = size > 1.0 ? 1.0 - dlog2(worst) / log2_aligned_bytes() : 0.0;
+  const std::uint64_t slots = std::max<std::uint64_t>(
+      static_cast<std::uint64_t>(hw.N_eff) / static_cast<std::uint64_t>(size), 1);
+  const double cluster_waves = std::ceil(blocks_m * blocks_n * b_f / static_cast<double>(slots));
+  // count_log2 of a whole number is static_cast<float>(dlog2) of it.
+  out[0] = count_log2(size);
+  out[1] = static_cast<float>(fill);
+  out[2] = static_cast<float>(dlog2(mc_ratio));
+  out[3] = static_cast<float>(dlog2(std::max(traffic / hw.N_eff, 1.0)));
+  out[4] = static_cast<float>(misaligned);
+  out[5] = count_log2(cluster_waves);
+}
+
+void v4p_inter_pair(const Problem& p,
+                    const Config& c,
+                    const std::int64_t* attrs,
+                    const Model& m,
+                    const HwView& hw,
+                    const float* kernel,
+                    const float* problem,
+                    const LaunchPlan& plan,
+                    float* out) {
+  v3_inter_pair(p, c, attrs, m, hw, kernel, problem, plan, out);
+  v4p_cluster_features(p, c, attrs, m, hw, out + kV3InterDim);
+}
+
+void v4p_inter_features(const Model& model,
+                        const Problem& p,
+                        const Config& c,
+                        const std::int64_t* attrs,
+                        const HwView& hw,
+                        const LaunchPlan& plan,
+                        float* out) {
+  float kernel[kV2InterKernelDim], problem[kV2InterProblemDim];
+  build_inter_kernel(model, p, c, hw, kernel);
+  build_inter_problem(p, hw, problem);
+  v4p_inter_pair(p, c, attrs, model, hw, kernel, problem, plan, out);
+}
+
+constexpr FeatureCatalog kCatalogV4p = {"3fa1c4384ef42bfd",
+                                        3,
+                                        kV4QueryDim,
+                                        kV3ItemDim,
+                                        kV4InterDim,
+                                        true,
+                                        &v3_view_key,
+                                        &v3_supports,
+                                        &v3_scoring_context,
+                                        &v4p_query_features,
+                                        &v3_item_features,
+                                        &v4p_inter_features,
+                                        kV2InterKernelDim,
+                                        kV2InterProblemDim,
+                                        &build_inter_kernel,
+                                        &build_inter_problem,
+                                        &v4p_inter_pair,
+                                        false};
+
+constexpr const FeatureCatalog* kCatalogs[] = {
+    &kCatalogV2, &kCatalogV3, &kCatalogV4, &kCatalogV5, &kCatalogV4p};
 
 constexpr std::uint64_t kFnvOffset = 0xCBF29CE484222325ull;
 constexpr std::uint64_t kFnvPrime  = 0x00000100000001B3ull;
@@ -1531,6 +1664,16 @@ constexpr GoldenCase kV5GoldenCases[] = {
      {true, 100, PartialReduction::Parallel}},
 };
 
+// The v4p catalog adds to v4's cases a TN problem whose A and B are padded (A
+// to a 16-byte pitch, B to a 2-byte one): v5's case 6 without its descriptor.
+constexpr GoldenCase kV4pGoldenCases[] = {
+    {{4096, 5120, 8192, 1, kT, kN, kBf16, kBf16, kBf16, 8200, 8193},
+     {256, 256, 64, 16, 16, 32, 0, 0},
+     {240, 65536, 2097152},
+     {0, Schedule::Default},
+     {false, 240, PartialReduction::None}},
+};
+
 void attribute_feature_names(const AttributeFeature& f, std::vector<std::string>* out) {
   switch (f.transform) {
     case AttributeTransform::Identity: out->push_back("attr_" + f.name); break;
@@ -1576,6 +1719,8 @@ const FeatureCatalog& v4_catalog() noexcept { return kCatalogV4; }
 
 const FeatureCatalog& v5_catalog() noexcept { return kCatalogV5; }
 
+const FeatureCatalog& v4p_catalog() noexcept { return kCatalogV4p; }
+
 void resolve_cluster_reads(Model& model) noexcept {
   model.cluster_reads = {{-1, -1}};
   for (std::size_t j = 0; j < model.attribute_reads.size(); ++j) {
@@ -1607,9 +1752,11 @@ std::string feature_spec_text(const FeatureCatalog& catalog,
                               const std::vector<AttributeFeature>& spec) {
   const bool v5 = &catalog == &kCatalogV5;
   const bool v4 = &catalog == &kCatalogV4 || v5;
+  const bool v4p = &catalog == &kCatalogV4p;
   std::string text = std::string(catalog.hash) + "\nversion\t3\n";
   std::vector<std::string> names(std::begin(kV3QueryNames), std::end(kV3QueryNames));
   if (v4) names.insert(names.end(), std::begin(kV4QueryExtra), std::end(kV4QueryExtra));
+  if (v4p) names.insert(names.end(), std::begin(kV4pQueryExtra), std::end(kV4pQueryExtra));
   if (v5) names.insert(names.end(), std::begin(kV5QueryExtra), std::end(kV5QueryExtra));
   append_names("query", names, &text);
   names.assign(std::begin(kV3ItemNames), std::end(kV3ItemNames));
@@ -1617,6 +1764,7 @@ std::string feature_spec_text(const FeatureCatalog& catalog,
   append_names("item", names, &text);
   names.assign(std::begin(kV3InterNames), std::end(kV3InterNames));
   if (v4) names.insert(names.end(), std::begin(kV4InterExtra), std::end(kV4InterExtra));
+  if (v4p) names.insert(names.end(), std::begin(kV4pInterExtra), std::end(kV4pInterExtra));
   if (v5) names.insert(names.end(), std::begin(kV5InterExtra), std::end(kV5InterExtra));
   append_names("interaction", names, &text);
   for (const AttributeFeature& f : spec) {
@@ -1650,7 +1798,8 @@ std::string feature_spec_text(const FeatureCatalog& catalog,
   golden.inter_dim = catalog.inter_dim;
   std::vector<std::int64_t> attrs(golden.attribute_reads.size());
   std::vector<GoldenCase> cases(std::begin(kGoldenCases), std::end(kGoldenCases));
-  if (v4) cases.insert(cases.end(), std::begin(kV4GoldenCases), std::end(kV4GoldenCases));
+  if (v4 || v4p) cases.insert(cases.end(), std::begin(kV4GoldenCases), std::end(kV4GoldenCases));
+  if (v4p) cases.insert(cases.end(), std::begin(kV4pGoldenCases), std::end(kV4pGoldenCases));
   if (v5) {
     for (GoldenCase& g : cases) {
       g.hardware.device           = kV5GoldenDevice;

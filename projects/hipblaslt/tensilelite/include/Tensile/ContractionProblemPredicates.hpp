@@ -41,6 +41,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <sstream>
@@ -3828,16 +3829,58 @@ namespace TensileLite
                 }
 
             private:
-                /// Current device, queried only when an evaluation needs it.
-                /// value[0] == -1 never reaches here.
-                void captureCuCount() const
+                /// What this check reads of a device.
+                struct DeviceCus
                 {
-                    auto pHardware = hip::GetCurrentDevice();
+                    size_t            cuCount   = 0;
+                    AMDGPU::Processor processor = {};
+                };
+
+                /// The CU count and processor of the device hip::GetDevice() builds
+                /// for `deviceId`, built once per ID: the properties of a device do
+                /// not change while the process runs. A query that throws stores
+                /// nothing.
+                static DeviceCus deviceCus(int deviceId)
+                {
+                    static std::mutex               guard;
+                    static std::map<int, DeviceCus> built;
+                    {
+                        std::lock_guard<std::mutex> lock(guard);
+                        auto const                  found = built.find(deviceId);
+                        if(found != built.end())
+                            return found->second;
+                    }
+                    auto pHardware = hip::GetDevice(deviceId);
                     assert(pHardware != nullptr);
                     Hardware const& hardware = *pHardware;
                     AMDGPU const*   pAMDGPU  = dynamic_cast<AMDGPU const*>(&hardware);
-                    cuCount   = pAMDGPU->computeUnitCount;
-                    processor = pAMDGPU->processor;
+                    DeviceCus       device;
+                    device.cuCount   = pAMDGPU->computeUnitCount;
+                    device.processor = pAMDGPU->processor;
+                    std::lock_guard<std::mutex> lock(guard);
+                    return built.emplace(deviceId, device).first->second;
+                }
+
+                /// Current device, queried only when an evaluation needs it.
+                /// value[0] == -1 never reaches here. hip::GetCurrentDevice() is
+                /// hip::GetDevice() of hipGetDevice()'s ID; it is still what reports
+                /// a failed hipGetDevice().
+                void captureCuCount() const
+                {
+                    int deviceId = 0;
+                    if(hipGetDevice(&deviceId) != hipSuccess)
+                    {
+                        auto pHardware = hip::GetCurrentDevice();
+                        assert(pHardware != nullptr);
+                        Hardware const& hardware = *pHardware;
+                        AMDGPU const*   pAMDGPU  = dynamic_cast<AMDGPU const*>(&hardware);
+                        cuCount   = pAMDGPU->computeUnitCount;
+                        processor = pAMDGPU->processor;
+                        return;
+                    }
+                    DeviceCus const device = deviceCus(deviceId);
+                    cuCount   = device.cuCount;
+                    processor = device.processor;
                 }
 
                 void ensureDeviceState() const

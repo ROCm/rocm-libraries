@@ -1,0 +1,35 @@
+# BF16 TN (BBS_TN) on gfx1250: the datatype profile scripts/ship_render_config.py merges over ship_base.yaml.in.
+name: bbs_tn
+config_stem: gfx1250_bbs_tn_ship
+config:
+  hipblaslt:
+    a_type: bf16_r
+    b_type: bf16_r
+    c_type: bf16_r
+    d_type: bf16_r
+    scale_type: f32_r
+    compute_type: c_f32_r
+    scaleA: 0
+    scaleB: 0
+    transA: T
+    transB: N
+    library_stem: TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1250
+    logic_name: gfx1250_Cijk_Alik_Bljk_BBS_BH_BiasSB_HAS_SAV_UserArgs
+  # The runtime's pool: the Prediction table and the bank's device-matching equality kernels.
+  library:
+    kind: [origami, bok]
+    bok_rows: [equality]
+  runtime:
+    env:
+      # The extra-shape list joins the drawn rounds once, from round EXTRA_FROM_ROUND on.
+      TW_EXTRA_SHAPES: "@EXTRA_SHAPES@"
+      TW_EXTRA_SHAPES_FROM_ROUND: "@EXTRA_FROM_ROUND@"
+# Files the renderer takes from the run's configuration directory (--cfg-dir) unless given (--set): the pool's caps,
+# its blocklist, the extra-shape list and the held-out lists.
+files:
+  CAPS: caps_bbs_tn.json
+  BLOCKLIST: blocklist_bbs_tn.tsv
+  EXTRA_SHAPES: extra_shapes_bbs_tn.csv
+  HELD_OUT: held_out_union.yaml
+defaults:
+  EXTRA_FROM_ROUND: "3"

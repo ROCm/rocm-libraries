@@ -112,6 +112,23 @@ namespace TensileLite
         return false;
     }
 
+    // softwarePredicate(DEFAULT, ...) with the verdict of the solution's
+    // problem predicate from `problemMatches`, for a caller that holds an
+    // equivalent of it (the residual terms of the row conjunction the problem
+    // matched).
+    template <typename MySolution, typename MyProblem, typename ProblemMatches>
+    inline bool defaultSoftwarePredicate(Task&             task,
+                                         Hardware const&   hardware,
+                                         const MySolution& solutions,
+                                         const MyProblem&  problem,
+                                         ProblemMatches&&  problemMatches)
+    {
+        return problemMatches() && (*solutions.taskPredicate)(task)
+               && solutions.streamKDynamicQueueSupported(problem, hardware)
+               && solutions.uniformSummationOrderSupported(problem, hardware)
+               && solutions.deviceScalarAlphaSupported(problem);
+    }
+
     template <typename MySolution, typename MyProblem>
     inline bool softwarePredicate(const SolutionLibrarySearchType& searchType,
                                   Task&                            task,
@@ -133,10 +150,9 @@ namespace TensileLite
             // Sites that gained this conjunction with the per-tile split mapping
             // reach it through selectionPredicate(), which with USO off falls back
             // to the narrower problemPredicate && taskPredicate it subsumes.
-            return (*solutions.problemPredicate)(problem) && (*solutions.taskPredicate)(task)
-                   && solutions.streamKDynamicQueueSupported(problem, hardware)
-                   && solutions.uniformSummationOrderSupported(problem, hardware)
-                   && solutions.deviceScalarAlphaSupported(problem);
+            return defaultSoftwarePredicate(task, hardware, solutions, problem, [&] {
+                return (*solutions.problemPredicate)(problem);
+            });
             break;
         case SolutionLibrarySearchType::GEMM_TYPE_ONLY:
         case SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING:

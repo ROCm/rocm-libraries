@@ -6491,7 +6491,56 @@ namespace TensileLite
         return false;
     }
 
+    namespace
+    {
+        // What resolveClusteredStreamKSettings() last resolved on this thread
+        // inside a ClusteredSettingsScope, and for which objects.
+        struct ClusteredSettingsMemo
+        {
+            int                                 scopes   = 0;
+            ContractionSolution const*          solution = nullptr;
+            ContractionSolution::Problem const* problem  = nullptr;
+            Hardware const*                     hardware = nullptr;
+            std::optional<StreamKSettings>      settings;
+        };
+
+        ClusteredSettingsMemo& clusteredSettingsMemo()
+        {
+            static thread_local ClusteredSettingsMemo memo;
+            return memo;
+        }
+    }
+
+    ClusteredSettingsScope::ClusteredSettingsScope()
+    {
+        ++clusteredSettingsMemo().scopes;
+    }
+
+    ClusteredSettingsScope::~ClusteredSettingsScope()
+    {
+        auto& memo = clusteredSettingsMemo();
+        if(--memo.scopes == 0)
+            memo.settings.reset();
+    }
+
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
+        Problem const& problem, Hardware const& hardware) const
+    {
+        auto& memo = clusteredSettingsMemo();
+        if(memo.scopes == 0)
+            return resolveClusteredStreamKSettingsOnce(problem, hardware);
+        if(memo.settings && memo.solution == this && memo.problem == &problem
+           && memo.hardware == &hardware)
+            return *memo.settings;
+        StreamKSettings launch = resolveClusteredStreamKSettingsOnce(problem, hardware);
+        memo.solution = this;
+        memo.problem  = &problem;
+        memo.hardware = &hardware;
+        memo.settings = launch;
+        return launch;
+    }
+
+    StreamKSettings ContractionSolution::resolveClusteredStreamKSettingsOnce(
         Problem const& problem, Hardware const& hardware) const
     {
         validatePersistentLoopArgs();

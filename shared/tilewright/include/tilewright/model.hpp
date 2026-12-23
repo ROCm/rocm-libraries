@@ -221,7 +221,7 @@ ModelPtr load_model_from_memory(const void* data,
 // `model_file` is non-null it receives the name of the model file the chosen
 // row lists (as written in the index, relative to `dir`), and is empty when no
 // row was chosen; the model's sidecars (`<name up to its first '.'>.tilewright.
-// blocklist` and `.guards`) are named after that file.
+// blocklist`, `.guards`, `.prior` and `.veto`) are named after that file.
 ModelPtr load_model_by_index(const std::string& logic_stem,
                              const std::string& dir,
                              std::string* error = nullptr,
@@ -320,6 +320,84 @@ std::vector<DeviceAxisValue> device_envelope_check(const Model& model,
 // as if it had the model's default value.
 std::vector<std::string> attribute_names(const Model& model);
 
+// The name prior files give `feature` ("log_tile_fit",
+// "log_tile_wave_efficiency", "log_k_fit", "log_cluster_fill",
+// "log_cluster_wave_efficiency", "log_tile_area_over_mn",
+// "log_cluster_size"), or "" for none.
+const char* prior_feature_name(PriorFeature feature) noexcept;
+
+// Reads a first-pass prior (FirstPassPrior) from the text of a prior file:
+// lines of blank-separated fields, where blank lines and those starting with
+// '#' are skipped. The first line is `tilewright_first_pass_prior 1` (the
+// format version); then, each at most once:
+//   weight <feature name> <value>    one per feature; a feature without one weighs 0
+//   scale std_e <value> | scale unit <value>    FirstPassPrior::Scale; std_e 1 without one
+//   catalog <hash>    spec_hash <decimal>    trained_keys <decimal>    training_data <hash>
+// It needs at least one weight; every value is finite. Returns nullptr with
+// *error set (when non-null) for any other text.
+std::shared_ptr<const FirstPassPrior> parse_first_pass_prior(const std::string& text,
+                                                             std::string* error = nullptr);
+
+// As above for the file at `path`; nullptr with *error set when it cannot be
+// read.
+std::shared_ptr<const FirstPassPrior> load_first_pass_prior(const std::string& path,
+                                                            std::string* error = nullptr) noexcept;
+
+// Whether `prior` was fit for `model`: each of its model fields that is set
+// equals the model's (ModelInfo, Provenance). Otherwise *why, when non-null,
+// names the first that differs.
+bool first_pass_prior_fits(const Model& model,
+                           const FirstPassPrior& prior,
+                           std::string* why = nullptr);
+
+// A cell veto: per trained cell of a model, named by its label
+// (cell_label), the view-key hashes of the candidates that no ranking
+// reaching the cell offers (cell_veto_filter). The other fields name the
+// model it was built for (cell_veto_fits); one left empty or 0 fits any
+// model.
+struct CellVeto {
+  std::vector<std::pair<std::string, std::vector<std::uint64_t>>> cells;  // hashes ascending
+  std::string catalog;
+  std::uint64_t spec_hash  = 0;
+  std::size_t trained_keys = 0;
+  std::string training_data;
+};
+
+// Reads a cell veto from the text of a veto file: lines of blank-separated
+// fields, where blank lines and those starting with '#' are skipped. The
+// first line is `tilewright_cell_veto 1` (the format version); then, each
+// at most once: catalog <hash>, spec_hash <decimal>, trained_keys
+// <decimal>, training_data <hash>; and at most once per cell
+// `cell <label> <hash> ...`, each hash 16 lowercase hex digits. Returns
+// nullptr with *error set (when non-null) for any other text.
+std::shared_ptr<const CellVeto> parse_cell_veto(const std::string& text,
+                                                std::string* error = nullptr);
+
+// As above for the file at `path`; nullptr with *error set when it cannot be
+// read.
+std::shared_ptr<const CellVeto> load_cell_veto(const std::string& path,
+                                               std::string* error = nullptr) noexcept;
+
+// Whether `veto` fits `model`: each of its catalog, spec_hash, trained_keys
+// and training_data that is set equals the model's (as for
+// first_pass_prior_fits), and each cell it names is one of the model's.
+// Otherwise *why, when non-null, names the first that differs.
+bool cell_veto_fits(const Model& model, const CellVeto& veto, std::string* why = nullptr);
+
+// The ConfigFilter that leaves out of every ranking of `model` reaching a
+// cell the configs of `configs` whose view key (as the model's feature
+// catalog computes it) `veto` names for that cell. It decides by cell
+// alone (ConfigFilter::by_cell). Throws std::invalid_argument when the veto
+// does not fit the model, for an MLREC_v2 model, and for a config with an
+// empty or duplicate attribute name.
+std::shared_ptr<const ConfigFilter> cell_veto_filter(ModelPtr model,
+                                                     std::shared_ptr<const CellVeto> veto,
+                                                     const std::vector<Config>& configs);
+
+// The PriorFeature terms of `config` for `problem` with `usable_cus` usable
+// CUs, in PriorFeature order.
+std::vector<double> prior_terms(const Problem& problem, const Config& config, std::size_t usable_cus);
+
 // The data rankings build on first use and can build again: the fp32 weights
 // of a model's cells and a CandidateSet's per-cell whitelist membership and
 // item embeddings. Over every model and candidate set of the process it stays
@@ -356,9 +434,11 @@ void free_huge_pages(void* p, std::size_t bytes) noexcept;
 class CandidateSet {
  public:
   // Throws std::invalid_argument for a null model, for a config with an
-  // empty or duplicate attribute name, or when the model's provenance names
+  // empty or duplicate attribute name, when the model's provenance names
   // a launch model (Provenance::launch_model) and options.launch is null or
-  // has another id().
+  // has another id(), or when options.first_pass_prior was fit for another
+  // model (first_pass_prior_fits). options.filter names configs by their
+  // Config::index.
   CandidateSet(ModelPtr model, std::vector<Config> configs, PoolOptions options = {});
   ~CandidateSet();
 
@@ -408,7 +488,10 @@ class CandidateSet {
   // never) or a problem with no trained cell returns every config unscored.
   // With a nonzero hardware.device.wgp_per_se, the configs whose cluster
   // holds more workgroups (DeviceDescriptor) are left out of the ranking, as
-  // if the pool lacked them, and are unscored.
+  // if the pool lacked them, and are unscored. So are the configs the pool's
+  // filter leaves out of the ranking (PoolOptions::filter, ConfigFilter).
+  // The pool's first-pass prior (PoolOptions::first_pass_prior) chooses the
+  // candidates a cascade keeps.
   std::vector<Result> rank(const Problem& problem,
                            const Hardware& hardware,
                            std::size_t min_scored = 0) const;

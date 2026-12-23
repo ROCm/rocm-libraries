@@ -231,6 +231,116 @@ class LaunchModel {
   virtual void prefetch(const Config&) const noexcept {}
 };
 
+// The integration's choice, per ranking, of configs its pool offers no
+// candidate for: a rule of its framework the engine does not know (for
+// instance which of the variants of a kernel suits the problem).
+//
+// drop() appends to `dropped` the Config::index of every config that the
+// ranking of `problem` on `hardware` in `context` (as the caller gives them)
+// leaves out, in any order; an index no config of the pool has leaves nothing
+// out. The ranking is then the one of the pool without those configs, which
+// are unscored: they take no part in a tier, the cascade or min_scored's
+// count, and a group of configs the model scores as one candidate is scored,
+// planned (LaunchModel::plan) and served with its first config left in. What
+// a pool holds as a whole still counts every config: which non-temporal
+// variants it holds, its kernel families, the drift fallback's degraded cells
+// and the stand-ins. Leaving nothing out ranks exactly as without a filter.
+//
+// drop() runs once per ranking that reaches a trained cell and must be
+// thread-safe; equal arguments must give equal configs, as the re-rank memo
+// counts on (a ranking that leaves configs out is not remembered). It must
+// not rank with tilewright; exceptions it throws propagate out of the
+// ranking.
+//
+// A filter whose choice depends on nothing but the trained cell a ranking
+// reaches (route) says so with by_cell(); cell_drops() then appends the
+// Config::index of the configs no ranking of cell `cell` of `model` offers,
+// and drop() is not called. A group of configs the model scores as one
+// candidate that loses every config stays in the cascade's first pass as far
+// as its scale goes (the std of the embedding terms a FirstPassPrior
+// multiplies its terms by), so that a prior fit without the filter keeps its
+// scale, but is never kept, planned or scored; the other configs it names
+// are left out as drop() leaves them out. A CandidateSet asks cell_drops()
+// once per cell when it is built, so that its rankings pay nothing for it;
+// rankings without one (rank_configs) ask it per ranking, with the same
+// result.
+class Model;
+class ConfigFilter {
+ public:
+  virtual ~ConfigFilter() = default;
+  virtual void drop(const Problem& problem,
+                    const Hardware& hardware,
+                    const ExecutionContext& context,
+                    std::vector<std::size_t>& dropped) const = 0;
+  virtual bool by_cell() const { return false; }
+  virtual void cell_drops(const Model& model, int cell, std::vector<std::size_t>& dropped) const {
+    (void)model;
+    (void)cell;
+    (void)dropped;
+  }
+};
+
+// The terms of a FirstPassPrior: closed forms of the problem's sizes M, N, K
+// and batch B, a config's macro tile mt.m and mt.n and depth mt.k, its
+// cluster_dim_x and cluster_dim_y attributes CX and CY (1 where it has none)
+// and the usable CUs U of the ranking's context (as tilewright::supports
+// counts them). Every value below 1 counts as 1. With TM = ceil(M / mt.m)
+// and TN = ceil(N / mt.n), the problem has T = TM TN B tiles in
+// C = ceil(TM / CX) ceil(TN / CY) B clusters of S = CX CY tiles, of which
+// P = max(floor(U / S), 1) run at once. Each term is the natural log of
+// (every ratio taken as at least 1e-9):
+//   LogTileFit                (M N) / (TM mt.m TN mt.n)
+//   LogTileWaveEfficiency     T / (ceil(T / U) U)
+//   LogKFit                   K / (ceil(K / mt.k) mt.k)
+//   LogClusterFill            T / (C S)
+//   LogClusterWaveEfficiency  C / (ceil(C / P) P)
+//   LogTileAreaOverMn         (mt.m mt.n) / (M N + 1)
+//   LogClusterSize            S
+// Prior files name them (prior_feature_name), so members must never be
+// reordered or inserted.
+enum class PriorFeature : std::uint8_t {
+  LogTileFit               = 0,
+  LogTileWaveEfficiency    = 1,
+  LogKFit                  = 2,
+  LogClusterFill           = 3,
+  LogClusterWaveEfficiency = 4,
+  LogTileAreaOverMn        = 5,
+  LogClusterSize           = 6,
+  Count                    = 7
+};
+
+// A model's prior for the first pass of its cascade (ModelInfo::
+// cascade_keys). A tier that is not a whitelist keeps its best cascade_keys
+// candidates for the full score by their embedding term E alone; with a
+// prior, by E + scale * sigma * sum over f of weights[f] * term_f, where
+// term_f are the PriorFeature terms of the candidate's first config and
+// sigma is the standard deviation of E over the tier's candidates whose E is
+// finite (Scale::StdE) or 1 (Scale::Unit). Ties still go to the earlier
+// candidate. The full scores, and so the order of what is kept, do not
+// change. The other fields name the model the prior was fit for
+// (first_pass_prior_fits); one left empty or 0 fits any model.
+struct FirstPassPrior {
+  enum class Scale : std::uint8_t { StdE = 0, Unit = 1 };
+  double weights[static_cast<std::size_t>(PriorFeature::Count)] = {};
+  Scale scale_by = Scale::StdE;
+  double scale   = 1.0;
+  std::string catalog;           // ModelInfo::feature_catalog_hash
+  std::uint64_t spec_hash  = 0;  // ModelInfo::feature_spec_hash
+  std::size_t trained_keys = 0;  // ModelInfo::trained_keys
+  std::string training_data;     // Provenance::training_data_hash
+};
+
+// What the first pass of a cascade (ModelInfo::cascade_keys) reads for the
+// embedding term E of a candidate outside the cell's whitelist, from a
+// CandidateSet's per-cell data: the fp32 item embeddings (Fp32), or a copy of
+// them at int8 with one scale per item, its largest magnitude over 127 (Int8).
+// With Int8 the candidates' E, sigma and what the cascade keeps follow from
+// the int8 copy, and the full score of a kept key reads its fp32 E: keys a
+// ranking keeps score as with Fp32. Int8 keeps the copy and a second fp32
+// copy of the embeddings per cell. rank_configs, which keeps no per-cell data,
+// reads fp32 embeddings either way.
+enum class FirstPassRows : std::uint8_t { Fp32 = 0, Int8 = 1 };
+
 // Fixed per CandidateSet. Without `launch`, every config gets LaunchPlan{}
 // and launch key 0.
 struct PoolOptions {
@@ -241,6 +351,12 @@ struct PoolOptions {
   // full score where the model's cascade keeps fewer (ModelInfo::cascade_keys).
   // 0 keeps the model's cascade everywhere.
   std::size_t envelope_cascade_keys = 0;
+  // Leaves configs out of each ranking (ConfigFilter); null for none.
+  std::shared_ptr<const ConfigFilter> filter;
+  // Chooses what the model's cascade keeps (FirstPassPrior); null for none.
+  std::shared_ptr<const FirstPassPrior> first_pass_prior;
+  // What the first pass of a cascade reads (FirstPassRows).
+  FirstPassRows first_pass_rows = FirstPassRows::Fp32;
 };
 
 // Ranking result for one input config, which is configs[config_index] of the
