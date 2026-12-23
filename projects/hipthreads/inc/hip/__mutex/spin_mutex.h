@@ -69,6 +69,10 @@ namespace cuda {
 class _LIBHIPTHREADS_TYPE_VIS _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(capability("spin_mutex")) spin_mutex {
     // HIP requires that (gridDim * blockDim) < 2^32
     enum : uint32_t { INVALID_OWNER = -1U };
+    // owner must stay 32-bit. The HIP atomics assume their pointer is not private (stack) memory, so they always
+    // compile to plain flat atomics. On targets where the address of a stack variable is an ordinary address in the
+    // scratch region (e.g. gfx1250), a 64-bit flat atomic on it faults (HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION),
+    // while a 32-bit one does not.
     uint32_t owner = INVALID_OWNER; // stores the owner's blockId
 
   public:
