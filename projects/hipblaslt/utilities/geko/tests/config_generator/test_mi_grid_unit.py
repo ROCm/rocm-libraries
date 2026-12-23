@@ -3,11 +3,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from geko.config_generator import mi_grid, mi_probe
+from geko.config_generator.config_generator import run
+from geko.config_generator.load_input_config import (
+    apply_input_config_defaults,
+    get_gemm_problem,
+    validate_input_config,
+)
 
 _MI = (16, 16, 16, 1, 1, 2, 2, 2, 2)
 
@@ -61,3 +68,36 @@ def test_codegen_refusal_without_resource_evidence_stays_uncertain(overflow, exp
     )
     verdict, _, _ = mi_grid._classify_mi(probe, _MI, ({},), ())
     assert verdict == expected
+
+
+def test_gfx1250_probe_classifies_generated_cluster_shapes(
+    hipblaslt_path, tensilelite_sys_path, tmp_path: Path
+) -> None:
+    if not hipblaslt_path:
+        pytest.skip("Requires --hipblaslt-path")
+
+    from tensilelite import LibraryIO
+    from tensilelite.BenchmarkStructs import BenchmarkProcess
+
+    config = dict(
+        ARCH="gfx1250", DataType="B", DestDataType="B", ComputeDataType="S",
+        TRANSA="T", TRANSB="N", Sizes=[[4096, 4096, 1, 4096]], SIZE_OPTION=0,
+        backend="ductile", search_space="generic", StreamK=False, BUILDABLE_MIS=False,
+    )
+    validate_input_config(config)
+    apply_input_config_defaults(config)
+    get_gemm_problem(config)
+    run(config, hipblaslt_path, tmp_path, write_shell_scripts=False)
+    path, = tmp_path.glob("BBS_TN_*.yaml")
+    problem, phases = LibraryIO.read(str(path))["BenchmarkProblems"][0]
+    step = BenchmarkProcess(problem, phases, False, keyPathPrefix="BenchmarkProblems[0][1]",
+                            srcFile=str(path), gfxName="gfx1250")[0]
+    fork, _ = mi_probe._parameter_space(step)
+    unit, multicast, *_ = fork["ClusterDim"]
+    fast = mi_grid._profiles([{"ClusterDim": unit}, {"ClusterDim": list(unit)}])
+    fallback = mi_grid._profiles([{"ClusterDim": unit}, {"ClusterDim": multicast}])
+
+    # Substitute only source-generation outcomes; no gfx1250 compiler is needed.
+    probe = _probe(lambda settings, *_: {"Valid": settings["ClusterDim"] == multicast})
+    probe.build_full = lambda _: True
+    assert mi_grid._classify_mi(probe, _MI, fast, fallback) == ("built", 1, 2)

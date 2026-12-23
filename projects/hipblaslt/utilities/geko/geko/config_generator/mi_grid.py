@@ -105,8 +105,19 @@ def _dtv(probe, mi):
                 yield _reads(probe, mode, ga, gb, TailloopInNll=True)
 
 
+def _key_value(value):
+    if isinstance(value, (list, tuple)):
+        return tuple(map(_key_value, value))
+    return value
+
+
+def _settings_key(settings: Settings) -> tuple:
+    """Hash parameter values without changing the lists passed to TensileLite."""
+    return tuple((key, _key_value(value)) for key, value in sorted(settings.items()))
+
+
 def _profiles(projected) -> Profiles:
-    return tuple({tuple(sorted(p.items())): p for p in projected if p is not None}.values())
+    return tuple({_settings_key(p): p for p in projected if p is not None}.values())
 
 
 def _classify_mi(probe: GenericProbe, mi: MI, fast: Profiles, fallback: Profiles) -> tuple[str, int, int]:
@@ -124,7 +135,7 @@ def _classify_mi(probe: GenericProbe, mi: MI, fast: Profiles, fallback: Profiles
             for depth in depths:
                 for profile in profiles:
                     setting = profile if depth is None else dict(profile, DepthU=depth)
-                    key = (lsu, tuple(sorted(setting.items())))
+                    key = (lsu, _settings_key(setting))
                     if key in seen:
                         continue
                     seen.add(key)
