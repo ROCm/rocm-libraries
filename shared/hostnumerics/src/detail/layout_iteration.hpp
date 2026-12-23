@@ -4,15 +4,17 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <utility>
-#include <vector>
+#include <tuple>
+#include <type_traits>
 
+#include <roc/hostnumerics/detail/layout_offset.hpp>
 #include <roc/hostnumerics/layout.hpp>
 
 #include "index_iteration.hpp"
@@ -42,77 +44,89 @@ inline bool isContiguousLastDimensionFastest(const Layout& layout) {
     return hasContiguousStrides(layout, std::views::iota(size_t{0}, layout.shape().rank()));
 }
 
-struct OffsetPairRun {
+template <size_t N>
+struct OffsetRun {
+    std::array<StridedOffsets, N> offsets;
     size_t firstIndex;
-    StridedOffsets first;
-    StridedOffsets second;
     size_t count;
-    size_t indexStride = 1;
+    size_t indexStride;
 
     template <typename Function>
     void forEach(Function&& function) const {
-        for (size_t i = 0; i < count; ++i)
-            function(firstIndex + i * indexStride, first[i], second[i]);
+        std::apply(
+            [&](const auto&... strides) {
+                for (size_t i = 0; i < count; ++i)
+                    function(firstIndex + i * indexStride, strides[i]...);
+            },
+            offsets);
     }
 };
 
-template <typename Function>
-void forEachOffsetPairRun(const Layout& firstLayout, const Layout& secondLayout,
-                          const Permutation& indexOrder, const IndexRange& range,
-                          Function&& function) {
-    if (firstLayout.shape() != secondLayout.shape())
-        throw std::runtime_error("Tensor offset traversal shape mismatch.");
-    const Shape& shape = firstLayout.shape();
-    validateCoordinateSelection(range, indexOrder, shape.rank(), shape.elementCount());
+template <size_t N>
+const Shape& traversalShape(const std::array<const Layout*, N>& layouts) {
+    static_assert(N > 0);
+    const Shape& shape = layouts.front()->shape();
+    for (size_t i = 1; i < N; ++i)
+        if (layouts[i]->shape() != shape)
+            throw std::runtime_error("Tensor offset traversal shape mismatch.");
+    return shape;
+}
+
+// Fold adjacent axes as long as every layout walks them with a constant stride.
+// This includes reversed views, broadcasts and any number of singleton axes.
+template <size_t N, typename Function>
+void forEachOffsetRun(const std::array<const Layout*, N>& layouts, const Permutation& order,
+                      const IndexRange& range, Function&& function) {
+    const Shape& shape = traversalShape(layouts);
+    validateCoordinateSelection(range, order, shape.rank(), shape.elementCount());
     const size_t total = range.count();
     if (total == 0) return;
-    const auto axes = indexOrder.entries();
-    const size_t step = range.stride();
-    const auto selectedOffsets = [step](StridedOffsets offsets, size_t start, size_t count) {
-        const ptrdiff_t base = offsets[start];
-        // The two selected addresses are representable even for huge zero-stride axes.
-        const ptrdiff_t stride =
-            count > 1 && step != 1 ? offsets[start + step] - base : offsets.stride;
-        return StridedOffsets{base, stride};
-    };
-    if (hasContiguousStrides(firstLayout, axes) && hasContiguousStrides(secondLayout, axes)) {
-        function(OffsetPairRun{
-            range.start(), selectedOffsets({firstLayout.offset(), 1}, range.start(), total),
-            selectedOffsets({secondLayout.offset(), 1}, range.start(), total), total, step});
-        return;
+
+    const auto dimensions = shape.dimensions();
+    size_t outerRank = shape.rank();
+    size_t innerSize = 1;
+    std::array<ptrdiff_t, N> strides{};
+    for (; outerRank > 0; --outerRank) {
+        const size_t axis = order[outerRank - 1];
+        if (dimensions[axis] == 1) continue;
+        if (innerSize == 1) {
+            for (size_t i = 0; i < N; ++i) strides[i] = layouts[i]->strides()[axis];
+        } else {
+            size_t i = 0;
+            while (i < N && getOffsetMultiply(innerSize, strides[i]) == layouts[i]->strides()[axis])
+                ++i;
+            if (i != N) break;
+        }
+        innerSize *= dimensions[axis];
     }
 
-    const size_t innerDimension = axes.back();
-    const size_t innerSize = shape.dimensions()[innerDimension];
-
+    const size_t step = range.stride();
     size_t visited = 0;
     while (visited < total) {
         const size_t first = range.start() + visited * step;
-        const size_t outerIndex = first / innerSize;
-        const size_t firstInner = first % innerSize;
-        size_t remaining = outerIndex;
+        const size_t inner = first % innerSize;
+        const size_t count = std::min(total - visited, 1 + (innerSize - 1 - inner) / step);
+        size_t outer = first / innerSize;
         using Unsigned = std::make_unsigned_t<ptrdiff_t>;
-        Unsigned firstBase = static_cast<Unsigned>(firstLayout.offset());
-        Unsigned secondBase = static_cast<Unsigned>(secondLayout.offset());
-
-        for (size_t position = axes.size() - 1; position > 0; --position) {
-            const size_t dimension = axes[position - 1];
-            const size_t coordinate = remaining % shape.dimensions()[dimension];
-            remaining /= shape.dimensions()[dimension];
-            firstBase += static_cast<Unsigned>(coordinate) *
-                         static_cast<Unsigned>(firstLayout.strides()[dimension]);
-            secondBase += static_cast<Unsigned>(coordinate) *
-                          static_cast<Unsigned>(secondLayout.strides()[dimension]);
+        std::array<Unsigned, N> bases;
+        for (size_t i = 0; i < N; ++i) bases[i] = static_cast<Unsigned>(layouts[i]->offset());
+        for (size_t position = outerRank; position > 0; --position) {
+            const size_t axis = order[position - 1];
+            const size_t coordinate = outer % dimensions[axis];
+            outer /= dimensions[axis];
+            for (size_t i = 0; i < N; ++i)
+                bases[i] += static_cast<Unsigned>(coordinate) *
+                            static_cast<Unsigned>(layouts[i]->strides()[axis]);
         }
-
-        const size_t inRow = 1 + (innerSize - 1 - firstInner) / step;
-        const size_t count = std::min(inRow, total - visited);
-        const StridedOffsets a{static_cast<ptrdiff_t>(firstBase),
-                               firstLayout.strides()[innerDimension]};
-        const StridedOffsets b{static_cast<ptrdiff_t>(secondBase),
-                               secondLayout.strides()[innerDimension]};
-        function(OffsetPairRun{first, selectedOffsets(a, firstInner, count),
-                               selectedOffsets(b, firstInner, count), count, step});
+        std::array<StridedOffsets, N> offsets;
+        for (size_t i = 0; i < N; ++i) {
+            const StridedOffsets row{static_cast<ptrdiff_t>(bases[i]), strides[i]};
+            const ptrdiff_t base = row[inner];
+            // A large step may exceed PTRDIFF_MAX even when both offsets are zero.
+            const ptrdiff_t stride = count > 1 && step != 1 ? row[inner + step] - base : row.stride;
+            offsets[i] = {base, stride};
+        }
+        function(OffsetRun<N>{offsets, first, count, step});
         visited += count;
     }
 }

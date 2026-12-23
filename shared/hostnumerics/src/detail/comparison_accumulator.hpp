@@ -12,6 +12,7 @@
 #include "comparison_common.hpp"
 #include "comparison_metrics.hpp"
 #include "comparison_value.hpp"
+#include "layout_iteration.hpp"
 
 namespace roc::hostnumerics::detail {
 // Whether long double can square and sum any finite binary64 magnitude without overflow or
@@ -115,12 +116,12 @@ class ComparisonAccumulator {
                      const ExactRealEvidence* exactEvidence = nullptr);
 
     template <typename Tag>
-    void observeNorms(OffsetPairRun run, std::span<const std::byte> observedStorage,
+    void observeNorms(OffsetRun<2> run, std::span<const std::byte> observedStorage,
                       std::span<const std::byte> expectedStorage) {
         m_result.compared += run.count;
         for (size_t i = 0; i < run.count; ++i) {
-            const double observed = loadComparisonScalar<Tag>(observedStorage, run.first[i]);
-            const double expected = loadComparisonScalar<Tag>(expectedStorage, run.second[i]);
+            const double observed = loadComparisonScalar<Tag>(observedStorage, run.offsets[0][i]);
+            const double expected = loadComparisonScalar<Tag>(expectedStorage, run.offsets[1][i]);
             // A finite difference implies finite operands, which extended long double can square.
             const double difference = std::abs(observed - expected);
             if (SquareSum::fitsDirectly(difference) &&

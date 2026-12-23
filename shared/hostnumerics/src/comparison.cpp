@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,13 +24,14 @@
 #include "detail/comparison_fast_path.hpp"
 #include "detail/comparison_value.hpp"
 #include "detail/index_iteration.hpp"
+#include "detail/layout_iteration.hpp"
 #include "detail/threading.hpp"
 
 namespace roc::hostnumerics {
 namespace {
 // Dispatch once per strided run. Scheduling and coordinate traversal are independent of the codec.
 using AccumulateRun =
-    std::function<void(detail::ComparisonAccumulator&, const detail::OffsetPairRun&)>;
+    std::function<void(detail::ComparisonAccumulator&, const detail::OffsetRun<2>&)>;
 
 ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
                                 const detail::ComparisonInvocation& options,
@@ -46,9 +48,9 @@ ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
 
     if (threadCount <= 1) {
         detail::ComparisonAccumulator accumulator(options, observed.shape());
-        detail::forEachSelectedRun(
-            observed.layout(), expected.layout(), options,
-            [&](const detail::OffsetPairRun& run) { accumulate(accumulator, run); });
+        options.selection.forEachRun(
+            std::array{&observed.layout(), &expected.layout()},
+            [&](const detail::OffsetRun<2>& run) { accumulate(accumulator, run); });
         return accumulator.finish();
     }
 
@@ -62,10 +64,10 @@ ComparisonReport accumulateRuns(const Tensor& observed, const Tensor& expected,
         partitionCount, selectedCount, true, minimumElementsPerThread, [&](size_t partition) {
             const auto [firstSelected, pastLastSelected] =
                 detail::evenlyPartitionedRange(selectedCount, partitionCount, partition);
-            detail::forEachOffsetPairRun(
-                observed.layout(), expected.layout(), options.selection.order(),
+            detail::forEachOffsetRun(
+                std::array{&observed.layout(), &expected.layout()}, options.selection.order(),
                 IndexRange(firstSelected, pastLastSelected, 1),
-                [&](const detail::OffsetPairRun& run) { accumulate(partials[partition], run); });
+                [&](const detail::OffsetRun<2>& run) { accumulate(partials[partition], run); });
         });
 
     detail::ComparisonAccumulator accumulator(options, observed.shape());
@@ -79,7 +81,7 @@ ComparisonReport accumulateComparison(const Tensor& observed, const Tensor& expe
                                       Observe&& observe) {
     return accumulateRuns(
         observed, expected, options,
-        [&](detail::ComparisonAccumulator& accumulator, const detail::OffsetPairRun& run) {
+        [&](detail::ComparisonAccumulator& accumulator, const detail::OffsetRun<2>& run) {
             run.forEach(
                 [&](size_t index, ptrdiff_t a, ptrdiff_t b) { observe(accumulator, index, a, b); });
         });
@@ -255,7 +257,7 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
                 if (detail::frobeniusOnlyComparison(options))
                     return accumulateRuns(observed, expected, options,
                                           [&](detail::ComparisonAccumulator& accumulator,
-                                              const detail::OffsetPairRun& run) {
+                                              const detail::OffsetRun<2>& run) {
                                               accumulator.observeNorms<Tag>(run, observedStorage,
                                                                             expectedStorage);
                                           });

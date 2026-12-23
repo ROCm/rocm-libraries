@@ -4,6 +4,7 @@
 #include "detail/comparison_fast_path.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include "detail/comparison_common.hpp"
 #include "detail/comparison_value.hpp"
 #include "detail/layout_analysis.hpp"
+#include "detail/layout_iteration.hpp"
 #include "detail/threading.hpp"
 
 namespace roc::hostnumerics::detail {
@@ -122,7 +124,7 @@ bool encodedValuesAreIdentical(const Tensor& observed, const Tensor& expected,
 
 size_t countMismatches(const Tensor& observed, const Tensor& expected,
                        const ComparisonInvocation& options, MismatchCount mode,
-                       const std::function<size_t(const OffsetPairRun&)>& countRun) {
+                       const std::function<size_t(const OffsetRun<2>&)>& countRun) {
     const auto* range = options.selection.asRange();
     const size_t total = options.selection.size();
     if (range && total != 0) {
@@ -130,9 +132,9 @@ size_t countMismatches(const Tensor& observed, const Tensor& expected,
             const size_t stop = last == total ? range->stop() : options.selection[last];
             const IndexRange block(options.selection[first], stop, range->stride());
             size_t mismatches = 0;
-            forEachOffsetPairRun(observed.layout(), expected.layout(), options.selection.order(),
-                                 block,
-                                 [&](const OffsetPairRun& run) { mismatches += countRun(run); });
+            forEachOffsetRun(std::array{&observed.layout(), &expected.layout()},
+                             options.selection.order(), block,
+                             [&](const OffsetRun<2>& run) { mismatches += countRun(run); });
             return mismatches;
         };
         constexpr size_t minimumElementsPerThread = 500'000;
@@ -155,11 +157,11 @@ size_t countMismatches(const Tensor& observed, const Tensor& expected,
         return mode == MismatchCount::Any ? size_t(mismatches != 0) : mismatches;
     }
     size_t mismatches = 0;
-    forEachSelectedRun(observed.layout(), expected.layout(), options,
-                       [&](const OffsetPairRun& run) {
-                           if (mode == MismatchCount::All || mismatches == 0)
-                               mismatches += countRun(run);
-                       });
+    options.selection.forEachRun(std::array{&observed.layout(), &expected.layout()},
+                                 [&](const OffsetRun<2>& run) {
+                                     if (mode == MismatchCount::All || mismatches == 0)
+                                         mismatches += countRun(run);
+                                 });
     return mismatches;
 }
 
@@ -184,7 +186,7 @@ size_t countTypedMismatches(const Tensor& observed, const Tensor& expected,
                                  loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
             }
         };
-        return countMismatches(observed, expected, options, mode, [&](const OffsetPairRun& run) {
+        return countMismatches(observed, expected, options, mode, [&](const OffsetRun<2>& run) {
             size_t mismatches = 0;
             run.forEach([&](size_t, ptrdiff_t a, ptrdiff_t b) { mismatches += !closeAt(a, b); });
             return mismatches;
