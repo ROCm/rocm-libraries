@@ -99,14 +99,18 @@ test_categories:
     labels:
       - "bench"
 
-  # bench-quick -> a subset of the bench entries (about 180 cases, a few
-  # minutes) for regression checks: canonical contractions, a permutation, the
-  # rank-3 elementwise binary operations and the rank-2 reductions. Also labeled
-  # bench. Run with -L '^bench-quick$' from bin/hiptensor/bench.
+  # bench-quick -> a subset of the bench entries (about 240 cases, a few
+  # minutes) for regression checks: canonical and GEMM-transposed contractions
+  # (f16, bf16, f32), the CCSD(T) contractions (f64, cf64, modes interleaved
+  # across the operands), a permutation, the rank-3 elementwise binary
+  # operations and the rank-2 reductions. Also labeled bench. Run with
+  # -L '^bench-quick$' from bin/hiptensor/bench.
   bench-quick:
     description: "hipTensor bench tests - quick regression subset"
     test_patterns:
       - "^contraction_bench canonical bench$"
+      - "^contraction_bench gemm_transposed bench$"
+      - "^contraction_bench ccsdt bench$"
       - "^rank3_elementwise_permute_test permute_rank3_021 bench$"
       - "^rank3_elementwise_binary_op_test binary_rank3 bench$"
       - "^rank2_reduction_test reduction_rank2 bench$"
