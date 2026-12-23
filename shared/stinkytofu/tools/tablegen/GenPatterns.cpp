@@ -169,15 +169,30 @@ static inline long findProducerIndexBefore(const PatternMatcher::MatchContext& c
     return -1;
 }
 
-// True when `reg` is neither reassigned nor read by any instruction strictly between
-// producerIdx and consumerIdx -- i.e. the consumer at consumerIdx is its single use
-// after the producer. This is the positional replacement for the global-useCount
-// HasOneUse, which is wrong on a non-SSA (self-op) stream. Mirrors Python's guard:
-// "cannot fuse if the rvalue is reassigned or the lvalue is used before the current".
+// True when the consumer at consumerIdx may claim `reg`'s producer value as a single,
+// removable definition. The positional replacement for the global-useCount HasOneUse
+// (wrong on a non-SSA self-op stream). Mirrors Python's guard "cannot fuse if the
+// rvalue is reassigned or the lvalue is used before the current", in two parts:
+//   (1) Between producerIdx and consumerIdx, `reg` must be neither reassigned nor read.
+//   (2) After consumerIdx, the test depends on whether the consumer rewrites `reg`:
+//        - IN-PLACE (consumer's dst == reg; the SameValue activation self-ops that the
+//          production pipeline wires): `reg` is overwritten at the consumer, so every
+//          later read sees the NEW value and the producer's value is dead here. Nothing
+//          downstream can matter -> the verdict is exactly the pre-existing behaviour,
+//          keeping those patterns byte-identical.
+//        - NON-IN-PLACE (consumer writes a different reg and the rewrite removes the
+//          producer; e.g. MovPropagation and the aggressive non-activation fusions that
+//          are NOT wired into production): the producer's value stays live past the
+//          consumer, so `reg` must not be read again before it is reassigned. A later
+//          read means the producer is still in use and removing it would drop a live
+//          definition -> reject. (Fixes the latent move/copy-prop miscompile: a narrow
+//          between-only check would wrongly delete a producer whose result is read
+//          downstream.)
 static inline bool isExclusiveSingleUse(const PatternMatcher::MatchContext& ctx,
                                         const StinkyRegister& reg, long producerIdx,
                                         size_t consumerIdx) {
     if (!ctx.order || producerIdx < 0) return false;
+    if (consumerIdx >= ctx.order->size()) return false;
     for (size_t i = static_cast<size_t>(producerIdx) + 1; i < consumerIdx; ++i) {
         LogicalInstruction* mid = (*ctx.order)[i];
         for (const auto& d : mid->dests) {
@@ -187,7 +202,27 @@ static inline bool isExclusiveSingleUse(const PatternMatcher::MatchContext& ctx,
             if (s == reg) return false;  // read by an instruction other than the consumer
         }
     }
-    return true;
+    // Does the consumer overwrite `reg` itself (in-place self-op)?
+    bool consumerRewritesReg = false;
+    for (const auto& d : (*ctx.order)[consumerIdx]->dests) {
+        if (d == reg) {
+            consumerRewritesReg = true;
+            break;
+        }
+    }
+    if (consumerRewritesReg) return true;  // in-place: later reads see the new value
+    // Non-in-place: the producer value is still live after the consumer, so `reg` must
+    // be dead downstream (not read before being reassigned) for the producer to go.
+    for (size_t i = consumerIdx + 1; i < ctx.order->size(); ++i) {
+        LogicalInstruction* post = (*ctx.order)[i];
+        for (const auto& s : post->srcs) {
+            if (s == reg) return false;  // still read downstream -> producer is live
+        }
+        for (const auto& d : post->dests) {
+            if (d == reg) return true;  // reassigned before any read -> dead here, safe
+        }
+    }
+    return true;  // never touched again -> safe
 }
 
 )";

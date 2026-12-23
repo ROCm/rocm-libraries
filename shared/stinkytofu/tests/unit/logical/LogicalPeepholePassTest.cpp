@@ -208,6 +208,67 @@ TEST_F(LogicalPeepholePassTest, AddFMAFusion) {
     EXPECT_GT(countAfter, 0) << "IR should not be empty after pass";
 }
 
+// gfx1250 logical-IR migration (P2a-B): HasOneUse lowers to isExclusiveSingleUse, which
+// now distinguishes in-place from non-in-place consumers. MovPropagation is non-in-place
+// (it rewrites a DIFFERENT register and removes the mov), so its producer may be deleted
+// only when the mov result is dead after the consumer. These run the default pass (empty
+// allowlist => every pattern, incl. MovPropagation); the production pipeline never runs
+// them (it wires only the 4 in-place ActivationFaithful* patterns), so A/B is unaffected.
+
+// A later read of the mov result must stop MovPropagation from deleting the producer:
+// removing the mov would drop the definition the trailing read still needs.
+TEST_F(LogicalPeepholePassTest, MovPropagationKeepsProducerWhenResultReadLater) {
+    StinkyRegister v3 = vgpr(3);
+    StinkyRegister v5 = vgpr(5);
+    StinkyRegister v7 = vgpr(7);
+    StinkyRegister v8 = vgpr(8);
+    StinkyRegister v9 = vgpr(9);
+    StinkyRegister v12 = vgpr(12);
+
+    // producer:  v5 = v_mov_b32 v3
+    bb->appendIR(static_cast<IRBase*>(VMovB32(v5, v3)));
+    // consumer:  v9 = v_add_f32 v7, v5   (MovPropagation_F32_Add candidate; v5 is src1)
+    bb->appendIR(static_cast<IRBase*>(VAddF32(v9, v7, v5, std::nullopt, std::nullopt, "")));
+    // later read of v5 (as src0, so this add is not itself a MovProp candidate on v5):
+    //            v12 = v_add_f32 v5, v8
+    bb->appendIR(static_cast<IRBase*>(VAddF32(v12, v5, v8, std::nullopt, std::nullopt, "")));
+
+    runPass();
+
+    size_t count = 0;
+    for (auto& ir : *bb) {
+        (void)ir;
+        ++count;
+    }
+    EXPECT_EQ(count, 3u)
+        << "MovPropagation must not remove a producer whose result is read downstream";
+}
+
+// With no later use, MovPropagation is free to fire: it folds the mov source into the
+// consumer and removes the producer. Positive control: the downstream guard above does
+// not over-block the legitimate, safe case.
+TEST_F(LogicalPeepholePassTest, MovPropagationRemovesProducerWhenResultDeadAfter) {
+    StinkyRegister v3 = vgpr(3);
+    StinkyRegister v5 = vgpr(5);
+    StinkyRegister v7 = vgpr(7);
+    StinkyRegister v9 = vgpr(9);
+
+    // producer:  v5 = v_mov_b32 v3
+    bb->appendIR(static_cast<IRBase*>(VMovB32(v5, v3)));
+    // consumer:  v9 = v_add_f32 v7, v5   (no later use of v5)
+    bb->appendIR(static_cast<IRBase*>(VAddF32(v9, v7, v5, std::nullopt, std::nullopt, "")));
+
+    runPass();
+
+    size_t count = 0;
+    for (auto& ir : *bb) {
+        (void)ir;
+        ++count;
+    }
+    EXPECT_EQ(count, 1u)
+        << "MovPropagation should remove the dead mov and fold its source into the consumer";
+}
+
 // gfx1250 logical-IR (stage-2): rewriteExpCoeffToHex. Activation.getExpModule emits
 // the exp log2e coefficient in two shapes; the pass (convertExpCoeffToHex=true) must
 // rewrite each flagged v_exp's coefficient to the type-correct getMagic() hex. These
