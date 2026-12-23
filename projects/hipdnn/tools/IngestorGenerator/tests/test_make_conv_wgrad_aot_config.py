@@ -72,7 +72,7 @@ def _kdps() -> list:
     paths = [
         p
         for p in sorted((_BUNDLE / "artifacts").glob("*.kdp.json"))
-        if not _is_helper_pack(p) and not tool.is_supplementary_pack(p.name)
+        if not tool.is_supplementary_pack(p.name) and not _is_helper_pack(p)
     ]
     if not paths:
         pytest.skip(
@@ -574,10 +574,13 @@ def test_the_16bit_atomic_predicate_marks_single_stage_split_k_only():
         ("gfx950_conv_wgrad_aot_ig_fp16.kdp.json", True),
         ("gfx950_conv_wgrad_aot_fx_bf16.kdp.json", True),
         ("gfx950_conv_wgrad_aot_c2b_fp16.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_nchw_native_fp16.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_nchw_native_stemts_bf16.kdp.json", True),
         ("gfx950_conv_wgrad_aot_fp16_direct.kdp.json", False),
         ("gfx950_conv_wgrad_aot_bf16_implicit.kdp.json", False),
         ("gfx950_conv_wgrad_aot_c2b_fp32.kdp.json", False),
         ("gfx950_conv_wgrad_aot_ig_fp16.kdp", False),
+        ("gfx950_conv_wgrad_aot_nchw_native_fp32.kdp.json", False),
         ("gfx950_conv_wgrad_aot_fp16_implicit_wsst.json", False),
     ],
 )

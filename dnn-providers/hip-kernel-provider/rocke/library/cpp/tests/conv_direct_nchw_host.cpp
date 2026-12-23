@@ -28,6 +28,8 @@
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_nchw_patch.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
+#include "rocke/instance_conv_nchw_phase.h"
+#include "rocke/instance_conv_nchw_stem_wgrad.h"
 
 #define ERR_CAP 1024
 
@@ -38,7 +40,7 @@
 #if INTPTR_MAX == INT64_MAX
 static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 128 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_dgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
-static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 168 && ROCKE_ABI_VERSION >= 22,
+static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 176 && ROCKE_ABI_VERSION >= 37,
               "rocke_direct_nchw_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
                   && sizeof(rocke_direct_nchw_dw_dgrad_spec_t) == 104
@@ -46,6 +48,12 @@ static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
               "a native-NCHW depthwise spec changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_patch_spec_t) == 104 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_patch_spec_t changed size: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_nchw_subsample_spec_t) == 16 && sizeof(rocke_nchw_scatter_spec_t) == 16
+                  && ROCKE_ABI_VERSION >= 37,
+              "a native-NCHW phase helper spec changed size: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_nchw_stem_phase_split_spec_t) == 24
+                  && sizeof(rocke_nchw_stem_gather_spec_t) == 24 && ROCKE_ABI_VERSION >= 37,
+              "a native-NCHW stem helper spec changed size: bump ROCKE_ABI_VERSION");
 /* v35 appended w_kcyx / dot2 / mfma into tail padding, which sizeof cannot see. */
 static_assert(offsetof(rocke_direct_nchw_fwd_spec_t, w_kcyx) == 178
                   && offsetof(rocke_direct_nchw_dgrad_spec_t, w_kcyx) == 121
@@ -1010,9 +1018,172 @@ static void test_validators(void)
     }
 }
 
+static void check_name(const char* what, rocke_status_t st, const char* got, const char* want)
+{
+    if(st != ROCKE_OK || strcmp(got, want) != 0)
+    {
+        fprintf(stderr, "FAIL %s: name '%s' (status %d), want '%s'\n", what, got, (int)st, want);
+        ++g_failures;
+    }
+}
+
+/* The row-pipelined (pp) wgrad mode and the polyphase stem and phase helpers:
+ * names and refusals as Python's kernel_name / is_valid_direct_nchw_wgrad_spec
+ * give them. */
+static void test_pp_and_stem(void)
+{
+    char why[ERR_CAP];
+    char name[512];
+    rocke_direct_nchw_wgrad_spec_t pp = rocke_direct_nchw_wgrad_spec_default();
+    set_problem(&pp.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 1);
+    pp.pp = true;
+    pp.tile_h = 0;
+    check_reason(
+        "pp", rocke_direct_nchw_wgrad_is_valid_spec(&pp, "gfx950", why, sizeof why), why, NULL);
+    check_name("pp",
+               rocke_direct_nchw_wgrad_kernel_name(&pp, name, sizeof name),
+               name,
+               "conv_direct_nchw_wgrad_f3x3s1p1_t64x64_s0x32_w2x2x1_g4_p8_pp2h");
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.pp_pong = false;
+        s.pp_depth = 3;
+        check_name("pp3",
+                   rocke_direct_nchw_wgrad_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_direct_nchw_wgrad_f3x3s1p1_t64x64_s0x32_w2x2x1_g4_p8_pp3");
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.problem.cpg = 63;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: C must be even (packed 16-bit dW atomics)");
+    }
+    {
+        /* Two-stage adds one f32 per tap, unpaired: odd C is served. */
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.problem.cpg = 63;
+        s.two_stage = true;
+        s.tile_m = 32;
+        s.waves_m = 1;
+        check_reason("pp two_stage odd C",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.pp_depth = 9;
+        s.pp_pong = false;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp_depth must be <= 8");
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.tile_h = 4;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: tile_h must be 0 or a multiple of 12");
+    }
+    { /* PP_IGNORED_KNOBS: each non-default ignored knob is refused by name */
+        const struct
+        {
+            const char* knob;
+            void (*set)(rocke_direct_nchw_wgrad_spec_t*);
+        } ignored[] = {
+            {"stage_group", [](rocke_direct_nchw_wgrad_spec_t* s) { s->stage_group = 8; }},
+            {"lds_pad", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_pad = 0; }},
+            {"waves_per_eu", [](rocke_direct_nchw_wgrad_spec_t* s) { s->waves_per_eu = 2; }},
+            {"mfma_order", [](rocke_direct_nchw_wgrad_spec_t* s) { s->mfma_order = "col"; }},
+            {"prefetch", [](rocke_direct_nchw_wgrad_spec_t* s) { s->prefetch = false; }},
+            {"xcd_remap", [](rocke_direct_nchw_wgrad_spec_t* s) { s->xcd_remap = false; }},
+            {"epilogue", [](rocke_direct_nchw_wgrad_spec_t* s) { s->epilogue = "direct"; }},
+            {"kmap", [](rocke_direct_nchw_wgrad_spec_t* s) { s->kmap = "col"; }},
+            {"lds_wpad", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_wpad = 4; }},
+            {"lds_buffers", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_buffers = 2; }},
+        };
+        for(const auto& k : ignored)
+        {
+            rocke_direct_nchw_wgrad_spec_t s = pp;
+            k.set(&s);
+            char want[96];
+            snprintf(want, sizeof want, "pp: ignores %s (leave it at the default)", k.knob);
+            check_reason("pp ignored knob",
+                         rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                         why,
+                         want);
+        }
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.waves_t = 3;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: waves_t and y_groups must be 1");
+    }
+    {
+        rocke_nchw_stem_phase_split_spec_t s = rocke_nchw_stem_phase_split_spec_default();
+        check_name("phase_split",
+                   rocke_nchw_stem_phase_split_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_phase_split");
+        s.dtype = "bf16";
+        s.factor = 4;
+        check_name("phase_split",
+                   rocke_nchw_stem_phase_split_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_phase_split_f4_bf16");
+    }
+    {
+        rocke_nchw_subsample_spec_t s = rocke_nchw_subsample_spec_default();
+        check_name("subsample",
+                   rocke_nchw_subsample_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_subsample2");
+        s.dtype = "bf16";
+        check_name("subsample",
+                   rocke_nchw_subsample_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_subsample2_bf16");
+    }
+    {
+        rocke_nchw_scatter_spec_t s = rocke_nchw_scatter_spec_default();
+        check_name("scatter",
+                   rocke_nchw_scatter_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_scatter2");
+        s.dtype = "bf16";
+        check_name("scatter",
+                   rocke_nchw_scatter_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_scatter2_bf16");
+    }
+    {
+        rocke_nchw_stem_gather_spec_t s = rocke_nchw_stem_gather_spec_default();
+        check_name("gather",
+                   rocke_nchw_stem_gather_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_wgrad_gather_r7p3");
+        s.R = 3;
+        s.P = 1;
+        s.dtype = "bf16";
+        check_name("gather",
+                   rocke_nchw_stem_gather_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_wgrad_gather_r3p1_bf16");
+    }
+}
+
 int main(void)
 {
     test_validators();
+    test_pp_and_stem();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d failure(s)\n", g_failures);

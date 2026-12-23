@@ -38,6 +38,7 @@ _HARNESS = _TOOLS / "nchw_native_harness.py"
 _CPP = {
     "fwd": _TOOLS / "nchw_native_harness.cpp",
     "dgrad": _TOOLS / "nchw_native_dgrad_harness.cpp",
+    "wgrad": _TOOLS / "nchw_native_harness.cpp",
 }
 _SPLIT_UDD = {
     ("gfx950", "fwd"): "gfx950_conv_fwd_aot_split_c.udd.json",
@@ -50,7 +51,33 @@ _LABELS = {
     ("gfx950", "dgrad"): "dgrad_labels.txt",
     ("gfx942", "fwd"): "gfx942_fwd_labels.txt",
     ("gfx942", "dgrad"): "gfx942_dgrad_labels.txt",
+    ("gfx950", "wgrad"): "wgrad_labels.txt",
 }
+#: The wgrad packs (recipe -> UDD) and the catalogs the label list regenerates: the
+#: depthwise / patch fold pack and the two-stage packs
+#: of the plain, pw:, pwf: and stem: entries, per dtype (--wgrad-two-stage leaves the
+#: listed labels no single-launch split-1 entry).
+_WGRAD_UDD = {
+    "fold": "gfx950_conv_wgrad_aot_nchw_fold.udd.json",
+    "ts": "gfx950_conv_wgrad_aot_nchw_ts.udd.json",
+    "pwts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
+    "pwfts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
+    "stemts": "gfx950_conv_wgrad_aot_nchw_stem_ts.udd.json",
+}
+_KDPS = {"fwd": 4, "dgrad": 4, "wgrad": 10}
+
+
+def _tool_args(arch, direction, bundle):
+    """The catalog tool's per-direction arguments (as the bundle's catalogs were made)."""
+    if direction != "wgrad":
+        return ["--split-c-udd", str(bundle / _SPLIT_UDD[arch, direction])]
+    args = ["--wgrad-two-stage", "--ordinal-field", "q_tiles"]
+    args += ["--single-udd", str(bundle / "gfx950_conv_wgrad_aot_nchw_single.udd.json")]
+    for recipe, udd in _WGRAD_UDD.items():
+        args += ["--recipe-udd", f"{recipe}={bundle / udd}"]
+    return args
+
+
 _MIN_PAIRS = 1000
 
 
@@ -77,6 +104,14 @@ def _graph(direction, out_w=16):
             "parameters": params,
         }
         tensors = [_tensor(1, image), _tensor(2, w), _tensor(3, out)]
+    elif direction == "wgrad":
+        node = {
+            "type": "ConvolutionWrwAttributes",
+            "inputs": {"dy_tensor_uid": 1, "x_tensor_uid": 2},
+            "outputs": {"dw_tensor_uid": 3},
+            "parameters": params,
+        }
+        tensors = [_tensor(1, out), _tensor(2, image), _tensor(3, w)]
     else:
         node = {
             "type": "ConvolutionBwdAttributes",
@@ -119,8 +154,12 @@ def _run(*argv):
     )
 
 
-@pytest.mark.parametrize("arch", ["gfx950", "gfx942"])
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+# Native wgrad is packaged for gfx950 only.
+@pytest.mark.parametrize(
+    "arch, direction",
+    [(a, d) for a in ("gfx950", "gfx942") for d in ("fwd", "dgrad")]
+    + [("gfx950", "wgrad")],
+)
 def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     arch, direction, compiler, work, capsys
 ):
@@ -144,14 +183,13 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
             "--labels",
             str(_FIXTURES / _LABELS[arch, direction]),
             "--mirror",
-            "--split-c-udd",
-            str(bundle / _SPLIT_UDD[arch, direction]),
+            *_tool_args(arch, direction, bundle),
         ]
     )
     assert status == 0
     capsys.readouterr()
     kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
-    assert len(kdps) == 4
+    assert len(kdps) == _KDPS[direction]
     # One small graph under the same file name in two directories (both keep their
     # records), plus one whose output dims do not match the convolution (dropped).
     graph_dirs = [bundle.parent / "graphs_a", bundle.parent / "graphs_b"]
@@ -198,7 +236,7 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     assert f"python-accepted {accepted} mismatches 0" in compared.stdout
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_a_malformed_case_line_is_an_error(direction, compiler, work):
     binary = work / f"harness_malformed_{direction}"
     build = _run(

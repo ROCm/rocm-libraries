@@ -514,11 +514,13 @@ SHARDINGS = ("dtype", "pipeline")
 #: Packs the gfx950 bundle ships beside the ones this tool writes from the catalog:
 #: the bf16/fp16 ws-store two-stage twins (``*_implicit_wsst``), the extra direct
 #: (``*_fx_*``) and implicit-GEMM (``*_ig_*``) kernels, and the label-carried direct
-#: kernels of ``make_conv_wgrad_label_kdp.py`` (``*_c2b_*``). They are not in the
-#: instance lists, so the catalog round trip, the catalog count and the test vectors
-#: leave them out; :func:`is_supplementary_pack` names them.
+#: kernels of ``make_conv_wgrad_label_kdp.py`` (``*_c2b_*``), and the native NCHW
+#: packs of ``make_conv_nchw_native_kdp.py`` (``*_nchw_native[_<recipe>]_*``). They are
+#: not in the instance lists, so the catalog round trip, the catalog count and the test
+#: vectors leave them out; :func:`is_supplementary_pack` names them.
 SUPPLEMENTARY_PACK_PATTERN = re.compile(
-    r"_(?:(?:fp16|bf16)_implicit_wsst|(?:fx|ig|c2b)_(?:fp16|bf16))\.kdp\.json$"
+    r"_(?:(?:fp16|bf16)_implicit_wsst|(?:fx|ig|c2b)_(?:fp16|bf16)"
+    r"|nchw_native(?:_[a-z]+)?_(?:fp16|bf16))\.kdp\.json$"
 )
 
 
