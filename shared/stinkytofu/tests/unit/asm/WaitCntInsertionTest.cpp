@@ -403,6 +403,93 @@ TEST_F(WaitCntInsertionTest, WmmaRunGetsOneMergedWait) {
     }
 }
 
+// When a basic block starts directly with a WMMA run (after any PHIs), keep the
+// first WMMA in its own group and only merge waits starting from the second WMMA.
+TEST_F(WaitCntInsertionTest, WmmaRunAtBlockStartKeepsFirstWmmaSeparate) {
+    const std::string ir = R"(
+st.func @t() {
+^entry:
+  v[0:3] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[8:11] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[16:19] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[24:27] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  Successors: ^body
+^body:
+  a[10:17] = "st.v_wmma_f32_16x16x32_bf16"(v[0:7], v[100:107], a[10:17]) { issueCycles = 1, latencyCycles = 8 }
+  a[20:27] = "st.v_wmma_f32_16x16x32_bf16"(v[8:15], v[100:107], a[20:27]) { issueCycles = 1, latencyCycles = 8 }
+  a[30:37] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[100:107], a[30:37]) { issueCycles = 1, latencyCycles = 8 }
+  a[40:47] = "st.v_wmma_f32_16x16x32_bf16"(v[24:31], v[100:107], a[40:47]) { issueCycles = 1, latencyCycles = 8 }
+}
+)";
+    StinkyIRConverter converter(getArch());
+    auto* func = parseIR(ir, converter);
+    ASSERT_NE(func, nullptr);
+    WaitCntInsertionOptions options;
+    options.mergeWaitsInWmmaRuns = true;
+    runInsertionPass(*func, options);
+
+    auto it = func->begin();
+    ++it;  // ^body
+    BasicBlock& body = *it;
+    auto waitcnts = getAllWaitCnts(body);
+    ASSERT_EQ(waitcnts.size(), 2);
+
+    StinkyInstruction* w0 = findNthInst(body, GFX::v_wmma_f32_16x16x32_bf16, 0);
+    StinkyInstruction* w1 = findNthInst(body, GFX::v_wmma_f32_16x16x32_bf16, 1);
+    ASSERT_NE(w0, nullptr);
+    ASSERT_NE(w1, nullptr);
+    EXPECT_EQ(waitcnts[0].position, getInstructionPosition(body, w0) - 1);
+    EXPECT_EQ(waitcnts[0].waitData->dlcnt, 3);
+    EXPECT_EQ(waitcnts[1].position, getInstructionPosition(body, w1) - 1);
+    EXPECT_EQ(waitcnts[1].waitData->dlcnt, 0);
+}
+
+// A loop header is a block whose first real instruction is a GFX::LABEL. The label
+// must not count as the block's first instruction: the WMMA after it is still the
+// leading WMMA and keeps its own, looser wait.
+TEST_F(WaitCntInsertionTest, WmmaRunAfterLabelKeepsFirstWmmaSeparate) {
+    const std::string ir = R"(
+st.func @t() {
+^entry:
+  v[0:3] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[8:11] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[16:19] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  v[24:27] = "st.ds_load_b128"(v200) { issueCycles = 1, latencyCycles = 56 }
+  Successors: ^body
+^body:
+  loop_head:
+  a[10:17] = "st.v_wmma_f32_16x16x32_bf16"(v[0:7], v[100:107], a[10:17]) { issueCycles = 1, latencyCycles = 8 }
+  a[20:27] = "st.v_wmma_f32_16x16x32_bf16"(v[8:15], v[100:107], a[20:27]) { issueCycles = 1, latencyCycles = 8 }
+  a[30:37] = "st.v_wmma_f32_16x16x32_bf16"(v[16:23], v[100:107], a[30:37]) { issueCycles = 1, latencyCycles = 8 }
+  a[40:47] = "st.v_wmma_f32_16x16x32_bf16"(v[24:31], v[100:107], a[40:47]) { issueCycles = 1, latencyCycles = 8 }
+}
+)";
+    StinkyIRConverter converter(getArch());
+    auto* func = parseIR(ir, converter);
+    ASSERT_NE(func, nullptr);
+    WaitCntInsertionOptions options;
+    options.mergeWaitsInWmmaRuns = true;
+    runInsertionPass(*func, options);
+
+    auto it = func->begin();
+    ++it;  // ^body
+    BasicBlock& body = *it;
+    auto* first = dyn_cast<StinkyInstruction>(&*body.begin());
+    ASSERT_NE(first, nullptr);
+    ASSERT_EQ(first->getUnifiedOpcode(), GFX::LABEL) << "the loop header must carry a LABEL";
+    auto waitcnts = getAllWaitCnts(body);
+    ASSERT_EQ(waitcnts.size(), 2);
+
+    StinkyInstruction* w0 = findNthInst(body, GFX::v_wmma_f32_16x16x32_bf16, 0);
+    StinkyInstruction* w1 = findNthInst(body, GFX::v_wmma_f32_16x16x32_bf16, 1);
+    ASSERT_NE(w0, nullptr);
+    ASSERT_NE(w1, nullptr);
+    EXPECT_EQ(waitcnts[0].position, getInstructionPosition(body, w0) - 1);
+    EXPECT_EQ(waitcnts[0].waitData->dlcnt, 3);
+    EXPECT_EQ(waitcnts[1].position, getInstructionPosition(body, w1) - 1);
+    EXPECT_EQ(waitcnts[1].waitData->dlcnt, 0);
+}
+
 TEST_F(WaitCntInsertionTest, WaitCountIsCappedAtMaxInFlightMinusOne) {
     std::string irString = R"(
 st.func @test_wait_count_cap() {

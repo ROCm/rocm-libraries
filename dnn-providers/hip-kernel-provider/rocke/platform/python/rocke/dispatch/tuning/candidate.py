@@ -15,7 +15,7 @@ search of the space). ``support`` and
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields as dataclass_fields, is_dataclass, replace
 from functools import lru_cache
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
@@ -27,9 +27,21 @@ from ..core import (
     opt_in_probe,
     selector_matches,
 )
+from .axes import value_type_key
 from .identity import key_of
 from .space import KnobSpace, Verdict
 from .walk import current_sweep_level
+
+
+def _request_type_key(req: Any) -> Any:
+    """Type signature covering every request field plus ``tuning_knobs``."""
+    if is_dataclass(req):
+        return tuple(
+            (f.name, value_type_key(getattr(req, f.name)))
+            for f in dataclass_fields(req)
+        )
+    knobs = getattr(req, "tuning_knobs", ())
+    return (type(req), tuple((k, value_type_key(v)) for k, v in knobs))
 
 
 def explicitly_pinned(req, algorithm: str, spec_id: str) -> bool:
@@ -185,14 +197,17 @@ def make_tuned_candidate(
         return opt_in_probe(req, candidate), "ok"
 
     @lru_cache(maxsize=32)
-    def resolve_base(req):
+    def _resolve_base_typed(req, _type_key):
         try:
             return base(req), "ok"
         except ValueError as e:
             return None, str(e)
 
+    def resolve_base(req):
+        return _resolve_base_typed(req, _request_type_key(req))
+
     @lru_cache(maxsize=32)
-    def resolve(req) -> Verdict:
+    def _resolve_typed(req, _type_key) -> Verdict:
         b, why = resolve_base(req)
         if b is None:
             return None, why
@@ -202,6 +217,12 @@ def make_tuned_candidate(
             canonicalize=lambda knobs: space.canonicalize(b, knobs),
             find=lambda wanted: space.find(b, wanted),
         )
+
+    def resolve(req) -> Verdict:
+        # Python treats 4 == 4.0 and 1 == True as equal cache keys; include
+        # request and tuning_knobs value types so a cached valid pin cannot
+        # bypass type refusal for an equal-valued malformed pin (or poison it).
+        return _resolve_typed(req, _request_type_key(req))
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
         errors = request_errors(req)

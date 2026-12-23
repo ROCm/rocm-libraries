@@ -88,7 +88,7 @@ private:
     ConvFwdParams _params;
     mutable std::mutex _algorithmMutex;
     mutable std::optional<miopenConvFwdAlgorithm_t> _algorithm;
-    mutable size_t _workspaceSize = 0;
+    size_t _workspaceSize = 0;
     HipdnnMiopenSettings _executionSettings;
 };
 

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,20 +20,23 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpaRagged.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RaggedFloatTensor.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/SdpaRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
 
-// Runs CpuFpReferenceSdpaRagged on the variant-pack host buffers. Every ragged operand is a
-// ShallowRaggedTensor view, so the reference addresses the data through its offset table and, when
-// the node has seq_len_q/kv, through those per-batch lengths.
-template <typename QDataType, typename KDataType, typename VDataType, typename ODataType>
+// Runs CpuFpReferenceSdpaRagged on the variant-pack host buffers, in float. The Q/K/V/O data types
+// are read at run time: each ragged operand is a RaggedFloatTensor, a float view with the
+// operand's own origins, lengths and strides (an operand already stored as FLOAT is used in
+// place), so the reference addresses the data through its offset table and, when the node has
+// seq_len_q/kv, through those per-batch lengths. O is stored back in its own type.
 class SdpaRaggedFwdPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -53,17 +57,37 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto seqLenQ = bindLengths(_params.seqLenQTensor, variantPack);
-        const auto seqLenKv = bindLengths(_params.seqLenKvTensor, variantPack);
+        const auto seqLenQ = bindLengths(_params.seqLenQTensor,
+                                         _params.cuSeqLenQTensor,
+                                         _params.qTensor.dims.at(0),
+                                         _params.qTensor.dims.at(2),
+                                         variantPack);
+        const auto seqLenKv = bindLengths(_params.seqLenKvTensor,
+                                          _params.cuSeqLenKvTensor,
+                                          _params.kTensor.dims.at(0),
+                                          _params.kTensor.dims.at(2),
+                                          variantPack);
 
-        auto qTensor = bindRagged<QDataType>(
-            _params.qTensor, _params.raggedOffsetQTensor, seqLenQ, variantPack);
-        auto kTensor = bindRagged<KDataType>(
-            _params.kTensor, _params.raggedOffsetKTensor, seqLenKv, variantPack);
-        auto vTensor = bindRagged<VDataType>(
-            _params.vTensor, _params.raggedOffsetVTensor, seqLenKv, variantPack);
-        auto oTensor = bindRagged<ODataType>(
-            _params.oTensor, _params.raggedOffsetOTensor, seqLenQ, variantPack);
+        auto qTensor
+            = RaggedFloatTensor::load(_params.qTensor,
+                                      variantPack.at(_params.qTensor.uid),
+                                      bindOffsets(_params.raggedOffsetQTensor, variantPack),
+                                      seqLenQ);
+        auto kTensor
+            = RaggedFloatTensor::load(_params.kTensor,
+                                      variantPack.at(_params.kTensor.uid),
+                                      bindOffsets(_params.raggedOffsetKTensor, variantPack),
+                                      seqLenKv);
+        auto vTensor
+            = RaggedFloatTensor::load(_params.vTensor,
+                                      variantPack.at(_params.vTensor.uid),
+                                      bindOffsets(_params.raggedOffsetVTensor, variantPack),
+                                      seqLenKv);
+        auto oTensor
+            = RaggedFloatTensor::output(_params.oTensor,
+                                        variantPack.at(_params.oTensor.uid),
+                                        bindOffsets(_params.raggedOffsetOTensor, variantPack),
+                                        seqLenQ);
 
         // A ragged LSE is ragged on its own offset table, with Q's lengths. A dense LSE is a
         // plain view.
@@ -106,19 +130,21 @@ public:
             attnScale = readHostFloatOperand(*_params.scaleTensor, variantPack, "SDPA scale");
         }
 
-        utilities::CpuFpReferenceSdpaRagged::
-            forward<QDataType, KDataType, VDataType, ODataType, float>(qTensor,
-                                                                       kTensor,
-                                                                       vTensor,
-                                                                       oTensor,
-                                                                       attnScale,
-                                                                       _params.leftBound,
-                                                                       _params.rightBound,
-                                                                       _params.topLeftAlignment,
-                                                                       lseTensor,
-                                                                       descaleQ.get(),
-                                                                       descaleK.get(),
-                                                                       descaleV.get());
+        utilities::CpuFpReferenceSdpaRagged::forward<float, float, float, float, float>(
+            qTensor.tensor(),
+            kTensor.tensor(),
+            vTensor.tensor(),
+            oTensor.tensor(),
+            attnScale,
+            _params.leftBound,
+            _params.rightBound,
+            _params.topLeftAlignment,
+            lseTensor,
+            descaleQ.get(),
+            descaleK.get(),
+            descaleV.get());
+
+        oTensor.store(_params.oTensor, variantPack.at(_params.oTensor.uid));
     }
 
 private:
@@ -132,11 +158,21 @@ private:
             variantPack.at(raggedOffset.uid), raggedOffset.dims, raggedOffset.strides);
     }
 
-    // The INT32 seq_len aux viewed in place; null when the node has none.
+    // The INT32 seq_len aux viewed in place, or derived from cu_seq_len ([B+1, 1, 1, 1] stride 1)
+    // as clamp(cu[b + 1] - cu[b], 0, maxSeq); null when the node has neither.
     static std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> bindLengths(
         const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& seqLen,
+        const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& cuSeqLen,
+        int64_t batch,
+        int64_t maxSeq,
         const std::unordered_map<int64_t, void*>& variantPack)
     {
+        if(cuSeqLen.has_value())
+        {
+            const auto cuTensor
+                = createShallowTensor<int32_t>(*cuSeqLen, variantPack.at(cuSeqLen->uid));
+            return utilities::materializeCumulativeSeqLenTensor(*cuTensor, batch, maxSeq);
+        }
         if(!seqLen.has_value())
         {
             return nullptr;
@@ -145,45 +181,16 @@ private:
             variantPack.at(seqLen->uid), seqLen->dims, seqLen->strides);
     }
 
-    // Views a ragged primary through its ragged_offset aux, scaled by the primary's
-    // ragged_offset_multiplier, and bounded by its per-batch lengths (null: from the offsets).
-    template <typename T>
-    static hipdnn_data_sdk::utilities::ShallowRaggedTensor<T>
-        bindRagged(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor,
-                   const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& raggedOffset,
-                   const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& lengths,
-                   const std::unordered_map<int64_t, void*>& variantPack)
-    {
-        return hipdnn_data_sdk::utilities::ShallowRaggedTensor<T>(
-            variantPack.at(tensor.uid),
-            tensor.dims,
-            tensor.strides,
-            hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS,
-            bindOffsets(raggedOffset, variantPack),
-            std::nullopt,
-            tensor.ragged_offset_multiplier,
-            lengths);
-    }
-
     RaggedSdpaFwdParams _params;
 };
 
-// Applicability is isSupportedRaggedSdpaFwdNode, which GpuSdpaRaggedFwdPlanBuilder shares, plus
-// this builder's Q/K/V/O data types. Unlike the dense SdpaFwdPlanBuilder, an additive attn_mask is
-// rejected and Q/K/V descales are optional. CpuReferenceGraphExecutor::buildSignatureKey picks
-// dense vs ragged.
-template <hipdnn_flatbuffers_sdk::data_objects::DataType QDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType KDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType VDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ODataTypeEnum>
+// Applicability is the shared data-type rule (reference_rules::acceptsSdpaRaggedFwd) plus
+// isSupportedRaggedSdpaFwdNode, which GpuSdpaRaggedFwdPlanBuilder shares. Unlike the dense
+// SdpaFwdPlanBuilder, an additive attn_mask is rejected and Q/K/V descales are optional. The
+// executor picks dense vs ragged (OperationSignatureKey::variant) from hasRaggedSdpaPrimary.
 class SdpaRaggedFwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using QDataType = utilities::DataTypeToNative<QDataTypeEnum>;
-    using KDataType = utilities::DataTypeToNative<KDataTypeEnum>;
-    using VDataType = utilities::DataTypeToNative<VDataTypeEnum>;
-    using ODataType = utilities::DataTypeToNative<ODataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
@@ -191,16 +198,15 @@ public:
             tensorMap) const override
     {
         const auto* nodeAttributes = node.attributes_as_SdpaAttributes();
-        if(nodeAttributes == nullptr || !isSupportedRaggedSdpaFwdNode(*nodeAttributes, tensorMap))
+        if(nodeAttributes == nullptr
+           || !utilities::reference_rules::sdpaFwdTensorsPresent(*nodeAttributes, tensorMap)
+           || !utilities::reference_rules::acceptsSdpaRaggedFwd(
+               utilities::reference_rules::sdpaFwdDataTypes(node, tensorMap)))
         {
             return false;
         }
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->q_tensor_uid(), QDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->k_tensor_uid(), KDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->v_tensor_uid(), VDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->o_tensor_uid(), ODataTypeEnum);
-        return true;
+        return isSupportedRaggedSdpaFwdNode(*nodeAttributes, tensorMap);
     }
 
     // The reference checks that O (and a ragged LSE) has Q's per-batch lengths and V has K's.
@@ -217,9 +223,8 @@ public:
         auto [leftBound, rightBound, isTopLeft]
             = extractDiagonalBandParams(*nodeAttributes, "SdpaRaggedFwdPlan");
 
-        return std::make_unique<SdpaRaggedFwdPlan<QDataType, KDataType, VDataType, ODataType>>(
-            RaggedSdpaFwdParams(
-                *nodeAttributes, graph.getTensorMap(), leftBound, rightBound, isTopLeft));
+        return std::make_unique<SdpaRaggedFwdPlan>(RaggedSdpaFwdParams(
+            *nodeAttributes, graph.getTensorMap(), leftBound, rightBound, isTopLeft));
     }
 };
 

@@ -5,6 +5,7 @@
 #include "asm/AsmKernelPath.hpp"
 #include "asm_fmha_v3_bwd_configs.hpp"
 #include "core/Utils.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "plans/SdpaBwdPlan.hpp"
 #include "plans/SdpaKernelUtils.hpp"
 #include "plans/SdpaPlanUtils.hpp"
@@ -328,8 +329,8 @@ bool wouldBwdDimsFitKernargFields(const hipdnn_flatbuffers_sdk::data_objects::Te
 // Declines all but a batch-mode graph, the only mode the engine serves: it passes no
 // sequence offsets to the kernels and sizes the stats, D and dq_acc buffers
 // from B x S_q. Group mode (Q ragged; getBatchMode) would also need the total
-// sequence lengths, which the backward graph does not carry. In batch mode no
-// tensor may be ragged.
+// sequence lengths (max_total_seq_len_q/kv), which this engine does not read yet.
+// In batch mode no tensor may be ragged.
 Rejection checkBatchModeGraph(const plan_utils::TensorMap& tensorMap,
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& q)
 {
@@ -942,6 +943,19 @@ static Rejection checkBwdUnsupportedFeatures(
     HIP_KERNEL_REJECT_IF(attrs.dropout_scale_inv_tensor_uid(),
                          "dropout_scale_inv tensor not supported");
     HIP_KERNEL_REJECT_IF(attrs.dbias_tensor_uid(), "dbias tensor not supported");
+    // sink_token without dsink_token is served: dQ/dK/dV depend on the sink only through the
+    // forward Stats (LSE), and the kernels read the caller's sink-inclusive Stats buffer without
+    // recomputing it, so the sink tensor itself is never read.
+    HIP_KERNEL_REJECT_IF(attrs.dsink_token_tensor_uid(),
+                         "dsink_token tensor not supported (no dSink output in the kernels)");
+    HIP_KERNEL_REJECT_IF(attrs.rng_dump_tensor_uid(),
+                         "rng_dump tensor not supported (the kernels write no dropout dump)");
+    HIP_KERNEL_REJECT_IF(attrs.is_deterministic_algorithm(),
+                         "is_deterministic_algorithm must be false (the default a32 kernels "
+                         "accumulate dQ with atomic adds, so the result is not bitwise "
+                         "reproducible)");
+    // max_total_seq_len_q/kv give the physical token span of a packed (ragged) Q/K/V buffer. They
+    // only apply to ragged graphs, which checkBatchModeGraph declines, so nothing is read here.
     return std::nullopt;
 }
 
@@ -1241,6 +1255,30 @@ static Rejection
                                  + " dims with head dim " + std::to_string(match.headDim)
                                  + " (Actual: " + match.name + " " + toString(dims) + ", "
                                  + match.refName + " " + toString(refDims) + ")");
+    }
+
+    // The kernels never read the sink, but the node's operand must still be well formed: a
+    // device tensor [1, H_q, 1, 1] of FLOAT or Q's data type, the forms the frontend allows.
+    // dQ, dK and dV have head dim >= 64 here, so a sink that passes the dims check cannot
+    // share their UID.
+    if(attrs.sink_token_tensor_uid().has_value())
+    {
+        const TensorAttributes* sinkTensor = nullptr;
+        HIP_KERNEL_RETURN_IF_REJECTED(plan_utils::findRequiredTensor(
+            tensorMap, "sink_token", attrs.sink_token_tensor_uid().value(), sinkTensor));
+        HIP_KERNEL_RETURN_IF_REJECTED(
+            plan_utils::checkDeviceBufferTensor("sink_token", *sinkTensor));
+        const auto* sinkDims = sinkTensor->dims();
+        HIP_KERNEL_REJECT_IF(sinkDims->size() != 4 || sinkDims->Get(0) != 1
+                                 || sinkDims->Get(1) != numHeadsQ || sinkDims->Get(2) != 1
+                                 || sinkDims->Get(3) != 1,
+                             "sink_token tensor must be [1, H_q, 1, 1] (Actual dims: "
+                                 + toString(sinkDims) + ", H_q=" + std::to_string(numHeadsQ) + ")");
+        HIP_KERNEL_REJECT_IF(sinkTensor->data_type() != DataType::FLOAT
+                                 && sinkTensor->data_type() != qTensor->data_type(),
+                             "sink_token tensor dtype must be FLOAT or the Q dtype (Actual type: "
+                                 + std::string(EnumNameDataType(sinkTensor->data_type()))
+                                 + ", Q: " + EnumNameDataType(qTensor->data_type()) + ")");
     }
 
     // Classify the mask and build the lookup request. Contradictory mask
@@ -1690,10 +1728,13 @@ void SdpaBwdPlanBuilder::buildPlan(
     }
 
     // -------------------------------------------------------------------------
-    // 5. Load kernel modules for resolved stages (from kpack archive)
+    // 5. Load kernel modules for resolved stages (from kpack archive) on the device the
+    //    plan is built on and bound to; execute() refuses a stream from another device.
     // -------------------------------------------------------------------------
-    auto odoKernel
-        = moduleCache().getOrLoad(odoResolved.tocKey, deviceString, odoResolved.knlName.c_str());
+    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+
+    auto odoKernel = moduleCache().getOrLoad(
+        odoResolved.tocKey, deviceString, deviceOrdinal, odoResolved.knlName.c_str());
     if(!odoKernel)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1703,7 +1744,7 @@ void SdpaBwdPlanBuilder::buildPlan(
     }
 
     auto dqdkdvKernel = moduleCache().getOrLoad(
-        dqdkdvResolved.tocKey, deviceString, dqdkdvResolved.knlName.c_str());
+        dqdkdvResolved.tocKey, deviceString, deviceOrdinal, dqdkdvResolved.knlName.c_str());
     if(!dqdkdvKernel)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1716,7 +1757,7 @@ void SdpaBwdPlanBuilder::buildPlan(
     if(postResolved)
     {
         auto loaded = moduleCache().getOrLoad(
-            postResolved->tocKey, deviceString, postResolved->knlName.c_str());
+            postResolved->tocKey, deviceString, deviceOrdinal, postResolved->knlName.c_str());
         if(!loaded)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1800,8 +1841,11 @@ void SdpaBwdPlanBuilder::buildPlan(
               != hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment::BOTTOM_RIGHT;
     }
 
-    executionContext.setPlan(std::make_unique<SdpaBwdPlan>(
-        std::move(odoKernel), std::move(dqdkdvKernel), std::move(postKernel), params));
+    executionContext.setPlan(std::make_unique<SdpaBwdPlan>(std::move(odoKernel),
+                                                           std::move(dqdkdvKernel),
+                                                           std::move(postKernel),
+                                                           deviceOrdinal,
+                                                           params));
 }
 
 std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> SdpaBwdPlanBuilder::getCustomKnobs(

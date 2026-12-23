@@ -26,12 +26,13 @@ from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOB
   DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
-  BufferAtomicPkAddBF16, GlobalLoadB32, GlobalStoreB32, SLoadB128, \
+  GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
   BufferAtomicCmpswapB64, BufferStoreB16, BufferStoreB32, BufferStoreB64, BufferStoreB128, \
   DSBPermuteB32, FlatAtomicCmpswapB32, \
   SAddCU32, SAddU32, SAddU64, SAndB32, \
-  SAndB64, SAtomicDec, SAtomicInc, SBarrier, SBitcmp1B32, SBfmB32, SBfmB64, SBranch, SCBranchExecNZ, SCBranchExecZ, \
-  SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpGtU32, SCmpKGtU32, SCSelectB32, SCmpEQI32, SCmpEQU32, SCmpGtI32, SCmpLeI32, SCmpLeU32, SMinU32, SEndpgm, \
+  SAndB64, SAtomicDec, SAtomicInc, SBarrier, SBfmB32, SBfmB64, SBitcmp1B32, SBranch, \
+  SCBranchExecNZ, SCBranchExecZ, \
+  SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpGtU32, SCmpLgU32, SCmpLgU64, SCmpKGtU32, SCSelectB32, SCmpEQI32, SCmpEQU32, SCmpEQU64, SCmpGtI32, SCmpLeI32, SCmpLeU32, SMinU32, SEndpgm, \
   SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLShiftRightB64, SMovB32, SMovB64, SMulHIU32, SMulI32, \
   SNop, SOrB32, SOrB64, SOrSaveExecB32, SOrSaveExecB64, SSleep, SSubI32, SSubU32, \
   SSwapPCB64, SWaitCnt, SWaitAlu, VAShiftRightI32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, \
@@ -39,14 +40,16 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   VCmpNeU32, VCmpNeU64, VCndMaskB32, VCvtBF8toF32, VCvtF16toF32, VCvtF32toF16, VCvtF32toI32, \
   VCvtFP8toF32, VCvtI32toF32, VCvtPkBF8toF32, VCvtPkF32toBF16, VCvtPkF32toFP16, VCvtPkFP8toF32, \
   VFmaF32, VFmaF64, VFmaPKF32, VFmaMixF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
-  VLShiftRightB32, VMacF32, VMadMixF32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
+  VLShiftRightB32, VMacF32, VSubU32, VMadMixF32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
   VMulLOU32, VMulPKF16, VMulPKF32, VPackF16toB32, VReadfirstlaneB32, VRndneF32, VCvtBF16toFP32
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
-    isMxf4SubtilePath
+    isMxf4SubtilePath, lsuPublishedVgprs, plsinStoreScope
 from ..Common.DataType import DataType
 from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
+from .Subtile import SubtileModTileStore
+from .Subtile.SubtileScaleEmit import isModSlot, modTileDim, modTileDistance, modTileRequire
 from ..Component import GlobalWriteComponents
 from ..Component import Component
 from ..SolutionStructs import Solution
@@ -55,13 +58,18 @@ from ..AsmStoreState import StoreState
 from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
-  hasEpilogueSideEffects, storeRemapVectorWidth
+  hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
-# NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
-# fused-A2A methods (from .Signature) to avoid a circular import at module load time
-# (Component.py does `from .Components import *`, which re-enters this module).
+from .FusedA2ALayout import FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET, \
+  FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_RECV, FUSED_A2A_DRAIN_SEND, \
+  FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout
+from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, COPY_PACKET_DWORDS, \
+  SIGNAL_DW_ADDR, SdmaPacketEmitter
+from .SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, PEER_GROUP_BYTES, \
+  SdmaRingEmitter
 
+from copy import deepcopy
 from math import ceil, log2, gcd
 
 
@@ -89,8 +97,10 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     paired-store emitter.
     """
     # gfx950 + MI16 is not specific enough on its own: MX-fp8 subtile kernels
-    # match it too and must stay on the ds_bpermute store path.
-    if not isMxf4SubtilePath(kernel):
+    # match it too, and the ones without a fused store must stay on develop's
+    # ds_bpermute path. plsinStoreScope admits fp8 only once PLSIN is on, where
+    # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
+    if not plsinStoreScope(kernel):
         return False
     if tuple(kernel.get("ISA", ())) != (9, 5, 0):
         return False
@@ -103,6 +113,10 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
 
 def _isSerialFenceTile(kernel) -> bool:
     return kernel.get("MacroTile0") == 320 and kernel.get("MacroTile1") == 256
+
+
+def _isGfx950(kernel) -> bool:
+    return tuple(kernel.get("ISA", ())) == (9, 5, 0)
 
 
 def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
@@ -136,7 +150,6 @@ def emitFusedA2AGate(module, kw, localLabelName, amTilesSgpr=None):
 
   Pass amTilesSgpr to keep AM_tiles live for the caller (the handshake's DRAIN
   guard reuses it); otherwise a scratch SGPR is taken and released here."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt0       = kw.states.kernel["MacroTile0"]
@@ -157,6 +170,89 @@ def emitFusedA2AGate(module, kw, localLabelName, amTilesSgpr=None):
   if ownScratch:
     kw.sgprPool.checkIn(tmpS)
 
+class FusedA2ADirect:
+  """Registers and per-replay state of the gfx1250 GemmA2A direct stores (one PUSH replay)."""
+  def __init__(self, kw):
+    self.srdRecv = kw.sgprPool.checkOutAligned(4, 4, tag="fusedA2A_dwSrdRecv", preventOverflow=False)
+    self.dwStep = kw.sgprPool.checkOut(1, tag="fusedA2A_dwStep", preventOverflow=False)
+    self.dwLane = kw.vgprPool.checkOut(1, tag="fusedA2A_dwLane")
+    self.dstRank = kw.sgprPool.checkOut(1, tag="fusedA2A_dwDstRank", preventOverflow=False)
+    self.labelBase = kw.labels.getNameInc("fusedA2A_dw")
+    self.coldBlocks = []
+    self.rowSum = 0
+    self.live = True
+
+  def checkIn(self, kw):
+    if self.live:
+      kw.sgprPool.checkIn(self.srdRecv)
+      kw.sgprPool.checkIn(self.dwStep)
+      kw.vgprPool.checkIn(self.dwLane)
+      self.live = False
+    if self.dstRank is not None:
+      kw.sgprPool.checkIn(self.dstRank)
+      self.dstRank = None
+
+  def takeDstRank(self):
+    """The SGPR holding dst_rank, with FusedPeerGroupPtr at its peer group; the caller checks it in."""
+    dstRank, self.dstRank = self.dstRank, None
+    return dstRank
+
+def emitFusedA2ADirectPrologue(module, kw, regs):
+  """PUSH-entry prologue of the direct stores. DwStep = 0 unless peer_queueBuf[dst_rank] is
+  null; then DwStep = n_shard*bpe, SrdRecv = the rows [w1*MT1, min(N, (w1+1)*MT1)) of slab
+  src=my_rank in peer_bufPtr[dst_rank], and DwLane = ((coord1 - w1*MT1 - dst_rank)*n_shard
+  + coord0)*bpe. Leaves dst_rank in regs.dstRank and its peer group offset in FusedPeerGroupPtr."""
+  assert OFF_queueBuf == OFF_bufPtr + 8
+  layout    = fusedA2AKernArgLayout()
+  fusedBase = kw.states.fusedA2AKernArgBase
+  mt1       = kw.states.kernel["MacroTile1"]
+  log2bpe   = int(log2(kw.states.bpeCexternal))
+  assert (kw.states.kernel["MacroTile0"] << log2bpe) % 128 == 0
+  srd, step, lane = regs.srdRecv, regs.dwStep, regs.dwLane
+  endLabel = Label(regs.labelBase + "_pro_end", "fused-A2A: end of the direct-store prologue")
+  dstRank = regs.dstRank
+  tmp = kw.sgprPool.checkOut(3, tag="fusedA2A_dwTmp", preventOverflow=False)
+  module.addComment1("fused-A2A direct stores: DwStep != 0 iff peer_queueBuf[dst_rank] is null")
+  module.add(SMovB32(dst=sgpr(step), src=0, comment="DwStep = 0"))
+  emitFusedA2ADstRankScan(module, kw, dstRank, "FusedNShard", tmp + 1)
+  module.add(SMulI32(dst=sgpr("FusedPeerGroupPtr"), src0=sgpr(dstRank), src1=PEER_GROUP_BYTES,
+                     comment="dst_rank * %d (peer group stride)" % PEER_GROUP_BYTES))
+  module.add(SLoadB128(dst=sgpr(srd, 4), base=sgpr("KernArgAddress", 2), soffset=sgpr("FusedPeerGroupPtr"),
+                       smem=SMEMModifiers(offset=fusedBase + layout["peer_0_flagPtr"] + OFF_bufPtr),
+                       comment="peer_bufPtr[dst_rank], peer_queueBuf[dst_rank]"))
+  module.add(kw.argLoader.loadKernArg(tmp, "KernArgAddress",
+    sgprOffset=hex(fusedBase + layout["FusedMyRank"]), dword=1))
+  module.add(SWaitCnt(kmcnt=0, comment="wait peer_bufPtr, peer_queueBuf, FusedMyRank"))
+  module.add(SCmpLgU64(src0=sgpr(srd + 2, 2), src1=0, comment="dst_rank has a queue?"))
+  module.add(SCBranchSCC1(labelName=endLabel.getLabelName(), comment="queue -> no direct stores"))
+  module.add(SLShiftLeftB32(dst=sgpr(tmp + 1), src=sgpr("WorkGroup1"), shiftHex=int(log2(mt1)),
+                            comment=f"w1*MT1({mt1})"))
+  module.add(SSubU32(dst=sgpr(tmp + 2), src0=sgpr("SizesFree+1"), src1=sgpr(tmp + 1), comment="N - w1*MT1"))
+  module.add(SMinU32(dst=sgpr(tmp + 2), src0=sgpr(tmp + 2), src1=mt1, comment="rows of this tile"))
+  module.add(SLShiftLeftB32(dst=sgpr(step), src=sgpr("FusedNShard"), shiftHex=log2bpe,
+                            comment="DwStep = n_shard * bpe"))
+  module.add(SLShiftRightB32(dst=sgpr(srd + 2), src=sgpr("FusedNShard"), shiftHex=7 - log2bpe,
+                             comment="DwStep >> 7"))
+  module.add(SMulI32(dst=sgpr(srd + 2), src0=sgpr(srd + 2), src1=sgpr(tmp + 2),
+                     comment="num_records >> 7 = rows * DwStep >> 7"))
+  module.add(SMovB32(dst=sgpr(srd + 3), src="Srd127_96", comment="Set bits 127_96 in SRD"))
+  module.add(SAddU32(dst=sgpr(tmp + 2), src0=sgpr(tmp + 1), src1=sgpr(dstRank), comment="w1*MT1 + dst_rank"))
+  module.add(VSubU32(dst=vgpr(lane), src0=vgpr(kw.vgprs.coord1), src1=sgpr(tmp + 2),
+                     comment="coord1 - w1*MT1 - dst_rank"))
+  module.add(VMulLOU32(dst=vgpr(lane), src0=vgpr(lane), src1=sgpr("FusedNShard"), comment="* n_shard"))
+  module.add(VAddU32(dst=vgpr(lane), src0=vgpr(lane), src1=vgpr(kw.vgprs.coord0), comment="+ coord0"))
+  module.add(VLShiftLeftB32(dst=vgpr(lane), shiftHex=log2bpe, src=vgpr(lane), comment="DwLane (bytes)"))
+  module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr("SizesFree+1"), comment="my_rank * N"))
+  module.add(SAddU32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr(tmp + 1), comment="+ w1*MT1"))
+  module.add(SMulHIU32(dst=sgpr(tmp + 2), src0=sgpr(tmp), src1=sgpr(step), comment="* DwStep (hi)"))
+  module.add(SMulI32(dst=sgpr(tmp), src0=sgpr(tmp), src1=sgpr(step), comment="* DwStep (lo)"))
+  module.add(SAddU32(dst=sgpr(srd), src0=sgpr(srd), src1=sgpr(tmp), comment="SrdRecv base lo"))
+  module.add(SAddCU32(dst=sgpr(srd + 1), src0=sgpr(srd + 1), src1=sgpr(tmp + 2), comment="SrdRecv base hi"))
+  module.add(SAndB32(dst=sgpr(srd + 1), src0=sgpr(srd + 1), src1=hex(0x1ffffff),
+                     comment="base[56:32], num_records[6:0] = 0"))
+  module.add(endLabel)
+  kw.sgprPool.checkIn(tmp)
+
 def emitFusedA2ANShardLatch(module, kw, sgprName):
   """Latch AM/W into a persistent SGPR in the PROLOGUE.
 
@@ -165,7 +261,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
   shift, which is why it runs here -- the prologue already has kernarg loads
   in flight for the other latches, so the divide's latency overlaps them
   instead of standing exposed in the store epilogue where n_shard is read."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   amSgpr  = kw.sgprPool.checkOut(1, tag="fusedA2A_latchAM", preventOverflow=False)
@@ -185,21 +280,43 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
   kw.sgprPool.checkIn(wSgpr)
   kw.sgprPool.checkIn(amSgpr)
 
+def emitFusedA2ADstRankScan(module, kw, dstRankSgpr, nShardSgpr, tmpSgpr):
+  """dst_rank = the highest j < FUSED_A2A_MAX_RANKS with j*n_shard <= WorkGroup0*MT0.
+  tmpSgpr: 2 scratch SGPRs."""
+  mt0 = kw.states.kernel["MacroTile0"]
+  module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("WorkGroup0"), shiftHex=int(log2(mt0)),
+                            comment=f"n_col_base_wg = WorkGroup0 * MT0({mt0})"))
+  module.add(SMovB32(dst=sgpr(dstRankSgpr), src=0, comment="dst_rank = 0 (default)"))
+  for j in range(1, FUSED_A2A_MAX_RANKS):
+    module.add(SMulI32(dst=sgpr(tmpSgpr + 1), src0=sgpr(nShardSgpr), src1=j,
+                       comment=f"cand shard_lo = {j} * n_shard"))
+    module.add(SCmpLeU32(src0=sgpr(tmpSgpr + 1), src1=sgpr(tmpSgpr),
+                         comment=f"shard_lo <= n_col_base_wg? (WG at or above rank {j})"))
+    module.add(SCSelectB32(dst=sgpr(dstRankSgpr), src0=j, src1=sgpr(dstRankSgpr),
+                           comment=f"dst_rank = {j} if so, else keep the current winner"))
+
+def fusedA2ATilesPerBand(kernel):
+  """Token-tiles per SDMA packet: ClusterDim[1] when it is a power of two, else 1."""
+  ck = kernel["ClusterDim"][1]
+  return 1 if ck & (ck - 1) else ck
+
 def emitFusedA2ACounterPtrLatch(module, kw, sgprName, tokenTilesName):
-  """Latch the counter-block base and ceil(N/MT1) in the PROLOGUE instead of
-  once per work-group at the tally.
+  """Latch the counter-block base and the band count ceil(N / (MT1 * tiles per
+  band)) in the PROLOGUE instead of once per work-group at the tally.
   """
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt1       = kw.states.kernel["MacroTile1"]
-  log2mt1   = int(log2(mt1))
+  ck        = fusedA2ATilesPerBand(kw.states.kernel)
+  band      = mt1 * ck
+  log2band  = int(log2(band))
   module.add(kw.argLoader.loadKernArg(sgprName, "KernArgAddress",
     sgprOffset=hex(fusedBase + layout["counter_ptr"]), dword=2))
-  module.add(SAddU32(dst=sgpr(tokenTilesName), src0=sgpr("SizesFree+1"), src1=mt1 - 1,
-                     comment=f"tokenTiles = ceil(N / MT1={mt1}): N + MT1-1"))
-  module.add(SLShiftRightB32(dst=sgpr(tokenTilesName), shiftHex=log2mt1, src=sgpr(tokenTilesName),
-                             comment=f">> log2(MT1={mt1})"))
+  module.add(SAddU32(dst=sgpr(tokenTilesName), src0=sgpr("SizesFree+1"), src1=band - 1,
+                     comment=f"tokenTiles = ceil(N / MT1={mt1}): N + MT1-1" if ck == 1
+                             else f"bands = ceil(N / (MT1*{ck}={band})): N + band-1"))
+  module.add(SLShiftRightB32(dst=sgpr(tokenTilesName), shiftHex=log2band, src=sgpr(tokenTilesName),
+                             comment=f">> log2(MT1={mt1})" if ck == 1 else f">> log2(band={band})"))
   module.add(SWaitCnt(kmcnt=0, comment="wait counter_ptr"))
 
 class GlobalWriteBatchComponent(GlobalWriteComponents):
@@ -263,6 +380,7 @@ class GlobalWriteBatchWriter:
     self.packdata     = packdata
     self.parentWriter = parentWriter
     self.storesIssued = 0
+    self._fusedA2ADirectRecs = []
     self.factorDim = factorDim
     self.amdClangVersion = amdClangVersion
 
@@ -629,14 +747,23 @@ class GlobalWriteBatchWriter:
     isLastBatch = (self.batchIdx == self.numBatches - 1)
     needsCrossWaveBarrier = needsBiasSavDrain and \
       (isMultiDU or isLastBatch or not isMxf4SubtilePath(self.kernel))
+    storesBefore = self.storesIssued
     if not isMultiDU:
       self._emitAdd(module)
+    direct = self.parentWriter.states.fusedA2ADirect
+    if direct is not None:
+      assert not isMultiDU and not needsCrossWaveBarrier
+      self._emitFusedA2ADirectBlock(module, direct, self.storesIssued - storesBefore)
     if needsCrossWaveBarrier:
       module.add(SWaitCnt(dscnt=0, comment="drain bias/SAV LDS reads"))
       module.add(SBarrier(comment="sync waves before subtile paired stores"))
     if isMultiDU:
       self._emitAdd(module)
     self._epilog(module)
+    dstRankSgpr = None
+    if direct is not None and isLastBatch:
+      dstRankSgpr = direct.takeDstRank()
+      direct.checkIn(self.parentWriter)
     if needsBiasSavDrain and not needsCrossWaveBarrier:
       assert not any(type(i).__name__.startswith(("DSStore", "DsStore"))
                      for i in module.flatitems()), \
@@ -644,7 +771,7 @@ class GlobalWriteBatchWriter:
     # A WG computes its whole tile across all batches, so the last batch is where
     # the tile is done and every PUSH store of this WG has been issued.
     if self.kernel["ProblemType"]["FusedA2A"] == "GemmA2A" and self.batchIdx == self.numBatches - 1:
-      self._emitFusedA2AHandshake(module)
+      self._emitFusedA2AHandshake(module, dstRankSgpr)
     # CompactLoopStore CLS countdown tail: emit countdown + branch + s_endpgm at
     # END of the CLS-loop body (= last batch of batchesPerCLSBody). Gated by
     # CompactLoopStore so non-CLS .s matches baseline (no CLS tail emit).
@@ -683,7 +810,7 @@ class GlobalWriteBatchWriter:
           # the look-ahead's row advance.
           rows = self.ss.elementAddr[len(self.batchElements) - 1].coordOffset1 + self.direct_next_rowInc
           module.add(VAddU32(dst=vgpr(self.tdmStoreLdsBase), src1=vgpr(self.tdmStoreLdsBase),
-                             src0=rows * self.kernel["MacroTile0"] * self.parentWriter.states.bpeCexternalGSU1,
+                             src0=rows * tdmStorePitch(self.kernel) * self.parentWriter.states.bpeCexternalGSU1,
                              comment="next iteration's rows of the staged tile"))
         module.add(SSubI32(dst=sgpr("CLSLoopCounter"), src0=sgpr("CLSLoopCounter"), src1=1))
         module.add(SCmpEQU32(src0=sgpr("CLSLoopCounter"), src1=0))
@@ -902,7 +1029,20 @@ class GlobalWriteBatchWriter:
         targetModule = loadInputCode if self.kernel["GroupLoadStore"] else module
         self._emitLdsBarrierIfNeeded(targetModule, isSingleKernel)
         if not preamble:
+          modDelta = self._modTileVectorDelta(targetModule, addrCalc, ldsAddrVgpr, dim)
+          if modDelta is not None:
+            # The delta is taken off again right behind this load.  The further
+            # loads of a batch whose vector width differs (modGwvw, below) are
+            # emitted later and would read the pair part's vector.  They exist
+            # for a vector along N only (its width is 1), which has no delta.
+            modTileRequire(self.parentWriter, self.ss.cfg.gwvw == gwvw or skipLoad,
+                           "the %s loads of a mod tile's rows are split over a batch (width %d of %d) and only the first is on the mod tile"
+                           % (ldName, gwvw, self.ss.cfg.gwvw))
           targetModule.add(self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, gwvw, comment=comment))
+          if modDelta is not None:
+            targetModule.add(VSubU32(dst=vgpr(ldsAddrVgpr), src0=vgpr(ldsAddrVgpr), src1=sgpr(modDelta[0]),
+                                     comment="back to the pair part's vector address"))
+            self._epilogScratchFree(modDelta[1])
           loadedDataVec[dataVec] = ceil(self.kernel["ProblemType"]["ComputeDataType"].numBytes() * gwvw / 16)
           loadsIssued = ceil(self.kernel["ProblemType"]["ComputeDataType"].numBytes() * gwvw / 16)
           if (self.ss.cfg.gwvw != gwvw) and (not skipLoad):
@@ -1352,11 +1492,10 @@ class GlobalWriteBatchWriter:
           # encodes the NEXT EMITTING elt's rowInc (look-ahead). Non-CLS:
           # `elementIdx` is unused and `_emitOverrideRows`==0 means no override.
           if self.kernel["GroupLoadStore"]:
-            loadInputCode.add(self.parentWriter.readInput(self.kernel, self.ss, 'C', self.kernel["ProblemType"]["DestDataType"], addrCalc, vc0, data, self.gwvw, addrCVgpr, self.tmpS01, elementIdx, self.batchIdx,
-                                                          overrideAfterPrimerRows=_emitOverrideRows))
+            loadInputCode.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
           else:
-            module.add(self.parentWriter.readInput(self.kernel, self.ss, 'C', self.kernel["ProblemType"]["DestDataType"], addrCalc, vc0, data, self.gwvw, addrCVgpr, self.tmpS01, elementIdx, self.batchIdx,
-                                                  overrideAfterPrimerRows=_emitOverrideRows))
+            module.add(self._maskSubtileCLoad(
+              self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows), element))
           self.loadedDataBeta[dataBeta] = ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16)
           self.loadsBetaIssued += ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.gwvw / 16)
       self.betaLoadIssued.append(len(self.loadedDataBeta) * ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16))
@@ -1559,9 +1698,17 @@ class GlobalWriteBatchWriter:
     # MFMAs to hide the ds_bpermute latency. In weave mode the reads are popped PER PAIR
     # (into each pair's Phase1) at the paired-store site instead, in the same element
     # order so the AGPR->ValuC routing is byte-identical.
+    # The subtile LocalSplitU epilogue sums the groups back into the
+    # accumulators before the store (Subtile/SubtileLsu.emitLsuTileReduction)
+    # unless it publishes to VGPRs, in which case it leaves its result in
+    # ValuC exactly as the classic epilogue does -- which is what every
+    # "LocalSplitU == 1" below is really asking about.
+    _accHoldsResult = (self.kernel["LocalSplitU"] == 1
+                       or (self.kernel["UseSubtileImpl"]
+                           and not lsuPublishedVgprs(self.parentWriter)))
     _weaveMode = (self.parentWriter.states.subtileFusedWeave
                   and self.codeAccVgprRead is not None
-                  and self.kernel["LocalSplitU"] == 1)
+                  and _accHoldsResult)
     # Store-site dispatch runs in _emitNonatomicAdd (separate method); expose the
     # decision there so per-pair accvgpr pops match the skipped up-front block.
     self._weaveMode = _weaveMode
@@ -1584,10 +1731,9 @@ class GlobalWriteBatchWriter:
     # Weave mode emits the accvgpr reads per-pair in the _emit16bitSubtilePairedStore
     # path below, so it must not pop them here. It implies LocalSplitU == 1, which
     # already excludes the LocalSplitU > 1 arm.
-    if not _weaveMode and self.codeAccVgprRead is not None and (self.kernel["LocalSplitU"] == 1 or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
+    if not _weaveMode and self.codeAccVgprRead is not None and (_accHoldsResult or self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"):
       regsPerScalar = self.parentWriter.states.bpeCinternal // self.parentWriter.states.bpr # register per scalar
-      #TODOBS: Need to change this, for LSU>1 + subtile impl case
-      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
+      if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1 and not self.kernel["UseSubtileImpl"]:
         tmpStartVgprValuC = self.parentWriter.states.c.startVgprValu
         self.parentWriter.states.c.startVgprValu = 0
         module.add(RegSet("v", "vgprValuC", 0))
@@ -1903,7 +2049,7 @@ class GlobalWriteBatchWriter:
     module.add(endLabel)
     self.parentWriter.states.bpeGate = savedBpe
 
-  def _emitGateCvtAllPhase(self, module: Module):
+  def _emitGateCvtAllPhase(self, module: Module, interleaveStoreVmcnt: bool):
     """Wait for hoisted single-dtype Gate loads, or convert all multi-dtype
     Gate values under one GateType dispatch."""
     if not (self.ss.emitGateResidual and
@@ -1911,7 +2057,11 @@ class GlobalWriteBatchWriter:
       return
     gateList = list(self.kernel["ProblemType"].get("GateResidualDataTypeList", []))
     if len(gateList) <= 1:
-      if self.ss.optSingleColVgpr:
+      # Hoisted Gate loads are issued after all C/E loads, but globalStoreWait
+      # counts them as interleaved per element. When Gate is the only global
+      # load in the batch the two orders match, so the per-element wait is exact.
+      gateOnlyLoads = interleaveStoreVmcnt and not self.beta and not self.loadE
+      if self.ss.optSingleColVgpr and not gateOnlyLoads:
         module.add(SWaitCnt(vlcnt=0, comment="GateResidual: wait for hoisted single-dtype gate loads"))
       return
 
@@ -1976,7 +2126,7 @@ class GlobalWriteBatchWriter:
         vgprRND = self.parentWriter.vgprPool.checkOut(3, tag="_emitNonatomicAdd_vgprRND2")
 
     # Multi-dtype Gate: branch-once cvt of all loaded gate values to f32.
-    self._emitGateCvtAllPhase(module)
+    self._emitGateCvtAllPhase(module, interleaveStoreVmcnt)
 
     module.addComment1("apply mask, calc new C and issue writes")
     # module.add(self.getBomb()) # can see store addresses just before the store inst
@@ -2009,6 +2159,13 @@ class GlobalWriteBatchWriter:
     # is16bitSubtile uses (partner-lane address setup, store dispatch) are shared
     # and stay unscoped.
     is16bitSubtileMxf4 = is16bitSubtile and isMxf4SubtilePath(self.kernel)
+    # MX-fp8 takes the MXF4 grouped layout: the OOB guards and D stores go after
+    # all of the beta math, so no store-skip branch is taken with C loads in flight.
+    _pt = self.kernel["ProblemType"]
+    is16bitSubtileMxf8 = is16bitSubtile \
+        and _pt["DataTypeA"].is8bitFloat() and _pt["DataTypeB"].is8bitFloat() \
+        and bool(_pt["MXBlockA"] or _pt["MXBlockB"])
+    groupSubtileStores = is16bitSubtileMxf4 or is16bitSubtileMxf8
     # fused-A2A PUSH pass: the A2A tiles go to the LOCAL D output and the cross-card
     # move is an SDMA copy issued afterwards, not a CU store.  Those stores must bypass
     # L2 (sc1) because gfx950's L2 is coherent only within one XCD while the SDMA engine
@@ -2074,7 +2231,16 @@ class GlobalWriteBatchWriter:
         # hard-fails with no valid solution. tmpS01 is already a 2-aligned pair
         # on this wave64-only path and is dead here -- it is written per-element
         # later in the store loop -- so a one-shot mask costs nothing.
-        _borrowTmpS01 = isMxf4SubtilePath(self.kernel)
+        #
+        # The scope widened from fp4 to every kernel with a fused store, and the
+        # argument carries over because none of it is about the operand type: the
+        # pair is 2-aligned by the wave64 path, and what makes it dead is the
+        # per-element write that follows in the store loop, which is the same
+        # code for both types. Measured on an MXFP8 DepthU-128 MIWaveTile [8,4]
+        # kernel, the SGPR high-water comes out lower with the fused store than
+        # without it (next_free_sgpr 90 against 102), so the borrow does not
+        # trade one shortage for another.
+        _borrowTmpS01 = plsinStoreScope(self.kernel)
         stmp = self.tmpS01 if _borrowTmpS01 \
           else self.parentWriter.sgprPool.checkOutAligned(2, 2, tag="_emitNonatomicAdd_stmp")
         module.add(SMovB32(dst=sgpr(stmp), src="0x0000ffff", comment="select lanes 0-15, 32-47"))
@@ -2123,6 +2289,10 @@ class GlobalWriteBatchWriter:
     waitCnter = [vlcntTotalIssued, dscntTotalIssued]
     tdmStore = self.tdmStoreLdsBase is not None
     tdmStagedElements = []
+    # bf16 conversion woven across consecutive stores (see _bf16StoreWeaveStores): the stores of a
+    # group wait in wovenTails for the conversion of the whole group.
+    wovenStores = self._bf16StoreWeaveStores(is16bitSubtile, tdmStore)
+    wovenDest, wovenSrc, wovenTails, wovenOuter = [], [], [], None
     for elementIdx in range(0, len(self.batchElements)):
       element = self.batchElements[elementIdx]
       self._emitPlsinStageBoundary(module, element)
@@ -2191,7 +2361,7 @@ class GlobalWriteBatchWriter:
         # SrdD increment into `module` here would place them before all of storeCode,
         # so a ragged-M guard branch jumps backwards past the stores -> hang. Co-locate
         # the label + increment with the stores (Stage-14 peel ragged-M hang fix).
-        _ngTarget = storeCode if is16bitSubtileMxf4 else module
+        _ngTarget = storeCode if groupSubtileStores else module
         if blockIdxN != self._subtilePrevBlockIdxN and self._subtileNGroupSkipLabel is not None:
           _ngTarget.add(self._subtileNGroupSkipLabel)
           self._subtileNGroupSkipLabel = None
@@ -2546,6 +2716,7 @@ class GlobalWriteBatchWriter:
       # pack stores, beta and non-beta reach here:
       packModule = Module("Empty pack module")
       convertModule = Module("Empty convert module")
+      wovenThis = False
       if self.needsAccumToDestConversion:
         if self.kernel["ActivationFuncCall"] and activationCDataType == self.kernel["ProblemType"]["DestDataType"]:
           destIdx = self.activationSetPCStruct.vgprActCopy
@@ -2556,11 +2727,29 @@ class GlobalWriteBatchWriter:
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+        elif self.kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+          packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx],
+                                     inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
         elif self.kernel["ProblemType"]["DestDataType"].isBFloat16():
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
-            packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=self.cvtVgprStruct,
-                                       tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+            # Woven: the conversion is emitted for the whole group once its last element gets here.
+            # Needs the element converted in place (not in the activation's shared register) and
+            # before its store with nothing in between.
+            # A group opens only if the temporaries are free now, so a store with none keeps its
+            # conversion and its place.
+            wovenThis = (wovenStores > 1 and not isActivationInsertAfter
+                         and destIdx == self.ss.elementSumIdx[elementIdx]
+                         and (bool(wovenTails) or self._bf16TempsFree()))
+            if wovenThis:
+              wovenDest.append(destIdx)
+              wovenSrc.append(self.ss.elementSumIdx[elementIdx])
+            else:
+              # a store of two or more elements interleaves them if the temporaries are free
+              bf16Struct, bf16Temps = self._bf16BorrowTemps() if self.gwvw > 1 else (self.cvtVgprStruct, None)
+              packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=bf16Struct,
+                                         tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+              self._bf16ReturnTemps(bf16Temps)
         elif self.kernel["ProblemType"]["DestDataType"].isAnyFloat8():
           if self.kernel["ProblemType"]["StochasticRounding"]:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], fp8CVTVgprStruct=self.cvtVgprStruct, \
@@ -2627,6 +2816,11 @@ class GlobalWriteBatchWriter:
         module.add(convertModule)
         module.add(packModule)
 
+      if wovenThis:
+        wovenOuter = module
+        module = Module("wovenStoreTail")
+        wovenTails.append(module)
+
       if not self.storeRemap:
         # 16bit UseSubtileImpl non-edge: emit paired dwordx4 stores combining sba=0
         # with sba=1 subtile data into one buffer_store_dwordx4.  Works for both
@@ -2653,7 +2847,7 @@ class GlobalWriteBatchWriter:
         inlineFusedWeave = (is16bitSubtile and self._weaveMode
                             and self._fusedFullTileNoGuards())
         storeCodeModule = module if inlineFusedWeave else \
-                          (storeCode if (self.kernel["GroupLoadStore"] or is16bitSubtileMxf4) else module)
+                          (storeCode if (self.kernel["GroupLoadStore"] or groupSubtileStores) else module)
         if is16bitSubtile:
           tt0 = element[1]  # d0: thread-tile index along M
           # Epilogue (bias/activation) is applied per-element in iteration order.
@@ -2804,8 +2998,8 @@ class GlobalWriteBatchWriter:
           tdmStagedElements.append((sumIdx, addrCalc.coordOffset0, addrCalc.coordOffset1))
         elif self.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel":#GSUGSU
           # elt0/batch0 still forceinitrow0 when rowInc==0.
-          tmpStoreCode = self.parentWriter.addStore(self.kernel, self.ss, 'TD', addrCalc, sumIdx, self.tmpS01, self.edge, elementIdx, self.batchIdx,
-                                                   overrideAfterPrimerRows=_emitOverrideRows, comment="store TD not StoreRemapVectorWidth")
+          tmpStoreCode = self._addStoreSlot('TD', addrCalc, sumIdx, elementIdx, self.batchIdx,
+                                            overrideAfterPrimerRows=_emitOverrideRows, comment="store TD not StoreRemapVectorWidth")
           storeCodeModule.add(tmpStoreCode)
           self.storesIssued += 1
         else:
@@ -2834,10 +3028,17 @@ class GlobalWriteBatchWriter:
           # _emitOverrideRows reused from the top of this store loop (see _lookaheadRowInc).
           # An EDGE batch under fused A2A takes this path (is16bitSubtile requires not
           # self.edge), so it needs the same sc1 as the subtile path above.
-          tmpStoreCode = self.parentWriter.addStore(self.kernel, self.ss, 'D', addrCalc, sumIdx, self.tmpS01, self.edge, elementIdx, self.batchIdx,
-                                                   overrideAfterPrimerRows=_emitOverrideRows, comment="store D",
-                                                   forceSlc=fusedA2APushPass)
+          tmpStoreCode = self._addStoreSlot('D', addrCalc, sumIdx, elementIdx, self.batchIdx,
+                                            overrideAfterPrimerRows=_emitOverrideRows, comment="store D",
+                                            forceSlc=fusedA2APushPass)
           storeCodeModule.add(tmpStoreCode)
+          direct = self.parentWriter.states.fusedA2ADirect
+          if direct is not None:
+            assert addrCalc.coordOffset1 == direct.rowSum + addrCalc.rowInc
+            assert not self.ss.optSingleColVgpr or \
+              addrCalc.globalOffset == addrCalc.coordOffset0 * self.parentWriter.states.bpeCexternal
+            direct.rowSum = addrCalc.coordOffset1
+            self._fusedA2ADirectRecs.append((addrCalc, sumIdx, elementIdx))
           if useAlign8:
             storeCodeModule.add(self.getEdgeMovInstType()(EXEC(), -1, "restore exec"))
           if skipLabel is not None:
@@ -2856,7 +3057,7 @@ class GlobalWriteBatchWriter:
           # Column Block Shape has been written to LDS
           # Now read back and write out to global memory
         else:
-          tmpStoreCode = self.parentWriter.addStore(self.kernel, self.ss, 'TD', addrCalc, sumIdx, self.tmpS01, self.edge, comment="store TD StoreRemapVectorWidth")
+          tmpStoreCode = self._addStoreSlot('TD', addrCalc, sumIdx, comment="store TD StoreRemapVectorWidth")
 
           if self.kernel["GroupLoadStore"]:
             storeCode.add(tmpStoreCode)
@@ -2869,8 +3070,31 @@ class GlobalWriteBatchWriter:
           if self.storeBiasD == 1:
             self.storesIssued += 1
 
-    # Close the last N-group OOB skip label (if any) opened by _emitSubtileOobGuard.
-    self._finalizeSubtileOobGuards(storeCode if (self.kernel["GroupLoadStore"] or is16bitSubtileMxf4) else module)
+      if wovenThis:
+        module = wovenOuter
+        if len(wovenTails) == wovenStores or elementIdx == len(self.batchElements) - 1:
+          packTmpS01 = self._epilogScratchSgpr(self.laneSGPRC)
+          bf16Struct, bf16Temps = self._bf16BorrowTemps()
+          if bf16Temps is not None:
+            module.add(self.packdata.interleaved(self.gwvw, wovenDest, wovenSrc, bf16Struct, packTmpS01, self.laneSGPRC,
+                                                 inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+            for tail in wovenTails:
+              module.add(tail)
+          else:
+            # the temporaries went since the group opened: every element converted right before its store
+            for dest, src, tail in zip(wovenDest, wovenSrc, wovenTails):
+              module.add(self.packdata(self.gwvw, dest, src, bf16CVTVgprStruct=bf16Struct, tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC,
+                                       inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+              module.add(tail)
+          self._bf16ReturnTemps(bf16Temps)
+          self._epilogScratchFree(packTmpS01)
+          wovenDest, wovenSrc, wovenTails = [], [], []
+    assert not wovenTails, "bf16 store weave: a group was left without its conversion"
+
+    # Deferred stores run after all the beta math and its load waits.
+    deferStores = self.kernel["GroupLoadStore"] or groupSubtileStores
+    self._finalizeSubtileOobGuards(
+      storeCode if deferStores else module, interleaveStoreVmcnt and not deferStores)
     if self.kernel["ProblemType"]["StochasticRounding"]:
       self.parentWriter.vgprPool.checkIn(vgprRND)
 
@@ -3011,6 +3235,73 @@ class GlobalWriteBatchWriter:
       module.add(SWaitCnt(vscnt=0, comment="ConservativeWaitCnt"))
       module.add(SBarrier(comment="debug"))
 
+  def _bf16StoreWeaveStores(self, is16bitSubtile, tdmStore) -> int:
+    """Stores whose f32 -> bf16 conversion is emitted together, 0 for none.
+
+    Without a conversion instruction (RDNA) an element is rounded by a chain of four dependent
+    vector ALU instructions. PackData_BF16 interleaves the chains of the elements of one store;
+    a store of one or two elements still leaves chains of one or two, bound by latency. Here the
+    conversions of consecutive stores are emitted together, PackData_BF16.INTERLEAVE_WIDTH
+    elements at a time, and the D stores of the group follow in their order: the same conversion
+    instructions on the same values. A group opens only while the temporaries are free
+    (_bf16TempsFree); if they are gone when its conversion is emitted (_bf16BorrowTemps), every
+    element is converted right before its store instead. A store that precedes the conversion of its element (the E
+    output) stays ahead of it, so the E stores of a group come before its D stores; each buffer
+    keeps its own order. Only the plain store path: an element converted in place right before
+    its own buffer store, on a target that counts stores apart from loads (globalStoreWait
+    counts the stores issued in emission order otherwise)."""
+    kernel = self.kernel
+    if not (kernel["ProblemType"]["DestDataType"].isBFloat16() and self.needsAccumToDestConversion):
+      return 0
+    if not self._bf16InterleaveOn():
+      return 0
+    if self.gwvw not in (1, 2) or self.atomic or self.storeRemap or is16bitSubtile or tdmStore:
+      return 0
+    if kernel["GroupLoadStore"] or kernel["ExpertSchedulingMode"] > 0 or kernel.get("UseSubtileImpl"):
+      return 0
+    if kernel["_GlobalAccumulation"] in ("MultipleBuffer", "MultipleBufferSingleKernel"):
+      return 0
+    # an edge batch without buffer stores sets EXEC per element
+    if self.edge and not kernel["BufferStore"]:
+      return 0
+    asmCaps = self.parentWriter.states.asmCaps
+    if not (asmCaps["SeparateVscnt"] or asmCaps["SeparateVMcnt"]):
+      return 0
+    return PackData_BF16.INTERLEAVE_WIDTH // self.gwvw
+
+  def _bf16InterleaveOn(self) -> bool:
+    states = self.parentWriter.states
+    return isinstance(self.packdata, PackData_BF16) and PackData_BF16.interleaveOn(self.kernel, states.archCaps, states.asmCaps)
+
+  def _bf16TempsFree(self) -> bool:
+    """Whether the pools have the registers of the interleaved conversion free, without growing:
+    its temporaries together in the vgpr pool and a second lane mask in the sgpr pool."""
+    numTemps = PackData_BF16.INTERLEAVE_WIDTH - 1
+    return (self.parentWriter.vgprPool.availableBlock(numTemps, 1) >= numTemps
+            and self.parentWriter.sgprPool.availableBlock(self.laneSGPRC, self.laneSGPRC) >= self.laneSGPRC)
+
+  def _bf16BorrowTemps(self):
+    """The registers of the interleaved conversion, for the conversion being emitted.
+
+    Returns (cvtVgprStruct with vgprBf16TempExtra and sgprBf16Mask2 set, (first temporary, lane
+    mask)), or (cvtVgprStruct, None) when the kernel does not convert interleaved or a pool does
+    not have them free: the pools never grow for them, so the kernel declares the registers it
+    declares without them, and a kernel that never finds them is the kernel without this path.
+    The registers of the batch are checked out by now, so a free register holds nothing the
+    conversion or the stores after it read. _bf16ReturnTemps gives them back once the conversion
+    is emitted; they are never held across anything else."""
+    struct = self.cvtVgprStruct
+    if not self._bf16InterleaveOn() or not self._bf16TempsFree():
+      return struct, None
+    temps = self.parentWriter.vgprPool.checkOut(PackData_BF16.INTERLEAVE_WIDTH - 1, tag="bf16 interleaved conversion temporaries")
+    mask = self.parentWriter.sgprPool.checkOutAligned(self.laneSGPRC, self.laneSGPRC, tag="bf16 interleaved conversion lane mask")
+    return struct._replace(vgprBf16TempExtra=temps, sgprBf16Mask2=mask), (temps, mask)
+
+  def _bf16ReturnTemps(self, borrowed):
+    if borrowed is not None:
+      self.parentWriter.vgprPool.checkIn(borrowed[0])
+      self.parentWriter.sgprPool.checkIn(borrowed[1])
+
   def _pairedStoreClobbersBf16Consts(self):
     """True when the paired dwordx4 store overwrites the bf16 software-rounding
     constants before anything can read them, so emitting them is pure waste.
@@ -3027,6 +3318,40 @@ class GlobalWriteBatchWriter:
             and bool(self.kernel.get("UseSubtileImpl"))
             and not self.beta
             and not self.loadE)
+
+  def _maskSubtileCLoad(self, loadCode, element):
+    """Run a NonEdge subtile C load under the exec mask of its block.
+
+    The per-block SrdC gating only skips blocks that are entirely out of range, and the C
+    descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
+    store masks the same lanes. A fully out-of-range block may get a full or a partial mask
+    here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
+    gating above already zeroes its num_records, and the load stays in the same module,
+    right after that gating.
+
+    The over-read is only validated by a hardware guard-page test on gfx950, so other
+    architectures keep the unmasked load. The caller does not use this for GroupLoadStore,
+    whose loads are emitted apart from the per-block SrdC gating that this mask relies on.
+    """
+    states = self.parentWriter.states
+    if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")
+        or not states.storeAlign8
+        or self.kernel["_GlobalAccumulation"] in ("MultipleBufferSingleKernel", "MultipleBuffer")
+        or states.subtileM32ValidBlocksSgpr is None or states.subtileN16ValidBlocksSgpr is None
+        or self._fusedFullTileNoGuards()):
+      return loadCode
+    module = Module("maskedCLoad")
+    tmpSgpr = self._epilogScratchSgpr(2*self.laneSGPRC)
+    # wave32: 2 LGs x 8 rows/LG -> shift=1; wave64: 4 LGs x 4 rows/LG -> shift=2.
+    rowScaleShift = 1 if self.wavelen == 32 else 2
+    self._emitAlign8ExecMask(module, tmpSgpr, tmpSgpr + self.laneSGPRC, blockIdxM=element[1],
+                             blockIdxN=element[0], mGuardOffset=1, rowScaleShift=rowScaleShift)
+    module.add(self.getEdgeMovInstType()(EXEC(), sgpr(tmpSgpr, self.laneSGPRC), "mask C load lanes"))
+    self._epilogScratchFree(tmpSgpr)
+    module.add(loadCode)
+    module.add(self.getEdgeMovInstType()(EXEC(), -1, "restore exec"))
+    return module
 
   def _fusedFullTileNoGuards(self):
     """True inside the branch-free FULL-TILE fused NLL store: every per-store bounds
@@ -3055,18 +3380,7 @@ class GlobalWriteBatchWriter:
       nShardSgpr:   persistent SGPR holding n_shard (element units).
       tmpSgpr:      2 scratch SGPRs; tmpSgpr+0 = n_col_base_wg, tmpSgpr+1 = candidate.
     """
-    from .Signature import FUSED_A2A_MAX_RANKS
-    mt0 = self.kernel["MacroTile0"]
-    module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("WorkGroup0"), shiftHex=int(log2(mt0)),
-                              comment=f"n_col_base_wg = WorkGroup0 * MT0({mt0})"))
-    module.add(SMovB32(dst=sgpr(dstRankSgpr), src=0, comment="dst_rank = 0 (default)"))
-    for j in range(1, FUSED_A2A_MAX_RANKS):
-      module.add(SMulI32(dst=sgpr(tmpSgpr + 1), src0=sgpr(nShardSgpr), src1=j,
-                         comment=f"cand shard_lo = {j} * n_shard"))
-      module.add(SCmpLeU32(src0=sgpr(tmpSgpr + 1), src1=sgpr(tmpSgpr),
-                           comment=f"shard_lo <= n_col_base_wg? (WG at or above rank {j})"))
-      module.add(SCSelectB32(dst=sgpr(dstRankSgpr), src0=j, src1=sgpr(dstRankSgpr),
-                             comment=f"dst_rank = {j} if so, else keep the current winner"))
+    emitFusedA2ADstRankScan(module, self.parentWriter, dstRankSgpr, nShardSgpr, tmpSgpr)
     self._fusedA2ALoadFlagBaseByRank(module, flagBaseSgpr, dstRankSgpr, "FusedPeerGroupPtr")
 
   def _fusedA2ALoadFlagBaseByRank(self, module, flagBaseSgpr, rankSgpr, groupOffSgpr):
@@ -3085,15 +3399,17 @@ class GlobalWriteBatchWriter:
       rankSgpr:     1 SGPR holding the rank index to select.
       groupOffSgpr: 1 SGPR, or the name of one, to receive the group offset.
     """
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaRingEmitter import PEER_GROUP_BYTES, OFF_flagPtr
+    module.add(SMulI32(dst=sgpr(groupOffSgpr), src0=sgpr(rankSgpr), src1=PEER_GROUP_BYTES,
+                       comment="rank * %d (peer group stride)" % PEER_GROUP_BYTES))
+    self._fusedA2ALoadFlagBase(module, flagBaseSgpr, groupOffSgpr)
+
+  def _fusedA2ALoadFlagBase(self, module, flagBaseSgpr, groupOffSgpr):
+    """Load the flag and recv bases of the peer group at groupOffSgpr into flagBaseSgpr."""
     layout = fusedA2AKernArgLayout()
     fusedBase = self.parentWriter.states.fusedA2AKernArgBase
 
     imm = fusedBase + layout["peer_0_flagPtr"] + OFF_flagPtr
     assert imm != 0, "peer-group load immediate must be nonzero"
-    module.add(SMulI32(dst=sgpr(groupOffSgpr), src0=sgpr(rankSgpr), src1=PEER_GROUP_BYTES,
-                       comment="rank * %d (peer group stride)" % PEER_GROUP_BYTES))
     module.add(SLoadB128(dst=sgpr(flagBaseSgpr, 4), base=sgpr("KernArgAddress", 2),
                          soffset=sgpr(groupOffSgpr), smem=SMEMModifiers(offset=imm),
                          comment="peer flag + recv base"))
@@ -3104,9 +3420,11 @@ class GlobalWriteBatchWriter:
                                  addressDS, srcPitchS, recvBaseS,
                                  outSrcBaseS, outSrcPitchS,
                                  outNShardPkS, outDstSliceS, outRectYS,
-                                 tmpS, tokenRowS, tmp64S):
+                                 tmpS, tokenRowS, tmp64S, bandRows):
     """Turn the all-to-all geometry into SdmaPacketEmitter's COPY_SUBWIN field
-    inputs, per (peer p, token-tile j) with this card == myRank.
+    inputs, per (peer p, token-tile j) with this card == myRank.  Below, MT1
+    stands for bandRows and j for the band when a band spans several
+    token-tiles.
 
     This lives here rather than in the emitter because it is the A2A layout,
     not the packet format: everything below names D, peer_bufPtr and
@@ -3145,7 +3463,7 @@ class GlobalWriteBatchWriter:
     NOT be (j*MT1 stays live across the whole body), and tmp64S is a 2-ALIGNED
     pair.
     """
-    mt1 = self.kernel["MacroTile1"]
+    mt1 = bandRows
     # The fused-A2A path is bf16-only; D_ELEMENT_LOG2 is sizeof(bf16) in bytes.
     D_ELEMENT_LOG2 = 1
     pkShift = packetElementLog2 - D_ELEMENT_LOG2
@@ -3204,7 +3522,8 @@ class GlobalWriteBatchWriter:
     module.add(SLShiftRightB32(dst=sgpr(outDstSliceS), src=sgpr(outDstSliceS), shiftHex=pkShift,
                                comment="slice, src AND dst (bf16 elems -> packet elems)"))
 
-  def _fusedA2AComputeFlagAddr(self, module, flagBaseS, myRankS, outAddrS, tmpS):
+  def _fusedA2AComputeFlagAddr(self, module, flagBaseS, myRankS, outAddrS, tmpS,
+                               atomic="the ATOMIC is an ADD_RTN_32"):
     """Compute the ATOMIC target peer_flagPtr[p] + myRank*4 into outAddrS (2
     SGPRs), a 64-bit add.  flagBaseS is peer_flagPtr[p]; tmpS is one scratch SGPR.
 
@@ -3212,16 +3531,16 @@ class GlobalWriteBatchWriter:
     matching the "== 1" drain predicate.
     """
     module.add(SLShiftLeftB32(dst=sgpr(tmpS), src=sgpr(myRankS), shiftHex=2,
-                              comment="myRank * 4 (u32 flag-slot byte offset: the ATOMIC is an ADD_RTN_32)"))
+                              comment="myRank * 4 (u32 flag-slot byte offset: %s)" % atomic))
     module.add(SAddU32(dst=sgpr(outAddrS + 0), src0=sgpr(flagBaseS + 0), src1=sgpr(tmpS),
                        comment="flag addr lo = peer_flagPtr[p] + myRank*4"))
     module.add(SAddCU32(dst=sgpr(outAddrS + 1), src0=sgpr(flagBaseS + 1), src1=0,
                         comment="flag addr hi (carry)"))
 
   def _emitFusedA2ASdmaIssue(self, module, dstRankSgpr, myRankSgpr, nShardSgpr,
-                             flagBaseSgpr, tmpSgpr):
-    """Build and submit this (peer, token-tile)'s SDMA COPY, from the single
-    elected lane of the elected WG.
+                             flagBaseSgpr, tmpSgpr, bandSgpr, bandRows):
+    """Build and submit this (peer, band)'s SDMA COPY, from the single elected
+    lane of the elected WG.
 
     The SDMA engine reads the completed band from HBM, which is why every A2A
     store carries sc1.
@@ -3251,16 +3570,17 @@ class GlobalWriteBatchWriter:
       flagBaseSgpr: 4 SGPRs, peer_flagPtr[dst_rank] then peer_bufPtr[dst_rank];
                     peer_bufPtr is folded in place, peer_flagPtr is left intact.
       tmpSgpr:      2 scratch SGPRs.
+      bandSgpr:     1 SGPR, or the name of one, the band index (WorkGroup1 at one
+                    token-tile per band).
+      bandRows:     token rows per band, MT1 * token-tiles per band.
     """
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaPacketEmitter import SdmaPacketEmitter, COPY_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
-    pkt       = SdmaPacketEmitter()
-    ring      = SdmaRingEmitter(groupImm=fusedBase + layout["peer_0_flagPtr"])
+    gfx1250   = kw.states.version[:2] == (12, 5)
+    pkt       = SdmaPacketEmitter(gfx1250=gfx1250)
+    ring      = SdmaRingEmitter(groupImm=fusedBase + layout["peer_0_flagPtr"], gfx1250=gfx1250)
 
     module.addComment1("fused-A2A: build + submit the SDMA COPY_SUBWIN packet")
 
@@ -3305,12 +3625,12 @@ class GlobalWriteBatchWriter:
     srcBaseSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_sdmaSrcBase", preventOverflow=False)
     tmp64Sgpr   = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_sdmaOffset64", preventOverflow=False)
     self._fusedA2AComputeCopyFields(module, pkt.packetElementLog2,
-                                    dstRankSgpr, "WorkGroup1", myRankSgpr,
+                                    dstRankSgpr, bandSgpr, myRankSgpr,
                                     "SizesFree+1", nShardSgpr,
                                     kw.sgprs["AddressD"], srcPitchName, recvBaseSgpr,
                                     srcBaseSgpr, srcPitchPkS,
                                     nShardPkS, sliceS, rectYS,
-                                    tmpSgpr, tokenRowS, tmp64Sgpr)
+                                    tmpSgpr, tokenRowS, tmp64Sgpr, bandRows)
     kw.sgprPool.checkIn(tmp64Sgpr)  # dead once the two bases are folded
 
     # --- packet dwords: SGPRs because the ring stores are scalar. ---
@@ -3318,13 +3638,20 @@ class GlobalWriteBatchWriter:
     # SMEM requires SDATA to be a multiple of four for stores wider than two
     # Dwords, so a 4-aligned start is what lets 13 dwords go out as x4/x4/x4/x1
     # instead of degrading into narrower pieces.
-    pktSgpr = kw.sgprPool.checkOutAligned(COPY_PACKET_DWORDS, 4,
-                                          tag="fusedA2A_sdmaPacket", preventOverflow=False)
-    # sliceS deliberately feeds both slice fields; see _fusedA2AComputeCopyFields.
-    pkt.emitBuildCopyPacket(module, pktSgpr,
-                            srcBaseSgpr, srcPitchPkS, sliceS,
-                            recvBaseSgpr, nShardPkS, sliceS,
-                            nShardPkS, rectYS)
+    #
+    # gfx1250: the same block in VGPRs, see emitPlacePacket.
+    if gfx1250:
+      pktBlock = kw.vgprPool.checkOutAligned(COPY_PACKET_DWORDS, 4, tag="fusedA2A_sdmaPacket")
+      self._emitFusedA2ABuildCopyV(module, pkt, pktBlock, srcBaseSgpr, recvBaseSgpr,
+                                   srcPitchPkS, sliceS, nShardPkS, rectYS)
+    else:
+      pktBlock = kw.sgprPool.checkOutAligned(COPY_PACKET_DWORDS, 4,
+                                             tag="fusedA2A_sdmaPacket", preventOverflow=False)
+      # sliceS deliberately feeds both slice fields; see _fusedA2AComputeCopyFields.
+      pkt.emitBuildCopyPacket(module, pktBlock,
+                              srcBaseSgpr, srcPitchPkS, sliceS,
+                              recvBaseSgpr, nShardPkS, sliceS,
+                              nShardPkS, rectYS)
     kw.sgprPool.checkIn(fldSgpr)
     kw.sgprPool.checkIn(srcBaseSgpr)
 
@@ -3335,12 +3662,12 @@ class GlobalWriteBatchWriter:
                                cachedIdxSgpr, COPY_PACKET_DWORDS * 4, curSgpr, offSgpr)
     module.add(SMovB64(dst=sgpr(pendSgpr, 2), src=sgpr(curSgpr, 2),
                        comment="pending = reserved base"))
-    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktSgpr, COPY_PACKET_DWORDS,
+    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktBlock, COPY_PACKET_DWORDS,
                          pendSgpr, offSgpr)
     ring.emitSubmitPacket(module, kw, "FusedPeerGroupPtr", "FusedCounterPtr", cursorOffSgpr,
                           curSgpr, pendSgpr)
 
-    kw.sgprPool.checkIn(pktSgpr)
+    (kw.vgprPool if gfx1250 else kw.sgprPool).checkIn(pktBlock)
     kw.sgprPool.checkIn(offSgpr)
     kw.sgprPool.checkIn(pendSgpr)
     kw.sgprPool.checkIn(curSgpr)
@@ -3353,8 +3680,8 @@ class GlobalWriteBatchWriter:
     reservation, behind every COPY already on it:
       peer_flagPtr[dst_rank][my_rank]               += 1   (dst_rank's DRAIN_RECV)
       peer_flagPtr[my_rank] + FUSED_A2A_OUTBOUND_OFFSET += 1   (this card's DRAIN_SEND)
-    Once every queue has carried them, each flag slot reads 1 and the outbound
-    counter reads W.
+    Once every queue has carried them, and on gfx1250 the CU atomics have stood in
+    for each missing queue, each flag slot reads 1 and the outbound counter reads W.
 
     MUST be emitted after the last _emitFusedA2ASdmaIssue submit on this queue.
 
@@ -3364,15 +3691,13 @@ class GlobalWriteBatchWriter:
       flagBaseSgpr: 2 SGPRs, peer_flagPtr[dst_rank].
       tmpSgpr:      1 scratch SGPR.
     """
-    from .Signature import (FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout)
-    from .SdmaPacketEmitter import SdmaPacketEmitter, ATOMIC_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
-    pkt       = SdmaPacketEmitter()
-    ring      = SdmaRingEmitter(groupImm=fusedBase + layout["peer_0_flagPtr"])
+    gfx1250   = kw.states.version[:2] == (12, 5)
+    pkt       = SdmaPacketEmitter(gfx1250=gfx1250)
+    ring      = SdmaRingEmitter(groupImm=fusedBase + layout["peer_0_flagPtr"], gfx1250=gfx1250)
 
     module.addComment1("fused-A2A: build + submit the SDMA queue-tail ATOMICs (peer flag, outbound)")
 
@@ -3398,11 +3723,14 @@ class GlobalWriteBatchWriter:
     cachedIdxSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_obCachedIdx", preventOverflow=False)
     ring.emitRefreshCache(module, kw, "FusedPeerGroupPtr", cachedIdxSgpr)
 
-    pktSgpr = kw.sgprPool.checkOutAligned(ATOMIC_PACKET_DWORDS, 4,
-                                          tag="fusedA2A_obPacket", preventOverflow=False)
+    if gfx1250:
+      pktBlock = kw.vgprPool.checkOutAligned(ATOMIC_PACKET_DWORDS, 4, tag="fusedA2A_obPacket")
+    else:
+      pktBlock = kw.sgprPool.checkOutAligned(ATOMIC_PACKET_DWORDS, 4,
+                                             tag="fusedA2A_obPacket", preventOverflow=False)
     flagAddrSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_obFlagAddr", preventOverflow=False)
     self._fusedA2AComputeFlagAddr(module, flagBaseSgpr, myRankSgpr, flagAddrSgpr, tmpSgpr)
-    pkt.emitBuildAtomicPacket(module, pktSgpr, flagAddrSgpr)
+    self._emitFusedA2ABuildAtomic(module, pkt, pktBlock, flagAddrSgpr)
     kw.sgprPool.checkIn(flagAddrSgpr)
 
     curSgpr  = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_obCur", preventOverflow=False)
@@ -3412,32 +3740,95 @@ class GlobalWriteBatchWriter:
                                cachedIdxSgpr, 2 * ATOMIC_PACKET_DWORDS * 4, curSgpr, offSgpr)
     module.add(SMovB64(dst=sgpr(pendSgpr, 2), src=sgpr(curSgpr, 2),
                        comment="pending = reserved base"))
-    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktSgpr, ATOMIC_PACKET_DWORDS,
+    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktBlock, ATOMIC_PACKET_DWORDS,
                          pendSgpr, offSgpr)
 
     # Second packet into the same block, below the placement above
     # (emitPlacePacket, BLOCK REUSE); the wrap padding went out with it.
-    module.add(SMovB32(dst=sgpr(offSgpr), src=0, comment="outbound ATOMIC follows the flag ATOMIC: no further padding"))
-    pkt.emitBuildAtomicPacket(module, pktSgpr, selfBaseSgpr)
-    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktSgpr, ATOMIC_PACKET_DWORDS,
-                         pendSgpr, offSgpr)
+    #
+    # gfx1250: the block of lane 1, built and placed inside one narrow-EXEC span.
+    if gfx1250:
+      module.add(self.getEdgeMovInstType()(EXEC(), 2, "fused-A2A: the outbound ATOMIC lane"))
+    else:
+      module.add(SMovB32(dst=sgpr(offSgpr), src=0, comment="outbound ATOMIC follows the flag ATOMIC: no further padding"))
+    self._emitFusedA2ABuildAtomic(module, pkt, pktBlock, selfBaseSgpr)
+    ring.emitPlacePacket(module, kw, "FusedPeerGroupPtr", pktBlock, ATOMIC_PACKET_DWORDS,
+                         pendSgpr, None if gfx1250 else offSgpr)
+    if gfx1250:
+      module.add(self.getEdgeMovInstType()(EXEC(), -1, "fused-A2A: end of the outbound ATOMIC lane"))
+      module.add(self.getEdgeMovInstType()(EXEC(), 1, "fused-A2A: back to lane 0"))
     ring.emitSubmitPacket(module, kw, "FusedPeerGroupPtr", "FusedCounterPtr", cursorOffSgpr,
                           curSgpr, pendSgpr)
 
     kw.sgprPool.checkIn(offSgpr)
     kw.sgprPool.checkIn(pendSgpr)
     kw.sgprPool.checkIn(curSgpr)
-    kw.sgprPool.checkIn(pktSgpr)
+    (kw.vgprPool if gfx1250 else kw.sgprPool).checkIn(pktBlock)
     kw.sgprPool.checkIn(cachedIdxSgpr)
     kw.sgprPool.checkIn(cursorOffSgpr)
     kw.sgprPool.checkIn(selfBaseSgpr)
+
+  def _emitFusedA2ABuildAtomic(self, module, pkt, pktBlock, dstAddrSgpr):
+    """The ATOMIC packet raising the 2-SGPR target, into pktBlock: SGPRs, or on
+    gfx1250 the VGPRs of the active lanes."""
+    if not pkt.gfx1250:
+      pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr)
+      return
+    pkt.emitBuildAtomicPacketUniformV(module, pktBlock)
+    module.add(VMovB32(dst=vgpr(pktBlock + SIGNAL_DW_ADDR), src=sgpr(dstAddrSgpr),
+                       comment="ATOMIC DW1: addr lo"))
+    module.add(VMovB32(dst=vgpr(pktBlock + SIGNAL_DW_ADDR + 1), src=sgpr(dstAddrSgpr + 1),
+                       comment="ATOMIC DW2: addr hi"))
+
+  def _emitFusedA2ABuildCopyV(self, module, pkt, vPkt, srcBaseSgpr, dstBaseSgpr,
+                              srcPitchS, sliceS, dstPitchS, rectYS):
+    """emitBuildCopyPacket's fields as a VGPR packet in the active lanes;
+    dstPitchS is also rect_x."""
+    kw = self.parentWriter
+    vFld = kw.vgprPool.checkOut(4, tag="fusedA2A_sdmaFields")
+    for i, (s, what) in enumerate(((srcPitchS, "src_pitch"), (sliceS, "slice"),
+                                   (dstPitchS, "dst_pitch, rect_x"), (rectYS, "rect_y"))):
+      module.add(VMovB32(dst=vgpr(vFld + i), src=sgpr(s), comment=what))
+    pkt.emitBuildCopyPacketUniformV(module, vPkt, vFld, vFld + 1, dstPitchV=vFld + 2)
+    pkt.emitBuildCopyRectV(module, vPkt, vFld + 2, vFld + 3)
+    kw.vgprPool.checkIn(vFld)
+    for dw, baseS, what in ((COPY_DW_SRC, srcBaseSgpr, "srcBase"), (COPY_DW_DST, dstBaseSgpr, "dstBase")):
+      module.add(VMovB32(dst=vgpr(vPkt + dw), src=sgpr(baseS), comment="SUBWIN DW%d: %s lo" % (dw, what)))
+      module.add(VMovB32(dst=vgpr(vPkt + dw + 1), src=sgpr(baseS + 1),
+                         comment="SUBWIN DW%d: %s hi" % (dw + 1, what)))
+
+  def _emitFusedA2ACounterInc(self, module, dstSgpr, baseSgpr, offset, what, comment,
+                              scope=CacheScope.SCOPE_DEV):
+    """dstSgpr = atomic_inc(*(baseSgpr + offset)) with dstSgpr's value as the wrap
+    limit, returning the pre-op value. scope applies to the VMEM form only.
+    The VMEM form needs a single active lane."""
+    kw = self.parentWriter
+    if kw.states.asmCaps["HasSAtomic"]:
+      module.add(SAtomicInc(dst=sgpr(dstSgpr), base=sgpr(baseSgpr, 2), soffset=hex(offset),
+                            smem=SMEMModifiers(glc=True), comment=comment))
+      module.add(SWaitCnt(kmcnt=0, comment="fused-A2A: wait %s atomic return (SMEM -> lgkmcnt)" % what))
+      return
+    vOff  = kw.vgprPool.checkOut(1, tag="fusedA2A_counterOff")
+    vData = kw.vgprPool.checkOut(1, tag="fusedA2A_counterData")
+    vRet  = kw.vgprPool.checkOut(1, tag="fusedA2A_counterRet")
+    module.add(VMovB32(dst=vgpr(vOff), src=0, comment="no lane offset"))
+    module.add(VMovB32(dst=vgpr(vData), src=sgpr(dstSgpr), comment="wrap limit"))
+    module.add(GlobalAtomicIncU32Saddr(dst=vgpr(vRet), vaddr=vgpr(vOff), data=vgpr(vData),
+                                       saddr=sgpr(baseSgpr, 2),
+                                       modifier=GLOBALModifiers(offset=offset, scope=scope),
+                                       comment=comment))
+    module.add(SWaitCnt(vlcnt=0, comment="fused-A2A: wait %s atomic return" % what))
+    module.add(VReadfirstlaneB32(dst=sgpr(dstSgpr), src=vgpr(vRet), comment="pre-op"))
+    for v in (vRet, vData, vOff):
+      kw.vgprPool.checkIn(v)
 
   def _emitFusedA2AWave0Election(self, module, skipLabelName):
     """Elect wave 0 as the work-group's single writer, then narrow EXEC to lane 0.
 
     EXEC is all-ones on entry (VReadfirstlaneB32(Serial) needs lane 0 active) and
     stays narrowed until the restore after the handshake, covering the DRAIN polls.
-    The counter atomics under it are SMEM and ignore EXEC.
+    On gfx9 the counter atomics under it are SMEM and ignore EXEC; on gfx1250
+    they are VMEM and run in lane 0.
     """
     kw = self.parentWriter
     serialSgpr = kw.sgprPool.checkOut(1, tag="fusedA2A_hsSerial", preventOverflow=False)
@@ -3450,12 +3841,65 @@ class GlobalWriteBatchWriter:
     module.add(self.getEdgeMovInstType()(EXEC(), 1,
                "fused-A2A: isolate lane 0 so the atomic fires once per WG"))
 
-  def _emitFusedA2AHandshake(self, module: Module):
+  def _emitFusedA2ADirectBlock(self, module, direct, numStores):
+    """Inline tail of a direct-store batch (s_cmp_lg DwStep, 0; s_cbranch_scc1 to the cold block;
+    return label) and its cold block, appended to direct.coldBlocks: the batch's D stores in D order
+    into SrdRecv at DwLane + c1*DwStep, offset c0*bpe, ending with s_branch to the return label."""
+    kw = self.parentWriter
+    recs = self._fusedA2ADirectRecs
+    assert recs and len(recs) == numStores, \
+      "%d D stores recorded for the direct stores, %d issued" % (len(recs), numStores)
+    blkLabel = Label("%s_blk_%d" % (direct.labelBase, self.batchIdx), "fused-A2A: direct stores of batch %d" % self.batchIdx)
+    retLabel = Label("%s_ret_%d" % (direct.labelBase, self.batchIdx), "")
+    module.add(SCmpLgU32(src0=sgpr(direct.dwStep), src1=0, comment="direct peer?"))
+    module.add(SCBranchSCC1(labelName=blkLabel.getLabelName(), comment="direct stores"))
+    module.add(retLabel)
+
+    numRowVgprs = max(2, min(4, kw.vgprPool.available()))
+    rowVgprs = [kw.vgprPool.checkOut(1, tag="fusedA2A_dwRow") for _ in range(numRowVgprs)]
+    rowSgprs = kw.sgprPool.checkOut(2, tag="fusedA2A_dwRow", preventOverflow=False)
+    bpe = kw.states.bpeCexternal
+    setups, addrs = [], []
+    prevC1, numRows = None, 0
+    for addrCalc, _sumIdx, _elementIdx in recs:
+      c1 = addrCalc.coordOffset1
+      setup = None
+      if c1 != prevC1 and c1 == 0:
+        addr = direct.dwLane
+      elif c1 != prevC1:
+        addr, rowS = rowVgprs[numRows % numRowVgprs], rowSgprs + numRows % 2
+        setup = Module("fusedA2A_dwRow")
+        setup.add(SMulI32(dst=sgpr(rowS), src0=sgpr(direct.dwStep), src1=c1, comment="c1 * DwStep"))
+        setup.add(VAddU32(dst=vgpr(addr), src0=sgpr(rowS), src1=vgpr(direct.dwLane), comment="DwLane + c1 * DwStep"))
+        numRows += 1
+      prevC1 = c1
+      setups.append(setup)
+      addrs.append(addr)
+
+    cold = Module("fusedA2A_dwCold")
+    cold.add(blkLabel)
+    if setups[0] is not None:
+      cold.add(setups[0])
+    for k, (addrCalc, sumIdx, elementIdx) in enumerate(recs):
+      if k + 1 < len(recs) and setups[k + 1] is not None:
+        cold.add(setups[k + 1])
+      cold.add(kw.addStore(self.kernel, self.ss, 'D', addrCalc, sumIdx, self.tmpS01, self.edge, elementIdx,
+                           self.batchIdx, comment="store recv", recv=(addrs[k], addrCalc.coordOffset0 * bpe)))
+    cold.add(SBranch(labelName=retLabel.getLabelName(), comment="back to batch %d" % self.batchIdx))
+    for v in rowVgprs:
+      kw.vgprPool.checkIn(v)
+    kw.sgprPool.checkIn(rowSgprs)
+    direct.coldBlocks.append(cold)
+
+  def _emitFusedA2AHandshake(self, module: Module, dstRankSgpr=None):
     """Emit the once-per-WG cross-card handshake for PUSH work-groups: wait for
     this WG's stores, elect one lane, bump the per-(dst_rank, token-tile) counter,
     submit the SDMA COPY on election, close the queue to dst_rank after its last
     COPY, then the grid-wide counter3 tally elects the DRAIN owner.  See the
-    inline comments at each step below for the per-step invariants."""
+    inline comments at each step below for the per-step invariants.
+
+    dstRankSgpr: an SGPR already holding dst_rank, with FusedPeerGroupPtr at its
+    peer group (FusedA2ADirect.takeDstRank), checked in here; None scans for it."""
     kw = self.parentWriter
     module.addComment2("fused-A2A cross-card handshake: counter election + SDMA packet submit + DRAIN")
 
@@ -3471,12 +3915,6 @@ class GlobalWriteBatchWriter:
     # --- The gate and the three preamble blocks are built as sub-Modules so the
     #     emission order below reads as the structure it implements.  Sub-Modules
     #     render transparently. ---
-    from .Signature import (FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET,
-                            FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES,
-                            FUSED_A2A_DRAIN_RECV,
-                            FUSED_A2A_DRAIN_SEND, FUSED_A2A_OUTBOUND_OFFSET,
-                            fusedA2AKernArgLayout)
-    from .SdmaRingEmitter import SdmaRingEmitter
     layout = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
     mt0 = self.kernel["MacroTile0"]
@@ -3518,14 +3956,41 @@ class GlobalWriteBatchWriter:
     # the S_ATOMIC_INC wrap limit.
     argModule.add(SLShiftRightB32(dst=sgpr(targetSgpr), shiftHex=log2mt0, src=sgpr(nShardSgpr),
                                   comment=f"tilesPerRank = FusedNShard >> log2(MT0={mt0})"))
+    ck = fusedA2ATilesPerBand(self.kernel)
+    bandSgpr = "WorkGroup1"
+    if ck > 1:
+      band = mt1 * ck
+      bandSgpr = kw.sgprPool.checkOut(1, tag="fusedA2A_hsBand", preventOverflow=False)
+      bandTilesSgpr = kw.sgprPool.checkOut(1, tag="fusedA2A_hsBandTiles", preventOverflow=False)
+      argModule.add(SLShiftRightB32(dst=sgpr(bandSgpr), shiftHex=int(log2(ck)), src=sgpr("WorkGroup1"),
+                                    comment=f"band = WorkGroup1 >> log2({ck})"))
+      argModule.add(SLShiftLeftB32(dst=sgpr(bandTilesSgpr), shiftHex=int(log2(band)), src=sgpr(bandSgpr),
+                                   comment=f"band row = band * {band}"))
+      argModule.add(SSubU32(dst=sgpr(bandTilesSgpr), src0=sgpr("SizesFree+1"), src1=sgpr(bandTilesSgpr),
+                            comment="N - band row"))
+      argModule.add(SMinU32(dst=sgpr(bandTilesSgpr), src0=sgpr(bandTilesSgpr), src1=band,
+                            comment=f"rows in this band = min({band}, N - band row)"))
+      argModule.add(SAddU32(dst=sgpr(bandTilesSgpr), src0=sgpr(bandTilesSgpr), src1=mt1 - 1,
+                            comment="token-tiles in this band = ceil(rows / MT1)"))
+      argModule.add(SLShiftRightB32(dst=sgpr(bandTilesSgpr), shiftHex=log2mt1, src=sgpr(bandTilesSgpr),
+                                    comment=f">> log2(MT1={mt1})"))
+      argModule.add(SMulI32(dst=sgpr(targetSgpr), src0=sgpr(targetSgpr), src1=sgpr(bandTilesSgpr),
+                            comment="tilesPerRank * token-tiles in this band"))
+      kw.sgprPool.checkIn(bandTilesSgpr)
     argModule.add(SSubU32(dst=sgpr(targetSgpr), src0=sgpr(targetSgpr), src1=1,
-                          comment="wrap limit = tilesPerRank - 1"))
+                          comment="wrap limit = tilesPerRank - 1" if ck == 1
+                                  else "wrap limit = WGs in (dst_rank, band) - 1"))
 
     # --- switch-load peer flag/recv bases for dst_rank + numeric dst_rank. ---
     flagBaseSgpr = kw.sgprPool.checkOutAligned(4, 4, tag="fusedA2A_hsFlagBase", preventOverflow=False)
-    dstRankSgpr  = kw.sgprPool.checkOut(1, tag="fusedA2A_hsDstRank", preventOverflow=False)
+    scanDstRank  = dstRankSgpr is None
+    if scanDstRank:
+      dstRankSgpr = kw.sgprPool.checkOut(1, tag="fusedA2A_hsDstRank", preventOverflow=False)
     tmpSgpr2     = kw.sgprPool.checkOut(2, tag="fusedA2A_hsSwitchTmp", preventOverflow=False)
-    self._fusedA2ALoadFlagBaseAndRank(argModule, flagBaseSgpr, dstRankSgpr, nShardSgpr, tmpSgpr2)
+    if scanDstRank:
+      self._fusedA2ALoadFlagBaseAndRank(argModule, flagBaseSgpr, dstRankSgpr, nShardSgpr, tmpSgpr2)
+    else:
+      self._fusedA2ALoadFlagBase(argModule, flagBaseSgpr, "FusedPeerGroupPtr")
 
     # (1)+(2) are PUSH-ONLY: local work-groups skip the store wait and the barrier,
     # since the tally only needs a once-per-WG election, not proof the stores are
@@ -3537,7 +4002,7 @@ class GlobalWriteBatchWriter:
     # Each wave retires its own stores, THEN the barrier joins them. The other order
     # lets the SDMA engine read a band that is not yet in HBM.
     syncModule.add(SWaitCnt(vscnt=0, comment="fused-A2A: my A2A stores (sc1) are in HBM before the counter (spec 2.3 step 2)"))
-    syncModule.add(SBarrier(comment="fused-A2A: all waves done before counter election"))
+    syncModule.add(SBarrier(comment="fused-A2A SDMA handshake sync: all waves done before counter election"))
     self._emitFusedA2AWave0Election(syncModule, afterLabel.getLabelName())
 
     # The local path takes the same election, minus the store wait and the barrier:
@@ -3563,8 +4028,9 @@ class GlobalWriteBatchWriter:
     # (p,j) completes early instead of only at grid drain as the per-peer counter did.
     module.add(SMulI32(dst=sgpr(tmpSgpr2), src0=sgpr(dstRankSgpr), src1=sgpr(tokenTilesSgpr),
                        comment="dst_rank * tokenTiles"))
-    module.add(SAddU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgpr2), src1=sgpr("WorkGroup1"),
-                       comment="counter index = dst_rank*tokenTiles + j (j = WorkGroup1)"))
+    module.add(SAddU32(dst=sgpr(tmpSgpr2), src0=sgpr(tmpSgpr2), src1=sgpr(bandSgpr),
+                       comment="counter index = dst_rank*tokenTiles + j (j = WorkGroup1)" if ck == 1
+                               else "counter index = dst_rank*bands + band"))
     module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr2), src=sgpr(tmpSgpr2), shiftHex=2,
                               comment="* 4 (u32 counter byte offset)"))
     module.add(SAddU32(dst=sgpr(counterPtrSgpr), src0=sgpr(counterPtrSgpr), src1=sgpr(tmpSgpr2),
@@ -3573,11 +4039,8 @@ class GlobalWriteBatchWriter:
                         comment="counter[dst_rank][j] hi (carry)"))
     module.add(SMovB32(dst=sgpr(tmpSgpr2), src=sgpr(targetSgpr),
                        comment="SDATA in = limit; the atomic overwrites it with the pre-op value"))
-    module.add(SAtomicInc(dst=sgpr(tmpSgpr2), base=sgpr(counterPtrSgpr, 2),
-                          soffset=hex(FUSED_A2A_COUNTER1_OFFSET),
-                          smem=SMEMModifiers(glc=True),
-                          comment="old = atomic_inc(counter[dst_rank][j]), wrap at tilesPerRank-1, return pre-op"))
-    module.add(SWaitCnt(kmcnt=0, comment="fused-A2A: wait counter atomic return (SMEM -> lgkmcnt)"))
+    self._emitFusedA2ACounterInc(module, tmpSgpr2, counterPtrSgpr, FUSED_A2A_COUNTER1_OFFSET, "counter",
+                                 "old = atomic_inc(counter[dst_rank][j]), wrap at tilesPerRank-1, return pre-op")
 
     # (4) last WG for (dst_rank, j) iff the pre-op value is the wrap limit; else skip the release.
     module.add(SCmpEQU32(src0=sgpr(tmpSgpr2), src1=sgpr(targetSgpr),
@@ -3586,8 +4049,25 @@ class GlobalWriteBatchWriter:
                             comment="not the last WG -> skip the SDMA submit"))
 
     # (5) elected last WG for (dst_rank, j): hand the band to the SDMA engine.
+    gfx1250 = kw.states.version[:2] == (12, 5)
+    if gfx1250:
+      directNoCopyLabel = Label(kw.labels.getNameInc("fusedA2A_direct_nocopy"),
+                                "fused-A2A: no queue to dst_rank -> no SDMA COPY")
+      dstQueueSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_hsDstQueue", preventOverflow=False)
+      module.add(SLoadB64(dst=sgpr(dstQueueSgpr, 2), base=sgpr("KernArgAddress", 2),
+                          soffset=sgpr("FusedPeerGroupPtr"),
+                          smem=SMEMModifiers(offset=fusedBase + layout["peer_0_flagPtr"] + OFF_queueBuf),
+                          comment="peer_queueBuf[dst_rank]"))
+      module.add(SWaitCnt(kmcnt=0, comment="wait peer_queueBuf[dst_rank]"))
+      module.add(SCmpEQU64(src0=sgpr(dstQueueSgpr, 2), src1=0, comment="no queue to dst_rank?"))
+      module.add(SCBranchSCC1(labelName=directNoCopyLabel.getLabelName(),
+                              comment="no queue -> skip the SDMA submit"))
     self._emitFusedA2ASdmaIssue(module, dstRankSgpr, myRankSgpr, nShardSgpr,
-                                flagBaseSgpr, tmpSgpr2)
+                                flagBaseSgpr, tmpSgpr2, bandSgpr, mt1 * ck)
+    if gfx1250:
+      module.add(directNoCopyLabel)
+    if ck > 1:
+      kw.sgprPool.checkIn(bandSgpr)
 
     # (6) per-peer counter: elects the work-group that puts the queue-tail ATOMICs on this
     # card's queue to dst_rank, the one whose increment reads back tokenTiles-1. counter2 is a
@@ -3605,11 +4085,8 @@ class GlobalWriteBatchWriter:
                        comment="wrap limit = tokenTiles - 1"))
     module.add(SMovB32(dst=sgpr(tmpSgpr2), src=sgpr(c2Limit),
                        comment="SDATA in = limit; the atomic overwrites it with the pre-op value"))
-    module.add(SAtomicInc(dst=sgpr(tmpSgpr2), base=sgpr(counter2PtrSgpr, 2),
-                          soffset=hex(FUSED_A2A_COUNTER2_OFFSET),
-                          smem=SMEMModifiers(glc=True),
-                          comment="old2 = atomic_inc(counter2[dst_rank]), wrap at tokenTiles-1, return pre-op"))
-    module.add(SWaitCnt(kmcnt=0, comment="fused-A2A: wait counter2 atomic return (SMEM -> lgkmcnt)"))
+    self._emitFusedA2ACounterInc(module, tmpSgpr2, counter2PtrSgpr, FUSED_A2A_COUNTER2_OFFSET, "counter2",
+                                 "old2 = atomic_inc(counter2[dst_rank]), wrap at tokenTiles-1, return pre-op")
     kw.sgprPool.checkIn(counter2PtrSgpr)
     module.add(SCmpEQU32(src0=sgpr(tmpSgpr2), src1=sgpr(c2Limit),
                          comment="pre-op == tokenTiles-1? (this card's last packet to dst_rank)"))
@@ -3618,8 +4095,34 @@ class GlobalWriteBatchWriter:
                             comment="not the last submitter for dst_rank -> skip the "
                                     "queue-tail ATOMICs"))
 
+    if gfx1250:
+      directFlagLabel = Label(kw.labels.getNameInc("fusedA2A_direct_flag"),
+                              "fused-A2A: no queue to dst_rank -> raise its flag slot and the outbound counter from the CU")
+      module.add(SCmpEQU64(src0=sgpr(dstQueueSgpr, 2), src1=0, comment="no queue to dst_rank?"))
+      kw.sgprPool.checkIn(dstQueueSgpr)
+      module.add(SCBranchSCC1(labelName=directFlagLabel.getLabelName(),
+                              comment="no queue -> no queue-tail ATOMICs"))
     self._emitFusedA2AQueueTailAtomics(module, dstRankSgpr, myRankSgpr,
                                        flagBaseSgpr, tmpSgpr2)
+    if gfx1250:
+      module.add(SBranch(labelName=skipReleaseLabel.getLabelName(),
+                         comment="queue-tail ATOMICs submitted"))
+      module.add(directFlagLabel)
+      flagAddrSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_hsDirectFlagAddr", preventOverflow=False)
+      self._fusedA2AComputeFlagAddr(module, flagBaseSgpr, myRankSgpr, flagAddrSgpr, tmpSgpr2,
+                                    atomic="a global_atomic_inc_u32")
+      module.add(SMovB32(dst=sgpr(tmpSgpr2), src=-1, comment="wrap limit 0xFFFFFFFF: plain +1"))
+      self._emitFusedA2ACounterInc(module, tmpSgpr2, flagAddrSgpr, 0, "direct flag",
+                                   "peer_flagPtr[dst_rank][my_rank] += 1",
+                                   scope=CacheScope.SCOPE_SYS)
+      selfBaseSgpr = kw.sgprPool.checkOutAligned(4, 4, tag="fusedA2A_hsSelfBase", preventOverflow=False)
+      self._fusedA2ALoadFlagBaseByRank(module, selfBaseSgpr, myRankSgpr, tmpSgpr2)
+      module.add(SMovB32(dst=sgpr(tmpSgpr2), src=-1, comment="wrap limit 0xFFFFFFFF: plain +1"))
+      self._emitFusedA2ACounterInc(module, tmpSgpr2, selfBaseSgpr, FUSED_A2A_OUTBOUND_OFFSET,
+                                   "direct outbound", "peer_flagPtr[my_rank][outbound] += 1",
+                                   scope=CacheScope.SCOPE_SYS)
+      kw.sgprPool.checkIn(selfBaseSgpr)
+      kw.sgprPool.checkIn(flagAddrSgpr)
 
     module.add(skipReleaseLabel)
     # The PUSH path has already done its wave-0 election, so it jumps OVER the local
@@ -3652,17 +4155,15 @@ class GlobalWriteBatchWriter:
     # (CDNA4 ISA Table 75); without it this is a fire-and-forget increment whose
     # "pre-op value" is whatever the register already held.
     #
-    # SMEM ignores EXEC, so the wave-0 gate alone is what keeps this once per WG.
+    # SMEM ignores EXEC, so the wave-0 gate alone is what keeps this once per WG;
+    # the gfx1250 VMEM atomic runs in lane 0 only.
     c3Limit = kw.sgprPool.checkOut(1, tag="fusedA2A_c3Limit", preventOverflow=False)
     module.add(SSubU32(dst=sgpr(c3Limit), src0=sgpr("FusedTotalWGs"), src1=1,
                        comment="wrap limit = FusedTotalWGs - 1 (what the last WG reads back)"))
     module.add(SMovB32(dst=sgpr(c3Tmp), src=sgpr(c3Limit),
                        comment="SDATA in = limit; the atomic overwrites it with the pre-op value"))
-    module.add(SAtomicInc(dst=sgpr(c3Tmp), base=sgpr("FusedCounterPtr", 2),
-                          soffset=hex(FUSED_A2A_COUNTER3_OFFSET),
-                          smem=SMEMModifiers(glc=True),
-                          comment="old3 = atomic_inc(counter3), wrap at FusedTotalWGs-1, return pre-op"))
-    module.add(SWaitCnt(kmcnt=0, comment="fused-A2A: wait counter3 atomic return (SMEM -> lgkmcnt)"))
+    self._emitFusedA2ACounterInc(module, c3Tmp, "FusedCounterPtr", FUSED_A2A_COUNTER3_OFFSET, "counter3",
+                                 "old3 = atomic_inc(counter3), wrap at FusedTotalWGs-1, return pre-op")
     module.add(SCmpEQU32(src0=sgpr(c3Tmp), src1=sgpr(c3Limit),
                          comment="pre-op == FusedTotalWGs-1? (globally last WG)"))
     kw.sgprPool.checkIn(c3Limit)
@@ -3681,9 +4182,12 @@ class GlobalWriteBatchWriter:
     # to slot j, behind all of its COPYs, so "all of source j's data has landed"
     # is flag[j] == 1.
     #
-    # The p == my_rank packet also routes through SDMA (loopback queue, local recv
-    # slot), so this card's own flag slot has a real producer and polling it is
-    # neither a deadlock nor a special case.
+    # On gfx1250 a source with no queue to this card adds that 1 with a CU atomic
+    # instead.
+    #
+    # The p == my_rank slot is raised the same way (loopback queue, or the CU atomic
+    # when there is none), so this card's own flag slot has a real producer and polling it
+    # is neither a deadlock nor a special case.
     #
     # Gated at RUNTIME by the FusedDrain kernarg (a compile-time gate would fork the
     # fused kernel into drain-on/off variants).
@@ -3765,16 +4269,21 @@ class GlobalWriteBatchWriter:
     # thread id within the WG, so for wave 0 lane j it is exactly j.  The saddr form
     # keeps the per-lane part a single 32-bit offset -- no 64-bit vector add, and VCC
     # stays free for the reduction below.
-    module.add(VLShiftLeftB32(dst=vgpr(vPollOff), shiftHex=2, src=vgpr("Serial"),
-                              comment="lane j -> self flag slot byte offset j*4"))
+    pollOff = VLShiftLeftB32(dst=vgpr(vPollOff), shiftHex=2, src=vgpr("Serial"),
+                             comment="lane j -> self flag slot byte offset j*4")
+    # gfx1250: emitted inside the poll loop.
+    if not gfx1250:
+      module.add(pollOff)
     # spin: system-scope load (sc0 sc1) bypasses this card's stale L2 to read the HBM
     # truth accumulated by the SDMA engines.  v_cmp_ne sets one VCC bit per lane that
     # is NOT yet complete -- inactive lanes contribute 0, so lanes past W-1 cannot
     # hold the barrier -- and vccnz loops while any of the W is short.
     module.add(drainPollLabel)
+    if gfx1250:
+      module.add(pollOff)
     module.add(GlobalLoadB32(
       dst=vgpr(vPollVal), vaddr=vgpr(vPollOff), saddr=sgpr(drainFlagBase, 2),
-      modifier=GLOBALModifiers(glc=True, slc=True, scope=CacheScope.SCOPE_NONE, isStore=False),
+      modifier=SdmaRingEmitter.sysModifier(gfx1250, isStore=False),
       comment="poll self flag[lane] low dword (system scope, sc0 sc1)"))
     module.add(SWaitCnt(vlcnt=0, comment="fused-A2A: wait poll load"))
     module.add(VCmpNeU32(VCC(), 1, vgpr(vPollVal),
@@ -3786,7 +4295,7 @@ class GlobalWriteBatchWriter:
     module.add(VMovB32(dst=vgpr(vPollVal), src=0, comment="fused-A2A: zero for the flag clear"))
     module.add(GlobalStoreB32(
       vaddr=vgpr(vPollOff), src=vgpr(vPollVal), saddr=sgpr(drainFlagBase, 2),
-      modifier=GLOBALModifiers(glc=True, slc=True, scope=CacheScope.SCOPE_NONE, isStore=True),
+      modifier=SdmaRingEmitter.sysModifier(gfx1250, isStore=True),
       comment="clear self flag[lane] (system scope, sc0 sc1)"))
 
     # Back to a single lane so the whole single-writer region has one EXEC width;
@@ -3804,8 +4313,7 @@ class GlobalWriteBatchWriter:
     module.add(sendPollLabel)
     module.add(GlobalLoadB32(
       dst=vgpr(vPollVal), vaddr=vgpr(vPollOff), saddr=sgpr(drainFlagBase, 2),
-      modifier=GLOBALModifiers(offset=FUSED_A2A_OUTBOUND_OFFSET, glc=True, slc=True,
-                               scope=CacheScope.SCOPE_NONE, isStore=False),
+      modifier=SdmaRingEmitter.sysModifier(gfx1250, FUSED_A2A_OUTBOUND_OFFSET, isStore=False),
       comment="poll the outbound counter (system scope, sc0 sc1)"))
     module.add(SWaitCnt(vlcnt=0, comment="fused-A2A: wait outbound poll load"))
     module.add(VCmpNeU32(VCC(), vgpr(vPollVal), sgpr(c3WSgpr),
@@ -3816,8 +4324,7 @@ class GlobalWriteBatchWriter:
     module.add(VMovB32(dst=vgpr(vPollVal), src=0, comment="fused-A2A: zero for the outbound clear"))
     module.add(GlobalStoreB32(
       vaddr=vgpr(vPollOff), src=vgpr(vPollVal), saddr=sgpr(drainFlagBase, 2),
-      modifier=GLOBALModifiers(offset=FUSED_A2A_OUTBOUND_OFFSET, glc=True, slc=True,
-                               scope=CacheScope.SCOPE_NONE, isStore=True),
+      modifier=SdmaRingEmitter.sysModifier(gfx1250, FUSED_A2A_OUTBOUND_OFFSET, isStore=True),
       comment="clear the outbound counter (system scope, sc0 sc1)"))
 
     module.add(skipSendLabel)
@@ -3952,7 +4459,7 @@ class GlobalWriteBatchWriter:
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
 
-  def _finalizeSubtileOobGuards(self, targetModule):
+  def _finalizeSubtileOobGuards(self, targetModule, interleavedStoreWaits):
     """Place the pending N-group end label and end-of-all-stores label after the element loop.
 
     Must be called once after all elements have been emitted to close out the last
@@ -3971,6 +4478,18 @@ class GlobalWriteBatchWriter:
     if (getattr(self.parentWriter.states, "subtileStagedHold", None) is not None
         and self.batchIdx >= self.numBatches - 1):
       targetModule.add(self._flushStagedHold())
+    waitForC = (self._subtileAllStoresEndLabel is not None and interleavedStoreWaits
+                and self.loadsBetaIssued > 0 and not self.tdmStoreLoadC
+                and not self._fusedFullTileNoGuards())
+    if waitForC:
+      # The N exit and the final N group's M exit can skip C-load waits.
+      # Normal completion and the M exit both advance SrdD if needed.
+      if self._subtilePendingSrdDInc is not None and self._pendingPhase2b is None:
+        targetModule.add(deepcopy(self._subtilePendingSrdDInc))
+      done = Label(self.parentWriter.labels.getNameInc("subtile_c_loads_done"),
+                   "subtile store batch complete")
+      targetModule.add(SBranch(labelName=done.getLabelName(),
+                               comment="normal stores already waited for C loads"))
     if self._subtileNGroupSkipLabel is not None:
       targetModule.add(self._subtileNGroupSkipLabel)
       self._subtileNGroupSkipLabel = None
@@ -3978,6 +4497,9 @@ class GlobalWriteBatchWriter:
     if self._subtileAllStoresEndLabel is not None:
       targetModule.add(self._subtileAllStoresEndLabel)
       self._subtileAllStoresEndLabel = None
+    if waitForC:
+      targetModule.add(SWaitCnt(vlcnt=0, comment="drain C loads skipped by subtile store guards"))
+      targetModule.add(done)
 
   def _emitAlign8ExecMask(self, module, tmpS, tmpS2, blockIdxM, blockIdxN, mGuardOffset, rowScaleShift):
     """Emit exec mask for partial M/N blocks in the NonEdge store path.
@@ -4062,13 +4584,16 @@ class GlobalWriteBatchWriter:
     # blocks entirely -> the mask value is dead for them. The only caller that elided
     # those branches was the fused store, which now emits no mask at all (full-tile
     # only, see _fusedFullTileNoGuards), so no clamp is needed.
+    # The subtile C load caller (_maskSubtileCLoad) does not keep those branches; it
+    # relies on the SrdC gating (num_records 0) for fully-OOB blocks instead.
     module.add(mMaskDone)
 
     # --- N mask: per-column bit-mask for a partial N block ---
     # partialN = SubtileNGuard % 16: the number of valid columns this wave owns within
     # this 16-col MMA tile. A fully-OOB N block aliases onto "full" here (partialN==0),
-    # which is safe because every caller keeps the per-store OOB skip branches and so
-    # never reaches the store for such a block -- see the M-mask note above.
+    # which is safe because every caller but _maskSubtileCLoad keeps the per-store OOB skip
+    # branches and so never reaches the store for such a block -- see the M-mask note above.
+    # _maskSubtileCLoad relies on the SrdC gating instead of those branches.
     nCmpVal = (blockIdxN + 1) * 16
     nMaskDone = Label(self.parentWriter.labels.getNameInc("align8_n_done"), "")
     module.add(_scmpGtU32(self.parentWriter, sgpr("SubtileNGuard"), nCmpVal,
@@ -5200,6 +5725,64 @@ class GlobalWriteBatchWriter:
       incs = self.parentWriter.states.subtileDeferredSrdDIncs = []
     return incs
 
+  def _addStoreSlot(self, tc, addrCalc, sumIdx, elementIdx=None, batchIdx=None, **kwargs):
+    """parentWriter.addStore of a D / TD element; on a subtile kernel with the "modtile" ownership along M the address register is on the wave's mod tile for the store."""
+    writer = self.parentWriter
+    def store():
+      return writer.addStore(self.kernel, self.ss, tc, addrCalc, sumIdx, self.tmpS01, self.edge, elementIdx, batchIdx, **kwargs)
+    if modTileDim(writer, 0) is None:
+      return store()
+    module = Module("addStore modtile %s" % tc)
+    shifted = SubtileModTileStore.modTileStoreShift(writer, self.kernel, module, self.ss, tc, addrCalc)
+    module.add(store())
+    SubtileModTileStore.modTileUnshift(writer, module, shifted)
+    return module
+
+  def _readCSlot(self, addrCalc, vc0, data, addrCVgpr, elementIdx, overrideAfterPrimerRows):
+    """parentWriter.readInput of a C element, addressed like _addStoreSlot's store."""
+    writer = self.parentWriter
+    dataType = self.kernel["ProblemType"]["DestDataType"]
+    def read():
+      return writer.readInput(self.kernel, self.ss, 'C', dataType, addrCalc, vc0, data, self.gwvw, addrCVgpr, self.tmpS01,
+                              elementIdx, self.batchIdx, overrideAfterPrimerRows=overrideAfterPrimerRows)
+    if modTileDim(writer, 0) is None:
+      return read()
+    module = Module("readInput modtile C")
+    shifted = SubtileModTileStore.modTileReadShift(writer, self.kernel, module, self.ss, 'C', dataType, addrCalc, addrCVgpr)
+    module.add(read())
+    SubtileModTileStore.modTileUnshift(writer, module, shifted)
+    return module
+
+  def _modTileVectorDelta(self, module, addrCalc, addrVgpr, dim):
+    """Point an epilogue vector read (bias, ScaleAlphaVec) at a wave's mod tile.
+
+    The vectors sit in LDS indexed by the row within the macrotile and are read
+    through coord0-based addresses plus the slot's static offset.  Under the
+    "modtile" ownership the last slot of wave w is tile W*(n-1)+w, which is
+    (W-1)*(n-1) - w*(n-2) tiles past pair-part base + slot offset.  Adds that
+    (per-wave) distance to the address register and returns the sgpr holding
+    it for the caller to subtract again after the read, paired with the scratch
+    to free (the distance itself may sit in the sgpr the store arm holds, see
+    SubtileModTileStore.modTileDistBegin); None when the element is not a mod
+    tile.
+
+    Only a vector indexed along M (dim 0) moves with the ownership of M: one
+    indexed along N is addressed from coord1 and the column offset, which the
+    tiles a wave owns along M do not enter.  ("modtile" on N with a vector
+    along N is refused per kernel, SubtileScaleEmit.oddScaleScheme.)
+    """
+    if dim != 0:
+      return None
+    if not self.ss.optSingleColVgpr:
+      return None    # the per-element (edge) form reads through the element's own coord0
+    if not isModSlot(self.parentWriter, 0, addrCalc.coordOffset0):
+      return None
+    tmpS = self._epilogScratchSgpr(1)
+    sDelta = SubtileModTileStore.modTileDistScaled(self.parentWriter, module, self.kernel, 0, self.parentWriter.states.bpeCinternal, tmpS)
+    module.add(VAddU32(dst=vgpr(addrVgpr), src0=vgpr(addrVgpr), src1=sgpr(sDelta),
+                       comment="vector address of the wave's mod tile"))
+    return (sDelta, tmpS)
+
   def _emitOrDeferSrdDInc(self, targetModule):
     """Emit the pending SrdD row advance -- unless a staggered store is still deferred.
     That store addresses its row through the SrdD cursor, so the advance has to wait
@@ -5435,7 +6018,18 @@ class GlobalWriteBatchWriter:
     #         + wg0*MT0*bpe                         [M-WG base]
     #         + waveId0*waveM_stride*bpe            [M-wave offset, if miwg0>1]
     #         + waveId1*waveN_stride*StrideD1J*bpe  [N-wave offset, if miwg1>1]
+    #         + lsuGroup*sliceCols*StrideD1J*bpe     [LocalSplitU slice, if split]
     # The SRD already encodes wg1*MT1*StrideD1J*bpe (N-WG offset).
+    #
+    # This address is built from the lane rather than from the coord1
+    # ComputeStoreVgprs produces, so the LocalSplitU terms it carries have to
+    # be repeated here: the group index sits above waveId1 and must not leak
+    # into it, and under a split store the group also owns only its own slice
+    # of its wave's columns.
+    from ..Components.Subtile.SubtileLsu import (lsuGroupCount, lsuStoreSliceCols,
+                                                 wavesPerLsuGroup)
+    lsuGroups = lsuGroupCount(self.kernel) if self.kernel["UseSubtileImpl"] else 1
+    lsuSliceCols = lsuStoreSliceCols(self.kernel) if self.kernel["UseSubtileImpl"] else 0
     tmpS = tmpInrSgpr
     mt0bpe = self.kernel["MacroTile0"] * bpe
 
@@ -5467,6 +6061,21 @@ class GlobalWriteBatchWriter:
     if miwg0 > 1:
       wsLog2 = int(log2(ws))
       waveM_stride_bpe = self.kernel["MIWaveTile"][0] * matM * bpe
+      modM = modTileDim(self.parentWriter, 0)
+      if modM is not None:
+        # "modtile" ownership.  Pair part: wave w starts at tile w*(n-1).  Mod
+        # tile (the last slot): tile W*(n-1)+w, i.e. w + (W-1)*(n-1) tiles past
+        # what the slot's own offset (n-1 tiles) already adds.
+        numWavesM, waveTilesM = modM
+        if blockIdxM == waveTilesM - 1:
+          modTileRequire(self.parentWriter, tt0 == blockIdxM, "the single-tile store of slot %u is given tile %u" % (blockIdxM, tt0))
+          waveM_stride_bpe = matM * bpe
+          module.add(SMovB32(dst=sgpr(tmpS), src=modTileDistance(numWavesM, waveTilesM)[0] * matM * bpe,
+                             comment="mod tile: (W-1)*(n-1) tiles"))
+          module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=sgpr(tmpS),
+                             comment="vaddr += mod tiles base"))
+        else:
+          waveM_stride_bpe = (waveTilesM - 1) * matM * bpe
       module.add(VLShiftRightB32(dst=vgpr(vPack+3), shiftHex=wsLog2, src=vgpr("Serial"),
                                  comment=f"waveId = Serial >> {wsLog2}"))
       if miwg0 & (miwg0 - 1) == 0:  # power of 2 — use AND mask
@@ -5485,6 +6094,12 @@ class GlobalWriteBatchWriter:
     if miwg1 > 1:
       wsLog2 = int(log2(ws))
       waveN_stride_bpe = self.kernel["MIWaveTile"][1] * matN * bpe
+      if modTileDim(self.parentWriter, 1) is not None:
+        # "modtile" ownership: the pair part of wave w starts at tile w*(n-1); the
+        # SrdD cursor carries the step onto the mod tile.
+        modTileRequire(self.parentWriter, not self._subtileAbsRowAddr,
+                       "the SrdD cursor carries the step onto the mod tile, and absolute row addressing does not walk it")
+        waveN_stride_bpe = (self.kernel["MIWaveTile"][1] - 1) * matN * bpe
       module.add(VLShiftRightB32(dst=vgpr(vPack+3), shiftHex=wsLog2, src=vgpr("Serial"),
                                  comment=f"waveId = Serial >> {wsLog2}"))
       if miwg0 & (miwg0 - 1) == 0:  # miwg0 is power of 2
@@ -5493,6 +6108,9 @@ class GlobalWriteBatchWriter:
                                    comment=f"waveId1 = waveId / {miwg0}"))
       else:
         raise NotImplementedError(f"Non-power-of-2 MIWaveGroup[0]={miwg0} not supported in orphan store")
+      if lsuGroups > 1:
+        module.add(VAndB32(dst=vgpr(vPack+3), src0=miwg1 - 1, src1=vgpr(vPack+3),
+                           comment=f"waveId1 &= {miwg1-1}, dropping the LocalSplitU group bits"))
       module.add(SMovB32(dst=sgpr(tmpS), src=waveN_stride_bpe,
                          comment=f"waveN_stride_bpe={waveN_stride_bpe}"))
       module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
@@ -5501,6 +6119,20 @@ class GlobalWriteBatchWriter:
                            comment=f"wave_N_off = waveId1 * {waveN_stride_bpe} * StrideD1J"))
       module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
                          comment="vaddr += wave_N_off"))
+
+    # Add the LocalSplitU slice offset: lsuGroup * sliceCols * StrideD1J * bpe.
+    if lsuSliceCols:
+      groupShift = int(log2(ws * wavesPerLsuGroup(self.kernel)))
+      module.add(VLShiftRightB32(dst=vgpr(vPack+3), shiftHex=groupShift, src=vgpr("Serial"),
+                                 comment=f"LSU group id = Serial >> {groupShift}"))
+      module.add(SMovB32(dst=sgpr(tmpS), src=lsuSliceCols * bpe,
+                         comment=f"sliceCols*bpe={lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(tmpS),
+                           comment=f"lsuGroup * {lsuSliceCols * bpe}"))
+      module.add(VMulLOU32(dst=vgpr(vPack+3), src0=vgpr(vPack+3), src1=sgpr(strideD1J),
+                           comment=f"lsu_slice_off = lsuGroup * {lsuSliceCols * bpe} * StrideD1J"))
+      module.add(VAddU32(dst=vgpr(vPack+2), src0=vgpr(vPack+2), src1=vgpr(vPack+3),
+                         comment="vaddr += lsu_slice_off"))
 
     # Pack all 4 16bit values (consecutive M-rows at fixed N-col) into 2 dwords.
     # vc=0 → M-row+0 (lo16 of dword0), vc=1 → M-row+1 (hi16 of dword0)
@@ -5610,6 +6242,8 @@ class GlobalWriteBatchWriter:
       if self.parentWriter.do["GlobalWrite"]:
         if self.kernel["BufferStore"]:
           # No glc/temporal hint: we never read back the pre-add value.
+          # This instruction is required only by the packed-bf16 atomic path.
+          from rocisa.instruction import BufferAtomicPkAddBF16
           module.add(BufferAtomicPkAddBF16(vgpr("ValuC+%u"%newSumIdx), \
                        vgpr(addrCalc.addrDVgpr,1), \
                        sgpr("SrdD", 4), \
@@ -6104,6 +6738,33 @@ class GlobalWriteBatchWriter:
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr(dataV+1), src1=sgpr("Beta+1").getMinus(), comment="finalSum Cr += old Ci * -Bi"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+1), src1=sgpr("Beta"), comment="finalSum Ci += old Ci * Br"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+0), src1=sgpr("Beta+1"), comment="finalSum Ci += old Cr * Bi"))
+
+      elif kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+        # Extract imag before converting the packed C dword in place to real.
+        # Use one dedicated scratch VGPR sequentially for every vector element.
+        packedC = ss.elementData[elementIdx] + vi
+        imagC = self.tmpVgpr + self.tmpVgprSize - 1
+        if kernel["ProblemType"]["DestDataType"].isComplexHalf():
+          module.add(ECvtF16toF32(dst=vgpr(imagC), src=vgpr(packedC),
+                                  sel=HighBitSel.HIGH, comment="unpack C.imag"))
+          module.add(ECvtF16toF32(dst=vgpr(packedC), src=vgpr(packedC),
+                                  sel=HighBitSel.LOW, comment="unpack C.real"))
+        else:
+          module.add(VAndB32(dst=vgpr(imagC), src0=vgpr(packedC), src1=0xffff0000,
+                             comment="unpack bf16 C.imag"))
+          module.add(VLShiftLeftB32(dst=vgpr(packedC), shiftHex=16, src=vgpr(packedC),
+                                    comment="unpack bf16 C.real"))
+        newSumIdxV = sumIdxV * 2 - self.parentWriter.states.c.startVgprValu
+        realDst = vgpr("ValuC+%u" % newSumIdxV)
+        imagDst = vgpr("ValuC+%u" % (newSumIdxV + 1))
+        module.add(VMacF32(dst=realDst, src0=vgpr(packedC), src1=sgpr("Beta"),
+                           comment="Cr += old Cr * beta.real"))
+        module.add(VMacF32(dst=realDst, src0=vgpr(imagC), src1=sgpr("Beta+1").getMinus(),
+                           comment="Cr -= old Ci * beta.imag"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(imagC), src1=sgpr("Beta"),
+                           comment="Ci += old Ci * beta.real"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(packedC), src1=sgpr("Beta+1"),
+                           comment="Ci += old Cr * beta.imag"))
 
       # double precision complex
       elif kernel["ProblemType"]["DestDataType"].isDoubleComplex():

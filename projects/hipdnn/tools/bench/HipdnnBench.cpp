@@ -119,11 +119,12 @@ void printHelp(const char* program)
     std::cout
         << "Usage: " << program << " [enumerate] --graph <file> --engine-name <name> [options]\n"
         << "       " << program << " --graph-list <file> --engine-name <name> "
-        << "<engine-level mode> [options]\n\n"
+        << "<engine-level mode | --sweep --json> [options]\n\n"
         << "  --graph <file>         Serialized problem graph (JSON or FlatBuffer)\n"
         << "  --graph-list <file>    One graph path per line, each measured in turn by this one\n"
-        << "                         process (engine-level modes only); one JSON line per graph,\n"
-        << "                         in list order, each naming its graph as graph_path\n"
+        << "                         process (an engine-level mode, or --sweep --json); one JSON\n"
+        << "                         line per graph, in list order, each naming its graph as\n"
+        << "                         graph_path\n"
         << "  --engine-name <name>   Engine under test, e.g. hipkernel:ConvFwd\n"
         << "  --engine-id <id>       Same, by id; decimal or 0x-prefixed hex\n"
         << "  --plugin-dir <path>    Engine plugin directory, or one plugin library to load only\n"
@@ -333,15 +334,18 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
     }
     if(!options.graphListPath.empty())
     {
-        // One graph is one measurement only at engine level; a sweep or a page already
-        // amortizes the process over every candidate of its graph.
-        if(!options.graphPath.empty() || options.engineMode == EngineMode::NONE
+        // Plugin and provider setup is paid once for the whole list: one engine-level
+        // measurement, or one catalog sweep, per graph. Each graph's answer is one JSON line,
+        // so a list takes no page, no CSV and nothing that names a single graph.
+        const bool sweep = options.engineMode == EngineMode::NONE && options.sweep && options.json
+                           && !options.enumerate && !options.havePageOptions;
+        if(!options.graphPath.empty() || (options.engineMode == EngineMode::NONE && !sweep)
            || !options.problemId.empty() || !options.query.empty())
         {
             throw std::invalid_argument("--graph-list takes the place of --graph and needs "
-                                        "--predict-engine, --describe-engine-prediction or "
-                                        "--collect-immediate; --problem-id and --query name "
-                                        "one graph");
+                                        "--predict-engine, --describe-engine-prediction, "
+                                        "--collect-immediate or --sweep --json; --problem-id "
+                                        "and --query name one graph");
         }
     }
     if(options.engineMode != EngineMode::NONE)
@@ -554,7 +558,8 @@ hipdnn_frontend::Error engineIdentity(hipdnnHandle_t handle,
     output["device_ordinal"] = device;
     // The kind of device, as the catalog page names it: a row is of a device kind, so a
     // shape measured on two GPUs of one SKU is one problem.
-    output["device_id"] = hipdnn_bench::deviceKindId(properties);
+    output["device_id"]
+        = hipdnn_bench::deviceKindId(hipdnn_bench::devicePropertiesForDevice(device, properties));
 
     // Which physical GPU ran it, for diagnosing one bad board; never a training identity.
     hipUUID uuid{};
@@ -1031,9 +1036,362 @@ std::optional<std::string> loadGraph(hipdnnHandle_t handle,
     return std::nullopt;
 }
 
+/// One graph's catalog run: an enumerated page, a sweep or one pinned configuration. A graph of
+/// a --graph-list passes @p listedPath: its sweep is one JSON line naming it as graph_path, and
+/// a failure is a line naming it too, so the caller learns which graph failed and the rest of
+/// the list still runs.
+int runCatalog(hipdnnHandle_t handle,
+               BenchGraph& graph,
+               const LoadedGraph& loaded,
+               const Options& options,
+               const std::string& graphPath,
+               const std::string* listedPath)
+{
+    const auto& graphKey = loaded.key;
+    const auto& positiveReads = loaded.positiveReads;
+    const auto& declared = loaded.declared;
+    const auto& graphBytes = loaded.bytes;
+    const bool looksLikeJson = loaded.json;
+    const auto fail = [&](const std::string& message) {
+        std::cerr << message << "\n";
+        if(listedPath != nullptr)
+        {
+            std::cout << nlohmann::json{{"graph_path", *listedPath},
+                                        {"engine_id", options.engineId},
+                                        {"is_valid", false},
+                                        {"skip_reason", message}}
+                             .dump()
+                      << '\n'
+                      << std::flush;
+        }
+        return 1;
+    };
+
+    std::vector<KnobSetting> pinned;
+    pinned.reserve(options.knobs.size());
+    for(const auto& [name, value] : options.knobs)
+    {
+        pinned.emplace_back(name, value);
+    }
+    hipdnn_frontend::EngineCandidatePage catalog;
+    // A sweep of a slotted engine marks each candidate with the slots whose training rows it is;
+    // empty slots mean the engine is not slotted and nothing below changes.
+    hipdnn_bench::SlotReferences slotted;
+    const bool useCatalog = options.enumerate || options.json || options.sweep;
+    // What the graph is called in output: its own id, not the page's structural hash.
+    std::string graphId;
+    if(useCatalog)
+    {
+        const auto named = graphIdOf(graph, graphId);
+        if(named.is_bad())
+        {
+            return fail("Could not read the graph's id: " + named.get_message());
+        }
+        const auto discovery
+            = hipdnn_frontend::detail::getEngineCandidates(graph.get_raw_graph_descriptor(),
+                                                           options.engineId,
+                                                           catalog,
+                                                           options.enumerate ? options.offset : 0,
+                                                           options.limit,
+                                                           pinned);
+        if(discovery.is_bad())
+        {
+            return fail("Candidate enumeration failed: " + discovery.get_message());
+        }
+        if(options.enumerate)
+        {
+            std::cout << hipdnn_bench::pageJson(catalog, graphKey, graphId).dump() << "\n";
+            return 0;
+        }
+        while(catalog.nextOffset)
+        {
+            hipdnn_frontend::EngineCandidatePage next;
+            const auto discoveryNext = hipdnn_frontend::detail::getEngineCandidates(
+                graph.get_raw_graph_descriptor(),
+                options.engineId,
+                next,
+                static_cast<int64_t>(*catalog.nextOffset),
+                options.limit,
+                pinned);
+            if(discoveryNext.is_bad() || next.graphId != catalog.graphId
+               || next.deviceId != catalog.deviceId || next.deviceArch != catalog.deviceArch
+               || next.totalCount != catalog.totalCount
+               || next.problemFeatures != catalog.problemFeatures
+               || next.deviceFeatures != catalog.deviceFeatures
+               || next.engineName != catalog.engineName
+               || next.engineDescriptorId != catalog.engineDescriptorId)
+            {
+                return fail("Candidate enumeration snapshot changed or failed: "
+                            + discoveryNext.get_message());
+            }
+            catalog.nextOffset = next.nextOffset;
+            for(auto& candidate : next.candidates)
+            {
+                catalog.candidates.push_back(std::move(candidate));
+            }
+        }
+        std::set<std::string> ids;
+        std::set<std::string> tuples;
+        for(const auto& candidate : catalog.candidates)
+        {
+            if(!ids.insert(candidate.id).second
+               || !tuples.insert(hipdnn_bench::knobJson(candidate.variant.knobSettings).dump())
+                       .second)
+            {
+                return fail("Ambiguous candidate identity across enumeration pages");
+            }
+        }
+        // Only a descriptor engine can be slotted; the ids of any other engine are opaque.
+        slotted = hipdnn_bench::sweepSlotReferences(options.sweep, catalog);
+        if(const auto refusal
+           = hipdnn_bench::singleRunRefusal(options.sweep, catalog, toVariantKnobs(pinned)))
+        {
+            return fail(*refusal);
+        }
+    }
+
+    PackBuffers buffers;
+    std::unordered_map<int64_t, void*> variantPack;
+    const auto allocated = hipdnn_bench::allocateVariantPack(
+        hipdnn_bench::planVariantPack(graph), buffers, variantPack, declared);
+    if(allocated.is_bad())
+    {
+        return fail(allocated.get_message());
+    }
+
+    std::vector<hipdnn_frontend::EngineConfigInfo> engines;
+    if(!graph.get_engine_configs(handle, engines).is_good())
+    {
+        return fail("No engine configurations available for this graph");
+    }
+
+    const auto engine = std::find_if(
+        engines.begin(), engines.end(), [&](const hipdnn_frontend::EngineConfigInfo& candidate) {
+            return candidate.engineId == options.engineId;
+        });
+    if(engine == engines.end())
+    {
+        return fail("Engine is not applicable to this problem");
+    }
+
+    std::vector<hipdnn_frontend::EngineVariant> variants;
+    if(useCatalog)
+    {
+        for(const auto& candidate : catalog.candidates)
+        {
+            variants.push_back(candidate.variant);
+        }
+    }
+    else
+    {
+        variants.push_back({options.engineId, toVariantKnobs(pinned)});
+    }
+
+    if(!graph.add_engine_variants(variants).is_good())
+    {
+        return fail("Could not build plan specs for the requested configurations");
+    }
+
+    int64_t workspaceSize = 0;
+    (void)graph.get_estimated_max_workspace_size(workspaceSize);
+    void* workspace = nullptr;
+    if(workspaceSize > 0)
+    {
+        workspace = buffers.addDevice(workspaceSize);
+        if(workspace == nullptr)
+        {
+            return fail("Out of device memory for a " + std::to_string(workspaceSize)
+                        + " byte workspace");
+        }
+    }
+
+    AutotuneConfig config;
+    // STANDARD, not EXHAUSTIVE: see the file comment.
+    config.mode = TuneMode::STANDARD;
+    config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
+    config.warmupIterations = options.warmup;
+    config.maxIterations = options.maxIterations;
+    config.stabilityThreshold = options.stability;
+    config.engineIdFilter = {options.engineId};
+
+    std::vector<AutotuneResult> results;
+    // No storage file: it would persist only the winner.
+    const auto tuned
+        = graph.autotune(handle, variantPack, workspace, workspaceSize, config, {}, &results);
+    if(!tuned.is_good() && results.empty())
+    {
+        return fail("Benchmarking failed: " + tuned.get_message());
+    }
+
+    const auto reportUnenrolled
+        = [&] { return fail("Measured configuration was not an enrolled catalog candidate"); };
+
+    // A slotted sweep trains every slot's ranker against the other slots' reference kernels,
+    // and a reference kernel that fails to launch fails every program that holds it, so the
+    // sweep fails, naming the reference program, when it did not time.
+    if(const auto failure = hipdnn_bench::referenceProgramFailure(results, catalog, slotted))
+    {
+        return fail(*failure);
+    }
+
+    const std::string problemId = options.problemId.empty() ? graphPath : options.problemId;
+
+    // RFC 0019 §13.2: re-run each measured candidate once, untimed, and cross-check it against
+    // the rest of the catalog. `verdicts` is index-aligned with `results`. Captures go straight
+    // to the cross-check, which keeps one image per distinct answer, not per candidate.
+    std::map<int64_t, hipdnn_bench::TensorDescription> tensors;
+    hipdnn_bench::CatalogCrossCheck crossCheck(tensors);
+    std::map<int64_t, std::vector<uint8_t>> fills; // One input image per uid, every candidate.
+    for(const auto& result : results)
+    {
+        hipdnn_bench::CandidateOutput captured;
+        if(!result.succeeded || result.iterationsRun == 0)
+        {
+            captured.failure = "the candidate carries no measurement to validate";
+        }
+        else
+        {
+            const auto ran = captureCandidateOutput(handle,
+                                                    graphBytes,
+                                                    looksLikeJson,
+                                                    options.engineId,
+                                                    result.knobSettings,
+                                                    tensors,
+                                                    captured.images,
+                                                    positiveReads,
+                                                    declared,
+                                                    fills);
+            captured.executed = ran.is_good();
+            if(!ran.is_good())
+            {
+                // Drop partial images: a missing tensor would silently narrow the check.
+                captured.failure = ran.get_message();
+                captured.images.clear();
+            }
+        }
+        crossCheck.add(std::move(captured));
+    }
+    const auto verdicts = crossCheck.verdicts();
+
+    if(options.json)
+    {
+        auto output = hipdnn_bench::pageJson(catalog, graphKey, graphId);
+        // --sweep keeps the catalog so callers need not enumerate separately; a single
+        // configuration run drops it since the caller already named the tuple.
+        if(!options.sweep)
+        {
+            output.erase("candidates");
+        }
+        output["problem"] = problemId;
+        output["results"] = nlohmann::json::array();
+        for(size_t index = 0; index < results.size(); ++index)
+        {
+            const auto& result = results[index];
+            const auto entry
+                = hipdnn_bench::measuredResultJson(catalog,
+                                                   slotted,
+                                                   toVariantKnobs(result.knobSettings),
+                                                   outcomeOf(result, verdicts[index], ""));
+            if(!entry)
+            {
+                return reportUnenrolled();
+            }
+            output["results"].push_back(*entry);
+        }
+        if(listedPath != nullptr)
+        {
+            output["graph_path"] = *listedPath;
+        }
+        // Flushed per line: a later graph of a --graph-list that crashes the process must not
+        // take the sweeps already written with it.
+        std::cout << output.dump() << '\n' << std::flush;
+        return results.empty() ? 2 : 0;
+    }
+
+    // One column per knob: uhd_gen reads kernel.* columns as features and hashes the header.
+    const auto kernelNames = kernelColumns(results);
+
+    // A row is of a graph (its content key) on a kind of device, so the dataset keys it as
+    // the catalog page and engine mode do (RFC 0019.13 §4.1, §8.3).
+    int device = 0;
+    hipDeviceProp_t deviceProperties{};
+    if(hipGetDevice(&device) != hipSuccess
+       || hipGetDeviceProperties(&deviceProperties, device) != hipSuccess)
+    {
+        return fail("Could not read the device's properties");
+    }
+    // The device, then the problem as the runtime sees it: a sweep has the catalog page's
+    // extracted features, and a run without one is identified by its --query alone.
+    auto featureColumns = hipdnn_bench::deviceColumns(
+        hipdnn_bench::devicePropertiesForDevice(device, deviceProperties));
+    for(auto& column : hipdnn_bench::problemColumns(catalog.problemFeatures))
+    {
+        featureColumns.push_back(std::move(column));
+    }
+
+    if(options.header)
+    {
+        std::vector<std::string> featureNames;
+        featureNames.reserve(featureColumns.size());
+        for(const auto& column : featureColumns)
+        {
+            featureNames.push_back(column.first);
+        }
+        std::vector<std::string> queryNames;
+        queryNames.reserve(options.query.size());
+        for(const auto& entry : options.query)
+        {
+            queryNames.push_back(entry.first);
+        }
+        // The composite id carries every slot's kernel id; the marker says which slots'
+        // training rows this row is.
+        std::cout << hipdnn_bench::csvHeader(
+            featureNames, queryNames, kernelNames, hipdnn_bench::slotColumnNames(slotted))
+                  << "\n";
+    }
+
+    // Emit every variant, including losers and failures: ranking needs the comparison.
+    // Treat `rank` as advisory; near-ties flip between runs, so train on times (§5.6).
+    std::vector<std::string> features;
+    features.reserve(featureColumns.size());
+    for(const auto& column : featureColumns)
+    {
+        features.push_back(column.second);
+    }
+    std::vector<std::string> queries;
+    queries.reserve(options.query.size());
+    for(const auto& entry : options.query)
+    {
+        queries.push_back(entry.second);
+    }
+    for(size_t index = 0; index < results.size(); ++index)
+    {
+        const auto& result = results[index];
+        std::vector<std::string> knobs;
+        knobs.reserve(kernelNames.size());
+        for(const auto& knob : kernelNames)
+        {
+            knobs.push_back(knobFor(result, knob));
+        }
+        const auto outcome = outcomeOf(result, verdicts[index], options.engineName);
+        const auto slotValues
+            = hipdnn_bench::slotColumnValues(catalog, slotted, toVariantKnobs(result.knobSettings));
+        if(!slotValues)
+        {
+            return reportUnenrolled();
+        }
+        std::cout << hipdnn_bench::csvRow(
+            problemId, graphKey, features, queries, knobs, outcome, *slotValues)
+                  << "\n";
+    }
+
+    return results.empty() ? 2 : 0;
+}
+
 /// Every graph of a --graph-list through one handle, so plugin and provider setup is paid
-/// once. Each graph gets its own graph, plan and buffers, and one JSON line in list order; a
-/// graph that fails is reported on its line and does not stop the rest.
+/// once: an engine-level measurement, or a catalog sweep, per graph. Each graph gets its own
+/// graph, plan and buffers, and one JSON line in list order; a graph that fails is reported on
+/// its line and does not stop the rest.
 int runGraphList(hipdnnHandle_t handle, const Options& options)
 {
     std::ifstream listFile(options.graphListPath);
@@ -1053,9 +1411,12 @@ int runGraphList(hipdnnHandle_t handle, const Options& options)
             const auto unread = loadGraph(handle, path, options.engineMode, graph, loaded);
             if(!unread)
             {
-                allMeasured
-                    &= runEngineMode(handle, graph, loaded.key, loaded.declared, options, path)
-                       == 0;
+                const auto measured
+                    = options.engineMode == EngineMode::NONE
+                          ? runCatalog(handle, graph, loaded, options, path, &path)
+                          : runEngineMode(
+                                handle, graph, loaded.key, loaded.declared, options, path);
+                allMeasured &= measured == 0;
                 continue;
             }
             failure = *unread;
@@ -1129,342 +1490,11 @@ int runBench(const std::vector<std::string>& args)
         std::cerr << *unread << "\n";
         return 1;
     }
-    const auto& graphKey = loaded.key;
-    const auto& positiveReads = loaded.positiveReads;
-    const auto& declared = loaded.declared;
-    const auto& graphBytes = loaded.bytes;
-    const bool looksLikeJson = loaded.json;
     if(options.engineMode != EngineMode::NONE)
     {
-        return runEngineMode(handle, graph, graphKey, declared, options);
+        return runEngineMode(handle, graph, loaded.key, loaded.declared, options);
     }
-
-    std::vector<KnobSetting> pinned;
-    pinned.reserve(options.knobs.size());
-    for(const auto& [name, value] : options.knobs)
-    {
-        pinned.emplace_back(name, value);
-    }
-    hipdnn_frontend::EngineCandidatePage catalog;
-    // A sweep of a slotted engine marks each candidate with the slots whose training rows it is;
-    // empty slots mean the engine is not slotted and nothing below changes.
-    hipdnn_bench::SlotReferences slotted;
-    const bool useCatalog = options.enumerate || options.json || options.sweep;
-    // What the graph is called in output: its own id, not the page's structural hash.
-    std::string graphId;
-    if(useCatalog)
-    {
-        const auto named = graphIdOf(graph, graphId);
-        if(named.is_bad())
-        {
-            std::cerr << "Could not read the graph's id: " << named.get_message() << "\n";
-            return 1;
-        }
-        const auto discovery
-            = hipdnn_frontend::detail::getEngineCandidates(graph.get_raw_graph_descriptor(),
-                                                           options.engineId,
-                                                           catalog,
-                                                           options.enumerate ? options.offset : 0,
-                                                           options.limit,
-                                                           pinned);
-        if(discovery.is_bad())
-        {
-            std::cerr << "Candidate enumeration failed: " << discovery.get_message() << "\n";
-            return 1;
-        }
-        if(options.enumerate)
-        {
-            std::cout << hipdnn_bench::pageJson(catalog, graphKey, graphId).dump() << "\n";
-            return 0;
-        }
-        while(catalog.nextOffset)
-        {
-            hipdnn_frontend::EngineCandidatePage next;
-            const auto discoveryNext = hipdnn_frontend::detail::getEngineCandidates(
-                graph.get_raw_graph_descriptor(),
-                options.engineId,
-                next,
-                static_cast<int64_t>(*catalog.nextOffset),
-                options.limit,
-                pinned);
-            if(discoveryNext.is_bad() || next.graphId != catalog.graphId
-               || next.deviceId != catalog.deviceId || next.deviceArch != catalog.deviceArch
-               || next.totalCount != catalog.totalCount
-               || next.problemFeatures != catalog.problemFeatures
-               || next.deviceFeatures != catalog.deviceFeatures
-               || next.engineName != catalog.engineName
-               || next.engineDescriptorId != catalog.engineDescriptorId)
-            {
-                std::cerr << "Candidate enumeration snapshot changed or failed: "
-                          << discoveryNext.get_message() << "\n";
-                return 1;
-            }
-            catalog.nextOffset = next.nextOffset;
-            for(auto& candidate : next.candidates)
-            {
-                catalog.candidates.push_back(std::move(candidate));
-            }
-        }
-        std::set<std::string> ids;
-        std::set<std::string> tuples;
-        for(const auto& candidate : catalog.candidates)
-        {
-            if(!ids.insert(candidate.id).second
-               || !tuples.insert(hipdnn_bench::knobJson(candidate.variant.knobSettings).dump())
-                       .second)
-            {
-                std::cerr << "Ambiguous candidate identity across enumeration pages\n";
-                return 1;
-            }
-        }
-        // Only a descriptor engine can be slotted; the ids of any other engine are opaque.
-        slotted = hipdnn_bench::sweepSlotReferences(options.sweep, catalog);
-        if(const auto refusal
-           = hipdnn_bench::singleRunRefusal(options.sweep, catalog, toVariantKnobs(pinned)))
-        {
-            std::cerr << *refusal << "\n";
-            return 1;
-        }
-    }
-
-    PackBuffers buffers;
-    std::unordered_map<int64_t, void*> variantPack;
-    const auto allocated = hipdnn_bench::allocateVariantPack(
-        hipdnn_bench::planVariantPack(graph), buffers, variantPack, declared);
-    if(allocated.is_bad())
-    {
-        std::cerr << allocated.get_message() << "\n";
-        return 1;
-    }
-
-    std::vector<hipdnn_frontend::EngineConfigInfo> engines;
-    if(!graph.get_engine_configs(handle, engines).is_good())
-    {
-        std::cerr << "No engine configurations available for this graph\n";
-        return 1;
-    }
-
-    const auto engine = std::find_if(
-        engines.begin(), engines.end(), [&](const hipdnn_frontend::EngineConfigInfo& candidate) {
-            return candidate.engineId == options.engineId;
-        });
-    if(engine == engines.end())
-    {
-        std::cerr << "Engine is not applicable to this problem\n";
-        return 1;
-    }
-
-    std::vector<hipdnn_frontend::EngineVariant> variants;
-    if(useCatalog)
-    {
-        for(const auto& candidate : catalog.candidates)
-        {
-            variants.push_back(candidate.variant);
-        }
-    }
-    else
-    {
-        variants.push_back({options.engineId, toVariantKnobs(pinned)});
-    }
-
-    if(!graph.add_engine_variants(variants).is_good())
-    {
-        std::cerr << "Could not build plan specs for the requested configurations\n";
-        return 1;
-    }
-
-    int64_t workspaceSize = 0;
-    (void)graph.get_estimated_max_workspace_size(workspaceSize);
-    void* workspace = nullptr;
-    if(workspaceSize > 0)
-    {
-        workspace = buffers.addDevice(workspaceSize);
-        if(workspace == nullptr)
-        {
-            std::cerr << "Out of device memory for a " << workspaceSize << " byte workspace\n";
-            return 1;
-        }
-    }
-
-    AutotuneConfig config;
-    // STANDARD, not EXHAUSTIVE: see the file comment.
-    config.mode = TuneMode::STANDARD;
-    config.strategy = AutotuneStrategy::RUN_UNTIL_STABLE;
-    config.warmupIterations = options.warmup;
-    config.maxIterations = options.maxIterations;
-    config.stabilityThreshold = options.stability;
-    config.engineIdFilter = {options.engineId};
-
-    std::vector<AutotuneResult> results;
-    // No storage file: it would persist only the winner.
-    const auto tuned
-        = graph.autotune(handle, variantPack, workspace, workspaceSize, config, {}, &results);
-    if(!tuned.is_good() && results.empty())
-    {
-        std::cerr << "Benchmarking failed: " << tuned.get_message() << "\n";
-        return 1;
-    }
-
-    const auto reportUnenrolled = [] {
-        std::cerr << "Measured configuration was not an enrolled catalog candidate\n";
-        return 1;
-    };
-
-    // A slotted sweep trains every slot's ranker against the other slots' reference kernels,
-    // and a reference kernel that fails to launch fails every program that holds it, so the
-    // sweep fails, naming the reference program, when it did not time.
-    if(const auto failure = hipdnn_bench::referenceProgramFailure(results, catalog, slotted))
-    {
-        std::cerr << *failure << "\n";
-        return 1;
-    }
-
-    const std::string problemId = options.problemId.empty() ? options.graphPath : options.problemId;
-
-    // RFC 0019 §13.2: re-run each measured candidate once, untimed, and cross-check it against
-    // the rest of the catalog. `verdicts` is index-aligned with `results`. Captures go straight
-    // to the cross-check, which keeps one image per distinct answer, not per candidate.
-    std::map<int64_t, hipdnn_bench::TensorDescription> tensors;
-    hipdnn_bench::CatalogCrossCheck crossCheck(tensors);
-    std::map<int64_t, std::vector<uint8_t>> fills; // One input image per uid, every candidate.
-    for(const auto& result : results)
-    {
-        hipdnn_bench::CandidateOutput captured;
-        if(!result.succeeded || result.iterationsRun == 0)
-        {
-            captured.failure = "the candidate carries no measurement to validate";
-        }
-        else
-        {
-            const auto ran = captureCandidateOutput(handle,
-                                                    graphBytes,
-                                                    looksLikeJson,
-                                                    options.engineId,
-                                                    result.knobSettings,
-                                                    tensors,
-                                                    captured.images,
-                                                    positiveReads,
-                                                    declared,
-                                                    fills);
-            captured.executed = ran.is_good();
-            if(!ran.is_good())
-            {
-                // Drop partial images: a missing tensor would silently narrow the check.
-                captured.failure = ran.get_message();
-                captured.images.clear();
-            }
-        }
-        crossCheck.add(std::move(captured));
-    }
-    const auto verdicts = crossCheck.verdicts();
-
-    if(options.json)
-    {
-        auto output = hipdnn_bench::pageJson(catalog, graphKey, graphId);
-        // --sweep keeps the catalog so callers need not enumerate separately; a single
-        // configuration run drops it since the caller already named the tuple.
-        if(!options.sweep)
-        {
-            output.erase("candidates");
-        }
-        output["problem"] = problemId;
-        output["results"] = nlohmann::json::array();
-        for(size_t index = 0; index < results.size(); ++index)
-        {
-            const auto& result = results[index];
-            const auto entry
-                = hipdnn_bench::measuredResultJson(catalog,
-                                                   slotted,
-                                                   toVariantKnobs(result.knobSettings),
-                                                   outcomeOf(result, verdicts[index], ""));
-            if(!entry)
-            {
-                return reportUnenrolled();
-            }
-            output["results"].push_back(*entry);
-        }
-        std::cout << output.dump() << "\n";
-        return results.empty() ? 2 : 0;
-    }
-
-    // One column per knob: uhd_gen reads kernel.* columns as features and hashes the header.
-    const auto kernelNames = kernelColumns(results);
-
-    // A row is of a graph (its content key) on a kind of device, so the dataset keys it as
-    // the catalog page and engine mode do (RFC 0019.13 §4.1, §8.3).
-    int device = 0;
-    hipDeviceProp_t deviceProperties{};
-    if(hipGetDevice(&device) != hipSuccess
-       || hipGetDeviceProperties(&deviceProperties, device) != hipSuccess)
-    {
-        std::cerr << "Could not read the device's properties\n";
-        return 1;
-    }
-    // The device, then the problem as the runtime sees it: a sweep has the catalog page's
-    // extracted features, and a run without one is identified by its --query alone.
-    auto featureColumns = hipdnn_bench::deviceColumns(deviceProperties);
-    for(auto& column : hipdnn_bench::problemColumns(catalog.problemFeatures))
-    {
-        featureColumns.push_back(std::move(column));
-    }
-
-    if(options.header)
-    {
-        std::vector<std::string> featureNames;
-        featureNames.reserve(featureColumns.size());
-        for(const auto& column : featureColumns)
-        {
-            featureNames.push_back(column.first);
-        }
-        std::vector<std::string> queryNames;
-        queryNames.reserve(options.query.size());
-        for(const auto& entry : options.query)
-        {
-            queryNames.push_back(entry.first);
-        }
-        // The composite id carries every slot's kernel id; the marker says which slots'
-        // training rows this row is.
-        std::cout << hipdnn_bench::csvHeader(
-            featureNames, queryNames, kernelNames, hipdnn_bench::slotColumnNames(slotted))
-                  << "\n";
-    }
-
-    // Emit every variant, including losers and failures: ranking needs the comparison.
-    // Treat `rank` as advisory; near-ties flip between runs, so train on times (§5.6).
-    std::vector<std::string> features;
-    features.reserve(featureColumns.size());
-    for(const auto& column : featureColumns)
-    {
-        features.push_back(column.second);
-    }
-    std::vector<std::string> queries;
-    queries.reserve(options.query.size());
-    for(const auto& entry : options.query)
-    {
-        queries.push_back(entry.second);
-    }
-    for(size_t index = 0; index < results.size(); ++index)
-    {
-        const auto& result = results[index];
-        std::vector<std::string> knobs;
-        knobs.reserve(kernelNames.size());
-        for(const auto& knob : kernelNames)
-        {
-            knobs.push_back(knobFor(result, knob));
-        }
-        const auto outcome = outcomeOf(result, verdicts[index], options.engineName);
-        const auto slotValues
-            = hipdnn_bench::slotColumnValues(catalog, slotted, toVariantKnobs(result.knobSettings));
-        if(!slotValues)
-        {
-            return reportUnenrolled();
-        }
-        std::cout << hipdnn_bench::csvRow(
-            problemId, graphKey, features, queries, knobs, outcome, *slotValues)
-                  << "\n";
-    }
-
-    return results.empty() ? 2 : 0;
+    return runCatalog(handle, graph, loaded, options, options.graphPath, nullptr);
 }
 
 } // namespace
