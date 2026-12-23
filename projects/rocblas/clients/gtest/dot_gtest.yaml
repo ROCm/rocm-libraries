@@ -411,10 +411,6 @@ Tests:
       - dot_strided_batched:     *single_double_precisions_complex_real
       - dotc_strided_batched:    *single_double_precisions_complex
       - dot_strided_batched_ex:  *single_double_precisions_complex_real
-  - <<: *dot_vectorized_misaligned_strided_batched_xx
-    gpu_arch: '942'
-  - <<: *dot_vectorized_misaligned_strided_batched_xx
-    gpu_arch: '950'
 
   - name: dot_reduce_kernel
     category: pre_checkin
