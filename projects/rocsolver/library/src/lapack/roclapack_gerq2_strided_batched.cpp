@@ -38,12 +38,12 @@ rocblas_status rocsolver_gerq2_strided_batched_impl(rocblas_handle handle,
                                                     const I lda,
                                                     const rocblas_stride strideA,
                                                     T* ipiv_arg,
-                                                    const rocblas_stride stridep,
+                                                    const rocblas_stride strideP,
                                                     const I batch_count_arg)
 try
 {
     ROCSOLVER_ENTER_TOP("gerq2_strided_batched", "-m", m, "-n", n, "--lda", lda, "--strideA",
-                        strideA, "--strideP", stridep, "--batch_count", batch_count_arg);
+                        strideA, "--strideP", strideP, "--batch_count", batch_count_arg);
 
     if(!handle)
         return rocblas_status_invalid_handle;
@@ -90,13 +90,6 @@ try
         return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work_workArr,
                                                       size_Abyx_norms, size_diag);
 
-    {
-        bool const has_work = (batch_count_arg >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
-    }
     // memory workspace allocation
     void *scalars, *work_workArr, *Abyx_norms, *diag;
     rocblas_device_malloc mem(handle, size_scalars, size_work_workArr, size_Abyx_norms, size_diag);
@@ -117,11 +110,11 @@ try
         I const batch_count = std::min(batch_count_arg - bid, bid_inc);
 
         auto const A = (A_arg == nullptr) ? nullptr : A_arg + bid * strideA;
-        auto const ipiv = (ipiv_arg == nullptr) ? nullptr : ipiv_arg + bid * stridep;
+        auto const ipiv = (ipiv_arg == nullptr) ? nullptr : ipiv_arg + bid * strideP;
 
         // execution
         ROCBLAS_CHECK(rocsolver_gerq2_template<T>(handle, m, n, A, shiftA, lda, strideA, ipiv,
-                                                  stridep, batch_count, (T*)scalars, work_workArr,
+                                                  strideP, batch_count, (T*)scalars, work_workArr,
                                                   (T*)Abyx_norms, (T*)diag));
     }
     return (rocblas_status_success);
@@ -148,11 +141,11 @@ rocblas_status rocsolver_sgerq2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 float* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_gerq2_strided_batched_impl<float>(handle, m, n, A, lda, strideA,
-                                                                  ipiv, stridep, batch_count);
+                                                                  ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_dgerq2_strided_batched(rocblas_handle handle,
@@ -162,11 +155,11 @@ rocblas_status rocsolver_dgerq2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 double* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_gerq2_strided_batched_impl<double>(handle, m, n, A, lda, strideA,
-                                                                   ipiv, stridep, batch_count);
+                                                                   ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_cgerq2_strided_batched(rocblas_handle handle,
@@ -176,11 +169,11 @@ rocblas_status rocsolver_cgerq2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 rocblas_float_complex* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_gerq2_strided_batched_impl<rocblas_float_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_zgerq2_strided_batched(rocblas_handle handle,
@@ -190,11 +183,11 @@ rocblas_status rocsolver_zgerq2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 rocblas_double_complex* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_gerq2_strided_batched_impl<rocblas_double_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 }
 
 } // extern C

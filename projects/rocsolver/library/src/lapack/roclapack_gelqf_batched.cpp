@@ -92,13 +92,6 @@ try
                                                       size_Abyx_norms_trfact, size_diag_tmptr,
                                                       size_workArr);
 
-    {
-        bool const has_work = (batch_count_arg >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
-    }
     // memory workspace allocation
     void *scalars, *work_workArr, *Abyx_norms_trfact, *diag_tmptr, *workArr;
     rocblas_device_malloc mem(handle, size_scalars, size_work_workArr, size_Abyx_norms_trfact,

@@ -99,13 +99,6 @@ try
         return rocblas_set_optimal_device_memory_size(
             handle, size_scalars, size_work_x_temp, size_workArr_temp_arr, size_diag_trfac_invA,
             size_trfact_workTrmm_invA_arr, size_ipiv_savedB);
-    {
-        bool const has_work = (batch_count_arg >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
-    }
 
     // memory workspace allocation
     void *scalars, *work_x_temp, *workArr_temp_arr, *diag_trfac_invA, *trfact_workTrmm_invA_arr,
@@ -136,15 +129,10 @@ try
         auto const info = (info_arg == nullptr) ? nullptr : info_arg + bid;
 
         // execution
-        auto const istat = rocsolver_gels_template<false, true, T>(
+        ROCBLAS_CHECK(rocsolver_gels_template<false, true, T>(
             handle, trans, m, n, nrhs, A, shiftA, lda, strideA, B, shiftB, ldb, strideB, info,
             batch_count, (T*)scalars, (T*)work_x_temp, (T*)workArr_temp_arr, (T*)diag_trfac_invA,
-            (T**)trfact_workTrmm_invA_arr, (T*)ipiv_savedB, optim_mem);
-
-        if(istat != rocblas_status_success)
-        {
-            return (istat);
-        }
+            (T**)trfact_workTrmm_invA_arr, (T*)ipiv_savedB, optim_mem));
     }
     return (rocblas_status_success);
 }

@@ -75,7 +75,7 @@ try
     }
 
     // working with unshifted arrays
-    I shiftA = 0;
+    rocblas_stride shiftA = 0;
 
     // batched execution
     rocblas_stride strideA = 0;
@@ -114,13 +114,6 @@ try
             handle, size_scalars, size_work_workArr_work1, size_work2, size_work3, size_work4,
             size_Abyx_norms_trfact, size_diag_tmptr, size_workArr, size_ipiv);
 
-    {
-        bool const has_work = (batch_count_arg >= 1);
-        if(!has_work)
-        {
-            return (rocblas_status_success);
-        }
-    }
     // memory workspace allocation
     void *scalars, *work_workArr_work1, *work2, *work3, *work4, *Abyx_norms_trfact, *diag_tmptr,
         *workArr, *ipiv;
