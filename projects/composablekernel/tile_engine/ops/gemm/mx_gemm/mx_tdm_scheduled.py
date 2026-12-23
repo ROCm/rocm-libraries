@@ -97,6 +97,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
     "register_scales": False,
     "war_safe_reads": True,
     "two_step_refill": False,
+    "gl2_pointers": False,
 }
 
 #: Knobs that only reorder the K loop or set hardware modes: they never change whether an
@@ -105,6 +106,7 @@ TUNING_DEFAULTS: Dict[str, object] = {
 SCHEDULE_KNOBS: Tuple[str, ...] = (
     "war_safe_reads",
     "two_step_refill",
+    "gl2_pointers",
 )
 
 #: Shape-dependent code paths of an instance (the Problem's MxTdmGemmTraits<EdgeM, EdgeN, WideA,
@@ -294,6 +296,7 @@ class MxTdmScheduledSpec:
     register_scales: bool = False
     war_safe_reads: bool = True
     two_step_refill: bool = False
+    gl2_pointers: bool = False
     mma: str = "32x16"
     warp_tile_k: int = WMMA_K
     a_dtype: str = "fp4"
@@ -816,6 +819,8 @@ class MxTdmScheduledSpec:
             name += "_war0"
         if self.two_step_refill:
             name += "_tsr"
+        if self.gl2_pointers:
+            name += "_gl2p"
         if with_shape_parts and self.mma == "16x16":
             name += "_mma16"
         return name
@@ -847,6 +852,7 @@ def normalize_tuning(tuning: Optional[Dict]) -> Dict[str, object]:
         "register_scales",
         "war_safe_reads",
         "two_step_refill",
+        "gl2_pointers",
         *_EDGE_KEYS,
         *_WIDE_KEYS,
     ):
@@ -947,6 +953,7 @@ def spec_from_tile(
         register_scales=t["register_scales"],
         war_safe_reads=t["war_safe_reads"],
         two_step_refill=t["two_step_refill"],
+        gl2_pointers=t["gl2_pointers"],
         mma=mma,
         warp_tile_k=warp_tile_k,
         a_dtype=a_dtype,
@@ -1038,6 +1045,7 @@ def cpp_policy_type(tuning: Optional[Dict]) -> str:
         ("true" if t["register_scales"] else "false", "false"),
         ("true" if t["war_safe_reads"] else "false", "true"),
         ("true" if t["two_step_refill"] else "false", "false"),
+        ("true" if t["gl2_pointers"] else "false", "false"),
     ]
     while defaulted and defaulted[-1][0] == defaulted[-1][1]:
         defaulted.pop()

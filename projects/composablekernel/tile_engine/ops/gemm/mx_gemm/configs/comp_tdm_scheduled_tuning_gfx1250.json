@@ -37,6 +37,7 @@
         "register_scales": {"values": [false]},
         "war_safe_reads": {"values": [true]},
         "two_step_refill": {"values": [false]},
+        "gl2_pointers": {"values": [false]},
         "edge_m": {"values": [true]},
         "edge_n": {"values": [true]},
         "tail_steps": {"values": [0]},
@@ -55,7 +56,8 @@
             "group_lds_reads": {"values": [false]},
             "register_scales": {"values": [false]},
             "war_safe_reads": {"values": [true]},
-            "two_step_refill": {"values": [false]}
+            "two_step_refill": {"values": [false]},
+            "gl2_pointers": {"values": [false]}
         }
     },
     "k_block_per_cu": 1

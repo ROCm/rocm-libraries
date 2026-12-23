@@ -566,4 +566,40 @@ TEST(MxGemmTdmScheduledHost, TwoStepRefill)
     EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_tsr");
 }
 
+// Gl2Pointers: where the GL2 prefetch addresses are linear in K: a GL2 prefetch, no edge tile and
+// no FP6 rows that straddle lines; _gl2p.
+TEST(MxGemmTdmScheduledHost, Gl2Pointers)
+{
+    using On   = SchedulePolicy<true, false, true>;
+    using Pf0  = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<0,
+                                                                     true,
+                                                                     true,
+                                                                     true,
+                                                                     2,
+                                                                     false,
+                                                                     false,
+                                                                     true,
+                                                                     false,
+                                                                     true>;
+    using Edge = ProblemOf<ck_tile::pk_fp4_t,
+                           ck_tile::fp8_t,
+                           256,
+                           256,
+                           512,
+                           2,
+                           2,
+                           32,
+                           4,
+                           4,
+                           ck_tile::MxTdmScheduledGemmTraits<true, true>>;
+    using Fp6  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 128, 512, 2, 2, 16>;
+    EXPECT_TRUE((PipelineOf<Maf, On>::kGl2Pointers));
+    EXPECT_FALSE((PipelineOf<Maf, SchedulePolicy<>>::kGl2Pointers));
+    EXPECT_FALSE((PipelineOf<Maf, Pf0>::kGl2Pointers));
+    EXPECT_FALSE((PipelineOf<Edge, On>::kGl2Pointers));
+    EXPECT_FALSE((PipelineOf<Fp6, On>::kGl2Pointers));
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_gl2p");
+    EXPECT_EQ(Pf0::GetTuningName<Maf>(), "_c4x4_pf0_gl2p");
+}
+
 } // namespace

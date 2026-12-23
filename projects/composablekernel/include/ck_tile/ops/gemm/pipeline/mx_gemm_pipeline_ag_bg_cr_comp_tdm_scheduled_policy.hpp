@@ -285,6 +285,9 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              the penultimate K step, and the wait for the next tile follows. Off
  *                              where the extra fragments do not fit in the VGPRs (or a half step is
  *                              too short to hold the refill).
+ * @tparam Gl2Pointers          Hoist each lane's GL2 prefetch address and its stride along K out of
+ *                              the K loop: a tile's address is then one multiply-add. Off for edge
+ *                              tiles and FP6, whose addresses are not linear in K.
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -294,7 +297,8 @@ template <index_t Gl2PrefetchDistance = 4,
           bool GroupLdsReads          = false,
           bool RegisterScales         = false,
           bool WarSafeReads           = true,
-          bool TwoStepRefill          = false>
+          bool TwoStepRefill          = false,
+          bool Gl2Pointers            = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -306,6 +310,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kRegisterScales         = RegisterScales;
     static constexpr bool kWarSafeReads           = WarSafeReads;
     static constexpr bool kTwoStepRefill          = TwoStepRefill;
+    static constexpr bool kGl2Pointers            = Gl2Pointers;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1129,6 +1134,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_war0";
         if(kTwoStepRefill)
             name += "_tsr";
+        if(kGl2Pointers)
+            name += "_gl2p";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
