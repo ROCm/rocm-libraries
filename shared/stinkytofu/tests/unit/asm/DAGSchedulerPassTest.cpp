@@ -4527,6 +4527,51 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
 }
 
+// The next trip runs the fence that covers this producer. The instance the producer shares a trip
+// with waits for an older copy, so the producer may issue on either side of it, while the consumer
+// still follows it.
+TEST_F(DAGSchedulerPassTest, GirFenceOfALaterTripLeavesItsProducerFree) {
+    StinkyInstruction* producer =
+        createMovableTensorLoad(bb, /*src0Reg=*/40, /*src1Reg=*/48, /*ldsToken=*/2);
+    auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    StinkyInstruction* consumer =
+        createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/3);
+    const std::vector<StinkyInstruction*> region{producer, signal, wait, consumer};
+
+    GirFrameHazard hazard;
+    hazard.kind = GirHazardKind::RAW;
+    hazard.producer = producer;
+    hazard.consumer = consumer;
+    hazard.crossAgent = true;
+    hazard.gap = 1;
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards.push_back(hazard);
+
+    const auto pinned = [&](int producerToAnchorGap) {
+        GirHazardFenceOwner owner;
+        owner.anchor = signal;
+        owner.producerToAnchorGap = producerToAnchorGap;
+        GirHazardFenceCover cover;
+        cover.hasHazardPath = true;
+        cover.owners.push_back(owner);
+        GirPlanFenceCoverage coverage;
+        coverage.byHazard.push_back(cover);
+
+        dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+        addGirFrameEdges(regionDag, hazards, coverage);
+        const auto ordered = [&](StinkyInstruction* before, StinkyInstruction* after) {
+            return regionDag.graph[regionDag.instToId.at(before)].contains(
+                regionDag.instToId.at(after));
+        };
+        EXPECT_TRUE(ordered(signal, consumer));
+        EXPECT_TRUE(ordered(wait, consumer));
+        EXPECT_EQ(ordered(producer, signal), ordered(producer, wait));
+        return ordered(producer, signal);
+    };
+    EXPECT_TRUE(pinned(/*producerToAnchorGap=*/0));
+    EXPECT_FALSE(pinned(/*producerToAnchorGap=*/1));
+}
+
 // Reduced from the ULM SIA4 byte-identity failure: the window-edge result must follow program
 // order even when the allocator gives the two split-fence anchors the opposite address order.
 TEST_F(DAGSchedulerPassTest, GirFenceWindowOrderIgnoresAnchorAddresses) {
