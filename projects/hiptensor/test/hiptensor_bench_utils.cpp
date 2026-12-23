@@ -31,6 +31,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <random>
 
 #include <data_types.hpp>
 
@@ -123,8 +124,10 @@ namespace hiptensor
                 return;
             }
             // Written to a temporary file then renamed, so an interrupted run leaves no partial
-            // file
-            auto const      temporary = fileName + ".tmp";
+            // file. The temporary file has a random name, so clients writing the same file
+            // at once don't write into each other's; the last rename wins, and the selections
+            // of the other clients are made again by the next run.
+            auto const      temporary = fileName + ".tmp." + std::to_string(std::random_device{}());
             auto            status = hiptensorHandleWritePlanCacheToFile(handle, temporary.c_str());
             std::error_code error;
             if(status == HIPTENSOR_STATUS_SUCCESS && std::filesystem::exists(temporary, error))

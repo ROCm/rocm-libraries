@@ -26,6 +26,7 @@ import argparse
 import collections
 import csv
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -119,10 +120,39 @@ def output_name(name, arguments):
 
 
 def plan_cache_file(args):
-    """The plan cache file of the clients (--plan-cache-file), or None."""
+    """
+    The plan cache file of the clients (--plan-cache-file), or None. By default it is in the
+    output directory and named after the hipTensor library build (args.library_tag), so a
+    rebuilt library selects its kernels again rather than keeping the earlier build's.
+    """
     if args.plan_cache_file == 'none':
         return None
-    return Path(args.plan_cache_file or Path(args.output_dir) / PLAN_CACHE).resolve()
+    if args.plan_cache_file:
+        return Path(args.plan_cache_file).resolve()
+    tag = getattr(args, 'library_tag', None)
+    name = f'{Path(PLAN_CACHE).stem}_{tag}.bin' if tag else PLAN_CACHE
+    return (Path(args.output_dir) / name).resolve()
+
+
+def hiptensor_library(executable):
+    """The hipTensor library a client loads (from ldd), or None."""
+    try:
+        text = subprocess.run(['ldd', executable], capture_output=True, text=True,
+                              timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in text.splitlines():
+        match = re.match(r'\s*libhiptensor\S*\s*=>\s*(\S+)', line)
+        if match and Path(match.group(1)).exists():
+            return Path(match.group(1)).resolve()
+    return None
+
+
+def library_tag(library):
+    """A short tag of a library build: its path, size and modification time, which a
+    rebuild changes."""
+    stat = Path(library).stat()
+    return hashlib.sha1(f'{library}:{stat.st_size}:{stat.st_mtime_ns}'.encode()).hexdigest()[:12]
 
 
 def client_options(args, output):
@@ -318,6 +348,13 @@ def command_run(args):
     else:
         entries = parse_ctest_file(ctest_file)
     entries = filter_entries(entries, args.filter)
+    if not args.plan_cache_file:
+        library = next(filter(None, (hiptensor_library(e[1]) for e in entries[:1])), None)
+        if library:
+            args.library_tag = library_tag(library)
+        else:
+            print('cannot find the hipTensor library of the clients: the plan cache file '
+                  f'{PLAN_CACHE} keeps its selections across library builds', file=sys.stderr)
     failures = run_entries(args, entries, bench_environment(args, 'HIPTENSOR'))
     if args.dry_run:
         return 0
@@ -685,8 +722,9 @@ def add_run_options(parser, clock_prefix='HIPTENSOR'):
                       help=f'report the engine clock of every XCD ({clock_prefix}_BENCH_FREQ_ALL)')
     parser.add_argument('--plan-cache-file', dest='plan_cache_file',
                         help='plan cache file of the contractions, which keeps the kernels '
-                             'selected by earlier runs (default: plan_cache.bin in the output '
-                             'directory; none: select every kernel again)')
+                             'selected by earlier runs (default: plan_cache_<build>.bin in the '
+                             'output directory, one per hipTensor library build; none: select '
+                             'every kernel again)')
     parser.add_argument('--gemm-timeout', dest='gemm_timeout', type=float, default=600,
                         help='seconds per GEMM run (default 600)')
 
