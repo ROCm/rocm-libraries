@@ -72,6 +72,32 @@ class ReferenceEpilogueTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(hv.decode_to_numpy(self.input), expected)
 
+    def test_output_and_auxiliary_infinity_conversion_are_independent(self):
+        values = np.array([[np.inf, -np.inf, 1.5, 1000]], dtype=np.float32)
+        fp8 = hv.ScalarType.Float8E4M3
+        convert = hv.OutputConversion.InfinityToNaN
+        default = hv.OutputConversion.Default
+        for primary, auxiliary in ((convert, default), (default, convert)):
+            with self.subTest(primary=primary):
+                result = _epilogue_from_numpy(
+                    values,
+                    fp8,
+                    self.f32,
+                    output_conversion=primary,
+                    auxiliary_output_type=fp8,
+                    auxiliary_output_conversion=auxiliary,
+                )
+                for tensor, policy in (
+                    (result.output, primary),
+                    (result.auxiliary_output, auxiliary),
+                ):
+                    limit = np.nan if policy == convert else 448.0
+                    np.testing.assert_array_equal(
+                        hv.decode_to_numpy(tensor), [[limit, -limit, 1.5, 448.0]]
+                    )
+        with self.assertRaisesRegex(RuntimeError, "Infinity-to-NaN"):
+            _epilogue_from_numpy(values, self.f32, self.f32, output_conversion=convert)
+
     def test_index_order_and_selection_apply_to_owned_and_supplied_outputs(self):
         for order, selected in (
             (hv.LastDimensionFastest(), [1, 4]),
