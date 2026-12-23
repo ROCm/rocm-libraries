@@ -326,6 +326,18 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static constexpr index_t kReadWindow = kRm * kHalf - kReadLead - kHalfTail + 1;
     static constexpr bool kWarSafeReads =
         Policy::kWarSafeReads && kSplitBLdsRead && !kSourceOrder && kReadWindow > 0;
+    /// WarSafeReads: a half's WMMAs before its tail.
+    static constexpr index_t kHalfBody = kRm * kHalf - kHalfTail;
+    /// TwoStepRefill (two_step_refill): the last four K steps hold the fragments of the current
+    /// K step and of two more beside the accumulators, which must fit in the VGPRs; the refill
+    /// takes a half's body, which must be longer than its tail.
+    static constexpr index_t kStepVgprs =
+        (kReadsA + kReadsBFrag * kRn) * Policy::kLdsReadMaxBytes / sizeof(uint32_t);
+    static constexpr index_t kTwoStepVgprs =
+        kRm * kRn * Policy::template GetCFragLen<Problem>() + 3 * kStepVgprs;
+    static constexpr bool kTwoStepRefill = Policy::kTwoStepRefill && kWarSafeReads &&
+                                           kSplitCluster && (kHalfBody > kHalfTail) &&
+                                           (kTwoStepVgprs <= Policy::kVgprs);
     static_assert(min(kReadsA + kReadsBFrag * kRn, index_t{63}) == kReadsPerStep,
                   "comp_tdm_scheduled: the read counts are the policy's GetReadsPerStep");
     /// GroupLdsReads: the read groups of a K step (and its WMMA chunks), and the s_wait_dscnt of a
@@ -1147,8 +1159,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             }
         }
 
-        /// kSplitCluster without local prefetch: this wave's reads of the buffer drain, then the
-        /// workgroup barrier and the workgroup's arrival on the cluster barrier.
+        /// kSplitCluster without local prefetch, or with TwoStepRefill: this wave's reads of the
+        /// buffer drain, then the workgroup barrier and the workgroup's arrival on the cluster
+        /// barrier.
         CK_TILE_DEVICE static void fill_arrive()
         {
             sched_fence<kBarrierFence>();
@@ -1201,6 +1214,18 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             IssuePrepared(refill);
             sched_fence<kAluMayCross>();
         }
+        /// TwoStepRefill: the next tile has landed and every wave of the workgroup sees it. Called
+        /// after the refill, whose kTdmLoadsPerTile loads (and those of the tiles between, with 3
+        /// buffers) may stay in flight: a wave's loads land in the order it issued them. No LDS
+        /// read is pending, fill_arrive drained them.
+        CK_TILE_DEVICE static void publish_landed()
+        {
+            sched_fence<kBarrierFence>();
+            s_wait_tensorcnt<(kLdsBuffers - 1) * kTdmLoadsPerTile>();
+            s_barrier();
+            sched_fence<kBarrierFence>();
+        }
+
         CK_TILE_DEVICE Refill prepare_fill(index_t k0, index_t parity) const
         {
             return PrepareIssue(ClampK(k0 + kLdsBuffers * kTileK), parity);
@@ -1254,9 +1279,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         {
             if constexpr(kWarSafeReads)
             {
-                if(p >= kRm * kHalf - kHalfTail)
-                    return {tail_row(p - (kRm * kHalf - kHalfTail)),
-                            (p - (kRm * kHalf - kHalfTail)) % kHalf};
+                if(p >= kHalfBody)
+                    return {tail_row(p - kHalfBody), (p - kHalfBody) % kHalf};
                 for(index_t n = 0; n < kHalf; ++n)
                     for(index_t rm = 0; rm < kRm; ++rm)
                         if(!in_half_tail(rm, n) && p-- == 0)
@@ -1338,6 +1362,74 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
             }
         }
 
+        /// TwoStepRefill: the last four K steps of a tile, s = Steps - 4 .. Steps - 1, with K step
+        /// s's fragments in a_tile and b_tile. Their reads run two K steps ahead, spread over five
+        /// halves (the fifth half reads only half a K step's B), so the buffer's last read is in
+        /// step Steps - 2. The cluster arrives after it, the refill follows that step's half body
+        /// (the cluster barrier's WMMAs), and the wait for the next tile follows the refill,
+        /// kReadLead WMMAs into the last step. That step reads K step 0 of the next buffer as the
+        /// half-B loop does, which leaves a_tile and b_tile as k_tile_half_b would.
+        template <index_t Steps, index_t StaticParity>
+        CK_TILE_DEVICE void two_step_refill(AccTile& acc,
+                                            ATile& a_tile,
+                                            BTile& b_tile,
+                                            index_t k0,
+                                            index_t parity,
+                                            index_t buffer,
+                                            index_t next_buffer) const
+        {
+            const ATile a1 = block_gemm.LocalPrefetchA(buffer, Steps - 3);
+            BTile b1;
+            block_gemm.template LocalPrefetchB<0, kHalf>(b1, buffer, Steps - 3);
+            gemm_half<0>(acc, a_tile, b_tile);
+            war_safe_scheduler<kReadsHalfB>();
+
+            block_gemm.template LocalPrefetchB<kHalf, kHalf>(b1, buffer, Steps - 3);
+            const ATile a2 = block_gemm.LocalPrefetchA(buffer, Steps - 2);
+            gemm_half<kHalf>(acc, a_tile, b_tile);
+            war_safe_scheduler<kReadsHalfB>();
+
+            BTile b2, b3;
+            block_gemm.template LocalPrefetchB<0, kRn>(b2, buffer, Steps - 2);
+            block_gemm.template LocalPrefetchB<0, kHalf>(b3, buffer, Steps - 1);
+            gemm_half<0>(acc, a1, b1);
+            war_safe_scheduler<(kRn + kHalf) * kReadsBFrag>();
+
+            const ATile a3 = block_gemm.LocalPrefetchA(buffer, Steps - 1);
+            PrefetchAhead<StaticParity>(k0);
+            gemm_half<kHalf>(acc, a1, b1);
+            war_safe_scheduler<kReadsA>();
+
+            // The buffer's last reads, a B fragment per WMMA after the read lead: they drain
+            // before the arrival. No read of the next buffer until publish_landed.
+            block_gemm.template LocalPrefetchB<kHalf, kHalf>(b3, buffer, Steps - 1);
+            const auto refill = prepare_fill(k0, parity);
+            gemm_half<0>(acc, a2, b2);
+            __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::MFMA, kReadLead, 0);
+            static_for<0, kHalf, 1>{}([](auto) {
+                __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::DS_READ, kReadsBFrag, 0);
+                __builtin_amdgcn_sched_group_barrier(LLVMSchedGroupMask::MFMA, 1, 0);
+            });
+            __builtin_amdgcn_sched_barrier(0);
+            sched_fence<>();
+            fill_arrive();
+            gemm_half<kHalf, 0, kHalfBody>(acc, a2, b2);
+            fill_wait(refill);
+            sched_fence<>();
+            gemm_half<kHalf, kHalfBody>(acc, a2, b2);
+            gemm_half<0, 0, kReadLead>(acc, a3, b3);
+            sched_fence<>();
+            publish_landed();
+
+            a_tile = block_gemm.LocalPrefetchA(next_buffer, 0);
+            block_gemm.template LocalPrefetchB<0, kHalf>(b_tile, next_buffer, 0);
+            gemm_half<0, kReadLead>(acc, a3, b3);
+            war_safe_scheduler<kReadsHalfB, 0>();
+            block_gemm.template LocalPrefetchB<kHalf, kHalf>(b_tile, next_buffer, 0);
+            gemm_half<kHalf>(acc, a3, b3);
+            war_safe_scheduler<kReadsBFrag * kHalf>();
+        }
+
         /// PrefetchLdsRead and SplitBLdsRead: all reads of K step s + 1 before the first wait but
         /// B's second half, which follows the first half's WMMAs.
         /// The WMMAs run B outer (rn outer, rm inner), so each half's WMMAs use only that half's
@@ -1353,8 +1445,10 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                                           index_t buffer,
                                           index_t next_buffer) const
         {
+            // With TwoStepRefill, the loop runs the K steps before the last four.
+            constexpr bool two_step = kTwoStepRefill && Steps >= 4;
             Refill refill;
-            static_for<0, Steps, 1>{}([&](auto s) {
+            static_for<0, two_step ? Steps - 4 : Steps, 1>{}([&](auto s) {
                 constexpr index_t step = decltype(s)::value;
                 constexpr bool last    = step + 1 == Steps;
                 const ATile cur        = a_tile;
@@ -1403,6 +1497,9 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(last && kSplitCluster)
                     fill_wait(refill);
             });
+            if constexpr(two_step)
+                two_step_refill<Steps, StaticParity>(
+                    acc, a_tile, b_tile, k0, parity, buffer, next_buffer);
         }
 
         /// The WMMAs of WMMA chunk Chunk of a K step in L order (the policy's GetWmmaChunkBegin).

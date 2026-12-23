@@ -544,4 +544,26 @@ TEST(MxGemmTdmScheduledHost, WarSafeReads)
               "mx_gemm_tdm_scheduled_mxfp4_t256x256x512_c4x4_war0");
 }
 
+// TwoStepRefill: needs WarSafeReads and a split cluster barrier, a half body longer than its tail
+// and the fragments of three K steps beside the accumulators in the VGPRs; _tsr.
+TEST(MxGemmTdmScheduledHost, TwoStepRefill)
+{
+    using On        = SchedulePolicy<true, true>;
+    using NoWar     = SchedulePolicy<false, true>;
+    using NoCluster = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 256, 256, 512, 2, 2, 32, 1, 1>;
+    // 128x128: two A rows and two B fragments per half, a body of 2 as long as its tail.
+    using Short = ProblemOf<ck_tile::pk_fp4_t, ck_tile::fp8_t, 128, 128, 512, 2, 2, 32>;
+    using P     = PipelineOf<Maf, On>;
+    // 4 x 8 accumulators of 16 VGPRs, and three K steps of 35 reads of 4 VGPRs: A and its
+    // scales take 19, each of 8 B fragments 2.
+    EXPECT_EQ(P::kReadsA, 19);
+    EXPECT_EQ(P::kTwoStepVgprs, 4 * 8 * 16 + 3 * (19 + 8 * 2) * 4);
+    EXPECT_EQ(P::kTwoStepRefill, kMachineScheduler);
+    EXPECT_FALSE((PipelineOf<Maf, SchedulePolicy<>>::kTwoStepRefill));
+    EXPECT_FALSE((PipelineOf<Maf, NoWar>::kTwoStepRefill));
+    EXPECT_FALSE((PipelineOf<NoCluster, On>::kTwoStepRefill));
+    EXPECT_FALSE((PipelineOf<Short, On>::kTwoStepRefill));
+    EXPECT_EQ(On::GetTuningName<Maf>(), "_c4x4_tsr");
+}
+
 } // namespace

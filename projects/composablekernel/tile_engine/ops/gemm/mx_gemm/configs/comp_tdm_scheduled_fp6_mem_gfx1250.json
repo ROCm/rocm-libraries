@@ -29,7 +29,8 @@
             "lds_buffers": {"values": [2, 3]},
             "group_lds_reads": {"values": [false]},
             "register_scales": {"values": [false]},
-            "war_safe_reads": {"values": [true]}
+            "war_safe_reads": {"values": [true]},
+            "two_step_refill": {"values": [false]}
         }
     },
     "k_block_per_cu": 1

@@ -679,6 +679,7 @@ class TestParity(unittest.TestCase):
         default = sched.spec_from_tile(TILE, {})
         cases = [
             ("war_safe_reads", False, "_war0"),
+            ("two_step_refill", True, "_tsr"),
         ]
         before = []
         self.assertEqual([key for key, _, _ in cases], list(sched.SCHEDULE_KNOBS))

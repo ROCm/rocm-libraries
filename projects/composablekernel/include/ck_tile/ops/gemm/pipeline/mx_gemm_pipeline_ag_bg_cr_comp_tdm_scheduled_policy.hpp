@@ -279,6 +279,12 @@ struct InvalidTuning<MxTdmScheduledReason::Ok>
  *                              read just before it, which would make it wait for that WMMA
  *                              (s_wait_alu depctr_va_vdst). Off, the WMMAs run B outer and the
  *                              reads spread from the half's start.
+ * @tparam TwoStepRefill        With WarSafeReads and a split cluster barrier, the last four K steps
+ *                              of a tile read two K steps ahead, so the tile's buffer is read out a
+ *                              K step earlier: the cluster arrives and the refill goes out during
+ *                              the penultimate K step, and the wait for the next tile follows. Off
+ *                              where the extra fragments do not fit in the VGPRs (or a half step is
+ *                              too short to hold the refill).
  */
 template <index_t Gl2PrefetchDistance = 4,
           bool PrefetchLdsRead        = true,
@@ -287,7 +293,8 @@ template <index_t Gl2PrefetchDistance = 4,
           index_t LdsBuffers          = 2,
           bool GroupLdsReads          = false,
           bool RegisterScales         = false,
-          bool WarSafeReads           = true>
+          bool WarSafeReads           = true,
+          bool TwoStepRefill          = false>
 struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 {
     static constexpr index_t kGl2PrefetchDistance = Gl2PrefetchDistance;
@@ -298,6 +305,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     static constexpr bool kGroupLdsReads          = GroupLdsReads;
     static constexpr bool kRegisterScales         = RegisterScales;
     static constexpr bool kWarSafeReads           = WarSafeReads;
+    static constexpr bool kTwoStepRefill          = TwoStepRefill;
     /// The largest s_wait_dscnt immediate.
     static constexpr index_t kDscntMax = 63;
     /// The widest LDS read of a lane: 16 B (ds_load_b128, ds_load_2addr_b64).
@@ -1119,6 +1127,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             name += "_sreg";
         if(!kWarSafeReads)
             name += "_war0";
+        if(kTwoStepRefill)
+            name += "_tsr";
         if(with_shape_parts && !IsMma32<Problem>())
             name += "_mma16";
         return name;
