@@ -2350,7 +2350,7 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
       // SourceSwap D stores of 2 B lanes (SVW1) on an aligned tile: store_clk charges them bytes / wgp_rate with
       // a 6 B/clk per-WGP rate, while the measured kernels run ~8% slower than their same-tile SS0 SVW8 twins
       // (paired NN 8192 sweep).  Edge tiles are not scaled.
-      if (!nonswap && !m_path && tn == MT_N &&
+      if (tparams(config).source_swap && !m_path && tn == MT_N &&
           std::min(static_cast<double>(vw_full) * elem_bytes, static_cast<double>(h::EPILOGUE_BYTES_PER_VECTORIZED_STORE)) <= 2.0)
         clk *= h::GFX1250_SS1_NARROW_STORE_FACTOR;
       return clk;
