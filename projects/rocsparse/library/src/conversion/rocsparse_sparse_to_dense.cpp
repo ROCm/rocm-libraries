@@ -23,6 +23,7 @@
 
 #include "internal/generic/rocsparse_sparse_to_dense.h"
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -287,6 +288,10 @@ try
 
     ROCSPARSE_CHECKARG(1, mat_A, (mat_A->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(2, mat_B, (mat_B->batch_count != 1), rocsparse_status_not_implemented);
+
+    // The conversion keeps the shape of the matrix.
+    ROCSPARSE_CHECKARG(
+        2, mat_B, (!rocsparse::is_same_shape(mat_A, mat_B)), rocsparse_status_invalid_size);
 
     rocsparse::sparse_to_dense_t f;
     if(mat_A->format == rocsparse_format_csc)

@@ -54,6 +54,9 @@ try
     // Check for matching types while we do not support mixed precision computation
     ROCSPARSE_CHECKARG(2, x, (x->data_type != y->data_type), rocsparse_status_not_implemented);
 
+    // The sparse and the dense vector have the same size.
+    ROCSPARSE_CHECKARG(2, x, (x->size != y->size), rocsparse_status_invalid_size);
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::gthr(handle,
                                               x->nnz,
                                               y->data_type,

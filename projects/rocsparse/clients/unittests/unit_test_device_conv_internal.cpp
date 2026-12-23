@@ -1923,7 +1923,7 @@ namespace
         EXPECT_EQ(t_val.read(), val_guard);
     }
 
-    // CSR -> CSR from a 3 x 3 source into a 4 x 4 target: the compute stage returns
+    // CSR -> CSR from a 3 x 3 source into a 4 x 4 target: the first call returns
     // rocsparse_status_invalid_size.
     TEST_F(ConvInternal, SparseToSparseSameFormatSizeMismatch)
     {
@@ -1947,6 +1947,6 @@ namespace
                   st_ok);
         std::string failed_call;
         EXPECT_EQ(sparse_to_sparse(handle, source.descr, target, false, &failed_call), st_size);
-        EXPECT_EQ(failed_call, "rocsparse_sparse_to_sparse(compute)");
+        EXPECT_EQ(failed_call, "rocsparse_sparse_to_sparse_buffer_size(analysis)");
     }
 } // namespace

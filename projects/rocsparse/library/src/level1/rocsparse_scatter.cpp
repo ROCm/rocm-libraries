@@ -54,6 +54,9 @@ try
     ROCSPARSE_CHECKARG(1, x, (x->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(2, y, (y->batch_count != 1), rocsparse_status_not_implemented);
 
+    // The sparse and the dense vector have the same size.
+    ROCSPARSE_CHECKARG(2, y, (y->size != x->size), rocsparse_status_invalid_size);
+
     rocsparse_status sctr(rocsparse_handle     handle,
                           int64_t              nnz,
                           rocsparse_datatype   x_datatype,

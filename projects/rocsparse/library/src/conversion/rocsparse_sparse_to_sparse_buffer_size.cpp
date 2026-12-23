@@ -21,6 +21,7 @@
  *
  * ************************************************************************ */
 
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_sparse_to_sparse.hpp"
 #include "rocsparse_utility.hpp"
 
@@ -77,6 +78,12 @@ namespace rocsparse
         ROCSPARSE_CHECKARG_ENUM(4, stage);
         ROCSPARSE_CHECKARG_POINTER(5, buffer_size_in_bytes);
         //
+        // The conversion keeps the shape of the matrix, up to the padding of a BSR target.
+        ROCSPARSE_CHECKARG(3,
+                           target,
+                           (!rocsparse::is_conversion_shape(source, target)),
+                           rocsparse_status_invalid_size);
+
         const rocsparse_status status = rocsparse::sparse_to_sparse_buffer_size_quickreturn(
             handle, descr, source, target, stage, buffer_size_in_bytes);
         if(status != rocsparse_status_continue)

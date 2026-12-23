@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "rocsparse_control.hpp"
+#include "rocsparse_descr_shape.hpp"
 #include "rocsparse_enum_utils.hpp"
 #include "rocsparse_handle.hpp"
 #include "rocsparse_utility.hpp"
@@ -313,6 +314,9 @@ try
                        buffer,
                        (buffer == nullptr) && (buffer_size_in_bytes != 0),
                        rocsparse_status_invalid_pointer);
+
+    // The factorization is defined for a square matrix only.
+    ROCSPARSE_CHECKARG(2, A, (!rocsparse::is_square(A)), rocsparse_status_invalid_size);
 
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::spilu0(handle, spilu0_descr, P, spilu0_stage, buffer_size_in_bytes, buffer));
