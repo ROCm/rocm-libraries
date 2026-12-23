@@ -32,8 +32,8 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
-from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsRotateGroups, mxsRotateMidGroup, mxsRotateSplit
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup, a_rotate_mid_group as segARotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -41,6 +41,25 @@ from ..Common.LdsReadPlan import (
 
 import itertools
 from math import ceil
+from . import TDMSplit as _tdm_split
+from ..Lowering.lds_geometry import fold_inner_offset, region_row_elems
+
+
+def note_local_read(writer, tc):
+    """Count one local read. The steady and drain loops record this without building the read."""
+    if tc == "A":
+        writer.states.localReadDoCntA += 1
+    elif tc == "MXSA":
+        writer.states.localReadDoCntMXSA += 1
+    elif tc == "Metadata":
+        writer.states.localReadDoCntMetadata += 1
+    elif tc == "B":
+        writer.states.localReadDoCntB += 1
+    elif tc == "MXSB":
+        writer.states.localReadDoCntMXSB += 1
+    else:
+        raise Exception(f"unsupport tc %s{tc}")
+
 
 class LocalReadVALU(LocalRead):
     kernel = {"EnableMatrixInstruction": False}
@@ -177,14 +196,17 @@ class LocalReadMFMA(LocalRead):
         return kernel["MIWaveTile"][tile01] // kernel["VectorWidth" + tc]
 
     @staticmethod
-    def getMxsbRotateHalfStride(kernel):
-        """Byte distance between the two vIdx halves of a split (non-TileSpan) MXSB read.
+    def getMxsbRotateHalfStride(kernel, tc="MXSB"):
+        """Byte distance between the two vIdx halves of a split (non-TileSpan) MXS read.
 
-        Same per-vIdx step as localReadMX (MIWaveGroupShape[1] * mxUnit) times half the vIdx count.
+        Same per-vIdx step as localReadMX (MIWaveGroupShape * mxUnit) times half the vIdx count.
         """
-        mxUnit = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"]
-        vStep = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]
-        half = (kernel["MIWaveTile"][1] // kernel["VectorWidthB"] + 1) // 2
+        i = 0 if tc == "MXSA" else 1
+        t = "A" if i == 0 else "B"
+        mxUnit = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlock" + t]
+        vStep = kernel["MatrixInstM" if i == 0 else "MatrixInstN"] * kernel["MatrixInstB" + ("M" if i == 0 else "N")] \
+            * kernel["MIWaveGroup"][i] * kernel["VectorWidth" + t]
+        half = (kernel["MIWaveTile"][i] // kernel["VectorWidth" + t] + 1) // 2
         return half * vStep * mxUnit
 
     @staticmethod
@@ -706,7 +728,7 @@ class LocalReadMFMA(LocalRead):
                 "localReadMX: invalid MX scale unit for tc=%s "
                 "(MatrixInstK=%s < MXBlock%s=%s => mxUnit=%s)"
                 % (tc, kernel["MatrixInstK"], mxTc, mxBlock, mxUnit))
-        contiguousA = kernel.get("_WaveTileContiguousA", False) and mxTc == "A"
+        contiguous = kernel.get("_WaveTileContiguous" + mxTc, False)
         stridePerRead    = instruction.blockWidth * bpr
         tilePerRead      = stridePerRead // mxUnit
         if tilePerRead == 0:
@@ -719,11 +741,16 @@ class LocalReadMFMA(LocalRead):
                             kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]]
         tileSpanInfo = self.getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps)
         mxsTileSpan = tileSpanInfo is not None
-        rotateSplit = tc == "MXSB" and mxsbRotateSplit(kernel)
-        rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
+        rotateSplit = mxsRotateSplit(kernel, tc)
+        rotateGroups = mxsRotateGroups(kernel, tc)
+        if tc == "MXSA" and kernel.get("LDSSegmentARotate") and not rotateSplit:
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups, \
+                "LDSSegmentARotate: MXSA needs the TileSpan layout"
+            assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
+                "LDSSegmentARotate: MXSA with more than one TileSpan group needs unpadded 1D scales"
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
             # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and (kernel["MIWaveGroup"][1] > 1 or rotateGroups == 1), \
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups, \
                 "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
             assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
                 "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"
@@ -731,11 +758,11 @@ class LocalReadMFMA(LocalRead):
         if rotateSplit:
             # Logical half h of the vIdx range reads LocalReadAddrMXSB+h; per pair the two
             # registers are swapped in LRA, so the immediate carries only the in-half offset.
-            rotateMid = mxsbRotateMidGroup(kernel)
+            rotateMid = mxsRotateMidGroup(kernel, tc)
             assert not mxsTileSpan and not mx2d and (numVectorsPerTile % 2 == 0 or numVectorsPerTile == 2 * rotateMid + 1), \
-                "LDSSegmentBRotate: split MXSB needs a 1D non-TileSpan layout with even vIdx count"
+                "LDSSegmentRotate: split %s needs a 1D non-TileSpan layout with even vIdx count" % tc
             rotateHalf = (numVectorsPerTile + 1) // 2
-            rotateHalfStride = self.getMxsbRotateHalfStride(kernel)
+            rotateHalfStride = self.getMxsbRotateHalfStride(kernel, tc)
         # 2D phase: each vector reads through its own LocalReadAddr+vIdx, which
         # already holds its scale row (mxPhaseLraFixup); no vIdx immediate.
         mxPhase = mxFreePhase(kernel, tc)
@@ -797,8 +824,9 @@ class LocalReadMFMA(LocalRead):
                 # wave-split), so the per-group stride is twice the per-vector stride.
                 blockStep = (2 * vIdx) if (mxsTileSpan and not rotateGroups) else vIdx
                 mStep = MIWaveGroupShape[tile01]
-                if contiguousA:
-                    mStep = kernel["MatrixInstM"] * vectorWidth
+                if contiguous:
+                    matrixDim = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
+                    mStep = matrixDim * vectorWidth
                 if mxPhase:
                     pass
                 elif mx2d:
@@ -819,7 +847,7 @@ class LocalReadMFMA(LocalRead):
                 paramList[0] -= addrIdx * 65536
                 if rotateSplit:
                     assert addrIdx == 0 and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0), \
-                        "LDSSegmentBRotate: split MXSB needs unpadded offsets below 64K"
+                        "LDSSegmentRotate: split %s needs unpadded offsets below 64K" % tc
                     half = vIdx // rotateHalf
                     paramList[0] -= half * rotateHalfStride
                     assert paramList[0] >= 0
@@ -882,7 +910,7 @@ class LocalReadMFMA(LocalRead):
         # LDSSegmentInterleave with the operand not spanning its LDS component (WaveTile/VW a multiple of
         # the component count): like the normal reader, the vIdx group selects the component (jump of
         # readStride, post-pad), so vIdx group h reads through LocalReadAddr+h (B-rotate relies on that).
-        segOff  = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+        segOff  = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
         windows = segOff.get("readAddressWindows" + tc)
         compNO, readStride = None, 0
         if bool(segOff) and segOff.get("footprintPacked", False) and not segOff.get("bBaseline", False) \
@@ -927,18 +955,7 @@ class LocalReadMFMA(LocalRead):
         subTileIdx = writer.states.SubTileIdx if kernel["ForceUnrollSubIter"] else 0 # use SubTileIdx only for ForceUnrollSubIter
 
         tc = tP["tensorChar"]
-        if tc == "A":
-            writer.states.localReadDoCntA += 1
-        elif tc == "MXSA":
-            writer.states.localReadDoCntMXSA += 1
-        elif tc == "Metadata":
-            writer.states.localReadDoCntMetadata += 1
-        elif tc == "B":
-            writer.states.localReadDoCntB += 1
-        elif tc == "MXSB":
-            writer.states.localReadDoCntMXSB += 1
-        else:
-            raise Exception(f"unsupport tc %s{tc}")
+        note_local_read(writer, tc)
 
         isgfx950 = kernel["ISA"][:2] == (9, 5)
         isgfx950mx = isgfx950 and ("MXS" in tc)
@@ -965,11 +982,34 @@ class LocalReadMFMA(LocalRead):
                             kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]]
 
         LdsPad           = kernel["LdsPad%s"%tc] if kernel["LdsBlockSizePerPad%s"%tc] == 0 else 0
+        _nsplit, _splitAxis = _tdm_split.split_of(kernel, tc)
+        _umlds           = bool(kernel["UnrollMajorLDS%s" % tP["tensorChar"]])
+        splitInnerExtent = 0            # the LDS image's INNER extent, whichever axis carries it
+        splitBoundaryBytes = 0
         tileStride       = 1
         UnrollStride     = kernel["MacroTile%s" % tP["tensorChar"]] + LdsPad
-        if kernel["UnrollMajorLDS%s" % tP["tensorChar"]]:
-            tileStride   = kernel["_DepthU%s"%tc] + LdsPad
+        if _umlds:
+            splitInnerExtent = kernel["_DepthU%s"%tc]
+            tileStride   = region_row_elems(splitInnerExtent, LdsPad, True, _nsplit, _splitAxis)
             UnrollStride = 1
+        else:
+            # In tile-major LDS, the free axis is the inner one, so a packed
+            # region shortens the row stepped by the unroll coordinate.
+            splitInnerExtent = kernel["MacroTile%s" % tP["tensorChar"]]
+            UnrollStride = region_row_elems(splitInnerExtent, LdsPad, False, _nsplit, _splitAxis)
+        if _nsplit > 1:
+            splitBoundaryBytes = int(writer.tdmSplitLdsBoundary(kernel, tP))
+
+        def splitRegionOfTile(innerElems):
+            """`(in-row elements, region byte jump)` for a tile-major FREE-axis element offset.
+
+            The jump is POST-pad -- `tdmSplitLdsBoundary` is already a padded block.  On
+            unroll-major LDS the free axis is the OUTER one, so it owes no fold from here."""
+            if _umlds:
+                return innerElems, 0
+            region, inRow = fold_inner_offset(innerElems, splitInnerExtent, False,
+                                              _nsplit, _splitAxis)
+            return inRow, region * splitBoundaryBytes
 
         if "MXS" in tc:
             subTc = tc[3]
@@ -980,23 +1020,25 @@ class LocalReadMFMA(LocalRead):
             #       UnrollStride = MT * mxUnit  (M-blocks interleaved on K)
             #   - NoSwizzle (canonical): LDS layout follows UnrollMajorLDS<tc>,
             #     which is mirrored from UnrollMajorLDS<A/B> = not TLU<A/B>:
-            #       UMLDS=1 (K-major LDS):  addr(m,k) = k + m*(_DepthU_MXS + LdsPad)
-            #         tileStride   = _DepthU_MXS + LdsPad
+            #       UMLDS=1 (K-major LDS):  addr(m,k) = k + m*row(_DepthU_MXS)
+            #         tileStride   = row(_DepthU_MXS)
             #         UnrollStride = mxUnit
-            #       UMLDS=0 (M-major LDS):  addr(m,k) = m + k*(MT + LdsPad)
+            #       UMLDS=0 (M-major LDS):  addr(m,k) = m + k*row(MT)
             #         tileStride   = 1
-            #         UnrollStride = MT + LdsPad
+            #         UnrollStride = row(MT)
+            # The scale image is one region, so the row is the full extent plus pad.
             mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
             isMxSwizzled  = mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
             if isMxSwizzled:
                 tileStride = mxUnit
                 UnrollStride = kernel["MacroTile%s" % tP["tensorChar"]] * mxUnit
             elif kernel["UnrollMajorLDS%s" % tP["tensorChar"]]:
-                tileStride = kernel["_DepthU%s" % tc] + LdsPad
+                tileStride = region_row_elems(kernel["_DepthU%s" % tc], LdsPad, True, 1)
                 UnrollStride = mxUnit
             else:
                 tileStride = 1
-                UnrollStride = kernel["MacroTile%s" % tP["tensorChar"]] + LdsPad
+                UnrollStride = region_row_elems(
+                    kernel["MacroTile%s" % tP["tensorChar"]], LdsPad, False, 1)
 
         enableLDSTr = tP["enableLDSTr"]
         matrixInstT = kernel["MatrixInstM"] if (tile01 == 0) else kernel["MatrixInstN"]
@@ -1138,14 +1180,15 @@ class LocalReadMFMA(LocalRead):
 
                     for tIdx in range(numberMTilesPerWave):
                         for ti in range(0, numTilePerInst):
-                            constOffset = int((tP["localReadOffset"] + matrixInstTO * ti + mTileOffset(tIdx)) * tP["bpeDS"])
+                            tileElems, regionOff = splitRegionOfTile(tP["localReadOffset"] + matrixInstTO * ti + mTileOffset(tIdx))
+                            constOffset = int(tileElems * tP["bpeDS"])
                             for outerIdx in range(MIInputPerThUnroll//kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]):
                                 for innerIdx in range(kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]//vwTrLoad):
                                     paddedOffset = constOffset
                                     paddedOffset += int((innerIdx * innerUnrolledIncrements + outerIdx * outerUnrolledIncrements) * UnrollStride * tP["bpeDS"])
                                     if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                         paddedOffset += int((paddedOffset // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                                    paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset)
+                                    paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset + regionOff)
                                     ds = DSModifiers(na=1, offset=paddedOffset)
                                     if halfPLR:
                                         valuStr = writer.getHalfPLRValuStr(writer.states.halfPLRGroups, wtRegStride * (tIdx * numTilePerInst+ti)+ 2 * (innerIdx + 2 * outerIdx), tc)
@@ -1163,14 +1206,15 @@ class LocalReadMFMA(LocalRead):
                     numVgprsPerLoad = 4 #use 3 for upcoming compiler change
 
                     for tIdx in range(numberMTilesPerWave):
-                        constOffset = int((tP["localReadOffset"] + mTileOffset(tIdx)) * tP["bpeDS"])
+                        tileElems, regionOff = splitRegionOfTile(tP["localReadOffset"] + mTileOffset(tIdx))
+                        constOffset = int(tileElems * tP["bpeDS"])
                         for outerIdx in range(MIInputPerThUnroll//kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]):
                             for innerIdx in range(kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]//vwTrLoad):
                                 paddedOffset = constOffset
                                 paddedOffset += int((innerIdx * innerUnrolledIncrements + outerIdx * outerUnrolledIncrements) * UnrollStride * tP["bpeDS"])
                                 if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                     paddedOffset += int((paddedOffset // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                                paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset)
+                                paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset + regionOff)
                                 ds = DSModifiers(na=1, offset=paddedOffset)
                                 vgprOffset = numVgprsPerLoad * (innerIdx + 2 * outerIdx)
                                 if halfPLR:
@@ -1188,7 +1232,9 @@ class LocalReadMFMA(LocalRead):
                     vwTrLoad = 8
                     numberLRVWPerMIInput = MIInputPerThUnroll // kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]
                     for tIdx in range(numberMTilesPerWave):
-                        offset = int((tP["localReadOffset"] + mTileOffset(tIdx)) * tP["bpeDS"])
+                        # Metadata is never split, so this arm needs no region jump.
+                        tileElems, regionOff = splitRegionOfTile(tP["localReadOffset"] + mTileOffset(tIdx))
+                        offset = int(tileElems * tP["bpeDS"])
                         if tP["isM"]:
                             numLoadTrPerMetadata = max(MIInputPerThUnroll // vwTrLoad, 1)
                             for v in range(numLoadTrPerMetadata):
@@ -1222,7 +1268,7 @@ class LocalReadMFMA(LocalRead):
 
                                     if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                         paddedOffset += int((paddedOffset // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                                    paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset)
+                                    paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset + regionOff)
                                     ds = DSModifiers(na=1, offset=paddedOffset)
                                     if halfPLR:
                                         valuStr = writer.getHalfPLRValuStr(writer.states.halfPLRGroups, wtRegStride*tIdx + 2*v+4*i, tc)
@@ -1234,11 +1280,12 @@ class LocalReadMFMA(LocalRead):
                 elif tP["bpeDS"] == 2:
                     numberLRVWPerMIInput = MIInputPerThUnroll // kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]
                     for tIdx in range(0, numberMTilesPerWave):
-                        offset_val = int((tP["localReadOffset"]+mTileOffset(tIdx)) * tP["bpeDS"])
+                        tileElems, regionOff = splitRegionOfTile(tP["localReadOffset"]+mTileOffset(tIdx))
+                        offset_val = int(tileElems * tP["bpeDS"])
                         unpaddedOffset = offset_val
                         if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                             offset_val += int((offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                        offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val)
+                        offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val + regionOff)
                         ds = DSModifiers(na=1, offset=offset_split)
                         LocalReadX = instruction.getInst(0)
                         wtRegStride = int(MIInputPerThUnroll * tP["bpeDS"] // bpr)
@@ -1265,7 +1312,7 @@ class LocalReadMFMA(LocalRead):
                         offset_val = unpaddedOffset + incrementBytes - sparseDenseOffset
                         if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                             offset_val += int((offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                        offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val)
+                        offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val + regionOff)
                         ds = DSModifiers(na=1, offset=offset_split)
                         self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
                         if numberLRVWPerMIInput == 4:
@@ -1278,7 +1325,7 @@ class LocalReadMFMA(LocalRead):
                             offset_val = unpaddedOffset + incrementBytes * 2
                             if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                 offset_val += int((offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                            offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val)
+                            offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val + regionOff)
                             ds = DSModifiers(na=1, offset=offset_split)
                             self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
                             if halfPLR:
@@ -1289,7 +1336,7 @@ class LocalReadMFMA(LocalRead):
                             offset_val = unpaddedOffset + incrementBytes * 2 + sparseDenseOffset
                             if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                 offset_val += int((offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
-                            offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val)
+                            offset_split, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset_val + regionOff)
                             ds = DSModifiers(na=1, offset=offset_split)
                             self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
                 else:
@@ -1899,44 +1946,46 @@ class LocalReadMFMA(LocalRead):
                             # load read instruction
                             paramList = []
 
-                            # gfx1250 LDS offset formula shared by XF32 and BF16/Half/FP8/etc paths.
-                            # The WMMA V3 LDS layout uses a *2 factor on the unroll stride.
                             def calcGfx1250LdsOffset():
+                                vw = kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"]
                                 return gfx1250_lds_offset_bytes(
-                                    rIdx=rIdx,
-                                    tiIdx=tiIdx,
-                                    tileOffsetElements=offset_val,
+                                    rIdx=rIdx, tiIdx=tiIdx, tileOffsetElements=offset_val,
                                     localReadOffsetElements=tP["localReadOffset"],
-                                    localReadVectorWidth=kernel[
-                                        f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"],
+                                    localReadVectorWidth=vw,
                                     numElementPerRead=numElementPerRead,
                                     unrollStrideElements=UnrollStride,
                                     tileStrideElements=tileStride,
-                                    matrixInstTO=matrixInstTO,
-                                    vectorWidth=vectorWidth,
+                                    matrixInstTO=matrixInstTO, vectorWidth=vectorWidth,
                                     bpeDS=tP["bpeDS"],
-                                    unrollMajorLDS=kernel[
-                                        "UnrollMajorLDS%s" % tP["tensorChar"]],
-                                    isMXS=("MXS" in tc))
+                                    unrollMajorLDS=kernel["UnrollMajorLDS%s" % tP["tensorChar"]],
+                                    isMXS=("MXS" in tc),
+                                    splitInnerExtent=splitInnerExtent, nsplit=_nsplit,
+                                    splitAxis=_splitAxis,
+                                    splitBoundaryBytes=splitBoundaryBytes,
+                                    withRegion=True)
 
                             for oIdx in range(0, numOffsets):
                                 # segment-interleave: a vIdx group can cross the LDS component
                                 # boundary. Split it into within-component (vCols) + component jump
                                 # (segCompByteOff, added post-pad below).
                                 segCompByteOff = 0
+                                # TDMSplit region jump -- also post-pad, also a whole padded block.
+                                # Only `calcGfx1250LdsOffset` produces one; every other formula
+                                # below leaves it zero, which is the unsplit answer.
+                                splitRegionByteOff = 0
                                 # port-split with VW==WaveTile/2: the per-vIdx column stride carries the
                                 # within-port offset. With VW==WaveTile (numVectorsPerTile==1) the whole
                                 # segment jump is on the wave axis (LraTileAssignment), so it takes the
                                 # normal per-vIdx path below (its segCompByteOff stays 0 within a wave).
-                                _portSplit = (kernel.get("LDSSegmentInterleave") == 1
+                                _portSplit = (kernel.get("LDSSegmentInterleave") in (1, 2)
                                               and ((tc == "A" and kernel["LDSSegInterleaveOffsets"].get("portSplitA", False))
                                                 or (tc == "B" and kernel["LDSSegInterleaveOffsets"].get("portSplitB", False)))
                                               and numVectorsPerTile > 1)
-                                _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+                                _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
                                 _componentSplit = (_segOff.get("componentSplit", False)
                                              and _segOff.get("activeTC") == tc
                                              and numVectorsPerTile > 1)
-                                if kernel.get("_WaveTileContiguousA") and tc == "A":
+                                if kernel.get("_WaveTileContiguous" + tc):
                                     vCols = (vIdx * numOffsets + oIdx) * matrixInstT * vectorWidth
                                 elif _portSplit:
                                     # Drop the wave-group factor from the per-vIdx column stride so the
@@ -1953,7 +2002,7 @@ class LocalReadMFMA(LocalRead):
                                     vCols = (vIdx * numOffsets + oIdx) * (MIWaveGroupShape[tile01] // _wavesPerComp)
                                 else:
                                     vCols = (vIdx * numOffsets + oIdx) * MIWaveGroupShape[tile01]
-                                    _segActiveLR = (kernel.get("LDSSegmentInterleave") == 1
+                                    _segActiveLR = (kernel.get("LDSSegmentInterleave") in (1, 2)
                                         and ((tc == "A" and not kernel["LDSSegInterleaveOffsets"].get("aBaseline", False))
                                           or (tc == "B" and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False))))
                                     if (_segActiveLR
@@ -2002,7 +2051,7 @@ class LocalReadMFMA(LocalRead):
                                     # so we need to adjust the offsets accordingly for the second ds_read.
                                     if tuple(kernel["ISA"][:2]) == (12, 5):
                                         # gfx1250 WMMA V3: shared offset formula with BF16/Half (see calcGfx1250LdsOffset)
-                                        offset_val = calcGfx1250LdsOffset()
+                                        offset_val, splitRegionByteOff = calcGfx1250LdsOffset()
                                     else:
                                         # Numbers here are specific to the mfma layout (gfx950)
                                         incOffset = 0
@@ -2025,14 +2074,16 @@ class LocalReadMFMA(LocalRead):
                                         and (kernel["ProblemType"][MacDataType].is8bitFloat() or kernel["ProblemType"][MacDataType].isBFloat16() \
                                             or kernel["ProblemType"][MacDataType].isHalf() or kernel["ProblemType"][MacDataType].isFloat4() \
                                                 or kernel["ProblemType"][MacDataType].is6bitFloat() or kernel["ProblemType"][MacDataType].isInt8()):
-                                    offset_val = calcGfx1250LdsOffset()
+                                    offset_val, splitRegionByteOff = calcGfx1250LdsOffset()
                                 else:
                                     offset_val = int((rIdx * numElementPerRead * UnrollStride + offset_val + tP["localReadOffset"]) * tP["bpeDS"])
 
                                 if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
                                     offset_val = int(offset_val + (offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
                                 # component jump is post-pad: writeStrideBytes already includes pad.
-                                offset_val = int(offset_val + segCompByteOff)
+                                # so is the TDMSplit region jump: `tdmSplitLdsBoundary` is a padded
+                                # block size, so padding it again would double-count.
+                                offset_val = int(offset_val + segCompByteOff + splitRegionByteOff)
                                 offset_val = offset_val + tP["localReadSwapByteOffset"]
                                 # TODO: Add NLC>1 offset calcs here? 
                                 if (kernel["DirectToLds%s" % tc] and  \
@@ -2048,6 +2099,10 @@ class LocalReadMFMA(LocalRead):
                             highBits = 0 if writer.states.archCaps["DSLow16NotPreserve"] else highBitsForHalf or isHigh16Bits
 
                             addrIdx = paramList[0] // 65536
+                            if tc == "A" and kernel.get("LDSSegmentARotate"):
+                                assert numOffsets == 1 and \
+                                    addrIdx == segCompByteOff // _segOff.get("readStrideBytesA", _segOff["writeStrideBytes"]), \
+                                    "LDSSegmentARotate: A read vIdx=%u uses LocalReadAddrA+%u" % (vIdx, addrIdx)
                             if tc == "B" and kernel.get("LDSSegmentBRotate"):
                                 # B-rotate swaps LocalReadAddrB+0/+1 per SIMD pair, so register h must
                                 # serve exactly component h (see segment_interleave.b_rotate_reason).
@@ -2059,14 +2114,20 @@ class LocalReadMFMA(LocalRead):
                             if tc == "B" and kernel.get("LDSSegmentBRotate") and vIdx == segBRotateMidGroup(kernel) > 0:
                                 assert addrIdx == 0
                                 registerIndex = 2
-                            if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
+                            if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") in (1, 2):
                                 numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
                                 assert registerIndex < numLra, \
                                     "LDSSegmentInterleave: %s read at LDS offset %d needs LocalReadAddr%s+%u, but only %u exist" \
                                     % (tc, paramList[0], tc, registerIndex, numLra)
+                            midGroupA = segARotateMidGroup(kernel) if tc == "A" else 0
+                            if midGroupA:
+                                assert addrIdx == 0 and numOffsets == 1
+                                registerIndex = 0 if vIdx < midGroupA else 2 if vIdx == midGroupA else 1
                             srcAddr=vgpr("LocalReadAddr%s+%u"%(tc, registerIndex))
                             tdmFullLdsOffset = paramList[0]
                             paramList[0] -= addrIdx * 65536
+                            if midGroupA and vIdx > midGroupA:
+                                paramList[0] -= (midGroupA + 1) * _segOff["aGroupBytes"]
 
                             if numOffsets == 1:
                                 ds = DSModifiers(na=1, offset=paramList[0])
@@ -2086,8 +2147,8 @@ class LocalReadMFMA(LocalRead):
                             # would tag every read half0 and leave the half1 tensor_load un-waited.
                             # Such reads' combined region depends on BOTH half loads -> carry both
                             # half tokens.
-                            tdmBothHalves = (kernel["TDMSplit"]
-                                             and not tP.get("isM", False) and numVectorsPerTile == 1)
+                            tdmBothHalves = (_tdm_split.split_of(kernel, tc)[0] > 1
+                                             and numVectorsPerTile == 1)
                             self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCodeT, ldsByteOffset=tdmFullLdsOffset, bothHalves=tdmBothHalves, comment=comment)
                             # TODO - handle vector-load
                             with writer.allocTmpSgpr(1, tag="LocalReadVALU_tmpSgprInfo2") as tmpSgprInfo:

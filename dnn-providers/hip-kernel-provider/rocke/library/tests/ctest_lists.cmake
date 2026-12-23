@@ -280,7 +280,17 @@ endif()
 # (tests/library/tests, where their pytest.ini is), the form --deselect matches.
 set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
     "test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
-    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg"
+    # Host-only, and the only CPU gate on the gfx942 dense kernarg list: its
+    # fp8 arm fails if k_scale/v_scale go missing from the signature, which
+    # mis-binds every kernarg after them and otherwise shows up on GPU only.
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_signature_matches_the_built_kernels_params")
+# The compile-backed test of test_attention_dense_gfx942_lds.py (the qk_lookahead code
+# object's LDS against the budget): it needs comgr and the HSACO tools, so it runs in
+# the builds entry below, which has the compiler environment, and the CPU entry
+# deselects it. Same node-id form as above.
+set(_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST
+    "test_attention_dense_gfx942_lds.py::test_qk_lookahead_lds_budget_is_what_comgr_allocates")
 
 # Library attention CPU tests (no GPU required): gfx942 Q staging when K is
 # read from HBM on the emitted IR, the paged attention tests' fp16/bf16-only
@@ -368,6 +378,11 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
+    # The shared fp8 KV sync-dequant loader both dense kernels call: the
+    # host-side chunk deal and the emitted op mix of its loop. Host unit
+    # and IR structure (TESTING.md 5.0.3 levels 1 and 2), no GPU, so it
+    # joins this standard CPU lane rather than taking an entry of its own.
+    "test_attention_fp8_kv_load_helper.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
     "test_selector_parity.py"
@@ -413,7 +428,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
 # The rocKE umbrella sets the requirement when it stages the provider's pack
 # headers (tests/hkp_packs); standalone platform builds leave it off, so the
 # reduce LDS cases skip there when no copy exists.
-set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu" -v -rs --timeout=30)
+set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
+    --deselect "${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}" -v -rs --timeout=30)
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
   list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
 endif()
@@ -522,7 +538,8 @@ rocke_library_pytest_entry(rocke_library_attention_bwd_hipdnn_pytest WORKERS
 # LDS, waves per SIMD), read with llvm-readelf / llvm-objdump. The entry takes
 # the compiler environment, so a missing tool fails instead of skipping. It
 # deselects _ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS, which
-# rocke_library_attention_cpu_pytest runs.
+# rocke_library_attention_cpu_pytest runs, and also runs
+# _ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST, which that entry deselects.
 #
 # Not registered on Windows: the compiler tool environment is Linux-only (see
 # platform/CMakeLists.txt), so the budget checks there would fail on the
@@ -536,7 +553,7 @@ if(WIN32)
 else()
   rocke_library_pytest_entry(rocke_library_attention_builds_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
-    TESTS test_attention_builds.py
+    TESTS test_attention_builds.py ${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}
     ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_BUILDS_DESELECT} -v -rs --timeout=120
     LABELS ckc python attention host standard
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
@@ -585,10 +602,12 @@ endif()
 # edge tiles, dead rows, head packing, h_k != h_v, zero lengths, the ragged
 # forms, the LSE strides and store, the forward to backward chain, the
 # dispatch entry point, the dense and unified routes, the runtime variants
-# and work list levers the shipped tuning reaches, and the device tests of the
-# standard CPU files. Skipped on devices that are not backward targets. The
-# comprehensive entry runs the exhaustive device cases: the lever and twin
-# sets, the access levers, the mutation canaries and the pruning gate.
+# and work list levers the shipped tuning reaches, the mutation canaries
+# (each broken input must fail the oracle comparison) and the device tests of
+# the standard CPU files. The debug entry runs the forward-chain and slice-store
+# device tests in the debug configuration. Skipped on devices that are not
+# backward targets. The comprehensive entry runs the exhaustive device cases:
+# the lever and twin sets, the access levers and the pruning gate.
 # Not registered on Windows: the compiler tool environment is Linux-only.
 set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT
     "ROCKE_BWD_TIER=smoke" "ROCKE_BWD_CONFIG=default" "${_ROCKE_LIBRARY_ISA_PROBE}")
@@ -597,16 +616,26 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS
     "test_attention_bwd_band.py"
     "test_attention_bwd_dispatch_numeric.py"
     "test_attention_bwd_fwd_chain.py"
+    "test_attention_bwd_mutations.py"
     "test_attention_bwd_noatomic.py"
     "test_attention_bwd_numeric.py"
     "test_attention_bwd_paged_guard.py"
     "test_attention_bwd_run.py"
     "test_attention_bwd_sinks.py"
+    "test_attention_bwd_unified_mutations.py"
     "test_attention_bwd_unified_numeric.py"
     "test_attention_dense_bwd_numeric.py"
     "test_lse_store_numeric.py")
+set(_ROCKE_LIBRARY_ATTENTION_BWD_DEBUG_GPU_TESTS
+    "test_attention_bwd_fwd_chain.py::test_chain_dropped_dead_row_select_gives_nan"
+    "test_attention_bwd_fwd_chain.py::test_chain_lse_in_log2_units_is_detected"
+    "test_attention_bwd_fwd_chain.py::test_frozen_fixture"
+    "test_attention_bwd_fwd_chain.py::test_lse_store_forward_chain"
+    "test_attention_bwd_fwd_chain.py::test_probe_forward_chain"
+    "test_attention_bwd_noatomic.py::test_slice_store_forms_agree"
+    "test_attention_bwd_noatomic.py::test_slices_pass_and_repeat_bitwise")
 if(WIN32)
-  message(STATUS "rocKE: rocke_library_attention_bwd_gpu_pytest and rocke_library_attention_bwd_gpu_exhaustive_pytest not registered on Windows (compiler tools)")
+  message(STATUS "rocKE: rocke_library_attention_bwd_gpu_pytest, rocke_library_attention_bwd_debug_gpu_pytest and rocke_library_attention_bwd_gpu_exhaustive_pytest not registered on Windows (compiler tools)")
 else()
   rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_pytest WORKERS GPU
     COMPILER_TOOLS
@@ -615,11 +644,17 @@ else()
     LABELS ckc python attention gpu standard
     ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
     TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  rocke_library_pytest_entry(rocke_library_attention_bwd_debug_gpu_pytest GPU
+    COMPILER_TOOLS
+    TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_DEBUG_GPU_TESTS}
+    ARGUMENTS -m "gpu and not exhaustive" -v -rs
+    LABELS ckc python attention gpu standard
+    ENVIRONMENT "ROCKE_BWD_TIER=smoke" "ROCKE_BWD_CONFIG=debug" "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
   rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_exhaustive_pytest GPU
     COMPILER_TOOLS
-    TESTS test_attention_bwd_access.py test_attention_bwd_mutations.py
-          test_attention_bwd_numeric.py test_attention_bwd_perf_gate.py
-          test_attention_bwd_unified_mutations.py test_attention_dense_bwd_numeric.py
+    TESTS test_attention_bwd_access.py test_attention_bwd_numeric.py
+          test_attention_bwd_perf_gate.py test_attention_dense_bwd_numeric.py
     ARGUMENTS -m "gpu and exhaustive" -v -rs
     LABELS ckc python attention gpu comprehensive full
     ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
@@ -721,8 +756,11 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # rocke_golden_static). Same staged-library PYTHONPATH as the conv lane. The on-GPU numeric tests are enrolled in the GPU lane below.
 set(_ROCKE_LIBRARY_DSA_TESTS
     "test_dsa_indexer_gfx942_spec.py"
+    "test_dsa_topk_spec.py"
+    "test_dsa_topk_golden.py"
     "dispatch/dsa/test_gfx942_wiring.py"
-    "dispatch/dsa/test_gfx950_wiring.py")
+    "dispatch/dsa/test_gfx950_wiring.py"
+    "dispatch/dsa/test_topk_wiring.py")
 rocke_library_pytest_entry(rocke_library_dsa_pytest
   TESTS ${_ROCKE_LIBRARY_DSA_TESTS}
   ARGUMENTS -v -rs --timeout=30
@@ -852,6 +890,10 @@ set(_ROCKE_LIBRARY_GDN_TESTS
     "dispatch/gdn/test_gfx950_prefill_wiring.py"
     "test_gdn_decode_prepare.py"
     "test_gdn_prefill_decay_guard.py"
+    "test_family_lowering.py"
+    "test_gdn_decode_i32_span.py"
+    "test_kda_i32_span_gfx942.py"
+    "test_kda_launch_guards_gfx950.py"
     "test_kda_chunkwise_spec.py"
     "test_kda_chunkwise_gfx942_spec.py"
     "test_kda_decode_reference.py"
@@ -932,6 +974,24 @@ if(ROCKE_BUILD_PYBIND AND NOT WIN32)
     TESTS test_selector_cpp_parity.py
     ARGUMENTS -m exhaustive -v -rs --timeout=60
     LABELS ckc python host comprehensive full
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx942_kda_chunkwise_bridge_pytest
+    TESTS test_gfx942_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_kda_chunkwise_bridge_pytest
+    TESTS test_gfx950_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_gdn_decode_bridge_pytest
+    TESTS test_gfx950_gdn_decode_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=120
+    LABELS ckc python host standard
     PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 else()
@@ -1106,7 +1166,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fmha_paged_guard.py"
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
-    "test_dsa_indexer_numeric.py")
+    "test_dsa_indexer_numeric.py"
+    "test_dsa_topk_numeric.py")
 # The exhaustive items of these files (the conv dgrad sweep's full sample and
 # the direct dgrad cases its standard sample leaves out) run in
 # rocke_library_conv_dgrad_sweep_gpu_pytest below instead.

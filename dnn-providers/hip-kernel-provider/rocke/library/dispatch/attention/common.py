@@ -572,6 +572,29 @@ def _request_errors(
             normalize_band(req)
         except ValueError as exc:
             errors.append(str(exc))
+    # fp8_fnuz names the ENCODING of an fp8 K/V cache, so declaring it without
+    # asking for one is a contradiction, not an inert flag. It belongs here,
+    # before any candidate, because it is a property of the request alone:
+    # applied per candidate it made the dense bodies refuse what the unified
+    # bodies served, so the same request succeeded or failed depending on which
+    # candidate the ranker reached first. ``validate_explicit_fp8_encoding``
+    # raises the same sentence for a pinned spec.
+    #
+    # The reach is this function and nothing below it. The unified gates do not
+    # apply the rule on either engine: ``supports_native_unified_attention``
+    # returns (True, 'supported by scalar CK DSL 2D attention backend') for
+    # ``use_fp8=False, fp8_fnuz=True`` on both arches, and
+    # ``rocke_attn_unified_reject_fp8_format_arch_mismatch`` returns early on
+    # ``!p->use_fp8``. The routing-parity suite's (False, True) row therefore
+    # agrees trivially, because both engines serve the request rather than
+    # because both refuse it. A caller that reaches the unified kernels through
+    # the C ABI instead of through dispatch still gets a bf16 kernel for a
+    # request that declares an encoding it never asked to use. Closing that
+    # means putting the rule in the shared problem validators
+    # (``UnifiedAttentionProblem`` and ``rocke_unified_attention_problem_validate``),
+    # which is a change to C++ behaviour and is deliberately not in this one.
+    if bool(req.fp8_fnuz) and not bool(req.use_fp8):
+        errors.append("fp8_fnuz=True requires use_fp8=True")
     try:
         ArchTarget.from_gfx(req.arch)
     except KeyError as e:

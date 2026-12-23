@@ -12,6 +12,7 @@ from ._hostnumerics import (
     prime_index_range,
     Layout,
     Permutation,
+    dequantize_blocks,
     MxTensor,
     encode_two_of_four_metadata,
     ScalarCategory,
@@ -21,6 +22,9 @@ from ._hostnumerics import (
     ScalarConversionOptions,
     Tensor,
     scalar_type_info,
+    max,
+    mean,
+    sum,
 )
 from ._hostnumerics import __version__ as __version__
 from ._numpy import (
@@ -32,10 +36,14 @@ from ._numpy import (
 
 __all__ = [
     "__version__",
+    "dequantize_blocks",
     "ScalarCategory",
     "ScalarType",
     "ScalarTypeInfo",
     "scalar_type_info",
+    "max",
+    "mean",
+    "sum",
     "Permutation",
     "Shape",
     "IndexRange",

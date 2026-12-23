@@ -82,6 +82,19 @@ def _gfx942_order_per_problem(spec) -> bool:
     return bool(spec.use_additive_bias) and spec.nonpersist_decode != "auto"
 
 
+def _gfx942_dense_pairing(spec) -> Optional[str]:
+    """Why dispatch does not offer ``spec``, a kernel the gfx942 gate accepts:
+    qk_lookahead is offered only on the xcd_local decode, the measured
+    configuration (it was not measured on another decode). The body runs on every
+    persistent decode."""
+    if spec.qk_lookahead and spec.resolved_persist_decode != "xcd_local":
+        return (
+            "dispatch offers qk_lookahead only with persist_decode='xcd_local' "
+            f"(the measured configuration), got {spec.persist_decode!r}"
+        )
+    return None
+
+
 @dataclass(frozen=True)
 class _DenseTuningArch:
     """What the shared dense walk needs to know about one arch's dense body.
@@ -95,7 +108,9 @@ class _DenseTuningArch:
     ``block_m`` the tile axis offers, not only the base's, because a count
     such as ``gqa_pair`` is exact for one tile. ``production_crossed`` axes
     get a full one-knob-at-a-time production pass at each of their values
-    instead of being one more single knob.
+    instead of being one more single knob. ``pairing`` refuses a kernel the
+    arch's gate accepts but dispatch does not offer (the measured configuration,
+    not a legality rule).
     """
 
     scope: Mapping[str, Callable[[object], bool]]
@@ -103,6 +118,7 @@ class _DenseTuningArch:
     inert: Callable[[object], Mapping[str, str]]
     num_persistent_over_tiles: bool = False
     production_crossed: Tuple[str, ...] = ()
+    pairing: Optional[Callable[[object], Optional[str]]] = None
 
 
 _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
@@ -172,6 +188,7 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
         },
         policy_knobs=("use_cfvst", "use_exp2_fast", "v_row_pad", "use_v_swizzle"),
         inert=_gfx942_dense_inert_knobs,
+        pairing=_gfx942_dense_pairing,
     ),
 }
 
@@ -428,6 +445,29 @@ class DenseSpace(WavesPerEuSpace):
     # whatever the base spec says, and the decode order is never recorded for it.
     pinned_axes: frozenset = frozenset()
 
+    def refuse(self, base, knobs):
+        # An fp8 KV base pins use_cfvst=False (the sync-dequant loader cannot
+        # fill a transposed V_lds), which takes the axis out of scope: without
+        # this, a pinned use_cfvst=True is filtered out as "a known knob this
+        # problem does not read" and the caller is handed the opposite kernel
+        # with no word that the pin was dropped. The kernel's own validator
+        # refuses the combination, but the pin never reaches it.
+        #
+        # Scoped to fp8 on purpose. The other bases that resolve cfvst off
+        # (bf16 D64, paged K/V) leave the field None, and their pins are
+        # dropped by the same rule; widening the refusal to them would change
+        # what every existing dense pin returns, which is not this change's
+        # business.
+        if getattr(base, "kv_storage_dtype", None) is not None and bool(
+            knobs.get("use_cfvst", False)
+        ):
+            return (
+                "use_cfvst=True is rejected with an fp8 KV cache: the "
+                "sync-dequant loader writes V_lds in [token, dim] order and "
+                "has no transposed store -- see default_use_cfvst"
+            )
+        return None
+
     def recorded(self, base):
         # A moving bottom-right diagonal on the default grid resolves its query
         # tile and KV-segment count per problem (the short-chunk rule), so both
@@ -499,7 +539,13 @@ class DenseSpace(WavesPerEuSpace):
         return inert
 
     def validate(self, base, kernel):
-        return self.supports(kernel, arch=self.arch)
+        ok, why = self.supports(kernel, arch=self.arch)
+        pairing = _dense_arch(self.arch).pairing
+        if ok and pairing is not None:
+            refusal = pairing(kernel)
+            if refusal is not None:
+                return False, refusal
+        return ok, why
 
     def outer_default(self, base):
         return int(base.waves_per_eu)
