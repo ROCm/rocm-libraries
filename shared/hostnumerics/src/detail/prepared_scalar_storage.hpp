@@ -68,12 +68,12 @@ inline void preparedWritePackedBits(std::span<std::byte> storage, uint64_t offse
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset,
                                  const ScalarConversionOptions& options) {
-    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
     ScalarCode<Tag> code;
     if constexpr (std::is_void_v<typename Tag::Storage>)
-        code = readPackedCode(storage, bits, Tag::storageBits);
+        code = readPackedCode(storage, preparedBitOffset(Tag::type, offset), Tag::storageBits);
     else
-        std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
+        std::memcpy(&code, storage.data() + static_cast<size_t>(offset) * sizeof(code),
+                    sizeof(code));
     return decodeScalarCode<Tag, Target>(code, options);
 }
 template <typename Tag, typename Target>
@@ -83,12 +83,12 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value,
                                const ScalarConversionOptions& options) {
-    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
     const ScalarCode<Tag> code = encodeCheckedScalarCode<Tag>(value, options);
     if constexpr (std::is_void_v<typename Tag::Storage>)
-        writePackedCode(storage, bits, Tag::storageBits, code);
+        writePackedCode(storage, preparedBitOffset(Tag::type, offset), Tag::storageBits, code);
     else
-        std::memcpy(storage.data() + static_cast<size_t>(bits / 8), &code, sizeof(code));
+        std::memcpy(storage.data() + static_cast<size_t>(offset) * sizeof(code), &code,
+                    sizeof(code));
 }
 template <typename Tag, typename Source>
 void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value) {

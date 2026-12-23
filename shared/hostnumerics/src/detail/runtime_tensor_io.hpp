@@ -10,7 +10,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <span>
@@ -58,17 +58,11 @@ void runtimeLoadMatrixBlock(std::span<const std::byte> storage, ptrdiff_t offset
                             size_t columnBase, size_t rows, size_t columns,
                             std::span<Accumulator> destination) {
     const auto decode = [&](ptrdiff_t logicalOffset) {
-        if constexpr (!std::is_void_v<typename Tag::Storage>) {
-            typename Tag::Storage encoded;
-            std::memcpy(&encoded,
-                        storage.data() + static_cast<size_t>(logicalOffset) * sizeof(encoded),
-                        sizeof(encoded));
-            return decodeScalarCode<Tag, Accumulator>(encoded, operationLoadOptions());
-        } else {
-            return preparedDecodeScalarKnown<Tag, Accumulator>(storage, logicalOffset);
-        }
+        return preparedDecodeScalarKnown<Tag, Accumulator>(storage, logicalOffset);
     };
-    if (strideMagnitude(rowStride) < strideMagnitude(columnStride)) {
+    // A sampled dot product reads one row of A and one column of B.
+    // Keep the varying dimension in the inner loop even when it has the larger stride.
+    if (columns == 1 || (rows != 1 && strideMagnitude(rowStride) < strideMagnitude(columnStride))) {
         for (size_t column = 0; column < columns; ++column) {
             const ptrdiff_t sourceColumn =
                 offset + static_cast<ptrdiff_t>(columnBase + column) * columnStride;
