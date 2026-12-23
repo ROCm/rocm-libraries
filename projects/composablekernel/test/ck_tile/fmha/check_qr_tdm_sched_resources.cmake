@@ -459,12 +459,12 @@ endif()
 if(num_m128n256_asm_kernels LESS EXPECTED_MIN_M128N256_ASM_KERNELS)
     _fail_resource_check(
         "expected at least ${EXPECTED_MIN_M128N256_ASM_KERNELS} D128 M128xN256 occ=1 ASM "
-        "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_m128n256_asm_kernels}")
+        "BlockFmhaPipelineQRKSVSTdmAsm kernels in ${TEST_BINARY}, found ${num_m128n256_asm_kernels}")
 endif()
 if(num_m128n128_asm_kernels LESS EXPECTED_MIN_M128N128_ASM_KERNELS)
     _fail_resource_check(
         "expected at least ${EXPECTED_MIN_M128N128_ASM_KERNELS} D128 M128xN128 occ=2 ASM "
-        "BlockFmhaPipelineQRKSVSTdmSched kernels in ${TEST_BINARY}, found ${num_m128n128_asm_kernels}")
+        "BlockFmhaPipelineQRKSVSTdmAsm kernels in ${TEST_BINARY}, found ${num_m128n128_asm_kernels}")
 endif()
 if(failures)
     string(REPLACE ";" "\n" failures "${failures}")

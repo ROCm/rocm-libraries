@@ -2,7 +2,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """
-Deterministic Python inline-ASM generator for gfx1250 qr_tdm_sched FMHA Forward:
+Deterministic Python inline-ASM generator for gfx1250 qr_tdm_asm FMHA Forward:
   M=128, N=256, D=128, BF16/FP16, 4 waves/WG (occ=1, 1024 VGPRs, 323,584 B LDS),
   Exact Online Softmax (1x per N=256), hc4 TDM Multicast & hc1 unclustered variants.
 
@@ -657,17 +657,17 @@ def emit_cluster_sync_wait(e: AsmEmitter, lbl: str) -> None:
     e.raw("// @CSYNC_END")
 
 
-def emit_split_barrier_finish(e: AsmEmitter, lbl: str) -> None:
+def emit_split_barrier_finish(e: AsmEmitter) -> None:
     """Finish intra-WG split barrier (-1); periodic cluster sync is emitted in steady loop."""
-    (void_lbl := lbl)
     e.raw("s_barrier_wait -1")
 
 
 def emit_cluster_or_wg_barrier(e: AsmEmitter, lbl_prefix: str) -> None:
+    del lbl_prefix
     e.raw("s_wait_dscnt 0x0")
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_barrier_signal -1")
-    emit_split_barrier_finish(e, f"{lbl_prefix}_bar")
+    emit_split_barrier_finish(e)
 
 
 def emit_advance_tile(e: AsmEmitter) -> None:
@@ -4871,10 +4871,12 @@ namespace detail {{
 namespace qr_tdm_m128n256_asm {{
 
 inline constexpr std::uint32_t kKStrideElems   = {K_STRIDE_ELEMS}u;
-inline constexpr std::uint32_t kKPadInterval   = 5u;
-inline constexpr std::uint32_t kKPadAmount     = 3u;
-inline constexpr std::uint32_t kVPadInterval   = 5u;
-inline constexpr std::uint32_t kVPadAmount     = 7u;
+inline constexpr std::uint32_t kKStrideBytes   = {K_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kVStrideBytes   = {V_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kKPadInterval   = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kKPadAmount     = {(K_STRIDE_BYTES - 256) // 4 - 1}u;
+inline constexpr std::uint32_t kVPadInterval   = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kVPadAmount     = {(V_STRIDE_BYTES - 256) // 4 - 1}u;
 inline constexpr std::uint32_t kKHalfBytes     = {K_HALF_BYTES}u;
 inline constexpr std::uint32_t kVHalfBytes     = {V_HALF_BYTES}u;
 inline constexpr std::uint32_t kLdsK0          = {LDS_K[0]}u;

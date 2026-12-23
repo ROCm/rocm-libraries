@@ -1714,31 +1714,23 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     }
 };
 
-template <typename Geometry, index_t HeadCluster = 1, index_t BlockPerCu = 0>
+template <typename Geometry>
 struct FmhaTdmSchedTuningSelector
 {
-    static constexpr index_t kDefaultBlockPerCu =
+    static constexpr index_t kBlockPerCu =
         Geometry::kHeadDimQK == 64
             ? (Geometry::kN == 256 ? 2 : 3)
-            : ((Geometry::kHeadDimQK == 192 && (Geometry::kN == 64 || Geometry::kN == 96)) ||
-                       (HeadCluster == 4 && Geometry::kM == 128 && Geometry::kN == 128 &&
-                        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-                        (std::is_same_v<typename Geometry::QDataType, bf16_t> ||
-                         std::is_same_v<typename Geometry::QDataType, half_t>))
-                   ? 2
-                   : 1);
-    static constexpr index_t kBlockPerCu = (BlockPerCu > 0) ? BlockPerCu : kDefaultBlockPerCu;
-    using type                           = FmhaTdmSchedDerivedTuning<Geometry, kBlockPerCu>;
+            : ((Geometry::kHeadDimQK == 192 && (Geometry::kN == 64 || Geometry::kN == 96)) ? 2 : 1);
+    using type = FmhaTdmSchedDerivedTuning<Geometry, kBlockPerCu>;
 };
 
-template <typename Geometry, index_t HeadCluster = 1, index_t BlockPerCu = 0>
-using FmhaTdmSchedDefaultTuning =
-    typename FmhaTdmSchedTuningSelector<Geometry, HeadCluster, BlockPerCu>::type;
+template <typename Geometry>
+using FmhaTdmSchedDefaultTuning = typename FmhaTdmSchedTuningSelector<Geometry>::type;
 
-template <typename Problem, index_t HeadCluster = 1, index_t BlockPerCu = 0>
+template <typename Problem, index_t HeadCluster = 1>
 using FmhaTdmSchedPolicyFor = BlockFmhaPipelineQRKSVSTdmSchedPolicy<
     FmhaTdmSchedGeometryFor<Problem>,
-    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>, HeadCluster, BlockPerCu>,
+    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>>,
     FmhaTdmSchedDefaultScheduleFor<FmhaTdmSchedGeometryFor<Problem>>,
     HeadCluster>;
 

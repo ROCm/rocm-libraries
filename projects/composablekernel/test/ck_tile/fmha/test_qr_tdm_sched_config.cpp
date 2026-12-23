@@ -1545,4 +1545,117 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
     }
 }
 
+TEST(QrTdmAsmContract, PolicyValidationAndGroupKvHeadSwizzleTraits)
+{
+    using EpilogueBf16     = Default2DEpilogue<Default2DEpilogueProblem<float, bf16_t, true, true>>;
+    using Shape128         = TileFmhaShape<sequence<128, 128, 32, 128, 32, 128>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           true>;
+    using Shape128ColV     = TileFmhaShape<sequence<128, 128, 32, 128, 32, 128>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           false>;
+    using Shape256         = TileFmhaShape<sequence<128, 256, 32, 128, 32, 128>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           sequence<4, 1, 1>,
+                                           sequence<16, 16, 32>,
+                                           true>;
+    using TraitsO2         = TileFmhaTraits<true,
+                                            true,
+                                            true,
+                                            true,
+                                            false,
+                                            BlockAttentionBiasEnum::NO_BIAS,
+                                            false,
+                                            false,
+                                            false,
+                                            BlockAttentionQuantScaleEnum::NO_SCALE,
+                                            2>;
+    using TraitsO1         = TileFmhaTraits<true,
+                                            true,
+                                            true,
+                                            true,
+                                            false,
+                                            BlockAttentionBiasEnum::NO_BIAS,
+                                            false,
+                                            false,
+                                            false,
+                                            BlockAttentionQuantScaleEnum::NO_SCALE,
+                                            1>;
+    using GroupMask128Prob = BlockFmhaPipelineProblem<bf16_t,
+                                                      bf16_t,
+                                                      bf16_t,
+                                                      float,
+                                                      float,
+                                                      bf16_t,
+                                                      uint8_t,
+                                                      float,
+                                                      bf16_t,
+                                                      float,
+                                                      bf16_t,
+                                                      Shape128,
+                                                      true,
+                                                      ComposedAttention<0, true>,
+                                                      SimplifiedGenericAttentionMask<true>,
+                                                      false,
+                                                      TraitsO2>;
+    using GroupMask128ColVProb = BlockFmhaPipelineProblem<bf16_t,
+                                                          bf16_t,
+                                                          bf16_t,
+                                                          float,
+                                                          float,
+                                                          bf16_t,
+                                                          uint8_t,
+                                                          float,
+                                                          bf16_t,
+                                                          float,
+                                                          bf16_t,
+                                                          Shape128ColV,
+                                                          true,
+                                                          ComposedAttention<0, true>,
+                                                          SimplifiedGenericAttentionMask<true>,
+                                                          false,
+                                                          TraitsO2>;
+    using GroupMask256Prob     = BlockFmhaPipelineProblem<bf16_t,
+                                                          bf16_t,
+                                                          bf16_t,
+                                                          float,
+                                                          float,
+                                                          bf16_t,
+                                                          uint8_t,
+                                                          float,
+                                                          bf16_t,
+                                                          float,
+                                                          bf16_t,
+                                                          Shape256,
+                                                          true,
+                                                          ComposedAttention<0, true>,
+                                                          SimplifiedGenericAttentionMask<true>,
+                                                          false,
+                                                          TraitsO1>;
+    using Policy128            = FmhaTdmAsmPolicyFor<GroupMask128Prob, 1>;
+    using Policy256            = FmhaTdmAsmPolicyFor<GroupMask256Prob, 1>;
+
+    // F4: IsSupportedProblem<P>() must reject column-major V and mismatched Problem types.
+    static_assert(Policy128::template IsSupportedProblem<GroupMask128Prob>());
+    static_assert(!Policy128::template IsSupportedProblem<GroupMask128ColVProb>());
+    static_assert(!Policy128::template IsSupportedProblem<GroupMask256Prob>());
+
+    // F2: Group-mode masked M128xN128 ASM hc1 preserves kSupportsGroupKvHeadSwizzle; M128xN256
+    // excludes it.
+    using Kernel128 =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmAsm<GroupMask128Prob, Policy128>, EpilogueBf16>;
+    using Kernel256 =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmAsm<GroupMask256Prob, Policy256>, EpilogueBf16>;
+    static_assert(Kernel128::kSupportsGroupKvHeadSwizzle);
+    static_assert(!Kernel256::kSupportsGroupKvHeadSwizzle);
+    SUCCEED();
+}
+
 } // namespace

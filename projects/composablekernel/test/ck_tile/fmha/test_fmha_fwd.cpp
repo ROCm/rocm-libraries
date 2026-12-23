@@ -6088,7 +6088,7 @@ TEST(FmhaBatchPrefillKvLoadMode, SinglePageAlwaysGlobalLoad)
 }
 
 // ============================================================================
-// Targeted gfx1250 D128 M128xN256 hybrid inline-ASM qr_tdm_sched head-cluster
+// Targeted gfx1250 D128 M128xN256 hybrid inline-ASM qr_tdm_asm head-cluster
 // (hc4/hc2 TDM multicast and hc1 fallback) GPU verification (BF16/FP16).
 // ============================================================================
 namespace {
@@ -6487,7 +6487,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
     if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
         if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "gfx1250 D128 M128xN256 qr_tdm_sched hc4 test requires gfx125x";
+            GTEST_SKIP() << "gfx1250 D128 M128xN256 qr_tdm_asm hc4 test requires gfx125x";
         EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
             << "gfx1250 runtime must report cluster size >= 4 for M128xN256 hc4";
 
@@ -6642,7 +6642,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              true,
              true},
             // Unmasked MHA (R=1) group-mode Dense and unaligned-Q (seqlen_q % 1024 != 0)
-            // batch-mode Dense stay on unclustered hc1 M128xN256 ASM (_o1_qr_tdm_sched),
+            // batch-mode Dense stay on unclustered hc1 M128xN256 ASM (_o1_qr_tdm_asm),
             // exercising @NOCSYNC blocks and dual-Q Pass-1 reverse_kv traversal with LSE off/on.
             {"GroupDenseMhaR1Hc1NoLse",
              true,
@@ -6689,7 +6689,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              true,
              false,
              true},
-            // MHA (R=1) SWA and odd-K causal stay unclustered (_o1_qr_tdm_sched), while aligned
+            // MHA (R=1) SWA and odd-K causal stay unclustered (_o1_qr_tdm_asm), while aligned
             // R=1 causal and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_o1_hc4_).
             {"FallbackMhaR1Swa",
              false,
@@ -6745,7 +6745,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
     }
     else
     {
-        GTEST_SKIP() << "D128 M128xN256 ASM qr_tdm_sched hc4 test is bf16/fp16 only";
+        GTEST_SKIP() << "D128 M128xN256 ASM qr_tdm_asm hc4 test is bf16/fp16 only";
     }
 }
 
@@ -6754,7 +6754,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
     if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
         if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_sched hc4 test requires gfx125x";
+            GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_asm hc4 test requires gfx125x";
         EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
             << "gfx1250 runtime must report cluster size >= 4 for M128xN128 hc4";
 

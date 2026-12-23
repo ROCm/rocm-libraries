@@ -22,6 +22,7 @@ namespace qr_tdm_m128n128_asm {
 
 inline constexpr std::uint32_t kKStrideElems   = 136u;
 inline constexpr std::uint32_t kKStrideBytes   = 272u;
+inline constexpr std::uint32_t kVStrideBytes   = 288u;
 inline constexpr std::uint32_t kKPadInterval   = 5u;
 inline constexpr std::uint32_t kKPadAmount     = 3u;
 inline constexpr std::uint32_t kVPadInterval   = 5u;

@@ -169,6 +169,7 @@ inline int get_max_cluster_size() {
         return std::atoi(value);
     return 16;
 }
+inline int GetFmhaFwdMaxClusterSize() { return get_max_cluster_size(); }
 template <bool> struct SimplifiedGenericAttentionMask {};
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_ASM, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
@@ -3260,19 +3261,34 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def test_new_tag_is_not_emitted_for_other_shapes_or_architectures(self):
         _, kernels = get_fwd_blobs(
-            ["gfx942", "gfx950"], "*_qr_tdm_sched_*", 600, [-1], "simplified"
+            ["gfx942", "gfx950"],
+            "*_qr_tdm_sched_*|*_qr_tdm_asm_*",
+            600,
+            [-1],
+            "simplified",
         )
         self.assertFalse(kernels)
         _, kernels = get_fwd_blobs(
-            ["gfx1250"], "*fp32*_qr_tdm_sched_*", 600, [-1], "simplified"
+            ["gfx1250"],
+            "*fp32*_qr_tdm_sched_*|*fp32*_qr_tdm_asm_*",
+            600,
+            [-1],
+            "simplified",
         )
         self.assertFalse(kernels)
         for target in ("gfx1250", "gfx1251", "gfx1252"):
             _, kernels = get_fwd_blobs(
-                [target], "*_qr_tdm_sched_*", 600, [-1], "simplified"
+                [target],
+                "*_qr_tdm_sched_*|*_qr_tdm_asm_*",
+                600,
+                [-1],
+                "simplified",
             )
             self.assertTrue(
                 any(kernel.F_pipeline.tag == "qr_tdm_sched" for kernel in kernels)
+            )
+            self.assertTrue(
+                any(kernel.F_pipeline.tag == "qr_tdm_asm" for kernel in kernels)
             )
 
     def test_family_and_legacy_entries_use_the_same_arch_check(self):
@@ -3421,9 +3437,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertTrue(hip_wrapper.is_file(), str(hip_wrapper))
         _, kernels = get_fwd_blobs(["gfx1250"], "*", 200, [-1], "simplified")
         candidates = {}
-        diagnostic = "qr_tdm_sched codegen occupancy must match policy tuning"
+        sched_diag = "qr_tdm_sched codegen occupancy must match policy tuning"
+        asm_diag = "qr_tdm_asm codegen occupancy must match policy tuning"
         for kernel in kernels:
-            if kernel.F_pipeline.tag == "qr_tdm_sched":
+            if kernel.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm"):
                 key = (
                     kernel.F_dtype,
                     kernel.F_hdim,
@@ -3433,7 +3450,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 )
                 candidates.setdefault(key, kernel)
             else:
-                self.assertNotIn(diagnostic, kernel.render())
+                rendered_other = kernel.render()
+                self.assertNotIn(sched_diag, rendered_other)
+                self.assertNotIn(asm_diag, rendered_other)
         # Retain the full-receipt check for both D64 widths and dtypes.
         _, d64_n128 = get_fwd_blobs(
             ["gfx1250"], "*d64_*16*_qr_tdm_sched_*", 600, [64], "simplified"
@@ -3444,7 +3463,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     (kernel.F_dtype, 64, kernel.F_tile.F_bn0, 64, 1), kernel
                 )
         _, d128_n256 = get_fwd_blobs(
-            ["gfx1250"], "*d128_*16*_qr_tdm_sched_*", 600, [128], "simplified"
+            ["gfx1250"], "*d128_*16*_qr_tdm_asm_*", 600, [128], "simplified"
         )
         for kernel in d128_n256:
             if kernel.F_tile.F_bn0 == 256:
@@ -3492,6 +3511,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
                             if changed
                             else kernel
                         ).render()
+                        diagnostic = (
+                            asm_diag
+                            if kernel.F_pipeline.tag == "qr_tdm_asm"
+                            else sched_diag
+                        )
                         self.assertIn(diagnostic, rendered)
                         source = root / "generated.cpp"
                         source.write_text(rendered)
@@ -5275,14 +5299,14 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=0, batch=32, nhead_q=8, nhead_k=8,
                 seqlen_q=256, max_seqlen_q=256, seqlen_k=16383, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=32, nhead_q=8, nhead_k=8,
                 seqlen_q=256, max_seqlen_q=256, seqlen_k=16384, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         # Grid threshold get_num_blocks(256) >= num_cus: 255 blocks -> M128xN128, 256 blocks -> M128xN256.
         self.assertEqual(
@@ -5290,7 +5314,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=0, batch=15, nhead_q=17, nhead_k=17,
                 seqlen_q=256, max_seqlen_q=256, seqlen_k=16384, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         # seqtune on bm0=128 stays unconstrained ("true") even with max_bm0=256:
         # group-mode max_seqlen_q=255 (< 256) with >=256 M128 blocks still dispatches to M128xN128!
@@ -5299,7 +5323,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=1, batch=64, nhead_q=8, nhead_k=8,
                 seqlen_q=64 * 255, max_seqlen_q=255, seqlen_k=64 * 16384, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         # Group-mode average K thresholds:
         # - 1-wave grid (256 M256 blocks == num_cus): 16384 * batch
@@ -5310,28 +5334,28 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
                 seqlen_q=8 * 1024, max_seqlen_q=1024, seqlen_k=8 * 16384 - 1, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
                 seqlen_q=8 * 1024, max_seqlen_q=1024, seqlen_k=8 * 16384, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
                 seqlen_q=4 * 4096, max_seqlen_q=4096, seqlen_k=4 * 4096 - 1, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
                 seqlen_q=4 * 4096, max_seqlen_q=4096, seqlen_k=4 * 4096, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5358,7 +5382,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5366,7 +5390,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5374,7 +5398,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=73728, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
@@ -5382,7 +5406,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=40960, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5390,7 +5414,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=4 * 16384, max_seqlen_q=16384, seqlen_k=4 * 65536, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         for mask_val in (1, 2):
             self.assertEqual(
@@ -5399,7 +5423,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     seqlen_q=32767, max_seqlen_q=32767, seqlen_k=32768, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
-                ("qr_tdm_sched", 128, 128),
+                ("qr_tdm_asm", 128, 128),
             )
             self.assertEqual(
                 selected_tile(
@@ -5407,7 +5431,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32767, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
-                ("qr_tdm_sched", 128, 128),
+                ("qr_tdm_asm", 128, 128),
             )
             self.assertEqual(
                 selected_tile(
@@ -5415,7 +5439,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                     seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
-                ("qr_tdm_sched", 128, 256),
+                ("qr_tdm_asm", 128, 256),
             )
         # Group-mode 1-wave Causal average Q/K >= 32768 * batch.
         self.assertEqual(
@@ -5424,7 +5448,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=32768 - 1, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
@@ -5432,7 +5456,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         # Sliding-window SWA boundary: window_size_left <= 8191 stays on M128xN128, >= 8192 selects M128xN256;
         # at 16384 Q/K, wide SWA requires >= 2 waves;
@@ -5443,7 +5467,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
@@ -5451,7 +5475,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5459,7 +5483,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=8191, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         self.assertEqual(
             selected_tile(
@@ -5467,7 +5491,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5606,7 +5630,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5620,7 +5644,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_k=32768,
                 mask=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         # Dispatch-constraint check: max_cluster=2 or 3 with R=4/8 routes to _hc4 (actual
         # MakeKargs downgrade to cluster_size=2 + IsSupportedArgument acceptance is verified by
@@ -5642,7 +5666,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                         window_size_left=-1,
                         window_size_right=0,
                     ),
-                    ("qr_tdm_sched", 128, 256, 4),
+                    ("qr_tdm_asm", 128, 256, 4),
                 )
         # Aligned MHA (R=1) and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_hc4);
         # unaligned MHA (seqlen_q % 512 != 0) and non-cluster devices (max_cluster=1) stay on hc1.
@@ -5660,7 +5684,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5676,7 +5700,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 1),
+            ("qr_tdm_asm", 128, 256, 1),
         )
         self.assertEqual(
             selected_m256(
@@ -5692,7 +5716,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5709,7 +5733,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 1),
+            ("qr_tdm_asm", 128, 256, 1),
         )
         # Dedicated M128xN256 crossover boundaries (BF16/FP16 hc4 & hc1):
         # - Dense: >= 4k at >= 2 waves selects M128xN256; on 96-CU 2k selects M128xN128
@@ -5720,42 +5744,42 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
                 num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=128,
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
                 num_cus=256, group=0, batch=1, nhead_q=128, nhead_k=128,
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
                 num_cus=96, max_cluster=1, group=0, batch=1, nhead_q=128, nhead_k=16,
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128, 1),
+            ("qr_tdm_asm", 128, 128, 1),
         )
         self.assertEqual(
             selected_m256(
                 num_cus=96, group=0, batch=1, nhead_q=32, nhead_k=4,
                 seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
                 num_cus=256, group=0, batch=1, nhead_q=32, nhead_k=4,
                 seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         # - Causal: 4k selects occ=2 M128xN128; 8k dispatches M128xN256 at >= 12 waves on both
         #   96-CU (b=1 h=64/128) and 256-CU (b=1 h=128) while keeping < 12-wave 8k (96-CU h=32,
@@ -5766,7 +5790,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5774,7 +5798,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5782,7 +5806,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5790,7 +5814,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5798,7 +5822,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5806,7 +5830,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5814,7 +5838,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5822,7 +5846,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         # - Wide SWA: window_size_left >= 8192 selects M128xN256 _hc4; <= 4096 selects M128xN128 _hc4.
         self.assertEqual(
@@ -5831,7 +5855,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=4096, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_asm", 128, 128, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5839,7 +5863,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
         # - Chunked Causal: K - Q >= 6144 selects M128xN256 _hc4 on 96-CU.
         self.assertEqual(
@@ -5848,7 +5872,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 256, 4),
+            ("qr_tdm_asm", 128, 256, 4),
         )
 
         # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with k_::ClusterSize(kargs),
@@ -5861,12 +5885,13 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         self.assertIn("make_cluster_kernel<kBlockPerCu,", hc4_src)
         self.assertIn("k_::ClusterSize(kargs)", hc4_src)
         self.assertIn("CK_TILE_ENABLE_CLUSTER_LAUNCH", hc4_src)
-        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 4>", hc4_src)
+        self.assertIn("FmhaTdmAsmPolicyFor<fmha_pipeline_problem, 4>", hc4_src)
+        self.assertIn("BlockFmhaPipelineQRKSVSTdmAsm", hc4_src)
         self.assertIn("fmha_pipeline::kHeadCluster == 4", hc4_src)
         self.assertIn(", false, 4>;", hc4_src)
         hc1_src = hc1_kernels[0].render()
         self.assertNotIn("make_cluster_kernel", hc1_src)
-        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false", hc1_src)
+        self.assertIn("FmhaTdmAsmPolicyFor<fmha_pipeline_problem>", hc1_src)
         n128_hc4_src = next(
             k for k in gen_m128n128_hc4_kernels if k.F_tile.F_head_cluster == 4
         ).render()
@@ -5876,12 +5901,56 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         self.assertIn("make_cluster_kernel<kBlockPerCu,", n128_hc4_src)
         self.assertIn("k_::ClusterSize(kargs)", n128_hc4_src)
         self.assertIn("CK_TILE_ENABLE_CLUSTER_LAUNCH", n128_hc4_src)
-        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 4>", n128_hc4_src)
+        self.assertIn("FmhaTdmAsmPolicyFor<fmha_pipeline_problem, 4>", n128_hc4_src)
         self.assertIn("fmha_pipeline::kHeadCluster == 4", n128_hc4_src)
         self.assertIn("fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu", n128_hc4_src)
         self.assertIn(", 2, false, false, 4>;", n128_hc4_src)
         self.assertNotIn("make_cluster_kernel", n128_hc1_src)
-        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 1, 2>, false", n128_hc1_src)
+        self.assertIn("FmhaTdmAsmPolicyFor<fmha_pipeline_problem>", n128_hc1_src)
+
+        # F5 & 8c1396074 dispatch rules:
+        # - 512-WG square causal on 256-CU preserves GroupWgpL2 (hc1).
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=2, nhead_q=32, nhead_k=8,
+                seqlen_q=1024, max_seqlen_q=1024, seqlen_k=1024, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 1),
+        )
+        # - BH > 512 BHSD causal preserves Path::BhsdXcd (hc1), while BSHD keeps hc4 multicast.
+        self.assertEqual(
+            dispatch.run(
+                device="gfx1250", hdim_q=128, hdim_v=128, layout=1,
+                num_cus=256, group=0, batch=128, nhead_q=8, nhead_k=2,
+                seqlen_q=1024, max_seqlen_q=1024, seqlen_k=1024, mask=1,
+                window_size_left=-1, window_size_right=0,
+            )[0],
+            next(
+                idx for k, idx in dispatch.kernel_ids
+                if k.F_pipeline.tag == "qr_tdm_asm" and k.F_mode == "batch"
+                and k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 128
+                and k.F_tile.F_head_cluster == 1 and k.F_pipeline.F_mask == "s_mask"
+                and k.F_pipeline.F_lse == "f"
+            ),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=5, nhead_q=128, nhead_k=16,
+                seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 4),
+        )
+        # - R=2 masked stays on hc1 (2-head cluster barriers do not pay back on causal).
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=128, nhead_k=64,
+                seqlen_q=1024, max_seqlen_q=1024, seqlen_k=1024, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 1),
+        )
 
         # Verify the checked-in M128xN256 and M128xN128 inline-ASM headers match their generators.
         for gen_name in ("gen_qr_tdm_m128n256_asm.py", "gen_qr_tdm_m128n128_asm.py"):
@@ -5900,6 +5969,33 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 timeout=30,
             )
 
+        # F3 negative mutation test: fail-closed WSM=2 hazard audit catches offset/negated hazards.
+        asm_detail_dir = str(_FMHA_EXAMPLE_DIR.parents[2] / "include/ck_tile/ops/fmha/detail")
+        if asm_detail_dir not in sys.path:
+            sys.path.insert(0, asm_detail_dir)
+        import gen_qr_tdm_m128n128_asm as m128n128_gen
+
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_mov_b32 v18, 0",
+                    "ds_load_b128 v[240:243], v18 offset:16",
+                ]),
+                quiet=True,
+            )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_fma_f32 v12, -v10, v13, v14",
+                ]),
+                quiet=True,
+            )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._parse_vregs_for_audit("v[bad]", 0)
+
         # Multi-GPU peer-stream dispatch: when the calling thread sits on GPU 0 (256 CUs or gfx942)
         # and s.stream_id_ targets GPU 1 (96 CUs on gfx1250), both GetFmhaFwdCuXccTopology and
         # get_device_name resolve GPU 1's stream rather than the calling thread's current device.
@@ -5916,7 +6012,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_k=16384,
                 mask=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_asm", 128, 128),
         )
         for default_tok in ("legacy", "per_thread"):
             tok_id = dispatch.run(
@@ -5938,7 +6034,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             tok_k = by_id[tok_id]
             self.assertEqual(
                 (tok_k.F_pipeline.tag, tok_k.F_tile.F_bm0, tok_k.F_tile.F_bn0),
-                ("qr_tdm_sched", 128, 128),
+                ("qr_tdm_asm", 128, 128),
             )
         peer_id_96 = dispatch.run(
             device="gfx1250",
@@ -5959,7 +6055,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         peer_k96 = by_id[peer_id_96]
         self.assertEqual(
             (peer_k96.F_pipeline.tag, peer_k96.F_tile.F_bm0, peer_k96.F_tile.F_bn0),
-            ("qr_tdm_sched", 128, 256),
+            ("qr_tdm_asm", 128, 256),
         )
         # Heterogeneous peer stream: current thread on gfx942 (-1), peer stream on gfx1250 (dispatches).
         self.assertEqual(

@@ -2,7 +2,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """
-Deterministic Python inline-ASM generator for gfx1250 qr_tdm_sched FMHA Forward:
+Deterministic Python inline-ASM generator for gfx1250 qr_tdm_asm FMHA Forward:
   M=128, N=128, D=128, BF16, 4 waves/WG (occ=2, 512 VGPRs across Banks 0-1,
   142 KiB LDS double-buffered ring + 2 KiB bridge = 145,408 B <= 160 KiB),
   Exact Online Softmax (1x per N=128), hc4 TDM Multicast (workgroup_mask=0xF).
@@ -2245,14 +2245,33 @@ def _audit_steady(asm_body: str, ds_mode: str, quiet: bool = False) -> None:
 
 
 def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
-    tok = tok.strip().rstrip(",")
-    m = re.match(r"^v\[(\d+):(\d+)\]$", tok)
+    raw = tok.strip().rstrip(",")
+    if not raw:
+        return []
+    # Strip trailing instruction modifiers (e.g. "v18 offset:9408", "v[20:21] op_sel_hi:[0,1,1]").
+    base = raw.split()[0]
+    # Strip leading sign / abs wrappers (e.g. "-v126", "|v126|", "-|v126|").
+    if base.startswith("-"):
+        base = base[1:]
+    if base.startswith("|") and base.endswith("|"):
+        base = base[1:-1]
+    if base.startswith("-"):
+        base = base[1:]
+    m = re.match(r"^v\[(\d+):(\d+)\]$", base)
     if m:
         lo, hi = int(m.group(1)), int(m.group(2))
+        if hi < lo or hi >= 256:
+            raise AssertionError(f"Out-of-range VGPR range in WSM=2 audit: {tok!r}")
         return [bank * 256 + r for r in range(lo, hi + 1)]
-    m = re.match(r"^v(\d+)$", tok)
+    m = re.match(r"^v(\d+)$", base)
     if m:
-        return [bank * 256 + int(m.group(1))]
+        r = int(m.group(1))
+        if r >= 256:
+            raise AssertionError(f"Out-of-range VGPR index in WSM=2 audit: {tok!r}")
+        return [bank * 256 + r]
+    # Fail closed on any VGPR-like operand that did not match (vcc/vcc_lo/vcc_hi are scalar condition masks).
+    if re.match(r"^v(?:\d|\[)", base):
+        raise AssertionError(f"Unparseable VGPR operand in WSM=2 audit: {tok!r}")
     return []
 
 
@@ -2328,7 +2347,12 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
     def decode_inst(l: str, msb: int):
         parts = l.split(None, 1)
         op = parts[0]
-        ops = [x.strip() for x in parts[1].split(",")] if len(parts) > 1 else []
+        if len(parts) > 1:
+            # Strip trailing modifiers (e.g. op_sel_hi:[0,1,1], offset:9408, clamp) before splitting operands on commas.
+            op_str = re.sub(r"\s+(?:op_sel\w*|offset|neg_\w+|mul)\s*:\S*|\s+clamp\b", "", parts[1])
+            ops = [x.strip() for x in op_str.split(",")]
+        else:
+            ops = []
         b_s0, b_s1, b_s2, b_d = (msb >> 0) & 3, (msb >> 2) & 3, (msb >> 4) & 3, (msb >> 6) & 3
         if op.startswith("v_wmma_"):
             return (
@@ -2353,13 +2377,14 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
         return None
 
     # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
+    # State is keyed by (block_label, wsm, msb) so shared subroutines entered under different
+    # s_set_vgpr_msb banks are audited independently in EVERY reachable bank.
     HORIZON = 256
-    # state[b] = (wsm, msb, w_ages, r_ages) where ages maps (vr, kind) -> min issue-cycle age
-    in_state: dict[str, tuple[int, int, dict[tuple[int, str], int], dict[tuple[int, str], int]]] = {
-        "__entry__": (0, 0, {}, {})
+    in_state: dict[tuple[str, int, int], tuple[dict[tuple[int, str], int], dict[tuple[int, str], int]]] = {
+        ("__entry__", 0, 0): ({}, {})
     }
-    work = ["__entry__"]
-    in_work = {"__entry__"}
+    work: list[tuple[str, int, int]] = [("__entry__", 0, 0)]
+    in_work: set[tuple[str, int, int]] = {("__entry__", 0, 0)}
     mins: dict[str, int] = {}
     worst: dict[str, tuple[str, int, str]] = {}
 
@@ -2369,9 +2394,9 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
             worst[key] = (blk, vr, line)
 
     while work:
-        b = work.pop(0)
-        in_work.discard(b)
-        wsm, msb, w_in, r_in = in_state[b]
+        b, wsm, msb = work.pop(0)
+        in_work.discard((b, wsm, msb))
+        w_in, r_in = in_state[(b, wsm, msb)]
         w_ages = dict(w_in)
         r_ages = dict(r_in)
         for l in blocks[b]:
@@ -2417,16 +2442,14 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
                 r_ages[(vr, kind)] = cost
 
         for s in succs[b]:
-            if s not in in_state:
-                in_state[s] = (wsm, msb, dict(w_ages), dict(r_ages))
-                work.append(s)
-                in_work.add(s)
+            sk = (s, wsm, msb)
+            if sk not in in_state:
+                in_state[sk] = (dict(w_ages), dict(r_ages))
+                work.append(sk)
+                in_work.add(sk)
             else:
-                swsm, smsb, sw, sr = in_state[s]
+                sw, sr = in_state[sk]
                 changed = False
-                if wsm == 2 and swsm != 2:
-                    swsm = 2
-                    changed = True
                 for k, v in w_ages.items():
                     if k not in sw or v < sw[k]:
                         sw[k] = v
@@ -2436,10 +2459,9 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
                         sr[k] = v
                         changed = True
                 if changed:
-                    in_state[s] = (swsm, smsb, sw, sr)
-                    if s not in in_work:
-                        work.append(s)
-                        in_work.add(s)
+                    if sk not in in_work:
+                        work.append(sk)
+                        in_work.add(sk)
 
     min_rules = {
         "RAW:WMMA->VALU": 24,
@@ -2460,7 +2482,7 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
         "WAR:VALU->VALU": 1,
         "WAR:VALU->TRANS": 1,
         "WAR:VALU->WMMA": 1,
-        "WAR:TRANS->VALU": 1,
+        "WAR:TRANS->VALU": 4,
         "WAR:TRANS->WMMA": 8,
         "WAR:DS->VALU": 1,
         "WAR:DS->WMMA": 1,
@@ -2625,10 +2647,11 @@ namespace qr_tdm_m128n128_asm {{
 
 inline constexpr std::uint32_t kKStrideElems   = {K_STRIDE_BYTES // 2}u;
 inline constexpr std::uint32_t kKStrideBytes   = {K_STRIDE_BYTES}u;
-inline constexpr std::uint32_t kKPadInterval   = 5u;
-inline constexpr std::uint32_t kKPadAmount     = 3u;
-inline constexpr std::uint32_t kVPadInterval   = 5u;
-inline constexpr std::uint32_t kVPadAmount     = 7u;
+inline constexpr std::uint32_t kVStrideBytes   = {V_STRIDE_BYTES}u;
+inline constexpr std::uint32_t kKPadInterval   = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kKPadAmount     = {(K_STRIDE_BYTES - 256) // 4 - 1}u;
+inline constexpr std::uint32_t kVPadInterval   = {int(256).bit_length() - 1 - 3}u;
+inline constexpr std::uint32_t kVPadAmount     = {(V_STRIDE_BYTES - 256) // 4 - 1}u;
 inline constexpr std::uint32_t kKSlotBytes     = {LDS_K1 - LDS_K0}u;
 inline constexpr std::uint32_t kVSlotBytes     = {LDS_V1 - LDS_V0}u;
 inline constexpr std::uint32_t kLdsK0          = {LDS_K0}u;

@@ -100,7 +100,35 @@ struct BlockFmhaPipelineQRKSVSTdmAsmPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPo
     template <typename P>
     CK_TILE_HOST_DEVICE static constexpr bool IsSupportedProblem()
     {
-        return kUseAsmM128N256Mainloop || kUseAsmM128N128Mainloop;
+        using Prob                = remove_cvref_t<P>;
+        using Shape               = remove_cvref_t<typename Prob::BlockFmhaShape>;
+        using QDT                 = remove_cvref_t<typename Prob::QDataType>;
+        using KDT                 = remove_cvref_t<typename Prob::KDataType>;
+        using VDT                 = remove_cvref_t<typename Prob::VDataType>;
+        using ODT                 = remove_cvref_t<typename Prob::ODataType>;
+        constexpr bool kRowMajorV = Shape::IsVLayoutRowMajor;
+        constexpr bool kWarpsMatch =
+            std::is_same_v<typename Shape::Gemm0BlockWarps, sequence<4, 1, 1>> &&
+            std::is_same_v<typename Shape::Gemm1BlockWarps, sequence<4, 1, 1>> &&
+            std::is_same_v<typename Shape::Gemm0WarpTile, sequence<16, 16, 32>> &&
+            std::is_same_v<typename Shape::Gemm1WarpTile, sequence<16, 16, 32>>;
+        constexpr bool kWave32Ok =
+#if defined(__gfx125__)
+            (Prob::kBlockSize == 128);
+#else
+            (Shape::NumWarps == 4);
+#endif
+        return std::is_same_v<Prob, Problem> &&
+               (kUseAsmM128N256Mainloop || kUseAsmM128N128Mainloop) && kRowMajorV && kWarpsMatch &&
+               kWave32Ok && std::is_same_v<QDT, QDataType> && std::is_same_v<KDT, QDT> &&
+               std::is_same_v<VDT, QDT> && std::is_same_v<ODT, QDT> &&
+               std::is_same_v<remove_cvref_t<typename Prob::SaccDataType>, float> &&
+               std::is_same_v<remove_cvref_t<typename Prob::OaccDataType>, float> &&
+               Shape::kM0 == kM && Shape::kN0 == kN && Shape::kK0 == 32 && Shape::kN1 == kDv &&
+               Shape::kK1 == 32 && Shape::kQKHeaddim == kHeadDimQK &&
+               Shape::kSubQKHeaddim == kHeadDimQK && !Prob::kHasLogitsSoftCap &&
+               !Prob::kHasDropout && Prob::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+               !Prob::kHasSink && Prob::QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
     }
 };
 

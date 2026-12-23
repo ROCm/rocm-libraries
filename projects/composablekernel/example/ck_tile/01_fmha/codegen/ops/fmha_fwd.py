@@ -2279,12 +2279,12 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N256_CONSTRAINT
     & CppConstraint(
         "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::get_max_cluster_size() >= 4)"
-        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::get_max_cluster_size() >= 2)"
+        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 4)"
+        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 2)"
         " || (!t.is_group_mode && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && a.seqlen_q > 0 && a.seqlen_k > 0"
         " && ((t.mask_type == mask_enum::no_mask"
-        " && ck_tile::get_max_cluster_size() >= 4"
+        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 4"
         " && a.seqlen_q % 1024 == 0)"
         " || (t.mask_type != mask_enum::no_mask"
         " && a.window_size_left < 0 && a.window_size_right == 0"
@@ -2292,7 +2292,7 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
         " && (t.mask_type == mask_enum::mask_top_left"
         " || (t.mask_type == mask_enum::mask_bottom_right"
         " && a.seqlen_k >= a.seqlen_q && (a.seqlen_k - a.seqlen_q) % 256 == 0))"
-        " && ck_tile::get_max_cluster_size() >= 2))))"
+        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 2))))"
     )
 )
 
@@ -2310,23 +2310,27 @@ GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
     " && a.window_size_right == 0))"
 )
 
+# Head-cluster M128xN128 (hc4/hc2) excludes batch-mode masked launches that need hc1's
+# workgroup mappers: 512-WG square unrestricted causal (GroupWgpL2 complementary pairing),
+# BHSD multi-Q-tile launches with BH > 512 (Path::BhsdXcd), and masked R=2 launches (hc1 wins).
 GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT
     & CppConstraint(
         "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::get_max_cluster_size() >= 4)"
-        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::get_max_cluster_size() >= 2"
+        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 4)"
+        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 2"
         " && t.mask_type == mask_enum::no_mask)"
         " || (!t.is_group_mode && t.mask_type == mask_enum::no_mask"
         " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && a.seqlen_q > 0 && a.seqlen_k > 0"
-        " && ck_tile::get_max_cluster_size() >= 4 && ((a.seqlen_q + 127) / 128) % 4 == 0))"
+        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 4 && ((a.seqlen_q + 127) / 128) % 4 == 0))"
         " && !(!t.is_group_mode && t.mask_type != mask_enum::no_mask"
         " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && ((a.window_size_left < 0 && a.window_size_right == 0"
         " && a.seqlen_q == a.seqlen_k && num_cus >= 256"
         f" && {_LL}(get_num_blocks(128)) == {_LL}(2) * num_cus)"
-        f" || (a.seqlen_q > 128 && {_LL}(a.batch) * a.nhead_q > 512)))"
+        " || (a.stride_q == a.hdim_q && a.nhead_stride_q > a.hdim_q"
+        f" && a.seqlen_q > 128 && {_LL}(a.batch) * a.nhead_q > 512)))"
     )
 )
 

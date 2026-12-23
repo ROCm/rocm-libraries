@@ -340,8 +340,8 @@ struct FmhaFwdKernel
     static constexpr index_t kOHeadBytes =
         static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
     static constexpr bool kSupportsGroupKvHeadSwizzle =
-        kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
+        kIsGroupMode && kIsTdmSchedOrAsm && !kHasDropout && !kMergeNumHeadGroupsSeqLenQ &&
+        kHeadCluster == 1 && !detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> &&
         (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
@@ -1037,10 +1037,10 @@ struct FmhaFwdKernel
                         }
                     }
                     // R % 2 == 0 shapes upgrade to head-only hc2 (2, 1) (2x TDM multicast, zero
-                    // alignment restrictions). On masked M128xN128 (Q-outer without StreamOrder),
-                    // gate hc2 to eff_sq <= 2048 so >= 4K Causal/SWA keep hc1's L2 head-locality.
-                    const bool allow_hc2 = !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> ||
-                                           !kHasMask || (eff_sq > 0 && eff_sq <= 2048);
+                    // alignment restrictions); masked M128xN128 stays on hc1 because 2-head
+                    // cluster barriers do not pay back on causal/SWA launches (matches codegen).
+                    const bool allow_hc2 =
+                        !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> || !kHasMask;
                     if(kargs.cluster_size == 0 && allow_hc2 && hc_head == 2 && max_cluster >= 2 &&
                        (num_head_q % 2) == 0)
                     {
@@ -1625,8 +1625,8 @@ struct FmhaFwdKernel
                               (detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
                                detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>))
             {
-                const bool allow_hc2 = !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> ||
-                                       !kHasMask || (max_seqlen_q > 0 && max_seqlen_q <= 2048);
+                const bool allow_hc2 =
+                    !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> || !kHasMask;
                 if(allow_hc2 && nhead_ratio_qk > 0 && (nhead_ratio_qk % 2) == 0 && max_cluster >= 2)
                 {
                     kargs.cluster_size = 2;

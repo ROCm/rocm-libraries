@@ -153,6 +153,11 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
             !kIsPagedKV && !kEnableVirtualSink && (std::is_same_v<QDataType, bf16_t> || kIsFp16) &&
                 std::is_same_v<ODataType, QDataType>,
             "RunAsmM128N256 supports contiguous BF16/FP16 attention without virtual sink");
+        static_assert((1u << (asm_ns::kKPadInterval + 3u)) == 256u &&
+                          256u + (asm_ns::kKPadAmount + 1u) * 4u == asm_ns::kKStrideBytes &&
+                          (1u << (asm_ns::kVPadInterval + 3u)) == 256u &&
+                          256u + (asm_ns::kVPadAmount + 1u) * 4u == asm_ns::kVStrideBytes,
+                      "RunAsmM128N256 TDM pad constants must match ASM K/V LDS row strides");
         static_assert(Policy::kLdsOffsetK0 == asm_ns::kLdsK0 &&
                           Policy::kLdsOffsetV0 == asm_ns::kLdsV0 &&
                           Policy::kKFootprintBytes == 2u * asm_ns::kKHalfBytes &&
@@ -602,11 +607,12 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
     }
 
     // Self-contained gfx125 occ=2 M128xN128 hc4 hybrid C++ / inline-ASM execution path:
-    // stages Q/K/V/O across a 142 KiB double-buffered LDS ring + 2 KiB bridge (145,408 B <= 160 KiB
-    // for 2 WG/CU occupancy), runs the 2-bank 512-VGPR bank-grouped 4ds2 exact-softmax inline-ASM
-    // mainloop with hc4 K/V multicast (workgroup_mask = 0xF) and promoted periodic -3 cluster sync,
-    // stores O via tensor_store_from_lds inside ASM, writes optional FP32 LSE, synchronizes the
-    // cluster on exit, and reserves Banks 0-1 (508..512 VGPRs) via the unreachable cold block.
+    // stages Q/K/V/O across 142 KiB total LDS (140 KiB double-buffered ring + 2 KiB bridge =
+    // 145,408 B <= 160 KiB for 2 WG/CU occupancy), runs the 2-bank 512-VGPR bank-grouped 4ds2
+    // exact-softmax inline-ASM mainloop with hc4 K/V multicast (workgroup_mask = 0xF) and promoted
+    // periodic -3 cluster sync, stores O via tensor_store_from_lds inside ASM, writes optional FP32
+    // LSE, synchronizes the cluster on exit, and reserves Banks 0-1 (508..512 VGPRs) via the
+    // unreachable cold block.
     CK_TILE_DEVICE static void
     RunAsmM128N128(const QDataType* q_ptr,
                    const KDataType* k_ptr,
@@ -634,6 +640,11 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
             !kIsPagedKV && !kEnableVirtualSink && (std::is_same_v<QDataType, bf16_t> || kIsFp16) &&
                 std::is_same_v<ODataType, QDataType>,
             "RunAsmM128N128 supports contiguous BF16/FP16 attention without virtual sink");
+        static_assert((1u << (asm_ns::kKPadInterval + 3u)) == 256u &&
+                          256u + (asm_ns::kKPadAmount + 1u) * 4u == asm_ns::kKStrideBytes &&
+                          (1u << (asm_ns::kVPadInterval + 3u)) == 256u &&
+                          256u + (asm_ns::kVPadAmount + 1u) * 4u == asm_ns::kVStrideBytes,
+                      "RunAsmM128N128 TDM pad constants must match ASM K/V LDS row strides");
         static_assert(
             Policy::kLdsOffsetK0 == asm_ns::kLdsK0 && Policy::kLdsOffsetK1 == asm_ns::kLdsK1 &&
                 Policy::kLdsOffsetV0 == asm_ns::kLdsV0 && Policy::kLdsOffsetV1 == asm_ns::kLdsV1 &&

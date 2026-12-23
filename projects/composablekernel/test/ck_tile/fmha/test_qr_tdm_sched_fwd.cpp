@@ -1730,7 +1730,7 @@ std::string ExpectedKernel(const ForwardCase& c,
         !(!group && c.mask != mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
           ((c.window_size_left < 0 && c.window_size_right == 0 && seqlen_q == seqlen_k &&
             cus >= 256 && static_cast<long long>(m128_blocks) == 2LL * cus) ||
-           (seqlen_q > 128 && static_cast<long long>(batch) * c.query_heads > 512)));
+           (c.bhsd && seqlen_q > 128 && static_cast<long long>(batch) * c.query_heads > 512)));
     const int m      = !c.scheduled ? 64 : sched_m64 ? 64 : 128;
     const int eff_n  = sched_d128_m128_n256 ? 256 : n;
     const int warps  = 4;
@@ -2352,6 +2352,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
         std::vector<int32_t> q_lengths;
         std::vector<int32_t> k_lengths;
         bool expect_dual_q_256cu;
+        mask_enum mask = mask_enum::mask_bottom_right;
     };
 
     std::vector<int32_t> b64_q(64, 128);
@@ -2359,7 +2360,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
     std::vector<int32_t> b64_k(64, 512);
     b64_k.back() = 400;
 
-    const std::array<GroupGridScenario, 9> scenarios{{
+    const std::array<GroupGridScenario, 10> scenarios{{
         {"D64Group512PairedWgpL2", 64, 16, 2, {2048, 1500}, {2048, 1800}, false},
         {"D64Group512M64N256WgpL2", 64, 8, 2, {2048, 1900}, {8192, 8192}, false},
         // D128 group-mode unrestricted causal without K-length pointers now routes to occ=2
@@ -2367,6 +2368,16 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
         // (D192 scenarios below continue to cover C++ persistent dual-Q and GroupWgpL2).
         {"D128Group1024T1GqaAsmHc4", 128, 16, 2, b64_q, b64_k, false},
         {"D128Group512SingleBatchAsmHc4", 128, 64, 1, {2048}, {2304}, false},
+        // F12: mask_enum::window_generic with (-1, 0) window falls through ASM to C++ b128x128_o1
+        // and exercises D128 C++ persistent dual-Q end-to-end numerically on GPU.
+        {"D128Group512SingleBatchCppDualQ",
+         128,
+         64,
+         1,
+         {2048},
+         {2304},
+         true,
+         mask_enum::window_generic},
         {"D128Group512MultiBatchAsmHc4",
          128,
          16,
@@ -2473,7 +2484,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
             args.nhead_stride_v       = v_layout.head_stride;
             args.nhead_stride_o       = o_layout.head_stride;
             args.nhead_stride_lse     = lse_layout.head_stride;
-            args.mask_type            = static_cast<int>(mask_enum::mask_bottom_right);
+            args.mask_type            = static_cast<int>(sc.mask);
             args.window_size_left     = -1;
             args.window_size_right    = 0;
 
@@ -2483,7 +2494,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
             traits.data_type     = kDataType;
             traits.is_group_mode = true;
             traits.is_v_rowmajor = true;
-            traits.mask_type     = mask_enum::mask_bottom_right;
+            traits.mask_type     = sc.mask;
             traits.bias_type     = bias_enum::no_bias;
             traits.has_lse       = lse;
             traits.qscale_type   = quant_scale_enum::no_scale;
@@ -2530,6 +2541,19 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     EXPECT_FALSE(kargs_probe.double_q_tiles);
                     EXPECT_EQ(grids_probe.y, expected_q_tiles);
                 }
+                else if(sc.dimension == 128 && sc.mask == mask_enum::window_generic)
+                {
+                    using Prob = typename ck_tile::test::
+                        Model<128, true, true, false, Data, 128, 128, 128>::Problem;
+                    using Kernel =
+                        ck_tile::FmhaFwdKernel<ck_tile::BlockFmhaPipelineQRKSVSTdmSched<Prob>,
+                                               Epilogue>;
+                    auto [kargs_probe, grids_probe] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
+                    EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                    EXPECT_EQ(kargs_probe.double_q_tiles, expect_dual_q);
+                    EXPECT_EQ(grids_probe.y,
+                              expect_dual_q ? expected_q_tiles / 2u : expected_q_tiles);
+                }
                 else if(sc.dimension == 128)
                 {
                     using Prob = typename ck_tile::test::
@@ -2542,7 +2566,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     using KernelHc1 = ck_tile::FmhaFwdKernel<
                         ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Prob, PolicyHc1>,
                         Epilogue>;
-                    if(ck_tile::get_max_cluster_size() >= 2)
+                    if(ck_tile::GetFmhaFwdMaxClusterSize() >= 4)
                     {
                         auto [kargs_probe, grids_probe] =
                             fmha_fwd_create_kargs_and_grids<KernelHc4>(args);
@@ -2597,8 +2621,10 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     << selected_kernel;
                 const char* expected_occ_tag_256cu =
                     sc.dimension == 128
-                        ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_asm_"
-                                                                : "_o2_qr_tdm_asm_")
+                        ? (sc.mask == mask_enum::window_generic
+                               ? "_o1_qr_tdm_sched_"
+                               : (ck_tile::GetFmhaFwdMaxClusterSize() >= 4 ? "_o2_hc4_qr_tdm_asm_"
+                                                                           : "_o2_qr_tdm_asm_"))
                         : (sc.dimension == 64
                                ? (is_m64_n256 ? "_o2_qr_tdm_sched_" : "_o3_qr_tdm_sched_")
                                : "_o2_qr_tdm_sched_");
@@ -2707,8 +2733,10 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                 << selected_kernel;
             const char* expected_occ_tag_96cu =
                 sc.dimension == 128
-                    ? (ck_tile::get_max_cluster_size() >= 2 ? "_o2_hc4_qr_tdm_asm_"
-                                                            : "_o2_qr_tdm_asm_")
+                    ? (sc.mask == mask_enum::window_generic
+                           ? "_o1_qr_tdm_sched_"
+                           : (ck_tile::GetFmhaFwdMaxClusterSize() >= 4 ? "_o2_hc4_qr_tdm_asm_"
+                                                                       : "_o2_qr_tdm_asm_"))
                     : (sc.dimension == 64 ? "_o3_qr_tdm_sched_" : "_o2_qr_tdm_sched_");
             EXPECT_NE(selected_kernel.find(expected_occ_tag_96cu), std::string::npos)
                 << selected_kernel;
@@ -4548,9 +4576,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
             EXPECT_EQ(current_dev, orig_dev) << "timed=" << timed;
             EXPECT_EQ(hipGetLastError(), hipSuccess) << "timed=" << timed;
             ASSERT_EQ(hipStreamSynchronize(guard.stream_ptr), hipSuccess);
-            EXPECT_TRUE(selected_kernel.find("_qr_tdm_asm_") != std::string::npos ||
-                        selected_kernel.find("_qr_tdm_sched_") != std::string::npos)
-                << selected_kernel;
+            EXPECT_NE(selected_kernel.find("_qr_tdm_asm_"), std::string::npos) << selected_kernel;
 
             std::vector<Data> o_host(layout.elements, ck_tile::type_convert<Data>(nan));
             ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);

@@ -115,7 +115,7 @@ query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries the dedicated `qr_tdm_asm` (`BlockFmhaPipelineQRKSVSTdmAsm`)
 4-wave `occupancy 1` 128-by-256 hybrid inline-ASM tile
 (`GFX125_D128_SCHED_M128_N256_CONSTRAINT` / `_HC4_CONSTRAINT`, 4-bank VGPR
-layout, 316 KiB LDS double-buffered ring + disjoint `LDS_Q`, 2D multi-axis
+layout, 316 KiB total LDS (280 KiB double-buffered ring + 2 KiB bridge + 34 KiB disjoint `LDS_Q`), 2D multi-axis
 `hc4`/`hc2` TDM multicast with periodic `-3` cluster sync and `hc1` fallback,
 and Cluster-Aware StreamOrder mapping; supersedes the retired 8-wave 256-by-128
 tile) on launches without K length pointers when `max_seqlen_q >= 256` and
@@ -127,7 +127,7 @@ top-left/bottom-right Causal (`window_size_left < 0`) and wide sliding-window
 `Q >= 2048` and `K - Q >= 6144` outside 256-CU `<= 512`-WG grids), then tries
 the `qr_tdm_asm` 4-wave `occupancy 2` 128-by-128 hybrid inline-ASM tile
 (`GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT` / `_HC4_CONSTRAINT`, 2-bank
-`<= 512` VGPRs, 142 KiB LDS) for remaining no-mask and top-left/bottom-right
+`<= 512` VGPRs, 142 KiB total LDS = 140 KiB ring + 2 KiB bridge) for remaining no-mask and top-left/bottom-right
 `window_size_right == 0` launches without K length pointers, and finally
 falls back to the `qr_tdm_sched` C++ `occupancy 1` 128-by-128 tile (in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
@@ -178,7 +178,7 @@ layout, and sequence properties to `MapFmhaFwdWorkgroup()`. That single helper
 selects the path and returns the Q tile, V tile, head, and batch together.
 No policy enum or intermediate permutation is exposed to callers.
 
-The measured gfx1250 scheduled BF16/FP16 D128/M128/N128 family (including `occ=2` inline-ASM) additionally groups
+The measured gfx1250 scheduled BF16 D128/M128/N128 family (C++ `qr_tdm_sched` and `occ=2` `qr_tdm_asm`) and FP16 `occ=2` `qr_tdm_asm` additionally group
 whole (batch, head) rows within each XCD for uniform, square causal MHA in
 batch mode with a single V tile. Top-left/bottom-right finite left windows with
 right window 0 count as square causal for both orders; `MASK_GENERIC` finite
