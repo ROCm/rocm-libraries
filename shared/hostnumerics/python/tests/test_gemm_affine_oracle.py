@@ -93,6 +93,31 @@ class GemmAffineOracleTests(unittest.TestCase):  # noqa: F405
                 self.assertEqual(observed.offset, 1)
                 np.testing.assert_array_equal(hv.decode_to_numpy(observed), expected)
 
+    def test_stepwise_rounding_across_full_tiles_and_a_single_column_tail(self):
+        left = modular_values(65, 19, 3, 5, 13, 6, 7)[::-1, :]
+        right = modular_values(19, 33, 5, 2, 17, 8, 11)[:, ::-1]
+        a = hv.copy_from_numpy(left, layout="preserve")
+        b = hv.copy_from_numpy(right, layout="preserve")
+        for accumulator in (hv.ScalarType.Float16, hv.ScalarType.BFloat16):
+            with self.subTest(accumulator=accumulator):
+                result = hv.matmul(
+                    a,
+                    b,
+                    hv.ScalarType.Float32,
+                    accumulator,
+                    compute_type_a=None,
+                    compute_type_b=None,
+                    math_mode=hv.MathMode.Default,
+                    accumulation_rounding=hv.AccumulationRounding.TypeDefault,
+                    conjugate_a=False,
+                    conjugate_b=False,
+                    output_layout=None,
+                    backend=hv.GemmBackend.Blocked,
+                )
+                np.testing.assert_array_equal(
+                    hv.decode_to_numpy(result), stepwise_gemm(left, right, accumulator)
+                )
+
     def test_selected_affine_zero_coefficients_suppress_poisoned_inputs(self):
         selected = [0, 3]
         selection = set(selected)

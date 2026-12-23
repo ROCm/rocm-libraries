@@ -61,16 +61,10 @@ def stepwise_gemm(left, right, accumulator_type):
     else:
         raise ValueError("stepwise_gemm requires a reduced-precision accumulator")
 
-    result = np.empty((left.shape[0], right.shape[1]), dtype=np.float32)
-    for row in range(left.shape[0]):
-        for column in range(right.shape[1]):
-            accumulation = np.float32(0.0)
-            for reduction in range(left.shape[1]):
-                product = quantize(
-                    np.float32(left[row, reduction] * right[reduction, column])
-                )
-                accumulation = quantize(np.float32(accumulation + product))
-            result[row, column] = accumulation
+    result = np.zeros((left.shape[0], right.shape[1]), dtype=np.float32)
+    for reduction in range(left.shape[1]):
+        products = left[:, reduction, None] * right[reduction, :]
+        result = quantize(result + quantize(products))
     return result
 
 
