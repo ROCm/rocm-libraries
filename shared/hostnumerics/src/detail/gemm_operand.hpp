@@ -33,8 +33,7 @@ class GemmOperandReader {
    public:
     GemmOperandReader(const Tensor& operand, std::optional<ScalarType> computeType,
                       std::span<const Tensor> scales, bool conjugate, MathMode mode)
-        : m_input(operand),
-          m_block(operand),
+        : m_block(operand),
           m_quantize(computeType),
           m_conjugate(conjugate),
           m_mode(mode),
@@ -49,22 +48,23 @@ class GemmOperandReader {
     template <typename Multiply>
     void loadBlock(size_t rowBase, size_t columnBase, size_t rows, size_t columns,
                    std::span<Accumulator> destination, const Multiply& multiply) const {
-        if (!m_transform) {
-            m_block.load(rowBase, columnBase, rows, columns, destination);
-            return;
-        }
+        // Both paths decode a tile once. The caller already provides its scratch space.
+        m_block.load(rowBase, columnBase, rows, columns, destination);
+        if (!m_transform) return;
         for (size_t row = 0; row < rows; ++row)
-            for (size_t column = 0; column < columns; ++column)
-                destination[row * columns + column] =
-                    load(rowBase + row, columnBase + column, multiply);
+            for (size_t column = 0; column < columns; ++column) {
+                auto& value = destination[row * columns + column];
+                value = transform(value, rowBase + row, columnBase + column, multiply);
+            }
     }
 
    private:
     // The accumulator's multiplication policy applies to each scale, in order.
     // Even when compute and storage types match, scaling can require rounding again.
     template <typename Multiply>
-    Accumulator load(size_t row, size_t column, const Multiply& multiply) const {
-        Accumulator value = conjugateIfNeeded(m_input(row, column), m_conjugate);
+    Accumulator transform(Accumulator value, size_t row, size_t column,
+                          const Multiply& multiply) const {
+        value = conjugateIfNeeded(value, m_conjugate);
         for (const auto& scale : m_scales) value = multiply(value, scale(row, column));
         value = m_quantize(value);
         if constexpr (std::is_same_v<Accumulator, float>) {
@@ -74,7 +74,6 @@ class GemmOperandReader {
         return value;
     }
 
-    RuntimeMatrixReader<Accumulator> m_input;
     RuntimeMatrixBlockReader<Accumulator> m_block;
     RuntimeQuantizer<Accumulator> m_quantize;
     std::vector<RuntimeMatrixReader<Accumulator>> m_scales;
