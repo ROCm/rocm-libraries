@@ -110,8 +110,9 @@ TEST(GoldenLayoutTest, ArithmeticTensor) {
             out(generic_element_count(o), 0.f);
         fill_input_nd<Rpp32f>(a.data(), s, DType::F32, 0);
         fill_input_nd<Rpp32f>(b.data(), s, DType::F32, 1);
-        arithmetic_tensor_reference<Rpp32f>(a.data(), b.data(), out.data(), o, s, s,
-                                            ArithmeticTensorOp::Add);
+        const std::vector<Rpp32u> roi = make_nd_roi_tensor(kDims);
+        arithmetic_tensor_reference(a.data(), b.data(), out.data(), o, s, s, roi, roi,
+                                    ArithmeticTensorOp::Add);
         return logical_values(out, o);
     });
 }
@@ -124,8 +125,9 @@ TEST(GoldenLayoutTest, BitwiseTensor) {
             out(generic_element_count(o), 0);
         fill_input_nd<Rpp8u>(a.data(), s, DType::U8, 0);
         fill_input_nd<Rpp8u>(b.data(), s, DType::U8, 1);
-        bitwise_tensor_reference<Rpp8u>(a.data(), b.data(), out.data(), o, s, s,
-                                        BitwiseTensorOp::And);
+        const std::vector<Rpp32u> roi = make_nd_roi_tensor(kDims);
+        bitwise_tensor_reference(a.data(), b.data(), out.data(), o, s, s, roi, roi,
+                                 BitwiseTensorOp::And);
         return logical_values(out, o);
     });
 }
@@ -137,7 +139,8 @@ TEST(GoldenLayoutTest, Log) {
         std::vector<Rpp8u> src(generic_element_count(sd));
         std::vector<Rpp32f> dst(generic_element_count(dd), 0.f);
         fill_input_nd<Rpp8u>(src.data(), sd, DType::U8, 0);
-        log_reference<Rpp8u, Rpp32f>(src.data(), dst.data(), sd, dd);
+        log_reference<Rpp8u, Rpp32f>(src.data(), dst.data(), sd, dd,
+                               make_nd_roi_tensor(kDims));
         return logical_values(dst, dd);
     });
 }
@@ -149,7 +152,8 @@ TEST(GoldenLayoutTest, Log1p) {
         std::vector<Rpp8u> src(generic_element_count(sd));
         std::vector<Rpp32f> dst(generic_element_count(dd), 0.f);
         fill_input_nd<Rpp8u>(src.data(), sd, DType::U8, 0);
-        log1p_reference<Rpp8u, Rpp32f>(src.data(), dst.data(), sd, dd);
+        log1p_reference<Rpp8u, Rpp32f>(src.data(), dst.data(), sd, dd,
+                                 make_nd_roi_tensor(kDims));
         return logical_values(dst, dd);
     });
 }

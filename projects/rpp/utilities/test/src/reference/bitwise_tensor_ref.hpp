@@ -79,14 +79,20 @@ inline T bitwise_tensor_scalar(T a, T b, BitwiseTensorOp op) {
     return static_cast<T>(r);
 }
 
+// Writes the ROI window of dst, at its origin. roi1/roi2 are begin[rank], length[rank] per sample.
 template <typename T>
 void bitwise_tensor_reference(const T* src1, const T* src2, T* dst, const RpptGenericDesc& out,
                               const RpptGenericDesc& s1, const RpptGenericDesc& s2,
+                              const std::vector<Rpp32u>& roi1, const std::vector<Rpp32u>& roi2,
                               BitwiseTensorOp op) {
-    for_each_nd_element(out, s1, s2,
-                        [&](std::size_t outIdx, std::size_t idx1, std::size_t idx2, const NdDims&) {
-                            dst[outIdx] = bitwise_tensor_scalar<T>(src1[idx1], src2[idx2], op);
-                        });
+    NdDims window(out.numDims, 1);
+    window[0] = out.dims[0];
+    nd_merge_window(window, roi1);
+    nd_merge_window(window, roi2);
+    for_each_coord(window, [&](const NdDims& coord) {
+        dst[nd_offset(out, coord)] = bitwise_tensor_scalar<T>(
+            src1[nd_roi_offset(s1, roi1, coord)], src2[nd_roi_offset(s2, roi2, coord)], op);
+    });
 }
 
 }  // namespace rpptest

@@ -60,13 +60,10 @@ Expression
   div   dst = a / b
 
 Per-type form
-  - Integer types round to nearest and saturate to the type's range.
+  - add, sub and mul keep the source type; integer types saturate to its range.
+  - div always writes F32, and a zero divisor gives 0.
   - Floating-point types are NOT clamped; these are generic ND tensors, not
     image intensities.
-
-Notes
-  Division by zero is not modelled; the divide test keeps every divisor
-  non-zero.
 */
 
 enum class ArithmeticTensorOp { Add, Subtract, Multiply, Divide };
@@ -80,7 +77,7 @@ inline double arithmetic_tensor_scalar(double a, double b, ArithmeticTensorOp op
         case ArithmeticTensorOp::Multiply:
             return a * b;
         case ArithmeticTensorOp::Divide:
-            return a / b;
+            return b == 0.0 ? 0.0 : a / b;
     }
     return 0.0;
 }
@@ -97,16 +94,21 @@ T arithmetic_tensor_store(double v) {
     }
 }
 
-template <typename T>
-void arithmetic_tensor_reference(const T* src1, const T* src2, T* dst, const RpptGenericDesc& out,
+// Writes the ROI window of dst, at its origin. roi1/roi2 are begin[rank], length[rank] per sample.
+template <typename T, typename D>
+void arithmetic_tensor_reference(const T* src1, const T* src2, D* dst, const RpptGenericDesc& out,
                                  const RpptGenericDesc& s1, const RpptGenericDesc& s2,
+                                 const std::vector<Rpp32u>& roi1, const std::vector<Rpp32u>& roi2,
                                  ArithmeticTensorOp op) {
-    for_each_nd_element(
-        out, s1, s2, [&](std::size_t outIdx, std::size_t idx1, std::size_t idx2, const NdDims&) {
-            const double v =
-                arithmetic_tensor_scalar(to_double(src1[idx1]), to_double(src2[idx2]), op);
-            dst[outIdx] = arithmetic_tensor_store<T>(v);
-        });
+    NdDims window(out.numDims, 1);
+    window[0] = out.dims[0];
+    nd_merge_window(window, roi1);
+    nd_merge_window(window, roi2);
+    for_each_coord(window, [&](const NdDims& coord) {
+        const double a = to_double(src1[nd_roi_offset(s1, roi1, coord)]);
+        const double b = to_double(src2[nd_roi_offset(s2, roi2, coord)]);
+        dst[nd_offset(out, coord)] = arithmetic_tensor_store<D>(arithmetic_tensor_scalar(a, b, op));
+    });
 }
 
 }  // namespace rpptest

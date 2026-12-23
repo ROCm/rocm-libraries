@@ -58,13 +58,16 @@ inline double log1p_scalar(double v) {
     return std::log1p(std::fabs(v));
 }
 
+// Writes the ROI window of dst, at its origin. src and dst may differ in dtype and stride padding.
 template <typename Tin, typename Tout>
 void log1p_reference(const Tin* src, Tout* dst, const RpptGenericDesc& srcDesc,
-                     const RpptGenericDesc& dstDesc) {
-    // src and dst may differ in dtype and stride padding, so each uses its own descriptor.
-    for_each_nd_coord(dstDesc, [&](const NdDims& coord) {
+                     const RpptGenericDesc& dstDesc, const std::vector<Rpp32u>& roi) {
+    NdDims window(dstDesc.numDims, 1);
+    window[0] = dstDesc.dims[0];
+    nd_merge_window(window, roi);
+    for_each_coord(window, [&](const NdDims& coord) {
         dst[nd_offset(dstDesc, coord)] =
-            from_double<Tout>(log1p_scalar(to_double(src[nd_offset(srcDesc, coord)])));
+            from_double<Tout>(log1p_scalar(to_double(src[nd_roi_offset(srcDesc, roi, coord)])));
     });
 }
 

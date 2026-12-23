@@ -28,6 +28,7 @@ SOFTWARE.
 #include <rpp/rpp.h>
 
 #include <cmath>
+#include <limits>
 
 #include "framework/intensity.hpp"
 #include "framework/nd_config_param.hpp"
@@ -50,22 +51,25 @@ Expression
   dst = log(|src|)
 
 Notes
-  The header replaces a zero input via nextafter() but does not specify its
-  precision, so the expected value at zero is ambiguous. The tests feed no
-  zero inputs and the model does not special-case zero.
+  A zero input is replaced by the smallest positive float.
 */
 
 inline double log_scalar(double v) {
-    return std::log(std::fabs(v));
+    const double zero = std::nextafter(0.0f, std::numeric_limits<float>::infinity());
+    return std::log(v == 0.0 ? zero : std::fabs(v));
 }
 
 // src and dst may differ in dtype and stride padding, so each uses its own descriptor.
+// Writes the ROI window of dst, at its origin. src and dst may differ in dtype and stride padding.
 template <typename Tin, typename Tout>
 void log_reference(const Tin* src, Tout* dst, const RpptGenericDesc& srcDesc,
-                   const RpptGenericDesc& dstDesc) {
-    for_each_nd_coord(dstDesc, [&](const NdDims& coord) {
+                   const RpptGenericDesc& dstDesc, const std::vector<Rpp32u>& roi) {
+    NdDims window(dstDesc.numDims, 1);
+    window[0] = dstDesc.dims[0];
+    nd_merge_window(window, roi);
+    for_each_coord(window, [&](const NdDims& coord) {
         dst[nd_offset(dstDesc, coord)] =
-            from_double<Tout>(log_scalar(to_double(src[nd_offset(srcDesc, coord)])));
+            from_double<Tout>(log_scalar(to_double(src[nd_roi_offset(srcDesc, roi, coord)])));
     });
 }
 
