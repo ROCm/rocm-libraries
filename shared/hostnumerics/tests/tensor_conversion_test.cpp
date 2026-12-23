@@ -249,6 +249,8 @@ TEST(TensorCore, ConversionChecksComplexAndFloat32Values) {
     const double tooLarge = std::numeric_limits<double>::max();
     EXPECT_THROW(Tensor(tooLarge).copyConvertedTo(ScalarType::Float32, truncateAndWrap),
                  std::runtime_error);
+    EXPECT_THROW(Tensor(tooLarge).copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap),
+                 std::runtime_error);
     EXPECT_THROW(Tensor(std::complex<double>{2.0, tooLarge})
                      .copyConvertedTo(ScalarType::ComplexFloat32, truncateAndWrap),
                  std::runtime_error);

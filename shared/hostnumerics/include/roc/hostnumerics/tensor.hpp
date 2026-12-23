@@ -89,12 +89,10 @@ ScalarCode<Tag> encodeTensorScalarCode(Source value, const ScalarConversionOptio
             value, Tag::storageBits, category == ScalarCategory::SignedInteger,
             options.integerRounding, options.integerOverflow));
     } else {
-        if constexpr (Tag::type == ScalarType::Float32 && std::is_same_v<Source, double>)
-            requireFloat32Range(value);
-        if constexpr (Tag::type == ScalarType::ComplexFloat32 &&
-                      std::is_same_v<Source, std::complex<double>>) {
-            requireFloat32Range(value.real());
-            requireFloat32Range(value.imag());
+        if constexpr (scalarComponentType(Tag::type) == ScalarType::Float32 &&
+                      scalarComponentType(nativeScalarType<Source>) == ScalarType::Float64) {
+            requireFloat32Range(std::real(value));
+            if constexpr (isComplexScalar<Source>) requireFloat32Range(value.imag());
         }
         if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
                       Tag::type == ScalarType::E8M0) {
