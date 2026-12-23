@@ -91,6 +91,8 @@ BenchmarkProblems:
         - SwInstructionPrefetch: [-1]
         - TDMInst: [3]
         - TemporalHintB: [1]
+        - TemporalHintMXSA: [1]
+        - TemporalHintMXSB: [1]
         - ThreadTile: [[1, 1]]
         - TileProcessingStrategy: [DataParallel]
         - TransposeLDS: [-1]

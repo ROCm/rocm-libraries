@@ -97,6 +97,8 @@ BenchmarkProblems:
         - TDMInst: [3]
         - TDMIterateMode: [2]
         - TemporalHintB: [1]
+        - TemporalHintMXSA: [1]
+        - TemporalHintMXSB: [1]
         - ThreadTile: [[1, 1]]
         - TileProcessingStrategy: [DataParallel]
         - TransposeLDS: [-1]
