@@ -67,6 +67,8 @@ set_target_properties(hostnumerics-core
 )
 
 add_library(hostnumerics STATIC
+    src/axis_reduction.cpp
+    src/block_dequantization.cpp
     src/comparison_metrics.cpp
     src/mx.cpp
     src/comparison_sentinel.cpp
@@ -75,11 +77,14 @@ add_library(hostnumerics STATIC
 )
 add_library(roc::hostnumerics ALIAS hostnumerics)
 target_link_libraries(hostnumerics PUBLIC roc::hostnumerics-core)
+target_link_libraries(hostnumerics PRIVATE OpenMP::OpenMP_CXX)
 target_sources(hostnumerics
     PUBLIC
         FILE_SET HEADERS
         BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
         FILES
+            include/roc/hostnumerics/axis_reduction.hpp
+            include/roc/hostnumerics/block_dequantization.hpp
             include/roc/hostnumerics/comparison.hpp
             include/roc/hostnumerics/mx.hpp
             include/roc/hostnumerics/two_of_four_metadata.hpp
