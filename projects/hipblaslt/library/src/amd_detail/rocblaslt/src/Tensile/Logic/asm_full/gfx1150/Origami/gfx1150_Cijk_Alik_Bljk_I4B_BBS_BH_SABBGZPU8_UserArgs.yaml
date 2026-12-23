@@ -273,6 +273,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0uZr0uDVv5zL
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT128x96x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT128x96x128_MI16x16x1_SK_gfx1150
@@ -502,6 +503,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 1
+  SolutionUID: 0uZr0uDWo7qY
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1150
@@ -733,6 +735,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 2
+  SolutionUID: 0uZr0uDXqctA
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x32x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x32x128_MI16x16x1_SK_gfx1150
@@ -964,6 +967,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 3
+  SolutionUID: 0uZr0uDXIZtG
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT96x256x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT96x256x64_MI16x16x1_SK_gfx1150
@@ -1198,6 +1202,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 4
+  SolutionUID: 0uZr0uDXizq7
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x64x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x64x64_MI16x16x1_SK_gfx1150
@@ -1430,6 +1435,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 5
+  SolutionUID: 0uZr0uDXLNyh
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x16x256_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x16x256_MI16x16x1_SK_gfx1150
@@ -1661,6 +1667,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 6
+  SolutionUID: 0uZr0uDXkipE
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1150
@@ -1892,6 +1899,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 7
+  SolutionUID: 0uZr0uDYvWy4
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x160x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT64x160x64_MI16x16x1_SK_gfx1150
@@ -2124,6 +2132,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 8
+  SolutionUID: 0uZr0uDYY7Fq
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1150
@@ -2355,6 +2364,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 9
+  SolutionUID: 0uZr0uDYqap0
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT48x192x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT48x192x64_MI16x16x1_SK_gfx1150
@@ -2589,6 +2599,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 10
+  SolutionUID: 0uZr0uDYJ5RQ
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZPU8_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1150
@@ -2821,6 +2832,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 11
+  SolutionUID: 0uZr0uDYJ7PJ
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3049,6 +3061,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 12
+  SolutionUID: 0uZr0uDaHsyV
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3277,6 +3290,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 13
+  SolutionUID: 0uZr0uDZc6qQ
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3506,6 +3520,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 14
+  SolutionUID: 0uZr0uDZiayp
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3859,6 +3874,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 15
+  SolutionUID: 0uZr0uDZkyGk
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 1024
@@ -4079,6 +4095,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 16
+  SolutionUID: 0uZr0uDZOqZy
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 512
@@ -4299,6 +4316,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 17
+  SolutionUID: 0uZr0uDZyHGe
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 512
@@ -4519,6 +4537,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 18
+  SolutionUID: 0uZr0uDaysYB
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 1024
@@ -4739,6 +4758,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 19
+  SolutionUID: 0uZr0uDaexGz
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 512
@@ -4959,6 +4979,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 20
+  SolutionUID: 0uZr0uDax71l
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 1024
@@ -5179,6 +5200,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 21
+  SolutionUID: 0uZr0uDajSkh
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 512
@@ -5399,6 +5421,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 22
+  SolutionUID: 0uZr0uDaidww
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 1024
@@ -5619,6 +5642,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 23
+  SolutionUID: 0uZr0uDbDKNP
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 512
@@ -5839,6 +5863,7 @@ Solutions:
   LdsOffsetBiasNonGSU: 0
   StaggerU: 0
   SolutionIndex: 24
+  SolutionUID: 0uZr0uDb0MIQ
   UseGeneralizedNLCOneMXSA: false
   MIWaveGroup: [0, 1]
   _DepthU: 1024

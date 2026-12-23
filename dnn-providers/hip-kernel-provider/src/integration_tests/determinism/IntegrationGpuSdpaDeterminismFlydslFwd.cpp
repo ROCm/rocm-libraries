@@ -32,9 +32,10 @@
  * claim is run-to-run on one device. Rows whose split count is the cap or the work bound give
  * the same count on every device; the "device bound" rows do not.
  *
- * hipkernel:flydsl_sdpa_cdna, _rdna and _aiw are not rowed here: the head-pad copy they wrap can
- * write past a packed operand's region when a batch's origins run past B*S tokens, so they keep
- * the absent numerical_notes field.
+ * hipkernel:flydsl_sdpa_cdna, _rdna and _aiw are not rowed here: the head-pad copy they wrap
+ * rebases a packed side with per-batch lengths onto compact origins, but copies a packed side
+ * without lengths through its own table, which can write past the operand's region when that
+ * side's origins run past B*S tokens, so they keep the absent numerical_notes field.
  */
 
 namespace
@@ -354,12 +355,14 @@ std::vector<DeterminismRow> flydslForwardRows()
         // flydslSdpaRdnaDecodeKernelMatches.
         constexpr const char* DECODE = "hipkernel:flydsl_sdpa_rdna_decode";
         const std::vector<std::string> archs = {"gfx1100", "gfx1201"};
+        const std::vector<std::string> archsWithGfx1250 = {"gfx1100", "gfx1201", "gfx1250"};
+        const std::vector<std::string> gfx1250 = {"gfx1250"};
         const auto split = KnobClass::STRUCTURE;
 
         add(rows,
             DECODE,
             "Bf16Hd64Split",
-            archs,
+            archsWithGfx1250,
             shaped(BF16, {1, 4, 2, 1, 16384, 64}, false),
             {},
             split);
@@ -373,7 +376,7 @@ std::vector<DeterminismRow> flydslForwardRows()
         add(rows,
             DECODE,
             "Bf16Hd256DvSplit",
-            archs,
+            archsWithGfx1250,
             shaped(BF16, {1, 4, 1, 1, 16384, 256}, false),
             {},
             split);
@@ -457,7 +460,7 @@ std::vector<DeterminismRow> flydslForwardRows()
         add(rows,
             DECODE,
             "Bf16Hd64SingleSplit",
-            archs,
+            archsWithGfx1250,
             shaped(BF16, {1, 4, 2, 1, 1024, 64}, false),
             {},
             split);
@@ -483,6 +486,50 @@ std::vector<DeterminismRow> flydslForwardRows()
             "F16Hd128MultiRowTileCausal",
             archs,
             shaped(F16, {1, 8, 1, 4, 8192, 128}, true),
+            {},
+            split);
+        // Concrete gfx1250 objects: dense BF16/FP16 Q1..16 at D64/D128/D256, causal=0 and
+        // (for BF16 D128/D256) causal=1 (sdpa_rdna_decode/gfx1250.SOURCE.md).
+        add(rows,
+            DECODE,
+            "F16Hd128Split",
+            gfx1250,
+            shaped(F16, {1, 4, 2, 1, 16384, 128}, false),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "Bf16Hd128SplitCausal",
+            gfx1250,
+            shaped(BF16, {1, 4, 2, 1, 16384, 128}, true),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "Bf16Hd256DvSplitCausal",
+            gfx1250,
+            shaped(BF16, {1, 4, 1, 1, 16384, 256}, true),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "F16Hd64Split",
+            gfx1250,
+            shaped(F16, {1, 4, 2, 1, 16384, 64}, false),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "F16Hd256DvSplit",
+            gfx1250,
+            shaped(F16, {1, 4, 1, 1, 16384, 256}, false),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "Bf16Hd128Sq4Split",
+            gfx1250,
+            shaped(BF16, {1, 4, 2, 4, 16384, 128}, false),
             {},
             split);
     }

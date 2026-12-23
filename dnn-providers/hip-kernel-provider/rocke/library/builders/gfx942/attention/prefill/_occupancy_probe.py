@@ -30,7 +30,7 @@ def main() -> int:
     )
 
     from kernels.gfx942.attention_dense import (
-        AttentionDenseSpec,
+        Gfx942AttentionDenseSpec,
         build_attention_dense,
         _tuned_waves_per_eu,
     )
@@ -46,14 +46,21 @@ def main() -> int:
         f"{'lds B':>7} {'waves/CU':>9} {'wg/CU':>6} {'limit':>8}"
     )
     print("-" * 84)
+    over_budget = []
     worst_spill = 0
     for label, s in SHAPES:
+        s = dict(s)
+        # Spilled REGISTERS this row is allowed (the AMDHSA note is a register
+        # count, not scratch bytes). Non-zero only where the shipped waves_per_eu
+        # is tighter than the body fits on some compiler; a row over its own
+        # allowance is the regression this probe is for.
+        allow = s.pop("allow_spill_regs", 0)
         # waves_per_eu is NOT left at the dataclass default: it is a per-config
         # tuned value that the dispatch spec factory fills from the kernel's own
         # policy, and it changes register allocation. Probing at the default would
         # report the spill/occupancy of a config nobody ships -- which is exactly
         # what hid bf16 D64 (the one config with an override) from this gate.
-        spec = AttentionDenseSpec(
+        spec = Gfx942AttentionDenseSpec(
             batch=1,
             block_n=64,
             waves_per_eu=_tuned_waves_per_eu(s["head_size"], s["dtype"]),
@@ -70,6 +77,8 @@ def main() -> int:
         )
         vspill = notes.get("vgpr_spill_count", 0)
         sspill = notes.get("sgpr_spill_count", 0)
+        if vspill + sspill > allow:
+            over_budget.append((label, vspill + sspill, allow))
         worst_spill = max(worst_spill, vspill, sspill)
         print(
             f"{label:<24} {notes.get('vgpr_count',0):>5} {notes.get('agpr_count',0):>5} "
@@ -78,15 +87,20 @@ def main() -> int:
             f"{occ['waves_per_cu']:>9} {occ['wgs_per_cu']:>6} {occ['limited_by']:>8}"
         )
     print("-" * 84)
+    if over_budget:
+        for label, spill, allow in over_budget:
+            print(f"OVER BUDGET: {label} spills {spill} regs, allowed {allow}")
+        print("RESULT:", f"SPILL={worst_spill} (FAIL)")
+        return 1
     print(
         "RESULT:",
         (
             "0 SPILL (resource gate PASS)"
             if worst_spill == 0
-            else f"SPILL={worst_spill} (FAIL)"
+            else f"SPILL={worst_spill}, all within the measured budgets (PASS)"
         ),
     )
-    return 0 if worst_spill == 0 else 1
+    return 0
 
 
 SHAPES = [
@@ -140,6 +154,82 @@ SHAPES = [
             head_size=64,
             dtype="bf16",
             causal=True,
+        ),
+    ),
+    # The fp8 K/V twin of each row above. These are not a variation: an fp8 cache
+    # cannot ride the async DMA (it has no register stop for the dequant), so the
+    # sync-dequant loader holds a whole chunk of each tile live in registers where
+    # the bf16 path holds none. That makes fp8 the register-pressure direction of
+    # this kernel, and the direction a lever is most likely to push over. The
+    # waves_per_eu is unchanged (_tuned_waves_per_eu has no KV-storage term), so
+    # these rows run the fp8 body against a cap measured without it.
+    #
+    # ``allow_spill_regs`` is what that costs today on the LLVM 24 build. It is
+    # the same pressure the measured scratch budgets of the dispatched fp8 D64
+    # bf16 kernels record in rocke.tests.pending_lanes, read here as a register
+    # count at this probe's own (smaller) shape rather than as scratch bytes, so
+    # the two numbers are not expected to be equal. A row that starts spilling
+    # MORE is the regression; a row that stops spilling is an allowance to delete.
+    (
+        "d128_fp16_fp8kv_16x4_s2048",
+        dict(
+            seqlen_q=2048,
+            seqlen_kv=2048,
+            num_query_heads=16,
+            num_kv_heads=4,
+            head_size=128,
+            dtype="fp16",
+            causal=True,
+            kv_storage_dtype="fp8e4m3",
+            use_cfvst=False,
+            persistent=False,
+        ),
+    ),
+    (
+        "d128_bf16_fp8kv_16x4_s2048",
+        dict(
+            seqlen_q=2048,
+            seqlen_kv=2048,
+            num_query_heads=16,
+            num_kv_heads=4,
+            head_size=128,
+            dtype="bf16",
+            causal=True,
+            kv_storage_dtype="fp8e4m3",
+            use_cfvst=False,
+            persistent=False,
+        ),
+    ),
+    (
+        "d64_fp16_fp8kv_16x4_s512",
+        dict(
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=16,
+            num_kv_heads=4,
+            head_size=64,
+            dtype="fp16",
+            causal=True,
+            kv_storage_dtype="fp8e4m3",
+            use_cfvst=False,
+            persistent=False,
+        ),
+    ),
+    (
+        "d64_bf16_fp8kv_16x4_s512",
+        dict(
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=16,
+            num_kv_heads=4,
+            head_size=64,
+            dtype="bf16",
+            causal=True,
+            kv_storage_dtype="fp8e4m3",
+            use_cfvst=False,
+            persistent=False,
+            # wpe=4 inherited from the bf16 D64 row, which pins VGPR at 128.
+            allow_spill_regs=8,
         ),
     ),
 ]

@@ -233,8 +233,11 @@ template <class TDb>
 fs::path FindDbRecord_t<TDb>::GetUserPath(const Handle& handle, const std::string& path_suffix)
 {
 #if !MIOPEN_DISABLE_USERDB
-    return GetUserDbPath() / (handle.GetDbBasename() + '.' + GetUserDbSuffix() +
-                              (path_suffix.empty() ? "" : '.' + path_suffix) + ".ufdb.txt");
+    const auto& user_dir = GetUserDbPath();
+    if(user_dir.empty())
+        return {};
+    return user_dir / (handle.GetDbBasename() + '.' + GetUserDbSuffix() +
+                       (path_suffix.empty() ? "" : '.' + path_suffix) + ".ufdb.txt");
 #else
     std::ignore = handle;
     std::ignore = path_suffix;

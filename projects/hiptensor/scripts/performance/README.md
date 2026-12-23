@@ -55,7 +55,12 @@ type of the measured contractions:
   the shape. rocBLAS comes first: it runs a GEMM with hipBLASLt where hipBLASLt supports it,
   and with its own kernels elsewhere. hipblaslt-bench takes only real types. The first failure of each tool is
   printed, with the number of shapes a tool cannot run, and `gemm` (and `run`) exits
-  with an error when no shape gets a baseline.
+  with an error when no shape gets a baseline. `gemm_baseline.csv` is replaced only when a
+  GEMM ran, so a failed or interrupted run keeps the earlier one.
+- Options: each GEMM uses the timing, flushing and clock options its contraction ran with,
+  as recorded in `manifest.json`, so results of several runs into one directory each get a
+  GEMM timed as they were. The command line's options apply to results without a
+  manifest. A shape measured with different options takes those of the latest run.
 - Types: every tensor of the contraction must have the same data type. 16-bit data
   accumulates in f32 (with a 16-bit or f32 compute type), f32 in f32, f64 in f64, and
   complex in its own type. Contractions without such a GEMM (for example f64 data with an

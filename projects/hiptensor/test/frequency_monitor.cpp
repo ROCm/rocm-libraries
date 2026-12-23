@@ -35,6 +35,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -62,6 +63,17 @@ namespace
         return (data[mid] + *std::max_element(data.begin(), data.begin() + mid)) / 2.0;
     }
 
+    // HIP keeps the error of a failed call until hipGetLastError() reads it, and CK checks
+    // hipGetLastError() after its next kernel launch. The monitor is optional, so a HIP call it
+    // makes that fails must not fail the benchmark: its error is cleared.
+    bool hip_ok(hipError_t status)
+    {
+        if(status == hipSuccess)
+            return true;
+        (void)hipGetLastError();
+        return false;
+    }
+
     // amd-smi reports unsupported gpu_metrics fields as all ones
     bool valid_clock(uint16_t mhz)
     {
@@ -84,13 +96,16 @@ namespace
     // Match the HIP device to an amd-smi processor by PCI bus/device/function
     amdsmi_processor_handle find_processor(int hip_device)
     {
-        hipDeviceProp_t props;
-        if(hipGetDeviceProperties(&props, hip_device) != hipSuccess)
+        // The PCI bus id string ("dddd:bb:dd.f") has the function, which the device properties
+        // do not
+        char         bus_id[64] = {};
+        unsigned int domain = 0, bus = 0, dev = 0, function = 0;
+        if(!hip_ok(hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), hip_device))
+           || std::sscanf(bus_id, "%x:%x:%x.%x", &domain, &bus, &dev, &function) != 4)
             return nullptr;
 
-        uint64_t hip_bdf = ((uint64_t(props.pciDomainID) & 0xffffffff) << 32)
-                           | ((uint64_t(props.pciBusID) & 0xff) << 8)
-                           | ((uint64_t(props.pciDeviceID) & 0x1f) << 3);
+        uint64_t hip_bdf = ((uint64_t(domain) & 0xffffffff) << 32) | ((uint64_t(bus) & 0xff) << 8)
+                           | ((uint64_t(dev) & 0x1f) << 3) | (uint64_t(function) & 0x7);
 
         uint32_t socket_count = 0;
         if(amdsmi_get_socket_handles(&socket_count, nullptr) != AMDSMI_STATUS_SUCCESS)
@@ -179,12 +194,12 @@ public:
         // and the monitor is thread_local and may outlive the HIP runtime at exit.
         hipEvent_t anchor = nullptr;
         int        device = -1;
-        if(hipGetDevice(&device) == hipSuccess)
+        if(hip_ok(hipGetDevice(&device)))
         {
             hipEvent_t& event = m_anchors[device];
-            if(!event && hipEventCreateWithFlags(&event, hipEventDisableTiming) != hipSuccess)
+            if(!event && !hip_ok(hipEventCreateWithFlags(&event, hipEventDisableTiming)))
                 event = nullptr;
-            if(event && hipEventRecord(event, stream) == hipSuccess)
+            if(event && hip_ok(hipEventRecord(event, stream)))
                 anchor = event;
         }
         begin(anchor);
@@ -289,7 +304,7 @@ private:
     bool bind_device()
     {
         int device = -1;
-        if(hipGetDevice(&device) != hipSuccess)
+        if(!hip_ok(hipGetDevice(&device)))
             return false;
         if(device == m_device)
             return m_processor != nullptr;
@@ -389,7 +404,7 @@ private:
             if(anchor)
             {
                 lock.unlock();
-                (void)hipEventSynchronize(anchor);
+                (void)hip_ok(hipEventSynchronize(anchor));
                 lock.lock();
                 if(stopped())
                     continue;

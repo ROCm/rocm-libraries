@@ -35,7 +35,7 @@ Under `BUILD_TESTING` the top-level `CMakeLists.txt` adds `utilities/test/` (the
 ```bash
 # In-tree, as part of the library build
 cmake ../ -DBUILD_TESTING=ON && make -j$(nproc)
-cd utilities/test && ctest -j8 --output-on-failure
+./bin/rpp_tests
 
 # Standalone, against an installed RPP
 cd utilities/test && mkdir build && cd build
@@ -45,10 +45,7 @@ cmake .. -DROCM_PATH=$ROCM_PATH && cmake --build . --parallel
 ./rpp_tests --gtest_filter='*BrightnessTest*'    # one operator
 ./rpp_tests --gtest_filter='Image_Color/*'       # one category
 ./rpp_tests --gtest_filter='*/HIP_*'             # HIP cases only
-ctest -R Rotate                                  # CTest test name == GTest suite name == operator
-ctest -L Image_Geometric                         # one category
-ctest -L voxel                                   # one domain: image, misc, voxel, core
-ctest -L quick                                   # tiered CI label (see test_categories.yaml)
+ctest -L quick                                   # tiered CI label (in-monorepo builds; see test_categories.yaml)
 ```
 
 Case names are structured and greppable: `{Domain}_{Category}/{Op}Test.{Intent}/{Backend}_{DType}_{Layout}_{Roi}_{Size}`, e.g. `Image_Color/BrightnessTest.Correctness/HIP_U8toU8_PKD3_FullRoi_2x36x48`.
@@ -56,7 +53,7 @@ Case names are structured and greppable: `{Domain}_{Category}/{Op}Test.{Intent}/
 Suite details:
 - Builds standalone against an installed rpp (`find_package(rpp 3.0.0)`), or in-tree reusing the `rpp` target. Uses a system GoogleTest if `find_package(GTest 1.12)` succeeds, else fetches pinned v1.17.0 (SHA256-checked). Own sources compile `-Wall -Wextra -Werror`.
 - The suite includes `<rpp/...>` like an installed consumer, but the in-tree `rpp` target exports the flat `api/` dirs. An in-tree build therefore stages an installed-style `include/rpp/` layout in its binary dir and puts it on the include path `BEFORE` everything else, so a stale `$ROCM_PATH/include/rpp` can never shadow the headers being built.
-- CTest registers one test per GTest suite (per operator) by default; `-DRPP_TEST_CTEST_PER_CASE=ON` registers one per case so a segfault or GPU fault takes down one case, not a whole operator.
+- CTest only registers the tier tests from `test_categories.yaml` (below); run `rpp_tests` directly for anything finer. To find the case behind a segfault or GPU fault, `RPP_TEST_PLAIN_OUTPUT=1 ./rpp_tests --gtest_filter='<Suite>.*'` prints each case before running it.
 - A custom console reporter prints one line per suite plus failure detail. `RPP_TEST_PLAIN_OUTPUT=1` restores stock GTest output (**any** value counts as set, including `0`). `--gtest_list_tests` and `--gtest_output=xml:/json:` are unaffected.
 - Known kernel defects are skipped, not left red — glob patterns in `src/framework/skip_list.hpp`. Fixing a kernel means deleting its entry in the same change. `RPP_TEST_NO_SKIP_LIST=1` runs them anyway.
 - `test_categories.yaml` maps patterns to TheRock's tiered-CI labels (`quick`/`smoke`, `standard`/`pr`, `comprehensive`/`nightly`, `full`). Applied via `shared/ctest/TestCategories.cmake` when `ROCM_LIBRARIES_ROOT` resolves; `rpp_tests` installs to `$ROCM_PATH/bin` (component `test`, RPATH `$ORIGIN/../lib`) alongside a generated `bin/rpp/CTestTestfile.cmake`.

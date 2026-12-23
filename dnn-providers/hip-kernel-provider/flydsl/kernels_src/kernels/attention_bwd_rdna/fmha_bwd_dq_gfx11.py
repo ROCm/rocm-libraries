@@ -206,6 +206,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     ABI = L.abi_for(
         knobs.arch
     )  # layout ABI token: "v16" (gfx11 WMMA), "v8" (gfx12 WMMA), "mfma16" (gfx90a / gfx942 MFMA)
+    IS_GFX12 = ABI == L.ABI_V8
     OW = L.op_width(ABI)  # K values a lane passes per operand
     WARP_SIZE = L.warp_size(ABI)
     ACC = L.acc_elems(ABI)  # f32 accumulator elements per lane of a 16x16 tile
@@ -235,6 +236,11 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
     V_HEADS = knobs.u2 == "dq"
     if V_HEADS and DUMP:
         raise NotImplementedError("u2=dq has no dump object")
+    SPLIT_KV = bool(getattr(knobs, "split_kv", False))
+    if SPLIT_KV and (CAUSAL or BIAS or V_HEADS or DUMP):
+        raise NotImplementedError(
+            "split_kv supports plain non-bias non-u2 non-dump only"
+        )
     if BIAS and knobs.bias_stage != "direct":
         raise NotImplementedError(
             f"bias_stage {knobs.bias_stage!r}: the gfx11 dQ reads its bias directly from global memory"
@@ -355,6 +361,14 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
         v_ptr = fmha.pointer_to_llvm_ptr(V)
         do_ptr = fmha.pointer_to_llvm_ptr(DO)
         dq_ptr = fmha.pointer_to_llvm_ptr(DQ)
+        if const_expr(SPLIT_KV):
+            _flat_x = fx.Int32(gpu.block_idx.x)
+            split_idx_i32 = _flat_x // fx.Int32(a.num_head_q)
+            dq_ptr = buffer_ops.get_element_ptr(
+                dq_ptr,
+                fx.Int64(split_idx_i32) * fx.Int64(a.stride_dq_split),
+                elem_type=f32_ty,
+            )
 
         if const_expr(ABI == L.ABI_MFMA16):
 
@@ -402,7 +416,10 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
         wave_q_offset = q_tile_in_block * WMMA
         shard_qk_off = shard_id * fx.Index(QK_SLICE)
 
-        head_q = fx.Index(gpu.block_idx.x)
+        if const_expr(SPLIT_KV):
+            head_q = fx.Index(_flat_x - split_idx_i32 * fx.Int32(a.num_head_q))
+        else:
+            head_q = fx.Index(gpu.block_idx.x)
         q_tile_idx = fx.Index(gpu.block_idx.y)
         if const_expr(LPT):
             # Longest-processing-time order: the heaviest (last) Q tile of the sequence is dispatched first; tiles past the sequence stay where they are.
@@ -664,7 +681,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # Mask semantics of the gfx950 kernels: key c is visible to row q iff q - wl <= c <= q + wr and c < seqlen_k, with the TOPLEFT / BOTRIGHT
             # sentinels resolved against this sequence. The clamps keep every derived i32 in range without changing the visible set.
             _wl, _wr = fmha.resolve_window(
-                window_left, window_right, seqlen_q_i32, seqlen_k_i32
+                window_left, window_right, seqlen_q_i32, seqlen_k_i32, varlen_bits
             )
             _wl = common_utils.smin(
                 common_utils.smax(_wl, fx.Int32(0) - seqlen_k_i32), seqlen_q_i32
@@ -861,7 +878,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             """One KV tile. `_MASK_STEPS` is a trace-time bool: the ragged-tail region emits the column mask, the full region none."""
             dq_accs = [inner_iter_args[i] for i in range_constexpr(D_CHUNKS)]
 
-            gpu.barrier()
+            cmn.lds_barrier(IS_GFX12)
             if const_expr(CAUSAL and _MASK_STEPS):
                 _read_k = fetch_k_live(kv_block_start)
                 _read_v = fetch_v_live(kv_block_start)
@@ -877,7 +894,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 v_col_base,
                 fx.Index(BLOCK_N),
             )
-            gpu.barrier()
+            cmn.lds_barrier(IS_GFX12)
 
             # ==== GEMM1: S^T = K @ Q^T (A = K row-major, lane16 = kv row; B = Q preload) ====
             s_accs = [fx.as_ir_value(c_zero_v8f32) for _ in range_constexpr(NUM_S_ACCS)]
@@ -920,7 +937,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # ==== cross-shard reduction of the partial S and dP ====
             if const_expr(QK_SHARDS > 1):
                 if const_expr(RED_ALIASES_V):
-                    gpu.barrier()  # the partials land on the V tile: every wave must be past its GEMM2 reads
+                    cmn.lds_barrier(
+                        IS_GFX12
+                    )  # the partials land on the V tile: every wave must be past its GEMM2 reads
                 _red = cmn.reduce_s_across_shards(
                     s_accs + dp_accs,
                     ACC,
@@ -934,6 +953,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     f32_per_wave=RED_F32_PER_WAVE,
                     warp_size=WARP_SIZE,
                     fastmath=fastmath,
+                    is_gfx12=IS_GFX12,
                 )
                 s_accs = _red[:NUM_S_ACCS]
                 dp_accs = _red[NUM_S_ACCS:]
@@ -1239,8 +1259,35 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 _run_lo = fx.Index(_start)
                 _run_hi = fx.Index(_start + _rn * fx.Int32(BLOCK_N))
             else:
-                _run_lo = fx.Index(0) if _run == 0 else _full_end
-                _run_hi = _full_end if _run == 0 else kv_upper
+                if const_expr(SPLIT_KV):
+                    _n_kv_tiles = (kv_upper + fx.Index(BLOCK_N - 1)) // fx.Index(
+                        BLOCK_N
+                    )
+                    _ns_idx = fx.Index(a.num_splits)
+                    _base_kv = _n_kv_tiles // _ns_idx
+                    _rem_kv = _n_kv_tiles - _base_kv * _ns_idx
+                    _sp_idx = fx.Index(split_idx_i32)
+                    _extra_kv = (_sp_idx < _rem_kv).select(fx.Index(1), fx.Index(0))
+                    _t_lo = _sp_idx * _base_kv + (_sp_idx < _rem_kv).select(
+                        _sp_idx, _rem_kv
+                    )
+                    _t_hi = _t_lo + _base_kv + _extra_kv
+                    if _run == 0:
+                        _s_lo = _t_lo * fx.Index(BLOCK_N)
+                        _s_hi = _t_hi * fx.Index(BLOCK_N)
+                        _run_lo = (_s_lo < _full_end).select(_s_lo, _full_end)
+                        _run_hi = (_s_hi < _full_end).select(_s_hi, _full_end)
+                    else:
+                        _do_tail = (
+                            (_t_hi == _n_kv_tiles)
+                            & (_t_lo < _n_kv_tiles)
+                            & (_full_end < kv_upper)
+                        )
+                        _run_lo = _do_tail.select(_full_end, kv_upper)
+                        _run_hi = kv_upper
+                else:
+                    _run_lo = fx.Index(0) if _run == 0 else _full_end
+                    _run_hi = _full_end if _run == 0 else kv_upper
             for kv_block_start, inner_iter_args in range(
                 _run_lo, _run_hi, BLOCK_N, init=loop_results
             ):
@@ -1256,11 +1303,17 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
         dq_tile_base = dq_tbase(start_q)
 
         def write_dq(row, col, val):
-            store_global_v8(dq_ptr, dq_tile_base, dq_toff(row, col), val)
+            if const_expr(SPLIT_KV):
+                _pointer_store(
+                    val, fmha.split_ptr(dq_ptr, dq_tile_base, dq_toff(row, col), f32_ty)
+                )
+            else:
+                store_global_v8(dq_ptr, dq_tile_base, dq_toff(row, col), val)
 
         def write_dq_elem(row, col, val):
+            _ty = f32_ty if const_expr(SPLIT_KV) else elem_type
             _pointer_store(
-                val, fmha.split_ptr(dq_ptr, dq_tile_base, dq_toff(row, col), elem_type)
+                val, fmha.split_ptr(dq_ptr, dq_tile_base, dq_toff(row, col), _ty)
             )
 
         def store_dq_chunk(row, col, val):
@@ -1290,13 +1343,22 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     fx.Float32(Vec(loop_results[dc])[r]) for r in range_constexpr(ACC)
                 ]
                 _rows = L.acc_to_rows8(_own, exchange, klane_is_zero, ABI)
-                _trunc = Vec.from_elements(
-                    [
-                        fx.Float32(fastmath.mul(_rows[j], sm_scale)).to(elem_dtype)
-                        for j in range_constexpr(ACC)
-                    ],
-                    elem_dtype,
-                ).ir_value()
+                if const_expr(SPLIT_KV):
+                    _trunc = Vec.from_elements(
+                        [
+                            fx.Float32(fastmath.mul(_rows[j], sm_scale))
+                            for j in range_constexpr(ACC)
+                        ],
+                        fx.Float32,
+                    ).ir_value()
+                else:
+                    _trunc = Vec.from_elements(
+                        [
+                            fx.Float32(fastmath.mul(_rows[j], sm_scale)).to(elem_dtype)
+                            for j in range_constexpr(ACC)
+                        ],
+                        elem_dtype,
+                    ).ir_value()
                 _col = shard_qk_off + fx.Index(dc * WMMA) + L.rows8_origin(klane, ABI)
                 store_dq_chunk(q_row_in_tile, _col, _trunc)
 
@@ -1569,6 +1631,282 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
         )
 
     _entry = launch_fmha_bwd_dq_gfx950
+
+    if SPLIT_KV:
+
+        @flyc.kernel(known_block_size=[BLOCK_SIZE, 1, 1])
+        def fmha_bwd_dq_splitkv_gfx11_kernel(
+            Q: fx.Pointer,
+            K: fx.Pointer,
+            V: fx.Pointer,
+            B: fx.Pointer,
+            DO: fx.Pointer,
+            DQ: fx.Pointer,
+            DB: fx.Pointer,
+            LSE: fx.Pointer,
+            Delta: fx.Pointer,
+            seqinfo_q0: fx.Pointer,
+            seqinfo_q1: fx.Pointer,
+            seqinfo_k0: fx.Pointer,
+            seqinfo_k1: fx.Pointer,
+            mul_Q: fx.Int64,
+            mul_K: fx.Int64,
+            off_V: fx.Pointer,
+            mul_V: fx.Int64,
+            off_DO: fx.Pointer,
+            mul_DO: fx.Int64,
+            off_DQ: fx.Pointer,
+            mul_DQ: fx.Int64,
+            varlen_bits: fx.Int32,
+            num_seqlens: fx.Int32,
+            max_seqlen_q: fx.Int32,
+            max_seqlen_k: fx.Int32,
+            window_left: fx.Int32,
+            window_right: fx.Int32,
+            philox_seed_ptr: fx.Pointer,
+            philox_offset1: fx.Pointer,
+            philox_offset2: fx.Int64,
+            idropout_p: fx.Int32,
+            dropout_scale: fx.Float32,
+            num_head_q: fx.Int32,
+            num_head_k: fx.Int32,
+            hdim_qk: fx.Int32,
+            hdim_vo: fx.Int32,
+            sm_scale: fx.Float32,
+            stride_q_batch: fx.Int64,
+            stride_q_head: fx.Int64,
+            stride_q_seq: fx.Int64,
+            stride_k_batch: fx.Int64,
+            stride_k_head: fx.Int64,
+            stride_k_seq: fx.Int64,
+            stride_v_batch: fx.Int64,
+            stride_v_head: fx.Int64,
+            stride_v_seq: fx.Int64,
+            stride_do_batch: fx.Int64,
+            stride_do_head: fx.Int64,
+            stride_do_seq: fx.Int64,
+            stride_dq_batch: fx.Int64,
+            stride_dq_head: fx.Int64,
+            stride_dq_seq: fx.Int64,
+            stride_b_batch: fx.Int64,
+            stride_b_head: fx.Int64,
+            stride_b_seq_q: fx.Int64,
+            stride_db_batch: fx.Int64,
+            stride_db_head: fx.Int64,
+            stride_db_seq_q: fx.Int64,
+            rt_flags: fx.Int32,
+            num_splits: fx.Int32,
+            stride_dq_split: fx.Int64,
+        ):
+            emit_dq_body(
+                _WireArgs(
+                    Q=Q,
+                    K=K,
+                    V=V,
+                    B=B,
+                    DO=DO,
+                    DQ=DQ,
+                    DB=DB,
+                    LSE=LSE,
+                    Delta=Delta,
+                    seqinfo_q0=seqinfo_q0,
+                    seqinfo_q1=seqinfo_q1,
+                    seqinfo_k0=seqinfo_k0,
+                    seqinfo_k1=seqinfo_k1,
+                    mul_Q=mul_Q,
+                    mul_K=mul_K,
+                    off_V=off_V,
+                    mul_V=mul_V,
+                    off_DO=off_DO,
+                    mul_DO=mul_DO,
+                    off_DQ=off_DQ,
+                    mul_DQ=mul_DQ,
+                    varlen_bits=varlen_bits,
+                    num_seqlens=num_seqlens,
+                    max_seqlen_q=max_seqlen_q,
+                    max_seqlen_k=max_seqlen_k,
+                    window_left=window_left,
+                    window_right=window_right,
+                    philox_seed_ptr=philox_seed_ptr,
+                    philox_offset1=philox_offset1,
+                    philox_offset2=philox_offset2,
+                    idropout_p=idropout_p,
+                    dropout_scale=dropout_scale,
+                    num_head_q=num_head_q,
+                    num_head_k=num_head_k,
+                    hdim_qk=hdim_qk,
+                    hdim_vo=hdim_vo,
+                    sm_scale=sm_scale,
+                    stride_q_batch=stride_q_batch,
+                    stride_q_head=stride_q_head,
+                    stride_q_seq=stride_q_seq,
+                    stride_k_batch=stride_k_batch,
+                    stride_k_head=stride_k_head,
+                    stride_k_seq=stride_k_seq,
+                    stride_v_batch=stride_v_batch,
+                    stride_v_head=stride_v_head,
+                    stride_v_seq=stride_v_seq,
+                    stride_do_batch=stride_do_batch,
+                    stride_do_head=stride_do_head,
+                    stride_do_seq=stride_do_seq,
+                    stride_dq_batch=stride_dq_batch,
+                    stride_dq_head=stride_dq_head,
+                    stride_dq_seq=stride_dq_seq,
+                    stride_b_batch=stride_b_batch,
+                    stride_b_head=stride_b_head,
+                    stride_b_seq_q=stride_b_seq_q,
+                    stride_db_batch=stride_db_batch,
+                    stride_db_head=stride_db_head,
+                    stride_db_seq_q=stride_db_seq_q,
+                    rt_flags=rt_flags,
+                    num_splits=num_splits,
+                    stride_dq_split=stride_dq_split,
+                )
+            )
+
+        @flyc.jit
+        def launch_fmha_bwd_dq_splitkv_gfx950(
+            Q: fx.Pointer,
+            K: fx.Pointer,
+            V: fx.Pointer,
+            Bias: fx.Pointer,
+            DO: fx.Pointer,
+            DQ: fx.Pointer,
+            DB: fx.Pointer,
+            LSE: fx.Pointer,
+            Delta: fx.Pointer,
+            batch_size: fx.Int32,
+            seqinfo_q0: fx.Pointer,
+            seqinfo_q1: fx.Pointer,
+            seqinfo_k0: fx.Pointer,
+            seqinfo_k1: fx.Pointer,
+            mul_Q: fx.Int64,
+            mul_K: fx.Int64,
+            off_V: fx.Pointer,
+            mul_V: fx.Int64,
+            off_DO: fx.Pointer,
+            mul_DO: fx.Int64,
+            off_DQ: fx.Pointer,
+            mul_DQ: fx.Int64,
+            varlen_bits: fx.Int32,
+            num_seqlens: fx.Int32,
+            max_seqlen_q: fx.Int32,
+            max_seqlen_k: fx.Int32,
+            window_left: fx.Int32,
+            window_right: fx.Int32,
+            philox_seed_ptr: fx.Pointer,
+            philox_offset1: fx.Pointer,
+            philox_offset2: fx.Int64,
+            idropout_p: fx.Int32,
+            dropout_scale: fx.Float32,
+            num_head_q: fx.Int32,
+            num_head_k: fx.Int32,
+            hdim_qk: fx.Int32,
+            hdim_vo: fx.Int32,
+            sm_scale: fx.Float32,
+            stride_q_batch: fx.Int64,
+            stride_q_head: fx.Int64,
+            stride_q_seq: fx.Int64,
+            stride_k_batch: fx.Int64,
+            stride_k_head: fx.Int64,
+            stride_k_seq: fx.Int64,
+            stride_v_batch: fx.Int64,
+            stride_v_head: fx.Int64,
+            stride_v_seq: fx.Int64,
+            stride_do_batch: fx.Int64,
+            stride_do_head: fx.Int64,
+            stride_do_seq: fx.Int64,
+            stride_dq_batch: fx.Int64,
+            stride_dq_head: fx.Int64,
+            stride_dq_seq: fx.Int64,
+            stride_b_batch: fx.Int64,
+            stride_b_head: fx.Int64,
+            stride_b_seq_q: fx.Int64,
+            stride_db_batch: fx.Int64,
+            stride_db_head: fx.Int64,
+            stride_db_seq_q: fx.Int64,
+            rt_flags: fx.Int32,
+            num_splits: fx.Int32,
+            stride_dq_split: fx.Int64,
+            stream: fx.Stream = fx.Stream(None),
+        ):
+            _ = _cache_tag
+            bs_idx = fx.Index(num_seqlens if num_seqlens != fx.Int32(0) else batch_size)
+            num_q_blocks = (fx.Index(max_seqlen_q) + BLOCK_M - 1) // BLOCK_M
+            fmha_bwd_dq_splitkv_gfx11_kernel(
+                Q,
+                K,
+                V,
+                Bias,
+                DO,
+                DQ,
+                DB,
+                LSE,
+                Delta,
+                seqinfo_q0,
+                seqinfo_q1,
+                seqinfo_k0,
+                seqinfo_k1,
+                mul_Q,
+                mul_K,
+                off_V,
+                mul_V,
+                off_DO,
+                mul_DO,
+                off_DQ,
+                mul_DQ,
+                varlen_bits,
+                num_seqlens,
+                max_seqlen_q,
+                max_seqlen_k,
+                window_left,
+                window_right,
+                philox_seed_ptr,
+                philox_offset1,
+                philox_offset2,
+                idropout_p,
+                dropout_scale,
+                num_head_q,
+                num_head_k,
+                hdim_qk,
+                hdim_vo,
+                sm_scale,
+                stride_q_batch,
+                stride_q_head,
+                stride_q_seq,
+                stride_k_batch,
+                stride_k_head,
+                stride_k_seq,
+                stride_v_batch,
+                stride_v_head,
+                stride_v_seq,
+                stride_do_batch,
+                stride_do_head,
+                stride_do_seq,
+                stride_dq_batch,
+                stride_dq_head,
+                stride_dq_seq,
+                stride_b_batch,
+                stride_b_head,
+                stride_b_seq_q,
+                stride_db_batch,
+                stride_db_head,
+                stride_db_seq_q,
+                rt_flags,
+                num_splits,
+                stride_dq_split,
+                value_attrs=_value_attrs,
+            ).launch(
+                grid=(
+                    fx.Index(num_head_q) * fx.Index(num_splits),
+                    num_q_blocks,
+                    bs_idx,
+                ),
+                block=(BLOCK_SIZE, 1, 1),
+                stream=stream,
+            )
+
+        _entry = launch_fmha_bwd_dq_splitkv_gfx950
 
     if V_HEADS:
 

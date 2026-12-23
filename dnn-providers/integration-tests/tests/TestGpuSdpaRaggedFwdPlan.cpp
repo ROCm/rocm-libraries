@@ -23,6 +23,7 @@
 #include <hipdnn_test_sdk/utilities/RaggedSdpaGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceSdpaRagged.hpp>
 
@@ -55,11 +56,6 @@ constexpr int64_t UNUSED_UID = 99;
 
 // One batch. The shape doesn't affect applicability.
 const std::vector<int64_t> DIMS = raggedDims(1, 8, 2, 16);
-
-using Bf16Builder = GpuSdpaRaggedFwdPlanBuilder<DataType::BFLOAT16,
-                                                DataType::BFLOAT16,
-                                                DataType::BFLOAT16,
-                                                DataType::BFLOAT16>;
 
 // bf16 ragged graph with optional extra attrs.
 flatbuffers::FlatBufferBuilder makeRaggedGraph(SdpaAttributesT attrs = {})
@@ -94,11 +90,6 @@ Tensor<int32_t> makeRaggedOffset(const std::vector<int64_t>& lengths, int64_t se
     off.memory().markHostModified();
     return off;
 }
-
-using Fp32Builder = GpuSdpaRaggedFwdPlanBuilder<DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT,
-                                                DataType::FLOAT>;
 
 // Wraps a borrowed packed host buffer as an RFC-0014 ragged tensor ([B, H, S, D], SDPA_SEQ_AXIS).
 ShallowRaggedTensor<float> wrapRagged(float* buf,
@@ -158,9 +149,13 @@ void checkPlanLseAgainstCpu(RaggedStatsLayout statsLayout, bool tokenOffsets = f
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Fp32Builder fp32Builder;
-    ASSERT_TRUE(fp32Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-    const auto plan = fp32Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    // The FLOAT ragged graph is outside the rule of the native ragged builder (bf16, or fp8 E4M3
+    // with a bf16 output) although the plan runs it: check the shared structural gate and build
+    // the plan directly.
+    ASSERT_TRUE(hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(
+        *graphWrap.getNode(0).attributes_as_SdpaAttributes(), graphWrap.getTensorMap()));
+    const GpuSdpaRaggedFwdPlanBuilder builder;
+    const auto plan = builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(qDims, raggedStrides(qDims));
     Tensor<float> k(kvDims, raggedStrides(kvDims));
@@ -242,7 +237,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsApplicableForBf16RaggedNode)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     EXPECT_TRUE(bf16Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
@@ -254,7 +249,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForDenseNode)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     EXPECT_FALSE(bf16Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
@@ -319,7 +314,7 @@ flatbuffers::DetachedBuffer
 // origins (a BHSD block taller than the head pitch) are rejected when fpropRagged runs.
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsApplicableForHeadMajorAndNotForAliasingLayouts)
 {
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     // DIMS is [1, H = 2, S = 8, D = 16]. Head-major: head stride S * D.
     const auto graphBuilder = makeRaggedGraph();
     const auto qHeadMajor = withShape(
@@ -367,20 +362,54 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsApplicableForHeadMajorAndNotForAliasingL
 
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForDtypeMismatch)
 {
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
+
     const auto graphBuilder = makeRaggedGraph();
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    ASSERT_TRUE(bf16Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // A half builder must not be applicable to a bf16 ragged graph.
-    const GpuSdpaRaggedFwdPlanBuilder<DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF,
-                                      DataType::HALF>
-        halfBuilder;
-    EXPECT_FALSE(halfBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    // A HALF ragged graph is outside the native ragged rule (bf16, or fp8 E4M3 with a bf16
+    // output), although the structural gate accepts its layout.
+    const auto halfGraphBuilder = createRaggedSdpaFwdGraph(Q_UID,
+                                                           K_UID,
+                                                           V_UID,
+                                                           O_UID,
+                                                           RAGGED_OFFSET_Q_UID,
+                                                           RAGGED_OFFSET_KV_UID,
+                                                           /*batch=*/1,
+                                                           DIMS,
+                                                           DIMS,
+                                                           DIMS,
+                                                           DIMS,
+                                                           DataType::HALF,
+                                                           RaggedSdpaFwdGraphOptions{});
+    const auto halfWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        halfGraphBuilder.GetBufferPointer(), halfGraphBuilder.GetSize());
+    ASSERT_TRUE(hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(
+        *halfWrap.getNode(0).attributes_as_SdpaAttributes(), halfWrap.getTensorMap()));
+    EXPECT_FALSE(bf16Builder.isApplicable(halfWrap.getNode(0), halfWrap.getTensorMap()));
+
+    // Q/K/V of different types are declined too.
+    {
+        const auto graphT
+            = std::unique_ptr<GraphT>(GetGraph(graphBuilder.GetBufferPointer())->UnPack());
+        for(const auto& tensor : graphT->tensors)
+        {
+            if(tensor->uid == K_UID)
+            {
+                tensor->data_type = DataType::HALF;
+            }
+        }
+        flatbuffers::FlatBufferBuilder mismatched;
+        mismatched.Finish(CreateGraph(mismatched, graphT.get()));
+        const auto mismatchedWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            mismatched.GetBufferPointer(), mismatched.GetSize());
+        EXPECT_FALSE(
+            bf16Builder.isApplicable(mismatchedWrap.getNode(0), mismatchedWrap.getTensorMap()));
+    }
 
     // A missing input tensor must make the plan inapplicable.
-    const Bf16Builder bf16Builder;
     auto tensorMapCopy = graphWrap.getTensorMap();
     tensorMapCopy.erase(K_UID);
     EXPECT_FALSE(bf16Builder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
@@ -388,7 +417,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForDtypeMismatch)
 
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedModes)
 {
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
 
     const auto isApplicableWith = [&](const SdpaAttributesT& attrs) {
         const auto graphBuilder = makeRaggedGraph(attrs);
@@ -401,8 +430,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedModes)
     ASSERT_TRUE(isApplicableWith(SdpaAttributesT{}));
 
     {
-        // ragged_offset with cu_seq_len is unsupported, on each side alone and on both.
-        // padding_mask stays false so only the cu_seq_len reject can decline this graph.
+        // cu_seq_len with padding_mask == false stays declined on each side alone and on both.
         SdpaAttributesT onlyQ;
         onlyQ.cu_seq_len_q_tensor_uid = UNUSED_UID;
         EXPECT_FALSE(isApplicableWith(onlyQ));
@@ -460,7 +488,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForUnsupportedModes)
 // padding_mask or one seq_len alone is declined.
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, AcceptsSeqLenPairAndDeclinesPartialPadding)
 {
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     auto graphBuilder = makeRaggedGraph();
     const auto isApplicableWith = [&](bool seqLenQ, bool seqLenKv, bool paddingMask) {
         const auto graph
@@ -476,19 +504,186 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, AcceptsSeqLenPairAndDeclinesPartialPadding
     EXPECT_FALSE(isApplicableWith(false, true, false));
 }
 
+// cu_seq_len_q/kv (and mixed per-side forms) require padding_mask == true, both sides having a
+// length tensor, and INT32 [B + 1, 1, 1, 1] stride 1.
+TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsApplicableCuSeqLenRules)
+{
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
+    constexpr int64_t CU_Q_UID = 70;
+    constexpr int64_t CU_KV_UID = 71;
+    const auto withCu = [&](bool paddingMask, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+        const auto base = makeRaggedGraph();
+        std::vector<uint8_t> bytes(base.GetBufferPointer(),
+                                   base.GetBufferPointer() + base.GetSize());
+        if(seqQ || seqKv)
+        {
+            const auto seqBuf = withSeqLens(bytes.data(), seqQ, seqKv, paddingMask);
+            bytes.assign(seqBuf.data(), seqBuf.data() + seqBuf.size());
+        }
+        auto graphT = UnPackGraph(bytes.data());
+        auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
+        attrs->padding_mask = paddingMask;
+        const auto addCu = [&](int64_t uid) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {2, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(cuQ)
+        {
+            addCu(CU_Q_UID);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        if(cuKv)
+        {
+            addCu(CU_KV_UID);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+        const auto wrap
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(buf.data(), buf.size());
+        return bf16Builder.isApplicable(wrap.getNode(0), wrap.getTensorMap());
+    };
+
+    EXPECT_TRUE(withCu(true, true, true, false, false));
+    EXPECT_TRUE(withCu(true, true, false, false, true));
+    EXPECT_TRUE(withCu(true, false, true, true, false));
+    EXPECT_FALSE(withCu(false, true, true, false, false));
+    EXPECT_FALSE(withCu(true, true, false, false, false));
+    EXPECT_FALSE(withCu(true, false, true, false, false));
+    EXPECT_FALSE(withCu(true, true, false, true, true));
+}
+
+TEST(TestGpuSdpaRaggedFwdPlanBuilderDevice, ExecutesWithCuSeqLenMatchesCpuReference)
+{
+    SKIP_IF_NO_DEVICES();
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
+    constexpr int64_t CU_Q_UID = 70;
+    constexpr int64_t CU_KV_UID = 71;
+    const std::vector<int64_t> qDims = {2, 2, 4, 8};
+    const std::vector<int64_t> kvDims = {2, 2, 5, 8};
+    const int64_t seqStride = int64_t{2} * int64_t{8};
+    auto offQ = makeRaggedOffset({4, 4}, seqStride);
+    auto offKv = makeRaggedOffset({5, 5}, seqStride);
+
+    Tensor<int32_t> seqQ({2, 1, 1, 1});
+    Tensor<int32_t> seqKv({2, 1, 1, 1});
+    seqQ.setHostValue(3, 0, 0, 0, 0);
+    seqQ.setHostValue(1, 1, 0, 0, 0);
+    seqKv.setHostValue(4, 0, 0, 0, 0);
+    seqKv.setHostValue(2, 1, 0, 0, 0);
+
+    Tensor<int32_t> cuQ({3, 1, 1, 1});
+    Tensor<int32_t> cuKv({3, 1, 1, 1});
+    cuQ.setHostValue(0, 0, 0, 0, 0);
+    cuQ.setHostValue(3, 1, 0, 0, 0);
+    cuQ.setHostValue(4, 2, 0, 0, 0);
+    cuKv.setHostValue(0, 0, 0, 0, 0);
+    cuKv.setHostValue(4, 1, 0, 0, 0);
+    cuKv.setHostValue(6, 2, 0, 0, 0);
+
+    Tensor<bfloat16> qBuf({8 * seqStride});
+    Tensor<bfloat16> kBuf({10 * seqStride});
+    Tensor<bfloat16> vBuf({10 * seqStride});
+    qBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 41);
+    kBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 42);
+    vBuf.fillWithRandomValues(bfloat16{-1.0F}, bfloat16{1.0F}, 43);
+
+    const auto runCase = [&](bool useCuQ, bool useCuKv) {
+        const auto base = createRaggedSdpaFwdGraph(Q_UID,
+                                                   K_UID,
+                                                   V_UID,
+                                                   O_UID,
+                                                   RAGGED_OFFSET_Q_UID,
+                                                   RAGGED_OFFSET_KV_UID,
+                                                   2,
+                                                   qDims,
+                                                   kvDims,
+                                                   kvDims,
+                                                   qDims,
+                                                   DataType::BFLOAT16);
+        auto graphT = UnPackGraph(base.GetBufferPointer());
+        auto* attrs = graphT->nodes.front()->attributes.AsSdpaAttributes();
+        attrs->padding_mask = true;
+        const auto addLen = [&](int64_t uid, int64_t bDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {bDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(useCuQ)
+        {
+            addLen(CU_Q_UID, 3);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_Q_UID, 2);
+            attrs->seq_len_q_tensor_uid = SEQ_LEN_Q_UID;
+        }
+        if(useCuKv)
+        {
+            addLen(CU_KV_UID, 3);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_KV_UID, 2);
+            attrs->seq_len_kv_tensor_uid = SEQ_LEN_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+        const auto wrap
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(buf.data(), buf.size());
+        EXPECT_TRUE(bf16Builder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+        auto plan = bf16Builder.buildNodePlan(wrap, wrap.getNode(0));
+
+        Tensor<bfloat16> oBuf({8 * seqStride});
+        oBuf.fillWithValue(bfloat16{0.0F});
+        const std::unordered_map<int64_t, void*> pack = {
+            {Q_UID, qBuf.memory().deviceData()},
+            {K_UID, kBuf.memory().deviceData()},
+            {V_UID, vBuf.memory().deviceData()},
+            {O_UID, oBuf.memory().deviceData()},
+            {RAGGED_OFFSET_Q_UID, offQ.memory().deviceData()},
+            {RAGGED_OFFSET_KV_UID, offKv.memory().deviceData()},
+            {useCuQ ? CU_Q_UID : SEQ_LEN_Q_UID,
+             useCuQ ? cuQ.memory().deviceData() : seqQ.memory().deviceData()},
+            {useCuKv ? CU_KV_UID : SEQ_LEN_KV_UID,
+             useCuKv ? cuKv.memory().deviceData() : seqKv.memory().deviceData()},
+        };
+        plan->execute(pack);
+        oBuf.markDeviceModified();
+        return oBuf;
+    };
+
+    auto refO = runCase(false, false);
+    const CpuFpReferenceValidation<bfloat16> exact(0.0F, 0.0F);
+    for(const auto [cuQFlag, cuKvFlag] :
+        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+    {
+        auto gotO = runCase(cuQFlag, cuKvFlag);
+        EXPECT_TRUE(exact.allClose(gotO, refO)) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+    }
+}
+
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, PlanConstruction)
 {
     const auto graphBuilder = makeRaggedGraph();
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     const auto builtPlan = bf16Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    // Cast outside EXPECT_NE: the template's commas would split the macro arguments.
-    auto* casted
-        = dynamic_cast<GpuSdpaRaggedFwdPlan<bfloat16, bfloat16, bfloat16, bfloat16, float>*>(
-            builtPlan.get());
+    auto* casted = dynamic_cast<GpuSdpaRaggedFwdPlan*>(builtPlan.get());
     EXPECT_NE(casted, nullptr);
 }
 
@@ -526,7 +721,7 @@ TEST(TestGpuSdpaRaggedFwdPlanDevice, ExecuteMatchesDirectFpropRaggedBf16)
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     const auto plan = bf16Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<bfloat16> q(qkvDims, raggedStrides(qkvDims));
@@ -610,7 +805,7 @@ TEST(TestGpuSdpaRaggedFwdPlanDevice, ExecuteUsesFloatProbabilityNotProviderRound
                                                        DataType::BFLOAT16);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     const auto plan = bf16Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<bfloat16> q(qDims, raggedStrides(qDims));
@@ -703,11 +898,7 @@ TEST(TestGpuSdpaRaggedFwdPlanDevice, ExecuteFp8MatchesDirectFpropRagged)
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const GpuSdpaRaggedFwdPlanBuilder<DataType::FP8_E4M3,
-                                      DataType::FP8_E4M3,
-                                      DataType::FP8_E4M3,
-                                      DataType::BFLOAT16>
-        fp8Builder;
+    const GpuSdpaRaggedFwdPlanBuilder fp8Builder;
     ASSERT_TRUE(fp8Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     const auto plan = fp8Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
@@ -775,11 +966,6 @@ TEST(TestGpuSdpaRaggedFwdPlanDevice, ExecuteFp8MatchesDirectFpropRagged)
 namespace
 {
 
-using Fp8Builder = GpuSdpaRaggedFwdPlanBuilder<DataType::FP8_E4M3,
-                                               DataType::FP8_E4M3,
-                                               DataType::FP8_E4M3,
-                                               DataType::BFLOAT16>;
-
 // One fp8 descale. One value is a scalar [1]. B * H_kv values are a per-KV-head [B, H_kv, 1, 1]
 // descale, TENSOR storage only.
 struct DescaleCase
@@ -840,7 +1026,7 @@ void checkFp8DescaleStorage(const DescaleCase& qCase,
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Fp8Builder fp8Builder;
+    const GpuSdpaRaggedFwdPlanBuilder fp8Builder;
     ASSERT_TRUE(fp8Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     const auto plan = fp8Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
@@ -978,7 +1164,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForNonScalarHostDescale)
                                                            options);
         const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-        const Fp8Builder fp8Builder;
+        const GpuSdpaRaggedFwdPlanBuilder fp8Builder;
         EXPECT_FALSE(fp8Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 }
@@ -1024,7 +1210,7 @@ TEST(TestGpuSdpaRaggedFwdPlanBuilder, IsNotApplicableForZeroOffsetMultiplier)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         rewritten.GetBufferPointer(), rewritten.GetSize());
 
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
     EXPECT_FALSE(bf16Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
@@ -1057,9 +1243,10 @@ TEST(TestGpuSdpaRaggedFwdPlanDevice, ExecuteRejectsKvSequenceLengthMismatch)
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Fp32Builder fp32Builder;
-    ASSERT_TRUE(fp32Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-    const auto plan = fp32Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    ASSERT_TRUE(hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(
+        *graphWrap.getNode(0).attributes_as_SdpaAttributes(), graphWrap.getTensorMap()));
+    const GpuSdpaRaggedFwdPlanBuilder builder;
+    const auto plan = builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(dims, raggedStrides(dims));
     Tensor<float> k(dims, raggedStrides(dims));
@@ -1179,9 +1366,10 @@ TEST_P(TestGpuSdpaRaggedFwdPlanScaleDevice, ExecuteHonorsNonDefaultScale)
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Fp32Builder fp32Builder;
-    ASSERT_TRUE(fp32Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-    const auto plan = fp32Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    ASSERT_TRUE(hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(
+        *graphWrap.getNode(0).attributes_as_SdpaAttributes(), graphWrap.getTensorMap()));
+    const GpuSdpaRaggedFwdPlanBuilder builder;
+    const auto plan = builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(dims, raggedStrides(dims));
     Tensor<float> k(dims, raggedStrides(dims));
@@ -1285,9 +1473,10 @@ void checkPlanMaskAgainstCpu(const SdpaAttributesT& attrs,
                                                        options);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const Fp32Builder fp32Builder;
-    ASSERT_TRUE(fp32Builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-    const auto plan = fp32Builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    ASSERT_TRUE(hipdnn_test_sdk::detail::isSupportedRaggedSdpaFwdNode(
+        *graphWrap.getNode(0).attributes_as_SdpaAttributes(), graphWrap.getTensorMap()));
+    const GpuSdpaRaggedFwdPlanBuilder builder;
+    const auto plan = builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(qDims, raggedStrides(qDims));
     Tensor<float> k(kvDims, raggedStrides(kvDims));
@@ -1448,7 +1637,7 @@ INSTANTIATE_TEST_SUITE_P(,
 // Both deprecated causal flags, or a bound below -1, are rejected when the plan is built.
 TEST(TestGpuSdpaRaggedFwdPlanBuilder, BuildRejectsInvalidMaskAttributes)
 {
-    const Bf16Builder bf16Builder;
+    const GpuSdpaRaggedFwdPlanBuilder bf16Builder;
 
     SdpaAttributesT bothCausal;
     bothCausal.causal_mask = true;

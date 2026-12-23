@@ -16,10 +16,13 @@ probe sweeps; real-HW runs of the suites where noted in the suite comments.
 
 import pytest
 
+from tensilelite.Components.TDMFuse import tdmWaveComponents, tdmWavePartition
+
 import swizzled_tdm_helpers as H
-from test_halfplr_streamk_rejects import _gp_gfx1250  # noqa: F401
+import test_halfplr_streamk_rejects as halfplr
 
 pytestmark = pytest.mark.unit
+_gp_gfx1250 = halfplr._gp_gfx1250
 
 
 def _c(name, side="B", dtype="f8", wt=(2, 2), wg=(2, 2), pt=None, **fork):
@@ -28,6 +31,7 @@ def _c(name, side="B", dtype="f8", wt=(2, 2), wg=(2, 2), pt=None, **fork):
 
 # Validated combinations: the Solution must accept them.
 ALLOWED = [
+    _c("lsi_A_vwa1", side="A", LDSSegmentInterleave=1),
     _c("base_B"), _c("base_A", side="A"), _c("base_AB", side="AB"),
     # data types (1-/2-byte, and F4 as packed bytes)
     *[_c("dt_%s_%s" % (dt, side), side=side, dtype=dt)
@@ -107,13 +111,11 @@ REJECTED = [
        "SwizzleTensor with UseSubtileImpl is validated on gfx950 only") for side in ("A", "B", "AB")],
     (_c("lsi_B_wg41", wt=(1, 2), wg=(4, 1), VectorWidthB=2, LDSSegmentInterleave=1),
      "swizzle-B LSI: only MIWaveGroup=[2,2]"),
-    # LSI, B not spanning its LDS component, with the nO rows of a vIdx group not dividing evenly over
-    # the components: a group would straddle two components.
-    (_c("lsi_B_straddle", wt=(2, 6), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
-     "swizzle-B LSI: a vIdx group straddles an LDS component"),
+    # BRotate uses the interleaved mapping, which requires whole vIdx groups in each component.
+    (_c("lsi_brot_B_straddle", wt=(2, 6), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1,
+        LDSSegmentBRotate=1), "swizzle-B LSI: a vIdx group straddles an LDS component"),
     (_c("brot_A", side="A", wt=(2, 4), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1,
         LDSSegmentBRotate=1), "SwizzleTensorA not supported"),
-    (_c("lsi_A_vwa1", side="A", LDSSegmentInterleave=1), "A: VWA must be WaveTileA"),
 ]
 
 
@@ -131,6 +133,16 @@ def _derive(case, gfx1250_iim, assembler, capsys):
 def test_swizzled_tdm_allowed(_gp_gfx1250, gfx1250_iim, assembler, capsys, case):
     sol, out = _derive(case, gfx1250_iim, assembler, capsys)
     assert sol["Valid"], "validated swizzled-TDM combination rejected:\n" + out[-2000:]
+
+
+@pytest.mark.parametrize("side,dtype", [("A", "f8"), ("B", "f8"), ("AB", "mxf4")])
+def test_swizzled_wtcb_keeps_physical_tdm_producers(_gp_gfx1250, gfx1250_iim, assembler, capsys, side, dtype):
+    sol, out = _derive(_c("wtcb", side=side, dtype=dtype, wt=(2, 6), VectorWidthA=2,
+                          VectorWidthB=2, LDSSegmentInterleave=2), gfx1250_iim, assembler, capsys)
+    assert sol["Valid"] and sol["_WaveTileContiguousB"], out
+    assert tdmWavePartition(sol, "A") == (2, (0, 2))
+    assert tdmWavePartition(sol, "B") == (2, (1, 3))
+    assert tdmWaveComponents(sol, "A") == tdmWaveComponents(sol, "B") == (2, 1, 0)
 
 
 @pytest.mark.parametrize("case,reason", REJECTED, ids=[c["name"] for c, _ in REJECTED])
