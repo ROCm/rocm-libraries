@@ -176,9 +176,9 @@ class ComparisonAccumulator {
             expectedMagnitude == 0.0L
                 ? (difference == 0.0L ? 0.0 : std::numeric_limits<double>::infinity())
                 : static_cast<double>(difference / expectedMagnitude);
-        component.close = integralValuesEqual(observed, expected) ||
-                          (m_options.strictElementwiseTolerance ? difference < tolerance
-                                                                : difference <= tolerance);
+        component.close =
+            integralValuesEqual(observed, expected) ||
+            withinTolerance(difference, tolerance, m_options.strictElementwiseTolerance);
         const ExactRealEvidence exactEvidence{
             component,
             observedMagnitude,
