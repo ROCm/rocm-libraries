@@ -182,6 +182,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_aot_zero_dw.py"
     "test_conv_wgrad_aot_ws_store.py"
     "test_conv_wgrad_grid_reason.py"
+    # gfx950 wgrad (#18258, #18269): the ws_store binding (skips without the
+    # C++ engine), the label-carried packaging predicate and the patch view.
     "test_conv_wgrad_ws_store_binding.py"
     "test_convolution_wgrad_label.py"
     "test_convolution_wgrad_patch_view.py"
