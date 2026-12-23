@@ -79,6 +79,7 @@ from rocke.helpers.spec import (
     ceil_div,
     kernel_name_join,
     require_bool_fields,
+    require_int_fields,
 )
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
@@ -931,6 +932,9 @@ class DgradConvSpec:
         # numpy.bool_) is refused rather than read by truthiness. The C++
         # binding refuses the same values with the same text (dict_spec_flag).
         require_bool_fields(self, "prefetch_global_regs", "dtl")
+        # out_nchw names the kernel (onchw<v>): True would build onchw1 as
+        # "onchwTrue".
+        require_int_fields(self, "out_nchw")
 
     @property
     def block_size(self) -> int:
@@ -2168,6 +2172,13 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
             return False, "out_nchw is MFMA (wave64, non-wavelet) only"
         if spec.data.dtype_d not in ("fp16", "bf16"):
             return False, "out_nchw needs a 16-bit dX"
+        if spec.patch and spec.problem.X != spec.out_nchw:
+            # The store interleaves the X columns of a dX row, X the
+            # compile-time out_nchw.
+            return False, (
+                f"patch out_nchw is the filter width: X={spec.problem.X}, "
+                f"out_nchw={spec.out_nchw}"
+            )
 
     # The dY tile loader. An explicit vector_size_a is used verbatim (split_k
     # <= 1; the split path loads scalar) and has to split the tile evenly over

@@ -75,7 +75,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields, require_int_fields
 from rocke.helpers.tensor_view import (
     make_buffer_resource,
 )
@@ -522,6 +522,9 @@ class ImplicitGemmConvSpec:
         # The C++ binding refuses the same values with the same text
         # (dict_spec_flag).
         require_annotated_bool_fields(self)
+        # out_nchw names the kernel (onchw<v>): True would build onchw1 as
+        # "onchwTrue".
+        require_int_fields(self, "out_nchw")
 
     @property
     def block_size(self) -> int:
@@ -1056,7 +1059,9 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
         from rocke.helpers.epilogues import CShuffleEpilogue
 
         _c_lds = (
-            spec.tile_n * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD) * _c_dtype_bytes
+            spec.tile_n
+            * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD)
+            * _c_dtype_bytes
         )
     # cshuffle_no_alias decides whether the cshuffle C tile shares the A/B pool
     # bytes, so the LDS budget must be computed per case:
@@ -1332,6 +1337,8 @@ def _fwd_out_nchw_reason(spec: ImplicitGemmConvSpec, arch: Optional[str] = None)
         return "out_nchw needs a 16-bit output"
     if arch is not None and _conv_mma_family(arch) != "mma":
         return "out_nchw is MFMA-only"
+    if spec.problem.is_3d:
+        return "out_nchw: 2-D only"
     return ""
 
 

@@ -1378,6 +1378,17 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
             snprintf(reason, reason_cap, "%s", why);
             return false;
         }
+        /* The patch store interleaves the X columns of a dX row, X the
+         * compile-time out_nchw. */
+        if(s->patch && s->problem.X != v)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "patch out_nchw is the filter width: X=%d, out_nchw=%d",
+                     s->problem.X,
+                     v);
+            return false;
+        }
     }
 
     /* The dY tile loader (Python: the coalesced_load_reason check at the end

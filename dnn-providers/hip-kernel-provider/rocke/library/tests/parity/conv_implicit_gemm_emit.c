@@ -1115,6 +1115,10 @@ static int make_cfg_out_nchw(int idx, rocke_implicit_gemm_conv_spec_t* spec, con
         spec->problem = rocke_conv_problem_make(1, 16, 8, 128, 64, 2, 1, 2, 1, 0, 0, 1, 1);
         spec->patch = true;
         return 0;
+    case 120:
+        spec->problem
+            = rocke_conv_problem_make_3d(2, 4, 16, 16, 64, 64, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        return 0;
     default:
         return -1;
     }
@@ -1167,7 +1171,7 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
         if(make_cfg_patch(spec, arch) != 0)
             return -1;
     }
-    else if(idx >= 110 && idx <= 119)
+    else if(idx >= 110 && idx <= 120)
     {
         if(make_cfg_out_nchw(idx, spec, arch) != 0)
             return -1;

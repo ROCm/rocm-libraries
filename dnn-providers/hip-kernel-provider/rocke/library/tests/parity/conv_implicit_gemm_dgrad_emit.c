@@ -458,11 +458,22 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
 
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch);
 
-/* NCHW dX (out_nchw) on gfx950 MFMA (configs 108-119). Keep in lockstep with
+/* NCHW dX (out_nchw) on gfx950 MFMA (configs 108-120). Keep in lockstep with
  * _out_nchw_spec() in conv_implicit_gemm_dgrad_emit.py (which lists what each
  * index covers). */
 static int make_cfg_out_nchw(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
+    if(idx == 120)
+    {
+        /* Config 113 on a 4x4 stride-4 probe: X != out_nchw. */
+        if(make_cfg_out_nchw(113, spec, arch) != 0)
+            return -1;
+        spec->problem.Y = 4;
+        spec->problem.X = 4;
+        spec->problem.sH = 4;
+        spec->problem.sW = 4;
+        return 0;
+    }
     if(idx == 113 || idx == 114 || idx == 116)
     {
         if(make_cfg_gfx950_knobs(idx == 114 ? 93 : 94, spec, arch) != 0)
@@ -576,7 +587,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         spec->prefetch_global_regs = true;
         return rc;
     }
-    if(idx >= 108 && idx <= 119)
+    if(idx >= 108 && idx <= 120)
         return make_cfg_out_nchw(idx, spec, arch);
 
     switch(idx)

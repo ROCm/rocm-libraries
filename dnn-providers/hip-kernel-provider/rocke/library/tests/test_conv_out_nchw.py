@@ -155,3 +155,116 @@ def test_the_nhwc_benchmark_drops_the_twins():
     )
     candidates = [(base, None, None), (replace(base, out_nchw=8), None, None)]
     assert _nhwc_candidates(iter(candidates)) == candidates[:1]
+
+
+def _fwd_spec(**kw):
+    """Parity config 110 of conv_implicit_gemm_emit.py: fp16 out_nchw=8."""
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+    from kernels.common.conv_implicit_gemm import ImplicitGemmConvSpec
+
+    base = dict(
+        problem=ConvProblem(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+        data=ConvDataSpec("fp16", "fp16", "fp16"),
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+        out_nchw=8,
+    )
+    base.update(kw)
+    return ImplicitGemmConvSpec(**base)
+
+
+def _patch_dgrad_spec(**kw):
+    """A patch dgrad twin's probe: 2x2 stride 2, out_nchw = X = 2."""
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
+    base = dict(
+        problem=ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2),
+        data=ConvDataSpec("fp16", "fp16", "fp16"),
+        tile_m=64,
+        tile_n=128,
+        tile_k=64,
+        warp_m=4,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=32,
+        pipeline="compv4",
+        epilogue="cshuffle",
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+        lds_k_outer=True,
+        uniform_k_decode=True,
+        patch=True,
+        out_nchw=2,
+    )
+    base.update(kw)
+    return DgradConvSpec(**base)
+
+
+def test_forward_refuses_a_3d_problem():
+    from kernels.common.conv_implicit_gemm import is_valid_spec
+
+    assert is_valid_spec(_fwd_spec(), "gfx950") == (True, "ok")
+    p3 = ConvProblem(
+        N=2, Di=4, Hi=16, Wi=16, C=64, K=64, Z=3, Y=3, X=3,
+        sD=1, pD=1, dD=1, pH=1, pW=1,
+    )  # fmt: skip
+    assert is_valid_spec(_fwd_spec(problem=p3), "gfx950") == (
+        False,
+        "out_nchw: 2-D only",
+    )
+
+
+def test_patch_dgrad_takes_the_filter_width():
+    from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+    spec = _patch_dgrad_spec()
+    assert is_valid_dgrad_spec(spec, "gfx950") == (True, "ok")
+    four = replace(spec, problem=replace(spec.problem, Y=4, X=4, sH=4, sW=4))
+    assert is_valid_dgrad_spec(four, "gfx950") == (
+        False,
+        "patch out_nchw is the filter width: X=4, out_nchw=2",
+    )
+
+
+@pytest.mark.parametrize("bad", [True, 2.0, "8"])
+def test_out_nchw_is_an_int(bad):
+    """out_nchw names the kernel (onchw<v>): True would build onchw1 as
+    onchwTrue."""
+    with pytest.raises(TypeError, match="out_nchw must be an int"):
+        _fwd_spec(out_nchw=bad)
+    with pytest.raises(TypeError, match="out_nchw must be an int"):
+        _patch_dgrad_spec(out_nchw=bad)
+
+
+def test_the_cpp_engine_refuses_like_python():
+    from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
+    from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict
+
+    eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+    p3 = ConvProblem(
+        N=2, Di=4, Hi=16, Wi=16, C=64, K=64, Z=3, Y=3, X=3,
+        sD=1, pD=1, dD=1, pH=1, pW=1,
+    )  # fmt: skip
+    with pytest.raises(RuntimeError, match="out_nchw: 2-D only"):
+        eng.conv_implicit_gemm_lower_llvm(
+            conv_implicit_gemm_spec_to_dict(_fwd_spec(problem=p3)), "gfx950"
+        )
+    d = conv_implicit_gemm_spec_to_dict(_fwd_spec())
+    d["out_nchw"] = True
+    with pytest.raises(TypeError, match="out_nchw must be an int"):
+        eng.conv_implicit_gemm_lower_llvm(d, "gfx950")

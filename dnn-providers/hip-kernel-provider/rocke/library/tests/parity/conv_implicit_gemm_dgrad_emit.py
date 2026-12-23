@@ -26,6 +26,7 @@ _EXPECTED_REJECTIONS = {
     76: r"patch with split_k > 1 needs the cshuffle epilogue",
     77: r"dgrad does not implement chiplet_swizzle",
     107: r"prefetch_global_regs is a wave64 MFMA K loop",
+    120: r"patch out_nchw is the filter width: X=4, out_nchw=2",
 }
 
 
@@ -1268,7 +1269,7 @@ def _spec(idx: int):
         # prefetch_global_regs: rejected by both engines (a wave64 MFMA loop).
         spec, arch = _spec(19)
         return replace(spec, prefetch_global_regs=True), arch
-    if 108 <= idx <= 119:
+    if 108 <= idx <= 120:
         return _out_nchw_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1796,6 +1797,8 @@ def _gfx950_knob_spec(idx: int):
 #  118: out_nchw on the default epilogue: rejected by both engines
 #  119: config 19 (gfx1201 wave32 WMMA) on cshuffle with out_nchw=8: rejected
 #       by both engines
+#  120: config 113 on a 4x4 stride-4 probe (X != out_nchw=2): rejected by both
+#       engines
 _ONCHW_P = dict(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
 
 
@@ -1803,6 +1806,10 @@ def _out_nchw_spec(idx: int):
     if idx in (113, 114, 116):
         spec, arch = _gfx950_knob_spec({113: 94, 114: 93, 116: 94}[idx])
         return replace(spec, out_nchw=1 if idx == 116 else 2), arch
+    if idx == 120:
+        spec, arch = _out_nchw_spec(113)
+        p = replace(spec.problem, Y=4, X=4, sH=4, sW=4)
+        return replace(spec, problem=p), arch
     if idx == 119:
         spec, arch = _spec(19)
         return replace(spec, epilogue="cshuffle", out_nchw=8), arch

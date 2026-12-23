@@ -1180,6 +1180,8 @@ bool rocke_conv_fwd_out_nchw_reason(const rocke_implicit_gemm_conv_spec_t* s,
         why = "out_nchw needs a 16-bit output";
     else if(family != NULL && strcmp(family, "mma") != 0)
         why = "out_nchw is MFMA-only";
+    else if(rocke_conv_problem_is_3d(&s->problem))
+        why = "out_nchw: 2-D only";
     if(why == NULL)
         return false;
     rocke_spec_set_reasonf(reason, reason_cap, "%s", why);
