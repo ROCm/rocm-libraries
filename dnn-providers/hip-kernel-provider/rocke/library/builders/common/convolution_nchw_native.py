@@ -32,12 +32,22 @@ features.
   forward kernel, flex forward and flex dgrad.
 * :func:`build_gfx950_conv_nchw_native_aot_flex_transpose` -- the first launch
   of a flex dgrad instance that reads the transposed filter (no ``wt``).
+* wgrad: :func:`build_gfx950_conv_nchw_native_aot_subsample2` (the first launch
+  of a ``pw:`` / ``pwf:`` 1x1 stride-2 wgrad: ``Xs = X[:, :, ::2, ::2]``, then the
+  label's 1x1 stride-1 kernel over the subsampled image),
+  :func:`build_gfx950_conv_nchw_native_aot_wgrad_fold` (the 16-bit-output fold
+  after a depthwise / patch pass), and the ``stem:`` launches
+  :func:`build_gfx950_conv_nchw_native_aot_stem_phase_split` /
+  :func:`build_gfx950_conv_nchw_native_aot_stem_gather` (a stem's main kernel is
+  built on a stem phase probe, :func:`stem_main_spec`: rocKE's direct grid does
+  not build those binaries); a two-stage dense wgrad instance (``two_stage``
+  knob) adds its ``cast`` launch :func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`.
 * :func:`nchw_native_label_reason` -- why a label cannot be packaged (None
   when it can); the catalog tool drops such labels (for example an invalid
   fp16/bf16 mirror).
 
 An ``instance_id`` is a label, or ``<recipe>:<label>`` for a multi-launch
-recipe whose main kernel is the label's (:data:`RECIPES`; none is packaged yet).
+recipe whose main kernel is the label's (:data:`RECIPES`).
 """
 
 from __future__ import annotations
@@ -119,8 +129,16 @@ _ARCH_ONLY_DIRECTIONS = ("direct_wgrad",)
 
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
-#: main kernel must have. None is packaged yet.
-RECIPES: dict[str, str] = {}
+#: main kernel must have. Only backward-weight recipes are packaged: "pw" /
+#: "pwf" run a 1x1 stride-2 wgrad as subsample2 (zeroing dW) and the label's 1x1
+#: stride-1 kernel over the subsampled image (pwf: viewed as one flat row);
+#: "stem" runs a stride-2 small-C odd stem as the phase split (zeroing the
+#: phase-domain dW'), the label's T x T stride-1 phase kernel and the gather.
+RECIPES: dict[str, str] = {
+    "pw": "direct_nchw_wgrad",
+    "pwf": "direct_nchw_wgrad",
+    "stem": "direct_nchw_wgrad",
+}
 #: A recipe whose main kernel has another algorithm in another direction.
 RECIPE_ALGORITHMS: dict[tuple[str, str], str] = {}
 
@@ -192,6 +210,17 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
             f"recipe {recipe} runs {recipe_algorithm(recipe, identity.direction)}, "
             f"not {identity.algorithm}"
         )
+    if recipe in ("pw", "pwf") and (
+        (identity.filter_h, identity.filter_w, identity.stride_h, identity.stride_w)
+        != (1, 1, 1, 1)
+        or identity.pad_h
+        or identity.pad_w
+        or identity.cpg
+        or identity.kpg
+    ):
+        return (
+            f"recipe {recipe} runs a 1x1 stride-1 unpadded kernel of runtime channels"
+        )
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
     if identity.algorithm not in NATIVE_ALGORITHMS.get(
@@ -216,6 +245,8 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         return f"dtype {identity.dtype_a!r} is not fp16 or bf16"
     if identity.wave_size != _WAVE_SIZE:
         return f"wave size {identity.wave_size} is not {_WAVE_SIZE}"
+    if recipe == "stem":
+        return _stem_label_reason(identity, arch)
     try:
         job = direct_job_for_identity(identity)
     except (LookupError, ValueError, TypeError, KeyError) as exc:
@@ -282,6 +313,10 @@ def build_gfx950_conv_nchw_native_aot(
     if why:
         raise ValueError(f"invalid native-NCHW instance: {why}")
     identity = spec.identity()
+    if spec.recipe == "stem":
+        from kernels.common.conv_direct_nchw_wgrad import build_direct_conv_nchw_wgrad
+
+        return build_direct_conv_nchw_wgrad(stem_main_spec(identity, arch)[0], arch)
     kernel, _meta = direct_kernel_for_job(
         direct_job_for_identity(identity), arch, identity.dtype_a
     )
@@ -339,6 +374,33 @@ def build_gfx950_conv_nchw_native_aot_split_reduce(
     return kernel
 
 
+def supports_gfx950_conv_nchw_native_aot_subsample2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_subsample2`: a packageable ``pw:``
+    instance."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe not in ("pw", "pwf"):
+        return False, "only a pw: / pwf: instance subsamples its input"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_subsample2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``subsample`` launch of a ``pw:`` instance:
+    ``kernels.common.conv_direct_nchw_phase.build_subsample`` in its dtype."""
+    from kernels.common.conv_direct_nchw_phase import SubsampleSpec, build_subsample
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_subsample2(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW pw instance: {why}")
+    return build_subsample(SubsampleSpec(dtype=spec.dtype), arch)
+
+
 def native_caps(label: str) -> DirectCaps:
     """The capabilities the label's binary bakes (filter, stride, padding,
     dilation, channel counts; 0 = runtime)."""
@@ -354,12 +416,94 @@ def mirror_label(instance_id: str) -> str:
     return f"{recipe}:{mirrored}" if recipe else mirrored
 
 
+# ---------------------------------------------------------------------------
+# Backward-weight (wgrad) helpers
+# ---------------------------------------------------------------------------
+
+#: The wgrad families whose pass stores fp32 partial slots that a fold sums
+#: into dW (``DIRECT_WGRAD_FOLDED`` in kernels/conv/direct_variants.py).
+WGRAD_FOLDED = ("direct_nchw_dw_wgrad", "direct_nchw_patch_wgrad")
+
+
+def stem_geometry(identity: KernelIdentity) -> tuple[int, int]:
+    """``(R, P)`` of the stride-2 stem a ``stem:`` phase kernel serves: the
+    "same"-padded odd stems, ``R = 2T - 1`` and ``P = T - 1`` for a ``T x T``
+    phase filter (3x3/p1 -> 2x2/p1, 7x7/p3 -> 4x4/p2;
+    ``stem_phase_geometry`` in kernels/common/conv_direct_nchw_stem_wgrad.py)."""
+    t = identity.filter_h
+    return 2 * t - 1, t - 1
+
+
+def stem_main_spec(identity: KernelIdentity, arch: str = _ARCH):
+    """``(spec, why)``: the phase kernel's spec on the first stem probe it
+    validates on (the emitted code
+    reads only the baked filter, padding and knobs), or ``(None, why)``."""
+    from kernels.common import conv_direct_nchw_stem_wgrad as sw
+    from kernels.common.conv_direct_grouped import DirectConvProblem
+    from kernels.conv.direct_variants import DIRECT_NCHW_WGRAD
+
+    r, pad = stem_geometry(identity)
+    dt = identity.dtype_a
+    shapes = (
+        ((16, 64, 1024),) if r == 7 else tuple((128, k, 224) for k in (64, 32, 24, 16))
+    )
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    why = "no stem probe"
+    for n, k, h in shapes:
+        probe = sw.stem_phase_problem(
+            DirectConvProblem(
+                N=n,
+                H=h,
+                W=h,
+                groups=1,
+                cpg=3,
+                kpg=k,
+                KH=r,
+                KW=r,
+                PAD=pad,
+                stride=2,
+                dtype=dt,
+            )
+        )
+        try:
+            spec = make_direct_spec(DIRECT_NCHW_WGRAD, probe, knobs, identity.wave_size)
+            ok, why = validate_direct_spec(DIRECT_NCHW_WGRAD, spec, arch)
+        except (ValueError, TypeError, KeyError) as exc:
+            ok, why = False, str(exc)
+        if ok:
+            return spec, "ok"
+    return None, why
+
+
+def _stem_label_reason(identity: KernelIdentity, arch: str) -> str | None:
+    """Why ``identity`` is not the phase kernel of a ``stem:`` instance."""
+    t = identity.filter_h
+    if (
+        identity.algorithm != "direct_nchw_wgrad"
+        or identity.filter_w != t
+        or t < 2
+        or (identity.pad_h, identity.pad_w) != (t // 2, t // 2)
+        or (identity.stride_h, identity.stride_w) != (1, 1)
+        or (identity.dilation_h, identity.dilation_w) != (1, 1)
+        or identity.cpg
+        or identity.kpg
+    ):
+        return "recipe stem runs a T x T stride-1 phase kernel padded T // 2 of runtime channels"
+    spec, why = stem_main_spec(identity, arch)
+    return (
+        None if spec is not None else f"spec does not validate on a stem probe: {why}"
+    )
+
+
 def probe_spec(instance_id: str):
     """The spec of ``instance_id``'s main kernel on the problem it is built for
-    (the direct grid's probe). Arch-independent: the label's own fields fix the
-    spec, and the arch it is built for is checked by nchw_native_label_reason."""
-    _recipe, label = split_recipe(instance_id)
+    (the direct grid's probe; a stem's phase probe). Arch-independent: the label's
+    own fields fix the spec, and the arch it is built for is checked by
+    nchw_native_label_reason."""
+    recipe, label = split_recipe(instance_id)
     identity = KernelIdentity.from_label(label)
+    if recipe == "stem":
+        return stem_main_spec(identity)[0]
     job = direct_job_for_identity(identity)
     probe = probe_problem(
         DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs
@@ -367,6 +511,155 @@ def probe_spec(instance_id: str):
     return make_direct_spec(
         identity.algorithm, probe, job.spec_kwargs, identity.wave_size
     )
+
+
+def wgrad_fold_taps(identity: KernelIdentity) -> int:
+    """The fold's dW extent per output channel (direct_wgrad_fold_knobs):
+    ``KH * KW`` for depthwise, ``KH * KW * cpg`` for patch (cpg baked)."""
+    taps = identity.filter_h * identity.filter_w
+    return (
+        taps * identity.cpg if identity.algorithm == "direct_nchw_patch_wgrad" else taps
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_wgrad_fold(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_wgrad_fold`: a packageable
+    depthwise or patch wgrad instance."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe or spec.identity().algorithm not in WGRAD_FOLDED:
+        return False, "only a depthwise / patch wgrad instance folds partial slots"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_wgrad_fold(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``fold`` launch of a depthwise / patch wgrad instance: rocKE's
+    ``direct_wgrad_fold`` writing the 16-bit dW itself (``DwWgradFoldSpec``
+    with ``out`` = the dtype, the fold ``plan_for`` takes under
+    PlanOptions.wgrad_fold16), so no cast launch follows."""
+    from kernels.common.conv_direct_dw_wgrad import DwWgradFoldSpec, build_dw_wgrad_fold
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_wgrad_fold(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW wgrad fold instance: {why}")
+    return build_dw_wgrad_fold(
+        DwWgradFoldSpec(taps=wgrad_fold_taps(spec.identity()), out=spec.dtype), arch
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_stem_phase_split(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_stem_phase_split`."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe != "stem":
+        return False, "only a stem: instance splits its input into phases"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_stem_phase_split(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``split`` launch of a ``stem:`` instance: X into its 2 x 2 phase
+    image, zeroing the phase-domain dW' (``build_stem_phase_split``)."""
+    from kernels.common.conv_direct_nchw_stem_wgrad import (
+        StemPhaseSplitSpec,
+        build_stem_phase_split,
+    )
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_stem_phase_split(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW stem instance: {why}")
+    return build_stem_phase_split(StemPhaseSplitSpec(dtype=spec.dtype), arch)
+
+
+def supports_gfx950_conv_nchw_native_aot_stem_gather(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_stem_gather`."""
+    return supports_gfx950_conv_nchw_native_aot_stem_phase_split(spec, arch=arch)
+
+
+def build_gfx950_conv_nchw_native_aot_stem_gather(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``gather`` launch of a ``stem:`` instance: dW out of the phase-domain
+    dW' (``build_stem_gather`` of the stem's ``R`` / ``P``)."""
+    from kernels.common.conv_direct_nchw_stem_wgrad import (
+        StemGatherSpec,
+        build_stem_gather,
+    )
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_stem_gather(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW stem instance: {why}")
+    r, pad = stem_geometry(spec.identity())
+    return build_stem_gather(StemGatherSpec(R=r, P=pad, dtype=spec.dtype), arch)
+
+
+def is_two_stage_wgrad(spec: Gfx950ConvNchwNativeAotSpec) -> bool:
+    """Whether ``spec`` is a two-stage ``direct_nchw_wgrad`` instance (its label's
+    ``two_stage`` knob): Stage 1 adds into an fp32 workspace, the ``cast`` launch
+    (:func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`) writes dW."""
+    return spec.identity().algorithm == "direct_nchw_wgrad" and bool(
+        spec.knobs().get("two_stage")
+    )
+
+
+def wgrad_cast_identity(spec: Gfx950ConvNchwNativeAotSpec) -> KernelIdentity:
+    """The cast of a two-stage instance: rocKE's ``direct_wgrad_reduce`` at one
+    replica into the instance's dtype (the helper an fp32-dW
+    ``direct_wgrad_tiled`` instance casts its workspace with)."""
+    from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+
+    identity = spec.identity()
+    return wgrad_reduce_identity(
+        identity.arch,
+        identity.wave_size,
+        1,
+        identity.dtype_a,
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_wgrad_cast(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_wgrad_cast`: a packageable
+    two-stage dense wgrad instance (plain, ``pw:`` / ``pwf:`` or ``stem:``)."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if not is_two_stage_wgrad(spec):
+        return False, "only a two_stage direct_nchw_wgrad instance casts a workspace"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_wgrad_cast(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``cast`` launch of a two-stage instance (after its ``conv``): the
+    fp32 KCYX workspace into the 16-bit dW (:func:`wgrad_cast_identity`)."""
+    ok, why = supports_gfx950_conv_nchw_native_aot_wgrad_cast(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW two-stage wgrad instance: {why}")
+    identity = wgrad_cast_identity(spec)
+    kernel, _meta = direct_kernel_for_job(
+        direct_job_for_identity(identity), arch, identity.dtype_a
+    )
+    return kernel
 
 
 # ---------------------------------------------------------------------------

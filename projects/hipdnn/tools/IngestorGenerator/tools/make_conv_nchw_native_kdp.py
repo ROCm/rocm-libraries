@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` and
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` and
 ``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by transposing their
 operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
@@ -20,10 +20,14 @@ listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
 ``dvc add artifacts`` afterwards, see descriptors/README.md):
 
 * ``<bundle>_nchw_native[_<tag>]_<dtype>.kdp.json``: single-launch instances,
-  dispatched by the engine's main UDD;
+  dispatched by ``--single-udd`` (default: the engine's main UDD, as fwd and dgrad
+  do; wgrad's main UDD is its NHWC handler, so wgrad passes its own);
 * ``<bundle>_nchw_native[_<tag>]_split_c_<dtype>.kdp.json``: split-C forward
   instances (also the stride-1 dgrad through the forward kernel), whose
-  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``.
+  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``;
+* wgrad: ``<bundle>_nchw_native[_<tag>]_<pack>_<dtype>.kdp.json``, the
+  multi-launch packs (``fold``, ``ts``, ``pwts``, ``pwfts``, ``stemts``;
+  :data:`RECIPE_LAUNCHES`), each dispatched by ``--recipe-udd <pack>=<udd>``.
 
 ``--tag`` names a catalog of its own (for example the KCYX-filter twins), so a
 second run leaves the other catalogs of the bundle in place.
@@ -43,6 +47,18 @@ other native catalogs use.
     python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
         --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot --direction fwd \\
         --labels fwd_native_labels.txt --labels extra.txt --mirror
+
+A wgrad run with the shipped catalogs' packs and dispatches
+(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``;
+``--splits`` gives each label's split degrees, ``--default-splits`` the others')::
+
+    python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
+        --bundle "$W" --direction wgrad --labels wgrad_native_labels.txt --mirror \\
+        --splits wgrad_native_labels_meta.tsv --wgrad-two-stage \\
+        --ordinal-field q_tiles --single-udd "${U}_single.udd.json" \\
+        --recipe-udd fold="${U}_fold.udd.json" --recipe-udd ts="${U}_ts.udd.json" \\
+        --recipe-udd pwts="${U}_pw_ts.udd.json" --recipe-udd pwfts="${U}_pw_ts.udd.json" \\
+        --recipe-udd stemts="${U}_stem_ts.udd.json"
 """
 
 from __future__ import annotations
@@ -73,10 +89,70 @@ from conv_label_kdp_common import (
 
 
 #: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
-#: each the builder of that launch ("" = the label's own kernel). None is packaged yet.
-RECIPE_LAUNCHES: dict = {}
+#: each the builder of that launch ("" = the label's own kernel). Only the
+#: backward-weight recipes are packaged.
+RECIPE_LAUNCHES = {
+    "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
+}
+#: The backward-weight multi-launch packs. "fold" is not an instance_id prefix: every
+#: depthwise / patch wgrad instance (WGRAD_FOLDED) runs its pass into fp32 partial
+#: slots and the fold into the 16-bit dW.
+RECIPE_LAUNCHES.update(
+    {
+        "pwf": RECIPE_LAUNCHES["pw"],
+        "stem": (
+            ("split", "build_gfx950_conv_nchw_native_aot_stem_phase_split"),
+            ("conv", ""),
+            ("gather", "build_gfx950_conv_nchw_native_aot_stem_gather"),
+        ),
+        "fold": (
+            ("conv", ""),
+            ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold"),
+        ),
+    }
+)
+#: Two-stage dense wgrad (``two_stage`` label knob): the main kernel adds into an fp32
+#: workspace and a ``cast`` launch writes dW. Its pack is the recipe's (the instance_id
+#: prefix stays ``pw:`` / ``pwf:`` / ``stem:`` or none) with the cast added, in a pack
+#: of its own (``<recipe>ts``, "ts" for a plain label) and its own dispatch.
+WGRAD_CAST_LAUNCH = ("cast", "build_gfx950_conv_nchw_native_aot_wgrad_cast")
+TWO_STAGE_KNOB = "two_stage"
+RECIPE_LAUNCHES.update(
+    {
+        "ts": (("conv", ""), WGRAD_CAST_LAUNCH),
+        "pwts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
+        "pwfts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
+        "stemts": RECIPE_LAUNCHES["stem"][:2]
+        + (WGRAD_CAST_LAUNCH,)
+        + RECIPE_LAUNCHES["stem"][2:],
+    }
+)
+
+
+def two_stage_twin(identity):
+    """``identity`` with the ``two_stage`` knob set (its fp32-workspace binary)."""
+    from dataclasses import replace as _replace
+
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    knobs[TWO_STAGE_KNOB] = True
+    return _replace(identity, knobs=json.dumps(knobs, sort_keys=True))
+
+
+def is_two_stage(identity) -> bool:
+    """rocKE's ``is_two_stage_wgrad`` of ``identity`` (rocKE must be bound)."""
+    from builders.common import convolution_nchw_native as native
+
+    return native.is_two_stage_wgrad(
+        native.Gfx950ConvNchwNativeAotSpec(identity.label())
+    )
+
+
+#: The algorithm whose instances also take a launch-time split (the wgrad split
+#: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
+SPLIT_ALGORITHM = "direct_nchw_wgrad"
+SPLIT_FIELD = "split_k"
 KERNEL_FAMILY_NATIVE_NCHW = 2
-DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad"}
+DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
 
 
 #: Fixed metadata of every native instance, where the KMD has the field: placeholder
@@ -118,6 +194,21 @@ RANKED_FIELDS = (
 #: A --tag: lower-case letters and digits only (it is part of a file name, and
 #: "split_c" would name the untagged split-C catalog).
 TAG_PATTERN = re.compile(r"[a-z0-9]+")
+
+
+def read_splits(path) -> dict:
+    """label -> sorted split degrees, from a ``*_native_labels_meta.tsv`` (columns
+    label ... splits_seen, e.g. ``{'split=32': 2, 'split=64': 1}``)."""
+    out = {}
+    lines = Path(path).read_text().splitlines()
+    head = lines[0].split("\t")
+    col = head.index("splits_seen")
+    for line in lines[1:]:
+        cols = line.split("\t")
+        seen = [int(x) for x in re.findall(r"split=(\d+)", cols[col])]
+        if seen:
+            out[cols[0]] = sorted(set(seen))
+    return out
 
 
 def target_arch(bundle: Path, requested=None, supported=None) -> str:
@@ -175,10 +266,37 @@ def main(argv=None) -> int:
         "catalogs this run rewrites",
     )
     parser.add_argument(
+        "--splits",
+        type=Path,
+        default=None,
+        help="wgrad: a *_native_labels_meta.tsv whose splits_seen column gives each "
+        "label's split degrees (a bf16 mirror takes its fp16 label's)",
+    )
+    parser.add_argument(
+        "--default-splits",
+        default="8,32,128",
+        help="wgrad: the split degrees of a label --splits does not list",
+    )
+    parser.add_argument(
         "--single-udd",
         type=Path,
         default=None,
         help="dispatch of the single-launch native pack (default: the engine's main UDD)",
+    )
+    parser.add_argument(
+        "--wgrad-two-stage",
+        action="store_true",
+        help="wgrad: write every direct_nchw_wgrad entry of split > 1 as its two-stage "
+        "twin (the label with two_stage=true, fp32 workspace + cast) instead of the "
+        "single-stage 16-bit-atomic form; split-1 entries stay as they are",
+    )
+    parser.add_argument(
+        "--wgrad-two-stage-tail",
+        action="store_true",
+        help="wgrad (with --wgrad-two-stage): also write a split-1 entry whose kernel is a "
+        "w_tail binary as its two-stage twin: the odd-extent end fix adds a second "
+        "16-bit partial to dW after the epilogue, which leaves the accumulation-aware "
+        "tolerance (every row with W or Wo odd), the fp32 workspace form does not",
     )
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument(
@@ -201,6 +319,9 @@ def main(argv=None) -> int:
 
     if args.tag and not TAG_PATTERN.fullmatch(args.tag):
         parser.error(f"--tag {args.tag!r} must be lower-case letters and digits")
+    if args.tag in RECIPE_LAUNCHES:
+        # <bundle>_nchw_native_<tag>_<dtype> would be the untagged recipe pack's name.
+        parser.error(f"--tag {args.tag!r} is the name of a multi-launch recipe pack")
     check_dvc_outputs(args.bundle)
     bundle = load_bundle(args.bundle)
     # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
@@ -256,30 +377,92 @@ def main(argv=None) -> int:
     for item in args.recipe_udd:
         name, _, path = item.partition("=")
         recipe_udds[name] = json.loads(Path(path).read_text())
+
+    def packs_of(recipe, identity):
+        """The multi-launch packs an instance can land in: its recipe, "fold" for a
+        depthwise / patch wgrad pass, and "<recipe>ts" for a two-stage dense wgrad
+        (every --wgrad-two-stage entry of split > 1 may become one)."""
+        base = recipe
+        if not base and identity.algorithm in native.WGRAD_FOLDED:
+            base = "fold"
+        if is_two_stage(identity):
+            return {f"{base}ts"}
+        packs = {base} if base else set()
+        if args.wgrad_two_stage and identity.algorithm == SPLIT_ALGORITHM:
+            packs.add(f"{base}ts")
+        return packs
+
     # Checked before any catalog is rewritten.
-    for recipe in sorted({recipe for _, recipe, _ in kept if recipe}):
+    for recipe in sorted(set().union(*(packs_of(r, i) for _, r, i in kept))):
         if recipe not in recipe_udds:
             parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
 
     single, split = [], []
     recipes = collections.defaultdict(list)
     tuples = collections.defaultdict(list)
+    split_table = read_splits(args.splits) if args.splits else {}
+    default_splits = [int(x) for x in args.default_splits.split(",") if x]
 
     def splits_of(instance_id, recipe, identity):
-        """The launch-time split degrees of an instance ([None]: no launch-time
-        split; none of the forward / dgrad families has one)."""
-        return [None]
+        """The split degrees of a split instance ([None] for any other); [1] for a
+        non-atomic one, whose plain-store epilogue takes no split (the engine refuses
+        every other degree)."""
+        if identity.algorithm != SPLIT_ALGORITHM:
+            return [None]
+        if not getattr(native.probe_spec(instance_id), "atomic", True):
+            return [1]
+        label = identity.label()
+        seen = (
+            split_table.get(label)
+            or split_table.get(native.split_recipe(native.mirror_label(label))[1])
+            or default_splits
+        )
+        if recipe == "stem":
+            # rocKE's stem split cap: the phase binaries' 16-bit atomics past this
+            # many partials leave the verify tolerance.
+            from kernels.common.conv_direct_nchw_stem_wgrad import STEM_MAX_SPLIT
 
-    expanded = [
-        (instance_id, recipe, identity, split_degree)
-        for instance_id, recipe, identity in kept
-        for split_degree in splits_of(instance_id, recipe, identity)
-    ]
+            seen = sorted({min(s, STEM_MAX_SPLIT[identity.dtype_a]) for s in seen})
+        return seen
+
+    expanded = []
+    for instance_id, recipe, identity in kept:
+        for split_degree in splits_of(instance_id, recipe, identity):
+            if (
+                args.wgrad_two_stage
+                and identity.algorithm == SPLIT_ALGORITHM
+                and split_degree is not None
+                and not is_two_stage(identity)
+                and (
+                    split_degree > 1
+                    or (
+                        args.wgrad_two_stage_tail
+                        and not recipe
+                        and getattr(native.probe_spec(instance_id), "w_tail", False)
+                    )
+                )
+            ):
+                twin = two_stage_twin(identity)
+                twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
+                why = native.nchw_native_label_reason(twin_id)
+                if why is not None:
+                    raise SystemExit(f"{instance_id}: its two-stage twin {why}")
+                expanded.append((twin_id, recipe, twin, split_degree))
+                continue
+            expanded.append((instance_id, recipe, identity, split_degree))
     for instance_id, recipe, identity, split_degree in expanded:
         label = identity.label()
         spec = native.probe_spec(instance_id)
         metadata = {**ranking_fields(identity, spec), **FIXED}
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
+        if split_degree is not None:
+            metadata[SPLIT_FIELD] = split_degree
+        if not recipe and identity.algorithm in native.WGRAD_FOLDED:
+            recipe = "fold"
+        if is_two_stage(identity):
+            # The fp32-workspace form: its own pack (the recipe's launches + cast).
+            metadata[TWO_STAGE_KNOB] = 1
+            recipe = f"{recipe}ts"
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
         for name, allowed in bundle["vocab"].items():
             value = metadata.get(name)
@@ -326,13 +509,14 @@ def main(argv=None) -> int:
     # colliding knob tuple takes the next ordinal past every one in use (those KDPs and
     # every other KDP of the bundle).
     kept_ordinals, used = {}, collections.defaultdict(set)
+    # The catalogs this run writes: the single-launch and split-C packs and every
+    # multi-launch recipe pack of the tag, written or not (a pack this run leaves empty
+    # is deleted, so a recipe dropped from the labels does not leave a stale pack).
+    tag = f"_{args.tag}" if args.tag else ""
     own = {
-        f"{bundle['name']}_nchw_native{tag}_{dt}.kdp.json"
+        f"{bundle['name']}_nchw_native{tag}{suffix}_{dt}.kdp.json"
         for dt in ("fp16", "bf16")
-        for tag in (
-            (f"_{args.tag}" if args.tag else ""),
-            (f"_{args.tag}_split_c" if args.tag else "_split_c"),
-        )
+        for suffix in ("", "_split_c", *(f"_{r}" for r in RECIPE_LAUNCHES))
     }
     own_existing = (
         []
@@ -492,7 +676,6 @@ def main(argv=None) -> int:
             stream.write("\n")
         return path
 
-    tag = f"_{args.tag}" if args.tag else ""
     for path in own:
         if (kdp_dir / path).exists():
             (kdp_dir / path).unlink()

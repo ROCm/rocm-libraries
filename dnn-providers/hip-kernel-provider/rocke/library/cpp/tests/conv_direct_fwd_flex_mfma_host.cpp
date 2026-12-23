@@ -29,9 +29,9 @@
 
 #define ERR_CAP 1024
 
-/* ABI 37 grew the spec by onchw, rb, cold_pf, spx, hcw and pf at its end:
+/* ABI 38 grew the spec by onchw, rb, cold_pf, spx, hcw and pf at its end:
  * a layout change must bump ROCKE_ABI_VERSION. */
-static_assert(sizeof(rocke_fwd_flex_mfma_spec_t) == 136 && ROCKE_ABI_VERSION >= 37,
+static_assert(sizeof(rocke_fwd_flex_mfma_spec_t) == 136 && ROCKE_ABI_VERSION >= 38,
               "rocke_fwd_flex_mfma_spec_t layout changed: bump ROCKE_ABI_VERSION");
 
 static int g_failures = 0;

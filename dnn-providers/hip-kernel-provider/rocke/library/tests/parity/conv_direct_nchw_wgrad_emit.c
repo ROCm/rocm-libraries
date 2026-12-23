@@ -663,6 +663,168 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->epilogue = "direct";
         spec->c_tail = true;
         break;
+    case 80: /* fp16 3x3 s1 p1 C256 K256 W65: two_stage + w_tail + waves_t 3 (lds epilogue, f32 slab). */
+        spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 32;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->w_tail = true;
+        spec->two_stage = true;
+        break;
+    case 81: /* fp16 3x3 s2 p0 C252 K252 W64: two_stage + w_tail + c_mask + direct epilogue + waves_t 3. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 252, 252, 3, 3, 0, 2, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 16;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->epilogue = "direct";
+        spec->w_tail = true;
+        spec->c_mask = true;
+        spec->two_stage = true;
+        break;
+    case 82: /* bf16 3x3 s1 p1, two_stage (default lds epilogue). */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->two_stage = true;
+        break;
+    case 83: /* fp16 5x5 s1 p2, y_groups=5 + epilogue="direct" + two_stage. */
+        spec->problem = make_problem(5, 5, 1, 2, "fp16");
+        spec->y_groups = 5;
+        spec->epilogue = "direct";
+        spec->two_stage = true;
+        break;
+    case 84: /* rejected by both engines: two_stage with atomic=False. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->atomic = false;
+        spec->two_stage = true;
+        break;
+    case 85: /* fp16 3x3 s1 p1, pp (row-pipelined), run-time row blocking, ping-pong depth 2. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        break;
+    case 86: /* bf16 3x3 s1 p1, pp depth 3, no ping-pong, fixed 12-row segments. */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->pp = true;
+        spec->pp_depth = 3;
+        spec->pp_pong = false;
+        spec->tile_h = 12;
+        break;
+    case 87: /* fp16 3x3 s1 p1 W64, pp with the 64-column strip (dY rows ring in LDS). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_w = 64;
+        spec->tile_h = 0;
+        break;
+    case 88: /* fp16 3x3 s1 p1, pp + two_stage, 32x64 tile on 1x2 waves. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_m = 32;
+        spec->waves_m = 1;
+        spec->tile_h = 0;
+        spec->two_stage = true;
+        break;
+    case 89: /* bf16 3x3 s1 p1 W64, pp + two_stage, 64-column strip, no ping-pong, 30-row segments (15-row unroll). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_w = 64;
+        spec->pp_pong = false;
+        spec->tile_h = 30;
+        spec->two_stage = true;
+        break;
+    case 90: /* rejected by both engines: pp at stride 2. */
+        spec->problem = make_problem(3, 3, 2, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        break;
+    case 91: /* rejected by both engines: pp tile_h 4 (not a multiple of the 12-row unroll). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        break;
+    case 92: /* rejected by both engines: pp with atomic=False. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->atomic = false;
+        break;
+    case 93: /* rejected by both engines: pp tile_c 48 on one c wave (3 atoms). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_c = 48;
+        spec->waves_c = 1;
+        spec->pp_pong = false;
+        break;
+    case 94: /* rejected by both engines: pp with xcd_remap=False (pp always remaps). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->xcd_remap = false;
+        break;
+    case 95: /* rejected by both engines: pp with mfma_order "ks" (a knob pp ignores). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->mfma_order = "ks";
+        break;
+    case 96: /* fp16 3x3 s1 p1, pp depth 1 (one row in flight, ping-pong: a 3-row unroll). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->pp_depth = 1;
+        break;
+    case 97: /* bf16 3x3 s1 p1, pp with 4 channel atoms per wave (tile_c = waves_c * 64). */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 32;
+        spec->waves_m = 2;
+        spec->tile_c = 64;
+        spec->waves_c = 1;
+        spec->pp_pong = false;
+        break;
+    case 98: /* fp16 3x3 s1 p1, pp with 4 output-channel atoms per wave (tile_m = waves_m * 64). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 64;
+        spec->waves_m = 1;
+        spec->tile_c = 32;
+        break;
+    case 99: /* fp16 3x3 s1 p1 C248 K248 W64: two_stage + lds epilogue + c_tail + waves_t 3. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 32;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->c_tail = true;
+        spec->two_stage = true;
+        break;
+    case 100: /* fp16 3x3 s1 p1 C67: pp + two_stage on an odd channel count (f32 atomics,
+               * unpaired; the 16-bit pp refuses it). */
+        spec->problem = make_problem_full(2, 32, 32, 1, 67, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 32;
+        spec->waves_m = 1;
+        spec->two_stage = true;
+        break;
+    case 101: /* rejected by both engines: pp_depth 9 (bounded before the unroll's lcm). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->pp_depth = 9;
+        spec->pp_pong = false;
+        break;
     default:
         return -1;
     }

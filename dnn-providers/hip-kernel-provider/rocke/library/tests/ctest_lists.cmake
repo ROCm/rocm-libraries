@@ -124,6 +124,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_direct_nchw_kcyx.py"
     "test_convolution_nchw_native_packaging.py"
     "test_convolution_label_builders.py"
+    "test_conv_nchw_native_wgrad_gates.py"
     "test_direct_fwd_flex_knobs.py"
     "test_conv_fwd_split_k.py"
     "test_conv_fwd_patch_offsets.py"

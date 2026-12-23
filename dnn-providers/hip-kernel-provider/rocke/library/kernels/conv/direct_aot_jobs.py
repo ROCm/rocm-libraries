@@ -2770,6 +2770,16 @@ _WG_TAPS3 = dict(
     tile_m=32, tile_c=32, waves_m=1, waves_c=1, waves_t=3, tile_h=8, tile_w=16
 )
 _WG_2ROW = dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2)
+# Dense "same" 3x3 stride-1 wgrad, row-pipelined (DirectNchwWgradSpec.pp):
+# 32 x 32 wave tiles on 4 x 2 waves (512 threads) and, for K or C 64, on
+# 2 x 2 waves; the rows per segment picked at run time.
+_WG_PP = dict(pp=True, tile_w=32, tile_h=0)
+_NCHW_WGRAD_PP_KNOBS: Dict[Tuple[int, ...], tuple] = {
+    (3, 3, 1, 1, 1): (
+        dict(_WG_PP, tile_m=128, tile_c=64, waves_m=4, waves_c=2),
+        dict(_WG_PP, tile_m=64, tile_c=64, waves_m=2, waves_c=2),
+    ),
+}
 _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
         (3, 3, 1, 1, 1): _FWD_TAIL_GEOMS + _FWD_TAIL_S12_P1,
@@ -7649,6 +7659,10 @@ def _knob_grid_base(
                 waves_t=3,
                 tile_h=8,
                 tile_w=16,
+            )
+        if caps is not None and not (caps.cpg or caps.kpg):
+            yield from _NCHW_WGRAD_PP_KNOBS.get(
+                (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride), ()
             )
         # W or Wo % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)

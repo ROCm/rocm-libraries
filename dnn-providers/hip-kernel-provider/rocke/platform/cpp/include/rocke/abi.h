@@ -249,11 +249,16 @@ extern "C" {
  *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
  *     gained ws_store at its end (after prefetch_global_regs), which changes
  *     their sizes.
- * 37: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
+ * 37: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
+ *     pp_depth at its end (after grouped), which changes its size; new
+ *     entry points rocke_build_nchw_stem_phase_split / _gather and
+ *     rocke_build_nchw_subsample / _scatter (and their _new / _kernel_name /
+ *     _spec_default forms).
+ * 38: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
  *     rocke_fwd_rr_mfma_spec_t gained wt8, rocke_fwd_rr_wfmt_spec_t gained t8
  *     and rocke_fwd_smallc_mfma_spec_t gained patch, nt and quad, all at their
  *     ends, which changes their sizes; rocke_dgrad_smallc_mfma_spec_t is new. */
-#define ROCKE_ABI_VERSION 37
+#define ROCKE_ABI_VERSION 38
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
