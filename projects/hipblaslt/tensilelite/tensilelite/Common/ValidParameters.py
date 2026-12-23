@@ -1494,9 +1494,9 @@ validParameters = { # we need to make sure this matches develop
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.
     # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch).
-    #     Persistent DataParallel spatial clusters remap every tile, reading the XCC once
-    #     per kernel; StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels are not
-    #     remapped.
+    #     Persistent StaticGrid spatial clusters (DataParallel and StreamK) remap every tile,
+    #     reading the XCC once per kernel; ReuseAcrossPersistent and SpaceFillingAlgo
+    #     kernels are not remapped.
     # -1: Disabled
     "ClusterAIDMapping": list(range(-2, 0)),
     # Enable PLR 0.5 to save vgprs
