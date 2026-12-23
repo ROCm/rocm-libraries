@@ -31011,15 +31011,33 @@ class KernelWriterAssembly(KernelWriter):
       vgprIdx += tPB["gl2nl"]
     return vgprIdx
 
+  # TemporalHint values that ask L2 (the far cache) not to keep the lines.
+  L2_NON_TEMPORAL_HINTS = (TemporalHint.TH_NT, TemporalHint.TH_LU, TemporalHint.TH_RT_NT)
+
+  def gl2PrefetchSkipsNonTemporal(self, kernel, tc):
+    """Is tc's load issued with an L2 non-temporal hint?
+
+    Such a tensor is not prefetched: the prefetch would allocate in L2 the lines its
+    load asks L2 not to keep. The hint is the one the tensor_load_to_lds emits, so a
+    scale riding a data tensor's instruction follows that tensor (tdmLoadModifiers).
+    """
+    if tc not in ("A", "B", "MXSA", "MXSB"):
+      return False
+    mods = self.tdmLoadModifiers(kernel, tc)
+    return mods is not None and mods.th in self.L2_NON_TEMPORAL_HINTS
+
   def gl2PrefetchTpList(self, kernel, tPA, tPB):
     """The tensors the GL2 prefetch warms L2 for.
 
     The RAP reuse copy loads neither the resident operand nor its scales -- A for
     RAP 1, B for RAP 2 -- so prefetching them only spends L2 requests, and HBM
     bandwidth when the lines have been evicted, on data the tile never reads.
+    Tensors loaded with an L2 non-temporal hint are left out as well
+    (gl2PrefetchSkipsNonTemporal).
     """
     tpList = mxIssueTpList(kernel, tPA, tPB, includeMetadata=True)
-    return [tp for tp in tpList if not self.rapSkipsResidentLoads(kernel, tp["tensorChar"])]
+    return [tp for tp in tpList if not self.rapSkipsResidentLoads(kernel, tp["tensorChar"])
+            and not self.gl2PrefetchSkipsNonTemporal(kernel, tp["tensorChar"])]
 
   def gl2PrefetchCalcAddr(self, kernel, tPA, tPB) -> Module:
     mod = Module("GL2 Prefetch Addresses Calculation")
@@ -31091,13 +31109,13 @@ class KernelWriterAssembly(KernelWriter):
     comp = GL2PrefetchLoad.find(self)
     prefetchA = not self.rapSkipsResidentLoads(kernel, "A")
     prefetchB = not self.rapSkipsResidentLoads(kernel, "B")
-    if prefetchA:
+    if prefetchA and not self.gl2PrefetchSkipsNonTemporal(kernel, "A"):
       mod.add(comp.skipPGR(self, kernel, tPA))
-    if prefetchB:
+    if prefetchB and not self.gl2PrefetchSkipsNonTemporal(kernel, "B"):
       mod.add(comp.skipPGR(self, kernel, tPB))
-    if kernel["ProblemType"]["MXBlockA"] and prefetchA:
+    if kernel["ProblemType"]["MXBlockA"] and prefetchA and not self.gl2PrefetchSkipsNonTemporal(kernel, "MXSA"):
       mod.add(comp.skipPGR(self, kernel, tPA["MX"]))
-    if kernel["ProblemType"]["MXBlockB"] and prefetchB:
+    if kernel["ProblemType"]["MXBlockB"] and prefetchB and not self.gl2PrefetchSkipsNonTemporal(kernel, "MXSB"):
       mod.add(comp.skipPGR(self, kernel, tPB["MX"]))
     if kernel["enableTDMMetadata"]:
       mod.add(comp.skipPGR(self, kernel, tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]))

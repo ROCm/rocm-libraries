@@ -22,7 +22,7 @@ GlobalParameters:
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   NumWarmups: 200
-  EnqueuesPerSync: 2000
+  EnqueuesPerSync: 1001000
   PrintWinnersOnly: True
   Architecture: gfx1250
   KeepBuildTmp: True
@@ -90,11 +90,11 @@ BenchmarkProblems:
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
         - SourceSwap: [True]
-        - ClusterDim: [[1,1]]
+        - ClusterDim: [[1, 4]]
         - ClusterAIDMapping: [-2]
         - InitCIterWmma: [1]
         - LDSSegmentInterleave: [1]
-        - LDSSegmentBRotate: [0, 1]
+        - LDSSegmentBRotate: [0]
         - WorkGroupMapping: [1]
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]

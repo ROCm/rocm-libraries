@@ -1562,6 +1562,7 @@ def _cover_kwa_gl2_hooks(cfg):
     for name in ("allocGL2PrefetchAddrVgprs", "gl2PrefetchClearIncrement", "gl2PrefetchTpList",
                  "rapSkipsResidentLoads"):
         setattr(w, name, types.MethodType(getattr(KWA, name), w))
+    w.gl2PrefetchSkipsNonTemporal = lambda kernel, tc: False
 
     # Odd start: a 64-bit vaddr rounds up to an even VGPR, a 32-bit saddr offset does not.
     a_start = w.allocGL2PrefetchAddrVgprs(kernel, tPA, tPB, 5)

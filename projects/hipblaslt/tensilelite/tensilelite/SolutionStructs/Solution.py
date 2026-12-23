@@ -2006,9 +2006,9 @@ class Solution(collections.abc.Mapping):
 
       _macA = state["ProblemType"]["MacDataTypeA"]
       _macB = state["ProblemType"]["MacDataTypeB"]
-      if not all((t.isBFloat16() or t.is8bitFloat()) for t in (_macA, _macB)):
+      if not all((t.isBFloat16() or t.is8bitFloat() or t.isFloat4()) for t in (_macA, _macB)):
         reject(state, printRejectionReason,
-               "UseLoopModel supports only bf16 and 8-bit-float inputs (got %s/%s)"
+               "UseLoopModel supports only bf16, 8-bit-float and fp4 inputs (got %s/%s)"
                % (_macA.toChar(), _macB.toChar()))
         return
       _mxA = int(state["ProblemType"]["MXBlockA"] or 0)
