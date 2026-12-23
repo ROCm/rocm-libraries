@@ -87,16 +87,44 @@ def mxsbRotateGroups(kernel: Mapping) -> int:
     return kernel["MIWaveTile"][1] // vw // 2
 
 
+def mxsRotateGroups(kernel: Mapping, tc: str) -> int:
+    if tc == "MXSB":
+        return mxsbRotateGroups(kernel)
+    if tc != "MXSA" or not (kernel.get("LDSSegmentARotate") and kernel["ProblemType"].get("MXBlockA")):
+        return 0
+    if kernel["MatrixInstM"] != kernel["WavefrontSize"] // 2:
+        return 0
+    vw = kernel.get("VectorWidthMXSA") or kernel["VectorWidthA"]
+    if (kernel["MIWaveTile"][0] // vw) % 2:
+        return 0
+    return kernel["MIWaveTile"][0] // vw // 2
+
+
+def mxsRotated(kernel: Mapping, tc: str) -> bool:
+    return (tc == "MXSB" and bool(kernel.get("LDSSegmentBRotate"))) or \
+           (tc == "MXSA" and bool(kernel.get("LDSSegmentARotate")))
+
+
 def mxsbRotateMidGroup(kernel: Mapping) -> int:
     if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
         return 0
-    if list(kernel["MIWaveGroup"]) != [2, 2]:
+    from ..SolutionStructs.segment_interleave import b_rotate_mid_group
+    return b_rotate_mid_group(kernel)
+
+
+def mxsaRotateMidGroup(kernel: Mapping) -> int:
+    if not (kernel.get("LDSSegmentARotate") and kernel["ProblemType"].get("MXBlockA")):
         return 0
-    vw, wt = kernel["VectorWidthB"], kernel["MIWaveTile"][1]
-    if vw <= 0 or wt % vw != 0:
-        return 0
-    nV = wt // vw
-    return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+    from ..SolutionStructs.segment_interleave import a_rotate_mid_group
+    return a_rotate_mid_group(kernel)
+
+
+def mxsaRotateSplit(kernel: Mapping) -> bool:
+    """LDSSegmentARotate on a non-TileSpan MXSA tile (full-wave tile, or an odd vIdx count):
+    one ds_load per vIdx and two MXSA read addresses (three with an odd vIdx count),
+    mirroring mxsbRotateSplit."""
+    return (bool(kernel.get("LDSSegmentARotate")) and bool(kernel["ProblemType"].get("MXBlockA"))
+            and (kernel["MatrixInstM"] == kernel["WavefrontSize"] or mxsaRotateMidGroup(kernel) > 0))
 
 
 def mxsbRotateSplit(kernel: Mapping) -> bool:
@@ -105,6 +133,14 @@ def mxsbRotateSplit(kernel: Mapping) -> bool:
     rotation (three with an odd vIdx count, see mxsbRotateMidGroup)."""
     return (bool(kernel.get("LDSSegmentBRotate")) and bool(kernel["ProblemType"].get("MXBlockB"))
             and (kernel["MatrixInstN"] == kernel["WavefrontSize"] or mxsbRotateMidGroup(kernel) > 0))
+
+
+def mxsRotateSplit(kernel: Mapping, tc: str) -> bool:
+    return mxsaRotateSplit(kernel) if tc == "MXSA" else mxsbRotateSplit(kernel) if tc == "MXSB" else False
+
+
+def mxsRotateMidGroup(kernel: Mapping, tc: str) -> int:
+    return mxsaRotateMidGroup(kernel) if tc == "MXSA" else mxsbRotateMidGroup(kernel) if tc == "MXSB" else 0
 
 
 def mxTdmMSplitStride(mt: int, mxTile: int, numComp: int) -> int:
