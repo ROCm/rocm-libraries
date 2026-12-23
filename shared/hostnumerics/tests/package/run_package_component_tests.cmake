@@ -7,11 +7,17 @@ foreach(required_variable
         PACKAGE_SOURCE_DIR
         PACKAGE_WORK_DIR
         TEST_GENERATOR
+        TEST_WITH_BLAS
         CTEST_COMMAND)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} is required.")
     endif()
 endforeach()
+
+# Initialize fresh builds with the parent's launcher, including any arguments.
+if(TEST_CXX_COMPILER_LAUNCHER)
+    set(ENV{CMAKE_CXX_COMPILER_LAUNCHER} "${TEST_CXX_COMPILER_LAUNCHER}")
+endif()
 
 set(_generator_arguments -G "${TEST_GENERATOR}")
 if(TEST_GENERATOR_PLATFORM)
@@ -127,26 +133,18 @@ function(_install_project build_dir install_dir label)
 
 endfunction()
 
-# Configure, build, and execute one explicit package-component consumer.
-function(
-    _run_component
-    install_dir
-    case_name
-    component
-    expected_components
-)
+# Configure a fresh downstream project and run its installed-package tests.
+function(_run_consumer install_dir case_name project)
     set(_build_dir "${PACKAGE_WORK_DIR}/${case_name}")
     file(REMOVE_RECURSE "${_build_dir}")
     set(
         _configure_command
         "${CMAKE_COMMAND}"
-        -S "${PACKAGE_SOURCE_DIR}/component"
+        -S "${PACKAGE_SOURCE_DIR}/${project}"
         -B "${_build_dir}"
         ${_generator_arguments}
         ${_configure_cache_arguments}
         "-DCMAKE_PREFIX_PATH=${install_dir}"
-        "-DHostNumerics_TEST_COMPONENT=${component}"
-        "-DHostNumerics_TEST_EXPECTED_COMPONENTS=${expected_components}"
         ${ARGN}
     )
     execute_process(
@@ -166,7 +164,7 @@ function(
 
     set(
         _test_command
-        "${CTEST_COMMAND}" --test-dir "${_build_dir}" --output-on-failure
+        "${CTEST_COMMAND}" --test-dir "${_build_dir}" --output-on-failure --no-tests=error
     )
     if(TEST_CONFIG)
         list(APPEND _test_command --build-config "${TEST_CONFIG}")
@@ -229,49 +227,14 @@ function(
     endif()
 endfunction()
 
-# Configure, build, and execute the default component-less package consumer.
-function(_run_default_package install_dir case_name)
-    set(_build_dir "${PACKAGE_WORK_DIR}/${case_name}")
-    file(REMOVE_RECURSE "${_build_dir}")
-    execute_process(
-        COMMAND
-            "${CMAKE_COMMAND}"
-            -S "${PACKAGE_SOURCE_DIR}/no_components"
-            -B "${_build_dir}"
-            ${_generator_arguments}
-            ${_configure_cache_arguments}
-            "-DCMAKE_PREFIX_PATH=${install_dir}"
-        RESULT_VARIABLE _configure_result
-        OUTPUT_VARIABLE _configure_output
-        ERROR_VARIABLE _configure_error
+# Check which targets an explicit component request makes available.
+function(_run_component install_dir case_name component expected_components)
+    _run_consumer(
+        "${install_dir}" "${case_name}" component
+        "-DHostNumerics_TEST_COMPONENT=${component}"
+        "-DHostNumerics_TEST_EXPECTED_COMPONENTS=${expected_components}"
+        ${ARGN}
     )
-    if(NOT _configure_result EQUAL 0)
-        message(FATAL_ERROR
-            "${case_name} configure failed.\n"
-            "${_configure_output}\n${_configure_error}"
-        )
-    endif()
-
-    _build_project("${_build_dir}" "${case_name}")
-
-    set(
-        _test_command
-        "${CTEST_COMMAND}" --test-dir "${_build_dir}" --output-on-failure
-    )
-    if(TEST_CONFIG)
-        list(APPEND _test_command --build-config "${TEST_CONFIG}")
-    endif()
-    execute_process(
-        COMMAND ${_test_command}
-        RESULT_VARIABLE _test_result
-        OUTPUT_VARIABLE _test_output
-        ERROR_VARIABLE _test_error
-    )
-    if(NOT _test_result EQUAL 0)
-        message(FATAL_ERROR
-            "${case_name} test failed.\n${_test_output}\n${_test_error}"
-        )
-    endif()
 endfunction()
 
 file(REMOVE_RECURSE "${PACKAGE_WORK_DIR}")
@@ -298,7 +261,7 @@ _run_component(
     Operations
     "Core,Operations"
 )
-_run_default_package("${_full_install_dir}" full-default)
+_run_consumer("${_full_install_dir}" full-default no_components)
 _run_component(
     "${_full_install_dir}"
     full-amd-gpu-layout
@@ -311,7 +274,10 @@ file(
     _blas_target_files
     "${_full_install_dir}/*HostNumericsBLASTargets.cmake"
 )
-if(_blas_target_files)
+if(TEST_WITH_BLAS)
+    if(NOT _blas_target_files)
+        message(FATAL_ERROR "The BLAS build did not install the BLAS target.")
+    endif()
     list(GET _blas_target_files 0 _blas_target_file)
     file(READ "${_blas_target_file}" _blas_targets)
     if(NOT _blas_targets MATCHES "CBLAS::CBLAS")
@@ -340,6 +306,8 @@ if(_blas_target_files)
         "-DCMAKE_MODULE_PATH=${PACKAGE_SOURCE_DIR}/fake-ilp64-cblas"
         "-DCBLAS_INCLUDE_DIR=${PACKAGE_SOURCE_DIR}/fake-ilp64-cblas"
     )
+elseif(_blas_target_files)
+    message(FATAL_ERROR "The build without BLAS installed an unexpected BLAS target.")
 endif()
 
 foreach(_openmp_component Core Operations AMDGPULayout)
@@ -359,102 +327,48 @@ _expect_component_failure(
     "does not support component \"NotAComponent\""
 )
 
-# Exercise the supported add_subdirectory build from a parent project without
-# depending on any product-specific consumer.
 set(_source_build_dir "${PACKAGE_WORK_DIR}/source-producer")
-set(_source_install_dir "${PACKAGE_WORK_DIR}/source-install")
-set(
-    _source_configure_command
-    "${CMAKE_COMMAND}"
-    -S "${PACKAGE_SOURCE_DIR}/source_build"
-    -B "${_source_build_dir}"
-    ${_generator_arguments}
-    ${_configure_cache_arguments}
-    "-DHostNumerics_SOURCE_DIR=${COMPONENT_SOURCE_DIR}"
-    "-DCMAKE_MODULE_PATH=${PACKAGE_SOURCE_DIR}/aliased-blas"
-)
-# The standalone Windows lane intentionally has no BLAS provider installed.
-# Keep source Core/Operations/layout coverage there; Linux also tests the BLAS alias.
-if(WIN32)
-    list(APPEND _source_configure_command -DHostNumerics_SOURCE_BUILD_BLAS=OFF)
-endif()
-execute_process(
-    COMMAND ${_source_configure_command}
-    RESULT_VARIABLE _source_configure_result
-    OUTPUT_VARIABLE _source_configure_output
-    ERROR_VARIABLE _source_configure_error
-)
-if(NOT _source_configure_result EQUAL 0)
-    message(FATAL_ERROR
-        "Source build configure failed.\n"
-        "${_source_configure_output}\n"
-        "${_source_configure_error}"
-    )
-endif()
-_build_project(
-    "${_source_build_dir}"
-    "Source producer"
-)
-_install_project(
-    "${_source_build_dir}"
-    "${_source_install_dir}"
-    "Source producer"
-)
-file(
-    GLOB_RECURSE
-    _source_blas_target_files
-    "${_source_install_dir}/*HostNumericsBLASTargets.cmake"
-)
-if(_source_blas_target_files)
-    _run_component(
-        "${_source_install_dir}"
-        source-blas
-        BLAS
-        "Core,Operations,BLAS"
-    )
-endif()
-_run_default_package("${_source_install_dir}" source-default)
 
-# Configure a minimal producer. MX remains part of Operations; BLAS remains the
-# intentionally optional component.
-set(_minimal_build_dir "${PACKAGE_WORK_DIR}/minimal-producer")
+# Reconfigure the same embedded build for the parent's aliased BLAS provider.
+# Separate install prefixes keep exports from one configuration out of the other.
+function(_install_source_package install_dir with_blas)
+    execute_process(
+        COMMAND
+            "${CMAKE_COMMAND}"
+            -S "${PACKAGE_SOURCE_DIR}/source_build"
+            -B "${_source_build_dir}"
+            ${_generator_arguments}
+            ${_configure_cache_arguments}
+            "-DHostNumerics_SOURCE_DIR=${COMPONENT_SOURCE_DIR}"
+            "-DHOSTNUMERICS_BUILD_BLAS_BACKEND=${with_blas}"
+        RESULT_VARIABLE _result
+        OUTPUT_VARIABLE _output
+        ERROR_VARIABLE _error
+    )
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR
+            "Source build (BLAS ${with_blas}) configure failed.\n${_output}\n${_error}"
+        )
+    endif()
+    _build_project("${_source_build_dir}" "Source producer (BLAS ${with_blas})")
+    _install_project("${_source_build_dir}" "${install_dir}" "Source producer (BLAS ${with_blas})")
+endfunction()
+
 set(_minimal_install_dir "${PACKAGE_WORK_DIR}/minimal-install")
-set(
-    _minimal_configure_command
-    "${CMAKE_COMMAND}"
-    -S "${COMPONENT_SOURCE_DIR}"
-    -B "${_minimal_build_dir}"
-    ${_generator_arguments}
-    ${_configure_cache_arguments}
-    -DHOSTNUMERICS_BUILD_TESTING=OFF
-    -DHOSTNUMERICS_BUILD_PYTHON=OFF
-    -DHOSTNUMERICS_BUILD_BLAS_BACKEND=OFF
-)
-execute_process(
-    COMMAND ${_minimal_configure_command}
-    RESULT_VARIABLE _minimal_configure_result
-    OUTPUT_VARIABLE _minimal_configure_output
-    ERROR_VARIABLE _minimal_configure_error
-)
-if(NOT _minimal_configure_result EQUAL 0)
-    message(FATAL_ERROR
-        "Minimal producer configure failed.\n"
-        "${_minimal_configure_output}\n${_minimal_configure_error}"
-    )
-endif()
-
-_build_project("${_minimal_build_dir}" "Minimal HostNumerics producer")
-_install_project(
-    "${_minimal_build_dir}"
-    "${_minimal_install_dir}"
-    "Minimal HostNumerics producer"
-)
-_run_default_package("${_minimal_install_dir}" minimal-default)
+_install_source_package("${_minimal_install_dir}" OFF)
+_run_consumer("${_minimal_install_dir}" minimal-default no_components)
 _expect_component_failure(
     "${_minimal_install_dir}"
     unavailable-blas-component
     BLAS
     "component \"BLAS\" is unavailable: this installation was built without "
 )
+
+if(TEST_WITH_BLAS)
+    set(_source_install_dir "${PACKAGE_WORK_DIR}/source-install")
+    _install_source_package("${_source_install_dir}" ON)
+    _run_component("${_source_install_dir}" source-blas BLAS "Core,Operations,BLAS")
+    _run_consumer("${_source_install_dir}" source-default no_components)
+endif()
 
 message(STATUS "HostNumerics package component tests passed.")

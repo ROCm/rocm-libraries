@@ -10,9 +10,11 @@ endif()
 
 set(HOSTNUMERICS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(HOSTNUMERICS_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
-option(HostNumerics_SOURCE_BUILD_BLAS "Exercise the aliased BLAS source provider." ON)
-set(HOSTNUMERICS_BUILD_BLAS_BACKEND ${HostNumerics_SOURCE_BUILD_BLAS} CACHE BOOL "" FORCE)
-list(PREPEND CMAKE_MODULE_PATH "${HostNumerics_SOURCE_DIR}/cmake")
+if(HOSTNUMERICS_BUILD_BLAS_BACKEND)
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../aliased-blas")
+else()
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../dependency-search-traps")
+endif()
 add_subdirectory("${HostNumerics_SOURCE_DIR}" hostnumerics)
 
 foreach(required_target
@@ -26,8 +28,10 @@ foreach(required_target
     endif()
 endforeach()
 
-if(HostNumerics_SOURCE_BUILD_BLAS AND NOT TARGET roc::hostnumerics-blas)
-    message(FATAL_ERROR
-        "Source build did not define roc::hostnumerics-blas."
-    )
+if(HOSTNUMERICS_BUILD_BLAS_BACKEND)
+    if(NOT TARGET roc::hostnumerics-blas OR NOT ALIASED_BLAS_LIBRARY)
+        message(FATAL_ERROR "The source build did not use the aliased BLAS provider.")
+    endif()
+elseif(TARGET roc::hostnumerics-blas)
+    message(FATAL_ERROR "The minimal source build enabled BLAS.")
 endif()
