@@ -178,7 +178,9 @@ static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Res
             StinkyInstruction* signal = pair == pairs.end() ? owner.anchor : pair->second.first;
             StinkyInstruction* wait = pair == pairs.end() ? owner.anchor : pair->second.second;
             const BasicBlock* anchorBlock = owner.anchor->getParent();
-            if (anchorBlock == hazard.producer->getParent()) {
+            // When the covering fence runs in a later trip, the producer may issue on either side
+            // of the instance in its own trip.
+            if (anchorBlock == hazard.producer->getParent() && owner.producerToAnchorGap == 0) {
                 orderForwardInRegion(dag, hazard.producer, signal,
                                      "GIR fence cannot be pinned after its hazard producer");
                 orderForwardInRegion(dag, hazard.producer, wait,
