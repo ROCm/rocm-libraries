@@ -62,7 +62,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1, 4, 6,  2, 2]   # MT128x192 wg2x2
           - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2
           - [16, 16, 128, 1,  1, 2, 10, 2, 2]   # MT64x320  wg2x2
-        - PrefetchGlobalRead: [0, 2]
+        - PrefetchGlobalRead: [0, 1, 2]
         - PrefetchLocalRead: [0, 1]
         - DepthU: [256]
         - ScheduleIterAlg: [3]
@@ -151,7 +151,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1, 2, 2,  2, 2]   # MT64x64   wg2x2
           - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2
           - [16, 16, 128, 1,  1, 2, 10, 2, 2]   # MT64x320  wg2x2
-        - PrefetchGlobalRead: [0, 2]
+        - PrefetchGlobalRead: [0, 1, 2]
         - PrefetchLocalRead: [1]
         - DepthU: [256]
         - ScheduleIterAlg: [3]
