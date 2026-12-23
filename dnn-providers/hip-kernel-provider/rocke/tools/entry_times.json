@@ -173,7 +173,6 @@
       ],
       "Linux gfx942 run of the CI test job in emulation at 333c654c72b, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, llvm-objdump not on PATH so the HSACO-introspection tests skip; up to two timing runs ran concurrently on the two sockets; a local run, to be re-recorded from a CI log": [
         "rocke_golden_static",
-        "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_pytest",
         "rocke_library_dsa_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
@@ -181,7 +180,12 @@
         "rocke_library_sdpa_pytest"
       ],
       "Linux gfx942 run of the CI test job in emulation at 819f54909c2, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, ROCM_PATH exported as in CI so the HSACO-introspection tests run; up to two timing runs ran concurrently on the two sockets; a local run, to be re-recorded from a CI log": [
-        "rocke_library_attention_builds_pytest",
+        "rocke_library_attention_builds_pytest"
+      ],
+      "Linux gfx942 run of the CI test job in emulation at 1e773c93ca8, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, llvm-objdump not on PATH so the HSACO-introspection tests skip; up to two timing runs ran concurrently on the two sockets; a local run, to be re-recorded from a CI log": [
+        "rocke_library_attention_cpu_pytest"
+      ],
+      "Linux gfx942 run of the CI test job in emulation at 1e773c93ca8, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU, ROCM_PATH exported as in CI so the HSACO-introspection tests run; up to two timing runs ran concurrently on the two sockets; a local run, to be re-recorded from a CI log": [
         "rocke_library_mla_pytest"
       ]
     },
@@ -258,7 +262,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 96.27,
+      "rocke_library_attention_cpu_pytest": 98.44,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 11.24,
       "rocke_library_attention_pytest": 44.53,
@@ -274,7 +278,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 10.34,
       "rocke_library_gpu_pytest": 668.61,
       "rocke_library_host_pytest": 5.8,
-      "rocke_library_mla_pytest": 14.16,
+      "rocke_library_mla_pytest": 15.4,
       "rocke_library_sdpa_pytest": 37.8,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
@@ -915,7 +919,7 @@
       "rocke_library_attention_bwd_gpu_pytest": 466,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
-      "rocke_library_attention_cpu_pytest": 6756,
+      "rocke_library_attention_cpu_pytest": 6800,
       "rocke_library_attention_dense_bias_gpu_pytest": 550,
       "rocke_library_attention_gpu_pytest": 868,
       "rocke_library_attention_pytest": 1129,
@@ -931,7 +935,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 116,
       "rocke_library_gpu_pytest": 4079,
       "rocke_library_host_pytest": 62,
-      "rocke_library_mla_pytest": 290,
+      "rocke_library_mla_pytest": 294,
       "rocke_library_sdpa_pytest": 5632,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,
