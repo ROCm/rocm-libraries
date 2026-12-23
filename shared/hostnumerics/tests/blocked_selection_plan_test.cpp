@@ -1,13 +1,20 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <array>
+#include <set>
+#include <span>
+#include <vector>
+
 #include "_blocked_backend_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
-void testSmallEdgeBlock() {
+TEST(BlockedBackend, SmallEdgeBlock) {
     using namespace roc::hostnumerics;
 
     const std::array<float, 6> a{1, 4, 2, 5, 3, 6};
@@ -45,7 +52,7 @@ void testSmallEdgeBlock() {
     requireOnlySelectedOutputsStored(d, std::set<size_t>({}));
 }
 
-void testExplicitSelectionBlockPlan() {
+TEST(BlockedBackend, ExplicitSelectionBlockPlan) {
     constexpr size_t rows = 45;
     constexpr size_t reductionElements = 16;
     constexpr size_t columns = 70;
@@ -72,7 +79,7 @@ void testExplicitSelectionBlockPlan() {
     requireOnlySelectedOutputsStored(blockedOutput, selection);
 }
 
-void testStridedSelectionBlockPlan() {
+TEST(BlockedBackend, StridedSelectionBlockPlan) {
     constexpr size_t rows = 39;
     constexpr size_t reductionElements = 11;
     constexpr size_t columns = 67;
@@ -93,7 +100,7 @@ void testStridedSelectionBlockPlan() {
     requireOnlySelectedOutputsStored(blockedOutput, selection);
 }
 
-void testBlockScaledSelectionBlockPlan() {
+TEST(BlockedBackend, BlockScaledSelectionBlockPlan) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 33;

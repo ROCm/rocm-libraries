@@ -1,12 +1,138 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
+
 #include "_scalar_codec_test_support.hpp"
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::tensorRaw;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace scalar_codec_test {
+namespace {
+using namespace roc::hostnumerics;
+
+uint16_t bytesToUint16(std::span<const std::byte> bytes) {
+    return static_cast<uint16_t>(std::to_integer<uint8_t>(bytes[0])) |
+           static_cast<uint16_t>(std::to_integer<uint8_t>(bytes[1])) << 8;
+}
+
+Tensor tensorFromRaw(ScalarType type, uint32_t raw) {
+    const size_t bytes = (scalarTypeInfo(type).storageBits + 7) / 8;
+    std::vector<std::byte> storage(bytes);
+    for (size_t index = 0; index < bytes; ++index)
+        storage[index] = static_cast<std::byte>((raw >> (index * 8)) & 0xffU);
+    return Tensor::takeOwnershipOfEncodedBackingStorage(
+        type, Layout::contiguousLastDimensionFastest(Shape{1}), std::move(storage));
+}
+
+uint32_t encodeRaw(ScalarType type, float value) {
+    Tensor tensor(type, Shape{1});
+    tensor.storeFrom({0}, value, truncateAndWrap);
+    return tensorRaw(tensor);
+}
+
+struct ExpectedBinaryFormat {
+    uint8_t exponentBits;
+    uint8_t mantissaBits;
+    int exponentBias;
+    uint8_t totalBits;
+    bool hasSign;
+};
+
+// Keep the test oracle independent of the production tag traits so adding a format requires an
+// explicit expectation rather than copying the implementation's metadata path.
+ExpectedBinaryFormat expectedFormat(ScalarType type) {
+    switch (type) {
+        case ScalarType::Float4E2M1:
+            return {2, 1, 1, 4, true};
+        case ScalarType::Float6E2M3:
+            return {2, 3, 1, 6, true};
+        case ScalarType::Float6E3M2:
+            return {3, 2, 3, 6, true};
+        case ScalarType::Float8E4M3:
+            return {4, 3, 7, 8, true};
+        case ScalarType::Float8E5M2:
+            return {5, 2, 15, 8, true};
+        case ScalarType::Float8E4M3Fnuz:
+            return {4, 3, 8, 8, true};
+        case ScalarType::Float8E5M2Fnuz:
+            return {5, 2, 16, 8, true};
+        case ScalarType::E5M3:
+            return {5, 3, 15, 8, false};
+        case ScalarType::E4M3:
+            return {4, 3, 7, 7, false};
+        default:
+            throw std::runtime_error("No expected binary format.");
+    }
+}
+
+// This is likewise an independent encoding oracle; replacing it with visitScalarType would make
+// exhaustive tests agree with the implementation by construction.
+bool expectedNaN(ScalarType type, uint32_t raw) {
+    switch (type) {
+        case ScalarType::Float8E4M3:
+            return (raw & 0x7fU) == 0x7fU;
+        case ScalarType::Float8E5M2:
+            return (raw & 0x7fU) > 0x7cU;
+        case ScalarType::Float8E4M3Fnuz:
+        case ScalarType::Float8E5M2Fnuz:
+            return raw == 0x80U;
+        case ScalarType::E5M3:
+        case ScalarType::E8M0:
+        case ScalarType::E8M0Zero:
+            return raw == 0xffU;
+        case ScalarType::E4M3:
+            return (raw & 0x7fU) == 0x7fU;
+        default:
+            return false;
+    }
+}
+
+bool expectedInfinity(ScalarType type, uint32_t raw) {
+    return type == ScalarType::Float8E5M2 && (raw & 0x7fU) == 0x7cU;
+}
+
+float expectedBinaryDecode(ScalarType type, uint32_t raw) {
+    if (expectedNaN(type, raw)) return std::numeric_limits<float>::quiet_NaN();
+
+    const auto format = expectedFormat(type);
+    const uint32_t signMask = format.hasSign ? 1U << (format.totalBits - 1U) : 0U;
+    const bool negative = format.hasSign && (raw & signMask) != 0;
+    if (expectedInfinity(type, raw))
+        return negative ? -std::numeric_limits<float>::infinity()
+                        : std::numeric_limits<float>::infinity();
+
+    const uint32_t payloadMask = (1U << format.totalBits) - 1U;
+    const uint32_t magnitude = format.hasSign ? raw & (signMask - 1U) : raw & payloadMask;
+    const uint32_t exponentMask = (1U << format.exponentBits) - 1U;
+    const uint32_t mantissaMask = (1U << format.mantissaBits) - 1U;
+    const uint32_t exponent = (magnitude >> format.mantissaBits) & exponentMask;
+    const uint32_t mantissa = magnitude & mantissaMask;
+    const float fraction =
+        static_cast<float>(mantissa) / static_cast<float>(1U << format.mantissaBits);
+    const float positive =
+        exponent == 0
+            ? std::ldexp(fraction, 1 - format.exponentBias)
+            : std::ldexp(1.0f + fraction, static_cast<int>(exponent) - format.exponentBias);
+    return negative ? -positive : positive;
+}
+
 void testExhaustiveBinaryFormat(ScalarType type) {
     const uint32_t count = 1U << scalarTypeInfo(type).storageBits;
     for (uint32_t raw = 0; raw < count; ++raw) {
@@ -60,7 +186,7 @@ void testEveryBinaryFormatRoundingBoundary(ScalarType type, uint32_t maximumPosi
     }
 }
 
-void testScalarEncodings() {
+TEST(ScalarCodecs, ScalarEncodings) {
     using namespace roc::hostnumerics;
     const int64_t exactInteger = 9'007'199'254'740'993;
     const Tensor integerScalar(exactInteger);
@@ -290,4 +416,25 @@ void testScalarEncodings() {
                 encodeRaw(ScalarType::E8M0Zero, std::numeric_limits<float>::infinity()) == 255,
             "E8M0Zero exponent-field encoding mismatch.");
 }
-}  // namespace scalar_codec_test
+
+// Tensor element stores forward the floating source precision to the codec.
+TEST(ScalarCodecs, DirectDoubleAndExplicitFloatIntermediate) {
+    using namespace roc::hostnumerics;
+    ScalarConversionOptions options{
+        IntegerRounding::NearestEven,    IntegerOverflow::Saturate,
+        FloatingRounding::NearestEven,   FloatingSourcePrecision::Direct,
+        FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+    const auto encode = [&](ScalarType type, double value) {
+        Tensor result(type, Shape{1});
+        result.storeFrom({0}, value, options);
+        return result.loadAs<double>({0}, truncateAndWrap);
+    };
+    EXPECT_EQ(encode(ScalarType::BFloat16, 1.0 + 0x1p-8 + 0x1p-30), 1.0 + 0x1p-7);
+    options.floatingSourcePrecision = FloatingSourcePrecision::Float32;
+    EXPECT_EQ(encode(ScalarType::BFloat16, 1.0 + 0x1p-8 + 0x1p-30), 1.0);
+    options.floatingSourcePrecision = FloatingSourcePrecision::Direct;
+    EXPECT_EQ(encode(ScalarType::Float16, 1.0 + 0x1p-11 + 0x1p-30), 1.0 + 0x1p-10);
+    EXPECT_EQ(encode(ScalarType::Float8E4M3, 1.0 + 0x1p-4 + 0x1p-30), 1.125);
+    EXPECT_EQ(encode(ScalarType::E8M0, 1.5 - 0x1p-30), 1.0);
+}
+}  // namespace

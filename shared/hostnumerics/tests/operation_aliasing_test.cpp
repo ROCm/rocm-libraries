@@ -1,13 +1,42 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <span>
+#include <vector>
+
+#include <roc/hostnumerics/epilogue.hpp>
+#include <roc/hostnumerics/reduction.hpp>
+#include <roc/hostnumerics/tensor_operations.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testReferenceOperationAliasing() {
+namespace {
+std::vector<std::byte> copyRawEncodedBackingStorage(const roc::hostnumerics::Tensor& tensor) {
+    const std::span<const std::byte> storage = tensor.rawEncodedBackingStorage();
+    return {storage.begin(), storage.end()};
+}
+
+void requireRawEncodedBackingStorageEquals(const roc::hostnumerics::Tensor& tensor,
+                                           std::span<const std::byte> expected,
+                                           const char* message) {
+    const std::span<const std::byte> actual = tensor.rawEncodedBackingStorage();
+    require(actual.size() == expected.size() &&
+                std::equal(actual.begin(), actual.end(), expected.begin()),
+            message);
+}
+}  // namespace
+
+TEST(Operations, ReferenceOperationAliasing) {
     using namespace roc::hostnumerics;
 
     Tensor arithmeticInPlace =
@@ -131,5 +160,3 @@ void testReferenceOperationAliasing() {
         overlappingEpilogueOutputs, overlappingEpilogueOutputsBefore,
         "Reference epilogue modified result storage before rejecting overlapping outputs.");
 }
-
-}  // namespace hostnumerics_test

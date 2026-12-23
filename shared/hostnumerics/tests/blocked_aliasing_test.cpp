@@ -1,10 +1,15 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <vector>
+
 #include "_blocked_backend_test_support.hpp"
 
 namespace blocked_backend_test {
-void testOverlappingOutputIsRejectedAcrossBackends() {
+TEST(BlockedBackend, OverlappingOutputIsRejectedAcrossBackends) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 33;
@@ -25,7 +30,7 @@ void testOverlappingOutputIsRejectedAcrossBackends() {
             "Automatic GEMM accepted overlapping destination elements.");
 }
 
-void testOutputCannotAliasInputs() {
+TEST(BlockedBackend, OutputCannotAliasInputs) {
     using namespace roc::hostnumerics;
 
     constexpr size_t extent = 2;

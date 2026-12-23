@@ -1,13 +1,29 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <span>
+#include <stdexcept>
+#include <variant>
+#include <vector>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/epilogue.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testReferenceEpilogue() {
+TEST(Operations, ReferenceEpilogue) {
     using namespace roc::hostnumerics;
 
     const Tensor ordinary(ScalarType::Float32, Shape{1, 1});
@@ -293,5 +309,3 @@ void testReferenceEpilogue() {
                 accumulatedAmax.loadAs<float>({0}, truncateAndWrap) == 100,
             "Explicit reference epilogue did not preserve unselected or accumulated state.");
 }
-
-}  // namespace hostnumerics_test

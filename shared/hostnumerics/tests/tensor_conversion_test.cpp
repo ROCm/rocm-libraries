@@ -1,17 +1,26 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
-#include "_tensor_core_test_support.hpp"
+#include <roc/hostnumerics/tensor.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace tensor_core_test {
 namespace {
 template <typename... Args>
 concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, Args... args) {
@@ -19,7 +28,7 @@ concept CanCopyConvertedTo = requires(const roc::hostnumerics::Tensor& tensor, A
 };
 }  // namespace
 
-void testTensorConversions() {
+TEST(TensorCore, TensorConversions) {
     using namespace roc::hostnumerics;
     static_assert(!CanCopyConvertedTo<ScalarType>);
     static_assert(!CanCopyConvertedTo<ScalarType, Layout>);
@@ -271,4 +280,3 @@ TEST(TensorCore, TensorWritesCheckTheConversionValueDomain) {
                  std::runtime_error);
     EXPECT_EQ(destination.loadAs<float>({0}, saturate), 7.0f);
 }
-}  // namespace tensor_core_test

@@ -1,16 +1,24 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <string>
-#include <utility>
+#include <gtest/gtest.h>
 
-#include "_scalar_codec_test_support.hpp"
+#include <cstddef>
+#include <stdexcept>
+#include <type_traits>
+
+#include <roc/hostnumerics/tensor.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireThrows;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace scalar_codec_test {
-void testScalarTypeInfoContract() {
+namespace {
+using namespace roc::hostnumerics;
+
+TEST(ScalarCodecs, ScalarTypeInfoContract) {
     require(scalarTypeCount == scalarTypeInfos.size(),
             "Scalar type count and metadata table size differ.");
     for (size_t index = 0; index < scalarTypeCount; ++index) {
@@ -104,5 +112,4 @@ void testScalarTypeInfoContract() {
             "Uninitialized tensor allocation accepted an invalid scalar type.");
     }
 }
-
-}  // namespace scalar_codec_test
+}  // namespace

@@ -1,13 +1,27 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <array>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <span>
+#include <stdexcept>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/tensor_operations.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testTensorOperations() {
+TEST(Operations, TensorOperations) {
     using namespace roc::hostnumerics;
 
     const Shape shape{2, 2, 2};
@@ -218,5 +232,3 @@ void testTensorOperations() {
                 compare(clippedOutput, expectedClip, {}).passed(),
             "Named activation operations differ from the expected values.");
 }
-
-}  // namespace hostnumerics_test

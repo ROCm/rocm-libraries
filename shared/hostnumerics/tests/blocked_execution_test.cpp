@@ -1,13 +1,18 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <set>
+#include <vector>
+
 #include "_blocked_backend_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
-void testFullSelection() {
+TEST(BlockedBackend, FullSelection) {
     constexpr size_t rows = 35;
     constexpr size_t reductionElements = 17;
     constexpr size_t columns = 34;
@@ -25,7 +30,7 @@ void testFullSelection() {
         "Full blocked selection did not preserve complete-output accounting.");
 }
 
-void testAutomaticSelectionUsesBlockedBackend() {
+TEST(BlockedBackend, AutomaticSelectionUsesBlockedBackend) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 32;
@@ -57,7 +62,7 @@ void testAutomaticSelectionUsesBlockedBackend() {
     requireOnlySelectedOutputsStored(output, std::set<size_t>{0});
 }
 
-void testParallelFullSelection() {
+TEST(BlockedBackend, ParallelFullSelection) {
     constexpr size_t rows = 128;
     constexpr size_t reductionElements = 128;
     constexpr size_t columns = 128;

@@ -1,10 +1,22 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "_tensor_core_test_support.hpp"
+#include <gtest/gtest.h>
 
-namespace tensor_core_test {
-void testLayoutBasics() {
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
+
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
+
+TEST(TensorCore, LayoutBasics) {
     using namespace roc::hostnumerics;
     const Shape shape{2, 3};
     const Layout rowMajor = Layout::contiguousLastDimensionFastest(shape);
@@ -77,4 +89,3 @@ void testLayoutBasics() {
             "Packed tensor storage accepted a bit-count multiplication overflow.");
     }
 }
-}  // namespace tensor_core_test

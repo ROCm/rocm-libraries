@@ -1,12 +1,24 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstring>
+#include <limits>
+#include <span>
+#include <stdexcept>
 #include <vector>
 
-#include "hostnumerics_test_support.hpp"
+#include <roc/hostnumerics/comparison.hpp>
 
-namespace hostnumerics_test {
-void testComparisonMetrics() {
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::require;
+
+TEST(Operations, ComparisonMetrics) {
     using namespace roc::hostnumerics;
 
     const std::array<double, 3> expected{3.0, 4.0, 0.0};
@@ -398,4 +410,3 @@ void testComparisonMetrics() {
     require(rejectedOversizedSentinelAllocation,
             "Sentinel check accepted an allocation larger than its storage.");
 }
-}  // namespace hostnumerics_test

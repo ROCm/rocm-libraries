@@ -1,13 +1,28 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/structured_sparsity.hpp>
+#include <roc/hostnumerics/two_of_four_metadata.hpp>
+
 #include "test_support.hpp"
 
+using roc::hostnumerics::test::require;
+using roc::hostnumerics::test::requireError;
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace hostnumerics_test {
-void testStructuredSparsity() {
+TEST(Operations, StructuredSparsity) {
     using namespace roc::hostnumerics;
 
     for (ScalarType type :
@@ -279,5 +294,3 @@ void testStructuredSparsity() {
                 compare(independentCompressedA, independentCompressedB, {}).passed(),
             "Structured sparsity was nondeterministic for overlapping nonzero strides.");
 }
-
-}  // namespace hostnumerics_test

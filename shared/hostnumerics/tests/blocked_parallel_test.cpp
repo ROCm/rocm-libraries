@@ -1,6 +1,11 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <vector>
+
 #include <roc/hostnumerics/sampling.hpp>
 
 #include "_blocked_backend_test_support.hpp"
@@ -9,7 +14,7 @@
 using roc::hostnumerics::test::truncateAndWrap;
 
 namespace blocked_backend_test {
-void testParallelSparseSelection() {
+TEST(BlockedBackend, ParallelSparseSelection) {
     using namespace roc::hostnumerics;
 
     constexpr size_t rows = 64;

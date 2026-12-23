@@ -40,7 +40,7 @@ void requireEqualStorage(const Tensor& first, const Tensor& second, const std::s
     require(hasEqualStorage(first, second), message);
 }
 
-void testValueSemanticsAndExamples() {
+TEST(GenerationRecipe, ValueSemanticsAndExamples) {
     static_assert(std::is_copy_constructible_v<GenerationRecipe>);
     static_assert(std::is_copy_assignable_v<GenerationRecipe>);
     static_assert(std::is_move_constructible_v<GenerationRecipe>);
@@ -131,7 +131,7 @@ void testValueSemanticsAndExamples() {
     }
 }
 
-void testUnsignedFloatingPointRecipes() {
+TEST(GenerationRecipe, UnsignedFloatingPointRecipes) {
     const std::array recipes{
         GenerationRecipe::realOnly(GenerationRecipe::choice({.values = {1.0, 2.0, 4.0}}), 19,
                                    LastDimensionFastest{}),
@@ -171,7 +171,7 @@ void testUnsignedFloatingPointRecipes() {
             "E8M0Zero generation changed its exponent-extraction conversion.");
 }
 
-void testSeedAndComplexPolicies() {
+TEST(GenerationRecipe, SeedAndComplexPolicies) {
     constexpr uint64_t seed = 37;
     constexpr UniformIntegerGenerationParameters parameters{.lower = -100, .upper = 100};
     const GenerationRecipe::Component component = GenerationRecipe::uniformInteger(parameters);
@@ -230,7 +230,7 @@ void testSeedAndComplexPolicies() {
     }
 }
 
-void testValidationFailures() {
+TEST(GenerationRecipe, ValidationFailures) {
     requireThrows<std::runtime_error>([] { (void)GenerationRecipe::choice({}); },
                                       "An empty candidate set was accepted.");
     requireThrows<std::runtime_error>(
@@ -354,7 +354,7 @@ struct BothCallableSignatures {
     }
 };
 
-void testCallableOverload() {
+TEST(GenerationRecipe, CallableOverload) {
     Tensor destination(ScalarType::Int32, Shape{2, 3});
     generate(destination, BothCallableSignatures{}, truncateAndWrap);
     for (size_t first = 0; first < 2; ++first) {
@@ -366,18 +366,6 @@ void testCallableOverload() {
     }
 }
 }  // namespace
-
-TEST(GenerationRecipe, ValueSemanticsAndExamples) {
-    testValueSemanticsAndExamples();
-}
-
-TEST(GenerationRecipe, UnsignedFloatingPointRecipes) {
-    testUnsignedFloatingPointRecipes();
-}
-
-TEST(GenerationRecipe, SeedAndComplexPolicies) {
-    testSeedAndComplexPolicies();
-}
 
 TEST(GenerationRecipe, PointwiseCartesianSampleUsesTheRecipeOffsetAndViewStrides) {
     using namespace roc::hostnumerics;
@@ -583,14 +571,6 @@ TEST(GenerationRecipe, CoordinateIndicesAndAffineRemaindersKeepTheirIntegerPreci
             EXPECT_TRUE(hasEqualStorage(reference, pointwise));
         }
     }
-}
-
-TEST(GenerationRecipe, ValidationFailures) {
-    testValidationFailures();
-}
-
-TEST(GenerationRecipe, CallableOverload) {
-    testCallableOverload();
 }
 
 TEST(GenerationRecipe, FairBinomialAndSampleOffset) {

@@ -1,10 +1,24 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "hostnumerics_test_support.hpp"
+#include <gtest/gtest.h>
 
-namespace hostnumerics_test {
-void testStridedAndOffsetViews() {
+#include <array>
+#include <cstddef>
+#include <cstring>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/gemm.hpp>
+#include <roc/hostnumerics/tensor_operations.hpp>
+
+#include "test_support.hpp"
+
+using roc::hostnumerics::test::require;
+
+TEST(Operations, StridedAndOffsetViews) {
     using namespace roc::hostnumerics;
 
     // Logical A and B are the same matrices as testReferenceGemm, but both
@@ -55,5 +69,3 @@ void testStridedAndOffsetViews() {
     require(storageValue(0) == -99 && storageValue(3) == -99 && storageValue(11) == -99,
             "Strided GEMM modified padding.");
 }
-
-}  // namespace hostnumerics_test
