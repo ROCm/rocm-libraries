@@ -185,16 +185,9 @@ if(WIN32 AND CREATE_TEST_APP_LOCAL_DEPLOY)
     endif()
 endif()
 
-# amd-smi samples the GPU clocks during the timing loops (HIPTENSOR_BENCH_FREQ). It is optional:
-# without it the clock columns are not reported.
-if(NOT WIN32)
-    find_package(amd_smi CONFIG QUIET)
-endif()
+# amd-smi (found in the top-level CMakeLists.txt) samples the GPU clocks during the timing loops
 if(amd_smi_FOUND)
     set(HIPTENSOR_TEST_AMD_SMI amd_smi)
-    rocm_package_add_dependencies("amd-smi-lib" COMPONENT tests)
-else()
-    message(STATUS "amd_smi not found: the hipTensor test clients will not report GPU clocks")
 endif()
 
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp

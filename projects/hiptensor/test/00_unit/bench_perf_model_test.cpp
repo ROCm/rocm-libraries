@@ -30,6 +30,7 @@
 #include <gtest/gtest.h>
 
 #include "01_contraction/contraction_perf_model.hpp"
+#include "frequency_monitor.hpp"
 #include "hiptensor_bench_utils.hpp"
 
 using hiptensor::test::classifyContraction;
@@ -191,9 +192,17 @@ TEST(BenchColumns, HeaderAndSkippedRowHaveTheSameWidth)
     hiptensor::test::printBenchColumnsSkipped(skipped);
     hiptensor::test::printBenchColumns(row, hiptensor::test::BenchReport{});
 
-    // 11 columns, plus the clock columns when HIPTENSOR_BENCH_FREQ(_ALL) is set
+    // 11 columns, plus the clock columns when HIPTENSOR_BENCH_FREQ(_ALL) is set: the engine
+    // clocks of the slowest XCD (or of every XCD), then the memory clocks, each averaged and
+    // median
+    auto&     monitor = getFrequencyMonitor();
+    ptrdiff_t columns = 11;
+    if(monitor.enabled())
+    {
+        columns += (monitor.detailedReport() ? 2 * monitor.xcdCount() : 2) + 2;
+    }
     auto commas = [](std::string const& s) { return std::count(s.begin(), s.end(), ','); };
-    EXPECT_GE(commas(header.str()), 11);
+    EXPECT_EQ(commas(header.str()), columns);
     EXPECT_EQ(commas(skipped.str()), commas(header.str()));
     EXPECT_EQ(commas(row.str()), commas(header.str()));
 }
