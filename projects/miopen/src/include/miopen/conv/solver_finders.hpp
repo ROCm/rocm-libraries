@@ -34,7 +34,9 @@
 #include <miopen/search_options.hpp>
 #include <miopen/solver_id.hpp>
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -201,6 +203,16 @@ MIOPEN_INTERNALS_EXPORT bool IsEnoughWorkspace(std::string_view where,
 /// the device clock is unavailable or no tap reads inside the input.
 MIOPEN_INTERNALS_EXPORT float NaiveTimeFloorMs(const Handle& handle,
                                                const ProblemDescription& problem);
+
+/// Run a solver invoker up to \p max_runs times (including warmup) until cumulative kernel time
+/// reaches \p max_total_ms, returning the per-run elapsed time (outlier-filtered mean of non-warmup
+/// samples, or the warmup time if only the warmup ran).
+MIOPEN_INTERNALS_EXPORT float TimeInvokerRuns(const std::function<float()>& run_and_get_time_ms,
+                                              std::vector<float>& samples,
+                                              std::optional<float> warmup_elapsed_ms = std::nullopt,
+                                              const std::function<bool(float)>& should_skip = {},
+                                              float max_total_ms = 5000.0f,
+                                              int max_runs       = 8);
 
 struct ConvFindParameters : PrimitiveFindParameters
 {
