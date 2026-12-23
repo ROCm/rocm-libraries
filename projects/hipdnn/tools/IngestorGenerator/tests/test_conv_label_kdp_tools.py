@@ -903,3 +903,22 @@ def _same_tuple(bundle, a, b):
     ued = json.loads((bundle / f"{bundle.name}.ued.json").read_text())["knobs"]
     names = [*ued, *common.CAPS]
     return all(a["metadata"].get(n) == b["metadata"].get(n) for n in names)
+
+
+@pytest.mark.parametrize("tag", ["Ig", "a_b", "x.y", "sk", ""])
+def test_implicit_refuses_a_bad_tag_before_writing(rocke, tmp_path, capsys, tag):
+    bundle = _bundle(_DGRAD, tmp_path)
+    label = _labels("dgrad_ig_fp16.txt")[0]
+    with pytest.raises(SystemExit):
+        _implicit(bundle, tmp_path, "dgrad", [label], "--tag", tag)
+    assert "--tag" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_implicit_refuses_an_ordinal_base_for_wgrad(rocke, tmp_path, capsys):
+    bundle = _bundle(_DGRAD, tmp_path)
+    label = _labels("dgrad_ig_fp16.txt")[0]
+    with pytest.raises(SystemExit):
+        _implicit(bundle, tmp_path, "wgrad", [label], "--ordinal-base", "5")
+    assert "--ordinal-base" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
