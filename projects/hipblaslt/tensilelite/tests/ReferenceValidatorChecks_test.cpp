@@ -11,6 +11,7 @@
 #include "ClientProblemFactory.hpp"
 #include "DataInitialization.hpp"
 #include "DeviceContext.hpp"
+#include "DeviceTestUtils.hpp"
 #include "ProgramOptions.hpp"
 #include "ReferenceValidator.hpp"
 #include "ResultReporter.hpp"
@@ -148,12 +149,6 @@ namespace
             tensors.push_back(name);
         }
     };
-
-    bool haveDevice()
-    {
-        int n = 0;
-        return hipGetDeviceCount(&n) == hipSuccess && n > 0;
-    }
 
     // Captures what f prints to stdout, restoring stdout if f throws.
     template <typename F>
@@ -422,8 +417,7 @@ namespace
     protected:
         void SetUp() override
         {
-            if(!haveDevice())
-                GTEST_SKIP() << "needs a device";
+            SKIP_IF_NO_DEVICE();
         }
     };
 }

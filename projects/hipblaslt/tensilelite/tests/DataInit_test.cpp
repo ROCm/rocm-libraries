@@ -1222,9 +1222,7 @@ namespace
 TEST(DataInitializationReferenceInputs, SharesOnlyUnguardedStridedHostOperands)
 {
     using namespace TensileLite::Client;
-    int devices = 0;
-    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
-        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+    SKIP_IF_NO_DEVICE();
 
     for(auto bounds : {BoundsCheckMode::Disable, BoundsCheckMode::NaN})
     {
@@ -1264,9 +1262,7 @@ TEST(DataInitializationReferenceInputs, SharesOnlyUnguardedStridedHostOperands)
 
 TEST(DataInitializationGroupedInputs, RepeatedPreparationReturnsOneExtentPerTensor)
 {
-    int devices = 0;
-    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
-        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+    SKIP_IF_NO_DEVICE();
     auto args = makeFloatUploadArgs();
     setOption(args, "grouped-gemm", true);
     TensileLite::Client::ClientProblemFactory factory(args);
@@ -1574,9 +1570,7 @@ protected:
         if(DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f
            || DataTypeInfo::Get(rocisa::DataType::Float6).elementSize != 0.75f)
             GTEST_SKIP() << "requires packed FP4 and FP6 storage";
-        int devices = 0;
-        if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
-            GTEST_SKIP() << "No HIP device";
+        SKIP_IF_NO_DEVICE();
     }
 };
 
@@ -2216,9 +2210,7 @@ namespace
 // same problem must take the fast path (no slow-path timer recorded).
 TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
@@ -2265,9 +2257,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 // The MX scale bytes must also differ between the two problems.
 TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     // Two problems with different geometry so their MX scales differ.
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 128, 1, 512}});
@@ -2373,9 +2363,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
 // the actual scale bytes after each format transition and cache hit.
 TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
@@ -2544,9 +2532,7 @@ TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
 // useGfx1250ScaleDescriptors + useGfx1250ScaleLayout, no gfx1250 kernel).
 TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     // K=161 crosses a 128-element MX block boundary (ceil(161/32)=6 K blocks,
     // grouped into ceil(6, 128/32)=2 groups of 4, the second group partial).
@@ -2640,9 +2626,7 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
 // rotation validated cache-hit path.
 TEST(DataInitializationMXFastPath, ValidatedCacheHitRestoresD)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMXLaunchArgs({{64, 48, 1, 128}});
     setOption(args, "num-elements-to-validate", -1);
@@ -2708,9 +2692,7 @@ TEST(DataInitializationMXFastPath, ValidatedCacheHitRestoresD)
 // before a cache hit exercises the fast path's conditional memset.
 TEST(DataInitializationMXFastPath, SynchronizerResetOnCacheHit)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "num-elements-to-validate", 0);
@@ -3203,9 +3185,7 @@ TEST(DataInitializationMXKAlongColumns, Gfx1250UploadGroupsKBlocksWithFreeTiles)
 
 TEST(DataInitializationBoundsCheck, PackedMxOperandsPreserveHostDataAndFloatOutputGuards)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+    SKIP_IF_NO_DEVICE();
 
     using Tensor = ContractionProblemGemm::TENSOR;
     for(auto type : {rocisa::DataType::Float4, rocisa::DataType::Float6, rocisa::DataType::BFloat6})
@@ -3264,9 +3244,7 @@ TEST(DataInitializationBoundsCheck, PackedRowsSharePartialBytesWithInputGuards)
     if(DataTypeInfo::Get(rocisa::DataType::Float4).elementSize != 0.5f
        || DataTypeInfo::Get(rocisa::DataType::Float6).elementSize != 0.75f)
         GTEST_SKIP() << "requires packed FP4 and FP6 storage";
-    int devices = 0;
-    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
-        GTEST_SKIP() << "DataInitialization allocates HIP buffers";
+    SKIP_IF_NO_DEVICE();
 
     for(auto type : {rocisa::DataType::Float4, rocisa::DataType::Float6, rocisa::DataType::BFloat6})
     {
@@ -3358,6 +3336,7 @@ INSTANTIATE_TEST_SUITE_P(GeneratorModes, DataInitializationCanonicalEpoch, ::tes
 
 TEST(DataInitializationMXReuse, SolutionRefreshPreservesGuardedReferenceInputs)
 {
+    SKIP_IF_NO_DEVICE();
     using Tensor = ContractionProblemGemm::TENSOR;
     auto args    = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "bounds-check", TensileLite::Client::BoundsCheckMode::NaN);
@@ -3637,6 +3616,7 @@ namespace
 // swizzled layout and uploads it (a second call reuses the cached staging).
 TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
 {
+    SKIP_IF_NO_DEVICE();
     using TensileLite::Client::detail::stageSwizzledTensor;
     using TensileLite::Client::detail::swizzleStageGeometry;
 
@@ -4304,9 +4284,7 @@ TEST(SwizzledStaging, RejectsAnUnpackedSubByteLeadingDimension)
 // tensor A geometry with regenerated source data.
 TEST(DataInitializationSwizzleFastPath, GeometryRevisitWithRegeneratedDataNonMX)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeSwizzleTestArgs({{256, 128, 1, 256}, {384, 128, 1, 256}, {256, 192, 1, 256}},
                                      /*swizzleA=*/true, /*swizzleB=*/false);
@@ -4349,9 +4327,7 @@ TEST(DataInitializationSwizzleFastPath, MultiInstanceSameGeometryDifferentDataNo
     using TensileLite::Client::detail::swizzleStageGeometry;
     using Tensor = ContractionProblemGemm::TENSOR;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     const bool padTo64 = true;
 
@@ -4433,9 +4409,7 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
     using TensileLite::Client::detail::swizzleStageGeometry;
     using TensileLite::Client::detail::swizzledKPadsTo64Bytes;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(0);
     setOption(args, "type", rocisa::DataType::Float4);
@@ -4520,9 +4494,7 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
 // Mode-1 rotation with output validation: D in slot 1 must be restored.
 TEST(DataInitializationFastPath, RotationMode1OutputResetWithValidationNonMX)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(0);
     for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
@@ -4563,9 +4535,7 @@ TEST(DataInitializationFastPath, RotationMode1OutputResetWithValidationNonMX)
 
 TEST(DataInitializationFastPath, RotationMode1FastPathWithoutValidationNonMX)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(0);
     for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
@@ -4593,9 +4563,7 @@ TEST(DataInitializationFastPath, RotationMode1FastPathWithoutValidationNonMX)
 
 TEST(DataInitializationFastPath, RotationMode1SingleSlotFastPathWithValidationNonMX)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     auto args = makeMinimalClientArgs(0);
     for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
@@ -4640,9 +4608,7 @@ TEST(DataInitializationFastPath, RotationMode1SingleSlotFastPathWithValidationNo
 // the rotation guard should NOT force the slow path.
 TEST(DataInitializationFastPath, RotationMode1MultiSlotPoolCappedToOneActiveLaunchNonMX)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     // Large rotating buffer so the pool allocates multiple slots for this problem size.
     auto args = makeMinimalClientArgs(0);
@@ -4683,9 +4649,7 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndBNonMX)
     using TensileLite::Client::detail::stageSwizzledTensor;
     using TensileLite::Client::detail::swizzleStageGeometry;
 
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     const bool padTo64Bytes = true;
 
@@ -4754,9 +4718,7 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndBNonMX)
 // reuse and is correctly invalidated across problems.
 TEST(DataInitializationSwizzleFastPath, StagingCacheReusesWithinProblemAndInvalidatesAcross)
 {
-    int deviceCount = 0;
-    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
-        GTEST_SKIP() << "No HIP device";
+    SKIP_IF_NO_DEVICE();
 
     // Two problems with different A geometry (different M) but same swizzle config.
     // init-c=SerialDim0 forces data regeneration between problems.
@@ -4870,6 +4832,7 @@ TEST(TensileMxGenerationTranslation, RejectsUnsupportedTypesAndModes)
 
 TEST(DataInitializationFreivalds, RestoresOutputAndChecksRequestedGuards)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     class Reporter : public ResultReporter
     {
@@ -5159,6 +5122,7 @@ TEST(TensileMxGenerationTranslation, IndependentDataMatchesOrdinaryInitializatio
 
 TEST(TensileMxGenerationTranslation, NonMxSwitchUsesCoordinatedBytesForBothOperands)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     using namespace roc::hostnumerics;
     for(auto type : {rocisa::DataType::Float8, rocisa::DataType::BFloat8})
@@ -5218,6 +5182,7 @@ TEST(TensileMxGenerationTranslation, NonMxSwitchUsesCoordinatedBytesForBothOpera
 // logical region and zeros the remaining bytes in the padded destination.
 TEST(TensileMxGenerationTranslation, FreeTileScalesAreTiledAndVaried)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     using namespace roc::hostnumerics;
     constexpr int  mxBlock     = 32;
@@ -5302,6 +5267,7 @@ TEST(TensileMxGenerationTranslation, FreeTileScalesAreTiledAndVaried)
 
 TEST(TensileMxGenerationTranslation, IndependentSwitchPreservesDataScalePatternsAndPadding)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     using namespace roc::hostnumerics;
     for(auto type : {rocisa::DataType::Float8, rocisa::DataType::BFloat8, rocisa::DataType::Float4})
@@ -5422,6 +5388,7 @@ TEST(TensileMafInitialization, LogicalBroadcastAndMxTailScales)
 
 TEST(TensileMafInitialization, NonMxGeneratorSwitchUsesNormalForBothOperands)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     using namespace roc::hostnumerics;
     for(auto type : {rocisa::DataType::Float8, rocisa::DataType::BFloat8})
@@ -5470,6 +5437,7 @@ TEST(TensileMafInitialization, NonMxGeneratorSwitchUsesNormalForBothOperands)
 
 TEST(TensileMafInitialization, ForcedGeneratorKeepsMafOnOnePointerArrayOperand)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     constexpr size_t batchStride = (size_t{1} << 24) + 3;
     for(size_t stride : {size_t{0}, batchStride})
