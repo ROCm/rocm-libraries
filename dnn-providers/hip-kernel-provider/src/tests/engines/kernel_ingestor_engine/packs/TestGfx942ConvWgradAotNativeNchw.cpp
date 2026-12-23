@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -159,10 +160,12 @@ std::vector<int64_t> nhwcStrides(const std::array<int64_t, 4>& d)
 }
 
 /// @p shape as a graph whose dY (uid 1), X (uid 2), dW (uid 3) are packed NCHW (dW KCYX)
-/// where @p layouts says so, NHWC elsewhere, all of @p dtype.
+/// where @p layouts says so, NHWC elsewhere, all of @p dtype but dW, which is
+/// @p dwDtype when given.
 GraphFixture fixtureOf(const WgradShape& s,
                        std::array<bool, 3> layouts = {true, true, true},
-                       data_objects::DataType dtype = data_objects::DataType::HALF)
+                       data_objects::DataType dtype = data_objects::DataType::HALF,
+                       std::optional<data_objects::DataType> dwDtype = std::nullopt)
 {
     const auto ho = (s.h + 2 * s.pad - s.r) / s.stride + 1;
     const auto wo = (s.w + 2 * s.pad - s.r) / s.stride + 1;
@@ -178,7 +181,7 @@ GraphFixture fixtureOf(const WgradShape& s,
             = builder.CreateVector(layouts[i] ? nchwStrides(dims[i]) : nhwcStrides(dims[i]));
         data_objects::TensorAttributesBuilder tensor(builder);
         tensor.add_uid(static_cast<int64_t>(i + 1));
-        tensor.add_data_type(dtype);
+        tensor.add_data_type(i == 2 && dwDtype ? *dwDtype : dtype);
         tensor.add_dims(dimOffset);
         tensor.add_strides(strideOffset);
         tensor.add_virtual_(false);
@@ -403,6 +406,45 @@ TEST(TestGfx942ConvWgradAotNativeNchw, RefusesALabelOfAnotherArchitectureOrDtype
     EXPECT_FALSE(matchesKernel(GFX942_CONV_WGRAD_AOT, bf16Graph.context(), fp16, *bf16Bound));
     EXPECT_LT(scoreKernel(GFX942_CONV_WGRAD_AOT, bf16Graph.context(), fp16, *bf16Bound), 0.0);
     EXPECT_EQ(single.workspaceBytes(bf16Graph.context(), *bf16Bound, fp16), 0U);
+}
+
+// gfx942's matcher admits a 16-bit graph whose dW is fp32 packed KYXC (its direct
+// pipelines write it). With a 1x1 or a depthwise filter that dW is also KCYX, so over NCHW
+// dY and X the graph is all-NCHW; no native kernel writes an fp32 dW, so it is not offered
+// one: not matched, scored as a refusal, and no handler reports a workspace. The same
+// graph with a 16-bit dW is served.
+TEST(TestGfx942ConvWgradAotNativeNchw, AnFp32WeightGradientIsNotOfferedTheNativeKernel)
+{
+    const std::string archive = "test_gfx942_conv_wgrad_native_fp32_dw.kpack";
+    const std::array<bool, 3> kyxcFilter{true, true, false};
+    size_t checked = 0;
+    for(const auto& route : routes())
+    {
+        if(route.shape.r != 1 && route.shape.groups != route.shape.c)
+        {
+            continue; // a KYXC filter here is not KCYX: refused whatever its dtype
+        }
+        ++checked;
+        const auto kernel = nativeKernel(route.label, archive, route.launches, route.splitK);
+        const auto half = fixtureOf(route.shape, kyxcFilter);
+        const auto halfBound = matchesGraph(GFX942_CONV_WGRAD_AOT, half.context());
+        ASSERT_TRUE(halfBound) << route.symbol;
+        ASSERT_TRUE(matchesKernel(GFX942_CONV_WGRAD_AOT, half.context(), kernel, *halfBound))
+            << route.symbol;
+
+        const auto fixture = fixtureOf(
+            route.shape, kyxcFilter, data_objects::DataType::HALF, data_objects::DataType::FLOAT);
+        const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound) << route.symbol;
+        EXPECT_FALSE(matchesKernel(GFX942_CONV_WGRAD_AOT, fixture.context(), kernel, *bound))
+            << route.symbol;
+        EXPECT_LT(scoreKernel(GFX942_CONV_WGRAD_AOT, fixture.context(), kernel, *bound), 0.0)
+            << route.symbol;
+        EXPECT_EQ(handlerOf(route.symbol).workspaceBytes(fixture.context(), *bound, kernel), 0U)
+            << route.symbol;
+    }
+    // TS, PW_TS (1x1) and FOLD (depthwise).
+    EXPECT_EQ(checked, 3U);
 }
 
 // Each handler's workspace for a kernel of its launch set: none for a single launch (its
