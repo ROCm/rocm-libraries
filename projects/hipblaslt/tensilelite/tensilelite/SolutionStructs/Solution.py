@@ -878,8 +878,6 @@ def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
         (state.get("PrefetchGlobalRead", 1) in (1, 2) or state.get("UseSubtileImpl", False),
          "PrefetchGlobalRead in (1,2) without UseSubtileImpl"),
         (not state.get("ProblemType", {}).get("OutputAmaxD", False), "OutputAmaxD=False"),
-        (not (state.get("ProblemType", {}).get("Gradient", False)
-              and state.get("ProblemType", {}).get("UseBias", False)), "no bias-gradient reduction"),
         (not state.get("DebugStreamK", 0), "DebugStreamK=0"),
     )
     for supported, requirement in constraints:
@@ -9622,6 +9620,7 @@ class Solution(collections.abc.Mapping):
           maxKId = state["WavefrontSize"] // ((state["MatrixInstM"] if (tile01 == 0) else state["MatrixInstN"]) * state["MatrixInstB"])
           # SumUnroll.storeSumLDS writes one ComputeDataType sum per bias element
           # and K group in each LocalSplitU group. BiasDataTypeList is for the output.
+          # StreamK clusters publish that same compute-type payload.
           epilogueSize = max(epilogueSize, int(state["MacroTile%d"%tile01] * maxKId * state["LocalSplitU"] * state["ProblemType"]["ComputeDataType"].numBytes()))
       else:
         epilogueSize = int(state["NumThreads"] * state["ProblemType"]["ComputeDataType"].numBytes() * vecDT.bias(0).turn)
