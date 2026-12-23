@@ -24,11 +24,11 @@ def _writer():
 
 
 def _kernel():
-    return {"TDMSplit": True, "ProblemType": {"Sparse": False}}
+    return {"TDMSplitB": 1}
 
 
 def _tensor_parameters():
-    return {"isM": False, "localReadSwapByteOffset": 128}
+    return {"tensorChar": "B", "localReadSwapByteOffset": 128}
 
 
 def test_split_read_can_depend_on_both_half_tokens():
