@@ -32,6 +32,7 @@
 #include "../detail/various.hpp"
 #include "../detail/virtual_shared_memory.hpp"
 
+#include "detail/common.hpp"
 #include "detail/device_merge.hpp"
 
 /// \addtogroup devicemodule
@@ -104,14 +105,15 @@ inline hipError_t merge_impl(void*                temporary_storage,
     const unsigned int items_per_block  = block_size * items_per_thread;
 
     const unsigned int number_of_blocks
-        = ((input1_size + input2_size) + items_per_block - 1) / items_per_block;
+        = static_cast<unsigned int>(ceiling_div(input1_size + input2_size, items_per_block));
 
     size_t virtual_shared_memory_size
         = get_merge_vsmem_size_per_block<Config, selector, key_type, value_type>(current_target)
           * number_of_blocks;
 
-    unsigned int* index = nullptr;
-    void*         vsmem = nullptr;
+    // Partition indices are offsets into the inputs, which may exceed 2^32 elements.
+    size_t* index = nullptr;
+    void*   vsmem = nullptr;
 
     const hipError_t partition_result = detail::temp_storage::partition(
         temporary_storage,
@@ -152,7 +154,7 @@ inline hipError_t merge_impl(void*                temporary_storage,
 
     auto partition_kernel = [=](auto)
     {
-        partition_kernel_impl<unsigned int*,
+        partition_kernel_impl<size_t*,
                               KeysInputIterator1,
                               KeysInputIterator2,
                               BinaryFunction>(index,
@@ -190,7 +192,7 @@ inline hipError_t merge_impl(void*                temporary_storage,
         ROCPRIM_SHARED_MEMORY typename VSmemHelperT::static_temp_storage_t static_temp_storage;
         // Get temporary storage
         typename merge_kernel_impl_t::storage_type& storage
-            = VSmemHelperT::get_temp_storage(static_temp_storage, vsm);
+            = VSmemHelperT::get_temp_storage(static_temp_storage, vsm, ::rocprim::flat_block_id());
 
         merge_kernel_impl_t().merge(index,
                                     keys_input1,
@@ -205,12 +207,13 @@ inline hipError_t merge_impl(void*                temporary_storage,
                                     storage);
     };
 
-    ROCPRIM_RETURN_ON_ERROR(execute_launch_plan<Config, selector>(current_target,
-                                                                  merge_kernel,
-                                                                  dim3(number_of_blocks),
-                                                                  dim3(block_size),
-                                                                  0,
-                                                                  stream));
+    ROCPRIM_RETURN_ON_ERROR(
+        execute_launch_plan<Config, selector>(current_target,
+                                              merge_kernel,
+                                              calculate_grid_dim(number_of_blocks, block_size),
+                                              dim3(block_size),
+                                              0,
+                                              stream));
 
     ROCPRIM_DETAIL_HIP_SYNC_AND_RETURN_ON_ERROR("merge_kernel", input1_size, start);
 
