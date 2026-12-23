@@ -44,8 +44,9 @@ namespace rpptest {
 // {Backend}_{DTypeConv}_{Layout}_{Roi} tokens of the value-parameter label so every
 // axis is independently greppable via --gtest_filter.
 
-// I16 is only used by the ND (Misc) grid (rppt_log1p); the image-domain helpers do not model it.
-enum class DType { U8, F16, F32, I8, I16 };
+// I16, U16, I32 and U32 are only used by the ND (Misc) grid; the image-domain helpers do not model
+// them.
+enum class DType { U8, F16, F32, I8, I16, U16, I32, U32 };
 enum class Layout { PKD3, PLN3, PLN1 };  // PKD3/PLN3 => 3 channels, PLN1 => 1 channel
 enum class Roi { Full, Partial };
 
@@ -67,6 +68,12 @@ inline std::string dtype_name(DType d) {
             return "I8";
         case DType::I16:
             return "I16";
+        case DType::U16:
+            return "U16";
+        case DType::I32:
+            return "I32";
+        case DType::U32:
+            return "U32";
     }
     return "UNK";
 }

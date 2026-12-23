@@ -51,6 +51,12 @@ inline RpptDataType to_rpp_dtype(DType d) {
             return I8;
         case DType::I16:
             return I16;
+        case DType::U16:
+            return U16;
+        case DType::I32:
+            return I32;
+        case DType::U32:
+            return U32;
     }
     return U8;
 }
@@ -62,8 +68,11 @@ inline std::size_t dtype_size(DType d) {
             return 1;
         case DType::F16:
         case DType::I16:
+        case DType::U16:
             return 2;
         case DType::F32:
+        case DType::I32:
+        case DType::U32:
             return 4;
     }
     return 1;
@@ -91,6 +100,18 @@ struct StorageType<DType::I8> {
 template <>
 struct StorageType<DType::I16> {
     using type = Rpp16s;
+};
+template <>
+struct StorageType<DType::U16> {
+    using type = Rpp16u;
+};
+template <>
+struct StorageType<DType::I32> {
+    using type = Rpp32s;
+};
+template <>
+struct StorageType<DType::U32> {
+    using type = Rpp32u;
 };
 template <>
 struct StorageType<DType::F16> {

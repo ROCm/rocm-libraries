@@ -55,6 +55,9 @@ struct Tolerance {
             case DType::I8:
                 return i8;
             case DType::I16:
+            case DType::U16:
+            case DType::I32:
+            case DType::U32:
                 return i16;
             case DType::F16:
                 return f16;

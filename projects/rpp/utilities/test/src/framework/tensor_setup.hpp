@@ -264,7 +264,7 @@ void for_each_image_element(const RpptDesc& d, Fn fn) {
 }
 
 // Deterministic input fill within each dtype's valid range:
-// U8 [0,255], I8 [-128,127], I16 [-32768,32512], F16/F32 [0,1]. salt shifts the pattern so a
+// U8 [0,255], I8 [-128,127], I16/U16/I32/U32 spread over their ranges, F16/F32 [0,1]. salt shifts the pattern so a
 // second operand (for two-source ops) differs from the first.
 template <typename T>
 void fill_input(T* buf, std::size_t count, DType dt, unsigned salt = 0) {
@@ -279,6 +279,15 @@ void fill_input(T* buf, std::size_t count, DType dt, unsigned salt = 0) {
                 break;
             case DType::I16:
                 buf[i] = static_cast<T>((static_cast<int>(v) - 128) * 256);
+                break;
+            case DType::U16:
+                buf[i] = static_cast<T>(v * 256u);
+                break;
+            case DType::I32:
+                buf[i] = static_cast<T>((static_cast<int>(v) - 128) * 16777216);
+                break;
+            case DType::U32:
+                buf[i] = static_cast<T>(v * 16843009u);
                 break;
             case DType::F16:
             case DType::F32:
@@ -340,7 +349,7 @@ inline RpptGenericDesc make_generic_descriptor(const NdDims& dims, DType dt,
     return d;
 }
 
-// The HIP ND kernels read dims/strides on the device at rank >= 4, so the descriptor struct itself
+// Some HIP ND kernels read dims/strides on the device at rank >= 4, so the descriptor struct itself
 // must be device-addressable -- undocumented, and not required at lower ranks.
 class GenericDescriptor {
    public:
@@ -403,6 +412,45 @@ inline std::vector<Rpp32u> make_nd_roi_tensor(const NdDims& dims) {
         }
     }
     return roi;
+}
+
+// Partial drops one element from each end's worth of every axis longer than 2, starting one element
+// later on odd samples.
+inline std::vector<Rpp32u> make_nd_roi_tensor(const NdDims& dims, NdRoi kind) {
+    std::vector<Rpp32u> roi = make_nd_roi_tensor(dims);
+    if (kind == NdRoi::Full) return roi;
+    const Rpp32u nDim = nd_rank(dims);
+    for (Rpp32u s = 0; s < dims[0]; ++s) {
+        Rpp32u* sample = roi.data() + static_cast<std::size_t>(s) * 2 * nDim;
+        for (Rpp32u a = 0; a < nDim; ++a) {
+            if (dims[a + 1] <= 2) continue;
+            sample[a] = s % 2;
+            sample[nDim + a] = dims[a + 1] - 2;
+        }
+    }
+    return roi;
+}
+
+// The extents an ND op writes, batch first: on each axis the source ROI length that is not 1.
+// Sources of lower rank than out align to its trailing axes. Lengths are the same for all samples.
+inline void nd_merge_window(NdDims& window, const std::vector<Rpp32u>& roi) {
+    const std::size_t rank = roi.size() / (2 * window[0]);
+    const std::size_t lead = window.size() - rank;
+    for (std::size_t a = 0; a < rank; ++a)
+        if (roi[rank + a] != 1) window[lead + a] = roi[rank + a];
+}
+
+// Offset in source s of the element that output coordinate out reads: the ROI begin plus the
+// coordinate, except on axes of length 1, which broadcast.
+inline std::size_t nd_roi_offset(const RpptGenericDesc& s, const std::vector<Rpp32u>& roi,
+                                 const NdDims& out) {
+    const std::size_t rank = s.numDims - 1, lead = out.size() - rank;
+    const Rpp32u* begin = roi.data() + static_cast<std::size_t>(out[0]) * 2 * rank;
+    const Rpp32u* length = begin + rank;
+    std::size_t index = static_cast<std::size_t>(out[0]) * s.strides[0];
+    for (std::size_t a = 0; a < rank; ++a)
+        index += (begin[a] + (length[a] == 1 ? 0 : out[lead + a])) * s.strides[a + 1];
+    return index;
 }
 
 // ---- traversal ------------------------------------------------------------

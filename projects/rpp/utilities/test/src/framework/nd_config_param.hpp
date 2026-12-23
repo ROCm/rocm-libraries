@@ -47,8 +47,9 @@ inline Rpp32u nd_rank(const NdDims& dims) {
     return static_cast<Rpp32u>(dims.size()) - 1;
 }
 
-// Which operand, if any, is broadcast: its trailing axis is collapsed to extent 1.
-enum class Broadcast { None, Src1, Src2 };
+// Which operand, if any, is broadcast. Src1/Src2 collapse that operand's trailing axis to extent 1,
+// LeadingSrc2 its leading axis, and LowerRankSrc2 drops its leading axis.
+enum class Broadcast { None, Src1, Src2, LeadingSrc2, LowerRankSrc2 };
 
 inline std::string broadcast_name(Broadcast b) {
     switch (b) {
@@ -58,6 +59,10 @@ inline std::string broadcast_name(Broadcast b) {
             return "BroadcastSrc1";
         case Broadcast::Src2:
             return "BroadcastSrc2";
+        case Broadcast::LeadingSrc2:
+            return "BroadcastLeadingSrc2";
+        case Broadcast::LowerRankSrc2:
+            return "BroadcastLowerRankSrc2";
     }
     return "UNK";
 }
@@ -99,13 +104,18 @@ inline NdDims nd_operand_dims(const NdConfig& c, Broadcast broadcast, int operan
     if ((broadcast == Broadcast::Src1 && operand == 1) ||
         (broadcast == Broadcast::Src2 && operand == 2))
         dims.back() = 1;
+    if (broadcast == Broadcast::LeadingSrc2 && operand == 2) dims[1] = 1;
+    if (broadcast == Broadcast::LowerRankSrc2 && operand == 2) dims.erase(dims.begin() + 1);
     return dims;
 }
 
-// Per-axis max; the operands only ever differ where one of them is 1.
+// Per-axis max, aligning trailing axes; the operands only ever differ where one of them is 1. b may
+// have a lower rank than a.
 inline NdDims nd_broadcast_dims(const NdDims& a, const NdDims& b) {
-    NdDims out(a.size());
-    for (std::size_t i = 0; i < a.size(); ++i) out[i] = a[i] > b[i] ? a[i] : b[i];
+    NdDims out = a;
+    const std::size_t lead = a.size() - b.size();
+    for (std::size_t i = 1; i < b.size(); ++i)
+        if (b[i] > out[lead + i]) out[lead + i] = b[i];
     return out;
 }
 
@@ -174,12 +184,50 @@ inline std::string nd_op_config_name(const ::testing::TestParamInfo<NdWithParams
     return nd_config_name(info.param);
 }
 
-struct BroadcastParams {
-    Broadcast mode;
+enum class NdRoi { Full, Partial };
+
+// Params of the element-wise ND ops. Padded widens every tensor's row, and so its outer strides.
+struct UnaryNdParams {
+    NdRoi roi = NdRoi::Full;
+    bool padded = false;
     std::string name() const {
-        return broadcast_name(mode);
+        return std::string(roi == NdRoi::Full ? "FullRoi" : "PartialRoi") +
+               (padded ? "_Padded" : "");
     }
 };
+
+struct BinaryNdParams {
+    Broadcast mode;
+    NdRoi roi = NdRoi::Full;
+    bool padded = false;
+    std::string name() const {
+        return broadcast_name(mode) + "_" + UnaryNdParams{roi, padded}.name();
+    }
+};
+
+// The padAxis of a GenericDescriptor for these params: the row, or none.
+inline int nd_pad_axis(const NdDims& dims, bool padded) {
+    return padded ? static_cast<int>(dims.size()) - 1 : -1;
+}
+
+inline std::vector<UnaryNdParams> unary_nd_params() {
+    return {{NdRoi::Full, false}, {NdRoi::Partial, false}, {NdRoi::Full, true}};
+}
+
+// Every broadcast mode on dense full tensors, plus partial ROIs and padded rows with and without
+// broadcasting.
+inline std::vector<BinaryNdParams> binary_nd_params() {
+    std::vector<BinaryNdParams> params = {{Broadcast::None},
+                                          {Broadcast::Src1},
+                                          {Broadcast::Src2},
+                                          {Broadcast::LeadingSrc2},
+                                          {Broadcast::LowerRankSrc2}};
+    for (Broadcast mode : {Broadcast::None, Broadcast::Src2}) {
+        params.push_back({mode, NdRoi::Partial, false});
+        params.push_back({mode, NdRoi::Full, true});
+    }
+    return params;
+}
 
 inline void PrintTo(const NdConfig&, std::ostream*) {}
 
