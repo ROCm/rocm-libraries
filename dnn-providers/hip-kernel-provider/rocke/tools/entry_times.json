@@ -179,7 +179,7 @@
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ],
-      "Linux gfx942 run of the CI test job in emulation at 8a5b39012f9, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU; a local run, to be re-recorded from a CI log; up to two timing runs ran concurrently on the two sockets": [
+      "Linux gfx942 run of the CI test job in emulation at 4f3f6a2211b, 2026-12-23: two runs of the four standard shards in the public CK TheRock container image on a gfx942 host, 16 CPUs, one GPU; a local run, to be re-recorded from a CI log; up to two timing runs ran concurrently on the two sockets": [
         "rocke_library_mla_pytest"
       ]
     },
@@ -272,7 +272,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 10.45,
       "rocke_library_gpu_pytest": 683.17,
       "rocke_library_host_pytest": 5.8,
-      "rocke_library_mla_pytest": 14.2,
+      "rocke_library_mla_pytest": 14.94,
       "rocke_library_sdpa_pytest": 38.02,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
@@ -929,7 +929,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 116,
       "rocke_library_gpu_pytest": 4079,
       "rocke_library_host_pytest": 62,
-      "rocke_library_mla_pytest": 290,
+      "rocke_library_mla_pytest": 294,
       "rocke_library_sdpa_pytest": 5632,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,
