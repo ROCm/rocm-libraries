@@ -171,6 +171,11 @@ PotentialMap buildPotentials(Function& function, const GirFrameAnalysis::Result&
             !modeled.count(hazard.consumer->getParent()))
             continue;
         if (!covers(*hazard.consumer->getParent())) continue;
+        // One wave's DS instructions complete in the order they issue, which the scheduler edge
+        // fixes, so a second DS store waits for nothing.
+        if (hazard.kind == GirHazardKind::WAW && !hazard.crossAgent &&
+            classifyMemOp(*hazard.producer) == CK_DS && classifyMemOp(*hazard.consumer) == CK_DS)
+            continue;
         CounterKind counter = counterFor(hazard);
         if (counter != CK_DS && counter != CK_Tensor) continue;
         const auto addPotential = [&](StinkyInstruction* anchor, const GirFrame& anchorFrame,

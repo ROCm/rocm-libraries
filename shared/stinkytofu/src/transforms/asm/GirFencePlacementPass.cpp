@@ -1129,27 +1129,28 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 STINKY_UNREACHABLE("GirFencePlacementPass stamped LDS RAW without a dscnt");
         }
 
-        // A pure WAR marker is movable toward its tensor consumer. If the next WAR-owning marker
-        // in the same block has no tensor issue before it, Phase 3 must have removed the earlier
-        // one. Keeping both would add an earlier dscnt/barrier without ordering any extra write.
+        // A pure WAR marker is movable toward the write it guards: a tensor fill, or a DS store
+        // into LDS the epilogue reuses. If the next WAR-owning marker in the same block has no LDS
+        // write before it, Phase 3 must have removed the earlier one. Keeping both would add an
+        // earlier dscnt/barrier without ordering any extra write.
         for (BasicBlock& block : function) {
             const StinkyInstruction* earlierPureWar = nullptr;
-            bool tensorIssued = false;
+            bool ldsWritten = false;
             for (IRBase& node : block) {
                 auto* inst = dyn_cast<StinkyInstruction>(&node);
                 if (!inst) continue;
                 if (markers.count(inst)) {
                     const HazardKinds kinds = hazardKinds(markerCoverage.at(inst));
                     if (kinds.contains(GirHazardKind::WAR)) {
-                        if (earlierPureWar && !tensorIssued)
+                        if (earlierPureWar && !ldsWritten)
                             STINKY_UNREACHABLE("GirFencePlacementPass left mergeable WAR barriers");
                         earlierPureWar = kinds.size() == 1
                                              ? inst
                                              : static_cast<const StinkyInstruction*>(nullptr);
-                        tensorIssued = false;
+                        ldsWritten = false;
                     }
                 }
-                if (isTensorLoad(*inst)) tensorIssued = true;
+                if (isTensorLoad(*inst) || isDSWrite(*inst)) ldsWritten = true;
             }
         }
 
