@@ -147,7 +147,7 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
     using Code = ScalarCode<Tag>;
     if constexpr (type == ScalarType::Boolean) {
         return Code{convertNativeScalar<bool>(value, options)};
-    } else if constexpr (isComplexSmallFloat(type)) {
+    } else if constexpr (std::is_same_v<Code, ComplexCode16>) {
         using Component = ScalarTag<scalarComponentType(type)>;
         if constexpr (isComplexScalar<Source>)
             return {encodeScalarCode<Component>(value.real(), options),
@@ -215,7 +215,7 @@ Target decodeScalarCode(ScalarCode<Tag> code, const ScalarConversionOptions& opt
         return convertNativeScalar<Target>(static_cast<int8_t>((code ^ 8) - 8), options);
     else if constexpr (isSmallFloat(type))
         return convertNativeScalar<Target>(decodeSmallFloat<type>(code), options);
-    else if constexpr (isComplexSmallFloat(type))
+    else if constexpr (std::is_same_v<ScalarCode<Tag>, ComplexCode16>)
         return convertNativeScalar<Target>(
             std::complex<float>{decodeSmallFloat<scalarComponentType(type)>(code.real),
                                 decodeSmallFloat<scalarComponentType(type)>(code.imag)},
