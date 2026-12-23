@@ -45,6 +45,8 @@ Documentation for rocFFT is available at
 * Fixed `rocfft_plan_create` accepting lengths, batch, strides or distances for which the size in bytes of an input
   or output buffer (or of a field brick's buffer) cannot be represented. It now returns
   `rocfft_status_invalid_arg_value`.
+* Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
+  and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
 * Fixed missing null pointer checks across public C API functions (`rocfft_plan_description_create`,
   `rocfft_execution_info_create`, `rocfft_field_create`, `rocfft_plan_description_set_scale_factor`,
   `rocfft_plan_description_set_data_layout`, `rocfft_plan_description_set_comm`,
@@ -89,8 +91,6 @@ Documentation for rocFFT is available at
   MPI ranks when a rank owns no brick or several bricks of an input or output field.
 * Fixed failures of single-process transforms without RCCL support when an input or output
   field has several bricks on the same device.
-* Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
-  and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
 
 ### Known issues
 
