@@ -230,6 +230,270 @@ TEST(TestConvNchwTranspose, ATransposeKernelIsKnownByItsVariantShapeWidthAndWave
     EXPECT_EQ(nchw::transposeVariantOf(source, 64), std::nullopt);
 }
 
+std::vector<nchw::Variant> withTileU(std::vector<nchw::Variant> variants)
+{
+    variants.push_back({nchw::SHAPE_TILE_U, 8});
+    variants.push_back({nchw::SHAPE_TILE_U_TALL, 8});
+    return variants;
+}
+
+TEST(TestConvNchwTranspose, ASixteenByteTileReplacesAScalarOrTwoWideTileWhenShipped)
+{
+    const auto all = withTileU(allVariants());
+    const nchw::Variant square{nchw::SHAPE_TILE_U, 8};
+    const nchw::Variant tall{nchw::SHAPE_TILE_U_TALL, 8};
+    // Any extents: partial slots run element by element.
+    EXPECT_TRUE(nchw::variantServes(square, {2, 1225, 1225}));
+    EXPECT_TRUE(nchw::variantServes(tall, {1, 3, 5}));
+    // A scalar tile: the square 16-byte tile while the tall one's grid stays narrow
+    // (5 x 20 tiles x 2 images < 2048 workgroups) ...
+    EXPECT_EQ(nchw::selectVariant({2, 1225, 1225}, all), square);
+    // ... the tall one on unaligned output lines once its grid is wide ...
+    EXPECT_EQ(nchw::selectVariant({64, 1225, 1225}, all), tall);
+    // ... and the square one again when the output lines are 16-byte aligned.
+    EXPECT_EQ(nchw::selectVariant({64, 1224, 1225}, all), square);
+    // A 2-wide tile too, a 4-wide one not.
+    EXPECT_EQ(nchw::selectVariant({2, 210, 640}, all), square);
+    EXPECT_EQ(nchw::selectVariant({2, 64, 196}, all), (nchw::Variant{Shape::TILE, 4}));
+    // A narrow shape still wins where it replaces the tile.
+    EXPECT_EQ(nchw::selectVariant({640, 1280, 9}, all), (nchw::Variant{Shape::NARROW_COLS, 8}));
+    // An engine without the 16-byte tiles keeps its scalar tile.
+    EXPECT_EQ(nchw::selectVariant({64, 1225, 1225}, allVariants()),
+              (nchw::Variant{Shape::TILE, 1}));
+    // The tall tile covers 256 rows by 64 columns.
+    EXPECT_EQ(nchw::gridBlocks(nchw::SHAPE_TILE_U_TALL, {1, 1225, 1225}), 5 * 20);
+    EXPECT_EQ(nchw::gridBlocks(nchw::SHAPE_TILE_U, {1, 1225, 1225}), 20 * 20);
+}
+
+TEST(TestConvNchwTranspose, APrepPlanMergesTheInputTransposesAZeroFillAndATable)
+{
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NCHW, true, 64, 64, 9, 73728},
+                                      nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
+    const std::vector<nchw::Variant> variants{{Shape::TILE, 4}, {Shape::NARROW_COLS, 8}};
+    const auto plan = nchw::planPrep(staging, variants, 0, {});
+    ASSERT_TRUE(plan);
+    // The two inputs (the output's transpose runs after the convolution): 4 tiles x 2
+    // images, then one 896-row span x 64 filters.
+    ASSERT_EQ(plan->transposes.size(), 2U);
+    EXPECT_EQ(plan->blocks, 8 + 64);
+    EXPECT_EQ(plan->args.tasks[0].kind, static_cast<int32_t>(nchw::prep::Kind::TRANSPOSE));
+    EXPECT_EQ(plan->args.tasks[0].variant, 4);
+    EXPECT_EQ(plan->args.tasks[0].blockEnd, 8);
+    EXPECT_EQ(plan->args.tasks[1].variant, 1 * 16 + 8);
+    EXPECT_EQ(plan->args.tasks[1].blockEnd, 72);
+    EXPECT_EQ(plan->zeroTask, -1);
+    EXPECT_EQ(plan->tableTask, -1);
+    EXPECT_EQ(plan->args.tasks[2].kind, static_cast<int32_t>(nchw::prep::Kind::NONE));
+
+    // One input and a zero fill of 1000 bytes (62 16-byte units and 8 trailing bytes).
+    const auto one = nchw::stage(0, {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176}});
+    const auto zero = nchw::planPrep(one, {{Shape::TILE, 4}}, 1000, {});
+    ASSERT_TRUE(zero);
+    EXPECT_EQ(zero->zeroTask, 1);
+    EXPECT_EQ(zero->args.tasks[1].kind, static_cast<int32_t>(nchw::prep::Kind::ZERO));
+    EXPECT_EQ(zero->args.tasks[1].rows, 62);
+    EXPECT_EQ(zero->args.tasks[1].cols, 8);
+    EXPECT_EQ(zero->blocks, 8 + 1);
+
+    // A table rides in the argument block.
+    const std::vector<int32_t> table{7, 8, 9};
+    const auto withTable = nchw::planPrep(one, {{Shape::TILE, 4}}, 1000, table);
+    ASSERT_TRUE(withTable);
+    EXPECT_EQ(withTable->tableTask, 2);
+    EXPECT_EQ(withTable->args.tasks[2].rows, 3);
+    EXPECT_EQ(withTable->args.words[2], 9);
+
+    // The tall 16-byte tile is no task shape: the square one instead.
+    const auto tall
+        = nchw::planPrep(staging, {{nchw::SHAPE_TILE_U_TALL, 8}, {Shape::TILE, 1}}, 0, {});
+    ASSERT_TRUE(tall);
+    EXPECT_EQ(tall->args.tasks[0].variant, static_cast<int32_t>(nchw::SHAPE_TILE_U) * 16 + 8);
+
+    // Nothing to merge, or a table past the argument block: the separate launches stay.
+    EXPECT_EQ(nchw::planPrep(one, {{Shape::TILE, 4}}, 0, {}), std::nullopt);
+    EXPECT_EQ(nchw::planPrep(nchw::Staging{}, {}, 1000, {}), std::nullopt);
+    EXPECT_EQ(nchw::planPrep(
+                  one, {{Shape::TILE, 4}}, 0, std::vector<int32_t>(nchw::prep::TABLE_WORDS + 1, 0)),
+              std::nullopt);
+}
+
+// A dgrad filter staged flipped (FLIP_SWAP): KCYX (variant 0) or KYXC (variant 1) into the
+// forward filter over dY, on its own workgroup range (no blocksX or zcount).
+TEST(TestConvNchwTranspose, APrepPlanFlipsAFilterAsItsOwnTask)
+{
+    // NCHW graph: dY and W (flipped, from KCYX) staged, dX an output.
+    nchw::Operand filter{Layout::NCHW, true, 64, 32, 9, 36864};
+    filter.flipFilter = true;
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      filter,
+                                      nchw::Operand{Layout::NCHW, false, 2, 32, 196, 25088}});
+    ASSERT_EQ(staging.operands.size(), 3U);
+    EXPECT_TRUE(staging.operands[1].flip);
+    EXPECT_FALSE(staging.operands[1].flipFromNhwc);
+    const auto plan
+        = nchw::planPrep(staging, {{Shape::TILE, 4}, {Shape::TILE, 1}, {Shape::TILE, 4}}, 0, {});
+    ASSERT_TRUE(plan);
+    ASSERT_EQ(plan->transposes.size(), 2U);
+    EXPECT_TRUE(plan->transposes[1].flip);
+    const auto& flip = plan->args.tasks[1];
+    EXPECT_EQ(flip.kind, static_cast<int32_t>(nchw::prep::Kind::FLIP_SWAP));
+    EXPECT_EQ(flip.variant, 0);
+    EXPECT_EQ(flip.batch, 64);
+    EXPECT_EQ(flip.rows, 32);
+    EXPECT_EQ(flip.cols, 9);
+    EXPECT_EQ(flip.blocksX, 0);
+    EXPECT_EQ(flip.zcount, 0);
+    // 64 * 32 * 9 elements at 8 per thread of a 256-thread block: 9 workgroups after the
+    // dY transpose's 8.
+    constexpr int64_t PER_BLOCK = int64_t{nchw::prep::BLOCK_THREADS} * 8;
+    const int64_t flipBlocks = (int64_t{64} * 32 * 9 + PER_BLOCK - 1) / PER_BLOCK;
+    EXPECT_EQ(flip.blockEnd, 8 + flipBlocks);
+    EXPECT_EQ(plan->blocks, 8 + flipBlocks);
+
+    // NHWC graph: only the filter is staged (from KYXC), variant 1, one task, one launch.
+    nchw::Operand nhwcFilter{Layout::NHWC, true, 64, 32, 9, 36864};
+    nhwcFilter.flipFilter = true;
+    nhwcFilter.flipFromNhwc = true;
+    const auto nhwc = nchw::stage(0,
+                                  {nchw::Operand{Layout::NHWC, true, 2, 64, 196, 50176},
+                                   nhwcFilter,
+                                   nchw::Operand{Layout::NHWC, false, 2, 32, 196, 25088}});
+    ASSERT_EQ(nhwc.operands.size(), 1U);
+    EXPECT_EQ(nhwc.operands[0].operand, 1U);
+    const auto only = nchw::planPrep(nhwc, {{Shape::TILE, 1}}, 0, {});
+    ASSERT_TRUE(only);
+    EXPECT_EQ(only->args.tasks[0].kind, static_cast<int32_t>(nchw::prep::Kind::FLIP_SWAP));
+    EXPECT_EQ(only->args.tasks[0].variant, 1);
+    EXPECT_EQ(only->blocks, flipBlocks);
+    EXPECT_EQ(only->args.tasks[1].kind, static_cast<int32_t>(nchw::prep::Kind::NONE));
+
+    // A lone NCHW flip (no other task) is not an NHWC graph's flip: nothing to merge.
+    const auto lone
+        = nchw::stage(0, {nchw::Operand{Layout::NHWC, true, 2, 64, 196, 50176}, filter});
+    EXPECT_EQ(nchw::planPrep(lone, {{Shape::TILE, 1}}, 0, {}), std::nullopt);
+    // An empty filter is refused.
+    nchw::Operand empty = filter;
+    empty.outer = 0;
+    const auto none = nchw::stage(0,
+                                  {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                   empty,
+                                   nchw::Operand{Layout::NCHW, false, 2, 32, 196, 25088}});
+    EXPECT_EQ(nchw::planPrep(none, {{Shape::TILE, 4}, {Shape::TILE, 1}, {Shape::TILE, 4}}, 0, {}),
+              std::nullopt);
+}
+
+// A split-C fold into a staged dX runs as the tail when its workspace holds whole slabs.
+TEST(TestConvNchwTranspose, ASplitFoldIntoAStagedOutputIsATailSource)
+{
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NHWC, true, 64, 32, 9, 36864},
+                                      nchw::Operand{Layout::NCHW, false, 2, 32, 196, 25088}});
+    const int64_t elems = int64_t{2} * 32 * 196;
+    const auto source = nchw::splitFoldTailSource(staging, 4 * elems * 4, true);
+    ASSERT_TRUE(source);
+    EXPECT_EQ(source->slabs, 4);
+    EXPECT_EQ(source->slabStride, elems);
+    EXPECT_EQ(source->perGroup, std::numeric_limits<int32_t>::max());
+    EXPECT_EQ(source->groupStride, 0);
+    EXPECT_EQ(source->batchStride, 32 * 196);
+    EXPECT_TRUE(source->bf16);
+    EXPECT_TRUE(nchw::planTail(staging, *source));
+    // Partial slabs, no slab, or an NHWC dX (no staged output): the fold and transpose stay.
+    EXPECT_EQ(nchw::splitFoldTailSource(staging, 4 * elems * 4 + 4, false), std::nullopt);
+    EXPECT_EQ(nchw::splitFoldTailSource(staging, 0, false), std::nullopt);
+    const auto nhwcOut = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NHWC, true, 64, 32, 9, 36864},
+                                      nchw::Operand{Layout::NHWC, false, 2, 32, 196, 25088}});
+    EXPECT_EQ(nchw::splitFoldTailSource(nhwcOut, 4 * elems * 4, false), std::nullopt);
+}
+
+TEST(TestConvNchwTranspose, APrepKernelIsFiledBesideTheTransposesAndIsNoTransposeShape)
+{
+    KernelDefinition kernel;
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.source.library = "test_conv_nchw_prep.kpack";
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = std::string("prep");
+    kernel.metadata["vector_size_a"] = int64_t{8};
+    kernel.metadata["wave_size"] = int64_t{64};
+    kernel.kernelId[0] = 0x61;
+    EXPECT_TRUE(nchw::isPrepKernel(kernel, 64));
+    EXPECT_FALSE(nchw::isPrepKernel(kernel, 32));
+    EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
+    EXPECT_TRUE(nchw::fileTranspose("test:Prep", 64, kernel));
+    EXPECT_TRUE(nchw::prepRegistry().find(nchw::BundleKey{"test:Prep", nchw::archiveOf(kernel)}));
+    EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Other", nchw::archiveOf(kernel)}));
+    // The 16-byte tiles are transposes of their own shapes.
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 64, "tile_u"), 64),
+              (nchw::Variant{nchw::SHAPE_TILE_U, 8}));
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 64, "tile_u_tall"), 64),
+              (nchw::Variant{nchw::SHAPE_TILE_U_TALL, 8}));
+}
+
+TEST(TestConvNchwTranspose, ATailPlanFoldsTheStagedOutputsPartialsInTiles)
+{
+    // Y [2, 64, 14 x 14] NCHW from its NHWC copy: 2 matrices of 196 rows x 64 cols.
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NHWC, true, 64, 64, 9, 73728},
+                                      nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
+    const int64_t elems = int64_t{2} * 196 * 64;
+    const nchw::TailSource source{
+        4, elems, std::numeric_limits<int32_t>::max(), 0, int64_t{196} * 64, true};
+    const auto plan = nchw::planTail(staging, source);
+    ASSERT_TRUE(plan);
+    EXPECT_EQ(plan->operand, 2U);
+    // 32-row tiles, 512 elements a block: 7 x 4 tiles a matrix.
+    EXPECT_EQ(plan->args.tileRows, 32);
+    EXPECT_EQ(plan->args.tileCols, 16);
+    EXPECT_EQ(plan->args.tilesRows, 7);
+    EXPECT_EQ(plan->args.tilesCols, 4);
+    EXPECT_EQ(plan->blocks, 2 * 7 * 4);
+    EXPECT_EQ(plan->args.slabs, 4);
+    EXPECT_EQ(plan->args.slabStride, elems);
+    EXPECT_EQ(plan->args.batch, 2);
+    EXPECT_EQ(plan->args.rows, 196);
+    EXPECT_EQ(plan->args.cols, 64);
+    EXPECT_EQ(plan->args.bf16, 1);
+
+    // Too many partials, too large an output, or no staged output: the fold and the
+    // transpose stay.
+    auto many = source;
+    many.slabs = nchw::TAIL_MAX_PARTIALS / elems + 1;
+    EXPECT_EQ(nchw::planTail(staging, many), std::nullopt);
+    const auto large = nchw::stage(
+        0, {nchw::Operand{Layout::NCHW, false, 64, 256, 4096, int64_t{64} * 256 * 4096 * 2}});
+    EXPECT_EQ(nchw::planTail(large, {1, 1, 1, 0, 1, false}), std::nullopt);
+    const auto inputsOnly = nchw::stage(0, {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176}});
+    EXPECT_EQ(nchw::planTail(inputsOnly, source), std::nullopt);
+    auto noSlab = source;
+    noSlab.slabs = 0;
+    EXPECT_EQ(nchw::planTail(staging, noSlab), std::nullopt);
+}
+
+TEST(TestConvNchwTranspose, ATailKernelIsFiledBesideTheTransposes)
+{
+    KernelDefinition kernel;
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.source.library = "test_conv_nchw_tail.kpack";
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = std::string("tail");
+    kernel.metadata["vector_size_a"] = int64_t{8};
+    kernel.metadata["wave_size"] = int64_t{64};
+    kernel.kernelId[0] = 0x71;
+    EXPECT_TRUE(nchw::isTailKernel(kernel, 64));
+    EXPECT_FALSE(nchw::isPrepKernel(kernel, 64));
+    EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
+    EXPECT_TRUE(nchw::fileTranspose("test:Tail", 64, kernel));
+    EXPECT_TRUE(nchw::tailRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
+    EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
+}
+
 TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
 {
     const std::string archive = "test_conv_nchw_transpose.kpack";
@@ -256,6 +520,23 @@ TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
     // Nothing staged needs no transpose.
     EXPECT_EQ(nchw::stagingVariants("test:Other", archive, nchw::Staging{}),
               std::vector<nchw::Variant>{});
+    // A flipped filter copy needs no transpose kernel (the merged prep makes it): a
+    // placeholder, also for an engine that files none (an NHWC graph's only operand).
+    nchw::Operand filter{Layout::NCHW, true, 64, 64, 9, 73728};
+    filter.flipFilter = true;
+    const auto flipped = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      filter,
+                                      nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
+    EXPECT_EQ(nchw::stagingVariants("test:Engine", archive, flipped),
+              (std::vector<nchw::Variant>{{Shape::TILE, 4}, {Shape::TILE, 1}, {Shape::TILE, 4}}));
+    EXPECT_EQ(nchw::stagingVariants("test:Other", archive, flipped), std::nullopt);
+    filter.layout = Layout::NHWC;
+    filter.flipFromNhwc = true;
+    const auto nhwc
+        = nchw::stage(0, {nchw::Operand{Layout::NHWC, true, 2, 64, 196, 50176}, filter});
+    EXPECT_EQ(nchw::stagingVariants("test:Other", archive, nhwc),
+              (std::vector<nchw::Variant>{{Shape::TILE, 1}}));
 }
 
 // Preparing a plan's transposes: an operand with no transpose in the engine's archive is
