@@ -709,6 +709,29 @@ def test_dgrad_grid_keeps_the_listed_twins(grid_jobs, dtype):
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
+def test_every_out_nchw_cell_gets_its_twins(grid_jobs, dtype):
+    """Each out_nchw cell (kernels/conv/out_nchw_cells.py) matches a grid job
+    at every width it lists, whatever the flavor the grid is built for: the
+    cells are matched on flavor-less labels."""
+    from kernels.conv.aot_jobs import _flavorless, out_nchw_widths
+
+    want = {
+        (label, v)
+        for label, widths in out_nchw_widths().items()
+        if label.split("-")[2] == dtype
+        for v in widths
+    }
+    got = {
+        (_flavorless(replace(j.identity, out_nchw=0).label()), j.identity.out_nchw)
+        for j in grid_jobs[dtype]
+        if j.identity.out_nchw
+    }
+    assert want and got == want
+    bumped = next(iter(want))[0] + "-llvm99"
+    assert _flavorless(bumped) in out_nchw_widths()
+
+
+@pytest.mark.parametrize("dtype", _DTYPES)
 def test_labels_round_trip_and_rebuild(grid_jobs, dtype):
     """Every knob class's label decodes to its identity, carries its tags, and
     maps back to the job the grid builds it from."""

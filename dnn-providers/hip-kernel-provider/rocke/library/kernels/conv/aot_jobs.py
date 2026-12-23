@@ -2942,15 +2942,7 @@ def _direction_jobs(
     streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
     **kw,
 ) -> Iterator[BuildJob]:
-    wave_size = target.wave_size
-    mma_family = "wmma" if wave_size == 32 else "mma"
-    if direction in ("fwd", "dgrad") and arch in CACHE_OUT_NCHW_ARCHS:
-        return _with_out_nchw_twins(
-            _direction_jobs_base(
-                direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
-            )
-        )
-    return _direction_jobs_base(
+    jobs = _direction_jobs_base(
         direction,
         arch,
         dtype,
@@ -2961,6 +2953,9 @@ def _direction_jobs(
         streamk_reductions=streamk_reductions,
         **kw,
     )
+    if direction in ("fwd", "dgrad") and arch in CACHE_OUT_NCHW_ARCHS:
+        return _with_out_nchw_twins(jobs)
+    return jobs
 
 
 #: WIP (gfx950): NCHW-output twins (ImplicitGemmConvSpec.out_nchw /
@@ -2969,15 +2964,27 @@ def _direction_jobs(
 CACHE_OUT_NCHW_ARCHS = frozenset({"gfx950"})
 
 
+def _flavorless(label: str) -> str:
+    """``label`` without its trailing LLVM flavor token (``-llvm24``)."""
+    head, _, last = label.rpartition("-")
+    return head if last.startswith("llvm") else label
+
+
+def out_nchw_widths() -> Dict[str, Tuple[int, ...]]:
+    """The out_nchw cells keyed on their flavor-less labels: a flavor bump
+    keeps the twins of the same kernels instead of silently matching none."""
+    from kernels.conv.out_nchw_cells import OUT_NCHW_CELLS
+
+    return {_flavorless(label): widths for label, widths in OUT_NCHW_CELLS.items()}
+
+
 def _with_out_nchw_twins(jobs: Iterable[BuildJob]) -> Iterator[BuildJob]:
     from dataclasses import replace
 
-    from kernels.conv.out_nchw_cells import OUT_NCHW_CELLS
-
+    cells = out_nchw_widths()
     for job in jobs:
         yield job
-        widths = OUT_NCHW_CELLS.get(job.identity.label()) if OUT_NCHW_CELLS else None
-        for v in widths or ():
+        for v in cells.get(_flavorless(job.identity.label()), ()):
             yield replace(
                 job,
                 identity=replace(job.identity, out_nchw=v),
