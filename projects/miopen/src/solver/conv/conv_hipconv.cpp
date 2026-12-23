@@ -61,7 +61,7 @@ struct HipConvTarget
 };
 
 // nullopt when MIOpen has no hipconv plugin for the device, the plugin does not resolve the
-// device's name, or the handle has no compute units.
+// device's name or holds no device code for it, or the handle has no compute units.
 static std::optional<HipConvTarget> ResolveTarget(const ExecutionContext& ctx)
 {
     const auto& name         = ctx.GetStream().GetDeviceName();
@@ -69,7 +69,7 @@ static std::optional<HipConvTarget> ResolveTarget(const ExecutionContext& ctx)
     if(plugin == nullptr)
         return std::nullopt;
     const auto arch = plugin->ResolveArch(name);
-    if(!arch.has_value())
+    if(!arch.has_value() || !plugin->HasDeviceCode(ctx.GetStream().GetDeviceId()))
         return std::nullopt;
     const auto cu_count = static_cast<int>(ctx.GetStream().GetMaxComputeUnits());
     if(cu_count <= 0)

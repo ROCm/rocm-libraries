@@ -80,6 +80,7 @@ bool HipConvPlugin::Load(const std::string& gpu)
     get(get_config_version, "hipconv_plugin_config_version");
     get(last_error, "hipconv_plugin_last_error");
     get(resolve_arch, "hipconv_plugin_resolve_arch");
+    get(has_device_code, "hipconv_plugin_has_device_code");
     get(unfold, "hipconv_plugin_unfold");
     get(get_valid_configs, "hipconv_plugin_get_valid_configs");
     get(find_config, "hipconv_plugin_find_config");
@@ -114,6 +115,13 @@ std::optional<hipconv::ArchHandle> HipConvPlugin::ResolveArch(const std::string&
     if(arch == nullptr)
         return std::nullopt;
     return arch;
+}
+
+bool HipConvPlugin::HasDeviceCode(int hip_device) const
+{
+    bool out = false;
+    Check(has_device_code(hip_device, &out));
+    return out;
 }
 
 hipconv::ConvParams HipConvPlugin::Unfolded(const hipconv::ConvParams& par) const
