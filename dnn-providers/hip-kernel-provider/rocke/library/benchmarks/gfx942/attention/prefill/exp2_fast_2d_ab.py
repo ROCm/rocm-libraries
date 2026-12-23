@@ -41,10 +41,12 @@ group sizes it was measured at.
 
 ``export`` records the compiler and reuses a cached code object only when it was built
 by the same compiler from the same emitted IR; ``run`` refuses code objects exported
-by another compiler, and ``analyze`` refuses attempts that mix compilers. The
-statistics are the ones of ``benchmarks.common.attention_ab_stats``. The script imports
-``benchmarks`` and ``tests`` (the library's test helpers), so run it from the source
-tree with the library installed editable.
+by another compiler, and ``analyze`` refuses attempts that mix compilers or that
+timed different code objects of one shape (each record carries the ``sha256`` of the
+two it timed). The statistics are the ones of
+``benchmarks.common.attention_ab_stats``. The script imports ``benchmarks`` and
+``tests`` (the library's test helpers), so run it from the source tree with the
+library installed editable.
 
 The table was decided over three shape lists. ``base`` is the candidate list thinned
 to at most eight shapes per body, ``extra`` adds shapes for the thinly covered
@@ -1080,6 +1082,10 @@ def cmd_run(a):
             "block": list(meta.block),
             "kernel_A": ent["kernel_name_A"],
             "kernel_B": ent["kernel_name_B"],
+            # The code objects this record timed: ``analyze`` pools the attempts of a
+            # shape id and refuses a pool whose attempts timed different ones.
+            "sha256_A": idx["objects"][ent["A"]]["sha256"],
+            "sha256_B": idx["objects"][ent["B"]]["sha256"],
             "pre": pre,
             "post": post,
             "A_eq_B_bitwise": same,
@@ -1273,7 +1279,20 @@ def check_compilers(atts):
 
 def shape_row(sid, attempts):
     """One timed shape from its attempts ``[(attempt, record)]``: the paired median
-    ratio and control with their bootstrap intervals, and the numeric gates."""
+    ratio and control with their bootstrap intervals, and the numeric gates.
+
+    Every attempt names the code objects it timed (``sha256_A``, ``sha256_B``) and
+    all of a shape's attempts must name the same ones: runs of two trees' exports, or
+    of a re-exported cache, would otherwise pool unseen."""
+    for field in ("sha256_A", "sha256_B"):
+        for att, rec in attempts:
+            if not rec.get(field):
+                raise ValueError(f"{sid}: {att} records no {field}")
+        if len({rec[field] for _, rec in attempts}) > 1:
+            raise ValueError(
+                f"{sid}: attempts timed different code objects ({field}): "
+                + ", ".join(f"{att} {rec[field][:12]}" for att, rec in attempts)
+            )
     r_all, c_all = [], []
     att_ratio = {}
     gate_ok = True
