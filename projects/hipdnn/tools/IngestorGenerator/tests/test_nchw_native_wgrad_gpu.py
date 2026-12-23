@@ -334,22 +334,38 @@ def _on_device_arch(label):
     return label.replace("-gfx950-", f"-{_ARCH}-")
 
 
+def _refusal(label):
+    """Why the catalog tool refuses ``label`` on its arch (e.g. a gfx950 window
+    past gfx942's 64 KiB of LDS), or None."""
+    from builders.common.convolution_nchw_native import nchw_native_label_reason
+
+    return nchw_native_label_reason(label.partition("@split=")[0], _ARCH)
+
+
 @pytest.fixture(scope="module")
 def planned():
-    """{case: (label, problem, record)}, the C++ records checked equal when possible."""
-    out = {}
+    """{case: (label, problem, record)} of the cases whose label packages on the
+    device's arch (else {case: reason}), the C++ records checked equal when
+    possible."""
+    out, refused = {}, {}
     for case, (label, problem) in _CASES.items():
         label = _on_device_arch(label)
+        why = _refusal(label)
+        if why:
+            refused[case] = why
+            continue
         out[case] = (label, problem, _record(label, problem))
     cpp = _cpp_records([(label, problem) for label, problem, _ in out.values()])
     if cpp is not None:
         for (case, (_, _, record)), cpp_record in zip(out.items(), cpp):
             assert cpp_record == record, f"{case}: C++ {cpp_record} != {record}"
-    return out
+    return {**out, **refused}
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_plan_of_every_pack_computes_dw(case, planned):
+    if isinstance(planned[case], str):
+        pytest.skip(f"{case} does not package on {_ARCH}: {planned[case]}")
     label, problem, record = planned[case]
     zero, _, zws, steps = _parse(record)
     assert [s[0] for s in steps] == _STEPS[case], record
