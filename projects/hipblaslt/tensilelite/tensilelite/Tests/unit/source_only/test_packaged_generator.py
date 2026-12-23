@@ -160,6 +160,42 @@ create_device_library(TARGET sparse GENERATOR selected LOGIC_PATH "{logic.as_pos
     return _configure(tmp_path, tmp_path / "build", success=success)
 
 
+def _sanitizer_command(tmp_path, options, runtime, *, success=True):
+    """Return the Python command made for a compiler that reports this runtime."""
+    compiler = tmp_path / "clang++"
+    compiler.write_text(f"#!/bin/sh\necho '\"{runtime.as_posix()}\"' >&2\n")
+    compiler.chmod(0o755)
+    script = tmp_path / "command.cmake"
+    script.write_text(f"""\
+cmake_minimum_required(VERSION 3.25)
+set(CMAKE_CXX_COMPILER "{compiler.as_posix()}")
+set(CMAKE_CXX_COMPILER_ID Clang)
+include("{(_SOURCE / 'cmake/hipblaslt_codegen.cmake').as_posix()}")
+hipblaslt_make_python_command(command PYTHON_EXECUTABLE python3
+    RUNTIME_LIB_DIRS /native {options})
+message(STATUS "${{command}}")
+""")
+    return _run("cmake", "-P", str(script), success=success)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the sanitizer runtime lookup is not used on Windows")
+@pytest.mark.parametrize("name", ["libclang_rt.ubsan_standalone.so", "libclang_rt.ubsan_standalone-x86_64.so"])
+def test_ubsan_generator_finds_the_runtime_without_preloading_it(tmp_path, name):
+    runtime = tmp_path / "clang-runtime" / name
+    runtime.parent.mkdir()
+    runtime.touch()
+    command = _sanitizer_command(tmp_path, "UBSAN", runtime)
+    assert f"LD_LIBRARY_PATH=/native:{runtime.parent.as_posix()}" in command
+    assert "LD_PRELOAD" not in command
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the sanitizer runtime lookup is not used on Windows")
+def test_ubsan_generator_rejects_a_missing_runtime(tmp_path):
+    missing = tmp_path / "libclang_rt.ubsan_standalone.so"
+    output = _sanitizer_command(tmp_path, "UBSAN", missing, success=False)
+    assert "Failed to locate the shared UBSan runtime" in output
+
+
 @pytest.mark.parametrize("selection", ["wheel", "manifest"])
 def test_staged_generator_rejects_an_incompatible_extension(tmp_path, producer, staged_native, selection):
     prefix = tmp_path / "moved prefix"

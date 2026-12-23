@@ -291,6 +291,8 @@ if((HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR) AND NOT 
         endif()
         # Disable a few tsan options to get builds going but these should be addressed
         set(san_opts "LD_PRELOAD=${TSAN_LIB_PATH}" "TSAN_OPTIONS=detect_leaks=0,new_delete_type_mismatch=0")
+    elseif(THEROCK_SANITIZER STREQUAL "UBSAN" OR THEROCK_SANITIZER STREQUAL "HOST_UBSAN")
+        set(_generator_sanitizer UBSAN)
     endif()
 endif()
 
@@ -939,7 +941,7 @@ if(_tensilelite_needs_canonical_wheel)
     endif()
 endif()
 
-hipblaslt_configure_tensilelite_python("${san_opts}")
+hipblaslt_configure_tensilelite_python("${san_opts}" ${_generator_sanitizer})
 
 if(HIPBLASLT_ENABLE_DEVICE)
     add_subdirectory(device-library)

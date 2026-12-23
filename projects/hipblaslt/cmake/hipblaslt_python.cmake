@@ -84,6 +84,7 @@ function(hipblaslt_tensilelite_python_environment output)
     set(${output} "${_environment}" PARENT_SCOPE)
 endfunction()
 
+# Extra arguments, such as UBSAN, go to tensilelite_prepare_generator().
 function(hipblaslt_configure_tensilelite_python asan_options)
     if(NOT HIPBLASLT_ENABLE_DEVICE AND NOT HIPBLASLT_PREPARE_TENSILELITE_GENERATOR)
         return()
@@ -105,7 +106,8 @@ function(hipblaslt_configure_tensilelite_python asan_options)
         METADATA "${TENSILELITE_METADATA_FILE}"
         PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
         TOOL_BIN_DIRS "${_compiler_dir}"
-        ENVIRONMENT ${_environment} ${asan_options})
+        ENVIRONMENT ${_environment} ${asan_options}
+        ${ARGN})
     add_dependencies(tensilelite-generator tensilelite-metadata)
     if(NOT TENSILELITE_GENERATOR_WHEEL)
         add_dependencies(tensilelite-generator tensilelite-canonical-release-wheel)

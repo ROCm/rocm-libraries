@@ -263,6 +263,8 @@ if(HIPSPARSELT_ENABLE_HIP)
                 set(_generator_sanitizer ASAN)
             elseif(THEROCK_SANITIZER STREQUAL "TSAN")
                 set(_generator_sanitizer TSAN)
+            elseif(THEROCK_SANITIZER STREQUAL "UBSAN" OR THEROCK_SANITIZER STREQUAL "HOST_UBSAN")
+                set(_generator_sanitizer UBSAN)
             endif()
             get_filename_component(_generator_tool_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
             tensilelite_prepare_generator(TARGET tensilelite-generator

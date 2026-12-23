@@ -8,7 +8,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/hipblaslt_codegen.cmake")
 # dependencies; consumers use tensilelite_generator_command() or GENERATOR in
 # create_device_library(), rather than reading its properties or private paths.
 function(tensilelite_prepare_generator)
-    cmake_parse_arguments(PARSE_ARGV 0 arg "ASAN;TSAN"
+    cmake_parse_arguments(PARSE_ARGV 0 arg "ASAN;TSAN;UBSAN"
         "TARGET;WHEEL;WHEEL_MANIFEST;METADATA;PYTHON_EXECUTABLE"
         "ENVIRONMENT;TOOL_BIN_DIRS")
     if(arg_UNPARSED_ARGUMENTS OR arg_KEYWORDS_MISSING_VALUES)
@@ -20,8 +20,8 @@ function(tensilelite_prepare_generator)
     if((arg_WHEEL AND arg_WHEEL_MANIFEST) OR (NOT arg_WHEEL AND NOT arg_WHEEL_MANIFEST))
         message(FATAL_ERROR "Select exactly one WHEEL or WHEEL_MANIFEST")
     endif()
-    if(arg_ASAN AND arg_TSAN)
-        message(FATAL_ERROR "ASAN and TSAN are mutually exclusive")
+    if((arg_ASAN AND arg_TSAN) OR (arg_UBSAN AND (arg_ASAN OR arg_TSAN)))
+        message(FATAL_ERROR "ASAN, TSAN and UBSAN are mutually exclusive")
     endif()
     if(NOT arg_PYTHON_EXECUTABLE)
         find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
@@ -37,6 +37,8 @@ function(tensilelite_prepare_generator)
         set(_sanitizer ASAN)
     elseif(arg_TSAN)
         set(_sanitizer TSAN)
+    elseif(arg_UBSAN)
+        set(_sanitizer UBSAN)
     endif()
     set(_native_dependencies "")
     set(_runtime_dirs "")

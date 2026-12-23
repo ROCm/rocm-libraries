@@ -47,12 +47,13 @@ tensilelite_prepare_generator(
 ```
 
 TheRock consumers pass `TENSILELITE_ROCM_ADAPTER=therock-ci` and, when available,
-`THEROCK_PACKAGE_VERSION` instead of `ROCM_PATH`. `ASAN` and `TSAN` preparation
-options select the host sanitizer environment; product sanitizer flags remain
-generation options. Consumers needing another module, such as ExtOps, use
-`tensilelite_generator_command(target command dependencies)` and use **both**
-outputs in their custom command. They do not read target properties or construct
-the extraction/native paths themselves.
+`THEROCK_PACKAGE_VERSION` instead of `ROCM_PATH`. The `ASAN`, `TSAN` and `UBSAN`
+preparation options select the host sanitizer environment; product sanitizer flags
+remain generation options. `ASAN` and `TSAN` preload the sanitizer runtime; `UBSAN`
+only adds it to the library search path. Consumers needing another module, such as
+ExtOps, use `tensilelite_generator_command(target command dependencies)` and use
+**both** outputs in their custom command. They do not read target properties or
+construct the extraction/native paths themselves.
 
 The installed helper uses relocatable native-support metadata. It does not need
 the producer's source checkout or build directory. The supplied wheel must match
