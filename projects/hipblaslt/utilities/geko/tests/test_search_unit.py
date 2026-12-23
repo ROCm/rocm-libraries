@@ -7,11 +7,13 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 
+import joblib
 import pandas as pd
 import pytest
 import yaml
 
 from geko import search
+from geko.concurrency.utils import stale_devices
 
 
 def test_normalize_compute_type_prefixing() -> None:
@@ -430,6 +432,7 @@ def test_run_persists_winners_with_stubbed_runner(monkeypatch: pytest.MonkeyPatc
 
     class _PassRunner:
         def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -559,6 +562,7 @@ def test_run_two_stage_profile_reverifies_with_stage_b(
 
     class _PassRunner:
         def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -702,6 +706,7 @@ def test_run_two_stage_shortlist_sorts_dedupes_and_ranks_per_gemm(
 
     class _PassRunner:
         def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -830,7 +835,8 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
     monkeypatch.setattr(search.bench.utils, "parse_benchmark_output", _fake_parse)
 
     class _PassRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -958,7 +964,8 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
     monkeypatch.setattr(search.bench.utils, "parse_benchmark_output", _fake_parse)
 
     class _PassRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -1016,7 +1023,8 @@ def test_run_emits_failed_gemms_after_retry_failure(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(search.bench, "run", _fake_bench_run)
 
     class _FailRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
+            self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
             self._devices = devices
@@ -1036,6 +1044,46 @@ def test_run_emits_failed_gemms_after_retry_failure(monkeypatch: pytest.MonkeyPa
     assert (outdir / "failed_gemms.yaml").is_file()
 
 
+def test_search_retries_once_on_a_different_available_device(monkeypatch, tmp_path):
+    attempts = []
+
+    def fail(*args, devices, **kwargs):
+        attempts.extend(devices)
+        raise ValueError("stalled")
+
+    monkeypatch.setattr(search.bench, "run", fail)
+    with joblib.parallel_config(backend="sequential"):
+        out = search.run(tmp_path, [_gemm_config()], tmp_path / "out", devices=[0, 1])
+    assert out.empty
+    assert attempts == [0, 1]
+    assert len(yaml.safe_load((tmp_path / "out/failed_gemms.yaml").read_text())) == 1
+
+
+def test_run_saves_gemms_that_no_healthy_device_could_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the real Runner: the only device already hung, so nothing can be started."""
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    outdir = tmp_path / "out"
+    configs = [_gemm_config(M=64), _gemm_config(M=128)]
+
+    monkeypatch.setattr(search.bench.log, "dump", lambda data, p: yaml.safe_dump(data, Path(p).open("w"), sort_keys=False))
+
+    def _unexpected_bench_run(*_args, **_kwargs):
+        raise AssertionError("nothing may be benchmarked on a stale device")
+
+    monkeypatch.setattr(search.bench, "run", _unexpected_bench_run)
+    stale_devices.mark(0, "hung earlier")
+
+    with joblib.parallel_config(backend="sequential"):
+        out = search.run(hip, configs, outdir, devices=[0])
+
+    assert out.empty
+    saved = yaml.safe_load((outdir / "failed_gemms.yaml").read_text())
+    assert sorted(row["M"] for row in saved) == [64, 128], "every GEMM that was not run must be kept for a retry"
+
+
 def test_run_balances_chunks_by_flops_and_count(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Chunks should be capacity-capped (equal-ish item counts) and
     flops-balanced (heaviest GEMMs spread across different chunks)."""
@@ -1050,6 +1098,7 @@ def test_run_balances_chunks_by_flops_and_count(monkeypatch: pytest.MonkeyPatch,
 
     class _CaptureRunner:
         def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.not_run = []
             captured["items"] = items
 
         def __call__(self, _workdir):
@@ -1091,6 +1140,7 @@ def test_run_names_multi_and_single_config_items_differently(
 
     class _CaptureRunner:
         def __init__(self, items, worker_impl, devices, n_slots=1):
+            self.not_run = []
             captured["items"] = items
             captured["worker_impl"] = worker_impl
             captured["devices"] = devices
@@ -1210,7 +1260,7 @@ class _InlineRunner:
     """
 
     def __init__(
-        self, items: list, worker_impl: type, devices: list[int], n_slots: int = 1
+        self, items: list, worker_impl: type, devices: list[int], n_slots: int = 1, avoid_device_fn=None
     ) -> None:
         """Store the runner inputs needed to execute workers inline.
 
@@ -1230,6 +1280,7 @@ class _InlineRunner:
         self._worker_impl = worker_impl
         self._devices = devices
         self._n_slots = n_slots
+        self.not_run = []
 
     def __call__(self, _workdir: Path) -> list:
         """Run setup, work, and teardown for every item.

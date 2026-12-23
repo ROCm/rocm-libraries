@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
 import pytest
 
 from geko.concurrency import utils as cutils
@@ -131,13 +132,38 @@ def test_terminate_process_tree_posix_group_leader_sigterm_then_sigkill(monkeypa
     signals = []
 
     def _killpg(pgid, sig):
+        if sig == 0:
+            raise ProcessLookupError
         signals.append((pgid, sig))
 
     monkeypatch.setattr(cutils.os, "killpg", _killpg)
-    cutils._terminate_process_tree_posix(proc, proc_name="cfg", terminate_timeout=1.0)
+    assert cutils._terminate_process_tree_posix(proc, proc_name="cfg", terminate_timeout=1.0)
 
     assert signals[0][1] == signal.SIGTERM
     assert signals[1][1] == signal.SIGKILL
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_group_still_present_after_leader_exits_is_not_safe(monkeypatch):
+    proc = _Proc()
+    monkeypatch.setattr(cutils.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(cutils.os, "killpg", lambda *_: None)
+    assert not cutils._terminate_process_tree_posix(proc, "cfg", terminate_timeout=0.01)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize("leader", [True, False])
+def test_unkillable_first_stall_retires_gpu_without_unbounded_wait(monkeypatch, tmp_path, leader):
+    timeout = subprocess.TimeoutExpired("cmd", 1)
+    proc = _Proc(poll_seq=[None], wait_raises=[timeout, timeout])
+    monkeypatch.setattr(cutils.os, "getpgid", lambda pid: pid if leader else pid + 1)
+    monkeypatch.setattr(cutils.os, "killpg", lambda *_: None)
+    assert cutils.wait_process_or_stop(
+        proc, threading.Event(), "stuck", progress_path=tmp_path / "missing",
+        device=0, poll_interval=0.01, stall_timeout=0.001, terminate_timeout=1,
+    )
+    assert proc.wait_calls == [1, 1]
+    assert cutils.stale_devices.is_stale(0)
 
 
 def test_terminate_process_tree_posix_non_group_leader_timeout_kill(monkeypatch):
@@ -190,7 +216,7 @@ def test_install_stop_handlers_noop_off_main_thread(monkeypatch):
     monkeypatch.setattr(cutils, "current_thread", lambda: object())
     monkeypatch.setattr(cutils, "main_thread", lambda: object())
     prev = cutils.install_stop_handlers(_StopEvent([]))
-    assert prev == (None, None)
+    assert prev == (None, None, None)
 
 
 def test_install_and_restore_stop_handlers_main_thread(monkeypatch):
@@ -227,5 +253,41 @@ def test_install_and_restore_stop_handlers_main_thread(monkeypatch):
 def test_restore_stop_handlers_noop_for_none(monkeypatch):
     called = {"n": 0}
     monkeypatch.setattr(cutils.signal, "signal", lambda *_a, **_k: called.__setitem__("n", called["n"] + 1))
-    cutils.restore_stop_handlers((None, None))
+    cutils.restore_stop_handlers((None, None, None))
     assert called["n"] == 0
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="platform has no SIGHUP")
+@pytest.mark.parametrize("ignored", [False, True])
+def test_stop_handlers_take_sighup_unless_it_is_ignored(monkeypatch, ignored):
+    """A hangup stops the workflow, but a run started with nohup keeps ignoring it."""
+    token = object()
+    monkeypatch.setattr(cutils, "current_thread", lambda: token)
+    monkeypatch.setattr(cutils, "main_thread", lambda: token)
+
+    previous = {
+        signal.SIGINT: "prev-int",
+        signal.SIGTERM: "prev-term",
+        signal.SIGHUP: signal.SIG_IGN if ignored else signal.SIG_DFL,
+    }
+    installed = {}
+    monkeypatch.setattr(cutils.signal, "getsignal", lambda sig: previous[sig])
+    monkeypatch.setattr(cutils.signal, "signal", lambda sig, handler: installed.__setitem__(sig, handler))
+
+    stop_event = _StopEvent([])
+    prev = cutils.install_stop_handlers(stop_event)
+
+    if ignored:
+        assert signal.SIGHUP not in installed, "an ignored SIGHUP must stay ignored"
+        assert prev == ("prev-int", "prev-term", None)
+    else:
+        installed[signal.SIGHUP](signal.SIGHUP, None)
+        assert stop_event.was_set is True
+        assert prev == ("prev-int", "prev-term", signal.SIG_DFL)
+
+    installed.clear()
+    cutils.restore_stop_handlers(prev)
+    assert installed.get(signal.SIGINT) == "prev-int"
+    assert (signal.SIGHUP in installed) is (not ignored), "only a handler that was replaced is put back"
+    if not ignored:
+        assert installed[signal.SIGHUP] == signal.SIG_DFL

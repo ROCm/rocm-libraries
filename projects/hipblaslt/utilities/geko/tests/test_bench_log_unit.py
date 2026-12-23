@@ -182,6 +182,62 @@ def test_verify_output_true_and_false_paths(monkeypatch: pytest.MonkeyPatch, tmp
     assert blog.verify_output(tmp_path / "lat.out", bench_file) is False
 
 
+def _solution(m: int, index: int = 0) -> str:
+    return (
+        f"[{index}]:transA,transB,batch_count,m,n,k,a_type,b_type,c_type,d_type,compute_type,"
+        "scaleA,scaleB,hipblaslt-Gflops,hipblaslt-GB/s,us\n"
+        f"    N,N,1,{m},16,16,f16_r,f16_r,f16_r,f16_r,c_f32_r,1,1,100,10,1\n"
+        f"    --Solution index: {index}\n"
+    )
+
+
+def test_verify_output_all_solutions_checks_each_gemm(tmp_path: Path) -> None:
+    bench_file = tmp_path / "bench.yaml"
+    output = tmp_path / "latency.out"
+    rows = [_row(M=m, requested_solution_num=-1, print_kernel_info=True) for m in (16, 32)]
+    blog.dump(rows, bench_file)
+
+    # A single supported solution has no Winner: block. The other search
+    # does, and its winner is another parsed row. Devices can finish in either order.
+    single = "Is supported 1 / Total solutions: 3\n" + _solution(32)
+    first = "Is supported 2 / Total solutions: 3\n" + _solution(16)
+    both = first + _solution(16, 1)
+    complete = both + "Winner: \n" + _solution(16)
+    output.write_text(single + complete)
+    assert len(blog.bench.utils.parse_benchmark_output(output)) == 4
+    assert blog.verify_output(output, bench_file) is True
+    output.write_text(single + first + "Skip solution: 1 (slow)\nWinner: \n" + _solution(16))
+    assert blog.verify_output(output, bench_file) is True
+
+    for invalid in (
+        complete,  # missing GEMM despite enough parsed rows
+        single + complete + single,  # repeated search
+        complete + "Is supported 1 / Total solutions: 3\n" + _solution(64),  # wrong key
+        single + complete.rsplit(" ", 1)[0],  # cut off at the final --Solution index:
+        single + first,  # truncated before all candidates were measured
+        single + both,  # truncated before Winner:
+        single + both + "Winner: \n",  # winner's repeated result missing
+        single + both + "Winner: \n" + _solution(64),  # stray key inside search
+    ):
+        output.write_text(invalid)
+        assert blog.verify_output(output, bench_file) is False
+
+    # Only the explicit all-solutions workload allows extra rows.
+    output.write_text(single + complete)
+    blog.dump([_row(), _row(M=32)], bench_file)
+    assert blog.verify_output(output, bench_file) is False
+    blog.dump([rows[0], _row(M=32)], bench_file)
+    assert blog.verify_output(output, bench_file) is False
+
+
+def test_verify_output_ordinary_requires_matching_multiplicities(tmp_path: Path) -> None:
+    bench_file = tmp_path / "bench.yaml"
+    output = tmp_path / "latency.out"
+    blog.dump([_row(beta=0), _row(beta=1), _row(M=32, beta=0)], bench_file)
+    output.write_text(_solution(16) + _solution(32) + _solution(32))
+    assert blog.verify_output(output, bench_file) is False
+
+
 def _probe_row(**overrides):
     """Build a row shaped like raw hipblaslt-bench output (parse_benchmark_output)."""
     row = {
@@ -473,6 +529,69 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
     assert not summary.empty
     assert len(uniq) == 1
     assert called["bench_freq"] is True
+
+
+@pytest.mark.parametrize("standard", [False, True])
+def test_summarize_matches_counts_to_scrambled_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, standard: bool
+) -> None:
+    workload = tmp_path / "w.yaml"
+    blog.dump([_row(beta=0, call_count=7), _row(beta=1, call_count=2), _row(M=32, beta=0, call_count=3)], workload)
+    results = pd.DataFrame(
+        [
+            _probe_row(m=32, beta=0, us=1.0),
+            _probe_row(beta=1, us=10.0),
+            _probe_row(beta=0, us=2.0),
+        ],
+        index=[6, 4, 3],
+    ).assign(scaleA=1, scaleB=1)
+    monkeypatch.setattr(blog.bench, "standard_benchmark" if standard else "run", lambda *_a, **_k: results.copy())
+    summary, uniq = blog.summarize(
+        tmp_path, workload, output_dir=tmp_path / "o", devices=[0, 1], keep_thr=0.1, use_standard_benchmark=standard
+    )
+
+    assert list(summary) == [*results, "lib_source", "call_count", "total (us)", "% of total"]
+    assert summary[["m", "beta", "call_count", "total (us)"]].values.tolist() == [
+        [16, 1, 2, 20],
+        [16, 0, 7, 14],
+        [32, 0, 3, 3],
+    ]
+    assert summary["% of total"].tolist() == pytest.approx([2000 / 37, 1400 / 37, 300 / 37])
+    assert summary["compute_type"].tolist() == ["f32_r"] * 3
+    assert len(uniq) == 2
+
+
+def test_summarize_refuses_unmatched_results(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    workload = tmp_path / "w.yaml"
+    blog.dump([_row(call_count=7)], workload)
+    results = pd.DataFrame([_probe_row(m=32, scaleA=1, scaleB=1)])
+    monkeypatch.setattr(blog.bench, "run", lambda *_a, **_k: results)
+    with pytest.raises(RuntimeError, match="do not match"):
+        blog.summarize(tmp_path, workload, output_dir=tmp_path / "o", keep_thr=0.1)
+    assert not (tmp_path / "o/summary.csv").exists()
+
+
+def test_summarize_refuses_an_incomplete_benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hip = tmp_path / "hip"
+    (hip / "build/release/device-library").mkdir(parents=True)
+    workload = tmp_path / "w.yaml"
+    workload.write_text("[]\n")
+    out_dir = tmp_path / "o"
+
+    monkeypatch.setattr(blog, "parse", lambda *_a, **_k: [_row(call_count=2), _row(call_count=3)])
+    monkeypatch.setattr(blog, "update", lambda data, **_k: (data,))
+    monkeypatch.setattr(blog, "dump", lambda _data, p: Path(p).write_text("[]\n"))
+
+    def _run(_hip, _bench_file, output_file, **_k):
+        # What bench.run leaves behind when a device hung part way through.
+        blog.bench.incomplete_file(output_file).write_text("[]\n")
+        return pd.DataFrame([{"us": 2.0}])
+
+    monkeypatch.setattr(blog.bench, "run", _run)
+
+    with pytest.raises(RuntimeError, match="is incomplete"):
+        blog.summarize(hip, workload, output_dir=out_dir, keep_thr=0.01, use_standard_benchmark=False, devices=[0, 1])
+    assert not (out_dir / "summary.csv").exists(), "no summary may be written from part of the workload"
 
 
 def test_summarize_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

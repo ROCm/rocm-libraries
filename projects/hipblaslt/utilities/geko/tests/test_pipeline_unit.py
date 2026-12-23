@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import joblib
 import pandas as pd
 import pytest
 
@@ -74,6 +77,31 @@ def test_run_bench_happy_path_invokes_standard_benchmark(monkeypatch: pytest.Mon
     assert called["kwargs"]["adaptive"] is True
     assert updated == {"duration": 0.1, "adaptive": True}
     assert called["kwargs"]["custom_lib_dir"] is None
+
+
+def test_run_bench_fails_but_keeps_results_when_the_benchmark_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workload = _make_workload(tmp_path / "wkld.yaml")
+    out_dir = tmp_path / "out"
+
+    monkeypatch.setattr(pipeline.bench.log, "parse", lambda *_args, **_kwargs: [{"M": 16}, {"M": 32}])
+    monkeypatch.setattr(pipeline.bench.log, "update", lambda rows, **_k: (rows, None))
+    monkeypatch.setattr(pipeline.bench.log, "dump", lambda _data, out_file: Path(out_file).write_text("[]\n"))
+
+    def _fake_standard(_hip, _bench_yaml, bench_out, **_kwargs):
+        # What bench.run leaves behind when a device hung part way through.
+        pipeline.bench.incomplete_file(bench_out).write_text("[]\n")
+        return pd.DataFrame([{"m": 16}])
+
+    monkeypatch.setattr(pipeline.bench, "standard_benchmark", _fake_standard)
+
+    rc = pipeline.run_bench(str(hip), str(workload), out_dir, devices=[0, 1])
+    assert rc == 1, "a benchmark with missing GEMMs must not report success"
+    assert len(pd.read_csv(out_dir / "wkld.csv")) == 1, "the results that were produced are still saved"
+    assert (out_dir / "wkld_incomplete.yaml").is_file()
 
 
 def test_run_bench_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -661,6 +689,135 @@ def test_process_duplicates_updates_shared_size_performance(monkeypatch: pytest.
     assert lib_a.sizes[1] == [unique, [3, 10.0]]
     assert lib_b.sizes[0] == [shared, [5, 999.0]]
     assert lib_c.sizes[0] == [shared, [1, 50.0]]
+
+
+@pytest.mark.parametrize("failure", ["missing_measurement", "not_run"])
+def test_process_duplicates_rejects_partial_benchmarks(monkeypatch, tmp_path, failure):
+    for name in ("BBS_TN_0", "BBS_TN_1"):
+        _write_completed_config(
+            tmp_path, name, [[[16, 16, 1, 16], [0, 100.0]]], "gfx950_Cijk_Alik_Bljk_BBS_BH.yaml"
+        )
+    if failure == "not_run":
+        optim_mod.stale_devices.mark(0, "unavailable")
+    monkeypatch.setattr(optim_mod.library, "create", MagicMock())
+    monkeypatch.setattr(optim_mod.bench, "run", MagicMock(return_value=pd.DataFrame()))
+    with joblib.parallel_config(backend="sequential"), pytest.raises(
+        RuntimeError, match="Duplicate benchmarking incomplete"
+    ):
+        optim_mod.process_duplicates(tmp_path, tmp_path, devices=[0])
+
+
+@pytest.fixture
+def tuning_workdir(monkeypatch, tmp_path):
+    install_codec(monkeypatch)
+    workdir = tmp_path / "workdir"
+    (workdir / "optimizations").mkdir(parents=True)
+    state = RunState.create(_make_workload(tmp_path / "wkld.yaml"))
+    state.configured = True
+    state.optimized = True
+    state.dump(workdir / "run_state.json")
+    monkeypatch.setattr(pipeline.library, "merge_solutions", MagicMock())
+    monkeypatch.setattr(pipeline.optim, "analyze", MagicMock(return_value=(None, pd.DataFrame())))
+    monkeypatch.setattr(pipeline.library, "from_full_dataframe", MagicMock())
+    return workdir
+
+
+@pytest.mark.parametrize(
+    "limit,failures,allowed", [(0, 1, False), (2, 0, False), (2, 1, False), (1, 1, True)]
+)
+def test_run_optimize_only_allows_explicit_retirement(
+    monkeypatch, tmp_path, tuning_workdir, limit, failures, allowed
+):
+    tuning = tuning_workdir / "optimizations"
+    _write_completed_config(tuning, "job_1", [[[16, 16, 1, 16], [0, 100.0]]])
+    # A completed job's historical failures must not mask an unfinished job.
+    (tuning / "build_job_1" / ".failcount").write_text("2")
+    (tuning / "job_2.yaml").write_text("MatrixInstruction: [16, 16, 16, 1]\n")
+    if failures:
+        (tuning / "build_job_2").mkdir()
+        (tuning / "build_job_2" / ".failcount").write_text(str(failures))
+    monkeypatch.setattr(pipeline.optim, "run", MagicMock())
+    monkeypatch.setattr(pipeline.optim, "process_duplicates", MagicMock())
+
+    if allowed:
+        pipeline.run_optimize(tmp_path, tuning_workdir, devices=[0], max_shape_failures=limit)
+        pipeline.library.merge_solutions.assert_called_once()
+    else:
+        with pytest.raises(ValueError, match="Tuning incomplete"):
+            pipeline.run_optimize(tmp_path, tuning_workdir, devices=[0], max_shape_failures=limit)
+        pipeline.optim.process_duplicates.assert_not_called()
+        pipeline.library.merge_solutions.assert_not_called()
+    assert RunState.load(tuning_workdir / "run_state.json").optimized is allowed
+
+
+@pytest.mark.parametrize("two_stalls", [False, True])
+def test_run_optimize_recovers_real_subprocess_stall_on_other_gpu(
+    monkeypatch, tmp_path, tuning_workdir, two_stalls
+):
+    """Exercise the real scheduler, subprocess monitor, retry and merge gate on CPU."""
+    tuning = tuning_workdir / "optimizations"
+    template = tmp_path / "template"
+    template.mkdir()
+    jobs = ["job_1", "job_2", "job_3", "job_4"] if two_stalls else ["job_1", "job_2"]
+    for job in jobs:
+        _write_completed_config(template, job, [[[16, 16, 1, 16], [0, 100.0]]])
+        (tuning / f"{job}.yaml").write_text("Device: 0\nMatrixInstruction: [16, 16, 16, 1]\n")
+
+    # The first process leaves valid-looking partial output before hanging.
+    # Only a real retry on device 1 can complete the build.
+    script = """
+import shutil, sys, time
+from pathlib import Path
+cfg, build, template = map(Path, sys.argv[1:])
+device = cfg.read_text().splitlines()[0]
+with (cfg.parent / (cfg.stem + ".attempts")).open("a") as log:
+    print(device, file=log)
+shutil.copytree(template / build.name / "3_LibraryLogic", build / "3_LibraryLogic")
+if device == "Device: 0":
+    time.sleep(30)
+"""
+    popen = optim_mod.subprocess.Popen
+    launches = []
+
+    def launch(cmd, **kwargs):
+        launches.append(cmd[1].stem)
+        return popen([sys.executable, "-c", script, cmd[1], cmd[2], template], **kwargs)
+
+    wait = optim_mod.wait_process_or_stop
+
+    def monitor(proc, stop, name, **kwargs):
+        stalled = wait(proc, stop, name, poll_interval=0.05, **kwargs)
+        if name == "job_2" and two_stalls:
+            # Keep device 1's slot occupied until device 0 has had to
+            # process a second, independent workload.
+            deadline = time.monotonic() + 10
+            while not optim_mod.stale_devices.is_stale(0) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return stalled
+
+    monkeypatch.delenv("GEKO_CPU_SLICES", raising=False)
+    monkeypatch.setattr(optim_mod.subprocess, "Popen", launch)
+    monkeypatch.setattr(optim_mod, "build_tensilelite_client", MagicMock())
+    monkeypatch.setattr(optim_mod, "estimate_workload", lambda _: 1.0)
+    monkeypatch.setattr(optim_mod, "wait_process_or_stop", monitor)
+    with joblib.parallel_config(backend="sequential"):
+        pipeline.run_optimize(tmp_path, tuning_workdir, devices=[0, 1], n_slots=1, stall_timeout=0.6)
+
+    assert (tuning / "job_1.attempts").read_text().splitlines() == ["Device: 0", "Device: 1"]
+    assert (tuning / "job_2.attempts").read_text().splitlines() == ["Device: 1"]
+    assert optim_mod.stale_devices.is_stale(0) == two_stalls
+    stalled_jobs = ["job_1", "job_3"] if two_stalls else ["job_1"]
+    assert launches[len(jobs):] == stalled_jobs
+    if two_stalls:
+        assert (tuning / "job_3.attempts").read_text().splitlines() == ["Device: 0", "Device: 1"]
+        assert (tuning / "job_4.attempts").read_text().splitlines() == ["Device: 1"]
+    assert (tuning / "failed_jobs.log").read_text().splitlines() == [
+        str(tuning / f"{job}.yaml") for job in stalled_jobs
+    ]
+    assert optim_mod.shape_failure_count(tuning / "build_job_1") == 1
+    assert optim_mod.check_progress(tuning) == (len(jobs), len(jobs), 0)
+    pipeline.library.merge_solutions.assert_called_once()
+    assert RunState.load(tuning_workdir / "run_state.json").optimized
 
 
 def test_run_optimize_requires_existing_workdir(tmp_path: Path) -> None:

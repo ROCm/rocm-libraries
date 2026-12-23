@@ -176,6 +176,10 @@ def min_assigment(
     Returns:
         Tuple[List[dict], List]: Tuple containing the new subset of solutions
             and their sizes.
+
+    Raises:
+        RuntimeError: If the benchmark did not produce a result for every size,
+            for example because a device hung.
     """
     if devices is None:
         devices = [0]
@@ -199,11 +203,10 @@ def min_assigment(
     bench.log.dump(bench_data, bench_file)
 
     log_file = cluster_dir / "latency.out"
-    try:
+    # A matching group count alone misses stale sizes and truncated searches.
+    if bench.log.verify_output(log_file, bench_file):
         df = bench.utils.parse_benchmark_output(log_file)
-        if len(df.groupby(list(GEMM_FIELDS))) != len(bench_data):
-            raise ValueError()
-    except (FileNotFoundError, ValueError):
+    else:
         df = bench.run(
             hipblaslt_path,
             bench_file,
@@ -213,6 +216,14 @@ def min_assigment(
             cache=False,
             silent=True if len(devices) == 1 else False,  # Only mute for single-device runs
         )
+        # Pruning on partial results would drop solutions that the missing
+        # sizes need, so an incomplete benchmark is an error here.
+        retry_file = bench.incomplete_file(log_file)
+        if retry_file.is_file():
+            raise RuntimeError(
+                f"Benchmark of cluster '{cluster_dir}' is incomplete, so it was not pruned. "
+                f"The sizes without a result are in '{retry_file}'"
+            )
 
     df = df.drop_duplicates().reset_index(drop=True)
     df["solutionIdx"] = df["solutionIdx"].astype(int)

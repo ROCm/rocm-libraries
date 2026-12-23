@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import joblib
 import pandas as pd
 import pytest
 
@@ -109,7 +111,7 @@ def test_run_passes_gpu_targets_from_configs(monkeypatch: pytest.MonkeyPatch, tm
 
     class _StubRunner:
         def __init__(self, *_a, **_k):
-            pass
+            self.not_run = []
 
         def __call__(self, _tuning_dir):
             return []
@@ -153,6 +155,7 @@ def test_run_worker_flow_updates_config_and_timing(monkeypatch: pytest.MonkeyPat
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):
+            self.not_run = []
             self.items = items
             self.worker_impl = worker_impl
             self.device = devices[0]
@@ -214,6 +217,7 @@ def _run_single_worker_and_capture_env(
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):
+            self.not_run = []
             self.items = items
             self.worker_impl = worker_impl
             self.device = devices[0]
@@ -386,6 +390,7 @@ def test_run_worker_resumable_no_retry_skips_subprocess(
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):
+            self.not_run = []
             self.items = items
             self.worker_impl = worker_impl
             self.device = devices[0]
@@ -396,7 +401,7 @@ def test_run_worker_resumable_no_retry_skips_subprocess(
                 w.setup()
                 assert w.run() is False
                 w.teardown()
-            return self.items
+            return []
 
     monkeypatch.setattr(ocore, "Runner", _Runner)
     ocore.run(hip, tuning, devices=[0], n_slots=1, retry=False)
@@ -436,6 +441,7 @@ def test_run_worker_running_state_and_nonzero_subprocess(
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):
+            self.not_run = []
             self.items = items
             self.worker_impl = worker_impl
             self.device = devices[0]
@@ -446,9 +452,67 @@ def test_run_worker_running_state_and_nonzero_subprocess(
                 w.setup()
                 assert w.run() is False
                 w.teardown()
-            return self.items
+            return []
 
     monkeypatch.setattr(ocore, "Runner", _Runner)
     ocore.run(hip, tuning, devices=[0], n_slots=1, retry=True)
     # .running should always be removed by teardown.
     assert not (build_dir / ".running").exists()
+    assert ocore.shape_failure_count(build_dir) == 1
+
+
+@pytest.fixture
+def tuning_job(monkeypatch, tmp_path):
+    cfg = tmp_path / "job_1.yaml"
+    cfg.write_text("Device: 0\nMatrixInstruction: [16, 16, 16, 1]\n")
+    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *a, **kw: None)
+    monkeypatch.setattr(ocore, "estimate_workload", lambda _: 1.0)
+    monkeypatch.setattr(ocore.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(returncode=-15))
+    with joblib.parallel_config(backend="sequential"):
+        yield cfg
+
+
+@pytest.mark.parametrize(
+    "retry,limit,attempts", [(True, 0, 2), (False, 0, 1), (True, 1, 1), (True, 2, 2)]
+)
+def test_tuning_retries_only_once_and_respects_retirement(
+    monkeypatch, tmp_path, tuning_job, retry, limit, attempts
+):
+    monkeypatch.setattr(ocore, "wait_process_or_stop", lambda *a, **kw: True)
+    ocore.run(tmp_path, tmp_path, devices=[0], retry=retry, max_shape_failures=limit)
+
+    assert ocore.shape_failure_count(tmp_path / "build_job_1") == attempts
+    assert (tmp_path / "failed_jobs.log").read_text() == str(tuning_job)
+    assert (tmp_path / "stall_retry" / "failed_jobs.log").exists() == (attempts == 2)
+
+
+def test_tuning_keeps_unstarted_jobs_when_all_devices_stale(monkeypatch, tmp_path, tuning_job):
+    pending = tmp_path / "job_2.yaml"
+    pending.write_text(tuning_job.read_text())
+
+    def stall(*args, device, **kwargs):
+        ocore.stale_devices.mark(device, "unavailable")
+        return True
+
+    monkeypatch.setattr(ocore, "wait_process_or_stop", stall)
+    ocore.run(tmp_path, tmp_path, devices=[0], n_slots=1)
+
+    assert (tmp_path / "failed_jobs.log").read_text() == str(tuning_job)
+    assert (tmp_path / "incomplete_jobs.log").read_text() == str(pending)
+    assert not (tmp_path / "build_job_2").exists()
+    assert not (tmp_path / "stall_retry").exists()
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_tuning_stop_or_failure_abort_prevents_retry(monkeypatch, tmp_path, tuning_job, interrupt):
+    def wait(proc, stop_event, *args, **kwargs):
+        if interrupt:
+            stop_event.set()
+        return not interrupt
+
+    monkeypatch.setattr(ocore, "wait_process_or_stop", wait)
+    with pytest.raises(SystemExit) as exc:
+        ocore.run(tmp_path, tmp_path, devices=[0], abort_after_consecutive_failures=1)
+    assert exc.value.code == 130
+    assert ocore.shape_failure_count(tmp_path / "build_job_1") == (0 if interrupt else 1)
+    assert not (tmp_path / "stall_retry").exists()

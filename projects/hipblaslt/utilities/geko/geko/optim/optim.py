@@ -49,7 +49,7 @@ from geko.utils import (
     parse_devices,
     tensile_pythonpath,
 )
-from geko.concurrency.utils import wait_process_or_stop, DeviceActivityTracker
+from geko.concurrency.utils import wait_process_or_stop, DeviceActivityTracker, stale_devices
 from geko.optim.utils import *
 from geko.optim import _metrics
 
@@ -241,8 +241,9 @@ def run(
             Defaults to Path("build_tmp").
         n_slots (int, optional): Maximum concurrent jobs per device. Defaults
             to 4.
-        retry (bool, optional): Worker-level retry behavior for existing
-            failed / resumable build dirs. Defaults to True.
+        retry (bool, optional): Resume failed builds and retry stalled configs
+            once after the initial pass, preferring another healthy device.
+            Defaults to True.
         stall_timeout (float, optional): Seconds a worker may go without writing
             to its TensileLite log before it is killed and its slot released.
             0 disables. Defaults to 900.0.
@@ -259,8 +260,8 @@ def run(
 
     Note:
         Writes timing.log, periodic running_jobs.log snapshots, optional
-        failed_jobs.log, and per-config build_* artifact trees underneath
-        tuning_dir.
+        failed_jobs.log and incomplete_jobs.log, and per-config build_* artifact
+        trees underneath tuning_dir. Retry logs are separate under stall_retry/.
     """
     if devices is None:
         devices = list(range(8))  # Default to all 8 devices if not specified
@@ -294,6 +295,8 @@ def run(
 
     _timing_lock = Lock()
     _device_activity = DeviceActivityTracker()
+    stalled_on: dict[str, int] = {}
+    stall_lock = Lock()
 
     class OptimWorker(Worker):
         def setup(self) -> None:
@@ -388,16 +391,20 @@ def run(
                     device=self.device,
                 )
 
-            if stalled:
-                record_shape_failure(self.build_dir)
-                return False
+            if stalled or proc.returncode != 0:
+                # A failed process may have written some valid YAMLs. Don't
+                # mistake those for a completed build on retry or at merge.
+                logic = self.build_dir / "3_LibraryLogic"
+                if logic.is_dir():
+                    logic.rename(self.build_dir / "3_LibraryLogic.failed")
+                if self.stop_event.is_set():
+                    return False
 
-            if proc.returncode != 0:
-                logger.debug(
-                    f"Optimizer subprocess reported non-zero return code for config={self.config_name}; "
-                    "artifacts may be incomplete"
-                )
-                record_shape_failure(self.build_dir)
+                failures = record_shape_failure(self.build_dir)
+                logger.debug("Tuning failed for %s on device %s (attempt %d)", self.config_name, self.device, failures)
+                if stalled and retry and (not max_shape_failures or failures < max_shape_failures):
+                    with stall_lock:
+                        stalled_on.setdefault(self.item, self.device)
                 return False
 
             shutil.copyfile(self.config, self.build_dir / self.config.name)
@@ -415,17 +422,38 @@ def run(
                 with open(timings_log, "a") as f:
                     f.write(f"Time taken for {self.config_name}: {hours}h {minutes}m {seconds}s\n")
 
-    runner = Runner(
-        items=configs,
+    runner_options = dict(
         worker_impl=OptimWorker,
-        devices=devices,
         n_slots=n_slots,
         estimate_workload_fn=estimate_workload,
         job_logger_fn=lambda: _log_work(tuning_dir, "running_jobs"),
         abort_after_consecutive_failures=abort_after_consecutive_failures,
     )
 
-    runner(tuning_dir)
+    runner = Runner(items=configs, devices=devices, **runner_options)
+    completed = set(runner(tuning_dir))
+    n_not_run = len(runner.not_run)
+
+    retry_items = [item for item in configs if item in stalled_on and item not in completed]
+    healthy = stale_devices.healthy(devices)
+    if retry_items and healthy:
+        logger.info("Retrying %d stalled config(s) on devices %s", len(retry_items), healthy)
+        retry_runner = Runner(
+            items=retry_items,
+            devices=healthy,
+            avoid_device_fn=stalled_on.get,
+            **runner_options,
+        )
+        # Runner owns its failure logs and removes them on a clean pass.
+        completed.update(retry_runner(tuning_dir / "stall_retry"))
+        n_not_run += len(retry_runner.not_run)
+
+    if len(completed) < len(configs):
+        logger.warning(
+            "Tuning incomplete: %d of %d configs succeeded; %d jobs were not run. "
+            "See runner logs under '%s'.",
+            len(completed), len(configs), n_not_run, tuning_dir,
+        )
 
 
 def analyze(
@@ -666,38 +694,35 @@ def process_duplicates(
 
             bench_dir = self.build_dir / "duplicate_bench"
             for yaml_path, lib in self.loaded:
-                if not any(_size_key(lib.name, size) in duplicated for size in lib.sizes or []):
+                targets = [
+                    (size, key[1:])
+                    for size in lib.sizes or []
+                    if (key := _size_key(lib.name, size)) in duplicated
+                ]
+                if not targets:
                     continue
                 bench_file, _ = lib.create_bench_input(bench_dir)
+                output = Path(bench_file).with_suffix(".out")
                 results = bench.run(
                     hipblaslt_path,
                     bench_file,
-                    Path(bench_file).with_suffix(".out"),
+                    output,
                     custom_lib_dir=lib_out,
                     devices=[self.device],
                     cache=True,
                 )
+                if bench.incomplete_file(output).is_file():
+                    raise RuntimeError(f"Incomplete duplicate benchmark for '{yaml_path}'")
                 measured = {
                     (int(row["m"]), int(row["n"]), int(row["batch_count"]), int(row["k"])): float(row["hipblaslt-Gflops"])
                     for _, row in results.iterrows()
                 }
-                updates = [
-                    (size, key[1:])
-                    for size in lib.sizes or []
-                    if (key := _size_key(lib.name, size)) is not None
-                    and key in duplicated
-                    and key[1:] in measured
-                    and isinstance(size[1], list)
-                    and len(size[1]) >= 2
-                ]
-                for size, problem in updates:
+                for size, problem in targets:
+                    if problem not in measured:
+                        raise RuntimeError(f"Missing duplicate measurement for {problem} in '{yaml_path}'")
                     size[1][1] = measured[problem]
-                if updates:
-                    lib.dump(yaml_path.parent, name=yaml_path.name)
-                    logger.info(
-                        "Wrote measured performance for duplicate sizes in '%s'",
-                        yaml_path,
-                    )
+                lib.dump(yaml_path.parent, name=yaml_path.name)
+                logger.info("Wrote measured performance for duplicate sizes in '%s'", yaml_path)
             return True
 
         def teardown(self) -> None:
@@ -711,4 +736,9 @@ def process_duplicates(
         devices=device_list,
         n_slots=1,
     )
-    runner(input_dir / "duplicate_bench_runner")
+    results = runner(input_dir / "duplicate_bench_runner")
+    if len(results) != len(work):
+        raise RuntimeError(
+            f"Duplicate benchmarking incomplete: {len(results)} of {len(work)} configs completed. "
+            f"See logs in '{input_dir / 'duplicate_bench_runner'}'."
+        )

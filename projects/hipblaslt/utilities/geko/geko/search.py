@@ -376,6 +376,7 @@ def run(
     io_lock = Lock()
     failed_lock = Lock()
     failed_configs = []
+    failed_on: dict[int, int] = {}
 
     class SearchWorker(Worker[dict]):
         def setup(self) -> None:
@@ -512,6 +513,8 @@ def run(
                     self.bench_file.unlink(missing_ok=True)
                 with failed_lock:
                     failed_configs.extend(self.configs)
+                    if not self.keep_failed_logs:
+                        failed_on.update((idx, self.device) for idx in self.ids)
     
     prev_level = logger.level
     mute_for_progress = logger.getEffectiveLevel() > logging.DEBUG
@@ -531,6 +534,11 @@ def run(
         if mute_for_progress:
             logger.setLevel(prev_level)
 
+    # Chunks that were never started (every device went stale) count as failed,
+    # so their GEMMs reach the retry pass and failed_gemms.yaml.
+    for item in runner.not_run:
+        failed_configs.extend(item["configs"])
+
     if failed_configs:
         retry_candidates = list(failed_configs)
         retry_total = len(retry_candidates)
@@ -549,6 +557,7 @@ def run(
             worker_impl=SearchWorker,
             devices=devices,
             n_slots=1,
+            avoid_device_fn=lambda item: failed_on.get(item["configs"][0][1]),
         )
 
         try:
@@ -556,6 +565,9 @@ def run(
         finally:
             if mute_for_progress:
                 logger.setLevel(prev_level)
+
+        for item in retry_runner.not_run:
+            failed_configs.extend(item["configs"])
 
         logger.info(
             f"Retry summary: passed {retry_total - len(failed_configs)} out of {retry_total} GEMMs"
@@ -566,6 +578,8 @@ def run(
             f"Saving {len(failed_configs)} failed configs to '{output_dir / 'failed_gemms.yaml'}'"
         )
         bench.log.dump([cfg[0] for cfg in failed_configs], output_dir / "failed_gemms.yaml")
+    else:
+        (output_dir / "failed_gemms.yaml").unlink(missing_ok=True)
 
     data_files = sorted(data_dir.glob("*.csv"))
     if len(data_files) == 0:

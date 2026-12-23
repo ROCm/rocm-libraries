@@ -10,7 +10,14 @@ from queue import Queue, Empty
 from typing import Sequence, Callable, Any, TypeVar, Generic
 from dataclasses import dataclass
 from threading import Thread, Event
-from geko.concurrency.utils import install_stop_handlers, restore_stop_handlers, parallel_for
+from geko.concurrency.utils import (
+    install_stop_handlers,
+    restore_stop_handlers,
+    parallel_for,
+    bind_stop_event,
+    current_stop_event,
+    stale_devices,
+)
 
 import time
 import logging
@@ -68,19 +75,28 @@ class Worker(ABC, Generic[ItemT]):
         """Clean up worker state regardless of run outcome."""
 
     def __call__(self) -> None:
-        """Run the full worker lifecycle and publish the final status to the queue."""
+        """Run the full worker lifecycle and publish the final status to the queue.
+
+        The worker's stop event is bound to the thread for the whole lifecycle,
+        so any subprocess it launches through run_monitored, and any Runner it
+        nests, stops when this worker's runner is asked to stop.
+        """
 
         success = False
-        try:
-            self.setup()
-            success = self.run()
-        except Exception as e:
-            logger.error(f"Worker encountered an error with item={self.item}: {e}")
-        finally:
+        with bind_stop_event(self.stop_event):
             try:
-                self.teardown()
+                self.setup()
+                success = self.run()
             except Exception as e:
-                logger.error(f"Worker encountered an error during teardown with item={self.item}: {e}")
+                logger.error(f"Worker encountered an error with item={self.item}: {e}")
+            except SystemExit:
+                # A nested Runner can be interrupted or hit its local failure limit.
+                logger.debug(f"Worker stopped with item={self.item}")
+            finally:
+                try:
+                    self.teardown()
+                except Exception as e:
+                    logger.error(f"Worker encountered an error during teardown with item={self.item}: {e}")
         self.success = success
         self.output_queue.put((success, self.item))
 
@@ -90,6 +106,12 @@ class Runner(Generic[ItemT]):
     Jobs are ordered by descending estimated workload, then assigned to the
     currently least-loaded device with a free slot. Progress is driven by worker
     completions reported through a queue.
+
+    A device recorded in stale_devices gets no further
+    jobs: the job that hung is reported as failed and the queue carries on with
+    the healthy devices. If no healthy device is left, the jobs still queued
+    are not started; they are kept in `not_run` and listed in
+    incomplete_jobs.log so they can be retried later.
     """
 
     def __init__(
@@ -101,6 +123,7 @@ class Runner(Generic[ItemT]):
         estimate_workload_fn: Callable[[ItemT], float] = lambda _item: 0.0,
         job_logger_fn: Callable[[], None] = lambda: None,
         abort_after_consecutive_failures: int = 0,
+        avoid_device_fn: Callable[[ItemT], int | None] | None = None,
     ) -> None:
         """Build a runner for a collection of items.
 
@@ -115,6 +138,8 @@ class Runner(Generic[ItemT]):
                 consecutive failed jobs across all devices; 0 disables. Jobs
                 whose worker reports `had_prior_failure=True` (already known-bad
                 from before this run) don't count toward this streak.
+            avoid_device_fn: For retries, identify the original device so a
+                different free device is preferred when possible.
         """
         estimate_workload_fn = estimate_workload_fn or (lambda _item: 0.0)
         def _estimate_wkld(item: ItemT) -> tuple[ItemT, float]:
@@ -129,16 +154,28 @@ class Runner(Generic[ItemT]):
         jobs.sort(key=lambda x: x[1], reverse=True)
         logger.debug(f"Prepared {len(jobs)} jobs for scheduling")
 
-        if len(jobs) < len(devices):
+        # Stale devices are dropped before trimming to the job count, so the
+        # devices that are kept are healthy ones.
+        requested_devices = list(devices)
+        devices = stale_devices.healthy(requested_devices)
+        if len(devices) < len(requested_devices):
+            skipped = [d for d in requested_devices if d not in devices]
+            logger.warning(f"Not scheduling on stale devices {skipped}; using {devices}")
+
+        if avoid_device_fn is None and len(jobs) < len(devices):
             devices = devices[: len(jobs)]
         logger.debug(f"Using devices for load balancing: {devices}")
 
         self.jobs = jobs
         self.worker_impl = worker_impl
         self.devices = devices
+        self.requested_devices = requested_devices
         self.n_slots = n_slots
         self.job_logger_fn = job_logger_fn
+        self.avoid_device_fn = avoid_device_fn
         self.abort_after_consecutive_failures = abort_after_consecutive_failures
+        # Items that were never started because no healthy device was left.
+        self.not_run: list[ItemT] = []
     
     def __call__(self, workdir: str | Path, silent: bool = False) -> list[ItemT]:
         """Execute all jobs and return the items that completed successfully.
@@ -148,25 +185,33 @@ class Runner(Generic[ItemT]):
             silent: If True, disable progress logging.
 
         Returns:
-            Items whose workers reported success.
+            Items whose workers reported success. Items that failed are listed
+            in failed_jobs.log; items that were never started because every
+            device went stale are in `not_run` and incomplete_jobs.log.
         """
 
+        self.not_run = []
         total_jobs = len(self.jobs)
         if total_jobs == 0:
             return []
 
         if self.n_slots < 1:
             raise ValueError("n_slots must be >= 1")
-        if len(self.devices) == 0:
+        if len(self.requested_devices) == 0:
             raise ValueError("Need at least one device")
 
         workdir = Path(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         failed_log_file = workdir / "failed_jobs.log"
+        incomplete_log_file = workdir / "incomplete_jobs.log"
 
         jobs = list(self.jobs)
+        not_run: list[ItemT] = []
 
-        _stop_event = Event()
+        # An inner failure limit must not set the parent's stop event. In
+        # that case propagate cancellation downwards in the scheduler loop.
+        parent_stop = current_stop_event()
+        _stop_event = Event() if self.abort_after_consecutive_failures else (parent_stop or Event())
         output_queue: Queue[tuple[bool, ItemT]] = Queue()
 
         def _runner() -> None:
@@ -185,6 +230,8 @@ class Runner(Generic[ItemT]):
             assigned_workloads: dict[tuple[int, int], float] = {}
 
             while len(jobs) > 0 or len(active_threads) > 0:
+                if parent_stop is not None and parent_stop.is_set():
+                    _stop_event.set()
                 # Reap finished workers and release their slots.
                 finished = [k for k, thr in active_threads.items() if not thr.is_alive()]
                 for key in finished:
@@ -223,19 +270,29 @@ class Runner(Generic[ItemT]):
                 if _stop_event.is_set() and len(active_threads) == 0:
                     break
 
+                # With every device stale nothing more can be started. Workers
+                # that are still running are left to finish.
+                if len(jobs) > 0 and all(stale_devices.is_stale(d) for d in device_states):
+                    not_run.extend(item for item, _ in jobs)
+                    jobs.clear()
+
                 assigned_any = False
                 while len(jobs) > 0 and not _stop_event.is_set():
-                    eligible_devices = [d for d, st in device_states.items() if st.free_slots > 0]
+                    eligible_devices = [
+                        d for d, st in device_states.items()
+                        if st.free_slots > 0 and stale_devices.available(d)
+                    ]
                     if len(eligible_devices) == 0:
                         break
 
-                    device = min(eligible_devices, key=lambda d: device_states[d].workload)
+                    item, workload = jobs.pop(0)
+                    avoid = self.avoid_device_fn(item) if self.avoid_device_fn else None
+                    device = min(eligible_devices, key=lambda d: (d == avoid, device_states[d].workload))
 
                     slot_id = next((s for s in range(self.n_slots) if (device, s) not in active_threads), None)
                     if slot_id is None:
                         break
 
-                    item, workload = jobs.pop(0)
                     device_states[device].workload += workload
                     device_states[device].free_slots -= 1
 
@@ -253,7 +310,7 @@ class Runner(Generic[ItemT]):
                     assigned_workloads[(device, slot_id)] = workload
                     assigned_any = True
 
-                if not assigned_any and len(active_threads) > 0:
+                if not assigned_any and (active_threads or jobs):
                     time.sleep(0.2)
                 
                 if self.job_logger_fn is not None:
@@ -316,5 +373,15 @@ class Runner(Generic[ItemT]):
             logger.warning(f"{n_failed} jobs failed, check '{failed_log_file}' for more information")
         elif failed_log_file.is_file():
             failed_log_file.unlink()
-        
+
+        self.not_run = not_run
+        if len(not_run) > 0:
+            incomplete_log_file.write_text("\n".join(str(i) for i in not_run))
+            logger.error(
+                f"{len(not_run)} jobs were not run: every device in {self.requested_devices} "
+                f"is stale. They are listed in '{incomplete_log_file}'"
+            )
+        elif incomplete_log_file.is_file():
+            incomplete_log_file.unlink()
+
         return completed
