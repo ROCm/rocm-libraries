@@ -383,9 +383,15 @@ def _tapgemm_spec(**knobs):
         (dict(tile_j=8), "tap_gemm: tile_j a positive multiple of 16"),
         (dict(tile_j=24), "tap_gemm: tile_j a positive multiple of 16"),
         (dict(tile_i=0), "tap_gemm: tile_i >= 1"),
-        (dict(ck=0), "tap_gemm: ck % 32, K % ck"),
-        (dict(ck=-32), "tap_gemm: ck % 32, K % ck"),
-        (dict(ck=48), "tap_gemm: ck % 32, K % ck"),
+        (dict(ck=0), "tap_gemm: ck 32, K % ck"),
+        (dict(ck=-32), "tap_gemm: ck 32, K % ck"),
+        (dict(ck=48), "tap_gemm: ck 32, K % ck"),
+        # Outside the envelope the parity configs and GPU cases cover: two
+        # k-atoms per chunk, two overlap-add passes, 2 waves.
+        (dict(ck=64), "tap_gemm: ck 32, K % ck"),
+        (dict(tile_i=8), "tap_gemm: tile_i * tile_j <= 64 * waves_n"),
+        (dict(tile_i=8, waves_n=8), "ok"),
+        (dict(waves_n=2, tile_i=2), "tap_gemm: waves_n 4/8"),
     ],
 )
 def test_the_tap_gemm_tile_and_chunk_rules(knobs, why):
@@ -394,6 +400,27 @@ def test_the_tap_gemm_tile_and_chunk_rules(knobs, why):
     spec = _tapgemm_spec(**knobs)
     assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
     assert validate_direct_spec(DIRECT_NCHW_DGRAD, spec, _ARCH) == (why == "ok", why)
+
+
+@pytest.mark.parametrize(
+    "KH, KW, PAD, why",
+    [
+        (3, 3, 1, "ok"),
+        (5, 5, 2, "ok"),
+        (7, 7, 3, "ok"),
+        (1, 1, 0, "tap_gemm: KH, KW odd and >= 3"),
+        (2, 2, 0, "tap_gemm: KH, KW odd and >= 3"),
+        (4, 4, 1, "tap_gemm: KH, KW odd and >= 3"),
+        (3, 4, 1, "tap_gemm: KH, KW odd and >= 3"),
+    ],
+)
+def test_the_tap_gemm_takes_odd_filters(KH, KW, PAD, why):
+    # A 1x1 or even filter leaves a stride phase without taps; no parity
+    # config or GPU case covers that. conv_direct_nchw_host.cpp holds the C++
+    # mirror to the same reason.
+    p = _problem(H=64, W=64, cpg=3, kpg=32, stride=2, KH=KH, KW=KW, PAD=PAD)
+    spec = replace(_tapgemm_spec(tg_ng=1), problem=p)
+    assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
 
 
 @pytest.mark.parametrize("tap", [False, True])

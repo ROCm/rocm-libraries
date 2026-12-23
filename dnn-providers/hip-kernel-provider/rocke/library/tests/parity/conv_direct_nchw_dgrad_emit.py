@@ -1377,7 +1377,7 @@ _CONFIGS = [
         tile_j=64,
         tg_ng=1,
     ),
-    # 82: fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks).
+    # 82: fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, a 2x16 tile on 4 waves (two K chunks).
     dict(
         P=dict(
             N=1,
@@ -1397,7 +1397,7 @@ _CONFIGS = [
         ),
         atom="16x16x32",
         waves_m=1,
-        waves_n=2,
+        waves_n=4,
         ck=32,
         tap_gemm=1,
         tile_i=2,

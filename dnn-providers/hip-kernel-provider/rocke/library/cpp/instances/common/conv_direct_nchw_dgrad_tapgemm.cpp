@@ -138,6 +138,13 @@ bool tapgemm_ok(const rocke_direct_nchw_dgrad_spec_t* s, char* reason, size_t re
         rocke_spec_set_reason(reason, reason_cap, "tap_gemm: stride 2, no dilation");
         return false;
     }
+    /* Every stride phase has taps (an even or 1x1 filter leaves one without):
+     * the 3x3 / 5x5 / 7x7 stems the parity configs and GPU cases cover. */
+    if(p->KH < 3 || p->KW < 3 || p->KH % 2 == 0 || p->KW % 2 == 0)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: KH, KW odd and >= 3");
+        return false;
+    }
     if(s->tap_gemm < 1 || s->tap_gemm > kMaxC)
     {
         rocke_spec_set_reasonf(reason, reason_cap, "tap_gemm: C 1..%d", kMaxC);
@@ -159,9 +166,9 @@ bool tapgemm_ok(const rocke_direct_nchw_dgrad_spec_t* s, char* reason, size_t re
         rocke_spec_set_reason(reason, reason_cap, "tap_gemm: atom 16x16x32, waves_m 1");
         return false;
     }
-    if(s->waves_n != 2 && s->waves_n != 4 && s->waves_n != 8)
+    if(s->waves_n != 4 && s->waves_n != 8)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: waves_n 2/4/8");
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: waves_n 4/8");
         return false;
     }
     if(s->tile_j < 16 || rocke_dwg::pymod(s->tile_j, 16) != 0)
@@ -174,10 +181,16 @@ bool tapgemm_ok(const rocke_direct_nchw_dgrad_spec_t* s, char* reason, size_t re
         rocke_spec_set_reason(reason, reason_cap, "tap_gemm: tile_i >= 1");
         return false;
     }
-    /* ck <= 0 first: K % ck divides by it. */
-    if(s->ck <= 0 || rocke_dwg::pymod(s->ck, 32) != 0 || rocke_dwg::pymod(p->kpg, s->ck) != 0)
+    /* One overlap-add pass: each thread owns at most one phase-grid point. */
+    if((long long)s->tile_i * s->tile_j > (long long)kWave * s->waves_n)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: ck % 32, K % ck");
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: tile_i * tile_j <= 64 * waves_n");
+        return false;
+    }
+    /* One k-atom per chunk. */
+    if(s->ck != 32 || rocke_dwg::pymod(p->kpg, s->ck) != 0)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: ck 32, K % ck");
         return false;
     }
     if(s->c_tail || s->c_mask || s->row_bands)

@@ -38,7 +38,11 @@ of Z in LDS.
   registers before an LDS store; an odd ``W`` takes 16-bit masked stores.
 
 Stride 2, ``tile_j % 16 == 0``, ``K % ck == 0``, ``Wo % 8 == 0`` and ``W``
-even (else ``w_tail``).
+even (else ``w_tail``). :func:`tapgemm_reason` also holds the kernel to the
+envelope the parity configs and GPU cases cover: odd filters of at least 3x3
+(every stride phase has taps), ``ck`` 32 (one k-atom per chunk), 4 or 8
+waves, and ``tile_i * tile_j`` at most one phase-grid point per thread (one
+overlap-add pass).
 """
 
 from __future__ import annotations
@@ -133,6 +137,10 @@ def tapgemm_reason(spec) -> "str | None":
     p = spec.problem
     if p.stride != 2 or p.is_dilated:
         return "tap_gemm: stride 2, no dilation"
+    # Every stride phase has taps (an even or 1x1 filter leaves one without):
+    # the 3x3 / 5x5 / 7x7 stems the parity configs and GPU cases cover.
+    if p.KH < 3 or p.KW < 3 or not p.KH % 2 or not p.KW % 2:
+        return "tap_gemm: KH, KW odd and >= 3"
     if not 1 <= spec.tap_gemm <= TAPGEMM_MAX_C:
         return f"tap_gemm: C 1..{TAPGEMM_MAX_C}"
     if p.groups != 1 or spec.grouped:
@@ -141,14 +149,18 @@ def tapgemm_reason(spec) -> "str | None":
         return f"tap_gemm: binary bakes C {spec.tap_gemm} (problem C {p.cpg})"
     if spec.atom != "16x16x32" or spec.waves_m != 1:
         return "tap_gemm: atom 16x16x32, waves_m 1"
-    if spec.waves_n not in (2, 4, 8):
-        return "tap_gemm: waves_n 2/4/8"
+    if spec.waves_n not in (4, 8):
+        return "tap_gemm: waves_n 4/8"
     if spec.tile_j < 16 or spec.tile_j % 16:
         return "tap_gemm: tile_j a positive multiple of 16"
     if spec.tile_i < 1:
         return "tap_gemm: tile_i >= 1"
-    if spec.ck <= 0 or spec.ck % 32 or p.kpg % spec.ck:
-        return "tap_gemm: ck % 32, K % ck"
+    # One overlap-add pass: each thread owns at most one phase-grid point.
+    if spec.tile_i * spec.tile_j > WAVE * spec.waves_n:
+        return "tap_gemm: tile_i * tile_j <= 64 * waves_n"
+    # One k-atom per chunk.
+    if spec.ck != 32 or p.kpg % spec.ck:
+        return "tap_gemm: ck 32, K % ck"
     if spec.c_tail or spec.c_mask or spec.row_bands:
         return "tap_gemm: no c_tail / c_mask / row_bands"
     if spec.lds_pad != 8 or spec.stage_group != 8 or spec.tile_c != 64:

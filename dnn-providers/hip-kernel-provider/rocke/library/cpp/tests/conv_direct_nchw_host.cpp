@@ -1208,18 +1208,24 @@ static void test_tapgemm_validators(void)
     char why[ERR_CAP];
     const struct
     {
-        int tile_i, tile_j, ck;
+        int tile_i, tile_j, ck, waves_n;
         const char* expected;
     } cases[] = {
-        {4, 64, 32, NULL},
-        {4, 0, 32, "tap_gemm: tile_j a positive multiple of 16"},
-        {4, -16, 32, "tap_gemm: tile_j a positive multiple of 16"},
-        {4, 8, 32, "tap_gemm: tile_j a positive multiple of 16"},
-        {4, 24, 32, "tap_gemm: tile_j a positive multiple of 16"},
-        {0, 64, 32, "tap_gemm: tile_i >= 1"},
-        {4, 64, 0, "tap_gemm: ck % 32, K % ck"},
-        {4, 64, -32, "tap_gemm: ck % 32, K % ck"},
-        {4, 64, 48, "tap_gemm: ck % 32, K % ck"},
+        {4, 64, 32, 4, NULL},
+        {4, 0, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, -16, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, 8, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {4, 24, 32, 4, "tap_gemm: tile_j a positive multiple of 16"},
+        {0, 64, 32, 4, "tap_gemm: tile_i >= 1"},
+        {4, 64, 0, 4, "tap_gemm: ck 32, K % ck"},
+        {4, 64, -32, 4, "tap_gemm: ck 32, K % ck"},
+        {4, 64, 48, 4, "tap_gemm: ck 32, K % ck"},
+        /* Outside the envelope the parity configs and GPU cases cover: two
+         * k-atoms per chunk, two overlap-add passes, 2 waves. */
+        {4, 64, 64, 4, "tap_gemm: ck 32, K % ck"},
+        {8, 64, 32, 4, "tap_gemm: tile_i * tile_j <= 64 * waves_n"},
+        {8, 64, 32, 8, NULL},
+        {2, 64, 32, 2, "tap_gemm: waves_n 4/8"},
     };
     for(const auto& c : cases)
     {
@@ -1227,10 +1233,35 @@ static void test_tapgemm_validators(void)
         s.tile_i = c.tile_i;
         s.tile_j = c.tile_j;
         s.ck = c.ck;
+        s.waves_n = c.waves_n;
         check_reason("dgrad tap_gemm",
                      rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
                      c.expected);
+    }
+    /* A 1x1 or even filter leaves a stride phase without taps. */
+    const struct
+    {
+        int kh, kw, pad;
+        const char* expected;
+    } filters[] = {
+        {3, 3, 1, NULL},
+        {5, 5, 2, NULL},
+        {7, 7, 3, NULL},
+        {1, 1, 0, "tap_gemm: KH, KW odd and >= 3"},
+        {2, 2, 0, "tap_gemm: KH, KW odd and >= 3"},
+        {4, 4, 1, "tap_gemm: KH, KW odd and >= 3"},
+        {3, 4, 1, "tap_gemm: KH, KW odd and >= 3"},
+    };
+    for(const auto& f : filters)
+    {
+        rocke_direct_nchw_dgrad_spec_t s = tapgemm_spec();
+        set_problem(&s.problem, 2, 64, 64, 1, 3, 32, f.kh, f.kw, f.pad, 2);
+        s.tg_ng = 1;
+        check_reason("dgrad tap_gemm filter",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     f.expected);
     }
     /* A zero-filled tg_kchunks (a caller that skips ..._spec_default()) is one
      * chunk: the same verdict and name as 1, with and without tap_gemm. */

@@ -571,11 +571,11 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->tile_j = 64;
         spec->tg_ng = 1;
         break;
-    case 82: /* fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, 2 waves (two K chunks). */
+    case 82: /* fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, a 2x16 tile on 4 waves (two K chunks). */
         spec->problem = make_problem_full(1, 32, 32, 1, 1, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->waves_m = 1;
-        spec->waves_n = 2;
+        spec->waves_n = 4;
         spec->ck = 32;
         spec->tap_gemm = 1;
         spec->tile_i = 2;
