@@ -217,9 +217,8 @@ and its algo sets no workspace limit, since no problem is given; use the size
 `matmulIsAlgoSupported` returns. The first call reads the architecture's UID
 map, which has one entry per shipped solution.
 
-A process loads one library, for the architecture of the first device it
-initializes, so UIDs can be looked up only for devices of that architecture.
-With a handle on a device of another architecture, `getAlgosFromUid` returns
+Each device uses the UID map for its architecture. If the loaded map names
+a different architecture than the handle's device, `getAlgosFromUid` returns
 `HIPBLAS_STATUS_ARCH_MISMATCH` with no results.
 
 `hipblaslt-bench --algo_method uid --solution_uid <UID>` runs the solution with

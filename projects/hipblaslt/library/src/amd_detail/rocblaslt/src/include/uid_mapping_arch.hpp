@@ -3,10 +3,9 @@
 
 #pragma once
 
-// A process loads one TensileLite library, for the architecture of the first
-// device it initializes, and that library's SolutionUID map names only that
-// architecture's solutions. These functions tell from the map's file name
-// whether it can serve a device.
+// Each TensileLite library's SolutionUID map names only its architecture's
+// solutions. These functions tell from the map's file name whether it can
+// serve a device.
 
 #include <string>
 

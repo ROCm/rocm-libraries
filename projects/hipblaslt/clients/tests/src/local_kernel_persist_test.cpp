@@ -1484,9 +1484,8 @@ TEST(LocalKernelPersist, SavesForTheHandlesDevice)
         << "a later process on a device of that scope loads its mappings";
 }
 
-// Device 0 is given another compute unit count than the device hipBLASLt
-// describes its architecture by, which is itself, so the calls that would
-// make or load mappings its queries never find fail.
+// Device 0 is given another compute unit count than its queries see, so the
+// calls that would make or load mappings its queries never find fail.
 TEST(LocalKernelPersist, DISABLED_OtherDeviceClassWorker)
 {
     const std::vector<std::string> candidates = candidatePayloads();

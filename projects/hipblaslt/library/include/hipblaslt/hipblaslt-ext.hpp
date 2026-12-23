@@ -1354,12 +1354,10 @@ namespace hipblaslt_ext
      * is not in it. The results for the UIDs that were found are still returned.
      *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If no UID map is loaded, because the
      * library has none (a library built without lazy loading never has one) or it
-     * failed to load. No UID can be found in this process, so an empty ``algoUid``
-     * checks whether UID lookup is available.
-     *  \retval HIPBLAS_STATUS_ARCH_MISMATCH     If ``handle``'s device has another
-     * architecture than the first device the process initialized. A process loads
-     * one library, for that first device, and its UID map does not name the
-     * solutions of other architectures. No results are returned.
+     * failed to load. An empty ``algoUid`` checks whether UID lookup is
+     * available on this device.
+     *  \retval HIPBLAS_STATUS_ARCH_MISMATCH     If the loaded UID map is for a
+     * different architecture than ``handle``'s device. No results are returned.
      *  \retval HIPBLAS_STATUS_NOT_INITIALIZED   If ``handle`` is null.
      */
     HIPBLASLT_EXPORT
