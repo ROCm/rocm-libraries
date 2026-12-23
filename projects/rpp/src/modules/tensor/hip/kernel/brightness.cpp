@@ -202,11 +202,14 @@ RppStatus hip_exec_brightness_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
     if (roiType == RpptRoiType::LTRB)
         RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiTensorPtrSrc, handle));
 
+    // With one channel, NHWC and NCHW address memory alike, so the planar kernel serves both.
+    const bool singleChannel = (srcDescPtr->c == 1) && (dstDescPtr->c == 1);
     int globalThreads_x = (dstDescPtr->strides.hStride + 7) >> 3;
     int globalThreads_y = dstDescPtr->h;
     int globalThreads_z = handle.GetBatchSize();
 
-    if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
+    if (!singleChannel && (srcDescPtr->layout == RpptLayout::NHWC) &&
+        (dstDescPtr->layout == RpptLayout::NHWC)) {
         hipLaunchKernelGGL(
             brightness_pkd_hip_tensor,
             dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
@@ -217,8 +220,8 @@ RppStatus hip_exec_brightness_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
             make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride), alphaTensor,
             betaTensor, roiTensorPtrSrc);
         HIP_CHECK_LAUNCH_RETURN();
-    } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-               (dstDescPtr->layout == RpptLayout::NCHW)) {
+    } else if (singleChannel || ((srcDescPtr->layout == RpptLayout::NCHW) &&
+                                 (dstDescPtr->layout == RpptLayout::NCHW))) {
         hipLaunchKernelGGL(brightness_pln_hip_tensor,
                            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
                                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
@@ -275,11 +278,14 @@ RppStatus hip_exec_brightness_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T*
     if (roiType == RpptRoiType::LTRB)
         RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiSrc, handle));
 
+    // With one channel, NHWC and NCHW address memory alike, so the planar kernel serves both.
+    const bool singleChannel = (srcDescPtr->c == 1) && (dstDescPtr->c == 1);
     int globalThreads_x = (dstDescPtr->strides.hStride + 7) >> 3;
     int globalThreads_y = dstDescPtr->h;
     int globalThreads_z = 1;
 
-    if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
+    if (!singleChannel && (srcDescPtr->layout == RpptLayout::NHWC) &&
+        (dstDescPtr->layout == RpptLayout::NHWC)) {
         hipLaunchKernelGGL(
             brightness_pkd_hip_tensor,
             dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
@@ -290,8 +296,8 @@ RppStatus hip_exec_brightness_single_image(T* srcPtr, RpptDescPtr srcDescPtr, T*
             make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride), alphaTensor,
             betaTensor, roiSrc);
         HIP_CHECK_LAUNCH_RETURN();
-    } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-               (dstDescPtr->layout == RpptLayout::NCHW)) {
+    } else if (singleChannel || ((srcDescPtr->layout == RpptLayout::NCHW) &&
+                                 (dstDescPtr->layout == RpptLayout::NCHW))) {
         hipLaunchKernelGGL(brightness_pln_hip_tensor,
                            dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
                                 ceil((float)globalThreads_y / LOCAL_THREADS_Y),
