@@ -143,9 +143,11 @@ def tapgemm_reason(spec) -> "str | None":
         return "tap_gemm: atom 16x16x32, waves_m 1"
     if spec.waves_n not in (2, 4, 8):
         return "tap_gemm: waves_n 2/4/8"
-    if spec.tile_j % 16 or spec.tile_i < 1:
-        return "tap_gemm: tile_j % 16"
-    if spec.ck % 32 or p.kpg % spec.ck:
+    if spec.tile_j < 16 or spec.tile_j % 16:
+        return "tap_gemm: tile_j a positive multiple of 16"
+    if spec.tile_i < 1:
+        return "tap_gemm: tile_i >= 1"
+    if spec.ck <= 0 or spec.ck % 32 or p.kpg % spec.ck:
         return "tap_gemm: ck % 32, K % ck"
     if spec.c_tail or spec.c_mask or spec.row_bands:
         return "tap_gemm: no c_tail / c_mask / row_bands"

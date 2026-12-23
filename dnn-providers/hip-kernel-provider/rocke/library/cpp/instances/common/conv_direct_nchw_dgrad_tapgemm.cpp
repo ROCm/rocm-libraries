@@ -164,13 +164,18 @@ bool tapgemm_ok(const rocke_direct_nchw_dgrad_spec_t* s, char* reason, size_t re
         rocke_spec_set_reason(reason, reason_cap, "tap_gemm: waves_n 2/4/8");
         return false;
     }
-    if(rocke_dwg::pymod(s->tile_j, 16) != 0 || s->tile_i < 1)
+    if(s->tile_j < 16 || rocke_dwg::pymod(s->tile_j, 16) != 0)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: tile_j % 16");
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: tile_j a positive multiple of 16");
         return false;
     }
-    /* ck 0 (a division by zero in Python) is refused with the same text. */
-    if(rocke_dwg::pymod(s->ck, 32) != 0 || s->ck == 0 || rocke_dwg::pymod(p->kpg, s->ck) != 0)
+    if(s->tile_i < 1)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "tap_gemm: tile_i >= 1");
+        return false;
+    }
+    /* ck <= 0 first: K % ck divides by it. */
+    if(s->ck <= 0 || rocke_dwg::pymod(s->ck, 32) != 0 || rocke_dwg::pymod(p->kpg, s->ck) != 0)
     {
         rocke_spec_set_reason(reason, reason_cap, "tap_gemm: ck % 32, K % ck");
         return false;

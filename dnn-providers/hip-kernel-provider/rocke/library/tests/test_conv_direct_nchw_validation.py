@@ -361,3 +361,36 @@ def test_the_xcd_remap_is_a_bijection_on_the_launched_grids(split):
     n = spec.launch_grid(split)[0]
     assert n == 3 * 5 * split and n % 8
     assert sorted(xcd_remap_host(lin, n) for lin in range(n)) == list(range(n))
+
+
+def _tapgemm_spec(**knobs):
+    """Parity config 78: the tap-GEMM dgrad, fp16 3x3 s2 p1 C3 K32 W64."""
+    base = dict(
+        atom="16x16x32", waves_m=1, waves_n=4, ck=32, tap_gemm=3, tile_i=4, tile_j=64
+    )
+    base.update(knobs)
+    return DirectNchwDgradSpec(
+        problem=_problem(H=64, W=64, cpg=3, kpg=32, stride=2), **base
+    )
+
+
+@pytest.mark.parametrize(
+    "knobs, why",
+    [
+        (dict(), "ok"),
+        (dict(tile_j=0), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=-16), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=8), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_j=24), "tap_gemm: tile_j a positive multiple of 16"),
+        (dict(tile_i=0), "tap_gemm: tile_i >= 1"),
+        (dict(ck=0), "tap_gemm: ck % 32, K % ck"),
+        (dict(ck=-32), "tap_gemm: ck % 32, K % ck"),
+        (dict(ck=48), "tap_gemm: ck % 32, K % ck"),
+    ],
+)
+def test_the_tap_gemm_tile_and_chunk_rules(knobs, why):
+    # The reasons conv_direct_nchw_host.cpp holds the C++ mirror to; a zero or
+    # negative tile / chunk is a reason, not a ZeroDivisionError or a build.
+    spec = _tapgemm_spec(**knobs)
+    assert is_valid_direct_nchw_dgrad_spec(spec, _ARCH) == (why == "ok", why)
+    assert validate_direct_spec(DIRECT_NCHW_DGRAD, spec, _ARCH) == (why == "ok", why)

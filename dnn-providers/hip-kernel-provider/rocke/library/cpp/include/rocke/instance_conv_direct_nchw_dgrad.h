@@ -119,7 +119,7 @@ typedef struct rocke_direct_nchw_dgrad_spec
      * tiles at once). */
     int tg_ng; /* default 0 */
     /* tg_ng form: dY chunks staged one after the other into one LDS slot. */
-    int tg_kchunks; /* default 1 */
+    int tg_kchunks; /* default 1; 0 (a zero-filled spec) is read as 1 */
 } rocke_direct_nchw_dgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */

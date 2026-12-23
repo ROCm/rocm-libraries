@@ -120,6 +120,18 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     return d;
 }
 
+/* tg_kchunks 0 is 1: a zero-filled spec (no ..._spec_default()) predates the
+ * field, which counts the dY chunks of the tg_ng form, and means one chunk. */
+rocke_direct_nchw_dgrad_spec_t normalized(const rocke_direct_nchw_dgrad_spec_t* s)
+{
+    rocke_direct_nchw_dgrad_spec_t n = *s;
+    if(n.tg_kchunks == 0)
+    {
+        n.tg_kchunks = 1;
+    }
+    return n;
+}
+
 /* spec.validate(): host-only checks (raises ValueError in Python); returns
  * false + reason on the first that fails, in Python's order. On success fills
  * *atom and *derived. */
@@ -359,6 +371,8 @@ extern "C" rocke_status_t rocke_direct_nchw_dgrad_kernel_name(
     {
         return ROCKE_ERR_VALUE;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(s);
+    s = &sn;
     const rocke_direct_conv_problem_t* p = &s->problem;
     char f[64], dil[32], t[64], ck[32], w[32], a[48], g[32], lp[32], tg[32], ng[32], kc[32];
     snprintf(f, sizeof f, "f%dx%ds%dp%d", p->KH, p->KW, p->stride, p->PAD);
@@ -420,6 +434,8 @@ extern "C" bool rocke_direct_nchw_dgrad_is_valid_spec(const rocke_direct_nchw_dg
         rocke_spec_set_reason(reason, reason_cap, "null spec");
         return false;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(s);
+    s = &sn;
     if(arch == NULL)
     {
         arch = "gfx950";
@@ -1212,6 +1228,8 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(
     {
         return NULL;
     }
+    const rocke_direct_nchw_dgrad_spec_t sn = normalized(spec);
+    spec = &sn;
     if(arch == NULL)
     {
         arch = "gfx950";
