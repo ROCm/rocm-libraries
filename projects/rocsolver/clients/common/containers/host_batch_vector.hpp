@@ -215,22 +215,7 @@ public:
     //!
     hipError_t memcheck() const
     {
-        if(this->m_batch_count > 0)
-        {
-            if(this->m_data == nullptr)
-            {
-                return (hipErrorOutOfMemory);
-            }
-
-            for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
-            {
-                if(this->m_data[batch_index] == nullptr)
-                {
-                    return (hipErrorOutOfMemory);
-                }
-            }
-        }
-        return (hipSuccess);
+        return (nullptr != this->m_data) ? hipSuccess : hipErrorOutOfMemory;
     }
 
 private:
@@ -241,17 +226,13 @@ private:
 
     bool try_initialize_memory()
     {
-        auto const ptr = calloc(this->m_batch_count, sizeof(T*));
-
-        bool success = (nullptr != (this->m_data = (T**)ptr));
+        bool success = (nullptr != (this->m_data = (T**)calloc(this->m_batch_count, sizeof(T*))));
         if(success)
         {
             size_t nmemb = size_t(this->m_n) * std::abs(this->m_inc);
             for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
             {
-                auto const ptr = calloc(nmemb, sizeof(T));
-
-                success = (nullptr != (this->m_data[batch_index] = (T*)ptr));
+                success = (nullptr != (this->m_data[batch_index] = (T*)calloc(nmemb, sizeof(T))));
                 if(false == success)
                 {
                     break;
