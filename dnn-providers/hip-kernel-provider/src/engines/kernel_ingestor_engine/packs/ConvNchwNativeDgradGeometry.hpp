@@ -15,8 +15,9 @@
 /// @file ConvNchwNativeDgradGeometry.hpp
 /// The native-NCHW dgrad instances of hipkernel:Gfx950ConvDgradAot: rocKE's direct_nchw_*
 /// backward-data kernels (rocke/library/kernels/common/conv_direct_nchw_dgrad.py,
-/// conv_direct_nchw_dw_bwd.py, conv_direct_nchw_patch.py) and the stride-1 dgrad through
-/// the native forward (direct_nchw_dgrad_fprop). dY is read and dX written in NCHW as the
+/// conv_direct_nchw_dw_bwd.py, conv_direct_nchw_patch.py), the stride-1 dgrad through
+/// the native forward (direct_nchw_dgrad_fprop) and the 1x1 stride-2 dgrad as a 1x1
+/// forward plus a scatter ("dpw:" instances). dY is read and dX written in NCHW as the
 /// graph holds them; only the filter is staged per call (or none: w_kcyx), into
 /// the dgrad's [C][KH][KW][K] repack (repack_weights_cyxk: per group
 /// [G*cpg][KH][KW][kpg], K zero-padded where the binary needs it) through the engine's
@@ -36,10 +37,11 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
 /// The native dgrad families this header launches.
 enum class DgradFamily
 {
-    DENSE, // direct_nchw_dgrad (incl. grouped, c_tail, c_mask, w_tail, row_bands)
+    DENSE, // direct_nchw_dgrad (incl. grouped, c_tail, c_mask, w_tail, row_bands, tap_gemm)
     FPROP, // direct_nchw_dgrad_fprop: the native forward over the transposed problem
     DEPTHWISE, // direct_nchw_dw_dgrad
     PATCH, // direct_nchw_patch_dgrad
+    PW, // "dpw:": the 1x1 stride-1 forward over the flat dY, then direct_nchw_scatter2
 };
 
 /// How a native dgrad kernel reads the filter: as the graph holds it (KCYX), or repacked
@@ -52,8 +54,8 @@ enum class DgradWeightLayout
 };
 
 /// A native dgrad instance: its label and the spec fields its launch reads, with the
-/// dataclass defaults where the label leaves a knob out. FPROP and DEPTHWISE keep their
-/// launch fields in @c fwd (the forward family they run).
+/// dataclass defaults where the label leaves a knob out. FPROP, DEPTHWISE and PW keep
+/// their launch fields in @c fwd (the forward family they run).
 struct DgradInstance
 {
     DgradFamily family = DgradFamily::DENSE;
@@ -66,6 +68,10 @@ struct DgradInstance
     int64_t ck = 32;
     int64_t wavesM = 2;
     int64_t wavesN = 2;
+    /// tap_gemm: the tap-GEMM kernel of C (the dX channels, baked) 1..4; 0 off.
+    int64_t tapGemm = 0;
+    int64_t tgNg = 0;
+    int64_t tgKchunks = 1;
     bool grouped = false;
     bool cMask = false;
     bool cTail = false;
@@ -75,7 +81,7 @@ struct DgradInstance
     // DirectNchwPatchDgradSpec
     int64_t tm = 2;
     int64_t tn = 2;
-    /// The forward instance an FPROP / DEPTHWISE instance runs.
+    /// The forward instance an FPROP / DEPTHWISE / PW instance runs.
     FwdInstance fwd;
 
     /// spec.weight_k_align (DirectNchwDgradSpec), or for the families through the forward
@@ -87,6 +93,7 @@ struct DgradInstance
         case DgradFamily::DENSE:
             return cMask ? ALIGN : 1;
         case DgradFamily::FPROP:
+        case DgradFamily::PW:
             return fwd.weightCAlign();
         default:
             return 1;
@@ -124,6 +131,26 @@ inline std::string asForwardLabel(std::string_view text, std::string_view algori
 inline std::optional<DgradInstance> parseDgradInstance(std::string_view instanceId)
 {
     DgradInstance instance;
+    if(instanceId.substr(0, 4) == "dpw:")
+    {
+        // The label's own 1x1 stride-1 forward kernel of runtime channels.
+        auto fwd = parseFwdInstance(instanceId.substr(4));
+        if(!fwd || fwd->family != FwdFamily::DENSE || fwd->recipe != FwdRecipe::DIRECT)
+        {
+            return std::nullopt;
+        }
+        const auto& c = fwd->label.caps;
+        if(c.kh != 1 || c.kw != 1 || c.strideH != 1 || c.strideW != 1 || c.padH != 0 || c.padW != 0
+           || c.cpg != 0 || c.kpg != 0 || fwd->splitC != 1)
+        {
+            return std::nullopt;
+        }
+        instance.family = DgradFamily::PW;
+        instance.bf16 = fwd->bf16;
+        instance.label = fwd->label;
+        instance.fwd = std::move(*fwd);
+        return instance;
+    }
     auto label = parseLabel(instanceId);
     if(!label || label->waveSize != WAVE_SIZE || (label->dtype != "fp16" && label->dtype != "bf16"))
     {
@@ -140,7 +167,8 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
         const bool fprop = label->algorithm == "direct_nchw_dgrad_fprop";
         auto fwd = parseFwdInstance(
             detail::asForwardLabel(instanceId, fprop ? "direct_nchw_fwd" : "direct_nchw_dw_fwd"));
-        if(!fwd || fwd->family != (fprop ? FwdFamily::DENSE : FwdFamily::DEPTHWISE))
+        if(!fwd || fwd->recipe != FwdRecipe::DIRECT
+           || fwd->family != (fprop ? FwdFamily::DENSE : FwdFamily::DEPTHWISE))
         {
             return std::nullopt;
         }
@@ -164,6 +192,9 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
         read.integer("ck", instance.ck);
         read.integer("waves_m", instance.wavesM);
         read.integer("waves_n", instance.wavesN);
+        read.integer("tap_gemm", instance.tapGemm);
+        read.integer("tg_ng", instance.tgNg);
+        read.integer("tg_kchunks", instance.tgKchunks);
         read.flag("grouped", instance.grouped);
         read.flag("c_mask", instance.cMask);
         read.flag("c_tail", instance.cTail);
@@ -199,21 +230,40 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
     return instance;
 }
 
+/// The scatter launch of a dpw: instance (ScatterSpec, scatter_values in
+/// conv_direct_nchw_phase.py): dXs [N][C][Ho*Wo] from the workspace into dX, the even
+/// (h, w) of dX from dXs, every other element zero; its kernargs after Xs and dX.
+struct ScatterPlan
+{
+    Launch launch;
+    /// n, H, W2, Ho, Wo, mW2, sW2, mH, sH.
+    std::array<int32_t, 9> args{};
+    int64_t xsBytes = 0;
+};
+
+/// The kernarg names of direct_nchw_scatter2 after Xs and dX (scatter_signature).
+constexpr std::array<std::string_view, 9> SCATTER_KERNARG_NAMES{
+    "n", "H", "W2", "Ho", "Wo", "mW2", "sW2", "mH", "sH"};
+/// ScatterSpec: 256 threads, 8 column pairs each.
+constexpr int64_t SCATTER_THREADS = 256;
+constexpr int64_t SCATTER_PAIRS = 8;
+
 /// The launches of a native dgrad instance on one problem: its kernel (forward ABI, A =
 /// dY, B = the filter as it reads it, D = dX; an FPROP kernel over the transposed
-/// problem) and a split-C FPROP's fold (through the fp32 workspace of
-/// splitWorkspaceBytes).
+/// problem), a split-C FPROP's fold (through the fp32 workspace of splitWorkspaceBytes),
+/// or a dpw: instance's scatter (the kernel writes dXs at the start of the workspace).
 struct DgradPlan
 {
     Launch conv;
     DirectKernargs convArgs{};
     /// A_bytes, B_bytes, D_bytes of the conv launch: dY, the filter as the kernel reads it
-    /// (weightBytes), dX -- or the split-C workspace in place of dX.
+    /// (weightBytes), dX -- or the split-C workspace / dXs in place of dX.
     std::array<int64_t, 3> convBytes{};
     std::optional<Launch> reduce;
     DirectKernargs reduceArgs{};
     std::array<int64_t, 3> reduceBytes{};
     int64_t splitWorkspaceBytes = 0;
+    std::optional<ScatterPlan> scatter;
     DgradWeightLayout weightLayout = DgradWeightLayout::KCYX;
     int64_t weightKAlign = 1;
     /// Bytes of the filter the kernel reads (CYXK with K per group padded to weightKAlign).
@@ -261,8 +311,8 @@ inline Caps transposedCaps(const Caps& c)
                 c.cpg};
 }
 
-/// DirectNchwDgradSpec.validate() on the problem: the rules that read its extents and
-/// channel counts.
+/// DirectNchwDgradSpec.validate() (and tapgemm_reason) on the problem: the rules that read
+/// its extents and channel counts.
 inline bool dgradServes(const DgradInstance& s, const Problem& p, int64_t ho, int64_t wo)
 {
     const auto cpg = p.cpg();
@@ -282,6 +332,24 @@ inline bool dgradServes(const DgradInstance& s, const Problem& p, int64_t ho, in
                                ELEMENT_BYTES * p.c * p.k * p.kh * p.kw,
                                ELEMENT_BYTES * p.n * p.c * p.h * p.w});
     const bool fits = big + ELEMENT_BYTES * s.ck * ho * wo <= OOB_BASE;
+    if(s.tapGemm != 0)
+    {
+        // tapgemm_reason: C baked as tap_gemm, K % ck (K == ck * tg_kchunks for the
+        // column-group form), Wo % 8 and an even W unless w_tail.
+        if(cpg != s.tapGemm || kpg % s.ck != 0)
+        {
+            return false;
+        }
+        if(s.tgNg != 0 && kpg != s.ck * s.tgKchunks)
+        {
+            return false;
+        }
+        if(s.wTail ? wo % ALIGN == 0 : (wo % ALIGN != 0 || p.w % 2 != 0))
+        {
+            return false;
+        }
+        return fits;
+    }
     if(s.cMask)
     {
         if(kpg % ALIGN == 0)
@@ -313,7 +381,9 @@ inline Launch dgradLaunch(const DgradInstance& s, const Problem& p)
     // single stride S is both strides here (capsServe requires strideH == strideW).
     const auto hp = ceilDiv(p.h, p.strideH);
     const auto wp = ceilDiv(p.w, p.strideW);
-    const auto cTiles = s.grouped ? p.groups * ceilDiv(p.cpg(), s.tileC) : ceilDiv(p.c, s.tileC);
+    const auto cTiles = s.grouped        ? p.groups * ceilDiv(p.cpg(), s.tileC)
+                        : s.tapGemm != 0 ? 1
+                                         : ceilDiv(p.c, s.tileC);
     Launch launch;
     launch.grid[0] = ceilDiv(wp, s.tileJ) * ceilDiv(hp, s.tileI) * p.n * cTiles;
     launch.block = s.wavesM * s.wavesN * WAVE_SIZE;
@@ -383,12 +453,66 @@ inline bool validProblem(const Problem& p)
 
 } // namespace detail
 
+/// The dpw: plan: pw_s2_dgrad_reason(p) holds -- groups 1, no dilation, 1x1, no padding,
+/// stride 2, an even W -- the label's kernel serves the flat forward problem
+/// N x K x 1 x (Ho*Wo) -> C (pw_s2_dgrad_problem), and dX fits the i32 offsets.
+inline std::optional<DgradPlan> pwDgradPlan(const DgradInstance& instance, const Problem& graph)
+{
+    using namespace detail;
+    const auto p = foldRowStride(graph);
+    if(!validProblem(p) || p.groups != 1 || p.dilH != 1 || p.dilW != 1 || p.kh != 1 || p.kw != 1
+       || p.padH != 0 || p.padW != 0 || p.strideH != 2 || p.strideW != 2 || p.w % 2 != 0)
+    {
+        return std::nullopt;
+    }
+    const auto ho = p.ho();
+    const auto wo = p.wo();
+    const Problem flat{p.n, p.k, p.c, 1, ho * wo, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+    const auto forward = directFwdPlan(instance.fwd, flat);
+    const auto mW2 = conv_aot::magicDivision(p.w / 2);
+    const auto mH = conv_aot::magicDivision(p.h);
+    const auto dxBytes = ELEMENT_BYTES * p.n * p.c * p.h * p.w;
+    if(!forward || forward->reduce || !mW2 || !mH || dxBytes > OOB_BASE)
+    {
+        return std::nullopt;
+    }
+    auto plan = fromForward(*forward);
+    ScatterPlan scatter;
+    const auto pairs = p.n * p.c * p.h * p.w / 2;
+    scatter.launch.grid[0] = ceilDiv(pairs, SCATTER_THREADS * SCATTER_PAIRS);
+    scatter.launch.block = SCATTER_THREADS;
+    scatter.xsBytes = forward->convBytes[2];
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    scatter.args = {i32(pairs),
+                    i32(p.h),
+                    i32(p.w / 2),
+                    i32(ho),
+                    i32(wo),
+                    mW2->multiplier,
+                    mW2->shift,
+                    mH->multiplier,
+                    mH->shift};
+    if(!launchFits(scatter.launch))
+    {
+        return std::nullopt;
+    }
+    plan.scatter = scatter;
+    plan.weightLayout = DgradWeightLayout::CYXK;
+    plan.weightKAlign = instance.weightKAlign();
+    plan.graphBytes = {ELEMENT_BYTES * p.n * p.k * ho * wo, ELEMENT_BYTES * p.k * p.c, dxBytes};
+    return plan;
+}
+
 /// The plan of @p instance on the forward problem @p graph, or nullopt where rocKE's plan_for
 /// refuses the binary (and where its launch would leave the i32 ABI or the hardware grid).
 /// Also nullopt where plan_for would run it in batch chunks, as fwdPlan.
 inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const Problem& graph)
 {
     using namespace detail;
+    if(instance.family == DgradFamily::PW)
+    {
+        return pwDgradPlan(instance, graph);
+    }
     const auto p = foldRowStride(graph);
     if(!validProblem(p) || !capsServe(instance.label.caps, p))
     {
@@ -486,14 +610,14 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
     return plan;
 }
 
-/// The staging of @p plan's filter on @p problem, after the kernel's own region (a split-C
-/// plan's partial sums): the graph's W [G][kpg][cpg*KH*KW] is
+/// The staging of @p plan's filter on @p problem, after the kernel's own region (a dpw:
+/// plan's dXs, or a split-C plan's partial sums): the graph's W [G][kpg][cpg*KH*KW] is
 /// transposed per group into [G][cpg*KH*KW][kpg] (one batched transpose; nothing to do
 /// when either extent is 1), and for a padded binary copied into rows of the padded kpg.
 inline WeightStaging dgradWeightStaging(const DgradPlan& plan, const Problem& p)
 {
     WeightStaging staging;
-    const auto base = plan.splitWorkspaceBytes;
+    const auto base = plan.scatter ? plan.scatter->xsBytes : plan.splitWorkspaceBytes;
     staging.workspaceBytes = base;
     if(plan.weightLayout != DgradWeightLayout::CYXK)
     {

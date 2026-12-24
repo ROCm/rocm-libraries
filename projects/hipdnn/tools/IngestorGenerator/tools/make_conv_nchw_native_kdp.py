@@ -4,7 +4,7 @@
 """Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
 The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` and
-``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by transposing their
+``hipkernel:Gfx942Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by transposing their
 operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
 directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
@@ -25,9 +25,10 @@ listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
 * ``<bundle>_nchw_native[_<tag>]_split_c_<dtype>.kdp.json``: split-C forward
   instances (also the stride-1 dgrad through the forward kernel), whose
   ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``;
-* wgrad: ``<bundle>_nchw_native[_<tag>]_<pack>_<dtype>.kdp.json``, the
-  multi-launch packs (``fold``, ``ts``, ``pwts``, ``pwfts``, ``stemts``;
-  :data:`RECIPE_LAUNCHES`), each dispatched by ``--recipe-udd <pack>=<udd>``.
+* ``<bundle>_nchw_native[_<tag>]_<pack>_<dtype>.kdp.json``: the multi-launch packs
+  (:data:`RECIPE_LAUNCHES`), each dispatched by ``--recipe-udd <pack>=<udd>``:
+  forward ``pw``, dgrad ``dpw``, wgrad ``pw``, ``pwf``, ``stem``, ``fold``, ``ts``,
+  ``pwts``, ``pwfts``, ``stemts``.
 
 ``--tag`` names a catalog of its own (for example the KCYX-filter twins), so a
 second run leaves the other catalogs of the bundle in place.
@@ -49,7 +50,8 @@ other native catalogs use.
         --labels fwd_native_labels.txt --labels extra.txt --mirror
 
 A wgrad run with the shipped catalogs' packs and dispatches
-(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``;
+(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``; gfx942
+likewise with ``gfx942_conv_wgrad_aot``;
 ``--splits`` gives each label's split degrees, ``--default-splits`` the others')::
 
     python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
@@ -89,10 +91,13 @@ from conv_label_kdp_common import (
 
 
 #: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
-#: each the builder of that launch ("" = the label's own kernel). Only the
-#: backward-weight recipes are packaged.
+#: each the builder of that launch ("" = the label's own kernel).
 RECIPE_LAUNCHES = {
+    # 1x1 stride-2 forward or wgrad: Xs = X[:, :, ::2, ::2], then the flat 1x1
+    # stride-1 kernel.
     "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
+    # 1x1 stride-2 dgrad: the flat 1x1 stride-1 forward kernel, then the scatter into dX.
+    "dpw": (("conv", ""), ("scatter", "build_gfx950_conv_nchw_native_aot_scatter2")),
 }
 #: The backward-weight multi-launch packs. "fold" is not an instance_id prefix: every
 #: depthwise / patch wgrad instance (WGRAD_FOLDED) runs its pass into fp32 partial
@@ -153,6 +158,27 @@ SPLIT_ALGORITHM = "direct_nchw_wgrad"
 SPLIT_FIELD = "split_k"
 KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
+
+
+#: The engine directions each multi-launch recipe's packs belong to (a plain label has no
+#: such restriction: its own cache direction must match the engine's). The pw: pack is
+#: shared by the forward and backward-weight engines; dpw: is the dgrad engine's alone.
+RECIPE_DIRECTIONS = {
+    "pw": ("fwd", "wgrad"),
+    "dpw": ("dgrad",),
+    **{
+        name: ("wgrad",)
+        for name in ("pwf", "stem", "fold", "ts", "pwts", "pwfts", "stemts")
+    },
+}
+
+
+def foreign_direction_ok(direction: str, recipe: str, identity) -> bool:
+    """Whether an engine of ``direction`` packages ``identity`` of another cache
+    direction: the dgrad engine runs a forward kernel in its ``dpw:`` recipe."""
+    return (
+        direction == "dgrad" and identity.direction == "direct_fwd" and recipe == "dpw"
+    )
 
 
 #: Fixed metadata of every native instance, where the KMD has the field: placeholder
@@ -360,10 +386,23 @@ def main(argv=None) -> int:
         recipe, label = native.split_recipe(instance_id)
         why = native.nchw_native_label_reason(instance_id, arch)
         identity = KernelIdentity.from_label(label) if why is None else None
-        if why is None and identity.direction != DIRECTIONS[args.direction]:
+        if (
+            why is None
+            and identity.direction != DIRECTIONS[args.direction]
+            and not foreign_direction_ok(args.direction, recipe, identity)
+        ):
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
         if why is None and recipe and recipe not in RECIPE_LAUNCHES:
             why = f"recipe {recipe} has no launch list here"
+        if (
+            why is None
+            and recipe
+            and args.direction not in RECIPE_DIRECTIONS.get(recipe, (args.direction,))
+        ):
+            why = (
+                f"recipe {recipe}: is served by {'/'.join(RECIPE_DIRECTIONS[recipe])} "
+                f"engines, not {args.direction}"
+            )
         if why is None:
             kept.append((instance_id, recipe, identity))
         else:
@@ -444,7 +483,7 @@ def main(argv=None) -> int:
             ):
                 twin = two_stage_twin(identity)
                 twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
-                why = native.nchw_native_label_reason(twin_id)
+                why = native.nchw_native_label_reason(twin_id, arch)
                 if why is not None:
                     raise SystemExit(f"{instance_id}: its two-stage twin {why}")
                 expanded.append((twin_id, recipe, twin, split_degree))

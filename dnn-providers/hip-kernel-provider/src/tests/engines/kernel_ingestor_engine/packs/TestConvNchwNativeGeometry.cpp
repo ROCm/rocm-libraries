@@ -155,6 +155,30 @@ TEST(TestConvNchwNativeGeometry, DepthwiseGrids)
     EXPECT_FALSE(native::weightStaging(*dw, problem3x3(64, 184, 184, 14, 1, 184)).staged);
 }
 
+TEST(TestConvNchwNativeGeometry, PointwiseStride2SubsamplesThenRunsTheFlatKernel)
+{
+    const std::string pw = "pw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                           "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                           "waves_n=1-wave64-gfx950-llvm24";
+    const auto instance = parsed(pw);
+    EXPECT_EQ(instance.recipe, native::FwdRecipe::PW);
+    const native::Problem p{64, 256, 512, 64, 64, 1, 1, 2, 2, 0, 0, 1, 1, 1};
+    const auto plan = native::fwdPlan(instance, p);
+    ASSERT_TRUE(plan.has_value() && plan->subsample.has_value());
+    EXPECT_EQ(plan->conv.grid[0], 1024);
+    EXPECT_EQ(plan->convArgs[2], 1024); // the flat 1 x (Ho*Wo) image
+    EXPECT_EQ(plan->subsample->launch.grid[0], 8192);
+    EXPECT_EQ(plan->subsample->args,
+              (std::array<int32_t, 10>{16777216, 64, 64, 32, 32, 0, 1, 5, 1, 5}));
+    EXPECT_EQ(native::weightStaging(*plan, p).workspaceBytes, 33554432);
+    // Stride 1 is the plain kernel's graph, not the recipe's.
+    EXPECT_FALSE(native::fwdPlan(instance,
+                                 native::Problem{64, 256, 512, 64, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // A pw: label must run a 1x1 stride-1 kernel of runtime channels.
+    EXPECT_FALSE(native::parseFwdInstance(
+        "pw:fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-wave64-gfx950-llvm24"));
+}
+
 TEST(TestConvNchwNativeGeometry, DeclinesWhatRockeDeclines)
 {
     const auto cMask = parsed(C_MASK);

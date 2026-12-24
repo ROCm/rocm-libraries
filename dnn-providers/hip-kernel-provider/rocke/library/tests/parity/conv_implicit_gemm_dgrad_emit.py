@@ -26,6 +26,7 @@ _EXPECTED_REJECTIONS = {
     76: r"patch with split_k > 1 needs the cshuffle epilogue",
     77: r"dgrad does not implement chiplet_swizzle",
     107: r"prefetch_global_regs is a wave64 MFMA K loop",
+    120: r"patch out_nchw is the filter width: X=4, out_nchw=2",
 }
 
 
@@ -1268,6 +1269,8 @@ def _spec(idx: int):
         # prefetch_global_regs: rejected by both engines (a wave64 MFMA loop).
         spec, arch = _spec(19)
         return replace(spec, prefetch_global_regs=True), arch
+    if 108 <= idx <= 120:
+        return _out_nchw_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1770,6 +1773,93 @@ def _gfx950_knob_spec(idx: int):
         ),
         105: dict(dtl, prefetch_global_regs=True),
         106: dict(dtl, tile_m=64, tile_n=64, tile_k=32),
+    }[idx]
+    base.update(kw)
+    return DgradConvSpec(**base), "gfx950"
+
+
+# NCHW dX (out_nchw) on gfx950 MFMA: the cshuffle epilogue stages the C tile
+# transposed and stores out_nchw consecutive GEMM-M elements of one input
+# channel; on the KCYX patch dgrad (X == stride == out_nchw) one 8-element
+# store is 8 / X patch positions times the X columns of a dX row. Keep in
+# lockstep with make_cfg_out_nchw() in conv_implicit_gemm_dgrad_emit.c.
+#  108: fp16 3x3 stride 1 out_nchw=8, 64x64x64, 2x2 warps, 16x16x32, mem
+#  109: bf16 grouped (groups=2) stride 1 out_nchw=4, uniform_k_decode,
+#       K-outer B, 32x32x16 atom, compv3
+#  110: fp16 stride 1 out_nchw=2, 128x64x64, 4x2 warps
+#  111: fp16 stride 1 out_nchw=1 (scalar stores)
+#  112: fp16 3x3 dilation 2 stride 1 out_nchw=8 (the tilde path's NCHW store)
+#  113: fp16 patch out_nchw=2 (config 94: uniform_k_decode + chiplet, compv4)
+#  114: bf16 patch + dtl + chiplet out_nchw=2 (config 93, tile_k 128)
+#  115: out_nchw=5: rejected by both engines
+#  116: patch with out_nchw=1: rejected by both engines
+#  117: out_nchw with split_k=2: rejected by both engines
+#  118: out_nchw on the default epilogue: rejected by both engines
+#  119: config 19 (gfx1201 wave32 WMMA) on cshuffle with out_nchw=8: rejected
+#       by both engines
+#  120: config 113 on a 4x4 stride-4 probe (X != out_nchw=2): rejected by both
+#       engines
+_ONCHW_P = dict(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+
+
+def _out_nchw_spec(idx: int):
+    if idx in (113, 114, 116):
+        spec, arch = _gfx950_knob_spec({113: 94, 114: 93, 116: 94}[idx])
+        return replace(spec, out_nchw=1 if idx == 116 else 2), arch
+    if idx == 120:
+        spec, arch = _out_nchw_spec(113)
+        p = replace(spec.problem, Y=4, X=4, sH=4, sW=4)
+        return replace(spec, problem=p), arch
+    if idx == 119:
+        spec, arch = _spec(19)
+        return replace(spec, epilogue="cshuffle", out_nchw=8), arch
+    base = dict(
+        problem=_cp(**_ONCHW_P),
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+        out_nchw=8,
+    )
+    kw = {
+        108: {},
+        109: dict(
+            problem=_cp(
+                N=1, Hi=16, Wi=16, C=128, K=128, Y=3, X=3, pH=1, pW=1, groups=2
+            ),
+            data=_BF16,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=16,
+            pipeline="compv3",
+            lds_k_outer=True,
+            uniform_k_decode=True,
+            out_nchw=4,
+        ),
+        110: dict(
+            tile_m=128,
+            warp_m=4,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=16,
+            out_nchw=2,
+        ),
+        111: dict(out_nchw=1),
+        112: dict(
+            problem=_cp(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=2, pW=2, dH=2, dW=2)
+        ),
+        115: dict(out_nchw=5),
+        117: dict(split_k=2),
+        118: dict(epilogue="default", vector_size_c=None),
     }[idx]
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"

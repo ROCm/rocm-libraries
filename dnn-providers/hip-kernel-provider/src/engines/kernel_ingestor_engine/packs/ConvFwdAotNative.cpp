@@ -114,6 +114,10 @@ struct Engine
     /// leave the field out (-Wmissing-field-initializers).
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view labelRrDispatchSymbol = {};
+    /// The packs of native-NCHW pw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
+    /// launches "subsample" and "conv". Empty: the engine ships none.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::string_view nativePwDispatchSymbol = {};
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -134,7 +138,8 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "gfx950_conv_fwd.y.uid",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
-                               "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch"};
+                               "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch",
+                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"};
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
@@ -255,6 +260,9 @@ struct ConvLaunch
     /// The split-C fp32 partial slabs of the output at the start of the workspace, one per
     /// split, that reduce folds; 0 without a split-C fold.
     int64_t splitSlabs = 0;
+    /// A native pw: kernel's first launch (direct_nchw_subsample2: Xs at workspace offset
+    /// 0, which the conv then reads as its input).
+    std::optional<conv::LaunchGeometry> subsample = std::nullopt;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -544,6 +552,10 @@ constexpr const char* SPLIT_C_REDUCE_LAUNCH = "reduce";
 /// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
 constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
 constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
+/// The launches of a native pw: kernel's `sources`
+/// (make_conv_nchw_native_kdp.RECIPE_LAUNCHES).
+constexpr const char* NATIVE_PW_SUBSAMPLE_LAUNCH = "subsample";
+constexpr const char* NATIVE_PW_CONV_LAUNCH = "conv";
 
 /// Integer instance fields; supports_gfx950_conv_fwd_aot validated every one at build.
 constexpr std::array<const char*, 13> AOT_INT_FIELDS{"tile_m",
@@ -1134,6 +1146,10 @@ struct AotPrepared
     std::string dtype;
     std::optional<std::string> epilogue;
     std::optional<AotKernel> instance;
+    /// A label-carried implicit-GEMM instance's NCHW store width (conv_nchw::labelOutNchw):
+    /// its kernel writes Y NCHW, so it runs on the graph's Y in place of an NHWC copy. -1
+    /// for a malformed onchw token: the engine refuses the kernel.
+    int64_t outNchw = 0;
 };
 
 template <const Engine& E>
@@ -1141,9 +1157,13 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 {
     const auto* dtype = stringMetadata(kernel, "dtype");
     const auto* epilogue = stringMetadata(kernel, "epilogue");
+    const auto* id = stringMetadata(kernel, "instance_id");
     return AotPrepared{dtype == nullptr ? std::string() : *dtype,
                        epilogue == nullptr ? std::nullopt : std::optional<std::string>(*epilogue),
-                       aotInstance<E>(kernel)};
+                       aotInstance<E>(kernel),
+                       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0
+                           ? conv_nchw::labelOutNchw(*id)
+                           : 0};
 }
 
 /// The KernelPrepareFn registered under the AOT kernel matcher's symbol: the SDK runs it
@@ -1473,6 +1493,10 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         launch.reduce = geometry(*plan->reduce);
     }
+    if(plan->subsample)
+    {
+        launch.subsample = geometry(plan->subsample->launch);
+    }
     launch.workspaceBytes = plan->splitWorkspaceBytes;
     launch.nativeStaging = native::weightStaging(*plan, problem);
     // The filter's transpose runs through the engine's staging machinery; its padded
@@ -1621,8 +1645,9 @@ std::optional<ConvLaunch> batchSplitLaunch(const MatchedProblem& matched,
 
 /// The NHWC copies of @p matched's NCHW operands (X, W, Y), after @p base bytes of the
 /// kernel's own workspace. Byte counts are the whole tensors', also for a batch-split
-/// kernel, whose chunks walk the copies.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base)
+/// kernel, whose chunks walk the copies. A kernel that stores Y NCHW (@p yInPlace) writes
+/// the graph's Y, so Y gets no copy.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool yInPlace)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
@@ -1636,8 +1661,12 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base)
                             p.c / p.groups,
                             p.y * p.x,
                             2 * p.k * (p.c / p.groups) * p.y * p.x},
-         conv_nchw::Operand{
-             matched.layouts[2], false, p.n, p.k, g.ho * g.wo, 2 * p.n * p.k * g.ho * g.wo}});
+         conv_nchw::Operand{yInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
+                            false,
+                            p.n,
+                            p.k,
+                            g.ho * g.wo,
+                            2 * p.n * p.k * g.ho * g.wo}});
 }
 
 /// The launch of @p kernel on @p matched: its instance's (aotInstanceLaunch), with a
@@ -1649,7 +1678,8 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     const char* dtype = matched.dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
-    if(prepared.dtype != dtype || !prepared.instance)
+    // outNchw < 0: an onchw token that does not parse (conv_nchw::labelOutNchw).
+    if(prepared.dtype != dtype || !prepared.instance || prepared.outNchw < 0)
     {
         return std::nullopt;
     }
@@ -1663,9 +1693,19 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
+    // An NCHW-output instance serves an NCHW Y whose H*W its store width divides (a store
+    // never crosses an image), as an implicit-GEMM launch only.
+    const auto outNchw = prepared.outNchw;
+    if(outNchw > 0
+       && (launch->nativePlan || !std::holds_alternative<conv::AotInstance>(*prepared.instance)
+           || matched.layouts[2] != conv_aot::Layout::NCHW
+           || (matched.geometry.ho * matched.geometry.wo) % outNchw != 0))
+    {
+        return std::nullopt;
+    }
     if(!launch->nativePlan)
     {
-        launch->staging = stagingOf(matched, launch->workspaceBytes);
+        launch->staging = stagingOf(matched, launch->workspaceBytes, outNchw > 0);
     }
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
     // candidate kernel.
@@ -1685,6 +1725,10 @@ bool aotKernelMatches(const MatchContext& context,
     const auto matched = matchedFromBound<E>(context, bound);
     return matched && aotKernelFits<E>(*matched, kernel).has_value();
 }
+
+/// The fallback score's bonus for an NCHW-output twin's widest store (aotScore): below
+/// the smallest vector-width tie-break of conv::aotInstanceScore (1e-3 / 24).
+constexpr double OUT_NCHW_BONUS = 2e-5;
 
 template <const Engine& E>
 double
@@ -1709,8 +1753,11 @@ double
     // order rocKE's own dispatcher tries them in.
     const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
-    const auto& instance = preparedOf<E>(kernel, scratch).instance;
-    const auto launch = matched && instance ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    const auto& instance = prepared.instance;
+    const auto launch = matched && instance && prepared.outNchw >= 0
+                            ? aotInstanceLaunch(*matched, *instance)
+                            : std::nullopt;
     if(!launch)
     {
         return -1.0;
@@ -1765,10 +1812,19 @@ double
                    ? 4.0
                    : 3.0;
     }
+    // An NCHW-output twin (outNchw) launches exactly as its base, so the two would tie
+    // and the catalog order would pick one. On an NCHW Y the twin skips the output
+    // transpose: a bonus below any vector-width difference (1e-3 / 24 per element) breaks
+    // the tie toward it, the wider store first.
+    const double outNchwBonus
+        = prepared.outNchw > 0 && matched->layouts[2] == conv_aot::Layout::NCHW
+              ? OUT_NCHW_BONUS * static_cast<double>(prepared.outNchw) / 8.0
+              : 0.0;
     return conv::aotInstanceScore(matched->problem,
                                   matched->geometry,
                                   std::get<conv::AotInstance>(*instance),
-                                  launch->geometry);
+                                  launch->geometry)
+           + outNchwBonus;
 }
 
 /// Which of the instances serving a graph run: the CandidateFilterFn registered under the
@@ -1976,6 +2032,25 @@ const std::vector<KernelArgument>& rrWfmtSignature()
     return s_signature;
 }
 
+/// The ABI of direct_nchw_subsample2 (subsample_signature in conv_direct_nchw_phase.py):
+/// native::SUBSAMPLE_POINTER_NAMES, then native::SUBSAMPLE_KERNARG_NAMES as i32s.
+const std::vector<KernelArgument>& subsampleSignature()
+{
+    static const auto s_signature = [] {
+        std::vector<conv_aot::ArgumentSpec> arguments;
+        for(const auto name : native::SUBSAMPLE_POINTER_NAMES)
+        {
+            arguments.push_back({name, true});
+        }
+        for(const auto name : native::SUBSAMPLE_KERNARG_NAMES)
+        {
+            arguments.push_back({name, false});
+        }
+        return conv_aot::kernelSignature(arguments);
+    }();
+    return s_signature;
+}
+
 /// Stage 1 of a label-carried split-K forward kernel: the implicit-GEMM ABI, then ws_ptr,
 /// ws_bytes, ks, ks_count (ConvArgs with split_k in rocKE's conv_args.py).
 const std::vector<KernelArgument>& splitKStage1Signature()
@@ -2170,6 +2245,15 @@ public:
         _nativePlan = plan;
         _nativeStaging = staging;
     }
+    /// A native pw: kernel's subsample launch, run before the conv; null otherwise.
+    compilation::IRunnableKernel* subsampleKernelForStream(hipStream_t stream) const
+    {
+        return _subsampleCode ? &_subsampleCode->kernelForStream(stream) : nullptr;
+    }
+    void setSubsample(IngestorKernelCode code)
+    {
+        _subsampleCode = std::move(code);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -2191,6 +2275,7 @@ private:
     int32_t _wfmtBytes = 0;
     std::optional<native::FwdPlan> _nativePlan;
     native::WeightStaging _nativeStaging;
+    std::optional<IngestorKernelCode> _subsampleCode;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -2222,12 +2307,16 @@ void launchConvKernel(compilation::IRunnableKernel& kernel,
 
 /// The launch names of @p launch's `sources`, which the handler serving it declares: none
 /// for a single launch, conv and reduce for split-C and split-K, wfmt and conv for an rr
-/// label kernel.
+/// label kernel, subsample and conv for a native pw: kernel.
 std::set<std::string> launchNamesOf(const ConvLaunch& launch)
 {
     if(launch.wfmt)
     {
         return {LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH};
+    }
+    if(launch.subsample)
+    {
+        return {NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH};
     }
     if(launch.reduce)
     {
@@ -2378,6 +2467,29 @@ public:
                                           int64_t{matched->geometry.tensorBytes[1]},
                                           done * outputImage});
             }
+        }
+        else if(launch->subsample)
+        {
+            // pw: the subsample launch (its own ABI) and the conv launch of `sources`.
+            auto conv
+                = load(launchKernelDefinition(kernel, NATIVE_PW_CONV_LAUNCH), launch->geometry);
+            prepared = std::make_unique<PreparedConvFwd>(std::move(conv),
+                                                         std::nullopt,
+                                                         matched->binding,
+                                                         matched->geometry.tensorBytes,
+                                                         launch->kernargs,
+                                                         launch->workspaceBytes);
+            auto subsample = buildIngestorKernelCode(
+                _loader,
+                context,
+                launchKernelDefinition(kernel, NATIVE_PW_SUBSAMPLE_LAUNCH),
+                subsampleSignature());
+            subsample.setBlockSize(launch->subsample->blockX, 1, 1);
+            subsample.setGridSize(
+                launch->subsample->gridX, launch->subsample->gridY, launch->subsample->gridZ);
+            subsample.setSharedMemBytes(0);
+            prepared->setSubsample(std::move(subsample));
+            prepared->setNative(*launch->nativePlan, launch->nativeStaging);
         }
         else
         {
@@ -2636,6 +2748,29 @@ private:
         auto* bytes = static_cast<char*>(workspace);
         void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];
         conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
+        void* convInput = tensors[0];
+        if(auto* subsample = prepared.subsampleKernelForStream(stream))
+        {
+            // pw: Xs = X[:, :, ::2, ::2] at the start of the workspace. Z is the kernel's
+            // zero-fill slot (noalias): with z8 == 0 it is never addressed, so it is
+            // passed as Xs (a valid pointer) rather than null.
+            convInput = workspace;
+            const auto& a = plan.subsample->args;
+            subsample->launch(stream,
+                              tensors[0],
+                              convInput,
+                              convInput,
+                              a[0],
+                              a[1],
+                              a[2],
+                              a[3],
+                              a[4],
+                              a[5],
+                              a[6],
+                              a[7],
+                              a[8],
+                              a[9]);
+        }
         if(staging.pad)
         {
             // [K * KH * KW] rows of C/G channels into rows of the padded width; the pad
@@ -2661,7 +2796,7 @@ private:
         void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
         launchConvKernel(prepared.kernelForStream(stream),
                          stream,
-                         {tensors[0], filter, convOut},
+                         {convInput, filter, convOut},
                          {i32(convBytes[0]), i32(convBytes[1]), i32(convBytes[2])},
                          plan.convArgs);
         if(auto* reduce = prepared.reduceKernelForStream(stream))
@@ -2923,6 +3058,17 @@ const ConvFwdDispatchHandler<E>& aotSplitCDispatchHandler()
     return s_handler;
 }
 
+/// The handler of the native pw: packs: subsample, then the conv.
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotNativePwDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(),
+        &aotKernelFits<E>,
+        std::set<std::string>{NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH});
+    return s_handler;
+}
+
 /// The handler of the rr label packs: the weight format, then the conv.
 template <const Engine& E>
 const ConvFwdDispatchHandler<E>& aotLabelRrDispatchHandler()
@@ -2950,6 +3096,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.labelRrDispatchSymbol.empty())
     {
         scope.add(std::string(E.labelRrDispatchSymbol), &aotLabelRrDispatchHandler<E>());
+    }
+    if(!E.nativePwDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.nativePwDispatchSymbol), &aotNativePwDispatchHandler<E>());
     }
 }
 

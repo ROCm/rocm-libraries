@@ -69,6 +69,7 @@ from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, C
 from .SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, PEER_GROUP_BYTES, \
   SdmaRingEmitter
 
+from copy import deepcopy
 from math import ceil, log2, gcd
 
 
@@ -3090,8 +3091,10 @@ class GlobalWriteBatchWriter:
           wovenDest, wovenSrc, wovenTails = [], [], []
     assert not wovenTails, "bf16 store weave: a group was left without its conversion"
 
-    # Close the last N-group OOB skip label (if any) opened by _emitSubtileOobGuard.
-    self._finalizeSubtileOobGuards(storeCode if (self.kernel["GroupLoadStore"] or groupSubtileStores) else module)
+    # Deferred stores run after all the beta math and its load waits.
+    deferStores = self.kernel["GroupLoadStore"] or groupSubtileStores
+    self._finalizeSubtileOobGuards(
+      storeCode if deferStores else module, interleaveStoreVmcnt and not deferStores)
     if self.kernel["ProblemType"]["StochasticRounding"]:
       self.parentWriter.vgprPool.checkIn(vgprRND)
 
@@ -4456,7 +4459,7 @@ class GlobalWriteBatchWriter:
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
 
-  def _finalizeSubtileOobGuards(self, targetModule):
+  def _finalizeSubtileOobGuards(self, targetModule, interleavedStoreWaits):
     """Place the pending N-group end label and end-of-all-stores label after the element loop.
 
     Must be called once after all elements have been emitted to close out the last
@@ -4475,6 +4478,18 @@ class GlobalWriteBatchWriter:
     if (getattr(self.parentWriter.states, "subtileStagedHold", None) is not None
         and self.batchIdx >= self.numBatches - 1):
       targetModule.add(self._flushStagedHold())
+    waitForC = (self._subtileAllStoresEndLabel is not None and interleavedStoreWaits
+                and self.loadsBetaIssued > 0 and not self.tdmStoreLoadC
+                and not self._fusedFullTileNoGuards())
+    if waitForC:
+      # The N exit and the final N group's M exit can skip C-load waits.
+      # Normal completion and the M exit both advance SrdD if needed.
+      if self._subtilePendingSrdDInc is not None and self._pendingPhase2b is None:
+        targetModule.add(deepcopy(self._subtilePendingSrdDInc))
+      done = Label(self.parentWriter.labels.getNameInc("subtile_c_loads_done"),
+                   "subtile store batch complete")
+      targetModule.add(SBranch(labelName=done.getLabelName(),
+                               comment="normal stores already waited for C loads"))
     if self._subtileNGroupSkipLabel is not None:
       targetModule.add(self._subtileNGroupSkipLabel)
       self._subtileNGroupSkipLabel = None
@@ -4482,6 +4497,9 @@ class GlobalWriteBatchWriter:
     if self._subtileAllStoresEndLabel is not None:
       targetModule.add(self._subtileAllStoresEndLabel)
       self._subtileAllStoresEndLabel = None
+    if waitForC:
+      targetModule.add(SWaitCnt(vlcnt=0, comment="drain C loads skipped by subtile store guards"))
+      targetModule.add(done)
 
   def _emitAlign8ExecMask(self, module, tmpS, tmpS2, blockIdxM, blockIdxN, mGuardOffset, rowScaleShift):
     """Emit exec mask for partial M/N blocks in the NonEdge store path.

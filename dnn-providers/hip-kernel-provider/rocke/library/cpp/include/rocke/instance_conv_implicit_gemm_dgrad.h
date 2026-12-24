@@ -221,6 +221,14 @@ typedef struct rocke_dgrad_conv_spec
      * B (K-outer) a packed tile whose chunk c of K row k sits at c ^ g(k).
      * Tagged "_dtl". Mirrors DgradConvSpec.dtl. Appended last. */
     bool dtl; /* default false */
+
+    /* out_nchw (0 = off; 1, 2, 4 or 8): NCHW dX. The cshuffle epilogue stages
+     * the C tile transposed and stores out_nchw consecutive GEMM-M elements
+     * (along (n, hi, wi)) of one input channel per thread. Stride-1 problems
+     * (and the KCYX patch dgrad, where it is the filter width X). Same
+     * kernargs; tagged "_onchw<v>". Mirrors DgradConvSpec.out_nchw. Appended
+     * last. */
+    int out_nchw; /* default 0 */
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

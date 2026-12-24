@@ -189,7 +189,16 @@ def configure(
     # Profile keys are named after the bench.log.adaptive_fields parameters.
     adaptive_fields = bench.log.adaptive_fields(**adaptive_cfg)
     for i, config in enumerate(configs):
-        config["algo_method"] = 1
+        # MX (block-scaled) data types do not support the getAllAlgos API
+        # (algo_method 1) because it constructs a dummy matmul descriptor
+        # without scale format metadata.  Fall back to the heuristic path
+        # (algo_method 0) which builds a full descriptor and can return all
+        # matching solutions when requested_solution_num is -1.
+        is_mx = int(config.get("scaleA", 0)) > 2 or int(config.get("scaleB", 0)) > 2
+        if is_mx:
+            config["algo_method"] = 0
+        else:
+            config["algo_method"] = 1
         config["requested_solution_num"] = -1
 
         if latency is not None and latency[i] > 20:

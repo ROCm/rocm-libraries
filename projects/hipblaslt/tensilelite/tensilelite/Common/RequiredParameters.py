@@ -87,6 +87,7 @@ def getRequiredParametersMin() -> set:
         'LdsPadMetadata',
         'LdsPadMXSA',
         'LdsPadMXSB',
+        'LDSSegmentARotate',
         'LDSSegmentBRotate',
         'LDSSegmentInterleave',
         'LDSTrInst',

@@ -75,7 +75,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields, require_int_fields
 from rocke.helpers.tensor_view import (
     make_buffer_resource,
 )
@@ -508,6 +508,13 @@ class ImplicitGemmConvSpec:
     # row, so a slot never leaves its row): the swizzle moves to the global
     # address on the load side, the fragment reads apply it. Tagged ``dtl``.
     dtl: bool = False
+    # NCHW output (0 = off): the cshuffle epilogue stages the C tile
+    # transposed and stores ``out_nchw`` consecutive GEMM-M elements (along
+    # (n, ho, wo)) of one output channel per thread, so Y lands NCHW instead
+    # of NHWC. Same kernargs; serves problems whose Ho*Wo is a multiple of
+    # ``out_nchw`` (a vector never crosses an image). Tagged ``onchw<v>``.
+    # Default 0: every existing config keeps its IR and name.
+    out_nchw: int = 0
 
     def __post_init__(self) -> None:
         # Every flag changes the emitted kernel or its name, so a non-bool
@@ -515,6 +522,9 @@ class ImplicitGemmConvSpec:
         # The C++ binding refuses the same values with the same text
         # (dict_spec_flag).
         require_annotated_bool_fields(self)
+        # out_nchw names the kernel (onchw<v>): True would build onchw1 as
+        # "onchwTrue".
+        require_int_fields(self, "out_nchw")
 
     @property
     def block_size(self) -> int:
@@ -626,6 +636,7 @@ class ImplicitGemmConvSpec:
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
                 "tf32": self.data.is_tf32,
+                f"onchw{self.out_nchw}": self.out_nchw > 0,
             },
         )
 
@@ -1043,6 +1054,15 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
     _c_lds = (
         spec.tile_m * spec.tile_n * _c_dtype_bytes if spec.epilogue == "cshuffle" else 0
     )
+    if spec.out_nchw and spec.epilogue == "cshuffle":
+        # The transposed staging tile: tile_n rows of tile_m + pad elements.
+        from rocke.helpers.epilogues import CShuffleEpilogue
+
+        _c_lds = (
+            spec.tile_n
+            * (spec.tile_m + CShuffleEpilogue.M_MAJOR_LDS_PAD)
+            * _c_dtype_bytes
+        )
     # cshuffle_no_alias decides whether the cshuffle C tile shares the A/B pool
     # bytes, so the LDS budget must be computed per case:
     #   OFF (default, aliased): C reuses the A/B bytes   -> pool = max(ab, c)
@@ -1259,6 +1279,11 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
         if _why is not None:
             return False, _why
 
+    if spec.out_nchw:
+        why = _fwd_out_nchw_reason(spec, arch)
+        if why:
+            return False, why
+
     # The tile loaders. An explicit vector width (or the async chunk width the
     # tile admits) has to split the tile evenly over the block's threads; the
     # builder would otherwise only find out halfway through a build. The
@@ -1296,6 +1321,25 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
                 return False, why
 
     return True, "ok"
+
+
+def _fwd_out_nchw_reason(spec: ImplicitGemmConvSpec, arch: Optional[str] = None) -> str:
+    """Why ``spec.out_nchw`` cannot be built ("" when it can)."""
+    if spec.out_nchw not in (1, 2, 4, 8):
+        return f"out_nchw must be 1, 2, 4 or 8 (got {spec.out_nchw})"
+    if spec.epilogue != "cshuffle":
+        return "out_nchw needs the cshuffle epilogue"
+    if spec.split_k > 1 or spec.split_k_cluster:
+        return "out_nchw: the split-K binary stores fp32 slabs"
+    if spec.patch or spec.pipeline == "wavelet" or spec.problem.is_pointwise:
+        return "out_nchw: patch / wavelet / pointwise kernels are not supported"
+    if spec.data.dtype_d not in ("fp16", "bf16"):
+        return "out_nchw needs a 16-bit output"
+    if arch is not None and _conv_mma_family(arch) != "mma":
+        return "out_nchw is MFMA-only"
+    if spec.problem.is_3d:
+        return "out_nchw: 2-D only"
+    return ""
 
 
 def _fwd_tf32_reason(spec: ImplicitGemmConvSpec, arch: Optional[str] = None) -> str:
@@ -2570,6 +2614,25 @@ def _build_implicit_gemm_conv_impl(
             k_out = n_val if _k_out_grp_base is None else b_.add(_k_out_grp_base, n_val)
             return D_desc.offset(b_, m=m_val, k_out=k_out)
 
+        if spec.out_nchw:
+            # NCHW Y: the same (m -> n, ho, wo) decode, strides (K*Ho*Wo,
+            # Wo, 1) and Ho*Wo per output channel.
+            from rocke.helpers.transforms import DynamicTensorDescriptor
+            from kernels.common._conv_implicit_gemm_common import (
+                spatial_unmerge_dynamic,
+            )
+
+            if p.is_3d:
+                raise ValueError("out_nchw: 2-D only")
+            _hw = b.mul(params["p_Ho"], params["p_Wo"])
+            D_desc = DynamicTensorDescriptor.create(
+                "D_nkhw",
+                coord_names=["n", "ho", "wo", "k_out"],
+                strides=[params["p_D_stride_n"], params["p_Wo"], b.const_i32(1), _hw],
+            ).transform(
+                spatial_unmerge_dynamic(params, upper="m", prefix="m_", is_3d=False)
+            )
+
     if split:
         # Stage 1 stores into slab ``slice`` of the [ks_count][M][K] fp32
         # workspace. The slab is a packed N[D]HWK tensor like D, so D's
@@ -2620,6 +2683,8 @@ def _build_implicit_gemm_conv_impl(
             # the A/B LDS that the cshuffle store then reuses, so a single
             # barrier before the store leaves the re-read racing them.
             epi = dc_replace(epi, war_barriers=(2 if spec.pipeline == "wavelet" else 1))
+            if spec.out_nchw:
+                epi = dc_replace(epi, m_major_vec=spec.out_nchw)
             epi.store(
                 b,
                 accs=final_accs_in,

@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "a0e2dc8f-6f8d-506a-9bb9-8056162400a8",
+  "name": "Gfx950ConvFwdAot native NCHW pw dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"
+}

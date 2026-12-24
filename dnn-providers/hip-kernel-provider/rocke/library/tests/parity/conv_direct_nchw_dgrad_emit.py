@@ -5,7 +5,7 @@
 # tests/parity/conv_direct_nchw_dgrad_emit.py -- Python reference emitter for the
 # native-NCHW direct dgrad convolution parity harness. Selects one of N
 # sampled spec configs by argv[1], builds the DirectNchwDgradSpec, calls
-# build_direct_conv_nchw_dgrad(spec, arch="gfx950") and prints
+# build_direct_conv_nchw_dgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm to stdout so it can be byte-compared with the C
 # emitter conv_direct_nchw_dgrad_emit.c. Keep the config table in lockstep with
 # that file's make_cfg().
@@ -14,6 +14,7 @@ from kernels.common.conv_direct_nchw_dgrad import (
     DirectNchwDgradSpec,
     build_direct_conv_nchw_dgrad,
 )
+from kernels.common.conv_direct_nchw_common import nchw_arch_knobs
 from _emit_common import run_emit
 
 
@@ -42,6 +43,10 @@ def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32, N=2):
 # grid specs of the coverage knobs (w_tail, c_tail, c_mask, grouped, dilation,
 # wide halos, row_bands, per-axis padding), one per feature combination
 # (``P`` is the whole problem); 66..68 are rejected by both engines.
+# Configs 69..77 are w_kcyx (76, 77 rejected by both engines); 78..83 the
+# tap_gemm kernel (stride 2, C <= 4, chunked and column-group forms), 84..87 its
+# refusals, 88..91 more chunked tap_gemm forms (C 2 and 4, w_tail and bf16 over
+# two K chunks).
 _CONFIGS = [
     # 0: baseline fp16 3x3 s1 p1, default knobs.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16"),
@@ -1265,17 +1270,428 @@ _CONFIGS = [
         ),
         w_kcyx=True,
     ),
+    # 78: fp16 3x3 s2 p1 C3 K32 W64: tap_gemm 3 (AOT grid row).
+    dict(
+        P=dict(
+            N=2,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 79: bf16 3x3 s2 p0 C3 K32 W35: tap_gemm 3 + w_tail (odd W, AOT grid row).
+    dict(
+        P=dict(
+            N=1,
+            H=35,
+            W=35,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=0,
+            stride=2,
+            dtype="bf16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+        w_tail=True,
+    ),
+    # 80: fp16 7x7 s2 p3 C3 K64 W64: tap_gemm 3, tg_ng 1, tg_kchunks 2 (AOT grid row).
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=7,
+            KW=7,
+            PAD=3,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=8,
+        tile_j=32,
+        tg_ng=1,
+        tg_kchunks=2,
+    ),
+    # 81: bf16 3x3 s2 p1 C3 K32 W64: tap_gemm 3, tg_ng 1, 8 waves (AOT grid row).
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="bf16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=8,
+        ck=32,
+        tap_gemm=3,
+        tile_i=8,
+        tile_j=64,
+        tg_ng=1,
+    ),
+    # 82: fp16 3x3 s2 p1 C1 K64 W32: tap_gemm 1, a 2x16 tile on 4 waves (two K chunks).
+    dict(
+        P=dict(
+            N=1,
+            H=32,
+            W=32,
+            groups=1,
+            cpg=1,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=1,
+        tile_i=2,
+        tile_j=16,
+    ),
+    # 83: fp16 7x7 s2 p3 C3 K64 W35: tap_gemm 3, tg_ng 3 (a partial last group), tg_kchunks 2, w_tail.
+    dict(
+        P=dict(
+            N=1,
+            H=32,
+            W=35,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=7,
+            KW=7,
+            PAD=3,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=16,
+        tg_ng=3,
+        tg_kchunks=2,
+        w_tail=True,
+    ),
+    # 84: rejected by both engines: tap_gemm 3 on a C 4 problem.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=4,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 85: rejected by both engines: tg_ng without tap_gemm.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        tile_i=4,
+        tile_j=64,
+        tg_ng=1,
+    ),
+    # 86: rejected by both engines: tap_gemm at stride 1.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 87: rejected by both engines: tap_gemm with w_kcyx.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+        w_kcyx=True,
+    ),
+    # 88: fp16 3x3 s2 p1 C2 K32 W64: tap_gemm 2.
+    dict(
+        P=dict(
+            N=2,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=2,
+            kpg=32,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=2,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 89: fp16 3x3 s2 p1 C4 K64 W64: tap_gemm 4, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=4,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=4,
+        tile_i=4,
+        tile_j=64,
+    ),
+    # 90: fp16 3x3 s2 p0 C3 K64 W35: tap_gemm 3 + w_tail, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=35,
+            W=35,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=0,
+            stride=2,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+        w_tail=True,
+    ),
+    # 91: bf16 3x3 s2 p1 C3 K64 W64: tap_gemm 3, two K chunks.
+    dict(
+        P=dict(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+            dtype="bf16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        atom="16x16x32",
+        waves_m=1,
+        waves_n=4,
+        ck=32,
+        tap_gemm=3,
+        tile_i=4,
+        tile_j=64,
+    ),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942, its atom and persistent grid mapped by
+#: nchw_arch_knobs (refused there: 3 and 52: LDS past 64 KiB; 78 and 88: tap_gemm
+#: needs the 16x16x32 atom gfx942 lacks).
+#: Keep in lockstep with k_gfx942 in conv_direct_nchw_dgrad_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (
+    0,
+    1,
+    2,
+    3,
+    5,
+    7,
+    10,
+    12,
+    27,
+    29,
+    31,
+    33,
+    38,
+    40,
+    44,
+    46,
+    47,
+    50,
+    52,
+    58,
+    62,
+    64,
+    65,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    78,
+    88,
+)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    cfg = dict(_CONFIGS[idx])
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
+    cfg = nchw_arch_knobs("direct_nchw_dgrad", _CONFIGS[idx], arch)
     if "P" in cfg:
         return (
             DirectNchwDgradSpec(problem=DirectConvProblem(**cfg.pop("P")), **cfg),
-            "gfx950",
+            arch,
         )
     KH = cfg.pop("KH")
     KW = cfg.pop("KW")
@@ -1284,7 +1700,7 @@ def _spec(idx: int):
     dtype = cfg.pop("dtype")
     over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
     p = _p(KH, KW, stride, PAD, dtype, **over)
-    return DirectNchwDgradSpec(problem=p, **cfg), "gfx950"
+    return DirectNchwDgradSpec(problem=p, **cfg), arch
 
 
 def main() -> int:

@@ -26,15 +26,22 @@ _CONFIGS = [
     ("subsample", "fp32"),
     ("scatter", "fp32"),
 ]
+#: Configs past the gfx950 table: config ``_N_GFX950 + j`` is config
+#: ``_GFX942[j]`` built for gfx942 (the phase copies are arch-neutral).
+#: Keep in lockstep with k_gfx942 in conv_nchw_phase_emit.c.
+_N_GFX950 = len(_CONFIGS)
+_GFX942 = (0, 1, 2, 3)
+_CONFIGS = _CONFIGS + [_CONFIGS[i] for i in _GFX942]
 
 
 def _spec(idx: int):
     if idx < 0 or idx >= len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
+    arch = "gfx950" if idx < _N_GFX950 else "gfx942"
     kind, dtype = _CONFIGS[idx]
     if kind == "subsample":
-        return SubsampleSpec(dtype=dtype), "gfx950"
-    return ScatterSpec(dtype=dtype), "gfx950"
+        return SubsampleSpec(dtype=dtype), arch
+    return ScatterSpec(dtype=dtype), arch
 
 
 def _build(spec, arch: str = "gfx950"):

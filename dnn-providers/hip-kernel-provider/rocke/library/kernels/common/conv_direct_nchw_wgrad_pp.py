@@ -33,6 +33,13 @@ two ``waves_c`` halves) run half a row apart: one half's MFMAs cover the
 other's barrier, DMA issue and fragment reads (the NHWC kernel's single-group
 ping-pong, with its extra ring buffer).
 
+gfx942 runs the same kernel with two changes: each MFMA is two
+``v_mfma_f32_16x16x16`` over the fragment halves
+(:class:`kernels.common.conv_direct_nchw_common.K32Mfma`), and each 16-byte
+DMA is four one-dword ``buffer_load ... lds`` (its widest), lane ``l`` of the
+``j``-th loading dword ``l % 4`` of the chunk lane ``16 j + l / 4`` of the
+16-byte form loads, so the LDS layout (and every read of it) is the same.
+
 The grid is the family's 1-D ``(c tiles x k tiles) x split`` (XCD-remapped);
 block ``z`` of a channel tile takes segments ``z, z + split, ...``.
 ``tile_h`` is the rows per segment (a multiple of the unroll), or 0: the
@@ -53,12 +60,14 @@ from rocke.core.ir import BF16, F16, F32, I32, I64, IRBuilder, KernelDef, PtrTyp
 from rocke.core.ir import VectorType
 from rocke.helpers.spec import ceil_div
 
+from kernels.common.conv_direct_nchw_common import K32Mfma
+from kernels.common.conv_direct_nchw_wgrad import xcd_remap
+
 _ATOM = 16
 _VEC = 8  # 16-bit elements per 16-byte chunk
 #: Largest ``pp_depth`` (rows in flight); deeper rings outgrow LDS anyway.
 PP_MAX_DEPTH = 8
 _WAVE = 64
-_XCDS = 8
 _AK = 32  # MFMA reduction depth
 
 
@@ -104,6 +113,20 @@ def pp_dma_instrs(spec):
     ik = ceil_div(ceil_div(spec.tile_m * _chy(spec), _WAVE), nw)
     ix = ceil_div(ceil_div(spec.tile_c * _chx(spec), _WAVE), nw)
     return ik, ix
+
+
+def pp_vmcnt_saturates(spec, arch: str) -> bool:
+    """Whether the row waits of ``spec`` on ``arch`` ask for more loads in flight
+    than the arch's vmcnt field holds: the builder's wait count, ``pp_depth - 1``
+    rows of DMA instructions (four one-dword DMAs per 16-byte lane without the
+    16-byte DMA, as on gfx942), saturates, so every row wait drains every load
+    and the row pipelining is lost. The kernel is still correct."""
+    from rocke.core.arch import ArchTarget
+
+    target = ArchTarget.from_gfx(arch)
+    sub = 1 if 4 in target.async_lds_dwords else 4
+    ik, ix = pp_dma_instrs(spec)
+    return (spec.pp_depth - 1) * (ik + ix) * sub > (1 << target.vmcnt_bits) - 1
 
 
 def pp_lds_bytes(spec) -> int:
@@ -201,9 +224,15 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     """Build the ``pp`` kernel (see the module docstring); same kernargs as
     :func:`kernels.common.conv_direct_nchw_wgrad.direct_nchw_wgrad_signature`
     (the tile-count magic pairs are unused)."""
+    from rocke.core.arch import ArchTarget
+
     p = spec.problem
     io = BF16 if p.dtype == "bf16" else F16
     KH, KW, PAD = p.KH, p.KW, p.PAD
+    target = ArchTarget.from_gfx(arch)
+    # 16-byte DMA lanes (gfx950), or four one-dword DMAs per 16-byte lane.
+    DMA_DW = 4 if 4 in target.async_lds_dwords else 1
+    DMA_SUB = 4 // DMA_DW
     NW = pp_n_waves(spec)
     WK16, WC16 = spec.mt_w, spec.ct_w
     BK, BC = spec.tile_m, spec.tile_c
@@ -222,7 +251,9 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     # dY: rows per 256 bytes; the chunk XOR spreads those rows over the banks.
     SWY_SH = (16 // _CHY).bit_length() - 1
     IK, IX = pp_dma_instrs(spec)
-    N_INSTR = IK + IX
+    N_INSTR = (IK + IX) * DMA_SUB
+    # vmcnt saturates: a deeper wait than the count's field waits for more.
+    VMCNT = min((D - 1) * N_INSTR, (1 << target.vmcnt_bits) - 1)
     DY_ELEMS = NW * IK * _WAVE * _VEC
     X_ELEMS = NW * IX * _WAVE * _VEC
 
@@ -244,6 +275,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     )
     for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift"):
         b.param(n, I32)
+    num_xcds = b.param("num_xcds", I32)
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
@@ -264,11 +296,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     n_ch = b.mul(n_c_tiles, n_k_tiles)
     lin = b.block_id_x()
     n_blocks = b.mul(n_ch, split)
-    xcd = b.mod(lin, ci(_XCDS))
-    pos = b.div(lin, ci(_XCDS))
-    per = b.div(n_blocks, ci(_XCDS))
-    rem = b.mod(n_blocks, ci(_XCDS))
-    lin = b.add(b.add(b.mul(xcd, per), b.smin(xcd, rem)), pos)
+    lin = xcd_remap(b, lin, n_blocks, num_xcds)
     ch_tile = b.mod(lin, n_ch)
     z = b.div(lin, n_ch)
     c_tile = b.mod(ch_tile, n_c_tiles)
@@ -320,43 +348,57 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
 
     # ---- DMA lanes (segment invariant) ---------------------------------------
     # Slot L = (wave * I + i) * 64 + lane: row = L / CH, physical chunk L % CH,
-    # logical chunk = physical ^ swizzle(row).
+    # logical chunk = physical ^ swizzle(row). One-dword DMA (gfx942): the
+    # sub-load d of instruction i takes the 16-byte lanes 16d .. 16d + 15,
+    # four lanes each (dword lane % 4 of chunk lane 16d + lane / 4).
+    if DMA_SUB == 1:
+        dma_lanes, dma_bytes = [lane], [None]
+    else:
+        q4 = b.div(lane, ci(DMA_SUB))
+        dma_lanes = [b.add(q4, ci(16 * d)) if d else q4 for d in range(DMA_SUB)]
+        dma_bytes = [b.mul(b.mod(lane, ci(DMA_SUB)), ci(4))] * DMA_SUB
     dy_lanes = []
     for i in range(IK):
-        slot = b.add(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE)), lane)
-        row = b.div(slot, ci(_CHY))
-        j = b.xor(b.mod(slot, ci(_CHY)), swz_y(row))
-        k = b.add(k_blk0, row)
-        ok = b.land(b.cmp_lt(slot, ci(BK * _CHY)), b.cmp_lt(k, K))
-        col = b.mul(j, ci(_VEC))
-        dy_lanes.append((b.add(b.mul(k, HoWo), col), col, ok))
+        for d, ln in enumerate(dma_lanes):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE)), ln)
+            row = b.div(slot, ci(_CHY))
+            j = b.xor(b.mod(slot, ci(_CHY)), swz_y(row))
+            k = b.add(k_blk0, row)
+            ok = b.land(b.cmp_lt(slot, ci(BK * _CHY)), b.cmp_lt(k, K))
+            col = b.mul(j, ci(_VEC))
+            dy_lanes.append((b.add(b.mul(k, HoWo), col), col, ok, i, d))
     x_lanes = []
     for i in range(IX):
-        slot = b.add(b.mul(b.add(b.mul(wave, ci(IX)), ci(i)), ci(_WAVE)), lane)
-        row = b.div(slot, ci(_CHX))
-        j = b.xor(b.mod(slot, ci(_CHX)), swz_x(row))
-        c = b.add(c_blk0, row)
-        ok = b.land(b.cmp_lt(slot, ci(BC * _CHX)), b.cmp_lt(c, C))
-        col = b.sub(b.mul(j, ci(_VEC)), ci(_VEC))
-        x_lanes.append((b.add(b.mul(c, HW), col), col, ok))
+        for d, ln in enumerate(dma_lanes):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(IX)), ci(i)), ci(_WAVE)), ln)
+            row = b.div(slot, ci(_CHX))
+            j = b.xor(b.mod(slot, ci(_CHX)), swz_x(row))
+            c = b.add(c_blk0, row)
+            ok = b.land(b.cmp_lt(slot, ci(BC * _CHX)), b.cmp_lt(c, C))
+            col = b.sub(b.mul(j, ci(_VEC)), ci(_VEC))
+            x_lanes.append((b.add(b.mul(c, HW), col), col, ok, i, d))
 
     def seg_lane_offsets(n0: Value, q0: Value):
         dy = []
-        for off, col, ok in dy_lanes:
+        for off, col, ok, i, d in dy_lanes:
             wo = b.add(q0, col)
             dy.append(
                 (
                     b.add(b.add(b.mul(n0, b.mul(K, HoWo)), q0), off),
                     b.land(ok, b.cmp_lt(wo, Wo)),
+                    i,
+                    d,
                 )
             )
         xs = []
-        for off, col, ok in x_lanes:
+        for off, col, ok, i, d in x_lanes:
             wi = b.add(q0, col)
             xs.append(
                 (
                     b.add(b.add(b.mul(n0, b.mul(C, HW)), q0), off),
                     b.land(ok, b.land(b.cmp_ge(wi, c0), b.cmp_lt(wi, W))),
+                    i,
+                    d,
                 )
             )
         return dy, xs
@@ -374,20 +416,23 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
         )
         dy_row = b.mul(ho, Wo)
         x_row = b.mul(hi, W)
-        for i, (off, ok) in enumerate(dy_offs):
-            voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c2), oob)
-            lds = b.smem_ptr_add(
-                dy_addr[yb],
-                b.zext(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE * 16)), I64),
-            )
-            b.async_buffer_load_lds(dy_rsrc, lds, voff, c0, 4)
-        for i, (off, ok) in enumerate(x_offs):
-            voff = b.select(b.land(ok, x_ok), b.mul(b.add(off, x_row), c2), oob)
-            lds = b.smem_ptr_add(
-                x_addr[xb],
-                b.zext(b.mul(b.add(b.mul(wave, ci(IX)), ci(i)), ci(_WAVE * 16)), I64),
-            )
-            b.async_buffer_load_lds(x_rsrc, lds, voff, c0, 4)
+
+        def _dma(rsrc, addr, n_i, off, row, lane_ok, row_ok, i, d):
+            ok = b.land(lane_ok, row_ok)
+            e2 = b.mul(b.add(off, row), c2)
+            if dma_bytes[d] is not None:
+                e2 = b.add(e2, dma_bytes[d])
+            voff = b.select(ok, e2, oob)
+            slot = b.mul(b.add(b.mul(wave, ci(n_i)), ci(i)), ci(_WAVE * 16))
+            if d:
+                slot = b.add(slot, ci(d * _WAVE * 4))
+            lds = b.smem_ptr_add(addr, b.zext(slot, I64))
+            b.async_buffer_load_lds(rsrc, lds, voff, c0, DMA_DW)
+
+        for off, ok, i, d in dy_offs:
+            _dma(dy_rsrc, dy_addr[yb], IK, off, dy_row, ok, dy_ok, i, d)
+        for off, ok, i, d in x_offs:
+            _dma(x_rsrc, x_addr[xb], IX, off, x_row, ok, x_ok, i, d)
 
     # ---- fragment read indices (elements into a buffer) ----------------------
     lane_lo = b.mod(lane, ci(_ATOM))
@@ -450,12 +495,13 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
             d += [b.vec_extract(b.vec_bitcast(nxt, v1i), 0)]
             # e[i] = columns 2i - 1, 2i of the centre chunk (i = 0..4).
             e = [b.perm_b32(d[i + 1], d[i], sel) for i in range(5)]
-            out[0][ni] = b.vec_bitcast(b.vec_pack(e[0:4], I32), vio)
-            out[1][ni] = cen
-            out[2][ni] = b.vec_bitcast(b.vec_pack(e[1:5], I32), vio)
+            out[0][ni] = mfma.operand(b.vec_bitcast(b.vec_pack(e[0:4], I32), vio))
+            out[1][ni] = mfma.operand(cen)
+            out[2][ni] = mfma.operand(b.vec_bitcast(b.vec_pack(e[1:5], I32), vio))
         return out
 
-    mfma = getattr(b, f"mfma_f32_16x16x32_{'bf16' if p.dtype == 'bf16' else 'f16'}")
+    # 16x16x32, or (gfx942) two 16x16x16 over the fragment halves.
+    mfma = K32Mfma(b, arch, p.dtype)
     zero_acc = b.zero_vec_f32(4)
     zero_frag = b.zero_vec(io, _VEC)
     n_acc = KH * KW * WK16 * WC16
@@ -468,9 +514,9 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
             if lead:
                 b.s_waitcnt(lgkmcnt=0)
             else:
-                b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
+                b.s_waitcnt(vmcnt=VMCNT)
         elif lead:
-            b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
+            b.s_waitcnt(vmcnt=VMCNT, lgkmcnt=0)
         else:
             b.s_waitcnt(lgkmcnt=0)
 
@@ -515,6 +561,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
                     ]
                 else:
                     dyf = ring[KH - 1 - r][ks * WK16 : (ks + 1) * WK16]
+                dyf = [mfma.operand(v) for v in dyf]
                 for s in range(KW):
                     for mi in range(WK16):
                         for ni in range(WC16):
@@ -538,7 +585,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
         for t in range(D):
             issue(t, ci(t))
         if PONG:
-            b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
+            b.s_waitcnt(vmcnt=VMCNT)
             with b.scf_if(b.cmp_eq(pp_grp, c1)):
                 b.s_barrier_bare()
         ring = [[zero_frag] * (KS * WK16) for _ in range(KH)]

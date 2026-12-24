@@ -301,6 +301,160 @@ TEST(TestGfx950ConvFwdAotNativeNchw, SplitCKernelsRouteToTheSplitCHandler)
     expectReachesCodeLoading(single, denseFixture, *denseBound, krsc);
 }
 
+/// The flat 1x1 stride-1 kernel behind the pw: recipe (a 1x1 stride-2 problem over Xs).
+const std::string PW = "pw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x16-"
+                       "ck=32-lds_pad=8-stage_group=4-tile_i=1-tile_j=128-tile_k=256-waves_m=4-"
+                       "waves_n=1-wave64-gfx950-llvm24";
+constexpr const char* PW_DISPATCH = "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch";
+
+// The pw: pack's dispatch resolves under its symbol with its own launches (subsample, conv);
+// neither the engine's single-launch handler nor the split-C one takes a pw: kernel, and its
+// workspace starts with the subsampled image Xs (N * C * Ho * Wo elements, Ho = Wo = 16 here)
+// before the conv's own staging.
+TEST(TestGfx950ConvFwdAotNativeNchw, PwKernelsRouteToTheirOwnHandler)
+{
+    const std::string archive = "test_gfx950_conv_fwd_native_pw.kpack";
+    fileTransposes(archive);
+    const auto& single = dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto& split = splitCHandler();
+    const auto* pw = DispatchRegistry<Handle>::tryResolve(PW_DISPATCH);
+    ASSERT_NE(pw, nullptr) << PW_DISPATCH << " is not registered";
+    EXPECT_EQ(pw->launchNames(), (std::set<std::string>{"subsample", "conv"}));
+
+    auto kernel = nativeKernel(PW, archive);
+    kernel.sources = {{"subsample", kernel.source}, {"conv", kernel.source}};
+    auto shape = denseShape(64, 64, 32, 32, 2);
+    shape.y = shape.x = 1;
+    shape.pH = shape.pW = 0;
+    const auto fixture = fixtureOf(shape);
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
+    // A 1x1 KCYX filter is KRSC already, and C 64 needs no padding: Xs alone.
+    constexpr size_t XS_BYTES = 2U * 2 * 64 * 16 * 16;
+    EXPECT_EQ(pw->workspaceBytes(fixture.context(), *bound, kernel), XS_BYTES);
+    EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
+    expectContractRefusal(single, fixture, *bound, kernel);
+    expectContractRefusal(split, fixture, *bound, kernel);
+    expectReachesCodeLoading(*pw, fixture, *bound, kernel);
+}
+
+/// A pw: kernel padding C to 8 (c_mask) over a flat W that is no multiple of 8 (w_tail).
+const std::string PW_C_MASK
+    = "pw:fwd-direct_nchw_fwd-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-"
+      "lds_pad=0-stage_group=4-tile_k=32-w_tail=true-waves_m=1-waves_n=4-wave64-gfx950-llvm24";
+
+// A pw: kernel's filter staging follows Xs at the next 256-byte boundary: on 1 x 3 x 10x10
+// (Xs 1 x 3 x 5x5: 150 bytes, no multiple of 16) the filter, C padded from 3 to 8, starts at
+// 256 (2 * 64 * 8 = 1024 bytes).
+TEST(TestGfx950ConvFwdAotNativeNchw, PwFilterStagingFollowsAnUnalignedXs)
+{
+    const std::string archive = "test_gfx950_conv_fwd_native_pw_c_mask.kpack";
+    fileTransposes(archive);
+    const auto* pw = DispatchRegistry<Handle>::tryResolve(PW_DISPATCH);
+    ASSERT_NE(pw, nullptr) << PW_DISPATCH << " is not registered";
+    auto kernel = nativeKernel(PW_C_MASK, archive);
+    kernel.sources = {{"subsample", kernel.source}, {"conv", kernel.source}};
+    auto shape = denseShape(3, 64, 10, 10, 2);
+    shape.n = 1;
+    shape.y = shape.x = 1;
+    shape.pH = shape.pW = 0;
+    const auto fixture = fixtureOf(shape);
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
+    EXPECT_EQ(pw->workspaceBytes(fixture.context(), *bound, kernel), 256U + 2U * 64 * 8);
+}
+
+/// A label-carried implicit-GEMM fwd instance whose label carries @p tags (e.g.
+/// "-onchw4", an NCHW-output twin), its code in @p archive.
+KernelDefinition labelKernel(const std::string& tags, const std::string& archive)
+{
+    auto kernel = aotKernel({8, 8, 8});
+    kernel.name = "gfx950_conv_fwd_aot_label_fp16" + tags;
+    kernel.source.library = archive;
+    kernel.metadata["instance_id"] = implicitLabelOf(kernel, tags);
+    kernel.metadata["block_q"] = int64_t{3};
+    return kernel;
+}
+
+// An NCHW-output twin (onchw<v>) serves an NCHW Y whose Ho*Wo its store width divides and
+// writes that Y in place: the engine stages NHWC copies of X and W only. It is refused on
+// an NHWC Y and where the width does not divide Ho*Wo; its base serves all of them, staging
+// Y too on an NCHW one. On an NCHW Y the fallback score ranks the twin just above its base.
+TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
+{
+    const std::string archive = "test_gfx950_conv_fwd_onchw.kpack";
+    fileTransposes(archive);
+    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    const auto base = labelKernel("", archive);
+    const auto twin = labelKernel("-onchw4", archive);
+    const auto twin1 = labelKernel("-onchw1", archive);
+
+    // 2 x 64 x 16x16 -> 64, f3x3 s1 p1: X and Y 65536 bytes each, W 73728.
+    const auto shape = denseShape(64, 64, 16, 16);
+    constexpr size_t X_BYTES = 2U * 2 * 64 * 16 * 16;
+    constexpr size_t W_BYTES = 2U * 64 * 64 * 9;
+    constexpr size_t Y_BYTES = X_BYTES;
+    const auto nchw = fixtureOf(shape);
+    const auto nchwBound = matchesGraph(GFX950_CONV_FWD_AOT, nchw.context());
+    ASSERT_TRUE(nchwBound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nchw.context(), base, *nchwBound));
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin, *nchwBound));
+    EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, base),
+              X_BYTES + W_BYTES + Y_BYTES);
+    EXPECT_EQ(handler.workspaceBytes(nchw.context(), *nchwBound, twin), X_BYTES + W_BYTES);
+    const auto baseScore = scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), base, *nchwBound);
+    const auto twinScore = scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin, *nchwBound);
+    EXPECT_GT(twinScore, baseScore);
+    EXPECT_GT(twinScore, scoreKernel(GFX950_CONV_FWD_AOT, nchw.context(), twin1, *nchwBound));
+    EXPECT_LT(twinScore - baseScore, 1e-3 / 24.0);
+
+    // An NHWC Y (X and W NCHW): the twin would store NCHW data into it.
+    const auto nhwcY = fixtureOf(shape, {true, true, false});
+    const auto nhwcYBound = matchesGraph(GFX950_CONV_FWD_AOT, nhwcY.context());
+    ASSERT_TRUE(nhwcYBound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nhwcY.context(), base, *nhwcYBound));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, nhwcY.context(), twin, *nhwcYBound));
+    EXPECT_EQ(handler.workspaceBytes(nhwcY.context(), *nhwcYBound, twin), 0U);
+
+    // Ho*Wo 15*15: a 4-wide store would cross an image; a 1-wide one serves.
+    const auto odd = fixtureOf(denseShape(64, 64, 15, 15));
+    const auto oddBound = matchesGraph(GFX950_CONV_FWD_AOT, odd.context());
+    ASSERT_TRUE(oddBound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), base, *oddBound));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), twin, *oddBound));
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, odd.context(), twin1, *oddBound));
+}
+
+// A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
+// graph and ranked as a refusal: it stores NCHW at a width the engine cannot tell, so it
+// must not run as an NHWC-output kernel either.
+TEST(TestGfx950ConvFwdAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+{
+    const std::string archive = "test_gfx950_conv_fwd_onchw_malformed.kpack";
+    fileTransposes(archive);
+    const auto shape = denseShape(64, 64, 16, 16);
+    for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
+    {
+        const auto fixture = fixtureOf(shape, layouts);
+        const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(
+            GFX950_CONV_FWD_AOT, fixture.context(), labelKernel("", archive), *bound));
+        for(const auto* tags : {"-onchw3", "-onchw16", "-onchwx"})
+        {
+            const auto kernel = labelKernel(tags, archive);
+            EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound))
+                << tags << " NCHW " << layouts[0];
+            EXPECT_DOUBLE_EQ(scoreKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound),
+                             -1.0)
+                << tags;
+        }
+    }
+}
+
 // An rr label kernel on a batch past the i32 launch ABI launches once per batch chunk
 // (rrBatchSplitLaunch). On an NCHW graph the engine's transposes stage the operands as for
 // any NHWC kernel (each image one i32 matrix, the batch addressed in int64), as the dgrad
@@ -370,6 +524,9 @@ TEST(TestGfx950ConvFwdAotNativeNchw, ShippedNativeKernelsParseAndNameTheirDispat
         "gfx950",
         GFX950_CONV_FWD_AOT.dispatch,
         SPLIT_C_DISPATCH,
+        {{"pw:",
+          std::set<std::string>{"subsample", "conv"},
+          "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"}},
         [](const std::string& label) { return conv_nchw_native::parseFwdInstance(label); });
 }
 #endif

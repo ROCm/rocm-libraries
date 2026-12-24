@@ -6,6 +6,7 @@
 // Helpers shared by the forward and dgrad native-NCHW host tests
 // (TestGfx950ConvFwdAotNativeNchw.cpp, TestGfx950ConvDgradAotNativeNchw.cpp).
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -46,6 +48,38 @@ inline void expectReachesCodeLoading(
     {
         const std::string message = error.what();
         EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+        EXPECT_EQ(message.find("tensor bindings"), std::string::npos) << message;
+    }
+}
+
+/// Expects @p handler's prepare to refuse @p kernel on @p bound with each of @p uidTokens
+/// (the graph matcher's dY / X / dW uid tokens) in turn bound to another tensor's uid:
+/// the handler launches only the graph matcher's own bindings.
+inline void expectBindingRefusals(
+    const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>& handler,
+    const testing::GraphFixture& fixture,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::set<std::string>& uidTokens)
+{
+    for(const auto& token : uidTokens)
+    {
+        SCOPED_TRACE(token);
+        const auto found = bound.find(token);
+        ASSERT_NE(found, bound.end()) << "the graph matcher binds no " << token;
+        ASSERT_NE(std::get_if<int64_t>(&found->second), nullptr);
+        auto rebound = bound;
+        rebound[token] = std::get<int64_t>(found->second) + 1000;
+        try
+        {
+            handler.prepare(fixture.context(), rebound, kernel);
+            ADD_FAILURE() << "prepare accepted bindings other than the graph matcher's";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_NE(std::string(error.what()).find("tensor bindings"), std::string::npos)
+                << error.what();
+        }
     }
 }
 
@@ -88,17 +122,28 @@ inline bool isNativeNchw(const hipdnn_plugin_sdk::ingestor::MetadataValues& meta
 /// Checks every native-NCHW kernel of @p bundle:
 ///  - its instance_id parses with @p parse (the engine's own label parser) and states the
 ///    kernel's dtype and @p arch, so the engine does not silently skip a shipped kernel;
-///  - a label that splits C packages "conv" and "reduce" in a pack of @p splitDispatch;
+///  - a label starting with a prefix of @p recipes (pw: / dpw:) packages that recipe's
+///    launches in a pack of its dispatch;
+///  - another label that splits C packages "conv" and "reduce" in a pack of @p splitDispatch;
 ///    every other one is a single launch in a pack of @p singleDispatch.
+struct RecipeRoute
+{
+    std::string_view prefix;
+    std::set<std::string> launches;
+    std::string_view dispatch;
+};
+
 template <class Parse>
 void expectShippedNativeKernelsParseAndRoute(const conv_aot_shipped_catalog::ShippedCatalog& bundle,
                                              std::string_view arch,
                                              std::string_view singleDispatch,
                                              std::string_view splitDispatch,
+                                             const std::vector<RecipeRoute>& recipes,
                                              Parse parse)
 {
     size_t split = 0;
     size_t single = 0;
+    std::vector<size_t> recipeCounts(recipes.size(), 0);
     for(const auto& kernel : bundle.kernels)
     {
         if(!isNativeNchw(kernel.metadata))
@@ -117,7 +162,16 @@ void expectShippedNativeKernelsParseAndRoute(const conv_aot_shipped_catalog::Shi
             EXPECT_EQ(instance->label.dtype, dtype) << label;
             EXPECT_EQ(instance->label.arch, arch) << label;
         }
-        if(label.find("-split_c=") != std::string::npos)
+        const auto recipe = std::find_if(recipes.begin(), recipes.end(), [&](const auto& route) {
+            return label.compare(0, route.prefix.size(), route.prefix) == 0;
+        });
+        if(recipe != recipes.end())
+        {
+            ++recipeCounts[static_cast<size_t>(recipe - recipes.begin())];
+            EXPECT_EQ(kernel.launches, recipe->launches) << kernel.name;
+            EXPECT_EQ(kernel.dispatchSymbol, recipe->dispatch) << kernel.name;
+        }
+        else if(label.find("-split_c=") != std::string::npos)
         {
             ++split;
             EXPECT_EQ(kernel.launches, (std::set<std::string>{"conv", "reduce"})) << kernel.name;
@@ -132,6 +186,10 @@ void expectShippedNativeKernelsParseAndRoute(const conv_aot_shipped_catalog::Shi
     }
     EXPECT_GT(split, 0U);
     EXPECT_GT(single, 0U);
+    for(size_t i = 0; i < recipes.size(); ++i)
+    {
+        EXPECT_GT(recipeCounts[i], 0U) << "no shipped " << recipes[i].prefix << " kernel";
+    }
 }
 #endif
 

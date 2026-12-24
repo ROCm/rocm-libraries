@@ -7,7 +7,7 @@
  * rocke_direct_nchw_fwd_spec_t identically to the Python emitter
  * conv_direct_nchw_fwd_emit.py, builds the kernel via
  * rocke_build_direct_nchw_fwd_new and lowers via rocke_lower_kernel_to_llvm
- * (gfx950, flavor AUTO), printing the .ll to stdout so the two outputs can be
+ * (per-config arch, flavor AUTO), printing the .ll to stdout so the two outputs can be
  * byte-compared. Keep in lockstep with _CONFIGS in conv_direct_nchw_fwd_emit.py
  * (same numbering, same coverage).
  */
@@ -1024,6 +1024,50 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
     return 0;
 }
 
+/* Configs past the gfx950 table: config N_GFX950 + j is config k_gfx942[j]
+ * built for gfx942. Keep in lockstep with _GFX942 in conv_direct_nchw_fwd_emit.py. */
+#define N_GFX950 122
+static const int k_gfx942[]
+    = {0,  1,  2,  6,  9,  10, 12, 28,  32,  36,  40,  42,  52,  57,  60, 61,
+       65, 68, 72, 80, 91, 92, 97, 100, 102, 107, 109, 113, 114, 117, 118};
+
+/* The config index idx stands for and the arch it is built for (idx itself
+ * below N_GFX950; -1 past the gfx942 configs). */
+static int config_arch(int idx, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx < N_GFX950)
+    {
+        return idx;
+    }
+    int j = idx - N_GFX950;
+    if(j >= (int)(sizeof(k_gfx942) / sizeof(k_gfx942[0])))
+    {
+        return -1;
+    }
+    *arch = "gfx942";
+    return k_gfx942[j];
+}
+
+/* nchw_arch_knobs("direct_nchw_fwd", knobs, "gfx942"): the atom mapped by
+ * NCHW_ARCH_ATOMS, and a persistent grid of one workgroup per gfx950 CU (256)
+ * resized to one per gfx942 CU (304). */
+static void arch_knobs_gfx942(rocke_direct_nchw_fwd_spec_t* s)
+{
+    if(strcmp(s->atom, "32x32x16") == 0)
+    {
+        s->atom = "32x32x8";
+    }
+    else if(strcmp(s->atom, "16x16x32") == 0)
+    {
+        s->atom = "16x16x16";
+    }
+    if(s->persist && s->num_cus == 256)
+    {
+        s->num_cus = 304;
+    }
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -1032,15 +1076,19 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: conv_direct_nchw_fwd_emit <config_index> [ll|ir|verify]\n");
         return 2;
     }
-    int idx = atoi(argv[1]);
-    const char* mode = argc > 2 ? argv[2] : "ll";
     const char* arch = "gfx950";
+    int idx = config_arch(atoi(argv[1]), &arch);
+    const char* mode = argc > 2 ? argv[2] : "ll";
 
     rocke_direct_nchw_fwd_spec_t spec;
     if(make_cfg(idx, &spec) != 0)
     {
-        fprintf(stderr, "unknown config index %d\n", idx);
+        fprintf(stderr, "unknown config index %s\n", argv[1]);
         return 2;
+    }
+    if(strcmp(arch, "gfx942") == 0)
+    {
+        arch_knobs_gfx942(&spec);
     }
 
     rocke_ir_builder_t b;

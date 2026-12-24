@@ -131,9 +131,9 @@ def _unmerged(identity: KernelIdentity) -> bool:
     """A packaged implicit-GEMM identity whose widths are its own (no group merge):
     the width classes and rocKE's width selection below are about these.
 
-    Also excludes the register-prefetch, LDS K pad and patch-embedding identities
-    (``prefetch_global_regs`` / ``lds_k_pad`` / ``patch`` / ``chiplet_swizzle`` /
-    ``dtl``) and split-K identities (``split_k`` / ``split_k_cluster`` off their
+    Also excludes the register-prefetch, LDS K pad, patch-embedding and
+    NCHW-output identities (``prefetch_global_regs`` / ``lds_k_pad`` / ``patch`` /
+    ``chiplet_swizzle`` / ``dtl`` / ``out_nchw``) and split-K identities (``split_k`` / ``split_k_cluster`` off their
     default): the packaged contract does not carry those fields, so
     :func:`gfx950_conv_fwd_aot_spec_for_identity` refuses them with their own
     reason, and a sample built for ``supports_gfx950_conv_fwd_aot`` must not pick
@@ -153,6 +153,7 @@ def _unmerged(identity: KernelIdentity) -> bool:
             or identity.patch
             or identity.chiplet_swizzle
             or identity.dtl
+            or identity.out_nchw
         )
     )
 
