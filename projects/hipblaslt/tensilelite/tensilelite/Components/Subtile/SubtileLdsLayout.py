@@ -105,7 +105,7 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
   if tileInfo.fp6Paired:
-    image = int(tileInfo.globalSubtileGrid[1]) * tileInfo.fp6PairedSlotBytes
+    image = int(tileInfo.globalSubtileGrid[1]) // tileInfo.fp6PairKSteps * tileInfo.fp6PairedSlotBytes
   else:
     image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)
