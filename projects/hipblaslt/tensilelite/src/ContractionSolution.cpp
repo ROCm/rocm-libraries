@@ -1914,7 +1914,17 @@ namespace TensileLite
         bool           gsuc                = false; // initialized false
         bool           gsuwgmrr            = false; // initialized false
         int32_t        wgm                 = param.wgm() != 0 ? param.wgm() : autoWGM;
-        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc() : autoWGMXCC;
+        // On MI300A (228 CUs) the XCC check also accepts kernels whose XCC does not divide the CU
+        // count, because they launch at XCC=1. Make that true for every caller: hipSPARSELt does not
+        // set it itself. Legal values are left alone, so tuning still measures them.
+        auto const*    gpu                 = dynamic_cast<AMDGPU const*>(hardware);
+        const int      builtXCC            = sizeMapping.workGroupMappingXCC;
+        const bool     launchAtXCC1        = gpu && gpu->processor == AMDGPU::Processor::gfx942
+                                      && gpu->computeUnitCount == 228 && builtXCC > 1
+                                      && 228 % builtXCC != 0;
+        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc()
+                                             : launchAtXCC1     ? 1
+                                                                : autoWGMXCC;
         size_t         wgmxccchunk         = autoWGMXCCCHUNK;
         size_t         wgmxccsplitk        = autoWGMXCCSPLITK;
         int32_t        wgmxccg             = -1; // initialized -1

@@ -1530,6 +1530,32 @@ TEST(SolutionHeuristics, AdaptiveNonTemporalHints)
 
 }
 
+TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
+{
+    auto problem     = makeProblem();
+    auto launchedXCC = [&](int cuCount, int builtXCC) {
+        AMDGPU              device(AMDGPU::Processor::gfx942, cuCount, "test");
+        ContractionSolution s;
+        configure(s, problem);
+        s.internalArgsSupport.version          = 2;
+        s.sizeMapping.workGroupMappingXCC      = builtXCC;
+        s.sizeMapping.workGroupMappingXCCGroup = -1;
+        uint32_t arg0 = 0, arg1 = 0;
+        s.calculateInternalArgs<false>(
+            arg0, arg1, &device, problem.getParams(), 5, builtXCC, 0, 0, 0, 0, 0, 1, {});
+        return (arg1 >> 16) & 0x3Fu;
+    };
+
+    // MI300A: 228 % 8 != 0. The XCC check accepts these kernels, so they must launch at XCC=1
+    // even if the caller does not ask for it.
+    EXPECT_EQ(launchedXCC(228, 8), 1u);
+    // Legal values are kept, so tuning still measures them.
+    EXPECT_EQ(launchedXCC(228, 4), 4u);
+    EXPECT_EQ(launchedXCC(228, 1), 1u);
+    // MI300X is unchanged.
+    EXPECT_EQ(launchedXCC(304, 8), 8u);
+}
+
 TEST(SolutionHeuristics, InternalArgumentLayouts)
 {
     auto                hw      = gpu();
