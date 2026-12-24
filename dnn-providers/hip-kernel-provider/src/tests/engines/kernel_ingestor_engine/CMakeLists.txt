@@ -83,7 +83,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradLabelPlans.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradMatchers.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvWgradAotNativeNchw.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvWgradAotNativeNchw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdMatch.cpp
@@ -92,7 +92,6 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdReplay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvWgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvWgradNumericsRefusal.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942ConvWgradAotNativeNchw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPaged.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvFwdAotGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvFwdAotMatchers.cpp
