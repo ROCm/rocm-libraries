@@ -46,7 +46,7 @@ def resolve_bench(explicit: str | None) -> Path:
         return Path(found)
     sys.exit(
         f"ERROR: {BENCH} not found beside this script or on PATH; pass --bench PATH. "
-        "It is built only when hipBLASLt is configured with --gemm-a2a-fusion."
+        "It is built only when hipBLASLt is configured with --a2a-sdma-clients."
     )
 
 

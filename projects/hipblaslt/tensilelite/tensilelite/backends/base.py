@@ -68,6 +68,27 @@ class OptimizationBackend(ABC):
         """
         pass
 
+    def planSolutions(self, benchmark_config, cacheValid):
+        """Return (workflow, isCached) if this backend can plan a step's candidates up front.
+
+        The workflow yields BuildStage objects and returns the solutions for the
+        step, or None on a cache hit. The default return value of None tells the
+        benchmark driver to call run() for candidate generation and evaluation.
+        """
+        return None
+
+    def uses_benchmark_results(self) -> bool:
+        """Return whether run() needs a benchmark result to select its next candidates.
+
+        When False, BenchmarkProblems can batch independent steps across problem
+        types. Each CPU phase finishes across the batch before the next begins.
+        A call to benchmark_runner in this mode registers the step and returns None.
+
+        Returns:
+            True unless the backend says otherwise.
+        """
+        return True
+
 
 class BackendFactory:
     """Factory for registering and instantiating benchmark backends."""

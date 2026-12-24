@@ -7,48 +7,14 @@
 #include <type_traits>
 #include <variant>
 
-#include "GpuBatchnormBwdSignatureKey.hpp"
-#include "GpuBatchnormFwdInfSignatureKey.hpp"
-#include "GpuBatchnormFwdInfVarianceSignatureKey.hpp"
-#include "GpuBatchnormFwdTrainSignatureKey.hpp"
-#include "GpuConvolutionBwdSignatureKey.hpp"
-#include "GpuConvolutionFwdSignatureKey.hpp"
-#include "GpuConvolutionWrwSignatureKey.hpp"
-#include "GpuLayernormBwdSignatureKey.hpp"
-#include "GpuLayernormFwdSignatureKey.hpp"
-#include "GpuMatmulSignatureKey.hpp"
-#include "GpuPointwiseSignatureKey.hpp"
-#include "GpuRMSNormSignatureKey.hpp"
-#include "GpuReductionSignatureKey.hpp"
-#include "GpuResampleSignatureKey.hpp"
-#include "GpuSdpaBwdSignatureKey.hpp"
-#include "GpuSdpaFwdSignatureKey.hpp"
-#include "GpuSdpaRaggedFwdSignatureKey.hpp"
+#include "GpuOperationSignatureKey.hpp"
 
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
 
-// Variant of all GPU plan signature key types.
-// Add new signature key types here as GPU plans are implemented.
-using GpuPlanRegistrySignatureKey = std::variant<GpuBatchnormBwdSignatureKey,
-                                                 GpuBatchnormFwdTrainSignatureKey,
-                                                 GpuConvolutionBwdSignatureKey,
-                                                 GpuConvolutionFwdSignatureKey,
-                                                 GpuConvolutionWrwSignatureKey,
-                                                 GpuLayernormFwdSignatureKey,
-                                                 GpuLayernormBwdSignatureKey,
-                                                 GpuMatmulSignatureKey,
-                                                 GpuSdpaFwdSignatureKey,
-                                                 GpuSdpaBwdSignatureKey,
-                                                 GpuSdpaRaggedFwdSignatureKey,
-                                                 GpuPointwiseSignatureKey,
-                                                 GpuReductionSignatureKey,
-                                                 GpuResampleFwdSignatureKey,
-                                                 GpuResampleBwdSignatureKey,
-                                                 GpuRMSNormFwdSignatureKey,
-                                                 GpuRMSNormBwdSignatureKey,
-                                                 GpuBatchnormFwdInfSignatureKey,
-                                                 GpuBatchnormFwdInfVarianceSignatureKey>;
+// The registry key. Every GPU plan passes its tensor data types to HipRTC at run time, so one key
+// type (the operation, plus a plan variant) covers every operation.
+using GpuPlanRegistrySignatureKey = std::variant<GpuOperationSignatureKey>;
 
 struct GpuPlanRegistrySignatureKeyHash
 {

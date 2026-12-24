@@ -502,12 +502,12 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     std::vector<std::array<int, 3>> b = {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}};
     std::map<std::string, int>      rv;
     rv["HasEccHalf"]
-        = checkInList(isaVersion, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
+        = checkInList(isaVersion, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["Waitcnt0Disabled"] = checkInList(isaVersion, {{9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
     int deviceLDS          = 65536;
     if(checkInList(isaVersion, {{9, 5, 0}}))
         deviceLDS = 163840;
-    else if(checkInList(isaVersion, {{12, 5, 0}}))
+    else if(checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}}))
         deviceLDS = 327680;
 
     rv["DeviceLDS"]          = deviceLDS;
@@ -523,6 +523,9 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["HasWavefrontSize32Directive"]
         = rv["HasWave32"] && !(isaVersion[0] == 12 && isaVersion[1] == 5);
     rv["HasSchedMode"]       = checkInList(isaVersion[0], {12});
+    // Once a VALU has read an SGPR pair, later SALU/VALU writes to it are not interlocked
+    // against later reads (LLVM's hasVALUReadSGPRHazard); see tensilelite/SgprHazards.py.
+    rv["HasVALUReadSGPRHazard"] = isaVersion[0] == 12 && isaVersion[1] == 0;
     rv["HasAccCD"]           = checkInList(isaVersion, {{9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
     rv["ArchAccUnifiedRegs"] = checkInList(isaVersion, {{9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
     // Max concurrent waves per SIMD: 8 for ArchAccUnifiedRegs (gfx90a/gfx942/gfx950), 10 otherwise.
@@ -533,8 +536,8 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     else
         rv["MaxWavesPerSimd"] = 10;
     rv["CrosslaneWait"]      = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}});
-    rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
-    rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}});
+    rv["TransOpWait"]        = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
+    rv["SDWAWait"]           = checkInList(isaVersion, {{9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["VgprBank"]           = checkInList(isaVersion[0], {10, 11, 12});
     rv["DSLow16NotPreserve"] = isaVersion[0] == 12 || checkInList(isaVersion, {{11, 7, 0}, {11, 7, 1}});
     rv["WorkGroupIdFromTTM"] = isaVersion[0] == 12;
@@ -548,7 +551,7 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     if(checkInList(isaVersion, {{12, 5, 0}}))
         arbStallBit = 2;
     rv["WmmaArbStallBitOffset"] = arbStallBit;
-    rv["HasF32XEmulation"]   = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}});
+    rv["HasF32XEmulation"]   = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     // F32X (xf32/TF32) emulation Inf handling. The 3xBF16 split makes an Inf
     // input produce Inf - Inf = NaN in the low-bits residual, so an extra
     // v_cmp_class Inf guard is required to keep Inf inputs producing Inf. This is
@@ -556,8 +559,8 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // in the arch caps: enabled only on archs that require correct Inf handling
     // under emulation. gfx950's MFMA emulation path leaves it off (the guard adds
     // VALU ops in the pack path and regresses perf ~10%+).
-    rv["F32XEmulationInfSupport"] = checkInList(isaVersion, {{12, 5, 0}});
-    rv["MaxSgprPreload"]     = checkInList(isaVersion, {{12, 5, 0}}) ? 32 : 16;
+    rv["F32XEmulationInfSupport"] = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
+    rv["MaxSgprPreload"]     = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}}) ? 32 : 16;
     rv["SgprPreloadPad"]     = checkInList(isaVersion, {{9, 5, 0}}) || checkInList(isaVersion, {{9, 0, 10}}) || (isaVersion[0] == 9 && isaVersion[1] == 4);
     // Separation a consumer must leave after an MFMA before reading its ACC.
     //
@@ -575,16 +578,17 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // shapes have a longer result latency, so a consumer that can see them
     // must not use this as-is.
     rv["MfmaToAccReadLatency"] = checkInList(isaVersion, {{9, 5, 0}}) ? 17 : 0;
+    rv["HasPartialOOB"]        = checkNotInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
 
     // True on archs whose MFMA-scale path can consume a swizzled MX scale
     // layout: gfx950 (HostPreSwizzle via the subtile path) and gfx1250
     // (InMemorySwizzle via TDM). The kernel-side MXScaleFormat enum and the
     // Solution.py guards decide which concrete layout is in use.
-    rv["HasMXScaleSwizzle"]            = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}});
+    rv["HasMXScaleSwizzle"]            = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
 
     // Explicit cache fences and VMEM flags for inter-workgroup synchronization.
     // MTypeNC determines whether L2 writeback/device-scope invalidation is needed.
-    rv["HasInvWbDevFences"]            = checkInList(isaVersion, {{12, 5, 0}});
+    rv["HasInvWbDevFences"]            = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
 
     // Non-strict gfx1250 excludes NC mappings; its RW mappings have
     // hardware-coherent L2s. This ISA-only default cannot distinguish strict.
@@ -600,9 +604,13 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // XNACK-replay drain. When set, in-flight VMEM ops can be replayed and
     // therefore reorder w.r.t. a subsequent volatile/atomic VMEM. An
     // `s_wait_xcnt 0` must precede the volatile/atomic VMEM op.
-    rv["RequiresXCntForVolatileVMEM"]  = checkInList(isaVersion, {{12, 5, 0}});
-    rv["EnableXnackReplay"]            = checkInList(isaVersion, {{12, 5, 0}});
-    rv["DefaultScopeIsCULocal"]        = checkInList(isaVersion, {{12, 5, 0}});
+    rv["RequiresXCntForVolatileVMEM"]  = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
+    rv["EnableXnackReplay"]            = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
+    rv["DefaultScopeIsCULocal"]        = checkInList(isaVersion, {{12, 5, 0}, {12, 5, 1}});
+
+    // A 32-bit v_nop must be the next instruction after every tensor op
+    // (tensor_load_to_lds / tensor_store_from_lds).
+    rv["RequiresVNopAfterTensorOp"]    = checkInList(isaVersion, {{12, 5, 0}});
 
     // LDS bank geometry — used for swizzle/rotation in subtile-based tiling.
     rv["LDSBankCount"] = 64;
@@ -651,7 +659,8 @@ inline std::map<std::string, int> initRegisterCaps(const IsaVersion&           i
     else if(isaVersion[0] == 11)
         rv["PhysicalMaxVgprCU"] = 2 /*two SIMDs per CU*/ * rv["PhysicalMaxVgpr"] * 32;
     else if(isaVersion[0] == 12)
-        rv["PhysicalMaxVgprCU"] = isaVersion[1] == 5? 4096 * 32 : 2 * 1536 * 32;
+        // gfx1250: 2 SIMDs per CU * 1024 VGPRs per SIMD * 32 lanes.
+        rv["PhysicalMaxVgprCU"] = isaVersion[1] == 5 ? 2 * 1024 * 32 : 2 * 1536 * 32;
     else if(isaVersion[0] == 9)
         if(archCaps["ArchAccUnifiedRegs"])
             rv["PhysicalMaxVgprCU"] = 2048 * 64;

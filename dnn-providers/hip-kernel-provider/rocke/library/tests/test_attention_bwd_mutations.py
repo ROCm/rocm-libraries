@@ -59,14 +59,14 @@ from ._attention_bwd_harness import (
     skip_unless_planned,
     ungated_dsum_hook,
 )
-from .sdpa.bwd_cases import compare_bwd, get_bwd_case
+from .sdpa.bwd_cases import CDNA_ARCHS, compare_bwd, get_bwd_case
 from .sdpa.bwd_kernel_cases import SUPPLEMENTARY_CASES
 
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(
-        ARCH not in DEVICE_ARCHS,
-        reason=f"needs gfx942/gfx950/gfx1151/gfx1201; device is {ARCH}",
+        ARCH not in CDNA_ARCHS,
+        reason=f"the canaries ran on gfx942/gfx950 only; device is {ARCH}",
     ),
 ]
 

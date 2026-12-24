@@ -31,11 +31,13 @@ import pytest
 
 from rocke.core.arch import generic_arch_from_target_id
 from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.gpu import skip_without_device_memory
+from rocke.tests.lanes import skip_needing_arch
 
 _ARCH = generic_arch_from_target_id(get_device_arch() or "")
 _NEEDS_RDNA = pytest.mark.skipif(
     _ARCH not in ("gfx11-generic", "gfx12-generic"),
-    reason="needs an RDNA3/3.5 (gfx11) or RDNA4 (gfx12) GPU",
+    reason="needs an RDNA3/3.5 (gfx11, such as gfx1100) or RDNA4 (gfx12) GPU",
 )
 _LOG2E = 1.4426950408889634
 
@@ -267,6 +269,110 @@ CASES = {
     "qq_ninf_tile_d64": dict(
         B=1, Sq=40, Sk=64, dq=64, flags="q", qq=(40, 64, 0), ninf=(32, "inf")
     ),
+    # hipDNN's paged graph with an additive bias (attn_mask): the shipped paged
+    # bias objects' query forms (dense Q with seqused_q "du", ragged Q with
+    # seqused_q "u"), each page size, both bias kinds and the broadcast forms,
+    # padding rows past each sequence's live count, GQA and windows.
+    "bias_f32_denseq_used_paged16_gqa": dict(
+        layout="paged", ps=16, lens_q=(1, 3, 0, 2), gaps=(3, 1, 4, 2),
+        lens_k=(40, 90, 0, 33), Hq=8, Hkv=2, dq=128, mask="causal", br=1, wr=0,
+        flags="du", bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_used_paged32_window_d64": dict(
+        layout="paged", ps=32, lens_q=(5, 0, 40, 1), gaps=(3, 2, 0, 7),
+        lens_k=(21, 0, 301, 51), Hq=8, Hkv=1, dq=64, mask="causal", br=1,
+        wl=63, wr=0, flags="u", bias=("q", (1, 0, 1, 1)),
+    ),
+    "bias_f32_used_paged64_head_bcast_d96": dict(
+        layout="paged", ps=64, lens_q=(30, 70), lens_k=(150, 70), dq=96,
+        flags="u", bias=("f32", (0, 1, 0, 1)),
+    ),
+    "bias_q_denseq_used_paged16_pair_d256": dict(
+        layout="paged", ps=16, lens_q=(2, 1), gaps=(0, 1), lens_k=(71, 5),
+        Hq=4, Hkv=2, dq=256, mask="causal", br=1, wr=0, flags="du",
+        bias=("q", (1, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged32_topleft_d128": dict(
+        layout="paged", ps=32, lens_q=(64, 3), lens_k=(64, 200), dq=128,
+        mask="causal", br=0, wr=0, flags="u", bias=("f32", (1, 0, 0, 1)),
+    ),
+    # A -inf bias over the first key tile of a paged sequence.
+    "bias_f32_ninf_used_paged16_d64": dict(
+        layout="paged", ps=16, lens_q=(40, 9), lens_k=(64, 80), dq=64, flags="u",
+        bias=("f32", (0, 0, 0, 1)), ninf=(32, "inf"),
+    ),
+    # Stale seqused_k / seqused_q past seqlen_k (max_seq_len_kv, the bias's key
+    # extent) / seqlen_q with a bias: the keys, page lookups, query rows and bias
+    # slice stop at (seqlen_q, seqlen_k), never reading the NaN-poisoned tail past
+    # the bias rows/columns or the table padding, and matching the reference.
+    "bias_f32_denseq_used_paged16_seqused_k_past_seqlen_k": dict(
+        layout="paged", ps=16, lens_q=(2, 1), gaps=(1, 2), lens_k=(150, 60),
+        kover=(100, 0), Hq=4, Hkv=2, dq=128, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_used_paged32_seqused_k_past_seqlen_k": dict(
+        layout="paged", ps=32, lens_q=(9, 4), lens_k=(150, 60), qover=(5, 0),
+        kover=(100, 0), dq=64, mask="causal", br=1, wr=0, flags="u",
+        bias=("q", (1, 0, 1, 1)),
+    ),
+    # A dense Q's grid and O / LSE stop at seqlen_q, so a stale seqused_q past it
+    # stores no extra row; the clamp shows in the bottom-right diagonal
+    # (seqlen_k - seqused_q), which an unclamped count moves 5 keys left.
+    "bias_f32_denseq_used_paged16_seqused_q_past_seqlen_q": dict(
+        layout="paged", ps=16, lens_q=(1, 3), gaps=(2, 0), lens_k=(40, 70),
+        qover=(0, 5), Hq=4, Hkv=2, dq=128, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
+    # The d96 page-16 objects keep block_m 128; the gfx11 FP32-bias one sits one VGPR
+    # under the limit (and spills when built for gfx1151 rather than gfx11-generic),
+    # so it runs in both query forms, beside its Q-dtype sibling.
+    "bias_f32_denseq_used_paged16_d96": dict(
+        layout="paged", ps=16, lens_q=(3, 1, 2), gaps=(1, 3, 2), lens_k=(70, 17, 140),
+        Hq=8, Hkv=2, dq=96, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged16_d96": dict(
+        layout="paged", ps=16, lens_q=(130, 9), lens_k=(130, 200), dq=96,
+        mask="causal", br=1, wr=0, flags="u", bias=("f32", (1, 0, 1, 1)),
+    ),
+    "bias_q_used_paged16_window_d96": dict(
+        layout="paged", ps=16, lens_q=(40, 5), lens_k=(97, 33), Hq=4, Hkv=1, dq=96,
+        mask="causal", br=1, wl=47, wr=0, flags="u", bias=("q", (1, 1, 1, 1)),
+    ),
+    # The gfx11 d96 paged objects at pages 32 and 64 ship block_m 64; the d256 ones
+    # are wave-paired (block_m 64) at every page size. Each bias kind at each.
+    "bias_f32_denseq_used_paged32_d96_m64": dict(
+        layout="paged", ps=32, bm=64, lens_q=(3, 1), gaps=(0, 2), lens_k=(70, 140),
+        dq=96, mask="causal", br=1, wr=0, flags="du", bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_used_paged32_d96_m64": dict(
+        layout="paged", ps=32, bm=64, lens_q=(65, 7), lens_k=(65, 130), dq=96,
+        flags="u", bias=("q", (1, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged64_d96_m64": dict(
+        layout="paged", ps=64, bm=64, lens_q=(33, 70), lens_k=(200, 70), dq=96,
+        mask="causal", br=1, wr=0, flags="u", bias=("f32", (1, 0, 1, 1)),
+    ),
+    "bias_q_denseq_used_paged64_d96_m64": dict(
+        layout="paged", ps=64, bm=64, lens_q=(2, 5), gaps=(3, 0), lens_k=(129, 63),
+        dq=96, flags="du", bias=("q", (0, 1, 1, 1)),
+    ),
+    "bias_f32_used_paged32_d256": dict(
+        layout="paged", ps=32, lens_q=(40, 3), lens_k=(97, 40), Hq=4, Hkv=2, dq=256,
+        mask="causal", br=1, wr=0, flags="u", bias=("f32", (1, 1, 1, 1)),
+    ),
+    "bias_q_denseq_used_paged32_d256": dict(
+        layout="paged", ps=32, lens_q=(1, 2), gaps=(1, 0), lens_k=(65, 33), dq=256,
+        flags="du", bias=("q", (1, 0, 1, 1)),
+    ),
+    "bias_f32_denseq_used_paged64_d256": dict(
+        layout="paged", ps=64, lens_q=(3, 3), lens_k=(150, 64), Hq=4, Hkv=1, dq=256,
+        mask="causal", br=1, wr=0, flags="du", bias=("f32", (0, 1, 1, 1)),
+    ),
+    "bias_q_used_paged64_d256": dict(
+        layout="paged", ps=64, lens_q=(20, 64), lens_k=(130, 64), dq=256,
+        mask="causal", br=0, wr=0, flags="u", bias=("q", (1, 1, 0, 1)),
+    ),
 }  # fmt: skip
 
 _K_SCALE, _V_SCALE = 0.3, 0.7
@@ -372,11 +478,13 @@ def test_prefill_feature_matches_reference(case, dtype):
     opt = dict(
         layout="dense", Hq=4, Hkv=2, Hv=None, dv=None, mask="none", br=0, wl=-1,
         wr=-1, flags="", cap=None, scale=None, ps=0, bias=None, qq=None, bn=32,
-        unsplit=False, ninf=None, gaps=None, kover=None,
+        unsplit=False, ninf=None, gaps=None, kover=None, qover=None, bm=0,
     )  # fmt: skip
     opt.update(CASES[case])
     if opt["unsplit"] and _ARCH != "gfx12-generic":
-        pytest.skip("the unsplit wide-Q object is gfx12-only")
+        skip_needing_arch(
+            ("gfx1200", "gfx1201"), reason="the unsplit wide-Q object is gfx12-only"
+        )
     ml_dtypes = pytest.importorskip("ml_dtypes")
     npdt = ml_dtypes.bfloat16 if dtype == "bf16" else np.float16
     from kernels.gfx1151.wmma_fmha_fwd_v2 import (
@@ -432,6 +540,7 @@ def test_prefill_feature_matches_reference(case, dtype):
         seqused_q=used,
         kv_dtype="fp8e4m3" if fp8 else "",
         block_n=opt["bn"],
+        block_m=opt["bm"],
         wave_pair=False if opt["unsplit"] else None,
     )
     rng = np.random.default_rng(23)
@@ -548,7 +657,10 @@ def test_prefill_feature_matches_reference(case, dtype):
                 for q, s in zip(qs, spans)
             ]
             if used:
-                values["seqused_q"] = dev.put(np.array(lens_q, np.int32))
+                used_q = np.array(lens_q, np.int32) + np.array(
+                    opt["qover"] or (0,) * B, np.int32
+                )
+                values["seqused_q"] = dev.put(used_q)
             if dense_q:
                 sq = spans[0]
                 values["seqlen_q"] = sq
@@ -652,12 +764,27 @@ def test_prefill_feature_matches_reference(case, dtype):
         if fp8:
             values.update(k_scale=_K_SCALE, v_scale=_V_SCALE)
         if bias is not None:
+            # With kover / qover, pad the bias rows / columns with NaN past the
+            # declared extent so an unclamped seqused_k / seqused_q reads NaN.
+            kover_pad = max(opt["kover"] or (0,))
+            qover_pad = max(opt["qover"] or (0,)) if bias.shape[-2] > 1 else 0
+            if kover_pad > 0 or qover_pad > 0:
+                padded = np.full(
+                    bias.shape[:-2]
+                    + (bias.shape[-2] + qover_pad, bias.shape[-1] + kover_pad),
+                    np.nan,
+                    dtype=bias.dtype,
+                )
+                padded[..., : bias.shape[-2], : bias.shape[-1]] = bias
+                bias_dev = padded
+            else:
+                bias_dev = bias
             bs = [
-                s // bias.itemsize if n > 1 else 0
-                for s, n in zip(bias.strides, bias.shape)
+                s // bias_dev.itemsize if n > 1 else 0
+                for s, n in zip(bias_dev.strides, bias_dev.shape)
             ]
             values.update(
-                attn_bias_ptr=dev.put(bias),
+                attn_bias_ptr=dev.put(bias_dev),
                 bias_stride_b=bs[0],
                 bias_stride_h=bs[1],
                 bias_stride_q=bs[2],
@@ -745,18 +872,10 @@ _FAR_CASES = {
 _FAR_BYTES = (4 << 30) + (512 << 20)  # per cache
 
 
-def _free_device_bytes():
-    """Free memory of the current device (hipMemGetInfo)."""
-    from rocke.runtime.hip_module import _resolve_hip
-
-    free, total = ctypes.c_size_t(), ctypes.c_size_t()
-    status = _resolve_hip().hipMemGetInfo(ctypes.byref(free), ctypes.byref(total))
-    if status != 0:
-        pytest.fail(f"hipMemGetInfo failed with status {status}")
-    return free.value
-
-
+# Its caches take most of a small device's memory, so it runs with no other
+# test process on the device (rocke.tests.ctest_workers).
 @pytest.mark.gpu
+@pytest.mark.rocke_run_alone
 @_NEEDS_RDNA
 @pytest.mark.parametrize("case", sorted(_FAR_CASES))
 def test_paged_cache_past_4gib(case):
@@ -831,8 +950,7 @@ def test_paged_cache_past_4gib(case):
     page_bytes = page_elems * np.dtype(kv_np).itemsize
     n_pages = -(-_FAR_BYTES // page_bytes)
     # Two caches past 4 GiB each, plus room for the rest of the case.
-    if _free_device_bytes() < 2 * n_pages * page_bytes + (1 << 30):
-        pytest.skip("needs about 10 GiB of free device memory")
+    skip_without_device_memory(2 * n_pages * page_bytes, "the KV caches past 4 GiB")
     pages = [-(-n // ps) for n in lens_k]
     # Physical pages: a few low ones, then pages past 2 GiB and past 4 GiB,
     # shuffled across the sequences.

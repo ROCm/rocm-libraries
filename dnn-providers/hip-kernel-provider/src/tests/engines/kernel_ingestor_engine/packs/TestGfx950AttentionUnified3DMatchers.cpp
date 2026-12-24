@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DGeometry.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DTestGraphs.hpp"
 
 /**
@@ -430,6 +431,19 @@ TEST(TestGfx950AttentionUnified3DMatchers, RanksFewerSegmentsFirstWithDistinctSc
     EXPECT_GT(c, 0.0);
 }
 
+/// The span the score divides by follows the LDS-derived segment cap, so the widest legal
+/// candidate still outranks a declined record and the one below it.
+TEST(TestGfx950AttentionUnified3DMatchers, ScoresTheSegmentCapAboveZero)
+{
+    KernelSpec widest;
+    widest.numSegments = GFX950_UNIFIED_3D_MAX_SEGMENTS;
+    KernelSpec belowWidest;
+    belowWidest.numSegments = GFX950_UNIFIED_3D_MAX_SEGMENTS - 1;
+    const double top = scoreOf(GraphSpec{}, widest);
+    EXPECT_GT(top, 0.0);
+    EXPECT_GT(scoreOf(GraphSpec{}, belowWidest), top);
+}
+
 TEST(TestGfx950AttentionUnified3DMatchers, ScoresAnUnlaunchableRecordZero)
 {
     KernelSpec noReduce;
@@ -493,6 +507,30 @@ TEST(TestGfx950AttentionUnified3DMatchers, PairsTheLseOnKernelWithTheStatsGraph)
     EXPECT_FALSE(matchesKernel(stats, KernelSpec{}));
     EXPECT_FALSE(matchesKernel(GraphSpec{}, lse));
     EXPECT_TRUE(matchesKernel(GraphSpec{}, KernelSpec{}));
+}
+
+TEST(TestGfx950AttentionUnified3DMatchers, ComputeDataTypeMustBeServedByFloatAccumulation)
+{
+    // The kernels accumulate and keep the softmax statistics in FLOAT, which meets an unset,
+    // FLOAT, HALF or BFLOAT16 compute type; a wider or non-floating one asks for a computation
+    // they do not perform.
+    for(const auto computeType : {data_objects::DataType::UNSET,
+                                  data_objects::DataType::FLOAT,
+                                  data_objects::DataType::HALF,
+                                  data_objects::DataType::BFLOAT16})
+    {
+        auto spec = GraphSpec{};
+        spec.computeDataType = computeType;
+        EXPECT_TRUE(matchGraph(spec).has_value()) << data_objects::EnumNameDataType(computeType);
+    }
+    for(const auto computeType : {data_objects::DataType::DOUBLE,
+                                  data_objects::DataType::INT32,
+                                  data_objects::DataType::FP8_E4M3})
+    {
+        auto spec = GraphSpec{};
+        spec.computeDataType = computeType;
+        EXPECT_FALSE(matchGraph(spec).has_value()) << data_objects::EnumNameDataType(computeType);
+    }
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

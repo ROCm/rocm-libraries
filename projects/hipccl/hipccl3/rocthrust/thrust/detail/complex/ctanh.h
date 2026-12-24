@@ -92,14 +92,19 @@
 #include <thrust/complex.h>
 #include <thrust/detail/complex/math_private.h>
 
-#include <cmath>
+#include _THRUST_STD_INCLUDE(__cmath/abs.h)
+#include _THRUST_STD_INCLUDE(__cmath/copysign.h)
+#include _THRUST_STD_INCLUDE(__cmath/exponential_functions.h)
+#include _THRUST_STD_INCLUDE(__cmath/hyperbolic_functions.h)
+#include _THRUST_STD_INCLUDE(__cmath/inverse_trigonometric_functions.h)
+#include _THRUST_STD_INCLUDE(__cmath/isfinite.h)
+#include _THRUST_STD_INCLUDE(__cmath/isinf.h)
+#include _THRUST_STD_INCLUDE(__cmath/roots.h)
+#include _THRUST_STD_INCLUDE(__cmath/trigonometric_functions.h)
 
 THRUST_NAMESPACE_BEGIN
-namespace detail
+namespace detail::complex
 {
-namespace complex
-{
-
 using thrust::complex;
 
 THRUST_HOST_DEVICE inline complex<double> ctanh(const complex<double>& z)
@@ -117,14 +122,14 @@ THRUST_HOST_DEVICE inline complex<double> ctanh(const complex<double>& z)
   /*
    * ctanh(NaN + i 0) = NaN + i 0
    *
-   * ctanh(NaN + i y) = NaN + i NaN		for y != 0
+   * ctanh(NaN + i y) = NaN + i NaN    for y != 0
    *
    * The imaginary part has the sign of x*sin(2*y), but there's no
    * special effort to get this right.
    *
    * ctanh(+-Inf +- i Inf) = +-1 +- 0
    *
-   * ctanh(+-Inf + i y) = +-1 + 0 sin(2y)		for y finite
+   * ctanh(+-Inf + i y) = +-1 + 0 sin(2y)    for y finite
    *
    * The imaginary part of the sign is unspecified.  This special
    * case is only needed to avoid a spurious invalid exception when
@@ -137,14 +142,15 @@ THRUST_HOST_DEVICE inline complex<double> ctanh(const complex<double>& z)
       return (complex<double>(x, (y == 0 ? y : x * y)));
     }
     set_high_word(x, hx - 0x40000000); /* x = copysign(1, x) */
-    return (complex<double>(x, copysign(0.0, isinf(y) ? y : sin(y) * cos(y))));
+    return (complex<double>(
+      x, _THRUST_STD::copysign(0.0, _THRUST_STD::isinf(y) ? y : _THRUST_STD::sin(y) * _THRUST_STD::cos(y))));
   }
 
   /*
    * ctanh(x + i NAN) = NaN + i NaN
    * ctanh(x +- i Inf) = NaN + i NaN
    */
-  if (!isfinite(y))
+  if (!_THRUST_STD::isfinite(y))
   {
     return (complex<double>(y - y, y - y));
   }
@@ -156,15 +162,16 @@ THRUST_HOST_DEVICE inline complex<double> ctanh(const complex<double>& z)
    */
   if (ix >= 0x40360000)
   { /* x >= 22 */
-    double exp_mx = exp(-fabs(x));
-    return (complex<double>(copysign(1.0, x), 4.0 * sin(y) * cos(y) * exp_mx * exp_mx));
+    double exp_mx = _THRUST_STD::exp(-fabs(x));
+    return (complex<double>(_THRUST_STD::copysign(1.0, x),
+                            4.0 * _THRUST_STD::sin(y) * _THRUST_STD::cos(y) * exp_mx * exp_mx));
   }
 
   /* Kahan's algorithm */
-  t     = tan(y);
+  t     = _THRUST_STD::tan(y);
   beta  = 1.0 + t * t; /* = 1 / cos^2(y) */
-  s     = sinh(x);
-  rho   = sqrt(1.0 + s * s); /* = cosh(x) */
+  s     = _THRUST_STD::sinh(x);
+  rho   = _THRUST_STD::sqrt(1.0 + s * s); /* = cosh(x) */
   denom = 1.0 + beta * s * s;
   return (complex<double>((beta * rho * s) / denom, t / denom));
 }
@@ -175,10 +182,7 @@ THRUST_HOST_DEVICE inline complex<double> ctan(complex<double> z)
   z = ctanh(complex<double>(-z.imag(), z.real()));
   return (complex<double>(z.imag(), -z.real()));
 }
-
-} // namespace complex
-
-} // namespace detail
+} // namespace detail::complex
 
 template <typename ValueType>
 THRUST_HOST_DEVICE inline complex<ValueType> tan(const complex<ValueType>& z)

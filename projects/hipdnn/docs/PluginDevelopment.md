@@ -17,6 +17,8 @@
     - [Accessing Knob Settings in Your Plugin](#accessing-knob-settings-in-your-plugin)
   - [Reporting Numerical Notes](#reporting-numerical-notes)
   - [Saving Execution Plans from Ingestor Engines](#saving-execution-plans-from-ingestor-engines)
+  - [Execution contract for engines](#execution-contract-for-engines)
+  - [Upgrading Kernel Ingestor Integrations](#upgrading-kernel-ingestor-integrations)
 - [Plugin Architecture](#plugin-architecture)
 - [Plugin Loading](#plugin-loading)
 - [How to Test Plugins](#how-to-test-plugins)
@@ -199,7 +201,7 @@ The **EngineManager** ([`EngineManager.hpp`](../plugin_sdk/include/hipdnn_plugin
 For **Engine Implementations** ([`IEngine.hpp`](../plugin_sdk/include/hipdnn_plugin_sdk/interfaces/IEngine.hpp)):
 - Each engine must have a unique inter-plugin `int64_t` identifier
 - Implement `isApplicable()` to report graph support
-- Implement `getDetails()` to return engine metadata and knobs
+- Implement `getDetails()` to return engine metadata and knobs, including numerical notes (see [Reporting Numerical Notes](#reporting-numerical-notes): an explicit empty list claims determinism and must not go through `EngineDetailsT::Pack`; an absent field reads as `NONDETERMINISTIC`)
 - Delegate plan building to `IPlanBuilder` implementations
 
 For **Plan Builder Implementations** ([`IPlanBuilder.hpp`](../plugin_sdk/include/hipdnn_plugin_sdk/interfaces/IPlanBuilder.hpp)):
@@ -415,6 +417,12 @@ public:
 - `global.benchmarking`: Enable benchmarking for kernel selection
 - `global.workspace_size_limit`: Limit workspace memory (when applicable)
 
+#### Engine-config workspace contract
+
+The engine-config workspace query (`getMaxWorkspaceSize` in `IEngine`, `hipdnnEnginePluginGetWorkspaceSize` in the C API) **must** return at least the workspace of any plan the engine finalizes from that config. The frontend filters by this value before it finalizes a plan (`deselect_workspace_greater_than()`), so a smaller value lets a plan through. When a workspace limit is set, the frontend rejects a plan its call finalizes over the limit; otherwise it rejects nothing and logs a WARN when WARN logging is enabled. The frontend also sizes its estimate from this value.
+
+The workspace reaches `execute` uninitialized. An engine that needs zeros clears it on the stream inside `execute`; it does not assume them.
+
 #### Implementing `global.benchmarking`
 
 The generic kernel ingestor engine (`hipdnn_plugin_sdk::ingestor`) implements the global benchmarking knob: setting `global.benchmarking=1` makes it build one candidate plan per catalog entry left after the knob filter and `global.workspace_size_limit` at plan build, time each on the device on the first `execute()`, and memoize the ranking per (graph content, device). The ranking survives the plan that measured it, and persists across processes when disk caching is enabled; a record is served only when it covers every kernel applicable to the graph, so a run whose filters remove a kernel benchmarks again each time. Per-field knobs plus `add_engine_sweep()` remain the way to sweep one metadata dimension and reach every kernel a declared field distinguishes; the two mechanisms are complementary. On a cold benchmarked build a kernel's preparation cost is paid once per candidate, and preparation errors surface at plan build; [Environment Configuration](./Environment.md#hipdnn_force_benchmarking) covers when a benchmarked record skips this. A provider adopting the ingestor needs no benchmarking code of its own: carry one `hipdnn_plugin_sdk::ingestor::IngestorSettings ingestorSettings` member on its `TSettings` type and a handle exposing `hipStream_t getStream() const`, and `GenericPlanBuilder` handles advertisement, knob reading, the `HIPDNN_FORCE_BENCHMARKING` override, and the composite plan.
@@ -442,7 +450,7 @@ An engine reports numerical notes through the `numerical_notes` list of its `Eng
 - **Claim determinism with an explicit empty list.** Create the details with `CreateEngineDetails` or `CreateEngineDetailsDirect` and pass an empty vector. An empty list is a claim that no numerical note applies to the engine; make it only when a test proves bitwise-reproducible results across repeated runs of the same plan and inputs. Do not build the details with `EngineDetailsT::Pack`, which drops an empty list and so turns the claim into an absent field.
 - **List the notes that apply.** An engine that is not deterministic lists `HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC` and any precision note that applies.
 - **Omit the field when no test proves determinism.** Every engine defaults to `NONDETERMINISTIC`: results are not guaranteed bitwise reproducible.
-- **Make the claim per engine ID.** Notes describe the engine for the finalized graph passed to `GetEngineDetails`, not a plan or a knob setting.
+- **Make the claim for the engine ID and the finalized graph.** Notes describe the engine for the finalized graph passed to `GetEngineDetails`, never a plan, a configuration or a knob setting.
 
 ### Saving Execution Plans from Ingestor Engines
 
@@ -454,13 +462,114 @@ A provider that builds plans with the generic kernel ingestor can let users save
   - The names, types, or meanings of the values.
   - The kernel arguments that the launch passes: their order, count, kinds, sizes, or meanings.
   - How the launch calculates the grid, the block, or the dynamic LDS from the values.
+  - The size or layout of the workspace the launch uses.
 
   Keep the handler of the old version registered while plans saved with that version must load.
-- **Save the chosen plan.** `IPlan::saveablePlan()` gives the single-kernel plan to save. A `BenchmarkPlan` returns one only after its first execute has chosen a kernel.
+- **Opt in to several launches.** A handler for a kernel with several launches (RFC 0017 §15.1), or one that launches a second kernel from the code object of a one-launch kernel, also overrides `supportsSavingAllLaunches` to return true, `restoreLaunches` to rebuild the prepared dispatch from the launch inputs and one `SavedKernelCode` for each launch, and, in the hip-kernel-provider, names each launch in `IngestorPreparedDispatch::launchedKernels()`. On restore the provider fills `SavedKernelCode::launchName` from the payload and the handler reads it (empty only for a stage that launches one kernel). The provider restores every stage of an opted-in handler through `restoreLaunches`, a stage with one kernel included (one code, empty `launchName`), and restores a plan of one launch without slots through `restoreLaunch` (kind 1). An opted-in handler provides both. The handler vouches for every launch, and for a second kernel it launches from the same code object. See [RFC 0009](./rfcs/0009_CompiledPlanSerialization.md#save-rules).
+- **Save the chosen plan.** `IPlan::saveablePlan()` gives the single-kernel plan to save. A `BenchmarkPlan` returns one only after its first execute has chosen a kernel. A slot program (RFC 0021) is not reached through `saveablePlan()`: the hip-kernel-provider saves it as a multi-kernel plan, and a benchmarking slot program saves the program that its first execute served. A provider that saves slot programs reads them through `SlotProgramPlan::stages()`, `SlotProgramPlan::alignedSharedBytes()` and `SlotProgramBenchmark::servedProgram()`.
 - **Export the hooks.** Export the three hooks listed under [Plugin API](#plugin-api). Tell your own plans apart from the plans of your other engines in the save hook, for example by the plan type.
-- **Report the note.** Report `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION` only for an engine that can save every plan. Every kernel must be a single-launch kernel with a source kind that the save hook accepts. Every dispatch handler must return true from `supportsSaving`.
-- **Report SUPPORTS_GRAPH_CAPTURE only for a capture-safe engine.** Report `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE` only when `execute` only enqueues work on the handle's stream, with default settings (benchmarking off), including on the first execute of a plan. `execute` must not synchronize the host, wait on an event, allocate or free memory, call a synchronous memcpy, read device memory on the host, or unload a module. For a kernel ingestor engine, declare the `supports_graph_capture` tag in `behavior_notes` of the descriptor.
+- **Report the note.** Report `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION` only for an engine that can save every plan. Every launch of every kernel must have a source kind that the save hook accepts. Every dispatch handler must return true from `supportsSaving`, and a handler for a kernel with several launches, or for a second kernel launched from the code object of a one-launch kernel, must also return true from `supportsSavingAllLaunches`.
+- **Report SUPPORTS_GRAPH_CAPTURE only for a capture-safe engine.** Report `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE` only when `execute` only enqueues work on the handle's stream, with default settings (benchmarking off), including on the first execute of a plan. `execute` must not synchronize the host, wait on an event, allocate or free memory, call a synchronous memcpy, read device memory on the host, or unload a module. For a kernel ingestor engine, declare the `supports_graph_capture` tag in `behavior_notes` of the descriptor. See [Execution contract for engines](#execution-contract-for-engines).
 - **Keep the note and the hooks in agreement.** The frontend's `to_binary()` includes the plan for every engine that reports the note, and fails if that save fails, with no fallback to the graph only.
+
+### Execution contract for engines
+
+Engines are expected to be graph-capture capable by default: `execute` can be captured, including a plan's first execute, in the Global, ThreadLocal and Relaxed capture modes. Applications record `execute` in a HIP graph, so an engine that allocates memory or synchronizes breaks their capture.
+
+- **Do not allocate or synchronize outside the caller's buffers.** At every stage (support queries, workspace queries, plan build, `execute`, plan serialization and deserialization, and destruction), a provider allocates no device or pinned host memory beyond the variant pack and the workspace, and does not synchronize the host with the device or a stream. Blocking copies and memsets, `hipFree` and `hipHostFree` all synchronize. Another thread may be capturing while a plan is built or destroyed, and an allocation or synchronization in plan build or destroy invalidates a Global-mode capture on that thread. Handle creation can hold persistent library state, never scratch memory or workspace. Host heap belongs to plan build; `execute` uses only small temporaries it frees before returning. The one exception is loading kernel code objects: do it at plan build or deserialization (next bullet), never in `execute`. HIP does not check a load against another thread's capture, but unloading a module at plan destroy is checked like `hipFree` and invalidates a Global-mode capture.
+- **Pass plan-constant data without a host copy.** A `hipMemcpyAsync` from pageable host memory (a `std::vector`, the stack, `new`) runs synchronously, eagerly and at every launch of a captured graph, so it counts as synchronization. Pass constant data as kernel arguments, write a few words into the workspace with on-stream `hipMemsetD32Async`, or launch a kernel that writes the data into the workspace from its kernel arguments. Kernel arguments below 256 KiB are fine on HIP; CUDA's 4 KiB parameter limit does not apply.
+- **Load code objects at build.** Load kernel code objects when the plan is built or deserialized, not in `execute`.
+- **Time only in benchmarking paths.** The only exceptions are benchmarking and autotune timing paths (`global.benchmarking`, `Graph::autotune()`, the timed-execute and profiling APIs), which can synchronize and allocate timing memory, and the integrations described in the last bullet.
+- **Report the note.** An engine that meets this contract reports `HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE` (see [Saving Execution Plans from Ingestor Engines](#saving-execution-plans-from-ingestor-engines)).
+- **Document library behavior you cannot control.** Where a provider integrates a library whose behavior hipDNN cannot control (for example MIOpen), the allocation, synchronization or capture behavior that library imposes is documented in that provider's section, and its engines do not report `SUPPORTS_GRAPH_CAPTURE` unless they capture. Behavior not documented there is a violation.
+
+### Upgrading Kernel Ingestor Integrations
+
+A Universal Engine Descriptor (UED) fills `graph_match` with one of two arms: `native`, a C++ function the provider registers, or `nodes`, a declarative graph pattern ([RFC 0020 §4.3](./rfcs/0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative)). Both arms are supported. This section lists what a provider that uses the generic kernel ingestor changes when it upgrades to the hipDNN that adds the `nodes` arm.
+
+#### 1. `graph_match`: nothing to change for a native engine
+
+A provider whose engines use the `native` arm, or no `graph_match`, needs no code change. The declarations such a provider uses already exist in hipdnn_plugin_sdk 1.1.0, and a native engine keeps its engine selector revision, so trained heuristic models keep matching it:
+
+- `EngineDescriptor::graphMatchNativeSymbol` (`std::string`, in `hipdnn_plugin_sdk/ingestor/Descriptors.hpp`): the symbol of the `native` arm. It is empty when the UED declares no `native` arm.
+- The overloads that take the symbol as a string: the `KernelIngestorSharedState` and `KernelIngestorStateManager` constructors, and `makeStateManager<THandle>(set, symbol)`. An empty string or a braced `{}` means no `graph_match`.
+- `KernelIngestorSharedState::graphMatchFn()`: the function the native symbol resolved to.
+- `makeEngine()`, which serves whichever arm the UED declares.
+
+The string overloads and `graphMatchFn()` carry only the `native` arm. For an engine whose UED declares a `nodes` pattern:
+
+- `graphMatchFn()` returns `nullptr`.
+- `makeStateManager(set, symbol)` throws `std::invalid_argument`, so the pattern is never silently dropped. This includes `makeStateManager(set, {})`, because a braced `{}` selects the string overload.
+
+##### Serving a `nodes` pattern
+
+Code that builds a state manager itself, rather than through `makeEngine()`, uses the declarations below to serve a `nodes` pattern. They are introduced in hipdnn_plugin_sdk 1.2.0:
+
+- `EngineDescriptor::graphMatchPattern` (`std::shared_ptr<const CompiledGraphPattern>`): the `nodes` arm, compiled when the UED is read. It is null when the UED declares no `nodes` arm. The loader sets at most one of `graphMatchNativeSymbol` and `graphMatchPattern`.
+- `CompiledGraphPattern` and `compileGraphPattern()` (`hipdnn_plugin_sdk/ingestor/CompiledGraphPattern.hpp`).
+- `NativeGraphMatch`, `GraphMatch` and `engineGraphMatch()` (`Descriptors.hpp`).
+- The `KernelIngestorSharedState` and `KernelIngestorStateManager` constructors and the `makeStateManager<THandle>(set, graphMatch)` overload that take a `GraphMatch`.
+- `KernelIngestorSharedState::graphMatch()`, which returns the engine's graph match as a `ResolvedGraphMatch`: `std::monostate`, the resolved `GraphMatchFn`, or the compiled pattern.
+
+To serve whichever arm the UED declares, follow these steps:
+
+1. Call `engineGraphMatch(set.engine)` before you move `set`. It returns a `GraphMatch`: `std::monostate` for no `graph_match`, `NativeGraphMatch{symbol}` for the `native` arm, or the compiled pattern for the `nodes` arm.
+2. Pass the result to the overload that takes a `GraphMatch`.
+
+```cpp
+using namespace hipdnn_plugin_sdk::ingestor;
+
+auto graphMatch = engineGraphMatch(set.engine);
+auto manager = makeStateManager<MyHandle>(std::move(set), std::move(graphMatch));
+```
+
+To opt out of graph matching for an engine with a pattern, pass `GraphMatch{}` or `std::monostate{}` instead.
+
+#### 2. Remove duplicate JSON keys
+
+The descriptor loader rejects a JSON object that repeats a key, at any depth, in every descriptor file type except the kernel descriptor pack (KDP, `.kdp.json`). The whole file fails to load, and the loader logs an ERROR naming the key and the file (`parseDescriptorDocument()` in `DescriptorLoader.hpp`; the Universal Heuristic Descriptor (UHD) reader, `readUhdDocument()`, refuses repeated keys too). A KDP is read in a single pass that keeps the last occurrence of a repeated key. `hkp_pack` rejects a repeated key in every descriptor it reads, the KDP included.
+
+#### 3. Expect the reference native packs to decline malformed graphs
+
+The hip-kernel-provider's pointwise and convolution native graph matches publish their bindings through `publishTensor()` and `publishGraph()` (`hipdnn_plugin_sdk/ingestor/BindingPublication.hpp`). They decline a graph, so the engine reports no support, when any of these holds:
+
+- A pointwise float attribute (`relu_lower_clip`, `relu_upper_clip`, `relu_lower_clip_slope`, `swish_beta`, `elu_alpha` or `softplus_beta`) is NaN or infinite.
+- A stored scalar tensor value is NaN, infinite, or has a magnitude greater than `FLT_MAX` (rejected before rounding to a 32-bit float).
+- An enum value has no name: an operand data type, the node's compute data type, the pointwise mode or the convolution mode.
+- An operand has an extent of zero or less, or its element count overflows `int64_t`.
+- A convolution operand has an extent greater than `INT_MAX`.
+
+#### 4. Check callers of `isTensorPacked()` and of INT8 scalar reads
+
+`isTensorPacked()` (`hipdnn_data_sdk/utilities/ShapeUtilities.hpp`) returns true only when the tensor fills a dense, non-overlapping block in some axis order. It returns false when:
+
+- Any extent is zero or negative.
+- An axis with more than one element has a zero or negative stride.
+- Two elements share an offset, even when the span equals the element count (for example dims `{2, 2, 2}` with strides `{1, 1, 5}`).
+- The element count overflows `int64_t`.
+
+Strides on size-one axes are ignored, and a rank-0 tensor is packed.
+
+An INT8 scalar's stored byte is read as a signed `int8_t`, so the stored byte `0xFF` reads as `-1`, not `255`. This applies to `extractValueFromTensorValue()` and `extractFiniteFloatFromTensorValue()` in `hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp`.
+
+#### 5. Check your descriptors before you upgrade
+
+Run `hkp_pack` over each authored descriptor root. It applies the duplicate-key rule above, and it resolves any `nodes` pattern against the op-schema registry. See [Op-schema registry for `graph_match.nodes`](../../../dnn-providers/hip-kernel-provider/descriptor-packaging/README.md#op-schema-registry-for-graph_matchnodes) for the registry options.
+
+```bash
+cd dnn-providers/hip-kernel-provider/descriptor-packaging
+python3 tools/hkp_pack.py \
+    --source-root <authored root> \
+    --out-root /tmp/hkp-check/out \
+    --inter-root /tmp/hkp-check/inter \
+    --arches gfx942 \
+    --hip-compiler /opt/rocm/lib/llvm/bin/clang++ \
+    --generic-targets-json ../../../projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json \
+    --kpack-python-dir <directory containing rocm_kpack> \
+    --source-label upgrade-check
+```
+
+For a runtime descriptor tree that is already packed, run `hipdnn_validate_descriptors <root>` from a build with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. It loads the tree with the new loader rules.
 
 ## Plugin Architecture
 
@@ -623,7 +732,7 @@ hipdnnSetEnginePluginPaths_ext(
 );
 ```
 
-Plugins are loaded according to the selected path schema during hipDNN handle creation. Changing paths after handle creation has no effect until another handle is created.
+Plugins are loaded according to the selected path schema during hipDNN handle creation. While a handle is live, a call succeeds only when its paths equal the full configured path set (compared as written, ignoring order and duplicates) and its loading mode equals the current one; it then changes nothing. Any other call fails with `HIPDNN_STATUS_NOT_SUPPORTED`, including an `HIPDNN_PLUGIN_LOADING_ADDITIVE` call whose paths are all configured already but are not the whole set. Destroy every handle before changing the paths.
 
 ### Querying Loaded Plugins
 

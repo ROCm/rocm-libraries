@@ -36,7 +36,7 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 
 #  include <thrust/system/cuda/config.h>
 
@@ -45,18 +45,18 @@
 #  include <cub/util_temporary_storage.cuh>
 #  include <cub/util_type.cuh>
 
-#  include <thrust/advance.h>
 #  include <thrust/detail/alignment.h>
 #  include <thrust/detail/function.h>
 #  include <thrust/detail/temporary_array.h>
-#  include <thrust/distance.h>
 #  include <thrust/system/cuda/detail/cdp_dispatch.h>
 #  include <thrust/system/cuda/detail/core/util.h>
 #  include <thrust/system/cuda/detail/dispatch.h>
-#  include <thrust/system/cuda/detail/par_to_seq.h>
+#  include <thrust/system/cuda/detail/execution_policy.h>
 #  include <thrust/system/cuda/detail/util.h>
 
-#  include <cstdint>
+#  include <cuda/std/__iterator/advance.h>
+#  include <cuda/std/__iterator/distance.h>
+#  include <cuda/std/cstdint>
 
 THRUST_NAMESPACE_BEGIN
 // XXX declare generic copy_if interface
@@ -84,10 +84,8 @@ _CCCL_HOST_DEVICE OutputIterator copy_if(
 
 namespace cuda_cub
 {
-
 namespace detail
 {
-
 template <cub::SelectImpl SelectionOpt,
           typename Derived,
           typename InputIt,
@@ -132,7 +130,7 @@ struct DispatchCopyIf
           stream);
     _CUDA_CUB_RET_IF_FAIL(status);
 
-    status = cub::detail::AliasTemporaries(d_temp_storage, temp_storage_bytes, allocations, allocation_sizes);
+    status = cub::detail::alias_temporaries(d_temp_storage, temp_storage_bytes, allocations, allocation_sizes);
     _CUDA_CUB_RET_IF_FAIL(status);
 
     // Return if we're only querying temporary storage requirements
@@ -170,7 +168,7 @@ struct DispatchCopyIf
     status = cuda_cub::synchronize(policy);
     _CUDA_CUB_RET_IF_FAIL(status);
     OffsetT num_selected = get_value(policy, d_num_selected_out);
-    thrust::advance(output, num_selected);
+    _THRUST_STD::advance(output, num_selected);
     return status;
   }
 };
@@ -191,7 +189,7 @@ THRUST_RUNTIME_FUNCTION OutputIt copy_if(
 {
   using size_type = thrust::detail::it_difference_t<InputIt>;
 
-  size_type num_items       = static_cast<size_type>(thrust::distance(first, last));
+  size_type num_items       = static_cast<size_type>(_THRUST_STD::distance(first, last));
   cudaError_t status        = cudaSuccess;
   size_t temp_storage_bytes = 0;
 
@@ -218,7 +216,6 @@ THRUST_RUNTIME_FUNCTION OutputIt copy_if(
 
   return output;
 }
-
 } // namespace detail
 
 //-------------------------
@@ -247,7 +244,6 @@ OutputIterator _CCCL_HOST_DEVICE copy_if(
   THRUST_CDP_DISPATCH((return detail::copy_if<cub::SelectImpl::Select>(policy, first, last, stencil, result, pred);),
                       (return thrust::copy_if(cvt_to_seq(derived_cast(policy)), first, last, stencil, result, pred);));
 }
-
 } // namespace cuda_cub
 THRUST_NAMESPACE_END
 

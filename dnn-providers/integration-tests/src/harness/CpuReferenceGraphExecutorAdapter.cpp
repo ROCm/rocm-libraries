@@ -13,15 +13,26 @@ namespace hipdnn_integration_tests
 
 struct CpuReferenceGraphExecutorAdapter::Impl
 {
+    explicit Impl(hipdnn_test_sdk::utilities::ReferenceComputePolicy policy)
+        : executor(policy)
+    {
+    }
+
     hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor executor;
 };
 
-CpuReferenceGraphExecutorAdapter::CpuReferenceGraphExecutorAdapter()
-    : _impl(std::make_unique<Impl>())
+CpuReferenceGraphExecutorAdapter::CpuReferenceGraphExecutorAdapter(
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy)
+    : _impl(std::make_unique<Impl>(policy))
 {
 }
 
 CpuReferenceGraphExecutorAdapter::~CpuReferenceGraphExecutorAdapter() = default;
+
+hipdnn_test_sdk::utilities::ReferenceComputePolicy CpuReferenceGraphExecutorAdapter::policy() const
+{
+    return _impl->executor.policy();
+}
 
 bool CpuReferenceGraphExecutorAdapter::isApplicable(void* graphBuffer, size_t size)
 {

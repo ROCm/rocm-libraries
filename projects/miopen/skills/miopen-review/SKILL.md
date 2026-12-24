@@ -27,7 +27,8 @@ skills directory, for example `ln -s "$PWD/projects/miopen/skills/miopen-review"
 `git merge-base HEAD develop`. `ARG` that is a number, `#number` or a GitHub PR URL selects **PR
 mode** (`gh` takes either form). Anything else: ask, then stop.
 
-Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,url,additions,deletions,changedFiles,body`)
+Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,url,additions,deletions,changedFiles,body`,
+plus `gh api repos/<owner>/<repo>/pulls/<N> --jq '{base: .base.sha, head: .head.sha}'` for `<baseSha>` and `<headSha>`, where `<N>` is the numeric PR number)
 or the commit log, and the file-level summary. Stop and report if there is nothing to review or `gh`
 fails.
 
@@ -136,11 +137,40 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
 - Solver and kernel changes: applicability and numerical-correctness coverage per the fixtures in
   `test/gtest/unit_conv_solver*.hpp`; datatype and architecture coverage versus what the change affects;
   independent references and datatype-appropriate tolerances.
-- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`, `Smoke`/`Standard`/`Full`/`Perf`/`Unit`
-  prefixes), tier placement and added runtime against the tier budget, device eligibility, skips that hide
-  untested devices.
-- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name, assertion).
-  Mark each `must-have` or `nice-to-have`.
+- Test hygiene from `AGENTS.md` *Testing & QA*: suite naming (`CPU_`/`GPU_`;
+  `Quick*`/`Standard*`/`Comprehensive*`/`Full*` instantiation prefixes), effective tier after
+  `test_categories.yaml` exclusions, added runtime against the tier budget, device eligibility,
+  and skips that hide untested devices.
+- Classify every test the PR adds or moves under a `Quick*` prefix, including variants such as
+  `QuickNhwc`. A clearly fast, bounded, host-only `CPU_*` unit test that uses no device and
+  compiles no kernel may pass quietly when its added cases preserve the unsharded five-minute
+  quick-tier budget. Surface a **Test-tier question** for every GPU test, device-using or
+  kernel-compiling test, multi-case sweep, unbounded or unmeasured addition, or addition that
+  threatens that budget. Ask whether it belongs in minimal fast feedback rather than
+  `Standard` (ordinary PR regression), `Comprehensive` (nightly breadth), or `Full`
+  (expensive/exhaustive). Base the recommendation on test class, selected case count, runtime,
+  and the projected tier total; do not infer cost from diff size.
+- Decide whether the change needs more than the standard PR tests. Report exactly one test-scope
+  recommendation: `N/A`, `standard sufficient`, `run comprehensive before merge`, `run full
+  before merge`, or `nightly comprehensive is acceptable`. Use `N/A` for docs/tooling-only or
+  other changes to which gtest tiers do not apply, and name the relevant non-gtest check.
+  Comprehensive is pre-merge evidence when changed behavior is covered only there or the change
+  broadly affects shapes, data types, layouts, selection/defaults, or test filtering. Full is
+  pre-merge evidence only when the affected behavior is full-only, exhaustive/release-critical,
+  or category logic could drop full cases. Waiting for nightly is reasonable only when standard
+  directly exercises the changed path and comprehensive adds low-risk breadth; say that a
+  post-merge nightly cannot gate the PR and name the residual risk. For a required pre-merge run,
+  include every affected GPU family and check the pinned workflow before suggesting labels or
+  dispatch, because the available PR-tier override is not constant.
+- For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name,
+  assertion). Mark each `must-have` or `nice-to-have`.
+- For GPU-sensitive changes, distinguish affected GPU families from families that actually ran the
+  relevant tests. Cite run evidence; builds, skips, and unknown execution do not count as runtime
+  coverage. Name the missing coverage without launching extra runs.
+- For PRs touching public API/ABI, solver registration or dispatch, DB keys, or build/plugin
+  wiring, check overlapping target-branch changes since the merge base. Recommend a rebase and a
+  targeted rerun only when the overlap creates a concrete integration risk. If target evidence
+  is unavailable, say so.
 
 **Lane 3 - Clean code and C++20 (stronger model)**
 
@@ -150,19 +180,21 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
   Check `CMAKE_CXX_STANDARD` first. A short idiomatic loop rewritten with ranges is churn, not a finding.
   Tag findings `[clean]` or `[modern]`.
 - Project conventions from `AGENTS.md` *Code Conventions*: formatting (`.clang-format`, Allman braces, 100
-  columns), the two-line AMD copyright and SPDX header on new files, `miopen...` naming, logging macros, env
-  var declaration helpers.
+  columns), the two-line AMD copyright and SPDX header on new files, `#pragma once` rather than `#ifndef`
+  guards in new headers, `miopen...` naming, logging macros, env var declaration helpers, and no ticket IDs in
+  code or comments unless the comment marks a workaround.
 
 **Lane 4 - Documentation and PR text (cheaper model)**
 
 - In-code: new public APIs, changed semantics with stale comments, new env vars, CMake options and flags
   missing from `docs/reference/env_variables.rst` or other docs, new failure modes, non-obvious hardware or
   performance choices with no *why*.
-- Missing `CHANGELOG.md` entry for a user-visible change; removed or renamed solver env vars.
+- Missing `changelog.d/` fragment for a user-visible change; removed or renamed solver env vars.
 - PR text (PR mode) or commit messages (local mode): states the motivation (the why, not a restatement of
   the diff); every factual claim matches the diff; scope claims ("only affects X") hold; risk claims ("no
   allocation on the hot path") are not contradicted by the code; the test plan matches the tests actually
-  added; a JIRA ID is present where the project convention needs one; stale references to renamed or removed
+  added; a JIRA ID is present in the PR text where the project convention needs one (not in code or code
+  comments); no host names, runner names or CI job IDs; stale references to renamed or removed
   things. Tag `[pr-text]`. Trim excess how-detail that duplicates the code.
 - Do not nitpick prose, formatting or grammar.
 
@@ -183,6 +215,10 @@ real code. For each finding it answers, with a reason:
   inferable from the signature.
 - It also lists **blind spots**: issues the lanes should have caught. It does not re-argue Confirmed
   findings beyond one line.
+
+`Test scope` and supported Test-tier questions are review outputs, not findings. The devil's-advocate
+pass checks their evidence and recommendation and carries them forward; it does not classify them as
+Confirmed, Overstated, Wrong or Out of scope.
 
 ## Step 4 - Optional reproduction (bounded)
 
@@ -208,7 +244,7 @@ guess credentials, and do not acquire hardware on your own.
 Print it inline; write no file. Keep it scannable.
 
 ```
-*Review - <branch or PR #N: title>* (<head> -> <base>, +<add>/-<del>, <files> files)
+*Review - <branch or PR #N: title>* (<baseSha>...<headSha>, +<add>/-<del>, <files> files)
 Confirmed: X | Overstated: Y | Rejected: Z | Blind spots: B
 <1-2 sentences: the headline finding, or "no blockers">
 ```
@@ -217,18 +253,67 @@ Then a flat list, sorted by verdict (Confirmed, Overstated, Rejected) and severi
 finding per two lines:
 
 ```
-<icon> <SEVERITY> - <file:line> - <description> [reproduced|not reproduced|inconclusive|static]
+<icon> <SEVERITY> - `<file:line>` [([diff](...) | [file](...))] - <description> [reproduced|not reproduced|inconclusive|static]
        -> <one-line fix>
 ```
 
 `✅` Confirmed, `⚠️` Overstated, `❌` Wrong or out of scope (add the reason in parentheses). A Confirmed
 finding that did not reproduce is flagged explicitly. A `Blind spots` section follows only if there are
-any. End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
+any.
+
+Before closing, print `Test scope: <recommendation>; GPUs: <families|N/A> - <reason>`, including
+whether the run must happen before merge or may wait for nightly. Use `N/A` for both fields when
+gtest tiers do not apply. If a gated `Quick*` case lacks a supported placement rationale in the PR
+body or an existing open review thread, add a `Test-tier questions` section with the test, evidence,
+and recommended tier. These are review questions, not defects, unless the selected tier misses
+required coverage or exceeds its budget.
+
+End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
+
+Always keep `path:line` plain (not wrapped in a link) so editors and terminals can open it locally.
+In PR mode, append a separate GitHub link right after `path:line` (local report and draft headers
+only, never inside posted comment bodies):
+- In-diff line: `([diff](https://github.com/<owner>/<repo>/pull/<N>/files#diff-<sha256(path)>R<line>))`
+  for head-side lines, or `...#diff-<sha256(path)>L<line>` for base-side/removed lines, where
+  `<sha256(path)>` is the SHA-256 hex digest of the unencoded repo-relative path (`printf '%s' "$path" | sha256sum`).
+- Out-of-diff line: `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<encodedPath>#L<line>))`
+  for head-side lines, or `.../blob/<baseSha>/<encodedPath>#L<line>` for base-side lines, where
+  `<encodedPath>` percent-encodes each path segment (e.g. `urllib.parse.quote(path, safe="/")`) so
+  spaces, `#`, and parentheses stay valid in Markdown links.
+In local mode (no PR), emit plain `path:line` only (or `<mergeBaseSha>..<headSha>` in the header)—never
+emit GitHub URLs for unpushed commits.
 
 ## Step 6 - Draft comments (no posting)
 
-Turn Confirmed and Overstated findings, blind spots and anything reproduced into comments a human can act
-on. Drop rejected findings, and drop `[not reproduced]` ones unless the user asks to keep them.
+Before drafting, curate in the same pass; no additional agent or ledger:
+
+- Recheck each candidate against the reviewed head. Keep only claims you can support;
+  narrow overstated claims. Don't draft rejected or `[not reproduced]` findings unless
+  the user asks to keep a `[not reproduced]` finding.
+- Combine findings that share a root cause and one fix into one comment. Preserve
+  distinct consequences and relevant evidence, and pick the best diff anchor.
+- For PRs, read existing review threads and skip a duplicate ask already covered by
+  an open thread. Cite the thread URL in the local report. If thread data is unavailable,
+  say so rather than implying that duplicates were checked. A Test-tier question is
+  unresolved only when neither the PR body nor an open thread gives a supported rationale
+  for the placement.
+- Judge whether a comment is worth posting separately from the finding's severity.
+  Use `P1` for must-fix-before-merge, `P2` for actionable improvements worth requesting,
+  `Optional` for discretionary improvements, and `Nit` for small polish. Keep low-value
+  items in the report only; default to not drafting nits. Briefly explain why a
+  supported finding was left out, especially a blocker or major finding.
+- Draft an unresolved Test-tier question as `P2` by default; use `P1` only when evidence
+  shows the quick-tier budget or required PR coverage is already at risk. Anchor it inline
+  on the added or retiered `Quick*` instantiation line when that line is in the diff. If no
+  changed line exposes the placement, group it with other unanchored tier questions in the
+  single top-level summary rather than creating multiple general comments.
+- In PR mode, anchor any other inline draft on a head-side diff line that causes or exposes
+  the issue. If none exists, surface the finding in the report or as a general draft; don't
+  invent an anchor. Each draft states the consequence and one concrete ask.
+
+If the user wants separate curation and verification for a PR, offer
+[miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with standalone findings
+instead of using the draft and posting steps below.
 
 - Per comment: a short italicized title, anchor (`file:line` or general), and one short paragraph
   (what is wrong, why it matters, the scenario); evidence when reproduced (command, arch, short real
@@ -241,14 +326,17 @@ on. Drop rejected findings, and drop `[not reproduced]` ones unless the user ask
 - One top-level summary comment: overview, count of suggestions and which are verified, and a line stating
   the review was AI-assisted.
 
-Show each draft comment with a small control number on its own line, separate from the comment body.
-Keep surviving numbers stable when comments are dropped or edited, so later instructions remain
-unambiguous. These numbers are local review controls, not part of the text approved for posting.
-For example:
+Show each draft with a line in the format `<number>. <priority> · <path:line or General>`
+(with the same `([diff](...))` suffix in PR mode when anchored), separate from the body. Use
+`General` for the summary and other unanchored drafts. Keep surviving numbers stable when drafts
+are dropped or edited. The line (including any `[diff]` link) is local review metadata, not part of
+the approved comment body.
+Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
+it for approval. Keep that prefix when posting.
+For example (local mode):
 
 ```text
-Draft 1
-Anchor: <file:line>
+6. P2 · projects/miopen/src/kernels/MIOpenBatchNormBwdSpatial.cpp:485
 
 *Regression test selection*
 
@@ -264,8 +352,8 @@ Never post, submit or edit anything on GitHub without explicit approval of the e
 "looks good so far" is not approval, and a changed draft needs re-confirmation. PR mode only; in local
 mode the approved drafts stay in the response.
 
-Before posting, strip the local control numbers (`Draft 1`, etc.), anchor labels, suggestion veto
-IDs/table, and editing instructions. Preserve the approved italicized titles, comment paragraphs,
+Before posting, omit the draft metadata lines, suggestion veto IDs/table, and editing
+instructions. Preserve the approved italicized titles, comment paragraphs,
 evidence, and GitHub suggestion blocks; use anchors as API metadata, not comment text. Posted inline
 comments and the summary have no draft numbering or Markdown headings. This presentation-only
 stripping does not require another approval; any change to the approved comment bodies does.

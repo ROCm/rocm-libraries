@@ -18,7 +18,8 @@ typedef enum rocke_ll_datalayout_profile
 {
     ROCKE_LL_DATALAYOUT_PROFILE_LLVM20,
     ROCKE_LL_DATALAYOUT_PROFILE_LLVM22,
-    ROCKE_LL_DATALAYOUT_PROFILE_LLVM23
+    ROCKE_LL_DATALAYOUT_PROFILE_LLVM23,
+    ROCKE_LL_DATALAYOUT_PROFILE_LLVM24
 } rocke_ll_datalayout_profile_t;
 
 typedef enum rocke_ll_declaration_abi
@@ -42,8 +43,9 @@ typedef struct rocke_ll_emission_profile
     unsigned capabilities;
 } rocke_ll_emission_profile_t;
 
-/* Borrowed process-lifetime profile. LLVM24 retains LLVM23's datalayout and
- * target-op capability but has a distinct named-barrier declaration ABI. */
+/* Borrowed process-lifetime profile. LLVM24 retains LLVM23's target-op
+ * capability but has a distinct named-barrier declaration ABI and a datalayout
+ * that no longer sizes address space 12. */
 const rocke_ll_emission_profile_t* rocke_ll_emission_profile(rocke_llvm_flavor_t flavor);
 bool rocke_ll_profile_has(rocke_llvm_flavor_t flavor, rocke_ll_emission_capability_t capability);
 bool rocke_ll_flavor_is_modern(rocke_llvm_flavor_t flavor);
@@ -54,6 +56,7 @@ rocke_llvm_flavor_t rocke_ll_explicit_flavor(const char* value);
 extern const char* const ROCKE_LL_DATALAYOUT_LLVM20;
 extern const char* const ROCKE_LL_DATALAYOUT_LLVM22;
 extern const char* const ROCKE_LL_DATALAYOUT_LLVM23;
+extern const char* const ROCKE_LL_DATALAYOUT_LLVM24;
 extern const char* const ROCKE_LL_DATALAYOUT;
 extern const char* const ROCKE_LL_TRIPLE;
 

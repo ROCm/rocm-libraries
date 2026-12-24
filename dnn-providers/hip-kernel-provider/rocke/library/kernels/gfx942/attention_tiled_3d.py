@@ -7,7 +7,7 @@ This is the gfx942 sibling of ``instances/gfx950/attention_tiled_3d.py``. The
 *structure* (split-KV segment kernel + online-softmax reduce) is identical to
 the gfx950 version; only the three gfx950-only ISA spots are swapped for the
 gfx942-legal forms that the 2D gfx942 kernel
-(``instances/gfx942_mi300/attention_tiled_2d.py``) already validates:
+(``kernels/gfx942/attention_tiled_2d.py``) already validates:
 
   * **QK MFMA**: gfx942 has no wide-K ``mfma_f32_16x16x32`` f16/bf16 atom, so
     the QK matmul uses the narrow ``16x16x16`` atom with a K-step of 16
@@ -31,19 +31,24 @@ See the gfx950 module docstring for the split-KV grid / workspace layout.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import ClassVar, Optional, Tuple
 
+from kernels.common._attention_kv_seq_tail import (
+    last_row_in_sequence,
+    rows_in_sequence,
+    VTileBound,
+)
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._attention_strided_kv import (
     declare_strided_kv_params,
     strided_kv_offset,
     strided_kv_resource,
 )
-from kernels.common._lse_store import lse_row_has_mass, lse_store
+from kernels.common._lse_store import emit_lse_field, reduce_lse_store
 from kernels.common.attention_split_kv_reduce import (
     split_kv_reduce_spec,
-    tiled_reduce_unsupported_reason,
+    supports_split_kv_reduce,
 )
 
 from rocke.core.ir import (
@@ -72,7 +77,10 @@ from rocke.helpers.attention import (
     wave64_reduce_max as _wave64_reduce_max,
     wave64_reduce_sum as _wave64_reduce_sum,
 )
+from rocke.helpers.attention_arch_caps import attn_arch_caps
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.distribution import make_static_tile_distribution
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     embed,
@@ -191,6 +199,13 @@ class UnifiedAttention3DTiledSpec:
     use_wave_page_id_load: bool = False
 
     def __post_init__(self):
+        # Every flag changes the kernel or its ABI: a truthy non-bool such as
+        # "false" must be refused, not read as True.
+        require_annotated_bool_fields(self)
+        # The window literal (dist < sliding_window) is i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.kv_layout not in ("paged", "strided"):
@@ -364,6 +379,10 @@ def supports_tiled_3d(
 # cannot split evenly falls back to the async copies.
 _WIDE_KV_ELEMS = 8
 
+# The fp8 loader issues a tile's loads before dequantizing them; the C++ twin keeps them in
+# arrays of this size (ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS).
+FP8_MAX_CHUNKS_PER_THREAD = 64
+
 
 def wide_kv_load_fits(tile_size: int, head_size: int) -> bool:
     """True when ``use_wide_kv_load`` takes effect for this tile."""
@@ -487,7 +506,7 @@ def build_unified_attention_3d_tiled(
     softcap_p = b.param("softcap", F32)
     num_seqs_p = b.param("num_seqs", I32)
     bt_stride_p = b.param("block_table_stride", I32)
-    qq_bias_stride0_p = b.param("qq_bias_stride_0", I32)
+    qq_bias_stride0_p = b.param("qq_bias_stride0", I32)
     # Shape values this body reads as kernargs (``RUNTIME_KERNARG_FIELDS``),
     # after every fixed param so the shared launch signature can append them.
     rt = {f: b.param(f, I32) for f in spec.RUNTIME_KERNARG_FIELDS}
@@ -707,8 +726,9 @@ def build_unified_attention_3d_tiled(
     # to 2 halves/lane (1 dword) and issue 4x as many calls to move the same
     # bytes. The LDS deposit stays lane-contiguous, so the [2, T, HD] K/V_lds
     # layout and the strided-V B-operand math are unchanged. See
-    # attention_tiled_2d.py ASYNC_LDS_MAX_DWORDS for the same clamp.
-    ASYNC_LDS_DWORDS = 1
+    # attention_tiled_2d.py ASYNC_LDS_MAX_DWORDS for the same clamp. The width
+    # comes from the attention capability table.
+    ASYNC_LDS_DWORDS = attn_arch_caps("gfx942").max_lds_dma_dwords
     HALVES_PER_LANE = ASYNC_LDS_DWORDS * 2  # 4 bytes / 2 bytes-per-half
     big_bytes = b.const_i32(0x7FFF0000)
     if spec.kv_layout == "strided":
@@ -830,6 +850,22 @@ def build_unified_attention_3d_tiled(
         buf_off_i32 = b.mul(buf_idx, b.const_i32(bytes_per_buf))
         buf_off_i64 = b.zext(buf_off_i32, I64)
         V_buf_base = b.smem_ptr_add(V_lds_addr, buf_off_i64)
+        # Paged V rows past the sequence load zero: see _attention_kv_seq_tail (strided
+        # offsets are bounded already). The swizzle permutes columns within a row only.
+        v_bound = (
+            VTileBound(
+                b,
+                seq_len,
+                kv_tile_idx,
+                T,
+                HD,
+                KV_HALVES_PER_CALL,
+                lane_half_base,
+                in_row=True,
+            )
+            if spec.kv_layout != "strided"
+            else None
+        )
         for call in range(kv_calls_per_tile):
             linear_half = b.add(b.const_i32(call * KV_HALVES_PER_CALL), lane_half_base)
             if spec.kv_layout == "strided":
@@ -861,6 +897,8 @@ def build_unified_attention_3d_tiled(
                     linear_half=_kv_src_linear(linear_half),
                     kv_head=kv_head_idx,
                 )
+            if v_bound is not None:
+                voff = v_bound(voff, call, linear_half=linear_half)
             v_dst = b.smem_ptr_add(V_buf_base, b.const_i64(call * bytes_per_call))
             b.async_buffer_load_lds_addr(
                 value_rsrc,
@@ -927,13 +965,22 @@ def build_unified_attention_3d_tiled(
         return b.add(base, b.mul(in_page, b.mul(token_stride, b.const_i32(T))))
 
     def _issue_wide_load(
-        src, lds, kv_tile_idx: Value, buf_idx: Value, page_id: Value | None
+        src,
+        lds,
+        kv_tile_idx: Value,
+        buf_idx: Value,
+        page_id: Value | None,
+        v_tail: bool = False,
     ) -> None:
+        if v_tail:  # V rows past the sequence read its last row instead
+            last_row = last_row_in_sequence(b, seq_len, kv_tile_idx, T)
         for call in range(wide_chunks_per_thread):
             chunk_id = b.add(b.mul(b.const_i32(call), b.const_i32(THREADS)), tid)
             linear_half = b.mul(chunk_id, b.const_i32(WIDE_ELEMS))
             row = b.div(linear_half, b.const_i32(HD))
             col = b.mod(linear_half, b.const_i32(HD))
+            # The global row it is read from; the LDS row stays ``row``.
+            src_row = b.smin(row, last_row) if v_tail else row
             if page_id is not None:
                 # The tile base plus the chunk's offset within the page, which
                 # is loop-invariant: no page-table lookup per copy.
@@ -944,17 +991,22 @@ def build_unified_attention_3d_tiled(
                     _tile_base(page_id, kv_tile_idx, blk_e, tok_e),
                     b.add(
                         b.add(
-                            b.mul(row, tok_e),
+                            b.mul(src_row, tok_e),
                             b.mul(kv_head_idx, b.const_i32(HD)),
                         ),
                         col,
                     ),
                 )
             else:
+                src_half = (
+                    b.add(b.mul(src_row, b.const_i32(HD)), col)
+                    if v_tail
+                    else linear_half
+                )
                 voff, _ = paged_kv_desc.offset(
                     b,
                     tile_idx=kv_tile_idx,
-                    linear_half=linear_half,
+                    linear_half=src_half,
                     kv_head=kv_head_idx,
                 )
                 # paged_kv_desc uses BYTE strides; global_load_vN is
@@ -979,21 +1031,17 @@ def build_unified_attention_3d_tiled(
             f"THREADS={THREADS} (T={T}, HD={HD})"
         )
     fp8_chunks_per_thread = fp8_total_chunks // THREADS
+    if KV_FP8:
+        assert fp8_chunks_per_thread <= FP8_MAX_CHUNKS_PER_THREAD, (
+            f"fp8 loader: {fp8_chunks_per_thread} chunks per thread, at most "
+            f"{FP8_MAX_CHUNKS_PER_THREAD} (T={T}, HD={HD})"
+        )
 
-    def _issue_fp8_dequant_loads(
-        kv_tile_idx: Value, buf_idx: Value, lds_token: str
-    ) -> None:
-        """Sync per-thread fp8 -> f32 -> *scale -> bf16/fp16 -> LDS.
-
-        Uses ``cvt_pk_f32_fp8x4`` (the gfx942 2D kernel validates this packed
-        cvt; see ``dequant_fp8x8_to_dtype``). The scale is applied unfused as a
-        plain ``v_pk_mul`` against an f32 scale -- NOT the E8M0 micro-scaling
-        fused cvt -- so arbitrary per-tensor scales are exact.
-        """
-        scale = k_scale_p if lds_token == "K" else v_scale_p
-        lds = K_lds if lds_token == "K" else V_lds
-        src = key if lds_token == "K" else value
+    def _fp8_chunk_offsets(kv_tile_idx: Value) -> list:
+        """(offset, row, col) of each of a tile's per-thread fp8 chunks; the offsets carry the
+        tile's page lookup."""
         assert fp8_elems_per_chunk == 8
+        chunks = []
         for call in range(fp8_chunks_per_thread):
             chunk_id = b.add(b.mul(b.const_i32(call), b.const_i32(THREADS)), tid)
             row = b.div(chunk_id, b.const_i32(HD // fp8_elems_per_chunk))
@@ -1008,27 +1056,69 @@ def build_unified_attention_3d_tiled(
                 linear_half=linear_half_first,
                 kv_head=kv_head_idx,
             )
-            fp8_vec = b.global_load_vN(
+            chunks.append((voff, row, col))
+        return chunks
+
+    def _issue_fp8_loads(chunks: list, lds_token: str) -> list:
+        src = key if lds_token == "K" else value
+        return [
+            b.global_load_vN(
                 src, voff, FP8E4M3, n=fp8_elems_per_chunk, align=fp8_elems_per_chunk
             )
+            for voff, _, _ in chunks
+        ]
+
+    def _store_fp8_dequant(
+        loaded: list, chunks: list, buf_idx: Value, lds_token: str
+    ) -> None:
+        """Per-thread fp8 -> f32 -> *scale -> bf16/fp16 -> LDS.
+
+        Uses ``cvt_pk_f32_fp8x4`` (the gfx942 2D kernel validates this packed
+        cvt; see ``dequant_fp8x8_to_dtype``). The scale is applied unfused as a
+        plain ``v_pk_mul`` against an f32 scale -- NOT the E8M0 micro-scaling
+        fused cvt -- so arbitrary per-tensor scales are exact.
+        """
+        scale = k_scale_p if lds_token == "K" else v_scale_p
+        lds = K_lds if lds_token == "K" else V_lds
+        for fp8_vec, (_, row, col) in zip(loaded, chunks):
             packed = dequant_fp8x8_to_dtype(b, fp8_vec, scale, dtype)
             b.smem_store_vN(lds, [buf_idx, row, col], packed, fp8_elems_per_chunk)
+
+    def _zero_fp8_v_rows_past_sequence(
+        chunks: list, buf_idx: Value, kv_tile_idx: Value
+    ) -> None:
+        """Zero the LDS rows of a V tile past the sequence, on its last tile only.
+
+        Their loads read the page's unused slots (a tile never straddles pages, so they stay
+        inside the sequence's last page). Clamping or zeroing them in the load path instead
+        made the compiler issue the page lookups after QK and wait for each.
+        """
+        assert BS % T == 0, "the unclamped V tail needs every tile inside one page"
+        rows = rows_in_sequence(b, seq_len, kv_tile_idx, T)
+        with b.scf_if(b.cmp_lt(rows, b.const_i32(T))):
+            zero = b.zero_vec(dtype, fp8_elems_per_chunk)
+            for _, row, col in chunks:
+                with b.scf_if(b.cmp_ge(row, rows)):
+                    b.smem_store_vN(
+                        V_lds, [buf_idx, row, col], zero, fp8_elems_per_chunk
+                    )
 
     WIDE_KV = spec.use_wide_kv_load and not KV_FP8 and WIDE_OK
 
     def _issue_k(tile_idx: Value, buf_idx: Value, page_id: Value | None) -> None:
         if KV_FP8:
-            _issue_fp8_dequant_loads(tile_idx, buf_idx, "K")
+            chunks = _fp8_chunk_offsets(tile_idx)
+            _store_fp8_dequant(_issue_fp8_loads(chunks, "K"), chunks, buf_idx, "K")
         elif WIDE_KV:
             _issue_wide_load(key, K_lds, tile_idx, buf_idx, page_id)
         else:
             _issue_k_load(tile_idx, buf_idx, page_id)
 
     def _issue_v(tile_idx: Value, buf_idx: Value, page_id: Value | None) -> None:
-        if KV_FP8:
-            _issue_fp8_dequant_loads(tile_idx, buf_idx, "V")
-        elif WIDE_KV:
-            _issue_wide_load(value, V_lds, tile_idx, buf_idx, page_id)
+        # fp8 V is issued by the KV loop itself (its offsets are computed before QK).
+        assert not KV_FP8
+        if WIDE_KV:
+            _issue_wide_load(value, V_lds, tile_idx, buf_idx, page_id, v_tail=True)
         else:
             _issue_v_load(tile_idx, buf_idx, page_id)
 
@@ -1161,6 +1251,10 @@ def build_unified_attention_3d_tiled(
             page_id_window = carry[4 + PV_N_TILES]
             nxt_page_id = _window_tile_page_id(page_id_window, safe_next_tile)
 
+        if KV_FP8:
+            # The offsets, and so the page lookups, ahead of QK: they overlap it.
+            v_chunks = _fp8_chunk_offsets(kv_tile_iv)
+            k_chunks = _fp8_chunk_offsets(safe_next_tile)
         # QK
         S_n = []
         for n in range(QK_N_TILES):
@@ -1174,8 +1268,16 @@ def build_unified_attention_3d_tiled(
                 acc_v = _mfma_16x16x16(b, dtype, K_v, Q_kits[k], acc_v)
             S_n.append(acc_v)
 
-        _issue_v(kv_tile_iv, v_buf, cur_page_id)
-        _issue_k(safe_next_tile, nxt_buf, nxt_page_id)
+        if KV_FP8:
+            # This tile's V and the next tile's K loads all in flight before any dequant.
+            v_loaded = _issue_fp8_loads(v_chunks, "V")
+            k_loaded = _issue_fp8_loads(k_chunks, "K")
+            _store_fp8_dequant(v_loaded, v_chunks, v_buf, "V")
+            _store_fp8_dequant(k_loaded, k_chunks, nxt_buf, "K")
+            _zero_fp8_v_rows_past_sequence(v_chunks, v_buf, kv_tile_iv)
+        else:
+            _issue_v(kv_tile_iv, v_buf, cur_page_id)
+            _issue_k(safe_next_tile, nxt_buf, nxt_page_id)
         if WAVE_PAGE_ID_LOAD:
             nxt_page_id_window = _refill_page_id_window(page_id_window, kv_tile_iv)
 
@@ -1343,18 +1445,10 @@ class UnifiedAttentionReduceTiledSpec:
     dtype: str
     num_segments: int
     waves_per_eu: Optional[int] = None
-    # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
-    #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
-    #   Off by default; off adds no LSE parameter and no LSE store. (The reduce IR
-    #   still differs from before LSE existed: the masked-segment merge fix below
-    #   applies with LSE on or off.)
-    emit_lse: bool = field(default=False, kw_only=True)
+    emit_lse: bool = emit_lse_field()
 
     def __post_init__(self) -> None:
-        if type(self.emit_lse) is not bool:
-            raise ValueError(
-                f"emit_lse must be a bool, got {type(self.emit_lse).__name__}"
-            )
+        require_annotated_bool_fields(self)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
 
@@ -1525,22 +1619,16 @@ def build_unified_attention_reduce_tiled(
         b.global_store(out, out_idx, scalar_out, align=2)
 
     if spec.emit_lse:
-        # Every lane holds the same butterfly-reduced overall_max/expsum, so one
-        # lane writes. overall_max is in log2 units (segm_max carries
-        # scale*log2e); lse_store converts to natural log and writes -inf for a
-        # row with no mass (every segment empty, sum 0), whose O is already 0.
-        # A NaN sum (NaN query row) keeps NaN, as O does: the same !(l == 0)
-        # test the tiled 2D epilogues use, never l > 0.
-        with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-            lse_index = b.add(b.mul(q_token, num_qh_p), q_head)
-            lse_store(
-                b,
-                lse,
-                lse_index,
-                overall_max,
-                overall_expsum,
-                row_has_mass=lse_row_has_mass(b, overall_expsum),
-            )
+        reduce_lse_store(
+            b,
+            lse,
+            tid=tid,
+            q_token=q_token,
+            q_head=q_head,
+            num_heads=num_qh_p,
+            overall_max=overall_max,
+            overall_expsum=overall_expsum,
+        )
 
     return b.kernel
 
@@ -1548,17 +1636,16 @@ def build_unified_attention_reduce_tiled(
 def supports_tiled_reduce_spec(
     spec: UnifiedAttentionReduceTiledSpec, *, arch: str = "gfx942"
 ) -> Tuple[bool, str]:
-    """Spec-first predicate for the split-KV reduce kernel (functional limits only).
+    """Spec-first predicate for the split-KV reduce kernel.
 
-    Applies the one copy of the reduce rules in
-    ``kernels.common.attention_split_kv_reduce.tiled_reduce_unsupported_reason``
-    (wave64 arch, fp16/bf16, ``head_size`` a positive multiple of 64, segment-factor
-    cache fits LDS); the gfx950 module adds a head-grouping check on top, this one
-    has none. Typed with this module's reduce spec class, which ``hkp_pack`` matches
+    The name ``hkp_pack``'s predicate alias for the reduce builder expects; the rules
+    are :func:`kernels.common.attention_split_kv_reduce.supports_split_kv_reduce`,
+    shared with every arch's reduce (wave64 arch, fp16/bf16, ``head_size`` a positive
+    multiple of 64, the head-grouping check, and the segment-factor cache fitting
+    LDS). Typed with this module's reduce spec class, which ``hkp_pack`` matches
     predicates by.
     """
-    reason = tiled_reduce_unsupported_reason(spec, arch=arch)
-    return (False, reason) if reason is not None else (True, "supported")
+    return supports_split_kv_reduce(spec, arch=arch)
 
 
 def supports_tiled_3d_spec(

@@ -4,10 +4,10 @@
 #pragma once
 
 #include "hipdnn-gpu-ref/GpuFpReferenceMatmul.hpp"
-#include "hipdnn-gpu-ref/ShallowGpuTensor.hpp"
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMatmul.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
@@ -20,19 +20,25 @@ struct GpuMatmulParams
     GpuMatmulParams() = default;
     GpuMatmulParams(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& aAttributes,
                     const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& bAttributes,
-                    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& cAttributes)
+                    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& cAttributes,
+                    const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+                    = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : aTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(aAttributes))
         , bTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(bAttributes))
         , cTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(cAttributes))
+        , computeType(computeType)
     {
     }
 
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT aTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT bTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT cTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename ADataType, typename BDataType, typename CDataType, typename ComputeDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched.
 class GpuMatmulPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -43,44 +49,34 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<ADataType> aTensor(
-            variantPack.at(_params.aTensor.uid), _params.aTensor.dims, _params.aTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<BDataType> bTensor(
-            variantPack.at(_params.bTensor.uid), _params.bTensor.dims, _params.bTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<CDataType> cTensor(
-            variantPack.at(_params.cTensor.uid), _params.cTensor.dims, _params.cTensor.strides);
-
-        hipdnn_gpu_ref::GpuFpReferenceMatmul::
-            matmul<ADataType, BDataType, CDataType, ComputeDataType>(aTensor, bTensor, cTensor);
+        hipdnn_gpu_ref::GpuFpReferenceMatmul::matmul(_params.aTensor.data_type,
+                                                     _params.bTensor.data_type,
+                                                     _params.cTensor.data_type,
+                                                     _params.computeType,
+                                                     variantPack.at(_params.aTensor.uid),
+                                                     _params.aTensor.dims,
+                                                     _params.aTensor.strides,
+                                                     variantPack.at(_params.bTensor.uid),
+                                                     _params.bTensor.dims,
+                                                     _params.bTensor.strides,
+                                                     variantPack.at(_params.cTensor.uid),
+                                                     _params.cTensor.dims,
+                                                     _params.cTensor.strides);
     }
 
 private:
     GpuMatmulParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType ADataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType BDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType CDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuMatmulPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using ADataType = hipdnn_test_sdk::utilities::DataTypeToNative<ADataTypeEnum>;
-    using BDataType = hipdnn_test_sdk::utilities::DataTypeToNative<BDataTypeEnum>;
-    using CDataType = hipdnn_test_sdk::utilities::DataTypeToNative<CDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_MatmulAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -91,9 +87,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->b_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->c_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->a_tensor_uid(), ADataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->b_tensor_uid(), BDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->c_tensor_uid(), CDataTypeEnum);
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsMatmul(
+               hipdnn_test_sdk::utilities::reference_rules::matmulDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -152,10 +150,10 @@ public:
         const auto& tensorMap = graph.getTensorMap();
         GpuMatmulParams params(*tensorMap.at(nodeAttributes->a_tensor_uid()),
                                *tensorMap.at(nodeAttributes->b_tensor_uid()),
-                               *tensorMap.at(nodeAttributes->c_tensor_uid()));
+                               *tensorMap.at(nodeAttributes->c_tensor_uid()),
+                               node.compute_data_type());
 
-        return std::make_unique<GpuMatmulPlan<ADataType, BDataType, CDataType, ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<GpuMatmulPlan>(std::move(params));
     }
 };
 

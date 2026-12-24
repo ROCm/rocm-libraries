@@ -6,6 +6,8 @@
 // and the reloaded library must hold the same solutions and tree and select
 // the same solutions.
 
+#include "DeviceTestUtils.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -309,6 +311,9 @@ namespace
         EXPECT_EQ(ia.wgm, ib.wgm);
         EXPECT_EQ(ia.staggerU, ib.staggerU);
         EXPECT_EQ(ia.perTileExtraIters, ib.perTileExtraIters);
+        EXPECT_EQ(ia.arrivalFixup, ib.arrivalFixup);
+        EXPECT_EQ(ia.dynamicUnevenParts, ib.dynamicUnevenParts);
+        EXPECT_EQ(ia.dynamicParallel, ib.dynamicParallel);
         EXPECT_EQ(ia.useUniversalArgs, ib.useUniversalArgs);
         EXPECT_EQ(ia.useSFC, ib.useSFC);
 
@@ -649,6 +654,17 @@ TEST(MessagePackWritingTest, FixtureRoundTripIsStable)
     auto row = outline(reloaded->library);
     EXPECT_NE(row.find("Problem[EqualityMatching"), std::string::npos) << row;
     EXPECT_NE(row.find("Equality)["), std::string::npos) << row;
+}
+
+TEST(MessagePackWritingTest, FixtureRoundTripSelectsTheSameSolutions)
+{
+    // Selection evaluates WorkgroupMappingXCCCheck, which queries the current device.
+    SKIP_IF_NO_DEVICE();
+    auto lib = loadKernelsLite();
+    if(lib == nullptr)
+        return; // loadKernelsLite() has recorded the failure
+    auto reloaded = roundTrip(*lib);
+    ASSERT_NE(reloaded, nullptr);
 
     auto hardware = mi300();
     int  selected = 0;
@@ -1130,6 +1146,31 @@ TEST_F(MessagePackWritingLazyTest, PlaceholderMasterWithMapping)
     EXPECT_EQ(selectedIndex(*loaded, gemm(512, 2048, 64), hardware), 11);
     EXPECT_EQ(selectedIndex(*loaded, gemm(16000, 64, 64), hardware), 15);
     EXPECT_EQ(selectedIndex(*loaded, gemm(2048, 4000, 64), hardware), 14);
+}
+
+TEST(MessagePackWritingTest, BufferAddressingLimitCheckRoundTrips)
+{
+    // No committed library contains this predicate, so a load of one that
+    // does has never been exercised. The library codec under test is msgpack.
+    // YAML of the same predicate is round-tripped from Python.
+    auto master   = std::make_shared<Master>();
+    auto solution = makeSolution(7);
+    solution->problemPredicate
+        = std::make_shared<Predicates::Contraction::BufferAddressingLimitCheck>();
+    master->solutions[solution->index] = solution;
+    master->library                    = std::make_shared<SingleContractionLibrary>(solution);
+    master->version                    = "test";
+
+    auto reloaded = roundTrip(*master);
+    ASSERT_NE(reloaded, nullptr);
+
+    auto loaded = reloaded->solutions.at(7)->problemPredicate;
+    ASSERT_NE(loaded, nullptr);
+    EXPECT_EQ(loaded->type(), "BufferAddressingLimitCheck");
+    EXPECT_NE(
+        std::dynamic_pointer_cast<Predicates::Contraction::BufferAddressingLimitCheck>(loaded),
+        nullptr)
+        << describe(loaded);
 }
 
 TEST(MessagePackWritingTest, SolutionsRoundTripOnTheirOwn)

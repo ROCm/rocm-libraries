@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cmath>
+
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
@@ -69,8 +71,7 @@ public:
         std::atomic<bool> result(true);
         std::atomic<size_t> comparedCount(0);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
-            using hipdnn_data_sdk::types::fabs;
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             using hipdnn_data_sdk::types::isnan;
             using hipdnn_data_sdk::types::isinf;
             using hipdnn_data_sdk::types::signbit;
@@ -112,9 +113,12 @@ public:
                 return result.load(std::memory_order_relaxed);
             }
 
-            auto absDiff = fabs(static_cast<float>(implValue) - static_cast<float>(refValue));
-            auto threshold
-                = _absoluteTolerance + _relativeTolerance * fabs(static_cast<float>(refValue));
+            const auto refDouble = static_cast<double>(refValue);
+            const auto implDouble = static_cast<double>(implValue);
+            const double absDiff = std::fabs(implDouble - refDouble);
+            const double threshold
+                = static_cast<double>(_absoluteTolerance)
+                  + static_cast<double>(_relativeTolerance) * std::fabs(refDouble);
 
             if(absDiff > threshold)
             {
@@ -132,7 +136,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
@@ -176,7 +180,7 @@ public:
 
         std::atomic<bool> result(true);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             if(raggedLayout.has_value() && raggedLayout->isOutOfBlock(indices))
             {
                 return result.load(std::memory_order_relaxed);
@@ -200,11 +204,23 @@ public:
                 }
             }
 
-            T absDiff = static_cast<T>(hipdnn_data_sdk::types::abs(implValue - refValue));
-
             // Integer values must be equal
-            if(absDiff > 0)
+            if(refValue != implValue)
             {
+                const unsigned long long absDiff = [&]() -> unsigned long long {
+                    if constexpr(std::is_same_v<T, bool>)
+                    {
+                        return 1;
+                    }
+                    else
+                    {
+                        using U = std::make_unsigned_t<T>;
+                        const U high = static_cast<U>(refValue < implValue ? implValue : refValue);
+                        const U low = static_cast<U>(refValue < implValue ? refValue : implValue);
+                        return static_cast<U>(high - low);
+                    }
+                }();
+
                 // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR("Validation failed for integer values at indices "
                                      << StreamVec(indices) << ": reference value = " << refValue
@@ -216,7 +232,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
@@ -282,6 +298,9 @@ inline std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
     case hipdnn_flatbuffers_sdk::data_objects::DataType::INT32:
         rejectMatchingInfinitiesRequest(matchingInfinities);
         return std::make_unique<CpuIntReferenceValidation<int32_t>>();
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::BOOLEAN:
+        rejectMatchingInfinitiesRequest(matchingInfinities);
+        return std::make_unique<CpuIntReferenceValidation<bool>>();
     default:
         throw std::runtime_error("Unsupported data type for allClose validator");
     }

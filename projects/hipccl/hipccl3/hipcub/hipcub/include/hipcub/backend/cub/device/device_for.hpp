@@ -167,7 +167,7 @@ HIPCUB_RUNTIME_FUNCTION
     HIPCUB_RUNTIME_FUNCTION
     static hipError_t ForEachInExtents(void*   d_temp_storage,
                                        size_t& temp_storage_bytes,
-                                       const ::cuda::std::extents<IndexType, Extents...>& extents,
+                                       const _HIPCUB_STD::extents<IndexType, Extents...>& extents,
                                        OpT                                                op,
                                        hipStream_t stream = {})
     {
@@ -180,11 +180,38 @@ HIPCUB_RUNTIME_FUNCTION
 
     template<class IndexType, size_t... Extents, typename OpT>
     HIPCUB_RUNTIME_FUNCTION
-    static hipError_t ForEachInExtents(const ::cuda::std::extents<IndexType, Extents...>& extents,
+    static hipError_t ForEachInExtents(const _HIPCUB_STD::extents<IndexType, Extents...>& extents,
                                        OpT                                                op,
                                        hipStream_t stream = {})
     {
         return hipCUDAErrorTohipError(cub::DeviceFor::ForEachInExtents(extents, op, stream));
+    }
+
+    HIPCUB_TEMPLATE(class LayoutMapping, typename OpType)
+    HIPCUB_REQUIRES(_HIPCUB_STD::__is_cuda_std_layout_left_or_right_mapping_v<LayoutMapping>)
+    [[nodiscard]]
+    HIPCUB_RUNTIME_FUNCTION
+    static hipError_t
+        ForEachInLayout(const LayoutMapping& layout_mapping, OpType op, cudaStream_t stream = {})
+    {
+        return hipCUDAErrorTohipError(cub::DeviceFor::ForEachInLayout(layout_mapping, op, stream));
+    }
+
+    HIPCUB_TEMPLATE(class LayoutMapping, typename OpType)
+    HIPCUB_REQUIRES(_HIPCUB_STD::__is_cuda_std_layout_left_or_right_mapping_v<LayoutMapping>)
+    [[nodiscard]]
+    HIPCUB_RUNTIME_FUNCTION
+    static hipError_t ForEachInLayout(void*                d_temp_storage,
+                                      size_t&              temp_storage_bytes,
+                                      const LayoutMapping& layout_mapping,
+                                      OpType               op,
+                                      cudaStream_t         stream = {})
+    {
+        return hipCUDAErrorTohipError(cub::DeviceFor::ForEachInLayout(d_temp_storage,
+                                                                      temp_storage_bytes,
+                                                                      layout_mapping,
+                                                                      op,
+                                                                      stream));
     }
 };
 

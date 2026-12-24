@@ -40,6 +40,7 @@ from collections import Counter
 from functools import cache
 
 import pytest
+from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as lower
 
 from kernels.common._attention_bwd_body import BwdTileGeometry
@@ -68,7 +69,7 @@ from .test_attention_bwd_ir import _walk, q_loops, step_bodies
 
 ARCHS = ("gfx942", "gfx950", "gfx1151", "gfx1201")
 CDNA = ("gfx942", "gfx950")
-FLAVORS = ("llvm20", "llvm22", "llvm23")
+FLAVORS = LLVM_FLAVORS
 HEADS = (32, 64, 128)
 DTYPES = ("fp16", "bf16")
 MODES = ("direct", "atomic")
@@ -462,15 +463,12 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(row):
     from ._attention_bwd_resources import (
         compile_or_skip,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    # torch's bundled (production) comgr, pinned by path; torch not imported
-    pin_production_comgr()
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
     arch = row[0]
+    require_gate_tools(arch)  # before the kernel is built
     facts = attn_bwd_arch_facts(arch)
     g = resolved_of(*row).general_spec()
     art = compile_or_skip(
@@ -479,12 +477,6 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(row):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=g
     )
-    if not res.valid:
-        pytest.skip(
-            f"resource gate is valid on llvm22 with the production comgr only "
-            f"(flavor {res.flavor}, comgr {res.comgr})"
-        )
-    assert not res.failures, res.failures
-    assert not res.warnings, (res.warnings, res.resources.sgpr)
+    assert not gate_findings(res, __file__), res.record()
     plan_bytes = lds_plan(g, arch).total_bytes
     assert res.resources.lds_bytes <= plan_bytes, (res.resources.lds_bytes, plan_bytes)

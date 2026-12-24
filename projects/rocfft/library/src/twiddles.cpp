@@ -105,7 +105,8 @@ protected:
                             : radices_sum_prod.at(0);
     }
 
-    void GenerateTable(const std::vector<size_t>& radices, hipStream_t& stream, gpubuf& output)
+    void
+        GenerateTable(const std::vector<size_t>& radices, const hipStream_t& stream, gpubuf& output)
     {
         if(radices.size() > TWIDDLES_MAX_RADICES)
             throw std::runtime_error("maximum twiddle radices exceeded");
@@ -138,7 +139,7 @@ protected:
         }
     }
 
-    void GenerateTable(hipStream_t& stream, gpubuf& output)
+    void GenerateTable(const hipStream_t& stream, gpubuf& output)
     {
         auto length       = std::min(N, length_limit);
         auto total_length = attach_halfN ? length + half_N : length;
@@ -176,7 +177,7 @@ protected:
                                std::vector<size_t>&       radices_sum_prod,
                                size_t                     maxElem,
                                size_t                     minElem,
-                               hipStream_t&               stream,
+                               const hipStream_t&         stream,
                                T*                         output)
     {
         auto num_radices = radices.size();
@@ -205,7 +206,7 @@ protected:
             kargs, dim3(numBlocksX, numBlocksY), dim3(blockSize, blockSize), 0, deviceProp, stream);
     }
 
-    void launch_pp_twiddle_kernel(hipStream_t& stream, T* output, size_t N)
+    void launch_pp_twiddle_kernel(const hipStream_t& stream, T* output, size_t N)
     {
         auto blockSize = TWIDDLES_THREADS;
 
@@ -225,7 +226,7 @@ protected:
                              stream);
     }
 
-    void launch_half_N_kernel(hipStream_t& stream, T* output, size_t half_N, size_t N)
+    void launch_half_N_kernel(const hipStream_t& stream, T* output, size_t half_N, size_t N)
     {
         auto blockSize = TWIDDLES_THREADS;
 
@@ -256,7 +257,9 @@ public:
         half_N = attach_halfN ? (N + 1) / 2 : 0;
     }
 
-    void GenerateTwiddleTable(const std::vector<size_t>& radices, hipStream_t& stream, gpubuf& twts)
+    void GenerateTwiddleTable(const std::vector<size_t>& radices,
+                              const hipStream_t&         stream,
+                              gpubuf&                    twts)
     {
         auto use_radices = !radices.empty();
         use_radices ? GenerateTable(radices, stream, twts) : GenerateTable(stream, twts);
@@ -287,7 +290,7 @@ public:
 
     void GenerateTwiddleTable(const std::vector<size_t>& radices1,
                               const std::vector<size_t>& radices2,
-                              hipStream_t&               stream,
+                              const hipStream_t&         stream,
                               gpubuf&                    output)
     {
         // half-N section is appended only when attach_halfN1 is set
@@ -379,7 +382,7 @@ public:
         tableSize = X * Y;
     }
 
-    void GenerateTwiddleTable(hipStream_t& stream, gpubuf& output)
+    void GenerateTwiddleTable(const hipStream_t& stream, gpubuf& output)
     {
         auto table_bytes = tableSize * sizeof(T);
 
@@ -421,7 +424,7 @@ protected:
     const rocfft_precision precision;
     hipDeviceProp_t        deviceProp;
 
-    void launch_twiddle_kernel(hipStream_t& stream, T* output, size_t N)
+    void launch_twiddle_kernel(const hipStream_t& stream, T* output, size_t N)
     {
         auto blockSize = TWIDDLES_THREADS;
 
@@ -446,7 +449,7 @@ public:
     {
     }
 
-    void GenerateTwiddleTable(hipStream_t& stream, gpubuf& twts)
+    void GenerateTwiddleTable(const hipStream_t& stream, gpubuf& twts)
     {
         auto table_bytes = N * N * sizeof(T);
 

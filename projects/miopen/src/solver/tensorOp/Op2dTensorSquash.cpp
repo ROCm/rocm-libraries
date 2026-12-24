@@ -44,6 +44,9 @@ bool Op2dTensorSquash::IsApplicable([[maybe_unused]] const ExecutionContext& con
     const auto& bTensorDesc = problem.GetBTensorDesc();
     const auto& cTensorDesc = problem.GetCTensorDesc();
 
+    if(cTensorDesc.GetType() == miopenBFloat16)
+        return false; // Op2dTensorSquash does not support BF16.
+
     const auto& alens = aTensorDesc.GetLengths();
     const auto& blens = bTensorDesc.GetLengths();
     const auto& clens = cTensorDesc.GetLengths();

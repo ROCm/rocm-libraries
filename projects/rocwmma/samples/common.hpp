@@ -120,6 +120,7 @@ bool isGfx12()
     return ((deviceName.find("gfx1200") != std::string::npos)
             || (deviceName.find("gfx1201") != std::string::npos)
             || (deviceName.find("gfx1250") != std::string::npos)
+            || (deviceName.find("gfx1251") != std::string::npos)
             );
     // clang-format on
 }
@@ -139,6 +140,7 @@ bool isF64Supported()
     return ((deviceName.find("gfx90a") != std::string::npos)
             || (deviceName.find("gfx942") != std::string::npos)
             || (deviceName.find("gfx950") != std::string::npos)
+            || (deviceName.find("gfx1251") != std::string::npos)
             );
     // clang-format on
 }
@@ -156,6 +158,7 @@ bool isF32Supported()
     // clang-format off
     return isGfx9()
            || (deviceName.find("gfx1250") != std::string::npos)
+           || (deviceName.find("gfx1251") != std::string::npos)
            ;
     // clang-format on
 }
@@ -255,7 +258,7 @@ __host__ static inline void fillRand(DataT* mat, uint32_t m, uint32_t n)
             // Assign random integer values within 0-64, alternating
             // sign if the value is a multiple of 3
             auto value     = (rando + j) % 5u;
-            mat[i * n + j] = ((value % 3u == 0u) && std::is_signed<DataT>::value)
+            mat[i * n + j] = ((value % 3u == 0u) && rocwmma::is_signed<DataT>::value)
                                  ? -static_cast<DataT>(value)
                                  : static_cast<DataT>(value);
         }

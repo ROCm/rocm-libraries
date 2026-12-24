@@ -36,33 +36,32 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 
 #  include <thrust/system/cuda/config.h>
 
 #  include <cub/device/dispatch/dispatch_scan_by_key.cuh>
 #  include <cub/util_type.cuh>
 
-#  include <thrust/detail/mpl/math.h>
 #  include <thrust/detail/temporary_array.h>
-#  include <thrust/distance.h>
 #  include <thrust/functional.h>
 #  include <thrust/iterator/iterator_traits.h>
 #  include <thrust/system/cuda/detail/cdp_dispatch.h>
 #  include <thrust/system/cuda/detail/dispatch.h>
-#  include <thrust/system/cuda/detail/par_to_seq.h>
+#  include <thrust/system/cuda/detail/execution_policy.h>
 #  include <thrust/system/cuda/detail/util.h>
 #  include <thrust/type_traits/is_contiguous_iterator.h>
 #  include <thrust/type_traits/unwrap_contiguous_iterator.h>
 
-#  include <cstdint>
+#  include <cuda/std/__functional/operations.h>
+#  include <cuda/std/__iterator/distance.h>
+#  include <cuda/std/cstdint>
 
 THRUST_NAMESPACE_BEGIN
 namespace cuda_cub
 {
 namespace detail
 {
-
 _CCCL_EXEC_CHECK_DISABLE
 template <typename Derived,
           typename KeysInIt,
@@ -279,7 +278,6 @@ _CCCL_HOST_DEVICE ValuesOutIt exclusive_scan_by_key_n(
 
   return result + num_items;
 }
-
 } // namespace detail
 
 //-------------------------
@@ -304,7 +302,7 @@ ValOutputIt _CCCL_HOST_DEVICE inclusive_scan_by_key(
   ValOutputIt ret = value_result;
   THRUST_CDP_DISPATCH(
     (ret = thrust::cuda_cub::detail::inclusive_scan_by_key_n(
-       policy, key_first, value_first, value_result, thrust::distance(key_first, key_last), binary_pred, scan_op);),
+       policy, key_first, value_first, value_result, _THRUST_STD::distance(key_first, key_last), binary_pred, scan_op);),
     (ret = thrust::inclusive_scan_by_key(
        cvt_to_seq(derived_cast(policy)), key_first, key_last, value_first, value_result, binary_pred, scan_op);));
 
@@ -321,7 +319,7 @@ ValOutputIt _CCCL_HOST_DEVICE inclusive_scan_by_key(
   BinaryPred binary_pred)
 {
   return cuda_cub::inclusive_scan_by_key(
-    policy, key_first, key_last, value_first, value_result, binary_pred, thrust::plus<>());
+    policy, key_first, key_last, value_first, value_result, binary_pred, _THRUST_STD::plus<>());
 }
 
 template <class Derived, class KeyInputIt, class ValInputIt, class ValOutputIt>
@@ -332,7 +330,8 @@ ValOutputIt _CCCL_HOST_DEVICE inclusive_scan_by_key(
   ValInputIt value_first,
   ValOutputIt value_result)
 {
-  return cuda_cub::inclusive_scan_by_key(policy, key_first, key_last, value_first, value_result, thrust::equal_to<>());
+  return cuda_cub::inclusive_scan_by_key(
+    policy, key_first, key_last, value_first, value_result, _THRUST_STD::equal_to<>());
 }
 
 //---------------------------
@@ -354,7 +353,14 @@ ValOutputIt _CCCL_HOST_DEVICE exclusive_scan_by_key(
   ValOutputIt ret = value_result;
   THRUST_CDP_DISPATCH(
     (ret = thrust::cuda_cub::detail::exclusive_scan_by_key_n(
-       policy, key_first, value_first, value_result, thrust::distance(key_first, key_last), init, binary_pred, scan_op);),
+       policy,
+       key_first,
+       value_first,
+       value_result,
+       _THRUST_STD::distance(key_first, key_last),
+       init,
+       binary_pred,
+       scan_op);),
     (ret = thrust::exclusive_scan_by_key(
        cvt_to_seq(derived_cast(policy)), key_first, key_last, value_first, value_result, init, binary_pred, scan_op);));
   return ret;
@@ -371,7 +377,7 @@ ValOutputIt _CCCL_HOST_DEVICE exclusive_scan_by_key(
   BinaryPred binary_pred)
 {
   return cuda_cub::exclusive_scan_by_key(
-    policy, key_first, key_last, value_first, value_result, init, binary_pred, thrust::plus<>());
+    policy, key_first, key_last, value_first, value_result, init, binary_pred, _THRUST_STD::plus<>());
 }
 
 template <class Derived, class KeyInputIt, class ValInputIt, class ValOutputIt, class Init>
@@ -384,7 +390,7 @@ ValOutputIt _CCCL_HOST_DEVICE exclusive_scan_by_key(
   Init init)
 {
   return cuda_cub::exclusive_scan_by_key(
-    policy, key_first, key_last, value_first, value_result, init, thrust::equal_to<>());
+    policy, key_first, key_last, value_first, value_result, init, _THRUST_STD::equal_to<>());
 }
 
 template <class Derived, class KeyInputIt, class ValInputIt, class ValOutputIt>
@@ -398,7 +404,6 @@ ValOutputIt _CCCL_HOST_DEVICE exclusive_scan_by_key(
   using value_type = thrust::detail::it_value_t<ValInputIt>;
   return cuda_cub::exclusive_scan_by_key(policy, key_first, key_last, value_first, value_result, value_type{});
 }
-
 } // namespace cuda_cub
 THRUST_NAMESPACE_END
 

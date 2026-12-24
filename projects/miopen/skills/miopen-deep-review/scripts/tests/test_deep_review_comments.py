@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the miopen-deep-review skill's comments.py (hunk anchoring)."""
 
+import hashlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -82,8 +84,8 @@ def finding(prov, tier, where, actual, kind="defect"):
 ROW = "| {id} | {t} -> {t} | {kind} | {status} |  | {claim} | {where} | e | 1 |  |  |"
 
 
-def build(tmp_path, repo, specs):
-    """specs: (final ID, tier, where, actual, status, kind) rows."""
+def build(tmp_path, repo, specs, questions=()):
+    """Build evidence with finding specs and `(ID, question, options, recommendation)` rows."""
     path, base, head = repo
     ev = tmp_path / "ev"
     (ev / "r1" / "lanes").mkdir(parents=True)
@@ -105,9 +107,26 @@ def build(tmp_path, repo, specs):
                 where=where,
             )
         )
-    cols = "| ID | Tier | Kind | Status | Verdict | Claim | Where | Evidence | Round opened | Round closed | known-open-item |"
+    finding_cols = "| ID | Tier | Kind | Status | Verdict | Claim | Where | Evidence | Round opened | Round closed | known-open-item |"
+    question_cols = "| ID | Question | Options | Recommendation |"
+    question_rows = "\n".join(
+        f"| {qid} | {question} | {options} | {recommendation} |"
+        for qid, question, options, recommendation in questions
+    )
     (ev / "LEDGER.md").write_text(
-        "## Findings\n\n" + cols + "\n" + "|---|" * 11 + "\n" + "\n".join(rows) + "\n"
+        "## Findings\n\n"
+        + finding_cols
+        + "\n"
+        + "|---|" * 11
+        + "\n"
+        + "\n".join(rows)
+        + "\n\n## Open questions\n\n"
+        + question_cols
+        + "\n"
+        + "|---|" * 4
+        + "\n"
+        + question_rows
+        + "\n"
     )
     (ev / "r1" / "ID-MAP.md").write_text(
         "## ID-MAP\n\n| Lane / provisional | Final ID | SUPERSEDED-BY |\n|---|---|---|\n"
@@ -245,6 +264,140 @@ def test_open_and_unverified_blocking_findings_are_drafted_suggestions_one_per_f
         "(CORR-5):",
     ]
     assert "rename it." in items[0] and "rename that too." in items[1]
+
+
+def test_universe_exports_final_tiers_and_carried_fixes_without_pin(
+    comments, repo, tmp_path, capsys
+):
+    ev = build(
+        tmp_path,
+        repo,
+        [
+            (
+                "CORR-1",
+                "SUGGESTION",
+                "$HEAD:a.txt:5",
+                "narrowed.",
+                "UNVERIFIED",
+                "defect",
+            ),
+            ("CORR-2", "FUTURE WORK", "a.txt:2", "later.", "OPEN", "process"),
+            ("CORR-3", "IMPORTANT", "a.txt:2", "downgraded.", "UNVERIFIED", "defect"),
+            ("CORR-4", "BLOCKING", "a.txt:5", "not posted.", "REFUTED", "defect"),
+            (
+                "CORR-5",
+                "IMPORTANT",
+                "a.txt:2",
+                "replaced.",
+                "SUPERSEDED-BY:CORR-1",
+                "defect",
+            ),
+        ],
+    )
+    path = ev / "LEDGER.md"
+    original = (
+        path.read_text()
+        .replace("SUGGESTION -> SUGGESTION", "SUGGESTION -> IMPORTANT")
+        .replace("IMPORTANT -> IMPORTANT", "IMPORTANT -> SUGGESTION")
+    )
+    path.write_text(original)
+    (ev / "r1" / "PIN.md").unlink()
+    (ev / "r2").mkdir()  # no PIN.md or ID-MAP.md in a published round
+    map_path = ev / "r1" / "ID-MAP.md"
+    map_path.write_text(
+        map_path.read_text().replace("| CORR1/CORR1-p2 | CORR-2 |  |\n", "")
+    )
+
+    assert comments.main(["universe", str(ev), "2"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [r["id"] for r in result] == ["CORR-1", "CORR-2"]
+    assert result[0] == {
+        "id": "CORR-1",
+        "tier": "IMPORTANT",
+        "kind": "defect",
+        "status": "UNVERIFIED",
+        "where": "$HEAD:a.txt:5",
+        "claim": "narrowed.",
+        "evidence": "e",
+        "fix": "smallest fix",
+        "lane": "CORR",
+    }
+    assert result[1]["fix"] == ""
+    assert not list((ev / "r2").iterdir())
+    assert path.read_text() == original
+
+
+def test_open_questions_are_drafted_and_exported_for_comment_handoff(
+    comments, repo, tmp_path, capsys
+):
+    ev = build(
+        tmp_path,
+        repo,
+        [],
+        questions=[
+            (
+                "Q1",
+                "Keep QuickNhwc/GPU_Conv in quick?",
+                "move to standard, accept in quick",
+                "move to standard because it compiles a kernel",
+            )
+        ],
+    )
+
+    out = draft(comments, ev)
+    assert "**Decision needed**" in out
+    assert (
+        "- QUESTION-1: Keep QuickNhwc/GPU_Conv in quick? "
+        "Options: move to standard, accept in quick. "
+        "Recommendation: move to standard because it compiles a kernel."
+    ) in out
+    capsys.readouterr()
+
+    assert comments.main(["universe", str(ev), "1"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == [
+        {
+            "id": "QUESTION-1",
+            "tier": "",
+            "kind": "decision",
+            "status": "OPEN",
+            "where": "",
+            "claim": "Keep QuickNhwc/GPU_Conv in quick?",
+            "evidence": "",
+            "fix": (
+                "Options: move to standard, accept in quick. "
+                "Recommendation: move to standard because it compiles a kernel."
+            ),
+            "lane": "QUESTION",
+        }
+    ]
+
+
+def test_universe_rejects_older_round_after_ledger_advances(
+    comments, repo, tmp_path, capsys
+):
+    ev = build(
+        tmp_path,
+        repo,
+        [("CORR-1", "BLOCKING", "a.txt:5", "old claim.", "OPEN", "defect")],
+    )
+    (ev / "r9").mkdir()
+    assert comments.main(["universe", str(ev), "9"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["claim"] == "old claim."
+
+    (ev / "r10").mkdir()  # Published without PIN.md or ID-MAP.md.
+    path = ev / "LEDGER.md"
+    path.write_text(path.read_text().replace("old claim.", "current claim."))
+
+    assert comments.main(["universe", str(ev), "9"]) == 1
+    stale = capsys.readouterr()
+    assert stale.out == ""
+    assert "r9 is not the latest round; use r10" in stale.err
+
+    assert comments.main(["universe", str(ev), "10"]) == 0
+    current = capsys.readouterr()
+    assert current.err == ""
+    assert json.loads(current.out)[0]["claim"] == "current claim."
 
 
 def test_draft_needs_the_rounds_id_map(comments, repo, tmp_path, capsys):
@@ -442,3 +595,42 @@ def test_general_removed_content_item_has_one_removed_anchor(comments, repo, tmp
     )
     general = draft(comments, ev).split("## General")[1]
     assert "- a.txt:8 (removed) (CORR-1," in general and "a.txt:2" not in general
+
+
+def test_draft_appends_hybrid_github_links_in_pr_mode_only(comments, repo, tmp_path):
+    _, _, head = repo
+    repo_url = "https://github.com/example/repo"
+    pr_url = f"{repo_url}/pull/42"
+    rows = [
+        ("CORR-1", "BLOCKING", "a.txt:5", "In-hunk bug.", "OPEN", "defect"),
+        ("CORR-2", "IMPORTANT", "a.txt:2", "Out-of-hunk bug.", "OPEN", "defect"),
+        ("CORR-3", "SUGGESTION", "./a.txt:5", "In-hunk suggestion.", "OPEN", "defect"),
+        ("CORR-4", "FUTURE WORK", "a.txt:1", "Out-of-hunk future.", "OPEN", "defect"),
+        ("CORR-5", "IMPORTANT", "$BASE:a.txt:8", "Removed line bug.", "OPEN", "defect"),
+    ]
+    ev_pr = build(tmp_path / "pr", repo, rows)
+    pin_pr = ev_pr / "r1" / "PIN.md"
+    pin_pr.write_text(f"Change: {pr_url}/files\n" + pin_pr.read_text())
+    out_pr = draft(comments, ev_pr)
+    digest = hashlib.sha256(b"a.txt").hexdigest()
+    assert f"### a.txt:5 ([diff]({pr_url}/files#diff-{digest}R5))" in out_pr
+    assert f"- a.txt:2 ([file]({repo_url}/blob/{head}/a.txt#L2))" in out_pr
+    assert f"- ./a.txt:5 ([diff]({pr_url}/files#diff-{digest}R5))" in out_pr
+    assert f"- a.txt:1 ([file]({repo_url}/blob/{head}/a.txt#L1))" in out_pr
+    assert "- a.txt:8 (removed) (CORR-5," in out_pr
+
+    ev_local = build(tmp_path / "local", repo, rows)
+    pin_local = ev_local / "r1" / "PIN.md"
+    pin_local.write_text("Change: branch:users/dev/feat\n" + pin_local.read_text())
+    out_local = draft(comments, ev_local)
+    assert "https://github.com/" not in out_local
+    assert "([diff]" not in out_local and "([file]" not in out_local
+
+
+def test_pr_anchor_link_edge_cases(comments):
+    pr_url = "https://github.com/example/repo/pull/42"
+    assert comments.pr_anchor_link(pr_url, "", "a.txt", 2, False) == ""
+    assert (
+        comments.pr_anchor_link(pr_url, "deadbeef", "./dir/a#1.txt", 7, False)
+        == " ([file](https://github.com/example/repo/blob/deadbeef/dir/a%231.txt#L7))"
+    )

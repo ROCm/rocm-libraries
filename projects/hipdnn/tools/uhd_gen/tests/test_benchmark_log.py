@@ -452,6 +452,8 @@ class TestCli:
         # uhd_gen's command line imports its training stack; benchmark_log alone does not.
         pytest.importorskip("numpy")
         pytest.importorskip("pandas")
+        pytest.importorskip("lightgbm")
+        pytest.importorskip("flatbuffers")
         from uhd_gen.__main__ import main as uhd_gen_main
 
         log = _write_log(tmp_path / "sweep.log", [_ok("g", "k1", 0.02)])

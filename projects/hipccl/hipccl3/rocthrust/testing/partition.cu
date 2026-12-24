@@ -16,7 +16,6 @@
  */
 
 #include <thrust/count.h>
-#include <thrust/detail/libcxx_wrapper/std/__functional/identity.h>
 #include <thrust/iterator/discard_iterator.h>
 #include <thrust/iterator/retag.h>
 #include <thrust/iterator/zip_iterator.h>
@@ -97,7 +96,7 @@ void TestPartitionCopySimple()
   Vector true_results(2);
   Vector false_results(3);
 
-  thrust::pair<typename Vector::iterator, typename Vector::iterator> ends =
+  _THRUST_STD::pair<typename Vector::iterator, typename Vector::iterator> ends =
     thrust::partition_copy(data.begin(), data.end(), true_results.begin(), false_results.begin(), is_even<T>());
 
   Vector true_ref(2, 2);
@@ -123,7 +122,7 @@ void TestPartitionCopyStencilSimple()
   Vector true_results(2);
   Vector false_results(3);
 
-  thrust::pair<typename Vector::iterator, typename Vector::iterator> ends = thrust::partition_copy(
+  _THRUST_STD::pair<typename Vector::iterator, typename Vector::iterator> ends = thrust::partition_copy(
     data.begin(), data.end(), stencil.begin(), true_results.begin(), false_results.begin(), is_even<T>());
 
   Vector true_ref(2, 1);
@@ -163,7 +162,7 @@ void TestStablePartitionStencilSimple()
 
   Vector stencil{0, 1, 0, 0, 1};
 
-  Iterator iter = thrust::stable_partition(data.begin(), data.end(), stencil.begin(), ::internal::identity{});
+  Iterator iter = thrust::stable_partition(data.begin(), data.end(), stencil.begin(), _THRUST_STD::identity{});
 
   Vector ref{2, 2, 1, 1, 3};
 
@@ -182,7 +181,7 @@ void TestStablePartitionCopySimple()
   Vector true_results(2);
   Vector false_results(3);
 
-  thrust::pair<typename Vector::iterator, typename Vector::iterator> ends =
+  _THRUST_STD::pair<typename Vector::iterator, typename Vector::iterator> ends =
     thrust::stable_partition_copy(data.begin(), data.end(), true_results.begin(), false_results.begin(), is_even<T>());
 
   Vector true_ref(2, 2);
@@ -205,8 +204,8 @@ void TestStablePartitionCopyStencilSimple()
   Vector true_results(2);
   Vector false_results(3);
 
-  thrust::pair<typename Vector::iterator, typename Vector::iterator> ends = thrust::stable_partition_copy(
-    data.begin(), data.end(), stencil.begin(), true_results.begin(), false_results.begin(), ::internal::identity{});
+  _THRUST_STD::pair<typename Vector::iterator, typename Vector::iterator> ends = thrust::stable_partition_copy(
+    data.begin(), data.end(), stencil.begin(), true_results.begin(), false_results.begin(), _THRUST_STD::identity{});
 
   Vector true_ref(2, 2);
 
@@ -298,11 +297,11 @@ struct TestPartitionCopy
     thrust::device_vector<T> d_true_results(n_true, 0);
     thrust::device_vector<T> d_false_results(n_false, 0);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
       thrust::partition_copy(
         h_data.begin(), h_data.end(), h_true_results.begin(), h_false_results.begin(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
       thrust::partition_copy(
         d_data.begin(), d_data.end(), d_true_results.begin(), d_false_results.begin(), is_even<T>());
 
@@ -343,11 +342,11 @@ struct TestPartitionCopyStencil
     thrust::device_vector<T> d_true_results(n_true, 0);
     thrust::device_vector<T> d_false_results(n_false, 0);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
       thrust::partition_copy(
         h_data.begin(), h_data.end(), h_stencil.begin(), h_true_results.begin(), h_false_results.begin(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
       thrust::partition_copy(
         d_data.begin(), d_data.end(), d_stencil.begin(), d_true_results.begin(), d_false_results.begin(), is_even<T>());
 
@@ -388,11 +387,11 @@ struct TestStablePartitionCopyStencil
     thrust::device_vector<T> d_true_results(n_true, 0);
     thrust::device_vector<T> d_false_results(n_false, 0);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
       thrust::stable_partition_copy(
         h_data.begin(), h_data.end(), h_stencil.begin(), h_true_results.begin(), h_false_results.begin(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
       thrust::stable_partition_copy(
         d_data.begin(), d_data.end(), d_stencil.begin(), d_true_results.begin(), d_false_results.begin(), is_even<T>());
 
@@ -426,14 +425,14 @@ struct TestPartitionCopyToDiscardIterator
     std::ptrdiff_t n_false = n - n_true;
 
     // mask both ranges
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::partition_copy(
       h_data.begin(), h_data.end(), thrust::make_discard_iterator(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::partition_copy(
       d_data.begin(), d_data.end(), thrust::make_discard_iterator(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL_QUIET(reference1, h_result1);
     ASSERT_EQUAL_QUIET(reference1, d_result1);
@@ -442,19 +441,19 @@ struct TestPartitionCopyToDiscardIterator
     thrust::host_vector<T> h_trues(n_true);
     thrust::device_vector<T> d_trues(n_true);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
       thrust::partition_copy(
         h_data.begin(), h_data.end(), h_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
       thrust::partition_copy(
         d_data.begin(), d_data.end(), d_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
-      thrust::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
+      _THRUST_STD::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
-      thrust::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
+      _THRUST_STD::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL(h_trues, d_trues);
     ASSERT_EQUAL_QUIET(h_reference2, h_result2);
@@ -464,19 +463,19 @@ struct TestPartitionCopyToDiscardIterator
     thrust::host_vector<T> h_falses(n_false);
     thrust::device_vector<T> d_falses(n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
       thrust::partition_copy(
         h_data.begin(), h_data.end(), thrust::make_discard_iterator(), h_falses.begin(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
       thrust::partition_copy(
         d_data.begin(), d_data.end(), thrust::make_discard_iterator(), d_falses.begin(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
 
     ASSERT_EQUAL(h_falses, d_falses);
     ASSERT_EQUAL_QUIET(h_reference3, h_result3);
@@ -500,7 +499,7 @@ struct TestPartitionCopyStencilToDiscardIterator
     std::ptrdiff_t n_false = n - n_true;
 
     // mask both ranges
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::partition_copy(
       h_data.begin(),
       h_data.end(),
       h_stencil.begin(),
@@ -508,7 +507,7 @@ struct TestPartitionCopyStencilToDiscardIterator
       thrust::make_discard_iterator(),
       is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::partition_copy(
       d_data.begin(),
       d_data.end(),
       d_stencil.begin(),
@@ -516,8 +515,8 @@ struct TestPartitionCopyStencilToDiscardIterator
       thrust::make_discard_iterator(),
       is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL_QUIET(reference1, h_result1);
     ASSERT_EQUAL_QUIET(reference1, d_result1);
@@ -526,19 +525,19 @@ struct TestPartitionCopyStencilToDiscardIterator
     thrust::host_vector<T> h_trues(n_true);
     thrust::device_vector<T> d_trues(n_true);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
       thrust::partition_copy(
         h_data.begin(), h_data.end(), h_stencil.begin(), h_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
       thrust::partition_copy(
         d_data.begin(), d_data.end(), d_stencil.begin(), d_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
-      thrust::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
+      _THRUST_STD::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
-      thrust::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
+      _THRUST_STD::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL(h_trues, d_trues);
     ASSERT_EQUAL_QUIET(h_reference2, h_result2);
@@ -548,7 +547,7 @@ struct TestPartitionCopyStencilToDiscardIterator
     thrust::host_vector<T> h_falses(n_false);
     thrust::device_vector<T> d_falses(n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
       thrust::partition_copy(
         h_data.begin(),
         h_data.end(),
@@ -557,7 +556,7 @@ struct TestPartitionCopyStencilToDiscardIterator
         h_falses.begin(),
         is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
       thrust::partition_copy(
         d_data.begin(),
         d_data.end(),
@@ -566,11 +565,11 @@ struct TestPartitionCopyStencilToDiscardIterator
         d_falses.begin(),
         is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
 
     ASSERT_EQUAL(h_falses, d_falses);
     ASSERT_EQUAL_QUIET(h_reference3, h_result3);
@@ -650,11 +649,11 @@ struct TestStablePartitionCopy
     thrust::device_vector<T> d_true_results(n_true, 0);
     thrust::device_vector<T> d_false_results(n_false, 0);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, typename thrust::host_vector<T>::iterator> h_ends =
       thrust::stable_partition_copy(
         h_data.begin(), h_data.end(), h_true_results.begin(), h_false_results.begin(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, typename thrust::device_vector<T>::iterator> d_ends =
       thrust::stable_partition_copy(
         d_data.begin(), d_data.end(), d_true_results.begin(), d_false_results.begin(), is_even<T>());
 
@@ -684,14 +683,14 @@ struct TestStablePartitionCopyToDiscardIterator
     std::ptrdiff_t n_false = n - n_true;
 
     // mask both ranges
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::stable_partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::stable_partition_copy(
       h_data.begin(), h_data.end(), thrust::make_discard_iterator(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::stable_partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::stable_partition_copy(
       d_data.begin(), d_data.end(), thrust::make_discard_iterator(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL_QUIET(reference1, h_result1);
     ASSERT_EQUAL_QUIET(reference1, d_result1);
@@ -700,19 +699,19 @@ struct TestStablePartitionCopyToDiscardIterator
     thrust::host_vector<T> h_trues(n_true);
     thrust::device_vector<T> d_trues(n_true);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
       thrust::stable_partition_copy(
         h_data.begin(), h_data.end(), h_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
       thrust::stable_partition_copy(
         d_data.begin(), d_data.end(), d_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
-      thrust::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
+      _THRUST_STD::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
-      thrust::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
+      _THRUST_STD::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL(h_trues, d_trues);
     ASSERT_EQUAL_QUIET(h_reference2, h_result2);
@@ -722,19 +721,19 @@ struct TestStablePartitionCopyToDiscardIterator
     thrust::host_vector<T> h_falses(n_false);
     thrust::device_vector<T> d_falses(n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
       thrust::stable_partition_copy(
         h_data.begin(), h_data.end(), thrust::make_discard_iterator(), h_falses.begin(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
       thrust::stable_partition_copy(
         d_data.begin(), d_data.end(), thrust::make_discard_iterator(), d_falses.begin(), is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
 
     ASSERT_EQUAL(h_falses, d_falses);
     ASSERT_EQUAL_QUIET(h_reference3, h_result3);
@@ -759,7 +758,7 @@ struct TestStablePartitionCopyStencilToDiscardIterator
     std::ptrdiff_t n_false = n - n_true;
 
     // mask both ranges
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::stable_partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> h_result1 = thrust::stable_partition_copy(
       h_data.begin(),
       h_data.end(),
       h_stencil.begin(),
@@ -767,7 +766,7 @@ struct TestStablePartitionCopyStencilToDiscardIterator
       thrust::make_discard_iterator(),
       is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::stable_partition_copy(
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> d_result1 = thrust::stable_partition_copy(
       d_data.begin(),
       d_data.end(),
       d_stencil.begin(),
@@ -775,8 +774,8 @@ struct TestStablePartitionCopyStencilToDiscardIterator
       thrust::make_discard_iterator(),
       is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>> reference1 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL_QUIET(reference1, h_result1);
     ASSERT_EQUAL_QUIET(reference1, d_result1);
@@ -785,19 +784,19 @@ struct TestStablePartitionCopyStencilToDiscardIterator
     thrust::host_vector<T> h_trues(n_true);
     thrust::device_vector<T> d_trues(n_true);
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_result2 =
       thrust::stable_partition_copy(
         h_data.begin(), h_data.end(), h_stencil.begin(), h_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_result2 =
       thrust::stable_partition_copy(
         d_data.begin(), d_data.end(), d_stencil.begin(), d_trues.begin(), thrust::make_discard_iterator(), is_even<T>());
 
-    thrust::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
-      thrust::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::host_vector<T>::iterator, thrust::discard_iterator<>> h_reference2 =
+      _THRUST_STD::make_pair(h_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
-    thrust::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
-      thrust::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
+    _THRUST_STD::pair<typename thrust::device_vector<T>::iterator, thrust::discard_iterator<>> d_reference2 =
+      _THRUST_STD::make_pair(d_trues.begin() + n_true, thrust::make_discard_iterator(n_false));
 
     ASSERT_EQUAL(h_trues, d_trues);
     ASSERT_EQUAL_QUIET(h_reference2, h_result2);
@@ -807,7 +806,7 @@ struct TestStablePartitionCopyStencilToDiscardIterator
     thrust::host_vector<T> h_falses(n_false);
     thrust::device_vector<T> d_falses(n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_result3 =
       thrust::stable_partition_copy(
         h_data.begin(),
         h_data.end(),
@@ -816,7 +815,7 @@ struct TestStablePartitionCopyStencilToDiscardIterator
         h_falses.begin(),
         is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_result3 =
       thrust::stable_partition_copy(
         d_data.begin(),
         d_data.end(),
@@ -825,11 +824,11 @@ struct TestStablePartitionCopyStencilToDiscardIterator
         d_falses.begin(),
         is_even<T>());
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::host_vector<T>::iterator> h_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), h_falses.begin() + n_false);
 
-    thrust::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
-      thrust::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
+    _THRUST_STD::pair<thrust::discard_iterator<>, typename thrust::device_vector<T>::iterator> d_reference3 =
+      _THRUST_STD::make_pair(thrust::make_discard_iterator(n_true), d_falses.begin() + n_false);
 
     ASSERT_EQUAL(h_falses, d_falses);
     ASSERT_EQUAL_QUIET(h_reference3, h_result3);
@@ -858,8 +857,8 @@ void TestPartitionZipIterator()
   using IteratorTuple = thrust::tuple<Iterator, Iterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator begin = thrust::make_zip_iterator(thrust::make_tuple(data1.begin(), data2.begin()));
-  ZipIterator end   = thrust::make_zip_iterator(thrust::make_tuple(data1.end(), data2.end()));
+  ZipIterator begin = thrust::make_zip_iterator(data1.begin(), data2.begin());
+  ZipIterator end   = thrust::make_zip_iterator(data1.end(), data2.end());
 
   ZipIterator iter = thrust::partition(begin, end, is_ordered());
 
@@ -884,7 +883,7 @@ void TestPartitionStencilZipIterator()
   using IteratorTuple = thrust::tuple<Iterator, Iterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator stencil_begin = thrust::make_zip_iterator(thrust::make_tuple(stencil1.begin(), stencil2.begin()));
+  ZipIterator stencil_begin = thrust::make_zip_iterator(stencil1.begin(), stencil2.begin());
 
   Iterator iter = thrust::partition(data.begin(), data.end(), stencil_begin, is_ordered());
 
@@ -905,8 +904,8 @@ void TestStablePartitionZipIterator()
   using IteratorTuple = thrust::tuple<Iterator, Iterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator begin = thrust::make_zip_iterator(thrust::make_tuple(data1.begin(), data2.begin()));
-  ZipIterator end   = thrust::make_zip_iterator(thrust::make_tuple(data1.end(), data2.end()));
+  ZipIterator begin = thrust::make_zip_iterator(data1.begin(), data2.begin());
+  ZipIterator end   = thrust::make_zip_iterator(data1.end(), data2.end());
 
   ZipIterator iter = thrust::stable_partition(begin, end, is_ordered());
 
@@ -931,7 +930,7 @@ void TestStablePartitionStencilZipIterator()
   using IteratorTuple = thrust::tuple<Iterator, Iterator>;
   using ZipIterator   = thrust::zip_iterator<IteratorTuple>;
 
-  ZipIterator stencil_begin = thrust::make_zip_iterator(thrust::make_tuple(stencil1.begin(), stencil2.begin()));
+  ZipIterator stencil_begin = thrust::make_zip_iterator(stencil1.begin(), stencil2.begin());
 
   Iterator mid = thrust::stable_partition(data.begin(), data.end(), stencil_begin, is_ordered());
 
@@ -1014,11 +1013,11 @@ void TestPartitionStencilDispatchImplicit()
 DECLARE_UNITTEST(TestPartitionStencilDispatchImplicit);
 
 template <typename InputIterator, typename OutputIterator1, typename OutputIterator2, typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> partition_copy(
   my_system& system, InputIterator, InputIterator, OutputIterator1 out_true, OutputIterator2 out_false, Predicate)
 {
   system.validate_dispatch();
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestPartitionCopyDispatchExplicit()
@@ -1037,7 +1036,7 @@ template <typename InputIterator1,
           typename OutputIterator1,
           typename OutputIterator2,
           typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> partition_copy(
   my_system& system,
   InputIterator1,
   InputIterator1,
@@ -1047,7 +1046,7 @@ thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
   Predicate)
 {
   system.validate_dispatch();
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestPartitionCopyStencilDispatchExplicit()
@@ -1062,11 +1061,11 @@ void TestPartitionCopyStencilDispatchExplicit()
 DECLARE_UNITTEST(TestPartitionCopyStencilDispatchExplicit);
 
 template <typename InputIterator, typename OutputIterator1, typename OutputIterator2, typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> partition_copy(
   my_tag, InputIterator first, InputIterator, OutputIterator1 out_true, OutputIterator2 out_false, Predicate)
 {
   *first = 13;
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestPartitionCopyDispatchImplicit()
@@ -1089,7 +1088,7 @@ template <typename InputIterator1,
           typename OutputIterator1,
           typename OutputIterator2,
           typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> partition_copy(
   my_tag,
   InputIterator1 first,
   InputIterator1,
@@ -1099,7 +1098,7 @@ thrust::pair<OutputIterator1, OutputIterator2> partition_copy(
   Predicate)
 {
   *first = 13;
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestPartitionCopyStencilDispatchImplicit()
@@ -1190,11 +1189,11 @@ void TestStablePartitionStencilDispatchImplicit()
 DECLARE_UNITTEST(TestStablePartitionStencilDispatchImplicit);
 
 template <typename InputIterator, typename OutputIterator1, typename OutputIterator2, typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   my_system& system, InputIterator, InputIterator, OutputIterator1 out_true, OutputIterator2 out_false, Predicate)
 {
   system.validate_dispatch();
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestStablePartitionCopyDispatchExplicit()
@@ -1213,7 +1212,7 @@ template <typename InputIterator1,
           typename OutputIterator1,
           typename OutputIterator2,
           typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   my_system& system,
   InputIterator1,
   InputIterator1,
@@ -1223,7 +1222,7 @@ thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   Predicate)
 {
   system.validate_dispatch();
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestStablePartitionCopyStencilDispatchExplicit()
@@ -1238,11 +1237,11 @@ void TestStablePartitionCopyStencilDispatchExplicit()
 DECLARE_UNITTEST(TestStablePartitionCopyStencilDispatchExplicit);
 
 template <typename InputIterator, typename OutputIterator1, typename OutputIterator2, typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   my_tag, InputIterator first, InputIterator, OutputIterator1 out_true, OutputIterator2 out_false, Predicate)
 {
   *first = 13;
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestStablePartitionCopyDispatchImplicit()
@@ -1265,7 +1264,7 @@ template <typename InputIterator1,
           typename OutputIterator1,
           typename OutputIterator2,
           typename Predicate>
-thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   my_tag,
   InputIterator1 first,
   InputIterator1,
@@ -1275,7 +1274,7 @@ thrust::pair<OutputIterator1, OutputIterator2> stable_partition_copy(
   Predicate)
 {
   *first = 13;
-  return thrust::make_pair(out_true, out_false);
+  return _THRUST_STD::make_pair(out_true, out_false);
 }
 
 void TestStablePartitionCopyStencilDispatchImplicit()

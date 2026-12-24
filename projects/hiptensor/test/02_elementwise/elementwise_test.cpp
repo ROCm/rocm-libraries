@@ -25,6 +25,7 @@
  *******************************************************************************/
 #include <hiptensor/hiptensor.h>
 
+#include "ck_tensor_limits.hpp"
 #include "common.hpp"
 #include "data_types.hpp"
 #include "elementwise/elementwise_cpu_reference.hpp"
@@ -75,12 +76,13 @@ namespace hiptensor
         mMaxRelativeError = 0.0;
 
         mElapsedTimeMs = mTotalGFlops = mMeasuredTFlopsPerSec = mTotalGBytes = mGBytesPerSec = 0.0;
+        mBenchReport = test::BenchReport{};
     }
 
     std::ostream& PermutationTest::printHeader(std::ostream& stream /* = std::cout */) const
     {
         // clang-format off
-        return stream << "TypeIn, "     // 1
+        stream << "TypeIn, "     // 1
             << "TypeCompute, "          // 2
             << "Operators, "            // 3
             << "LogLevel, "             // 4
@@ -93,9 +95,9 @@ namespace hiptensor
             << "TFlops/s, "             // 11
             << "TotalGBytes, "          // 12
             << "GBytes/s, "             // 13
-            << "Result"                 // 14
-            << std::endl;
+            << "Result";                 // 14
         // clang-format on
+        return test::printBenchHeader(stream) << std::endl;
     }
 
     std::ostream& PermutationTest::printKernel(std::ostream& stream) const
@@ -128,8 +130,8 @@ namespace hiptensor
                 << "n/a" << ", "    // 11
                 << "n/a" << ", "    // 12
                 << "n/a" << ", "    // 13
-                << "SKIPPED"        // 14
-                << std::endl;
+                << "SKIPPED";        // 14
+            test::printBenchColumnsSkipped(stream) << std::endl;
             // clang-format on
         }
         else
@@ -143,8 +145,8 @@ namespace hiptensor
                 << mMeasuredTFlopsPerSec << ", " // 11
                 << mTotalGBytes << ", "          // 12
                 << mGBytesPerSec << ", "         // 13
-                << result                        // 14
-                << std::endl;
+                << result;                        // 14
+            test::printBenchColumns(stream, mBenchReport) << std::endl;
             // clang-format on
         }
 
@@ -154,6 +156,112 @@ namespace hiptensor
     ElementwiseResource* PermutationTest::getResource() const
     {
         return DataStorage::instance().get();
+    }
+
+    void PermutationTest::createOperation()
+    {
+        auto param        = Base::GetParam();
+        auto dataTypes    = std::get<0>(param);
+        auto logLevel     = std::get<1>(param);
+        auto lengths      = std::get<2>(param);
+        auto permutedDims = std::get<3>(param);
+        auto operators    = std::get<5>(param);
+        auto memoryLayout = std::get<6>(param);
+
+        auto abDataType      = dataTypes[0];
+        auto computeDataType = dataTypes[1];
+
+        auto Aop = operators[0];
+
+        int nDim     = lengths.size();
+        int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
+
+        auto& modeA = mModeA;
+        auto& modeB = mModeB;
+        modeA.assign(arrDim, arrDim + nDim);
+        modeB.clear();
+        for(auto dim : permutedDims)
+        {
+            modeB.push_back(modeA[dim]);
+        }
+
+        int                              nmodeA = modeA.size();
+        int                              nmodeB = modeB.size();
+        std::unordered_map<int, int64_t> extent;
+        for(auto [modeIt, i] = std::tuple{modeA.begin(), 0}; modeIt != modeA.end(); ++modeIt, ++i)
+        {
+            extent[*modeIt] = lengths[i];
+        }
+
+        auto& extentA = mExtentA;
+        auto& extentB = mExtentB;
+        extentA.clear();
+        for(auto mode : modeA)
+            extentA.push_back(extent[mode]);
+        extentB.clear();
+        for(auto mode : modeB)
+            extentB.push_back(extent[mode]);
+
+        std::vector<int64_t> stridesA
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+        std::vector<int64_t> stridesB
+            = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
+                  ? std::vector<int64_t>{}
+                  : hiptensor::stridesFromLengths(
+                        extentB, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
+
+        CHECK_HIPTENSOR_ERROR(hiptensorCreate(&mHandle));
+
+        // Keep ERROR/API_TRACE diagnostics but strip PERF_TRACE so the CK backend does not run
+        // its internal cold/hot timed loop
+        CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(logLevel & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescA,
+                                            nmodeA,
+                                            extentA.data(),
+                                            stridesA.empty() ? nullptr : stridesA.data(),
+                                            abDataType,
+                                            0));
+
+        CHECK_HIPTENSOR_ERROR(
+            hiptensorCreateTensorDescriptor(mHandle,
+                                            &mDescB,
+                                            nmodeB,
+                                            extentB.data(),
+                                            stridesB.empty() ? nullptr : stridesB.data(),
+                                            abDataType,
+                                            0));
+
+        hiptensorComputeDescriptor_t const descCompute = convertToComputeType(computeDataType);
+        CHECK_HIPTENSOR_ERROR(hiptensorCreatePermutation(
+            mHandle, &mDesc, mDescA, modeA.data(), Aop, mDescB, modeB.data(), descCompute));
+    }
+
+    void PermutationTest::destroyOperation()
+    {
+        if(mDesc)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(mDesc));
+            mDesc = nullptr;
+        }
+        for(auto* tensor : {&mDescA, &mDescB})
+        {
+            if(*tensor)
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(*tensor));
+                *tensor = nullptr;
+            }
+        }
+        if(mHandle)
+        {
+            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(mHandle));
+            mHandle = nullptr;
+        }
     }
 
     void PermutationTest::SetUp()
@@ -190,6 +298,16 @@ namespace hiptensor
         }
         else
         {
+            createOperation();
+
+            // With the CK backend selected, no plan is created for tensors its kernels cannot
+            // address, which the bench configurations include, so such problems are skipped
+            // before their storage is allocated. TearDown releases the descriptors.
+            if(test::isCkBackendSelected() && exceedsCkTensorLimits(*mDesc))
+            {
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+
             getResource()->setupStorage(
                 lengths, abDataType, ElementwiseResource::ElementwiseOp::PERMUTATION);
 
@@ -257,83 +375,20 @@ namespace hiptensor
               B_{w, h, c, n} = 1.0 *  \textsl{IDENTITY}(A_{c, n, h, w})
              **********************/
 
-            int nDim     = lengths.size();
-            int arrDim[] = {'n', 'c', 'w', 'h', 'd', 'm'};
-
-            std::vector<int> modeA(arrDim, arrDim + nDim);
-            std::vector<int> modeB;
-            for(auto dim : permutedDims)
-            {
-                modeB.push_back(modeA[dim]);
-            }
-
-            int                              nmodeA = modeA.size();
-            int                              nmodeB = modeB.size();
-            std::unordered_map<int, int64_t> extent;
-            for(auto [modeIt, i] = std::tuple{modeA.begin(), 0}; modeIt != modeA.end();
-                ++modeIt, ++i)
-            {
-                extent[*modeIt] = lengths[i];
-            }
-
-            std::vector<int64_t> extentA;
-            for(auto mode : modeA)
-                extentA.push_back(extent[mode]);
-            std::vector<int64_t> extentB;
-            for(auto mode : modeB)
-                extentB.push_back(extent[mode]);
-
-            std::vector<int64_t> stridesA
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentA, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-            std::vector<int64_t> stridesB
-                = memoryLayout == HIPTENSOR_MEMORY_LAYOUT_DEFAULT
-                      ? std::vector<int64_t>{}
-                      : hiptensor::stridesFromLengths(
-                            extentB, memoryLayout == HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR);
-
             double alphaValue{};
             if(!writeElementwiseScalar(alphaValue, computeDataType, alpha))
             {
                 FAIL() << "Unexpected compute data type: " << computeDataType;
             }
 
-            //hiptensorStatus_t err;
-            hiptensorHandle_t handle;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreate(&handle));
-
-            CHECK_HIPTENSOR_ERROR(hiptensorLoggerSetMask(
-                logLevel
-                & ~HIPTENSOR_LOG_LEVEL_PERF_TRACE)); // keep ERROR/API_TRACE diagnostics but strip
-                                                     // PERF_TRACE so the CK backend does not run its
-                                                     // internal cold/hot timed loop
-
-            hiptensorTensorDescriptor_t descA = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descA,
-                                                nmodeA,
-                                                extentA.data(),
-                                                stridesA.empty() ? nullptr : stridesA.data(),
-                                                abDataType,
-                                                0));
-
-            hiptensorTensorDescriptor_t descB = nullptr;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreateTensorDescriptor(handle,
-                                                &descB,
-                                                nmodeB,
-                                                extentB.data(),
-                                                stridesB.empty() ? nullptr : stridesB.data(),
-                                                abDataType,
-                                                0));
-
-            hiptensorComputeDescriptor_t const descCompute = convertToComputeType(computeDataType);
-            hiptensorOperationDescriptor_t     desc;
-            CHECK_HIPTENSOR_ERROR(hiptensorCreatePermutation(
-                handle, &desc, descA, modeA.data(), Aop, descB, modeB.data(), descCompute));
+            auto const  handle  = mHandle;
+            auto const& modeA   = mModeA;
+            auto const& modeB   = mModeB;
+            auto const& extentA = mExtentA;
+            auto const& extentB = mExtentB;
+            auto const  descA   = mDescA;
+            auto const  descB   = mDescB;
+            auto const  desc    = mDesc;
 
             const hiptensorAlgo_t     algo = HIPTENSOR_ALGO_DEFAULT;
             hiptensorPlanPreference_t planPref;
@@ -351,48 +406,48 @@ namespace hiptensor
                                                     &cacheMode,
                                                     sizeof(hiptensorCacheMode_t)));
 
-            hiptensorPlan_t plan;
-            CHECK_HIPTENSOR_ERROR(
-                hiptensorCreatePlan(handle, &plan, desc, planPref, 0 /* workspaceSizeLimit */));
+            hiptensorPlan_t plan = nullptr;
+            auto            planStatus = test::createPlanTimed(
+                handle, &plan, desc, planPref, 0 /* workspaceSizeLimit */, mBenchReport.planMs);
+            // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
+            // CK is selected; with another backend selected, they reach CK here if that backend
+            // declines them. TearDown releases the descriptors.
+            if(planStatus == HIPTENSOR_STATUS_NOT_SUPPORTED && exceedsCkTensorLimits(*desc))
+            {
+                CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
+                GTEST_SKIP() << "Tensor size not supported by the kernels";
+            }
+            CHECK_HIPTENSOR_ERROR(planStatus);
 
-            auto& opts     = HiptensorOptions::instance();
-            int   coldRuns = opts->coldRuns();
-            int   hotRuns  = std::max(1, opts->hotRuns());      // guard hot_runs <= 0
-            // untimed warm-up: ramps clocks, primes plan/caches
-            for(int i = 0; i < coldRuns; ++i)
-                CHECK_HIPTENSOR_ERROR(hiptensorPermute(handle, plan, &alphaValue,
-                    resource->deviceInput1().get(), resource->deviceOutput().get(), nullptr));
-
-            hipEvent_t startEvent, stopEvent;
-            CHECK_HIP_ERROR(hipEventCreate(&startEvent));
-            CHECK_HIP_ERROR(hipEventCreate(&stopEvent));
-            CHECK_HIP_ERROR(hipEventRecord(startEvent));
-
-            for(int i = 0; i < hotRuns; ++i)                     // timed: M clean launches
-                CHECK_HIPTENSOR_ERROR(hiptensorPermute(handle,
-                                                       plan,
-                                                       &alphaValue,
-                                                       resource->deviceInput1().get(),
-                                                       resource->deviceOutput().get(),
-                                                       nullptr /* stream */));
-
-            CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-            CHECK_HIP_ERROR(hipEventSynchronize(stopEvent))
-
-            auto timeMs = 0.0f;
-            CHECK_HIP_ERROR(hipEventElapsedTime(&timeMs, startEvent, stopEvent));
+            auto& opts = HiptensorOptions::instance();
+            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
+            // between two events.
+            mBenchReport.timing = test::timeLaunches(
+                [&]() {
+                    CHECK_HIPTENSOR_ERROR(hiptensorPermute(handle,
+                                                           plan,
+                                                           &alphaValue,
+                                                           resource->deviceInput1().get(),
+                                                           resource->deviceOutput().get(),
+                                                           nullptr /* stream */));
+                },
+                opts->coldRuns(),
+                opts->hotRuns(),
+                test::minBenchMs());
+            // Read after the calls: a backend may select the kernel at the first execution.
+            mBenchReport.kernel = test::planKernelInfo(plan);
 
             size_t sizeA = std::accumulate(extentA.begin(),
                                            extentA.end(),
-                                           hiptensorDataTypeSize(abDataType),
+                                           size_t(hiptensorDataTypeSize(abDataType)),
                                            std::multiplies<size_t>());
 
             size_t sizeB = std::accumulate(extentB.begin(),
                                            extentB.end(),
-                                           hiptensorDataTypeSize(abDataType),
+                                           size_t(hiptensorDataTypeSize(abDataType)),
                                            std::multiplies<size_t>());
 
-            mElapsedTimeMs        = float64_t(timeMs) / hotRuns;
+            mElapsedTimeMs        = mBenchReport.timing.meanMs;
             mTotalGFlops          = 2.0 * (resource->getCurrentMatrixElement()) * 1e-9;
             mMeasuredTFlopsPerSec = mTotalGFlops / mElapsedTimeMs;
 
@@ -400,12 +455,17 @@ namespace hiptensor
             mTotalGBytes /= 1e9;
             mGBytesPerSec = mTotalGBytes / (mElapsedTimeMs * 1e-3);
 
-            CHECK_HIP_ERROR(hipEventDestroy(startEvent));
-            CHECK_HIP_ERROR(hipEventDestroy(stopEvent));
-
-            resource->copyOutputToHost();
+            mBenchReport.footprintBytes = sizeA + sizeB;
+            mBenchReport.problemClass
+                = test::permutationClass(modeA, modeB, test::isRowMajor(memoryLayout));
 
             auto& testOptions = HiptensorOptions::instance();
+
+            // The host output only feeds the CPU comparison and the element dump.
+            if(mPrintElements && !testOptions->performValidation())
+            {
+                resource->copyOutputToHost();
+            }
 
             if(testOptions->performValidation())
             {
@@ -429,21 +489,8 @@ namespace hiptensor
                 EXPECT_TRUE(mValidationResult) << "Max relative error: " << mMaxRelativeError;
             } // if (testOptions->performValidation())
 
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroy(handle));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlanPreference(planPref));
             CHECK_HIPTENSOR_ERROR(hiptensorDestroyPlan(plan));
-            CHECK_HIPTENSOR_ERROR(hiptensorDestroyOperationDescriptor(desc));
-
-            if(descA)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descA));
-                descA = nullptr;
-            }
-            if(descB)
-            {
-                CHECK_HIPTENSOR_ERROR(hiptensorDestroyTensorDescriptor(descB));
-                descB = nullptr;
-            }
         }
 
         using Options        = hiptensor::HiptensorOptions;
@@ -482,6 +529,9 @@ namespace hiptensor
         }
     }
 
-    void PermutationTest::TearDown() {}
+    void PermutationTest::TearDown()
+    {
+        destroyOperation();
+    }
 
 } // namespace hiptensor

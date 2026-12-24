@@ -390,6 +390,40 @@ Executes the forward pass of a scaled dot-product attention (SDPA) operation on 
 - Configurations without engine support are gracefully skipped.
 - Built only when hipDNN is configured with `HIPDNN_ENABLE_SDPA`.
 
+### [**`SdpaBprop`**](./sdpa/SdpaBprop.cpp)
+
+Executes the backward pass of a scaled dot-product attention (SDPA) operation on rank-4 dense tensors to compute gradients with respect to `Q`, `K`, and `V`.
+
+- Given forward inputs `Q`, `K`, `V`, forward output `O`, upstream gradient `dO` of shape `(B, H, S, D)`, and forward softmax statistics `Stats` (natural-log log-sum-exp `max(s) + log(sum(exp(s - max(s))))` in `FP32` with shape `(B, H, S, 1)` and packed `BHSD` strides), the backward pass computes:
+
+    ```python
+    P = exp(scale * Q @ K^T - Stats)
+    D = rowsum(dO * O)
+    dV = P^T @ dO
+    dP = dO @ V^T
+    dS = P * (dP - D)
+    dQ = scale * (dS @ K)
+    dK = scale * (dS^T @ Q)
+    ```
+
+- Supports `fp32`, `fp16`, and `bf16` in both `BHSD` (row-major) and `BSHD` (sequence-major) layouts via explicit output strides on `dQ`, `dK`, and `dV`.
+- Supports both compile-time constant `attn_scale` (`1/sqrt(D)`) and `--runtime-pass-by-value` (re-executing the same built graph with an updated scale of `1.0`).
+- Generates forward `O` and `Stats` on the CPU reference (`CpuFpReferenceSdpa::forward`) and validates `dQ`, `dK`, and `dV` against `CpuFpReferenceSdpa::backward` under `--verify-cpu`, reporting the selected engine on each validated pass.
+- Configurations without engine support are gracefully skipped.
+- Built only when hipDNN is configured with `HIPDNN_ENABLE_SDPA`.
+
+### [**`SdpaRaggedBprop`**](./sdpa/SdpaRaggedBprop.cpp)
+
+Executes the backward pass of a variable-length (ragged) scaled dot-product attention operation using `RaggedTensor` buffers in `BSHD` physical layout over `BHSD` logical dimensions `(B, H, S_max, D)`.
+
+- Uses `INT32` `[B + 1, 1, 1, 1]` ragged offset tables storing cumulative token offsets with inter-batch padding gaps, scaled to element offsets via `set_ragged_offset_multiplier(...)`:
+  - `qRaggedAttr` is shared across `Q`, `O`, `dO`, `dQ` (`multiplier = H * D`) and ragged `Stats` (`multiplier = H`).
+  - `kvRaggedAttr` is shared across `K`, `V`, `dK`, and `dV` (`multiplier = H * D`).
+- Uses token-major `TH` strides `{S_MAX * H, 1, H, 1}` for the `FP32` ragged `Stats` tensor so every batch start stays 16-byte aligned for arbitrary integer token offsets, and supplies `padding_mask = true` with `seq_len_q` and `seq_len_kv` (`INT32` `[B, 1, 1, 1]`).
+- Produces `O` and `Stats` via `CpuFpReferenceSdpaRagged::forward`; under `--verify-cpu`, validates live `dQ`, `dK`, and `dV` rows via `CpuReferenceGraphExecutor` and verifies that sentinel values in inter-batch padding gap rows remain untouched.
+- Iterates `fp32`, `fp16`, and `bf16`; configurations without engine support are gracefully skipped.
+- Built only when hipDNN is configured with `HIPDNN_ENABLE_SDPA`.
+
 ### [**`SerializationRoundTrip`**](./serialization/SerializationRoundTrip.cpp)
 
 Demonstrates graph serialization and deserialization (round-trip) using hipDNN's JSON and binary serialization formats. The sample builds a convolution forward graph, serializes and deserializes it in both formats, then executes the deserialized graphs to verify correctness. This shows how graphs can be saved, transmitted, and restored for deployment or caching scenarios.
@@ -472,7 +506,7 @@ Built when hipDNN is built with `-DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON`, or, in
 - [`cudnn_shim/PointwiseReluV8.cpp`](./cudnn_shim/PointwiseReluV8.cpp): a pointwise ReLU built with the v0.x builders. Runs on a GPU and checks the output; the bf16 variants have no MIOpen engine and are skipped.
 - [`cudnn_shim/BatchnormV8.cpp`](./cudnn_shim/BatchnormV8.cpp): batch norm forward training and backward built with the v0.x norm builders. Runs on a GPU and checks the output.
 - [`cudnn_shim/LayernormV8.cpp`](./cudnn_shim/LayernormV8.cpp), [`cudnn_shim/ResampleV8.cpp`](./cudnn_shim/ResampleV8.cpp): layer norm forward training and backward, and average and max pooling forward and backward, built with the v0.x builders. Run on a GPU and check the output only when hip-kernel-provider is loaded; skipped otherwise.
-- [`cudnn_shim/ReductionV8.cpp`](./cudnn_shim/ReductionV8.cpp): per-channel ADD and MAX reductions built with the v0.x builders. No provider implements reduction yet, so every variant is skipped and its output check has never run; the sample starts checking when a provider claims reduction.
+- [`cudnn_shim/ReductionV8.cpp`](./cudnn_shim/ReductionV8.cpp): per-channel ADD and MAX reductions built with the v0.x builders. y is always fp32, and the MIOpen provider needs x and y in one data type, so it runs the fp32 variants, whose output is checked against the CPU reference; the fp16 and bf16 variants find no engine and are skipped.
 
 The v8 samples print `RESULT ran=<n> skipped=<m>`; a variant with no applicable engine is skipped, and a sample in which no variant ran prints `SKIPPED`. `--require-ran <n>` fails the run when fewer than `n` variants ran, and `--require-variant <name>` (repeatable) fails it when the named variant did not run; the name is the one a `Skipping variant:` line shows, without a parenthesized note after it, such as resample backward max-pooling's `(needs the forward plan for its index)`. `--waive-arch <stem>` (repeatable) drops both checks on a device whose base arch, without feature suffixes, starts with the stem: `gfx90a` matches `gfx90a:xnack+`, and `gfx11` matches every gfx11 device. The run prints `NOTE: floor waived on <arch> (--waive-arch <stem>)`, and numeric mismatches still fail it. They run the heuristics' first engine config, so they reject `--engine-id` and `--engine-name`.
 

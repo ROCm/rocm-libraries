@@ -24,7 +24,7 @@ from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_M,
     mfma_attention_fwd_inner_body,
 )
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 
 
@@ -69,6 +69,10 @@ class FmhaFwdFp8Spec:
     waves_per_eu: Optional[int] = 4
     name: str = "rocke_fmha_fwd_fp8"
 
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
+
     def kernel_name(self) -> str:
         s = self.common.shape
         return kernel_name_join(
@@ -85,11 +89,52 @@ class FmhaFwdFp8Spec:
 
 # CDNA generations whose ``cvt.f32.fp8`` / ``cvt.f32.bf8`` intrinsics
 # decode the fp8 byte as the **fnuz** variant (e4m3fnuz / e5m2fnuz, the
-# MI200/MI300 native format) rather than the OCP ``e4m3fn`` / ``e5m2``
-# format that gfx950 (MI350) and gfx11 use. ``ArchTarget.target_family``
+# gfx90a / gfx942 native format) rather than the OCP ``e4m3fn`` / ``e5m2``
+# format that gfx950 and gfx11 use. ``ArchTarget.target_family``
 # is the SSOT discriminator: gfx942/gfx940/gfx941 all share the
 # ``gfx9_mfma`` family, gfx950 has its own ``gfx950`` family.
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})
+
+
+def arch_fp8_target_family(arch: str) -> str:
+    """The normalised ``ArchTarget.target_family`` behind the fp8 encoding rule.
+
+    Split out of :func:`arch_fp8_is_fnuz` so a caller that has to NAME the
+    family in a refusal does not go back to ``ArchTarget.from_gfx`` on its own
+    and lose the normalisation. The C++ unified gate prints the family in its
+    mismatch reason, and ``test_attention_routing_cpp_parity`` compares the
+    ``(ok, reason)`` tuples exactly, so the two must agree.
+    """
+    from rocke.core.arch import ArchTarget, base_arch_from_target_id
+
+    if not arch or not arch.strip():
+        raise ValueError(
+            "fp8 encoding check needs an explicit arch; the correct encoding "
+            "differs per target (FNUZ on gfx9_mfma, OCP on gfx950) and guessing "
+            "it would defeat the check"
+        )
+    return ArchTarget.from_gfx(
+        base_arch_from_target_id(arch.strip().lower())
+    ).target_family
+
+
+def arch_fp8_is_fnuz(arch: str) -> bool:
+    """Whether ``arch`` decodes the fp8 byte as FNUZ rather than OCP e4m3fn.
+
+    The shared derivation off :data:`_FNUZ_FP8_TARGET_FAMILIES`. It was
+    previously written out at five independent sites, four of which handed
+    ``arch`` to ``ArchTarget.from_gfx`` raw and so raised ``KeyError`` on the
+    decorated or upper-case string a HIP device query returns
+    (``gfx942:sramecc+:xnack-``, ``GFX942``). Those four now call this, so they
+    take the same answer for the same device.
+
+    :func:`is_valid_spec` below is the fifth and is deliberately NOT routed
+    through here yet: it needs an ``ArchTarget`` for its atom and LDS facts and
+    reads ``target_family`` off that same lookup, so normalising only its fp8
+    check would make it accept arch strings its C++ twin still refuses. Moving
+    it is a change to both engines at once.
+    """
+    return arch_fp8_target_family(arch) in _FNUZ_FP8_TARGET_FAMILIES
 
 
 def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str]:

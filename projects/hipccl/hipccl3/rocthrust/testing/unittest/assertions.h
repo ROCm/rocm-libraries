@@ -119,7 +119,6 @@
 
 namespace unittest
 {
-
 size_t const MAX_OUTPUT_LINES = 10;
 
 double const DEFAULT_RELATIVE_TOL = 1e-4;
@@ -334,7 +333,6 @@ bool almost_equal(double a, double b, double a_tol, double r_tol)
 
 namespace
 { // anonymous namespace
-
 template <typename>
 struct is_complex : public THRUST_NS_QUALIFIER::false_type
 {};
@@ -346,7 +344,6 @@ struct is_complex<THRUST_NS_QUALIFIER::complex<T>> : public THRUST_NS_QUALIFIER:
 template <typename T>
 struct is_complex<std::complex<T>> : public THRUST_NS_QUALIFIER::true_type
 {};
-
 } // namespace
 
 template <typename T1, typename T2>
@@ -436,10 +433,10 @@ void assert_equal(
 
   bool failure = false;
 
-  difference_type length1 = THRUST_NS_QUALIFIER::distance(first1, last1);
-  difference_type length2 = THRUST_NS_QUALIFIER::distance(first2, last2);
+  difference_type length1 = _THRUST_STD::distance(first1, last1);
+  difference_type length2 = _THRUST_STD::distance(first2, last2);
 
-  difference_type min_length = THRUST_NS_QUALIFIER::min(length1, length2);
+  difference_type min_length = _THRUST_STD::min(length1, length2);
 
   unittest::UnitTestFailure f;
   f << "[" << filename << ":" << lineno << "] ";
@@ -509,7 +506,7 @@ void assert_equal(
   int lineno                  = -1)
 {
   using InputType = typename _THRUST_STD::iterator_traits<ForwardIterator1>::value_type;
-  assert_equal(first1, last1, first2, last2, THRUST_NS_QUALIFIER::equal_to<InputType>(), filename, lineno);
+  assert_equal(first1, last1, first2, last2, _THRUST_STD::equal_to<InputType>(), filename, lineno);
 }
 
 template <typename ForwardIterator1, typename ForwardIterator2>
@@ -789,5 +786,4 @@ void check_assert_throws(
     }
   }
 }
-
-}; // end namespace unittest
+} // end namespace unittest

@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:LayernormFwd": [
       {
         "cases": [
           "16_32_6_50_50_bfp16_ncdhw_normalized_dim_count1_76ae6e",

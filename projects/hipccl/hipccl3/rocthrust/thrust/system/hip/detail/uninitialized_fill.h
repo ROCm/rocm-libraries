@@ -40,8 +40,13 @@
 #if THRUST_HAS_HIP_COMPILER()
 #  include <thrust/distance.h>
 #  include <thrust/system/hip/detail/execution_policy.h>
+#  include <thrust/system/hip/detail/fill.h>
 #  include <thrust/system/hip/detail/parallel_for.h>
 #  include <thrust/system/hip/detail/util.h>
+
+#  include _THRUST_STD_INCLUDE(__iterator/distance.h)
+#  include _THRUST_STD_INCLUDE(__new/device_new.h)
+#  include _THRUST_STD_INCLUDE(type_traits)
 
 #  include <iterator>
 
@@ -49,10 +54,8 @@ THRUST_NAMESPACE_BEGIN
 
 namespace hip_rocprim
 {
-
 namespace __uninitialized_fill
 {
-
 template <class Iterator, class T>
 struct functor
 {
@@ -61,12 +64,6 @@ struct functor
 
   using value_type = thrust::detail::it_value_t<Iterator>;
 
-  THRUST_HIP_FUNCTION
-  functor(Iterator items_, T const& value_)
-      : items(items_)
-      , value(value_)
-  {}
-
   template <class Size>
   void THRUST_HIP_DEVICE_FUNCTION operator()(Size idx)
   {
@@ -74,7 +71,7 @@ struct functor
 
     ::new (static_cast<void*>(&out)) value_type(value);
   }
-}; // struct functor
+};
 
 } // namespace __uninitialized_fill
 
@@ -82,17 +79,26 @@ template <class Derived, class Iterator, class Size, class T>
 Iterator THRUST_HOST_DEVICE
 uninitialized_fill_n(execution_policy<Derived>& policy, Iterator first, Size count, T const& x)
 {
-  using functor_t = __uninitialized_fill::functor<Iterator, T>;
-
-  hip_rocprim::parallel_for(policy, functor_t(first, x), count);
-
+  // if the output type is trivially constructible from the input, it has no side effect, and we can skip placement new
+  // and calling a constructor. Furthermore, if assigning the input value to an output element is also trivial, there is
+  // no copy constructor which could have a side effect and we can delegate to fill_n.
+  using value_t = thrust::detail::it_value_t<Iterator>;
+  if constexpr (_THRUST_STD::is_trivially_constructible_v<value_t, T const&>
+                && _THRUST_STD::is_trivially_assignable_v<value_t, T const&>)
+  {
+    hip_rocprim::fill_n(policy, first, count, x);
+  }
+  else
+  {
+    hip_rocprim::parallel_for(policy, __uninitialized_fill::functor<Iterator, T>{first, x}, count);
+  }
   return first + count;
 }
 
 template <class Derived, class Iterator, class T>
 void THRUST_HOST_DEVICE uninitialized_fill(execution_policy<Derived>& policy, Iterator first, Iterator last, T const& x)
 {
-  hip_rocprim::uninitialized_fill_n(policy, first, thrust::distance(first, last), x);
+  hip_rocprim::uninitialized_fill_n(policy, first, _THRUST_STD::distance(first, last), x);
 }
 
 } // namespace hip_rocprim

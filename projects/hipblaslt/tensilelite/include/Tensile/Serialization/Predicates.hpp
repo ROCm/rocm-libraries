@@ -30,6 +30,7 @@
 
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/AMDGPUPredicates.hpp>
+#include <Tensile/ContractionTaskPredicates.hpp>
 #include <Tensile/Predicates.hpp>
 
 #include <tensilelitehost/export.h>
@@ -241,6 +242,7 @@ namespace TensileLite
                 iot::enumCase(io, value, "gfx1200", AMDGPU::Processor::gfx1200);
                 iot::enumCase(io, value, "gfx1201", AMDGPU::Processor::gfx1201);
                 iot::enumCase(io, value, "gfx1250", AMDGPU::Processor::gfx1250);
+                iot::enumCase(io, value, "gfx1251", AMDGPU::Processor::gfx1251);
             }
         };
 

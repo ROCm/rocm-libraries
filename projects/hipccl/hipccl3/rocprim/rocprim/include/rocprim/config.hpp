@@ -41,6 +41,10 @@
     #include "rocprim_version.hpp"
 #endif
 
+#ifndef ROCPRIM_USE_LEGACY_API
+    #define ROCPRIM_USE_LEGACY_API 1
+#endif
+
 // Inline namespace (e.g. ROCPRIM_300400_NS where 300400 is the rocPRIM version) is used to
 // eliminate issues when shared libraries are built with different versions of rocPRIM so they may
 // have symbols with the same name but different content.
@@ -120,7 +124,7 @@
 #undef ROCPRIM_TARGET_UNKNOWN
 
 // See https://llvm.org/docs/AMDGPUUsage.html#instructions
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__) || defined(__gfx1251__)
     #define ROCPRIM_TARGET_CDNA5 1
 #elif defined(__gfx942__) || defined(__gfx9_4_generic__)
     #define ROCPRIM_TARGET_CDNA3 1
@@ -165,7 +169,8 @@
         // Preserve late target selection for AMDGPU SPIR-V.
         #define ROCPRIM_IS_CDNA5()                                \
             (__builtin_amdgcn_processor_is("gfx1250")             \
-             || __builtin_amdgcn_processor_is("gfx1250-strict"))
+             || __builtin_amdgcn_processor_is("gfx1250-strict")   \
+             || __builtin_amdgcn_processor_is("gfx1251"))
     #else
         // Concrete AMDGPU compilation already knows the target architecture
         // from preprocessor macros (see ROCPRIM_TARGET_CDNA5 above), so use

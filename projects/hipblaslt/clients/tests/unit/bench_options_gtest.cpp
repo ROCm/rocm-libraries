@@ -4,7 +4,10 @@
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_bench_options.hpp"
 #include <cstdint>
+#include <cstdlib>
 #include <gtest/gtest.h>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 
@@ -53,4 +56,99 @@ namespace
             };
             return "Arg" + name(argument) + "Cli" + name(cli) + "Expected" + name(expected);
         }));
+
+    constexpr const char* kRotateEnv = "HIPBLASLT_ICACHE_ROTATE_COPIES";
+
+    std::optional<std::string> getEnv(const char* name)
+    {
+        const char* value = std::getenv(name);
+        return value ? std::optional<std::string>(value) : std::nullopt;
+    }
+
+    void setEnv(const char* name, std::optional<std::string> const& value)
+    {
+#ifdef _WIN32
+        _putenv_s(name, value ? value->c_str() : "");
+#else
+        if(value)
+            setenv(name, value->c_str(), 1);
+        else
+            unsetenv(name);
+#endif
+    }
+
+    // --icache_rotate sets the library's HIPBLASLT_ICACHE_ROTATE_COPIES. Each test
+    // restores the option and the variable.
+    class HostUnitBenchIcacheRotate : public ::testing::Test
+    {
+        int32_t                    saved_option = hipblaslt_bench_options::icache_rotate();
+        std::optional<std::string> saved_env    = getEnv(kRotateEnv);
+
+        void TearDown() override
+        {
+            hipblaslt_bench_options::icache_rotate() = saved_option;
+            setEnv(kRotateEnv, saved_env);
+        }
+    };
+
+    TEST_F(HostUnitBenchIcacheRotate, smoke_PositiveCountSetsTheLibraryVariable)
+    {
+        setEnv(kRotateEnv, std::nullopt);
+        hipblaslt_bench_options::icache_rotate() = 16;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(getEnv(kRotateEnv), std::optional<std::string>("16"));
+
+        // The option overrides a value already in the environment.
+        hipblaslt_bench_options::icache_rotate() = hipblaslt_bench_options::icache_rotate_max;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(getEnv(kRotateEnv),
+                  std::to_string(hipblaslt_bench_options::icache_rotate_max));
+    }
+
+    TEST_F(HostUnitBenchIcacheRotate, smoke_ZeroLeavesTheEnvironmentAlone)
+    {
+        setEnv(kRotateEnv, std::string("7"));
+        hipblaslt_bench_options::icache_rotate() = 0;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(getEnv(kRotateEnv), std::optional<std::string>("7"));
+
+        setEnv(kRotateEnv, std::nullopt);
+        hipblaslt_bench_options::icache_rotate() = 0;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(getEnv(kRotateEnv), std::nullopt);
+        EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 0);
+    }
+
+    // The library rotates with the variable set and the option not given, so the
+    // run reports the variable's value, which the results then carry.
+    TEST_F(HostUnitBenchIcacheRotate, smoke_ZeroTakesTheCountTheLibraryWillUse)
+    {
+        setEnv(kRotateEnv, std::string("7"));
+        hipblaslt_bench_options::icache_rotate() = 0;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 7);
+
+        // Values the library ignores leave rotation reported as off.
+        for(const char* ignored : {"0", "-3", "abc", "12x", "1025"})
+        {
+            setEnv(kRotateEnv, std::string(ignored));
+            hipblaslt_bench_options::icache_rotate() = 0;
+            hipblaslt_bench_options::apply_icache_rotate();
+            EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 0)
+                << "HIPBLASLT_ICACHE_ROTATE_COPIES=" << ignored;
+            EXPECT_EQ(getEnv(kRotateEnv), std::optional<std::string>(ignored));
+        }
+    }
+
+    TEST_F(HostUnitBenchIcacheRotate, smoke_OutOfRangeCountIsRejectedWithoutSettingTheVariable)
+    {
+        setEnv(kRotateEnv, std::nullopt);
+        for(int32_t copies : {-1, hipblaslt_bench_options::icache_rotate_max + 1})
+        {
+            hipblaslt_bench_options::icache_rotate() = copies;
+            EXPECT_THROW(hipblaslt_bench_options::apply_icache_rotate(), std::invalid_argument)
+                << "--icache_rotate " << copies;
+            EXPECT_EQ(getEnv(kRotateEnv), std::nullopt) << "--icache_rotate " << copies;
+        }
+    }
 }

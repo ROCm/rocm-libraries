@@ -136,6 +136,9 @@ __all__ = [
     "lds_f32_load",
     "reduce_s_across_shards",
     "cond_load",
+    "VARLEN_SINK_F32",
+    "load_sink_f32",
+    "store_dsink",
     "seqinfo_addr",
     "decode_addressing",
     "tensor_origin",
@@ -1200,6 +1203,52 @@ def cond_load(cond, addr, default):
     return fx.Int32(if_op.results[0])
 
 
+VARLEN_SINK_F32 = 1 << 19
+
+
+def _global_ptr_ty(ty, align):
+    return fx.PointerType.get(
+        elem_ty=ty.ir_type,
+        address_space=fx.AddressSpace.Global,
+        alignment=align,
+    )
+
+
+def load_sink_f32(sink_ptr, head, elem, is_f32_sink):
+    """Load `sink[head]` as fp32, branching on `is_f32_sink` to avoid speculative OOB reads."""
+    if_op = _scf.IfOp(fx.as_ir_value(is_f32_sink), results_=[T.f32], has_else=True)
+    with ir.InsertionPoint(if_op.then_block):
+        v = fx.ptr_load(
+            fx.recast_iter(_global_ptr_ty(fx.Float32, 4), sink_ptr) + fx.Int64(head),
+            fx.Float32,
+        )
+        _scf.YieldOp([fx.as_ir_value(v)])
+    with ir.InsertionPoint(if_op.else_block):
+        v = fx.ptr_load(
+            fx.recast_iter(_global_ptr_ty(elem, 2), sink_ptr) + fx.Int64(head),
+            elem,
+        ).to(fx.Float32)
+        _scf.YieldOp([fx.as_ir_value(v)])
+    return fx.Float32(if_op.results[0])
+
+
+def store_dsink(total, dsink_ptr, head, elem, is_f32_sink):
+    """Store `total` (fp32) to `dsink[head]`, branching on `is_f32_sink` to avoid speculative OOB writes."""
+    if_op = _scf.IfOp(fx.as_ir_value(is_f32_sink), results_=[], has_else=True)
+    with ir.InsertionPoint(if_op.then_block):
+        fx.ptr_store(
+            total,
+            fx.recast_iter(_global_ptr_ty(fx.Float32, 4), dsink_ptr) + fx.Int64(head),
+        )
+        _scf.YieldOp([])
+    with ir.InsertionPoint(if_op.else_block):
+        fx.ptr_store(
+            total.to(elem),
+            fx.recast_iter(_global_ptr_ty(elem, 2), dsink_ptr) + fx.Int64(head),
+        )
+        _scf.YieldOp([])
+
+
 def philox_offset_base(offset1, offset2):
     """`offset2 + *offset1` -- the Philox counter, split the way torch splits it.
 
@@ -1436,7 +1485,7 @@ WINDOW_TOPLEFT = -2147483647  # 0x80000001
 WINDOW_BOTRIGHT = -2147483646  # 0x80000002
 
 
-def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
+def resolve_window(window_left, window_right, seqlen_q, seqlen_k, varlen_bits=0):
     """`(window_left, window_right)` with the causal sentinels resolved.
 
     `Window_left` / `Window_right` may carry `WINDOW_TOPLEFT` or
@@ -1446,6 +1495,11 @@ def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
     one length to resolve against, and under varlen bottom-right needs
     `seqlen_k[z] - seqlen_q[z]`, which differs per sequence. Matches
     AOTriton's `parse_window`.
+
+    When bit 18 of `varlen_bits` is set (bottom-right alignment under
+    `padding_mask` for non-causal windows), numeric bounds are alignment-relative
+    and shift per sequence by `d = seqlen_k - seqlen_q`: `left -= d`,
+    `right += d`. Sentinels are never shifted.
 
     Both sentinels give an unbounded left edge -- no row reaches further back
     than the start of its own sequence -- so they differ only in the right one.
@@ -1461,12 +1515,17 @@ def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
     left_is_sentinel = (left == fx.Int32(WINDOW_TOPLEFT)) | (
         left == fx.Int32(WINDOW_BOTRIGHT)
     )
-    left = common_utils.ssel(left_is_sentinel, seqlen_q, left)
-    right = common_utils.ssel(right == fx.Int32(WINDOW_TOPLEFT), fx.Int32(0), right)
+    shift_br = ((fx.Int32(varlen_bits) >> fx.Int32(18)) & fx.Int32(1)) != fx.Int32(0)
+    d = common_utils.ssel(shift_br, seqlen_k - seqlen_q, fx.Int32(0))
+    left = common_utils.ssel(left_is_sentinel, seqlen_q, left - d)
     right = common_utils.ssel(
-        fx.Int32(window_right) == fx.Int32(WINDOW_BOTRIGHT),
-        seqlen_k - seqlen_q,
-        right,
+        right == fx.Int32(WINDOW_TOPLEFT),
+        fx.Int32(0),
+        common_utils.ssel(
+            right == fx.Int32(WINDOW_BOTRIGHT),
+            seqlen_k - seqlen_q,
+            right + d,
+        ),
     )
     return left, right
 

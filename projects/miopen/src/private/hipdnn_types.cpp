@@ -57,6 +57,36 @@ bool ToPointwiseActivation(miopenActivationMode_t mode, fe::PointwiseMode& out)
     return false;
 }
 
+const char* ActivationModeName(miopenActivationMode_t mode)
+{
+    // A table rather than a switch, so a mode MIOpen adds later falls through to
+    // "unknown" instead of tripping -Wswitch-enum -Werror.
+    struct Entry
+    {
+        miopenActivationMode_t mode;
+        const char* name;
+    };
+    static constexpr Entry names[] = {
+        {miopenActivationPASTHRU, "PASTHRU"},
+        {miopenActivationLOGISTIC, "LOGISTIC"},
+        {miopenActivationTANH, "TANH"},
+        {miopenActivationRELU, "RELU"},
+        {miopenActivationSOFTRELU, "SOFTRELU"},
+        {miopenActivationABS, "ABS"},
+        {miopenActivationPOWER, "POWER"},
+        {miopenActivationCLIPPEDRELU, "CLIPPEDRELU"},
+        {miopenActivationLEAKYRELU, "LEAKYRELU"},
+        {miopenActivationELU, "ELU"},
+        {miopenActivationCLAMP, "CLAMP"},
+    };
+    for(const auto& entry : names)
+    {
+        if(entry.mode == mode)
+            return entry.name;
+    }
+    return "unknown";
+}
+
 miopenStatus_t TranslateHipdnnError(const fe::Error& error)
 {
     const auto code = error.get_code();
@@ -64,8 +94,11 @@ miopenStatus_t TranslateHipdnnError(const fe::Error& error)
     // Not a switch: hipDNN owns this enum and MIOpen compiles with -Wswitch-enum
     // -Werror, so any value it gains later would break the build here instead of
     // landing on the catch-all, which is already the right answer for it.
+    // GRAPH_EXECUTION_PLAN_CREATION_FAILED covers both filter-eliminated plans (such as
+    // deterministic mode) and unbuildable plans; in either case hipDNN cannot serve the graph.
     if(code == fe::ErrorCode::GRAPH_NOT_SUPPORTED ||
-       code == fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT)
+       code == fe::ErrorCode::UNSUPPORTED_GRAPH_FORMAT ||
+       code == fe::ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED)
         return miopenStatusUnsupportedOp;
 
     if(code == fe::ErrorCode::INVALID_VALUE || code == fe::ErrorCode::ATTRIBUTE_NOT_SET ||

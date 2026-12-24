@@ -22,6 +22,7 @@
 #define ROCPRIM_DEVICE_DETAIL_DEVICE_RADIX_SORT_HPP_
 
 #include <iterator>
+#include <limits>
 #include <type_traits>
 
 #include "../../config.hpp"
@@ -145,9 +146,13 @@ struct radix_digit_count_helper
                       unsigned int      bit,
                       unsigned int      current_radix_bits,
                       storage_type&     storage,
-                      unsigned int&     digit_count) // i-th thread will get i-th digit's value
+                      Offset&           digit_count) // i-th thread will get i-th digit's value
     {
         constexpr unsigned int items_per_block = BlockSize * ItemsPerThread;
+        // The shared counters are 32-bit, so the range is counted in chunks that cannot overflow
+        // them, and the per-chunk totals are accumulated in Offset. A chunk ends on a block boundary.
+        constexpr size_t max_chunk_size
+            = ::std::numeric_limits<unsigned int>::max() / items_per_block * items_per_block;
 
         using key_type = typename std::iterator_traits<KeysInputIterator>::value_type;
         using key_codec
@@ -159,65 +164,81 @@ struct radix_digit_count_helper
 
         constexpr bool block_size_divides_counters_nicely = counters % BlockSize == 0;
 
-        ROCPRIM_UNROLL
-        for(unsigned int i = 0; i < counters; i += BlockSize)
-        {
-            const unsigned int offset = i + flat_id;
-            if(block_size_divides_counters_nicely || offset < counters)
-            {
-                storage.digit_counters[offset] = 0;
-            }
-        }
+        digit_count = 0;
 
-        ::rocprim::syncthreads();
-
-        for(Offset block_offset = begin_offset; block_offset < end_offset;
-            block_offset += items_per_block)
+        for(Offset chunk_begin = begin_offset; chunk_begin < end_offset;)
         {
-            key_type     keys[ItemsPerThread];
-            unsigned int valid_count;
-            // Use loading into a striped arrangement because an order of items is irrelevant,
-            // only totals matter
-            if(IsFull || (block_offset + items_per_block <= end_offset))
-            {
-                valid_count = items_per_block;
-                block_load_direct_striped<BlockSize>(flat_id, keys_input + block_offset, keys);
-            }
-            else
-            {
-                valid_count = end_offset - block_offset;
-                block_load_direct_striped<BlockSize>(flat_id,
-                                                     keys_input + block_offset,
-                                                     keys,
-                                                     valid_count);
-            }
+            const Offset chunk_end = static_cast<size_t>(end_offset - chunk_begin) > max_chunk_size
+                                         ? static_cast<Offset>(chunk_begin + max_chunk_size)
+                                         : end_offset;
 
             ROCPRIM_UNROLL
-            for(unsigned int i = 0; i < ItemsPerThread; i++)
+            for(unsigned int i = 0; i < counters; i += BlockSize)
             {
-                const bit_key_type bit_key = key_codec::encode(keys[i]);
-                const unsigned int digit
-                    = key_codec::extract_digit(bit_key, bit, current_radix_bits);
-                const unsigned int pos = i * BlockSize + flat_id;
-
-                if(IsFull || pos < valid_count)
+                const unsigned int offset = i + flat_id;
+                if(block_size_divides_counters_nicely || offset < counters)
                 {
-                    atomic_add(&storage.digit_counters[get_counter(stripe, digit)], 1);
+                    storage.digit_counters[offset] = 0;
                 }
             }
-        }
 
-        ::rocprim::syncthreads();
+            ::rocprim::syncthreads();
 
-        digit_count = 0;
-        if(flat_id < radix_size)
-        {
-            // Sum counters from all stripes
-            ROCPRIM_UNROLL
-            for(unsigned int stripe = 0; stripe < atomic_stripes; ++stripe)
+            for(Offset block_offset = chunk_begin; block_offset < chunk_end;
+                block_offset += items_per_block)
             {
-                digit_count += storage.digit_counters[get_counter(stripe, flat_id)];
+                key_type     keys[ItemsPerThread];
+                unsigned int valid_count;
+                // Use loading into a striped arrangement because an order of items is irrelevant,
+                // only totals matter
+                if(IsFull || (block_offset + items_per_block <= chunk_end))
+                {
+                    valid_count = items_per_block;
+                    block_load_direct_striped<BlockSize>(flat_id, keys_input + block_offset, keys);
+                }
+                else
+                {
+                    valid_count = chunk_end - block_offset;
+                    block_load_direct_striped<BlockSize>(flat_id,
+                                                         keys_input + block_offset,
+                                                         keys,
+                                                         valid_count);
+                }
+
+                ROCPRIM_UNROLL
+                for(unsigned int i = 0; i < ItemsPerThread; i++)
+                {
+                    const bit_key_type bit_key = key_codec::encode(keys[i]);
+                    const unsigned int digit
+                        = key_codec::extract_digit(bit_key, bit, current_radix_bits);
+                    const unsigned int pos = i * BlockSize + flat_id;
+
+                    if(IsFull || pos < valid_count)
+                    {
+                        atomic_add(&storage.digit_counters[get_counter(stripe, digit)], 1);
+                    }
+                }
             }
+
+            ::rocprim::syncthreads();
+
+            if(flat_id < radix_size)
+            {
+                // Sum counters from all stripes
+                ROCPRIM_UNROLL
+                for(unsigned int stripe = 0; stripe < atomic_stripes; ++stripe)
+                {
+                    digit_count += storage.digit_counters[get_counter(stripe, flat_id)];
+                }
+            }
+
+            if(chunk_end != end_offset)
+            {
+                // The counters are reset for the next chunk
+                ::rocprim::syncthreads();
+            }
+
+            chunk_begin = chunk_end;
         }
     }
 };
@@ -747,9 +768,15 @@ struct radix_merge_compare<Descending, true, T, identity_decomposer>
                                             const unsigned int current_radix_bits,
                                             identity_decomposer = {})
     {
-        T radix_mask_upper  = (T(1) << (current_radix_bits + start_bit)) - 1;
-        T radix_mask_bottom = (T(1) << start_bit) - 1;
-        radix_mask          = radix_mask_upper ^ radix_mask_bottom;
+        // Build the mask in an unsigned type: shifting by the full width of T, or into the sign
+        // bit of a signed T, is undefined. end_bit can equal the width of T.
+        using mask_type            = typename ::rocprim::get_unsigned_bits_type<T>::unsigned_type;
+        const unsigned int end_bit = start_bit + current_radix_bits;
+        const mask_type    radix_mask_upper  = end_bit >= sizeof(T) * 8
+                                                   ? mask_type(~mask_type(0))
+                                                   : mask_type((mask_type(1) << end_bit) - 1);
+        const mask_type    radix_mask_bottom = mask_type((mask_type(1) << start_bit) - 1);
+        radix_mask                           = static_cast<T>(radix_mask_upper ^ radix_mask_bottom);
     }
 
     ROCPRIM_DEVICE

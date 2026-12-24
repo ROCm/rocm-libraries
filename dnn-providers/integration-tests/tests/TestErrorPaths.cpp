@@ -233,7 +233,7 @@ TEST_F(TestErrorPaths, RefCrashFails)
 }
 
 // Pins the exception type relationships the harness routing relies on: the CPU
-// executor's CpuReferenceNotApplicableError is a plain std::runtime_error, NOT a
+// executor's CpuReferenceNotApplicableError derives from std::runtime_error but is NOT a
 // ReferenceCapabilityError, so only the adapter's translation turns it into a skip.
 // This test does not call the adapter; see CpuAdapterTranslatesNotApplicableToCapabilityError.
 TEST_F(TestErrorPaths, NotApplicableAndCapabilityErrorTypeRelationships)
@@ -265,7 +265,7 @@ TEST_F(TestErrorPaths, NotApplicableAndCapabilityErrorTypeRelationships)
 // ReferenceCapabilityError so the harness skips instead of failing.
 TEST_F(TestErrorPaths, CpuAdapterTranslatesNotApplicableToCapabilityError)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
     const std::unordered_map<int64_t, void*> variantPack;
     CpuReferenceGraphExecutorAdapter adapter;
 

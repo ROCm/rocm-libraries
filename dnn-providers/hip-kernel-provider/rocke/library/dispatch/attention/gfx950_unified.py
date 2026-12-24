@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Tuple
 
 from kernels.common.attention_unified import supports_native_unified_attention
+from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
 from rocke.dispatch.core import (
     Capability,
     CandidateRegistry,
@@ -29,6 +30,7 @@ from .common import (
     _request_errors,
     _selector_matches,
 )
+from .axes import _CODEPATH_KNOBS
 from .candidate import make_tuning_candidate
 from .tuning_specs import NUM_SEGMENTS
 from .unified_rules import AttentionGeometryVariant
@@ -94,6 +96,22 @@ GFX950_TUNING_VARIANTS = tuple(_variants())
 # named so a caller outside this package (the SDPA gate) does not have to
 # reconstruct the literal.
 D256_GFX950_ALGORITHM = "d256_gfx950"
+
+
+def _variant_features(variant: AttentionGeometryVariant) -> frozenset:
+    """Additive bias is declared on every 3D geometry (the 3D spec has one
+    score path, which adds it) and on the 2D geometries whose fixed codepath
+    knobs select a score path the spec accepts a bias on
+    (``score_path_adds_bias``, the rule the 2D spec enforces)."""
+    if variant.path == "3d":
+        return frozenset({"attn_bias"})
+    knobs = _CODEPATH_KNOBS.get((variant.arch, variant.codepath), {})
+    if score_path_adds_bias(
+        use_mfma_32x32=bool(knobs.get("use_mfma_32x32", False)),
+        use_transposed_qk_32x32=bool(knobs.get("use_transposed_qk_32x32", False)),
+    ):
+        return frozenset({"attn_bias"})
+    return frozenset()
 
 
 def _make_gfx950_d256_candidate() -> KernelCandidate:
@@ -188,6 +206,6 @@ def register(route: CandidateRegistry, execution: CandidateRegistry) -> None:
     """The D256 fast path routes only; each tuning geometry goes on both."""
     route.register(_make_gfx950_d256_candidate())
     for variant in GFX950_TUNING_VARIANTS:
-        candidate = make_tuning_candidate(variant)
+        candidate = make_tuning_candidate(variant, _variant_features(variant))
         route.register(candidate)
         execution.register(candidate)

@@ -32,15 +32,22 @@ namespace
     constexpr size_t kN = 256;
     constexpr size_t kK = 64;
 
+    // SolutionUIDs a payload's library file could give its solutions.
+    constexpr uint64_t kUidA = 0x0123456789abcdefull;
+    constexpr uint64_t kUidB = 0x0fedcba987654321ull;
+
     // Selection reads analytical hardware through hip::HipAMDGPU. The XCD count
     // is not a power of two, so a StreamK dynamic-queue kernel stays excluded.
     hip::HipAMDGPU makeGpu()
     {
         using arch_t = origami::hardware_t::architecture_t;
-        hip::HipAMDGPU device;
+        hip::HipAMDGPU device{};
         device.processor        = AMDGPU::Processor::gfx950;
         device.computeUnitCount = 256;
         device.deviceName       = "gfx950";
+        std::snprintf(device.properties.gcnArchName,
+                      sizeof(device.properties.gcnArchName),
+                      "gfx950:sramecc+:xnack-");
         // Analytical hardware with values selected for test purposes.
         device.analyticalHardware
             = std::make_shared<origami::hardware_t>(arch_t::gfx950,
@@ -56,6 +63,12 @@ namespace
                                                     /*parallel_mi_cu=*/1,
                                                     std::make_tuple(0.0, 0.008, 0.0));
         return device;
+    }
+
+    // The class of makeGpu()'s device, which mappings in these tests are for.
+    LocalDeviceClass testDevice()
+    {
+        return LocalDeviceClass::of(makeGpu());
     }
 
     ContractionProblemGemm
@@ -179,7 +192,7 @@ namespace
         {
             auto solution = makeSolution(problem);
             int  index    = local->addSolutions({solution}).at(0);
-            EXPECT_TRUE(local->setExactMatch(localExactShapeFor(problem), index));
+            EXPECT_TRUE(local->setExactMatch(localExactShapeFor(problem), index, testDevice()));
             return solution;
         }
     };
@@ -268,6 +281,135 @@ TEST(LocalKernelLibrary, smoke_AddSolutionsRejectsRepeats)
         << "a rejected call should not consume indices";
 }
 
+// A solution keeps the UID its library file gave it, and is found by it. One
+// without a UID is found by index only.
+TEST(LocalKernelLibrary, smoke_AddSolutionsKeepsAUniqueUid)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto withUid = makeSolution(problem);
+    auto without = makeSolution(problem);
+    withUid->solutionUid = kUidA;
+    auto assigned        = library.addSolutions({withUid, without});
+
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(withUid->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), assigned[0]);
+    EXPECT_EQ(without->solutionUid, 0u);
+    EXPECT_EQ(library.indexOfUid(0), -1) << "zero is never a UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+}
+
+// A UID that already names a solution, here or elsewhere, is not kept, so a
+// UID names one solution. The first solution registered with it keeps it.
+TEST(LocalKernelLibrary, smoke_AddSolutionsDropsAUidInUse)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto first    = makeSolution(problem);
+    auto sameCall = makeSolution(problem);
+    first->solutionUid    = kUidA;
+    sameCall->solutionUid = kUidA;
+    auto assigned         = library.addSolutions({first, sameCall});
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(first->solutionUid, kUidA);
+    EXPECT_EQ(sameCall->solutionUid, 0u) << "an earlier solution in the call has the UID";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(later->solutionUid, 0u) << "a registered kernel has the UID";
+    EXPECT_EQ(library.indexOfUid(kUidA), assigned[0]);
+
+    auto elsewhere         = makeSolution(problem);
+    auto noUid             = makeSolution(problem);
+    elsewhere->solutionUid = kUidB;
+    std::vector<uint64_t> asked;
+    auto                  taken = [&](uint64_t uid) {
+        asked.push_back(uid);
+        return uid == kUidB;
+    };
+    ASSERT_EQ(library.addSolutions({elsewhere, noUid}, taken).size(), 2u);
+    EXPECT_EQ(elsewhere->solutionUid, 0u) << "the shipped library has the UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+    EXPECT_EQ(asked, std::vector<uint64_t>{kUidB}) << "only a solution with a UID is asked about";
+}
+
+// A call that registers nothing changes no UID, so a retry can keep them.
+TEST(LocalKernelLibrary, smoke_RejectedRegistrationKeepsUids)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto a         = makeSolution(problem);
+    a->solutionUid = kUidA;
+    EXPECT_TRUE(library.addSolutions({a, a}).empty());
+    EXPECT_EQ(a->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+
+    const int index = library.addSolutions({a}).at(0);
+    EXPECT_EQ(a->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), index);
+}
+
+// A solution marked to reserve its UID keeps none, and no solution registered
+// later keeps that UID, which names no kernel. A UID a kernel already kept
+// stays with it.
+TEST(LocalKernelLibrary, smoke_ReservedUidIsKeptByNone)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto owner         = makeSolution(problem);
+    owner->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({owner}).size(), 1u);
+
+    auto reserving       = makeSolution(problem);
+    auto alreadyKept     = makeSolution(problem);
+    reserving->solutionUid   = kUidB;
+    alreadyKept->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({reserving, alreadyKept}, {}, {true, true}).size(), 2u);
+    EXPECT_EQ(reserving->solutionUid, 0u);
+    EXPECT_EQ(alreadyKept->solutionUid, 0u);
+    EXPECT_EQ(library.indexOfUid(kUidB), -1) << "a reserved UID names no kernel";
+    EXPECT_EQ(library.indexOfUid(kUidA), owner->index) << "a kept UID stays with its kernel";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidB;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(later->solutionUid, 0u) << "no later solution keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+}
+
+// A kernel that gives up its UID no longer has it, and the UID becomes
+// reserved: it names no kernel, and no kernel registered later keeps it.
+TEST(LocalKernelLibrary, smoke_ReserveKeptUidsTakesUidsBack)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto a         = makeSolution(problem);
+    auto b         = makeSolution(problem);
+    a->solutionUid = kUidA;
+    b->solutionUid = kUidB;
+    auto assigned  = library.addSolutions({a, b});
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), kUidA);
+
+    library.reserveKeptUids({assigned[0]});
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), 0u);
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+    EXPECT_EQ(library.uidOfIndex(assigned[1]), kUidB) << "other kernels keep their UIDs";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(library.uidOfIndex(later->index), 0u) << "no later kernel keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+}
+
 // A registered kernel is enumerable, but not selectable until it is mapped.
 TEST(LocalKernelLibrary, smoke_RegistrationDoesNotChangeSelection)
 {
@@ -291,9 +433,9 @@ TEST(LocalKernelLibrary, smoke_SetExactMatchSelectsOnlyThatShape)
     auto solution = makeSolution(problem);
     int  index    = library.addSolutions({solution}).at(0);
 
-    EXPECT_FALSE(library.setExactMatch(localExactShapeFor(problem), index + 1))
+    EXPECT_FALSE(library.setExactMatch(localExactShapeFor(problem), index + 1, testDevice()))
         << "an unregistered index should be refused";
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index, testDevice()));
     EXPECT_EQ(library.selectableCount(), 1u);
 
     EXPECT_EQ(library.findExact(problem, gpu), solution);
@@ -301,6 +443,36 @@ TEST(LocalKernelLibrary, smoke_SetExactMatchSelectsOnlyThatShape)
 
     EXPECT_EQ(library.findExact(makeProblem(kM, kN, kK * 2), gpu), nullptr)
         << "a different K should not match";
+}
+
+// A batch applies its mappings in order, as the same calls one at a time
+// would, and skips an unregistered index.
+TEST(LocalKernelLibrary, smoke_SetExactMatchesAppliesInOrder)
+{
+    auto         problem = makeProblem();
+    auto         other   = makeProblem(kM, kN, kK * 2);
+    auto         gpu     = makeGpu();
+    LocalLibrary library;
+
+    auto first  = makeSolution(problem);
+    auto second = makeSolution(problem);
+    auto added  = library.addSolutions({first, second});
+    ASSERT_EQ(added.size(), 2u);
+
+    const auto shape = localExactShapeFor(problem);
+    EXPECT_EQ(library.setExactMatches({{shape, added[0]},
+                                       {shape, added[1]},
+                                       {shape, added[1] + 1},
+                                       {localExactShapeFor(other), added[0]},
+                                       {shape, added[0]}},
+                                      testDevice()),
+              4u);
+    EXPECT_EQ(library.selectableCount(), 2u);
+    EXPECT_EQ(library.findExact(problem, gpu), first) << "the last mapping of a key wins";
+    EXPECT_EQ(library.findExact(other, gpu), first);
+
+    EXPECT_EQ(library.setExactMatches({{shape, added[1] + 1}}, testDevice()), 0u);
+    EXPECT_EQ(library.findExact(problem, gpu), first);
 }
 
 // Concurrent lookups share the selected solution, so selection must not write
@@ -313,7 +485,7 @@ TEST(LocalKernelLibrary, smoke_SelectionDoesNotWriteToSolution)
 
     auto solution = makeSolution(problem);
     int  index    = library.addSolutions({solution}).at(0);
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index, testDevice()));
 
     solution->tag = ContractionSolution::MatchingTag::Others;
     ASSERT_EQ(library.findExact(problem, gpu), solution);
@@ -331,7 +503,7 @@ TEST(LocalKernelLibrary, smoke_ExactMatchRejectsOtherProblemType)
     auto solution                = makeSolution(problem);
     solution->problemType.transA = !problem.transA();
     int index                    = library.addSolutions({solution}).at(0);
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index, testDevice()));
 
     EXPECT_EQ(library.findExact(problem, gpu), nullptr);
     EXPECT_TRUE(library.findAll(problem, gpu).empty());
@@ -340,9 +512,10 @@ TEST(LocalKernelLibrary, smoke_ExactMatchRejectsOtherProblemType)
 TEST(LocalKernelLibrary, smoke_KeyIncludesTransposesAndTypes)
 {
     auto problem = makeProblem();
-    auto key     = localExactKeyFor(problem);
+    auto key     = localExactKeyFor(problem, testDevice());
     EXPECT_EQ(key,
-              localExactKeyFor(localExactShapeFor(problem), makeSolution(problem)->problemType))
+              localExactKeyFor(
+                  localExactShapeFor(problem), makeSolution(problem)->problemType, testDevice()))
         << "a problem is looked up under the key its kernel is mapped under";
 
     auto other   = key;
@@ -368,8 +541,8 @@ TEST(LocalKernelLibrary, smoke_TwoTransposesAtOneShape)
     auto forNN = makeSolution(nn);
     auto forTN = makeSolution(tn);
     auto added = library.addSolutions({forNN, forTN});
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(nn), added[0]));
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(tn), added[1]));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(nn), added[0], testDevice()));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(tn), added[1], testDevice()));
 
     EXPECT_EQ(library.findExact(nn, gpu), forNN);
     EXPECT_EQ(library.findExact(tn, gpu), forTN);
@@ -407,8 +580,8 @@ TEST(LocalKernelLibrary, smoke_TwoDataTypesAtOneShape)
     auto forF32  = makeSolution(f32);
     auto forBF16 = makeSolution(bf16);
     auto added   = library.addSolutions({forF32, forBF16});
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(f32), added[0]));
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(bf16), added[1]));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(f32), added[0], testDevice()));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(bf16), added[1], testDevice()));
 
     EXPECT_EQ(library.findExact(f32, gpu), forF32);
     EXPECT_EQ(library.findExact(bf16, gpu), forBF16);
@@ -427,8 +600,8 @@ TEST(LocalKernelLibrary, smoke_FieldsOutsideTheKeyAreChecked)
     auto mx = makeProblem();
     mx.setMXScaleA(rocisa::DataType::E8, 32);
     LocalLibrary library;
-    ASSERT_EQ(localExactKeyFor(plain), localExactKeyFor(grouped));
-    ASSERT_EQ(localExactKeyFor(plain), localExactKeyFor(mx));
+    ASSERT_EQ(localExactKeyFor(plain, testDevice()), localExactKeyFor(grouped, testDevice()));
+    ASSERT_EQ(localExactKeyFor(plain, testDevice()), localExactKeyFor(mx, testDevice()));
 
     auto forPlain                       = makeSolution(plain);
     auto forGrouped                     = makeSolution(grouped);
@@ -440,7 +613,7 @@ TEST(LocalKernelLibrary, smoke_FieldsOutsideTheKeyAreChecked)
 
     auto added = library.addSolutions({forPlain, forGrouped, forMX});
     for(int index : added)
-        ASSERT_TRUE(library.setExactMatch(localExactShapeFor(plain), index));
+        ASSERT_TRUE(library.setExactMatch(localExactShapeFor(plain), index, testDevice()));
     EXPECT_EQ(library.selectableCount(), 1u);
 
     EXPECT_EQ(library.findExact(plain, gpu), forPlain);
@@ -461,13 +634,13 @@ TEST(LocalKernelLibrary, smoke_NewestMappingWins)
     auto second = makeSolution(problem);
     auto added  = library.addSolutions({first, second});
 
-    ASSERT_TRUE(library.setExactMatch(shape, added[0]));
+    ASSERT_TRUE(library.setExactMatch(shape, added[0], testDevice()));
     EXPECT_EQ(library.findExact(problem, gpu), first);
 
-    ASSERT_TRUE(library.setExactMatch(shape, added[1]));
+    ASSERT_TRUE(library.setExactMatch(shape, added[1], testDevice()));
     EXPECT_EQ(library.findExact(problem, gpu), second);
 
-    ASSERT_TRUE(library.setExactMatch(shape, added[0]));
+    ASSERT_TRUE(library.setExactMatch(shape, added[0], testDevice()));
     EXPECT_EQ(library.findExact(problem, gpu), first);
 }
 
@@ -484,8 +657,8 @@ TEST(LocalKernelLibrary, smoke_FallsBackToOlderMapping)
     auto newer = makeSolution(problem);
     rejectEveryProblem(*newer);
     auto added = library.addSolutions({older, newer});
-    ASSERT_TRUE(library.setExactMatch(shape, added[0]));
-    ASSERT_TRUE(library.setExactMatch(shape, added[1]));
+    ASSERT_TRUE(library.setExactMatch(shape, added[0], testDevice()));
+    ASSERT_TRUE(library.setExactMatch(shape, added[1], testDevice()));
 
     EXPECT_EQ(library.findExact(problem, gpu), older);
 }
@@ -524,7 +697,7 @@ TEST(LocalKernelLibrary, smoke_FindAllAppliesSoftwarePredicate)
     auto plain                                       = makeSolution(problem);
     auto dynamicQueue                                = makeSolution(problem);
     dynamicQueue->sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
-    dynamicQueue->sizeMapping.workAssignment         = WorkAssignment::DynamicWorkQueue;
+    dynamicQueue->sizeMapping.workAssignment         = StreamK::WorkAssignment::DynamicWorkQueue;
     library.addSolutions({plain, dynamicQueue});
 
     EXPECT_EQ(library.findAll(problem, gpu, SolutionLibrarySearchType::DEFAULT),
@@ -545,12 +718,70 @@ TEST(LocalKernelLibrary, smoke_PinnedKernelServesOnlyItsProcessor)
     auto solution = makeSolution(problem);
     ASSERT_TRUE(pinToProcessor(*solution, AMDGPU::Processor::gfx950));
     int index = library.addSolutions({solution}).at(0);
-    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index));
+    ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index, testDevice()));
+    // Mapped for gfx942 too, so only the pin keeps it from serving there.
+    ASSERT_TRUE(
+        library.setExactMatch(localExactShapeFor(problem), index, LocalDeviceClass::of(gfx942)));
 
     EXPECT_EQ(library.findExact(problem, gfx950), solution);
     EXPECT_EQ(library.findExact(problem, gfx942), nullptr);
     EXPECT_TRUE(library.findAll(problem, gfx942).empty());
     EXPECT_TRUE(library.findAll(problem, gfx942, SolutionLibrarySearchType::HARDWARE_ONLY).empty());
+}
+
+// A mapping is for one device class: a device of the same architecture with
+// another compute unit count or chip ID does not take it, though the kernel
+// could run there.
+TEST(LocalKernelLibrary, smoke_MappingIsForOneDeviceClass)
+{
+    auto   problem  = makeProblem();
+    auto   mapped   = makeGpu();
+    auto   fewerCUs = makeGpu();
+    AMDGPU otherChip(AMDGPU::Processor::gfx950, mapped.computeUnitCount, "gfx950", 0x75a3);
+    fewerCUs.computeUnitCount = 128;
+    LocalLibrary library;
+
+    auto solution = makeSolution(problem);
+    int  index    = library.addSolutions({solution}).at(0);
+    ASSERT_TRUE(
+        library.setExactMatch(localExactShapeFor(problem), index, LocalDeviceClass::of(mapped)));
+
+    EXPECT_EQ(library.findExact(problem, mapped), solution);
+    EXPECT_EQ(library.findExact(problem, fewerCUs), nullptr);
+    EXPECT_EQ(library.findExact(problem, otherChip), nullptr);
+    EXPECT_EQ(library.findAll(problem, fewerCUs, SolutionLibrarySearchType::HARDWARE_ONLY)
+                  .count(solution),
+              1u)
+        << "it is still registered for every device it can run on";
+    EXPECT_EQ(LocalDeviceClass::of(mapped).target, "gfx950") << "target features are dropped";
+}
+
+// gfx1250-strict is a target of its own, though Processor folds it into
+// gfx1250, and does not take a mapping made on a gfx1250. The target is the
+// reported name alone, so the ASIC revision does not split gfx1250.
+TEST(LocalKernelLibrary, smoke_DeviceClassTellsGfx1250TargetsApart)
+{
+    hip::HipAMDGPU first{}, later{}, strict{};
+    for(auto [gpu, name, revision] : {std::make_tuple(&first, "gfx1250", 0),
+                                      std::make_tuple(&later, "gfx1250:xnack-", 1),
+                                      std::make_tuple(&strict, "gfx1250-strict", 0)})
+    {
+        gpu->processor               = AMDGPU::Processor::gfx1250;
+        gpu->computeUnitCount        = 128;
+        gpu->properties.asicRevision = revision;
+        std::snprintf(gpu->properties.gcnArchName, sizeof(gpu->properties.gcnArchName), "%s", name);
+    }
+    EXPECT_EQ(LocalDeviceClass::of(first).target, "gfx1250");
+    EXPECT_TRUE(LocalDeviceClass::of(first) == LocalDeviceClass::of(later))
+        << "one class across revisions";
+    EXPECT_EQ(LocalDeviceClass::of(strict).target, "gfx1250-strict");
+
+    auto         problem = makeProblem();
+    LocalLibrary library;
+    int          index = library.addSolutions({makeSolution(problem)}).at(0);
+    ASSERT_TRUE(
+        library.setExactMatch(localExactShapeFor(problem), index, LocalDeviceClass::of(later)));
+    EXPECT_EQ(library.findExact(problem, strict), nullptr);
 }
 
 TEST(LocalKernelLibrary, smoke_PinToProcessorKeepsTheAMDGPURoot)
@@ -635,7 +866,7 @@ TEST(LocalKernelLibrary, smoke_ConcurrentReadersAndWriter)
     for(int i = 0; i < 200; i++)
     {
         int index = library.addSolutions({makeSolution(problem)}).at(0);
-        ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index));
+        ASSERT_TRUE(library.setExactMatch(localExactShapeFor(problem), index, testDevice()));
     }
     EXPECT_EQ(library.registeredCount(), 200u);
     auto found = library.findExact(problem, gpu);
@@ -744,6 +975,27 @@ TEST(LocalKernelMaster, smoke_ResolveLocalIndex)
     EXPECT_EQ(f.master.resolveSolutionByIndex(local->index + 1), nullptr);
 }
 
+// A local kernel is never recorded in resolvedSolutions, so every call returns
+// it through `owner`.
+TEST(LocalKernelMaster, smoke_SolutionForCallOwnsLocalIndex)
+{
+    auto          problem = makeProblem();
+    auto          gpu     = makeGpu();
+    MasterFixture f(problem);
+    auto          local = f.registerAndMap(problem);
+
+    local->requiredHostWorkspaceSizePerProblem = 0;
+
+    for(int call = 0; call < 2; call++)
+    {
+        SolutionPtr owner;
+        EXPECT_EQ(f.master.getSolutionByIndexForCall(problem, gpu, local->index, owner),
+                  local.get());
+        EXPECT_EQ(owner, local);
+    }
+    EXPECT_EQ(f.master.resolvedSolutions.find(local->index), nullptr);
+}
+
 // The index-based calls, hipblasLtMatmul among them, find a local kernel only on
 // the processor it is pinned to, as selection does.
 TEST(LocalKernelMaster, smoke_IndexServesOnlyItsProcessor)
@@ -763,4 +1015,26 @@ TEST(LocalKernelMaster, smoke_IndexServesOnlyItsProcessor)
     EXPECT_EQ(f.master.getSolutionByIndex(gfx950, index), solution);
     EXPECT_EQ(f.master.getSolutionByIndex(problem, gfx942, index), nullptr);
     EXPECT_EQ(f.master.getSolutionByIndex(gfx942, index), nullptr);
+}
+
+// getAlgosFromUid's lookup finds a local kernel by the UID it kept, like the
+// index-based calls, only on the processor it is pinned to.
+TEST(LocalKernelMaster, smoke_UidFindsLocalKernelOnItsProcessor)
+{
+    auto          problem = makeProblem();
+    auto          gfx950  = makeGpu();
+    AMDGPU        gfx942(AMDGPU::Processor::gfx942, 304, "gfx942");
+    MasterFixture f(problem);
+
+    auto solution         = makeSolution(problem);
+    solution->solutionUid = kUidA;
+    ASSERT_TRUE(pinToProcessor(*solution, AMDGPU::Processor::gfx950));
+    solution->requiredHostWorkspaceSizePerProblem = 0;
+    ASSERT_EQ(f.local->addSolutions({solution}).size(), 1u);
+
+    EXPECT_EQ(f.master.getSolutionByUid(problem, gfx950, kUidA), solution);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx950, kUidA), solution);
+    EXPECT_EQ(f.master.getSolutionByUid(problem, gfx942, kUidA), nullptr);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx942, kUidA), nullptr);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx950, kUidB), nullptr) << "an unknown UID";
 }

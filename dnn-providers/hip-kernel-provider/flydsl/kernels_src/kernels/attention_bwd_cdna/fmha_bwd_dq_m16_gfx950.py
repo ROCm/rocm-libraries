@@ -68,7 +68,11 @@ from kernels.attention_bwd_cdna import (
     fmha_common_gfx1201 as fmha,
 )  # noqa: F401  (kept for the shared row addressing)
 from kernels.attention_bwd_cdna.fmha_bwd_bias_exp_gfx950 import FM_BIAS_EXP
-from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import _fmul, _fsub
+from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
+    _fmul,
+    _fsub,
+    store_run_exact,
+)
 from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (  # ParityKernelContext documents the base this rides on
     ParityKernelContext,  # noqa: F401
     _ds_read_tr_v4f16_imm,
@@ -498,7 +502,7 @@ class M16DqSoftmax:
         `M16TileBody` loop), so there is no wide case to keep.
         """
         ctx = self.ctx
-        row_base = q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         lists = self.to_lists(v_s)
         log2e = fx.Float32(dualwave._LOG2E)
         for step in range_constexpr(2):
@@ -713,17 +717,18 @@ class M16DqStore:
 
     Suppression past `hdim_qk` is by address, as everywhere else here: pushing
     the offset past the descriptor's `num_records` makes the hardware drop it.
-    A run may write up to three columns into the caller's pad, which the 8xD
-    contract guarantees exists -- and is stricter than the 32-row path, whose
-    128-bit store can overrun by eight.
+    On a padded head the store is element-exact (`store_run_exact`): a run
+    wholly inside `hdim_qk` is one 8-byte write, a run straddling it writes only
+    its live columns, a run at or past it writes nothing, so no column past
+    `hdim_qk` is written on any row, the last included. An unpadded head writes
+    every run as one 8-byte write.
 
-    The descriptor is bounded at the last row's last real element rather than
-    at `rows * stride`, which is what makes that pad claim true for the *last*
-    (batch, head) slab of a BSHD dQ, where the row stride is `num_heads * hdim`
-    and the pad it would otherwise write into is off the end of the tensor.
-    See `_slab_span_elems`. `oob` stays the untightened span: a sentinel only
-    has to sit at or past `num_records`, and shrinking the bound moves it
-    further out of range rather than back into it.
+    The descriptor is bounded at the last row's last accessed element rather
+    than at `rows * stride` (`_slab_span_elems`), so no access of the whole
+    slab can reach past the end of the last (batch, head) slab of a BSHD dQ.
+    `oob` stays the untightened span: a sentinel only has to sit at or past
+    `num_records`, and shrinking the bound moves it further out of range rather
+    than back into it.
     """
 
     def __init__(self, ctx):
@@ -748,15 +753,24 @@ class M16DqStore:
                 for r in range_constexpr(n)
             ]
             pack = Vec.from_elements(vals, ctx.elem_dtype)
-            live = in_row
             if const_expr(ctx.PADDED_HEAD):
                 # `hdim_qk`, not `hdim_vo`: dQ is Q-shaped. The two extents are
                 # used the other way round in this kernel than in the forward.
-                live = live & (col < fx.Index(ctx.hdim_qk))
-            off = fx.Index(live.select(row_base + col, self.oob))
-            buffer_ops.buffer_store(
-                as_mlir_value(pack), self.rsrc, as_mlir_value(fx.Int32(off))
-            )
+                store_run_exact(
+                    pack,
+                    self.rsrc,
+                    row_base + col,
+                    col,
+                    ctx.hdim_qk,
+                    self.oob,
+                    n,
+                    row_live=in_row,
+                )
+            else:
+                off = fx.Index(in_row.select(row_base + col, self.oob))
+                buffer_ops.buffer_store(
+                    as_mlir_value(pack), self.rsrc, as_mlir_value(fx.Int32(off))
+                )
 
 
 def make_m16_dq_body(
@@ -811,6 +825,44 @@ def make_m16_dq_body(
     store = M16DqStore(ctx)
     n_chunks = d_chunks16(traits)
 
+    def _one_tile(j, v_dq, q_packs, do_packs, lse2, delta, *, interior: bool):
+        tile_start = ctx.tile_start(j)
+        _s_barrier()
+        if const_expr(interior):
+            kv_gmem_to_lds.stage_k_linear(tile_start)
+            kv_gmem_to_lds.stage_v_linear(tile_start)
+        else:
+            kv_gmem_to_lds.stage_k(tile_start)
+            kv_gmem_to_lds.stage_v(tile_start)
+        _s_waitcnt(0)
+        _sched_barrier(0)
+        _s_barrier()
+
+        v_s = gemm.qk(k_reader.load_a_all(lane), q_packs)
+        if const_expr(traits.BIAS_TYPE):
+            # Natural units, `(fma(S, sm_scale, bias) - lse) * log2e`, formed at the bias add, before the masks.
+            v_s = softmax.add_bias(v_s, j, lane, q_row, lse2, ctx.c_sm_scale)
+        else:
+            v_s = softmax.scale_and_sub_lse(v_s, ctx.c_sm_scale_log2e, lse2)
+        if const_expr(not interior):
+            v_s = softmax.seq_pad_mask(v_s, j, lane)
+            if const_expr(traits.CAUSAL):
+                # Same placement argument as the 32-row body's: this touches
+                # `v_s` only, and every transpose read is below it. The guard
+                # is wave-uniform, so the branch is scalar and EXEC stays all
+                # ones across `load_kt`.
+                v_s = softmax.causal_mask(v_s, j, lane, q_row)
+        v_dp = gemm.qk(v_reader.load_a_all(lane), do_packs)
+
+        dp_lists = softmax.to_lists(v_dp)
+        if const_expr(traits.ENABLE_DROPOUT):
+            dp_lists = softmax.dropout_dp(dp_lists, j, lane, q_row)
+        ds = softmax.dscores(softmax.exp2(v_s), dp_lists, delta)
+        ds_pack = softmax.pack_ds(ds)
+        if const_expr(store_db):
+            db_store.store_tile_m16(ds_pack, j, q_row, lane)
+        return gemm.pv(ds_pack, k_reader.load_kt(lane), v_dq)
+
     @flyc.jit
     def _m16_body():
         """One KV tile of 32 per iteration; three GEMMs and one accumulator."""
@@ -820,45 +872,74 @@ def make_m16_dq_body(
 
         init_args = [gemm.zero for _ in range_constexpr(n_chunks)]
         loop_results = init_args
-        for j, loop_args in range(
-            ctx.split_tile(0), ctx.split_t_end, fx.Index(1), init=init_args
+        if const_expr(
+            traits.CAUSAL
+            and ctx.PIN_BASES
+            and not traits.BIAS_TYPE
+            and not ctx.PADDED_HEAD
+            and not traits.ENABLE_DROPOUT
         ):
-            v_dq = [loop_args[i] for i in range_constexpr(n_chunks)]
-            tile_start = ctx.tile_start(j)
-
-            _s_barrier()
-            kv_gmem_to_lds.stage_k(tile_start)
-            kv_gmem_to_lds.stage_v(tile_start)
-            _s_waitcnt(0)
-            _sched_barrier(0)
-            _s_barrier()
-
-            v_s = gemm.qk(k_reader.load_a_all(lane), q_packs)
-            if const_expr(traits.BIAS_TYPE):
-                # Natural units, `(fma(S, sm_scale, bias) - lse) * log2e`, formed at the bias add, before the masks.
-                v_s = softmax.add_bias(v_s, j, lane, q_row, lse2, ctx.c_sm_scale)
+            # Peel boundary tiles (window left edge, causal diagonal, seqlen_kv tail)
+            # out of the hot interior loop into a single post-loop so every interior
+            # tile runs branchless staging and zero mask checks (single basic block)
+            # without paying the register/I-cache cost of a third loop copy.
+            j0 = ctx.split_tile(0)
+            j_end = ctx.split_t_end
+            bn_i32 = fx.Int32(traits.BLOCK_N)
+            diag_end_i32 = fx.Int32(ctx.q_start) + ctx.delta_i32 + fx.Int32(1)
+            hi_i32 = (diag_end_i32 < ctx.live_end_i32).select(
+                diag_end_i32, ctx.live_end_i32
+            )
+            hi_i32 = (hi_i32 < ctx.seqlen_kv_i32).select(hi_i32, ctx.seqlen_kv_i32)
+            hi_i32 = (hi_i32 > fx.Int32(0)).select(hi_i32, fx.Int32(0))
+            j_hi_cand = fx.Index(hi_i32 // bn_i32)
+            if const_expr(traits.WINDOW):
+                win_lo_i32 = (
+                    fx.Int32(ctx.q_start)
+                    + fx.Int32(traits.BLOCK_M - 1)
+                    - ctx.window_left_i32
+                )
+                lo_i32 = (win_lo_i32 > ctx.live_lo_i32).select(
+                    win_lo_i32, ctx.live_lo_i32
+                )
+                lo_i32 = (lo_i32 > fx.Int32(0)).select(lo_i32, fx.Int32(0))
+                j_lo_cand = fx.Index((lo_i32 + bn_i32 - fx.Int32(1)) // bn_i32)
+                j_full_lo = (j_lo_cand > j0).select(j_lo_cand, j0)
+                j_full_lo = (j_full_lo < j_end).select(j_full_lo, j_end)
             else:
-                v_s = softmax.scale_and_sub_lse(v_s, ctx.c_sm_scale_log2e, lse2)
-            v_s = softmax.seq_pad_mask(v_s, j, lane)
-            if const_expr(traits.CAUSAL):
-                # Same placement argument as the 32-row body's: this touches
-                # `v_s` only, and every transpose read is below it. The guard
-                # is wave-uniform, so the branch is scalar and EXEC stays all
-                # ones across `load_kt`.
-                v_s = softmax.causal_mask(v_s, j, lane, q_row)
-            v_dp = gemm.qk(v_reader.load_a_all(lane), do_packs)
+                j_full_lo = j0
+            j_full_hi = (j_hi_cand < j_end).select(j_hi_cand, j_end)
+            j_full_hi = (j_full_hi > j_full_lo).select(j_full_hi, j_full_lo)
 
-            dp_lists = softmax.to_lists(v_dp)
-            if const_expr(traits.ENABLE_DROPOUT):
-                dp_lists = softmax.dropout_dp(dp_lists, j, lane, q_row)
-            ds = softmax.dscores(softmax.exp2(v_s), dp_lists, delta)
-            ds_pack = softmax.pack_ds(ds)
-            if const_expr(store_db):
-                db_store.store_tile_m16(ds_pack, j, q_row, lane)
-            v_dq = gemm.pv(ds_pack, k_reader.load_kt(lane), v_dq)
+            # 1. Hot interior tiles: wholly inside [live_lo, live_end) and unmasked.
+            for j, loop_args in range(
+                j_full_lo, j_full_hi, fx.Index(1), init=loop_results
+            ):
+                v_dq = [loop_args[i] for i in range_constexpr(n_chunks)]
+                v_dq = _one_tile(j, v_dq, q_packs, do_packs, lse2, delta, interior=True)
+                loop_results = yield v_dq
 
-            loop_results = yield v_dq
-
+            # 2. Boundary tiles ([j0, j_full_lo) then [j_full_hi, j_end)) in one loop.
+            n_lead = j_full_lo - j0
+            n_bound = n_lead + (j_end - j_full_hi)
+            for bi, loop_args in range(
+                fx.Index(0), n_bound, fx.Index(1), init=loop_results
+            ):
+                j = (bi < n_lead).select(j0 + bi, j_full_hi + (bi - n_lead))
+                v_dq = [loop_args[i] for i in range_constexpr(n_chunks)]
+                v_dq = _one_tile(
+                    j, v_dq, q_packs, do_packs, lse2, delta, interior=False
+                )
+                loop_results = yield v_dq
+        else:
+            for j, loop_args in range(
+                ctx.split_tile(0), ctx.split_t_end, fx.Index(1), init=init_args
+            ):
+                v_dq = [loop_args[i] for i in range_constexpr(n_chunks)]
+                v_dq = _one_tile(
+                    j, v_dq, q_packs, do_packs, lse2, delta, interior=False
+                )
+                loop_results = yield v_dq
         v_dq = [loop_results[i] for i in range_constexpr(n_chunks)]
         scale = Vec.from_elements([ctx.c_sm_scale], fx.Float32).broadcast_to(
             acc_elems(traits)

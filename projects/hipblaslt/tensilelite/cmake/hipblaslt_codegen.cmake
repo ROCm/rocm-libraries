@@ -4,13 +4,13 @@
 include_guard(GLOBAL)
 
 function(hipblaslt_make_python_command out_command)
-    set(_options ASAN TSAN)
+    set(_options ASAN TSAN CONFIGURE_TIME)
     set(_one PYTHON_EXECUTABLE)
     set(_multi PYTHONPATH_DIRS RUNTIME_LIB_DIRS TOOL_BIN_DIRS)
     cmake_parse_arguments(arg "${_options}" "${_one}" "${_multi}" ${ARGN})
 
     if(arg_UNPARSED_ARGUMENTS)
-        message(FATAL_ERROR "hipblaslt_make_python_command: unexpected arguments: ${arg_UNPARSED_ARGUMENTS} (permitted options: ASAN, TSAN; single-value keyword: PYTHON_EXECUTABLE; multi-value keywords: PYTHONPATH_DIRS, RUNTIME_LIB_DIRS, TOOL_BIN_DIRS)")
+        message(FATAL_ERROR "hipblaslt_make_python_command: unexpected arguments: ${arg_UNPARSED_ARGUMENTS} (permitted options: ASAN, TSAN, CONFIGURE_TIME; single-value keyword: PYTHON_EXECUTABLE; multi-value keywords: PYTHONPATH_DIRS, RUNTIME_LIB_DIRS, TOOL_BIN_DIRS)")
     endif()
 
     if(arg_PYTHON_EXECUTABLE)
@@ -34,7 +34,11 @@ function(hipblaslt_make_python_command out_command)
         hipblaslt_detect_sanitizer_runtime(_sanitizer_options _sanitizer_lib_dirs ${_sanitizer_flag})
     endif()
 
-    set(path_separator "$<IF:$<PLATFORM_ID:Windows>,$<SEMICOLON>,:>")
+    if(WIN32)
+        set(path_separator "$<SEMICOLON>")
+    else()
+        set(path_separator ":")
+    endif()
     set(environment ${_sanitizer_options})
 
     if(arg_PYTHONPATH_DIRS)
@@ -62,9 +66,13 @@ function(hipblaslt_make_python_command out_command)
     endif()
     list(APPEND environment "PATH=${base_path}")
 
-    set(${out_command}
-        "${CMAKE_COMMAND}" -E env ${environment} -- "${_python_executable}"
-        PARENT_SCOPE)
+    set(command "${CMAKE_COMMAND}" -E env ${environment} -- "${_python_executable}")
+    if(arg_CONFIGURE_TIME AND WIN32)
+        # execute_process does not expand generator expressions. Keep each
+        # Windows path list a single command argument during CMake list expansion.
+        string(REPLACE "$<SEMICOLON>" "\\;" command "${command}")
+    endif()
+    set(${out_command} "${command}" PARENT_SCOPE)
 endfunction()
 
 function(hipblaslt_find_sanitizer_runtime_lib out_lib stem)
@@ -107,7 +115,7 @@ function(hipblaslt_detect_sanitizer_runtime out_options out_lib_dirs)
                 "  The LD_PRELOAD runtime probe only supports Clang's libclang_rt\n"
                 "  sanitizer runtime; no runtime will be preloaded and the\n"
                 "  sanitizer will NOT be active. Configure with a Clang/amdclang\n"
-                "  toolchain to enable HOST_ASAN/HOST_TSAN.\n"
+                "  toolchain to enable the host sanitizer.\n"
                 "################################################################")
         endif()
         if(arg_ASAN)
@@ -131,16 +139,29 @@ function(hipblaslt_detect_sanitizer_runtime out_options out_lib_dirs)
 endfunction()
 
 function(create_device_library)
-    set(_opts HOST_ASAN HOST_TSAN)
+    # The prepared GENERATOR owns the Python command, its environment and its
+    # host sanitizer runtime; this function adds logic and product options.
+    set(_opts "")
     set(_one
-        TARGET LOGIC_PATH OUTPUT_DIR CODEGEN_ROOT PYTHON_EXECUTABLE CXX_COMPILER OFFLOAD_BUNDLER JOBS LOGIC_FILTER
-        ASAN YAML_FORMAT NO_COMPRESS EXPERIMENTAL GEMM_A2A_FUSION LAZY_LOAD ASM_COMMENTS
+        TARGET GENERATOR LOGIC_PATH OUTPUT_DIR CXX_COMPILER OFFLOAD_BUNDLER JOBS LOGIC_FILTER
+        ASAN YAML_FORMAT NO_COMPRESS EXPERIMENTAL LAZY_LOAD ASM_COMMENTS
         KEEP_BUILD_TMP ASM_DEBUG EMIT_OCCUPANCY_PROBE)
     set(_multi ARCHES)
+    foreach(_removed IN ITEMS CODEGEN_ROOT PYTHON_EXECUTABLE HOST_ASAN HOST_TSAN)
+        if(_removed IN_LIST ARGN)
+            message(FATAL_ERROR "create_device_library: ${_removed} was removed; generate from a "
+                "packaged TensileLite by passing GENERATOR (see tensilelite_prepare_generator(), "
+                "which also selects the host sanitizer).")
+        endif()
+    endforeach()
     cmake_parse_arguments(_cdl "${_opts}" "${_one}" "${_multi}" ${ARGN})
 
     if(_cdl_UNPARSED_ARGUMENTS)
-        message(FATAL_ERROR "create_device_library: unexpected arguments: ${_cdl_UNPARSED_ARGUMENTS} (permitted options: HOST_ASAN, HOST_TSAN; single-value keywords: TARGET, LOGIC_PATH, OUTPUT_DIR, CODEGEN_ROOT, PYTHON_EXECUTABLE, CXX_COMPILER, OFFLOAD_BUNDLER, JOBS, LOGIC_FILTER, ASAN, YAML_FORMAT, NO_COMPRESS, EXPERIMENTAL, GEMM_A2A_FUSION, LAZY_LOAD, ASM_COMMENTS, KEEP_BUILD_TMP, ASM_DEBUG, EMIT_OCCUPANCY_PROBE; multi-value keyword: ARCHES)")
+        message(FATAL_ERROR "create_device_library: unexpected arguments: ${_cdl_UNPARSED_ARGUMENTS} (single-value keywords: TARGET, GENERATOR, LOGIC_PATH, OUTPUT_DIR, CXX_COMPILER, OFFLOAD_BUNDLER, JOBS, LOGIC_FILTER, ASAN, YAML_FORMAT, NO_COMPRESS, EXPERIMENTAL, LAZY_LOAD, ASM_COMMENTS, KEEP_BUILD_TMP, ASM_DEBUG, EMIT_OCCUPANCY_PROBE; multi-value keyword: ARCHES)")
+    endif()
+    if(NOT _cdl_GENERATOR)
+        message(FATAL_ERROR "create_device_library: GENERATOR is required; prepare one with "
+            "tensilelite_prepare_generator().")
     endif()
     if(NOT _cdl_LOGIC_PATH)
         message(FATAL_ERROR "create_device_library: LOGIC_PATH is required")
@@ -149,26 +170,8 @@ function(create_device_library)
         message(FATAL_ERROR "create_device_library: OUTPUT_DIR is required")
     endif()
 
-    if(_cdl_CODEGEN_ROOT)
-        set(_codegen_dir "${_cdl_CODEGEN_ROOT}")
-    elseif(HIPBLASLT_CODEGEN_ROOT)
-        set(_codegen_dir "${HIPBLASLT_CODEGEN_ROOT}")
-    else()
-        message(FATAL_ERROR
-            "create_device_library: CODEGEN_ROOT is required; pass the TensileLite source root "
-            "or set HIPBLASLT_CODEGEN_ROOT.")
-    endif()
-    set(_known_bugs_resource "${_codegen_dir}/tensilelite/logic/known_bugs.yaml")
-    foreach(_required_path
-            "${_codegen_dir}/tensilelite/__main__.py"
-            "${_codegen_dir}/tensilelite/cli.py"
-            "${_codegen_dir}/tensilelite/logic/run.py"
-            "${_codegen_dir}/tensilelite/create_library/run.py"
-            "${_known_bugs_resource}")
-        if(NOT EXISTS "${_required_path}")
-            message(FATAL_ERROR "create_device_library: required codegen resource not found: ${_required_path}")
-        endif()
-    endforeach()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/TensileLiteGenerator.cmake")
+    tensilelite_generator_command("${_cdl_GENERATOR}" _python_command _generator_dependencies)
     if(NOT IS_DIRECTORY "${_cdl_LOGIC_PATH}")
         message(FATAL_ERROR "create_device_library: LOGIC_PATH is not a directory: ${_cdl_LOGIC_PATH}")
     endif()
@@ -194,9 +197,6 @@ function(create_device_library)
     endif()
     if(NOT _cdl_CXX_COMPILER)
         set(_cdl_CXX_COMPILER "${CMAKE_CXX_COMPILER}")
-    endif()
-    if(_cdl_HOST_ASAN AND _cdl_HOST_TSAN)
-        message(FATAL_ERROR "create_device_library: HOST_ASAN and HOST_TSAN are mutually exclusive")
     endif()
     if(NOT DEFINED _cdl_OFFLOAD_BUNDLER)
         set(_cdl_OFFLOAD_BUNDLER "${TENSILELITE_OFFLOADBUNDLER}")
@@ -232,47 +232,6 @@ function(create_device_library)
         set(_cdl_LAZY_LOAD ON)
     endif()
 
-    set(_python_path_dirs "${_codegen_dir}")
-    set(_runtime_lib_dirs "")
-    if(TARGET _rocisa)
-        list(APPEND _python_path_dirs "$<TARGET_FILE_DIR:_rocisa>/..")
-        list(APPEND _runtime_lib_dirs "$<TARGET_FILE_DIR:_rocisa>")
-    elseif(TARGET roc::tensilelite-host)
-        set(_installed_python_root "$<IF:$<PLATFORM_ID:Windows>,$<TARGET_FILE_DIR:roc::tensilelite-host>/../lib/hipblaslt,$<TARGET_FILE_DIR:roc::tensilelite-host>/hipblaslt>")
-        list(APPEND _python_path_dirs "${_installed_python_root}")
-        list(APPEND _runtime_lib_dirs "${_installed_python_root}/rocisa")
-        list(APPEND _runtime_lib_dirs "${_installed_python_root}/tensilelite")
-        list(APPEND _runtime_lib_dirs "$<TARGET_FILE_DIR:roc::tensilelite-host>")
-    endif()
-    if(TARGET tensilelite-host)
-        list(APPEND _runtime_lib_dirs "$<TARGET_FILE_DIR:tensilelite-host>")
-    endif()
-    if(TARGET roc::origami)
-        list(APPEND _runtime_lib_dirs "$<TARGET_FILE_DIR:roc::origami>")
-    endif()
-
-    set(_tool_bin_dirs "")
-    if(hip_DIR)
-        get_filename_component(_hip_bindir "${hip_DIR}/../../../bin" ABSOLUTE)
-        list(APPEND _tool_bin_dirs "${_hip_bindir}")
-    endif()
-    get_filename_component(_cxx_bindir "${_cdl_CXX_COMPILER}" DIRECTORY)
-    list(APPEND _tool_bin_dirs "${_cxx_bindir}")
-
-    set(_python_flags "")
-    if(_cdl_HOST_ASAN)
-        list(APPEND _python_flags ASAN)
-    elseif(_cdl_HOST_TSAN)
-        list(APPEND _python_flags TSAN)
-    endif()
-    hipblaslt_make_python_command(_python_command
-        PYTHON_EXECUTABLE "${_cdl_PYTHON_EXECUTABLE}"
-        PYTHONPATH_DIRS ${_python_path_dirs}
-        RUNTIME_LIB_DIRS ${_runtime_lib_dirs}
-        TOOL_BIN_DIRS ${_tool_bin_dirs}
-        ${_python_flags}
-    )
-
     file(MAKE_DIRECTORY "${_cdl_OUTPUT_DIR}/library")
 
     list(JOIN _cdl_ARCHES "$<SEMICOLON>" _arches_semi)
@@ -304,9 +263,6 @@ function(create_device_library)
     if(_cdl_EXPERIMENTAL)
         list(APPEND _opts_list "--experimental")
     endif()
-    if(_cdl_GEMM_A2A_FUSION)
-        list(APPEND _opts_list "--enable-gemm-a2a-fusion")
-    endif()
     if(NOT _cdl_LAZY_LOAD)
         list(APPEND _opts_list "--no-lazy-library-loading")
     endif()
@@ -327,28 +283,17 @@ function(create_device_library)
     if(_cdl_LOGIC_FILTER)
         list(APPEND _tensile_logic_args "--logic-filter=**/${_cdl_LOGIC_FILTER}.yaml")
     endif()
-    set(_codegen_dependencies "${_known_bugs_resource}")
-    if(TARGET _rocisa)
-        list(APPEND _codegen_dependencies _rocisa)
-    elseif(HIPBLASLT_PYTHON_DEPS)
-        list(APPEND _codegen_dependencies ${HIPBLASLT_PYTHON_DEPS})
-    endif()
+    set(_codegen_dependencies ${_generator_dependencies})
 
-    # Both codegen steps glob their inputs at run time, so without an explicit
-    # file list nothing invalidates the stamps and edits ship stale kernels.
-    # CONFIGURE_DEPENDS catches added/removed files, DEPENDS catches edits.
+    # Both codegen steps glob their logic inputs at run time, so without an
+    # explicit file list nothing invalidates the stamps and edits ship stale
+    # kernels. CONFIGURE_DEPENDS catches added/removed files, DEPENDS catches
+    # edits. The generator's own inputs (wheel, native support) come from
+    # tensilelite_generator_command().
     file(GLOB_RECURSE _logic_files LIST_DIRECTORIES false CONFIGURE_DEPENDS
-         "${_cdl_LOGIC_PATH}/*.yaml")
-    # .py generators, plus the packaged static headers (resources.py) and the
-    # custom-kernel assembly (CustomKernels.py) that codegen reads as data.
-    file(GLOB_RECURSE _codegen_sources LIST_DIRECTORIES false CONFIGURE_DEPENDS
-         "${_codegen_dir}/tensilelite/*.py"
-         "${_codegen_dir}/tensilelite/*.h"
-         "${_codegen_dir}/tensilelite/*.s")
-    list(FILTER _codegen_sources EXCLUDE REGEX "/tensilelite/Tests/")
-    list(APPEND _codegen_dependencies
-         ${_logic_files}
-         ${_codegen_sources})
+         "${_cdl_LOGIC_PATH}/*.yaml"
+         "${_cdl_LOGIC_PATH}/*.csv.xz")
+    list(APPEND _codegen_dependencies ${_logic_files})
 
     # ninja only compares mtimes of inputs that still exist, so a *removed* file
     # leaves the stamp clean (nothing is newer), as does a file added with an
@@ -357,7 +302,7 @@ function(create_device_library)
     # rewritten only when the set changes, and that rewrite dirties the stamp.
     # file(GLOB_RECURSE) orders results lexicographically.
     set(_manifest "${CMAKE_CURRENT_BINARY_DIR}/${_cdl_TARGET}-inputs.manifest")
-    string(JOIN "\n" _manifest_content ${_logic_files} ${_codegen_sources})
+    string(JOIN "\n" _manifest_content ${_logic_files})
     # file(CONFIGURE) rewrites only when the content differs.
     file(CONFIGURE OUTPUT "${_manifest}" CONTENT "${_manifest_content}\n" @ONLY)
     list(APPEND _codegen_dependencies "${_manifest}")

@@ -36,28 +36,28 @@
 #  pragma system_header
 #endif // no system header
 
-#if _CCCL_HAS_CUDA_COMPILER()
+#if _CCCL_CUDA_COMPILATION()
 
 #  include <thrust/system/cuda/config.h>
 
 #  include <cub/device/device_scan.cuh>
 
-#  include <thrust/detail/integer_math.h>
 #  include <thrust/detail/temporary_array.h>
 #  include <thrust/detail/type_traits.h>
-#  include <thrust/distance.h>
 #  include <thrust/iterator/iterator_traits.h>
 #  include <thrust/system/cuda/detail/cdp_dispatch.h>
 #  include <thrust/system/cuda/detail/dispatch.h>
 
-#  include <cstdint>
+#  include <cuda/std/__functional/invoke.h>
+#  include <cuda/std/__functional/operations.h>
+#  include <cuda/std/__iterator/distance.h>
+#  include <cuda/std/cstdint>
 
 THRUST_NAMESPACE_BEGIN
 namespace cuda_cub
 {
 namespace detail
 {
-
 _CCCL_EXEC_CHECK_DISABLE
 template <typename Derived, typename InputIt, typename Size, typename OutputIt, typename ScanOp>
 _CCCL_HOST_DEVICE OutputIt inclusive_scan_n_impl(
@@ -225,7 +225,6 @@ _CCCL_HOST_DEVICE OutputIt exclusive_scan_n_impl(
 
   return result + num_items;
 }
-
 } // namespace detail
 
 //-------------------------
@@ -263,7 +262,7 @@ _CCCL_HOST_DEVICE OutputIt inclusive_scan(
   thrust::cuda_cub::execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt result, ScanOp scan_op)
 {
   using diff_t           = thrust::detail::it_difference_t<InputIt>;
-  diff_t const num_items = thrust::distance(first, last);
+  diff_t const num_items = _THRUST_STD::distance(first, last);
   return thrust::cuda_cub::inclusive_scan_n(policy, first, num_items, result, scan_op);
 }
 
@@ -277,7 +276,7 @@ _CCCL_HOST_DEVICE OutputIt inclusive_scan(
   ScanOp scan_op)
 {
   using diff_t           = thrust::detail::it_difference_t<InputIt>;
-  diff_t const num_items = thrust::distance(first, last);
+  diff_t const num_items = _THRUST_STD::distance(first, last);
   return thrust::cuda_cub::inclusive_scan_n(policy, first, num_items, result, init, scan_op);
 }
 
@@ -285,7 +284,7 @@ template <typename Derived, typename InputIt, typename OutputIt>
 _CCCL_HOST_DEVICE OutputIt
 inclusive_scan(thrust::cuda_cub::execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt result)
 {
-  return thrust::cuda_cub::inclusive_scan(policy, first, last, result, thrust::plus<>{});
+  return thrust::cuda_cub::inclusive_scan(policy, first, last, result, _THRUST_STD::plus<>{});
 }
 
 _CCCL_EXEC_CHECK_DISABLE
@@ -315,7 +314,7 @@ _CCCL_HOST_DEVICE OutputIt exclusive_scan(
   ScanOp scan_op)
 {
   using diff_t           = thrust::detail::it_difference_t<InputIt>;
-  diff_t const num_items = thrust::distance(first, last);
+  diff_t const num_items = _THRUST_STD::distance(first, last);
   return thrust::cuda_cub::exclusive_scan_n(policy, first, num_items, result, init, scan_op);
 }
 
@@ -323,7 +322,7 @@ template <typename Derived, typename InputIt, typename OutputIt, typename T>
 _CCCL_HOST_DEVICE OutputIt exclusive_scan(
   thrust::cuda_cub::execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt result, T init)
 {
-  return thrust::cuda_cub::exclusive_scan(policy, first, last, result, init, thrust::plus<>{});
+  return thrust::cuda_cub::exclusive_scan(policy, first, last, result, init, _THRUST_STD::plus<>{});
 }
 
 template <typename Derived, typename InputIt, typename OutputIt>
@@ -333,7 +332,6 @@ exclusive_scan(thrust::cuda_cub::execution_policy<Derived>& policy, InputIt firs
   using init_type = thrust::detail::it_value_t<InputIt>;
   return cuda_cub::exclusive_scan(policy, first, last, result, init_type{});
 };
-
 } // namespace cuda_cub
 THRUST_NAMESPACE_END
 

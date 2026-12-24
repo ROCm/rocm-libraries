@@ -29,18 +29,16 @@
 #elif defined(_CCCL_IMPLICIT_SYSTEM_HEADER_MSVC)
 #  pragma system_header
 #endif // no system header
+
 #include <thrust/detail/pointer.h>
 #include <thrust/detail/reference.h>
 #include <thrust/system/omp/detail/execution_policy.h>
 
-#include <type_traits>
+#include _THRUST_STD_INCLUDE(__type_traits/add_lvalue_reference.h)
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::omp
 {
-namespace omp
-{
-
 /*! \p omp::pointer stores a pointer to an object allocated in memory accessible
  *  by the \p omp system. This type provides type safety when dispatching
  *  algorithms on ranges resident in \p omp memory.
@@ -89,7 +87,10 @@ using pointer = thrust::pointer<T, thrust::system::omp::tag, thrust::tagged_refe
  *  \see raw_pointer_cast
  */
 template <typename T>
-using universal_pointer = thrust::pointer<T, thrust::system::omp::tag, typename std::add_lvalue_reference<T>::type>;
+using universal_pointer = thrust::pointer<T, thrust::system::omp::tag, _THRUST_STD::add_lvalue_reference_t<T>>;
+
+template <typename T>
+using universal_host_pinned_pointer = universal_pointer<T>;
 
 /*! \p reference is a wrapped reference to an object stored in memory available
  *  to the \p omp system. \p reference is the type of the result of
@@ -99,9 +100,7 @@ using universal_pointer = thrust::pointer<T, thrust::system::omp::tag, typename 
  */
 template <typename T>
 using reference = thrust::tagged_reference<T, thrust::system::omp::tag>;
-
-} // namespace omp
-} // namespace system
+} // namespace system::omp
 
 /*! \addtogroup system_backends Systems
  *  \ingroup system
@@ -114,6 +113,7 @@ namespace omp
 {
 using thrust::system::omp::pointer;
 using thrust::system::omp::reference;
+using thrust::system::omp::universal_host_pinned_pointer;
 using thrust::system::omp::universal_pointer;
 } // namespace omp
 

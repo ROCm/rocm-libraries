@@ -22,6 +22,23 @@ test_categories:
     labels:
       - "ffm-full"
 
+  # Multi-GPU only subset, the same tests as the Jenkins multigpu job. The
+  # single-GPU categories never select the multi_gpu test category. TheRock's
+  # rocblas-multi-gpu job runs this on 8-GPU runners with
+  # `ctest -L multigpu_<tier>`; the namespaced labels never match a
+  # single-GPU tier label.
+  multigpu:
+    description: "Multi-GPU - same as Jenkins multigpu (*multi_gpu*, multi-GPU runner)"
+    # rtest-driver enabled so patterns and exclude are not used
+    test_patterns:
+      - "*known_bug*"
+    exclude:
+      - "*known_bug*"
+    labels:
+      - "multigpu_standard"
+      - "multigpu_comprehensive"
+      - "multigpu_full"
+
   quick:
     description: "Smoke - rocblas_smoke.yaml with optional gtest filter refinements (timeout: 30 min)"
     # rtest-driver enabled so patterns and exclude are not used
@@ -90,6 +107,7 @@ execution_settings:
   category_timeouts:
     ffm-quick: 7200     # 2 hours — hard FFM PR budget
     ffm-full: 7200      # 2 hours — nightly cap for smoke plus extras *regression*
+    multigpu: 1800      # 30 min (the 7,362 tests take about 4 min on 8x gfx942 in Jenkins)
     quick: 1800         # 30 min (rocblas_smoke.yaml)
     standard: 7200      # 2 hours
     comprehensive: 7200 # 2 hours

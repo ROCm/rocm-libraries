@@ -13,11 +13,22 @@ this package's `flyc_polyfill` and `rdna_layout_gfx11`.
 from kernels.attention_bwd_rdna.flyc_polyfill import _if_then
 
 import flydsl.expr as fx
+from flydsl._mlir import ir
 from flydsl._mlir.dialects import scf as _scf
 from flydsl.expr import arith, gpu, range_constexpr
 from flydsl.expr.typing import Vector as Vec
 
 from kernels.attention_bwd_rdna import rdna_layout_gfx11 as lay
+
+
+def lds_barrier(is_gfx12: bool = False):
+    """Workgroup barrier scoped to LDS on gfx12 (`s_wait_dscnt 0x0` + `s_barrier`, no
+    `global_inv scope:SCOPE_SE` or global prefetch drain); unscoped `gpu.barrier()` elsewhere.
+    """
+    if is_gfx12:
+        ws = ir.ArrayAttr.get([ir.Attribute.parse("#gpu.address_space<workgroup>")])
+        return gpu.barrier(address_spaces=ws)
+    return gpu.barrier()
 
 
 def _guarded_batches(aperture, base_row, block_rows, body):
@@ -135,12 +146,13 @@ def reduce_s_across_shards(s_accs, acc, **kw):
     wave_id, lane, shard_id = kw["wave_id"], kw["lane"], kw["shard_id"]
     num_shards, warp_size = kw["num_shards"], kw["warp_size"]
     fastmath = kw["fastmath"]
+    is_gfx12 = kw.get("is_gfx12", False)
     own = wave_id * fx.Index(kw["f32_per_wave"])
     for e in range_constexpr(len(s_flat)):
         fmha.lds_f32_store(
             lds_byte_base, byte0, own + fx.Index(e * warp_size) + lane, s_flat[e]
         )
-    gpu.barrier()
+    lds_barrier(is_gfx12)
     base_group = kw["q_tile_in_block"] * fx.Index(num_shards * kw["f32_per_wave"])
     for e in range_constexpr(len(s_flat)):
         v = s_flat[e]
@@ -155,7 +167,7 @@ def reduce_s_across_shards(s_accs, acc, **kw):
                 ),
             )
         s_flat[e] = v
-    gpu.barrier()
+    lds_barrier(is_gfx12)
     return [
         Vec.from_elements(
             [fx.Float32(s_flat[st * acc + r]) for r in range_constexpr(acc)],

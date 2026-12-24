@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
+
+from rocke.tests.bool_flags import bool_flag_refusal
 
 from kernels.gfx1151.wmma_fmha_fwd_v2 import (
     WmmaFmhaFwdV2Spec,
@@ -49,16 +52,19 @@ class TestWmmaFmhaFwdV2Spec(unittest.TestCase):
         # The flags change the argument layout, so a truthy non-bool such as
         # "false" must not switch one on.
         paged = dict(layout="paged", page_block_size=16)
-        for fields in (
-            dict(dense_q="false"),
-            dict(dense_q=1),
-            dict(seqused_q="false"),
-            dict(seqused_q=0),
+        for flag, value in (
+            ("dense_q", "false"),
+            ("dense_q", 1),
+            ("seqused_q", "false"),
+            ("seqused_q", 0),
         ):
-            with self.subTest(**fields), self.assertRaisesRegex(
-                TypeError, "must be a bool"
-            ):
-                WmmaFmhaFwdV2Spec(**paged, **fields)
+            with self.subTest(flag=flag, value=value):
+                with self.assertRaises(ValueError) as refusal:
+                    WmmaFmhaFwdV2Spec(**paged, **{flag: value})
+                self.assertEqual(
+                    str(refusal.exception),
+                    bool_flag_refusal(flag, value, what="WmmaFmhaFwdV2Spec"),
+                )
 
     def test_derived_geometry(self):
         spec = WmmaFmhaFwdV2Spec(head_dim=128)
@@ -257,6 +263,61 @@ class TestWmmaFmhaFwdV2Spec(unittest.TestCase):
             ],
             base + ["cu_seqlens_q", "seqused_q", "cu_seqlens_k"],
         )
+
+    def test_paged_bias_catalog_geometries_build_on_both_families(self):
+        """Every paged bias geometry the hipDNN catalog ships
+        (IngestorGenerator configs/gfx1151_wmma_attention.yaml: no-sinks paged
+        objects per bias kind) is valid and builds on both families, and its
+        bias arguments follow the page lookup, where the engine marshals them."""
+        from rocke.core.ir_serialize import serialize
+
+        tail = ["block_table_stride", "stride_k_block", "stride_v_block"]
+        tail += ["num_blocks", "attn_bias_ptr"]
+        tail += ["bias_stride_b", "bias_stride_h", "bias_stride_q"]
+        for arch in _ARCHS:
+            gfx11 = not is_gfx12_family(arch)
+            for head_dim in (64, 96, 128, 256):
+                for page in (16, 32, 64):
+                    # Head 96 at pages 32 / 64 takes block_m 64 on gfx11.
+                    block_m = 64 if gfx11 and head_dim == 96 and page > 16 else 0
+                    for dense_q in (True, False):
+                        for bias in ("f32", "q"):
+                            spec = WmmaFmhaFwdV2Spec(
+                                dtype="bf16",
+                                head_dim=head_dim,
+                                head_dim_v=head_dim,
+                                mask="causal",
+                                bias=bias,
+                                layout="paged",
+                                page_block_size=page,
+                                dense_q=dense_q,
+                                seqused_q=True,
+                                block_m=block_m,
+                            )
+                            with self.subTest(arch=arch, name=spec.kernel_name()):
+                                self.assertEqual(
+                                    is_valid_spec(spec, arch=arch), (True, "ok")
+                                )
+                                sig = wmma_fmha_fwd_v2_signature(spec)
+                                names = [p["name"] for p in sig]
+                                self.assertEqual(names[-len(tail) :], tail)
+                                text = serialize(
+                                    build_wmma_fmha_fwd_v2(spec, arch=arch)
+                                )
+                                self.assertIn("kt_full", text)
+                                self._assert_body_reads_bias(text)
+
+    def _assert_body_reads_bias(self, text):
+        """The kernel body, not only its signature, uses the bias: an op takes each
+        stride as an operand, and the pointer offset off attn_bias_ptr feeds a
+        later op (the address or buffer resource the bias loads read through)."""
+        for name in ("bias_stride_b", "bias_stride_h", "bias_stride_q"):
+            self.assertRegex(text, rf"= [a-z_]+\.[a-z_]+ \(.*%{name}\b")
+        offset = re.search(
+            r"(%\w+) : \S+ = tile\.global_ptr_add \( %attn_bias_ptr,", text
+        )
+        self.assertIsNotNone(offset, "no op offsets attn_bias_ptr")
+        self.assertRegex(text, rf"= [a-z_]+\.[a-z_0-9]+ \(.*{offset.group(1)}\b")
 
     def test_dispatch_abi_names_the_v_table_layout(self):
         # Adding block_table_v moved every later paged argument; persisted ids

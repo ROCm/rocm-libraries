@@ -99,6 +99,42 @@ def record(direction, kind, detail=""):
         entries.append((direction, kind, str(detail)))
 
 
+def record_subprocess_call(rec):
+    """Validate and record one ``SubprocessCallRecord`` dict from an adversarial child process."""
+    if not isinstance(rec, dict):
+        raise TypeError(
+            f"subprocess call record must be a dict, got {type(rec).__name__}"
+        )
+    direction = rec.get("direction")
+    if direction not in ("fwd", "bwd"):
+        raise ValueError(f"invalid subprocess record direction: {direction!r}")
+    kind = rec.get("kind")
+    if kind not in contract.SUBPROCESS_RECORD_KINDS:
+        raise ValueError(f"invalid subprocess record kind: {kind!r}")
+    with _LOCK:
+        if _CURRENT is None:
+            return
+    detail = rec.get("detail")
+    record(direction, kind, "" if detail is None else detail)
+    ranked = rec.get("ranked")
+    if ranked:
+        record(
+            direction,
+            "engines",
+            ranked if isinstance(ranked, str) else ";".join(ranked),
+        )
+    kernel = rec.get("kernel")
+    if kernel:
+        record(direction, "kernel", kernel)
+    candidates = rec.get("candidates")
+    if candidates:
+        record(
+            direction,
+            "candidates",
+            candidates if isinstance(candidates, str) else json.dumps(candidates),
+        )
+
+
 def _fold(entries):
     """Per direction: ``None`` (never called) or ``(kind, detail)``.
 
@@ -350,7 +386,14 @@ def _make_row(item, call, report):
                 else _one_line(report.longrepr)
             )
             oom = _out_of_memory(call.excinfo)
-            if oom is not None and not any(_ran_on_hipdnn(s) for s in (fwd, bwd)):
+            pre_call_subproc_oom = bool(
+                call.excinfo
+                and getattr(call.excinfo.value, "_sdpa_pre_call_oom", False)
+                and not _ran_on_hipdnn(bwd)
+            )
+            if oom is not None and (
+                not any(_ran_on_hipdnn(s) for s in (fwd, bwd)) or pre_call_subproc_oom
+            ):
                 # the pytest report stays a failure; the row says the case never ran
                 row.update(
                     outcome="not-run",
@@ -368,7 +411,11 @@ def _describe_failure(item, call, row, folded):
     path = _inflight_marker_path(os.environ.get("PYTEST_XDIST_WORKER"))
     marker = _read_marker(path, item.nodeid) if path else None
     row["fail_side"] = _fail_side(item.nodeid, call.excinfo, folded, marker)
-    row["stage"] = marker["stage"] if marker else ""
+    row["stage"] = (
+        marker["stage"]
+        if marker and marker.get("direction") in (None, "", row["fail_side"])
+        else ""
+    )
     try:
         row["repro"] = _save_repro(item, row)
     except Exception as exc:
@@ -531,7 +578,7 @@ def _save_repro(item, row):
     if (
         root is None
         or saved is None
-        or not saved["records"]
+        or row["fail_side"] not in saved["records"]
         or not hasattr(module, "save_repro")
     ):
         return ""
@@ -570,6 +617,13 @@ def _install_wrappers(fake):
 
     def make(direction, inner):
         def wrapper(*args, **kwargs):
+            if kwargs.get("engine") is None:
+                pin = os.environ.get(contract.ENGINE_ENV[direction])
+                if pin:
+                    if direction == "fwd" and pin == contract.REFERENCE_PIN:
+                        record("fwd", "declined", "pinned reference")
+                        raise declined_type("fwd", "pinned reference")
+                    kwargs["engine"] = pin
             try:
                 engine = inner(*args, **kwargs)
             except declined_type as declined:
@@ -798,6 +852,32 @@ def make_do_test_op_bwd(inner, mode):
     return _do_test_op_bwd
 
 
+def make_assert_layout(inner):
+    """``assert_layout`` that skips stride-0 ``.expand()`` broadcast biases.
+
+    Broadcast biases have no dense permutation or positive row pitch across their
+    broadcast axes, while dense biases and all other tensors keep ``inner``'s checks.
+    """
+
+    def assert_layout(t, perm, min_pitch, tname):
+        if (
+            t is not None
+            and tname == "b"
+            and t.ndim >= 4
+            and any(t.stride(a) == 0 for a in range(3))
+        ):
+            non_zero = [t.stride(a) for a in range(3) if t.stride(a) != 0]
+            assert all(s >= min_pitch for s in non_zero), (
+                f"broadcast bias {tname} non-zero outer strides {non_zero} "
+                f"must all be >= min_pitch ({min_pitch})"
+            )
+            return
+        return inner(t, perm, min_pitch, tname)
+
+    setattr(assert_layout, _WRAPPED, inner)
+    return assert_layout
+
+
 def _rebind(name, current, new):
     """Point every loaded module's ``name`` that holds ``current`` (or a wrapper of it) at ``new``."""
     for module in list(sys.modules.values()):
@@ -811,15 +891,21 @@ def _rebind(name, current, new):
 def _install_layout_wrappers(mode):
     """Allocate every tensor of the vendored backward/forward tests in ``mode``'s layouts.
 
-    Wraps ``attn_torch_function.attention`` and ``_core_test_backward._do_test_op_bwd`` and
-    rebinds the names every loaded module imported them under, so it must run before the test
-    modules import them (``pytest_pycollect_makemodule`` does). Re-installing starts from the
-    unwrapped originals; ``aotriton`` mode installs nothing and removes earlier wrappers.
+    Wraps ``attn_torch_function.attention``, ``_core_test_backward._do_test_op_bwd``, and
+    ``_common_test.assert_layout`` and rebinds the names every loaded module imported them under,
+    so it must run before the test modules import them (``pytest_pycollect_makemodule`` does).
+    Re-installing starts from the unwrapped originals; ``aotriton`` mode installs nothing and
+    removes earlier wrappers.
     """
-    if mode == "aotriton" and "attn_torch_function" not in sys.modules:
+    if (
+        mode == "aotriton"
+        and "attn_torch_function" not in sys.modules
+        and "_common_test" not in sys.modules
+    ):
         return
     if str(layout.FLASH_TESTS) not in sys.path:
         sys.path.append(str(layout.FLASH_TESTS))
+    import _common_test as common
     import _core_test_backward as core
     import attn_torch_function as atf
 
@@ -830,6 +916,7 @@ def _install_layout_wrappers(mode):
             lambda inner: make_attention(inner, mode, atf.AttentionExtraArgs),
         ),
         (core, "_do_test_op_bwd", lambda inner: make_do_test_op_bwd(inner, mode)),
+        (common, "assert_layout", make_assert_layout),
     ):
         current = getattr(module, name)
         original = getattr(current, _WRAPPED, current)

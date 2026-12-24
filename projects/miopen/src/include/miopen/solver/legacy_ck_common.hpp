@@ -45,7 +45,8 @@ static inline bool is_support_amd_buffer_atomic_fadd(const std::string& device_n
     return StartsWith(device_name, "gfx908");
 }
 
-static inline auto get_ck_common_compiler_flag(const Handle& handle)
+static inline auto get_ck_common_compiler_flag(const Handle& handle,
+                                               bool allow_buffer_addressing = true)
 {
     auto compiler_flag = std::stringstream();
 
@@ -53,7 +54,7 @@ static inline auto get_ck_common_compiler_flag(const Handle& handle)
     compiler_flag << " --std=c++17";
 
     // GPU target
-    static const std::string device_name = handle.GetDeviceName();
+    const auto device_name = handle.GetDeviceName();
 
     // device_name: "gfx90a" -> macro: "CK_AMD_GPU_GFX90A"
     if(StartsWith(device_name, "gfx"))
@@ -74,9 +75,9 @@ static inline auto get_ck_common_compiler_flag(const Handle& handle)
                   << (env::disabled(MIOPEN_DEBUG_LEGACY_CK_BLOCK_SYNC_LDS_WITHOUT_SYNC_VMEM) ? '0'
                                                                                              : '1');
 
-    // buffer addressing
-    compiler_flag << " -DCK_USE_AMD_BUFFER_ADDRESSING="
-                  << (env::disabled(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING) ? '0' : '1');
+    const bool use_buffer_addressing =
+        allow_buffer_addressing && !env::disabled(MIOPEN_DEBUG_LEGACY_CK_USE_AMD_BUFFER_ADDRESSING);
+    compiler_flag << " -DCK_USE_AMD_BUFFER_ADDRESSING=" << (use_buffer_addressing ? '1' : '0');
 
     return compiler_flag.str();
 }

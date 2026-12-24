@@ -73,6 +73,11 @@ class DataType:
 
         self.properties = DataType.properties[self.value]
 
+    def __deepcopy__(self, memo):
+        # properties is a row of the shared, read-only class table: re-share it instead of
+        # letting deepcopy duplicate the dict (most of the cost of deep-copying a ProblemType).
+        return DataType(self.value)
+
     def toChar(self):
         return self.properties['char']
     def toName(self):
@@ -124,6 +129,23 @@ class DataType:
         return self.value == DataTypeEnum.ComplexDouble.value
     def isSingleComplex(self):
         return self.value == DataTypeEnum.ComplexFloat.value
+    def isComplexHalf(self):
+        return self.value == DataTypeEnum.ComplexHalf.value
+    def isComplexBFloat16(self):
+        return self.value == DataTypeEnum.ComplexBFloat16.value
+    def isLowPrecisionComplex(self):
+        return self.isComplexHalf() or self.isComplexBFloat16()
+    def matrixInstructionInputType(self):
+        """Real instruction operand type used to emulate complex matrix operations."""
+        if self.isSingleComplex():
+            return DataType(DataTypeEnum.Float)
+        if self.isDoubleComplex():
+            return DataType(DataTypeEnum.Double)
+        if self.isComplexHalf():
+            return DataType(DataTypeEnum.Half)
+        if self.isComplexBFloat16():
+            return DataType(DataTypeEnum.BFloat16)
+        return self
     def isDouble(self):
         return self.value == DataTypeEnum.Double.value
     def isSingle(self):

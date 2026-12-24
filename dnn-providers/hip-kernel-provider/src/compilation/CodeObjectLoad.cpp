@@ -12,13 +12,19 @@
 
 #include <utility>
 
+#if defined(ADDRESS_SANITIZER) && defined(__linux__)
+#include <optional>
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace hip_kernel_provider::compilation
 {
 
 LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
                                         const std::string& symbol,
                                         int deviceOrdinal,
-                                        const std::string& label)
+                                        const std::string& label,
+                                        [[maybe_unused]] ModuleLoadLeakCheck leakCheck)
 {
     // A module belongs to the device that is current at hipModuleLoadData. Make the
     // target device current first.
@@ -41,7 +47,16 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
     }
 
     hipModule_t module = nullptr;
-    hipError_t status = hipModuleLoadData(&module, bytes.data());
+    auto status = [&] {
+#if defined(ADDRESS_SANITIZER) && defined(__linux__)
+        std::optional<__lsan::ScopedDisabler> disabler;
+        if(leakCheck == ModuleLoadLeakCheck::PROCESS_LIFETIME)
+        {
+            disabler.emplace();
+        }
+#endif
+        return hipModuleLoadData(&module, bytes.data());
+    }();
     if(status != hipSuccess)
     {
         throw CodeObjectLoadFailure(CodeObjectLoadStage::MODULE_LOAD,

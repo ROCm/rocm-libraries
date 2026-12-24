@@ -109,6 +109,9 @@ class _Writer:
             self.overflowedResources = 0
             # No fixture builds the three-buffer TDM path; the real method returns {}.
             self.kernel = {}
+            # Nor the GIR frame contract, so the pass plans every tagged access itself.
+            self.useGirFrame = False
+            self.unrollLoopCopies = 1
 
     class _DebugConfig:
         printSolutionRejectionReason = False
@@ -120,6 +123,14 @@ class _Writer:
     def _ldsTokenBackEdgeMap(self):
         """Delegate to KernelWriter._ldsTokenBackEdgeMap."""
         return KernelWriter._ldsTokenBackEdgeMap(self)
+
+    def setOverflowedResources(self, kernel, code):
+        """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""
+        self.states.overflowedResources = code
+
+    def girContractActive(self):
+        """Delegate to KernelWriter.girContractActive."""
+        return KernelWriter.girContractActive(self)
 
 
 def _waveParityKernel(**overrides):
@@ -342,11 +353,13 @@ def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
     """The taken bypass edge owns synchronization that the linear walk cannot rebuild."""
     toPGR1 = Label("toPGR1", "")
     edgeBarrier = SBarrier(comment="single-loop PGR bypass sync")
+    escape = Module("pgrEscapeBarrier")
+    escape.add(edgeBarrier)
     authored = SBarrier(comment="ordinary writer barrier")
     root = Module("kernelBody")
     loop = Module("main loop")
     loop.add(_fill())
-    loop.add(edgeBarrier)
+    loop.add(escape)
     loop.add(_branchTo(toPGR1, "single-loop bypass"))
     loop.add(_fill())
     loop.add(authored)
@@ -361,6 +374,18 @@ def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
     assert edgeBarrier in barriers, "the planner removed the path-local bypass barrier"
     assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
     assert len(barriers) > 1, "the preserved edge barrier disabled normal planning"
+
+
+def test_the_pass_preserves_the_sdma_handshake_barrier():
+    handshake = SBarrier(comment="fused-A2A SDMA handshake sync: all waves done before counter election")
+    authored = SBarrier(comment="ordinary writer barrier")
+    root = _seq(_fill(), authored, _read(), handshake)
+
+    _runPass(_waveParityKernel(), root)
+
+    barriers = _barriers(root)
+    assert handshake in barriers, "the planner removed the SDMA handshake barrier"
+    assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
 
 
 def test_the_pass_preserves_pgr1_tdm_synchronization():
@@ -587,3 +612,23 @@ def test_each_mutually_exclusive_branch_arm_gets_its_own_barrier():
             "no barrier between %s and its ds_store" % arm.getLabelName()
     firstStore = next(k for k, leaf in enumerate(leaves) if isinstance(leaf, DSStoreB32))
     assert any(isinstance(leaf, SBarrier) for leaf in leaves[:firstStore])
+
+
+def test_explicit_cluster_handoff_keeps_its_workgroup_rendezvous(_isolate_rocisa_state):
+    """Wave 0 may not release peer LDS before the other waves drain reads."""
+    from gpu_test_helpers import init_rocisa
+    init_rocisa(target="gfx1250", wavesize=32)
+    root = Module("body")
+    root.add(_read())
+    handoff = Module("explicit cluster handoff")
+    handoff.add(SBarrier(comment="all waves release the multicast destination"))
+    handoff.add(SBarrier(True, False, True))
+    handoff.add(SBarrier(True, True, True))
+    root.add(handoff)
+    root.add(_fill())
+    before = str(handoff)
+    writer = _runPass(_waveParityKernel(), root)
+    assert writer.states.overflowedResources == 0
+    assert str(handoff) == before
+    assert "s_barrier_signal -1" in before
+    assert "s_barrier_wait -1" in before

@@ -33,6 +33,7 @@ namespace
     {
         int         shippedIndex;
         std::string name;
+        uint64_t    uid = 0;
     };
 
     // The shard's solutions in the order registration assigns their indices.
@@ -48,7 +49,8 @@ namespace
         std::vector<ShardKernel> kernels;
         for(auto const& entry : shard->solutions)
             if(entry.second)
-                kernels.push_back({entry.first, entry.second->KernelName()});
+                kernels.push_back(
+                    {entry.first, entry.second->KernelName(), entry.second->solutionUid});
         return kernels;
     }
 
@@ -168,18 +170,6 @@ namespace
     }
 
     // Two devices of one architecture, so a payload for one serves both.
-    bool haveTwoMatchingDevices()
-    {
-        int count = 0;
-        if(hipGetDeviceCount(&count) != hipSuccess || count < 2)
-            return false;
-        hipDeviceProp_t a, b;
-        if(hipGetDeviceProperties(&a, 0) != hipSuccess
-           || hipGetDeviceProperties(&b, 1) != hipSuccess)
-            return false;
-        return std::strcmp(a.gcnArchName, b.gcnArchName) == 0;
-    }
-
     void expectNothingRegistered(hipblasLtHandle_t handle)
     {
         size_t registered = 123, selectable = 123;
@@ -238,6 +228,9 @@ TEST(LocalKernelRegister, DISABLED_Worker)
 
     ASSERT_EQ(hipblasLtMatmulAlgoIsLocalKernel(&r.result.algo, &isLocal), HIPBLAS_STATUS_SUCCESS);
     EXPECT_EQ(isLocal, 1) << "the registered kernel is reported as a local kernel";
+    EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, r.result.algo), 0u)
+        << "a copy of a shipped payload keeps no UID: its UIDs are the shipped solutions'";
+    EXPECT_EQ(r.result.algo.data[4] & 0x2, 0) << "so its algo stores none";
     EXPECT_EQ(algoIndex(r.result.algo), r.index) << "the algo round-trips its assigned index";
     runAndCheck(handle, p, r.result.algo, r.workspace);
 
@@ -587,11 +580,93 @@ TEST(LocalKernelRegister, RejectsIncompleteIndexedPayloads)
     EXPECT_EQ(runWorker("LocalKernelRegister.DISABLED_IndexedPayloadWorker"), 0)
         << "the worker failed; its output is above";
 }
+
+// A payload whose library file gives its solutions UIDs of their own keeps
+// them: the algo stores the UID, getUidFromAlgo reports it with or without
+// that copy, and getAlgosFromUid finds the local kernel by it and runs it. A
+// copy of the shipped payload registered beside it keeps no UID, so the
+// shipped UID still names the shipped solution.
+TEST(LocalKernelRegister, DISABLED_PayloadUidWorker)
+{
+    auto const candidates = candidatePayloads();
+    ASSERT_FALSE(candidates.empty()) << "no payload shard in this build's library";
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    expectNothingRegistered(handle);
+    exitIfNoUidMap(handle);
+
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    Problem                                       p;
+    ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
+    ScratchDir scratch;
+    for(auto const& stem : candidates)
+    {
+        auto const dat  = scratch.file(std::filesystem::path(stem).filename().string() + ".dat");
+        auto const uids = writePayloadWithFreshUids(stem + ".dat", dat);
+        ASSERT_FALSE(uids.empty()) << "cannot rewrite " << stem;
+        auto const indices = registerPayload(handle, dat, stem + ".co");
+        ASSERT_EQ(indices.size(), uids.size());
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        size_t                           workspace = 0;
+        const int index = findUsableKernel(handle, p, indices, result, workspace);
+        if(index < 0)
+            continue;
+        const size_t   at  = std::find(indices.begin(), indices.end(), index) - indices.begin();
+        const uint64_t uid = uids[at];
+
+        EXPECT_EQ(result.algo.data[4] & 0x2, 0x2) << "the algo stores the payload's UID";
+        EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, result.algo), uid);
+        hipblasLtMatmulAlgo_t indexOnly{};
+        std::memcpy(indexOnly.data, result.algo.data, sizeof(int));
+        EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, indexOnly), uid)
+            << "an algo that stores no UID looks it up from its index";
+
+        ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {uid}, found), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(algoIndex(found[0].algo), index) << "the UID names the local kernel";
+        float  alpha = 1.0f, beta = 0.0f;
+        size_t needed = 0;
+        ASSERT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
+                      handle, p.desc, &alpha, p.la, p.lb, &beta, p.lc, p.ld, found[0].algo, needed),
+                  HIPBLAS_STATUS_SUCCESS);
+        runAndCheck(handle, p, found[0].algo, needed);
+
+        auto const shipped = shardKernels(stem + ".dat");
+        auto const copy    = registerPayload(handle, stem + ".dat", stem + ".co");
+        ASSERT_EQ(copy.size(), indices.size());
+        ASSERT_EQ(shipped.size(), indices.size());
+        hipblasLtMatmulHeuristicResult_t copied{};
+        ASSERT_TRUE(resolve(handle, p, copy[at], copied, needed));
+        EXPECT_EQ(copied.algo.data[4] & 0x2, 0) << "a copy of a shipped payload keeps no UID";
+        EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, copied.algo), 0u);
+
+        ASSERT_NE(shipped[at].uid, 0u) << "a shipped solution has a UID";
+        ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {shipped[at].uid}, found),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(algoIndex(found[0].algo), shipped[at].shippedIndex)
+            << "the shipped UID still names the shipped solution";
+
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        return;
+    }
+    FAIL() << "no payload holds a kernel that serves the problem";
+}
+
+TEST(LocalKernelRegister, PayloadKeepsItsOwnUid)
+{
+    const int status = runWorker("LocalKernelRegister.DISABLED_PayloadUidWorker");
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(status);
+    EXPECT_EQ(status, 0) << "the worker failed; its output is above";
+}
 #endif
 
 // A kernel runs from the code object it was registered with, even when a
 // shipped kernel and an earlier registered kernel have the same name. The
-// replacement here is an empty kernel, so it leaves D untouched.
+// replacement here is an empty kernel, so D does not get the product, even
+// where a shipped helper kernel reduces the (zeroed) workspace into D.
 TEST(LocalKernelRegister, DISABLED_OwnCodeObjectWorker)
 {
     const std::vector<std::string> candidates = candidatePayloads();

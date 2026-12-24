@@ -5,6 +5,10 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/layernorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/json/Common.hpp>
 
+#include <algorithm>
+#include <iterator>
+#include <stdexcept>
+
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
 // NOLINTNEXTLINE(readability-identifier-naming)
@@ -42,8 +46,21 @@ inline auto to<data_objects::LayernormAttributes>(flatbuffers::FlatBufferBuilder
     auto forwardPhase = data_objects::NormFwdPhase::NOT_SET;
     if(entry.contains("forward_phase"))
     {
-        forwardPhase
-            = static_cast<data_objects::NormFwdPhase>(entry.at("forward_phase").get<int8_t>());
+        const auto& phase = entry.at("forward_phase");
+        const auto& phases = data_objects::EnumValuesNormFwdPhase();
+        const auto* match = std::end(phases);
+        if(phase.is_number_integer() && (phase.is_number_unsigned() || phase.get<int64_t>() >= 0))
+        {
+            const auto number = phase.get<uint64_t>();
+            match = std::find_if(std::begin(phases), std::end(phases), [number](auto candidate) {
+                return number == static_cast<uint64_t>(candidate);
+            });
+        }
+        if(match == std::end(phases))
+        {
+            throw std::invalid_argument("Invalid LayerNorm forward_phase");
+        }
+        forwardPhase = *match;
     }
 
     return data_objects::CreateLayernormAttributes(

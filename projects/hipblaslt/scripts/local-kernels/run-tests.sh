@@ -19,6 +19,10 @@ if (( gpus > 1 )); then
     export HIP_VISIBLE_DEVICES
 fi
 
+# The build has a SolutionUID map, so the tests that need one fail rather
+# than skip if they find none.
+export HIPBLASLT_LOCAL_KERNEL_TEST_REQUIRE_UID_MAP=1
+
 test_binary="${LOCAL_KERNELS_BUILD_DIR}/clients/hipblaslt-test"
 log="${LOCAL_KERNELS_LOG_DIR}/hipblaslt-test.log"
 listed="$("${test_binary}" --gtest_list_tests --gtest_filter='LocalKernel*')"

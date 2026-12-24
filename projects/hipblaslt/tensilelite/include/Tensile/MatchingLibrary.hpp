@@ -27,10 +27,16 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <Tensile/PropertyMatching.hpp>
+#include <Tensile/SingleSolutionLibrary.hpp>
 
 #include <tensilelitehost/export.h>
 
@@ -106,15 +112,18 @@ namespace TensileLite
         {
             SolutionSet<MySolution> rv;
 
-            auto matches = searchType != SolutionLibrarySearchType::DEFAULT
-                               ? table->GetAll()
-                               : table->matchesInOrder(problem);
+            auto search = [&](std::vector<Element> const& rows) {
+                for(auto const& row : rows)
+                {
+                    auto rowSolutions = row->findAllSolutions(problem, hardware, searchType);
+                    rv.insert(rowSolutions.begin(), rowSolutions.end());
+                }
+            };
 
-            for(auto const& row : matches)
-            {
-                auto rowSolutions = row->findAllSolutions(problem, hardware, searchType);
-                rv.insert(rowSolutions.begin(), rowSolutions.end());
-            }
+            if(searchType == SolutionLibrarySearchType::DEFAULT)
+                search(table->matchesInOrder(problem));
+            else
+                search(*sizeIndependentRows());
 
             return rv;
         }
@@ -127,16 +136,19 @@ namespace TensileLite
         {
             SolutionSet<MySolution> rv;
 
-            auto matches = searchType != SolutionLibrarySearchType::DEFAULT
-                               ? table->GetAll()
-                               : table->matchesInOrder(problems[0]);
+            auto search = [&](std::vector<Element> const& rows) {
+                for(auto const& row : rows)
+                {
+                    auto rowSolutions
+                        = row->findAllSolutionsGroupedGemm(problems, hardware, searchType);
+                    rv.insert(rowSolutions.begin(), rowSolutions.end());
+                }
+            };
 
-            for(auto const& row : matches)
-            {
-                auto rowSolutions
-                    = row->findAllSolutionsGroupedGemm(problems, hardware, searchType);
-                rv.insert(rowSolutions.begin(), rowSolutions.end());
-            }
+            if(searchType == SolutionLibrarySearchType::DEFAULT)
+                search(table->matchesInOrder(problems[0]));
+            else
+                search(*sizeIndependentRows());
 
             return rv;
         }
@@ -180,6 +192,91 @@ namespace TensileLite
                 = table->findTopMatch(problems[0], transform, numSolutions);
             return solutions;
         }
+
+    private:
+        struct SizeIndependentRows
+        {
+            SizeIndependentRows() = default;
+            SizeIndependentRows(SizeIndependentRows const&) {}
+            SizeIndependentRows& operator=(SizeIndependentRows const&)
+            {
+                builtFor.reset();
+                rows.reset();
+                return *this;
+            }
+            SizeIndependentRows(SizeIndependentRows&& other) noexcept
+            {
+                other.builtFor.reset();
+                other.rows.reset();
+            }
+            SizeIndependentRows& operator=(SizeIndependentRows&& other) noexcept
+            {
+                builtFor.reset();
+                rows.reset();
+                other.builtFor.reset();
+                other.rows.reset();
+                return *this;
+            }
+
+            std::mutex                                  mutex;
+            std::weak_ptr<Table>                        builtFor;
+            std::shared_ptr<std::vector<Element> const> rows;
+        };
+
+        /// The table's rows for a search that ignores the problem size, keeping one
+        /// SingleSolutionLibrary per resolved solution target (solution pointer for
+        /// eager leaves, or (blobCache, index) for lazy leaves, without resolving
+        /// lazy blobs). A table lists a solution at every size it won, often as a
+        /// separate leaf per entry. Built on first use, because the table does not
+        /// change after loading. Grouped searches rely on
+        /// ensureRequiredHostWorkspaceSize() keeping the first value it stores, so one
+        /// search per solution gives the same host workspace size as one per entry.
+        std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
+        {
+            std::lock_guard<std::mutex> lock(m_sizeIndependentRows.mutex);
+            auto                        builtFor = m_sizeIndependentRows.builtFor.lock();
+            if(!builtFor || builtFor != table)
+            {
+                using Single    = SingleSolutionLibrary<MyProblem, MySolution>;
+                using BlobCache = SolutionBlobCache<MySolution>;
+                auto rows       = std::make_shared<std::vector<Element>>();
+                std::unordered_set<MySolution const*>                         seenSolutions;
+                std::unordered_map<BlobCache const*, std::unordered_set<int>> seenLazy;
+                BlobCache const*                                              lastCache = nullptr;
+                std::unordered_set<int>* lastCacheIndices                               = nullptr;
+                for(auto const& row : table->GetAll())
+                {
+                    auto single = dynamic_cast<Single const*>(row.get());
+                    if(!single)
+                    {
+                        rows->push_back(row);
+                    }
+                    else if(single->solution)
+                    {
+                        if(seenSolutions.insert(single->solution.get()).second)
+                            rows->push_back(row);
+                    }
+                    else if(auto const* cache = single->blobCache())
+                    {
+                        if(cache != lastCache)
+                        {
+                            lastCache        = cache;
+                            lastCacheIndices = &seenLazy[cache];
+                        }
+                        if(lastCacheIndices->insert(single->solutionIndex()).second)
+                            rows->push_back(row);
+                    }
+                    else
+                    {
+                        rows->push_back(row);
+                    }
+                }
+                m_sizeIndependentRows.rows     = std::move(rows);
+                m_sizeIndependentRows.builtFor = table;
+            }
+            return m_sizeIndependentRows.rows;
+        }
+
+        mutable SizeIndependentRows m_sizeIndependentRows;
     };
 } // namespace TensileLite
-

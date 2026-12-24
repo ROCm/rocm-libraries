@@ -455,6 +455,10 @@ inline Error getEngineCandidates(hipdnnBackendDescriptor_t graphDesc,
     decoded.deviceArch = source->device_arch()->str();
     decoded.offset = source->offset();
     decoded.totalCount = source->total_count();
+    if(source->feature_semantics_revision() > 0)
+    {
+        decoded.featureSemanticsRevision = source->feature_semantics_revision();
+    }
     try
     {
         decoded.problemFeatures = nlohmann::json::parse(source->problem_features()->str());

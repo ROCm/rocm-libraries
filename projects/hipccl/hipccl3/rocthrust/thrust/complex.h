@@ -35,12 +35,12 @@
 #include <thrust/detail/type_traits.h>
 #include <thrust/type_traits/is_trivially_relocatable.h>
 
-#include <cmath>
-#include <complex>
-#include <sstream>
-#if !_THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <type_traits>
-#endif
+#include _THRUST_STD_INCLUDE(__type_traits/common_type.h)
+#include _THRUST_STD_INCLUDE(__type_traits/remove_reference.h)
+#if !THRUST_COMPILER(NVRTC)
+#  include <complex>
+#  include <sstream>
+#endif // !THRUST_COMPILER(NVRTC)
 
 #define THRUST_STD_COMPLEX_REAL(z) \
   reinterpret_cast<const typename _THRUST_STD::remove_reference_t<decltype(z)>::value_type(&)[2]>(z)[0]
@@ -58,11 +58,11 @@ THRUST_NAMESPACE_BEGIN
  */
 
 /*! \addtogroup numerics
- *  \{
+ *!  \{
  */
 
 /*! \addtogroup complex_numbers Complex Numbers
- *  \{
+ *!  \{
  */
 
 /*! \p complex is the Thrust equivalent to <tt>std::complex</tt>. It is
@@ -117,12 +117,13 @@ public:
   template <typename U>
   THRUST_HOST_DEVICE complex(const complex<U>& z);
 
+#if !THRUST_COMPILER(NVRTC)
   /*! This converting copy constructor copies from a <tt>std::complex</tt> with
    *  a type that is convertible to this \p complex's \c value_type.
    *
    *  \param z The \p complex to copy from.
    */
-  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex(const std::complex<T>& z);
+  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex(const ::std::complex<T>& z);
 
   /*! This converting copy constructor copies from a <tt>std::complex</tt> with
    *  a type that is convertible to this \p complex's \c value_type.
@@ -132,7 +133,8 @@ public:
    *  \tparam U is convertible to \c value_type.
    */
   template <typename U>
-  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex(const std::complex<U>& z);
+  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex(const ::std::complex<U>& z);
+#endif // !THRUST_COMPILER(NVRTC)
 
   /* --- Assignment Operators --- */
 
@@ -160,12 +162,13 @@ public:
   template <typename U>
   THRUST_HOST_DEVICE complex& operator=(const complex<U>& z);
 
+#if !THRUST_COMPILER(NVRTC)
   /*! Assign `z.real()` and `z.imag()` to the real and imaginary parts of this
    *  \p complex respectively.
    *
    *  \param z The \p complex to copy from.
    */
-  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex& operator=(const std::complex<T>& z);
+  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex& operator=(const ::std::complex<T>& z);
 
   /*! Assign `z.real()` and `z.imag()` to the real and imaginary parts of this
    *  \p complex respectively.
@@ -175,7 +178,8 @@ public:
    *  \tparam U is convertible to \c value_type.
    */
   template <typename U>
-  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex& operator=(const std::complex<U>& z);
+  THRUST_HOST THRUST_STD_COMPLEX_DEVICE complex& operator=(const ::std::complex<U>& z);
+#endif // !THRUST_COMPILER(NVRTC)
 
   /* --- Compound Assignment Operators --- */
 
@@ -333,14 +337,16 @@ public:
     data.y = im;
   }
 
+#if !THRUST_COMPILER(NVRTC)
   /* --- Casting functions --- */
 
   /*! Casts this \p complex to a <tt>std::complex</tt> of the same type.
    */
-  THRUST_HOST operator std::complex<T>() const
+  THRUST_HOST operator ::std::complex<T>() const
   {
-    return std::complex<T>(real(), imag());
+    return ::std::complex<T>(real(), imag());
   }
+#endif // !THRUST_COMPILER(NVRTC)
 
 private:
   struct alignas(sizeof(T) * 2) storage
@@ -387,7 +393,7 @@ THRUST_HOST_DEVICE complex<T> conj(const complex<T>& z);
  *  \param theta The phase of the returned \p complex in radians.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> polar(const T0& m, const T1& theta = T1());
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> polar(const T0& m, const T1& theta = T1());
 
 /*! Returns the projection of a \p complex on the Riemann sphere.
  *  For all finite \p complex it returns the argument. For \p complexs
@@ -410,7 +416,7 @@ THRUST_HOST_DEVICE complex<T> proj(const T& z);
  *  \param y The second \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const complex<T0>& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator+(const complex<T0>& x, const complex<T1>& y);
 
 /*! Adds a scalar to a \p complex number.
  *
@@ -421,7 +427,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const co
  *  \param y The scalar.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const complex<T0>& x, const T1& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator+(const complex<T0>& x, const T1& y);
 
 /*! Adds a \p complex number to a scalar.
  *
@@ -432,7 +438,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const co
  *  \param y The \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const T0& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator+(const T0& x, const complex<T1>& y);
 
 /*! Subtracts two \p complex numbers.
  *
@@ -443,7 +449,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator+(const T0
  *  \param y The second \p complex (subtrahend).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const complex<T0>& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator-(const complex<T0>& x, const complex<T1>& y);
 
 /*! Subtracts a scalar from a \p complex number.
  *
@@ -454,7 +460,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const co
  *  \param y The scalar (subtrahend).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const complex<T0>& x, const T1& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator-(const complex<T0>& x, const T1& y);
 
 /*! Subtracts a \p complex number from a scalar.
  *
@@ -465,7 +471,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const co
  *  \param y The \p complex (subtrahend).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const T0& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator-(const T0& x, const complex<T1>& y);
 
 /*! Multiplies two \p complex numbers.
  *
@@ -476,7 +482,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator-(const T0
  *  \param y The second \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const complex<T0>& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator*(const complex<T0>& x, const complex<T1>& y);
 
 /*! Multiplies a \p complex number by a scalar.
  *
@@ -484,7 +490,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const co
  *  \param y The scalar.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const complex<T0>& x, const T1& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator*(const complex<T0>& x, const T1& y);
 
 /*! Multiplies a scalar by a \p complex number.
  *
@@ -495,7 +501,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const co
  *  \param y The \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const T0& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator*(const T0& x, const complex<T1>& y);
 
 /*! Divides two \p complex numbers.
  *
@@ -506,7 +512,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator*(const T0
  *  \param y The denomimator (divisor).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator/(const complex<T0>& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator/(const complex<T0>& x, const complex<T1>& y);
 
 /*! Divides a \p complex number by a scalar.
  *
@@ -517,7 +523,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator/(const co
  *  \param y The scalar denomimator (divisor).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator/(const complex<T0>& x, const T1& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator/(const complex<T0>& x, const T1& y);
 
 /*! Divides a scalar by a \p complex number.
  *
@@ -528,7 +534,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator/(const co
  *  \param y The complex denomimator (divisor).
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> operator/(const T0& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> operator/(const T0& x, const complex<T1>& y);
 
 /* --- Unary Arithmetic operators --- */
 
@@ -581,7 +587,7 @@ THRUST_HOST_DEVICE complex<T> log10(const complex<T>& z);
  *  \param y The exponent.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> pow(const complex<T0>& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> pow(const complex<T0>& x, const complex<T1>& y);
 
 /*! Returns a \p complex number raised to a scalar.
  *
@@ -592,7 +598,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> pow(const complex<
  *  \param y The exponent.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> pow(const complex<T0>& x, const T1& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> pow(const complex<T0>& x, const T1& y);
 
 /*! Returns a scalar raised to a \p complex number.
  *
@@ -603,7 +609,7 @@ THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> pow(const complex<
  *  \param y The exponent.
  */
 template <typename T0, typename T1>
-THRUST_HOST_DEVICE complex<::internal::common_type_t<T0, T1>> pow(const T0& x, const complex<T1>& y);
+THRUST_HOST_DEVICE complex<_THRUST_STD::common_type_t<T0, T1>> pow(const T0& x, const complex<T1>& y);
 
 /*! Returns the complex square root of a \p complex number.
  *
@@ -722,6 +728,7 @@ THRUST_HOST_DEVICE complex<T> asinh(const complex<T>& z);
 template <typename T>
 THRUST_HOST_DEVICE complex<T> atanh(const complex<T>& z);
 
+#if !THRUST_COMPILER(NVRTC)
 /* --- Stream Operators --- */
 
 /*! Writes to an output stream a \p complex number in the form (real, imaginary).
@@ -745,7 +752,8 @@ std::basic_ostream<CharT, Traits>& operator<<(std::basic_ostream<CharT, Traits>&
  *  \param z The \p complex number to set.
  */
 template <typename T, typename CharT, typename Traits>
-THRUST_HOST std::basic_istream<CharT, Traits>& operator>>(std::basic_istream<CharT, Traits>& is, complex<T>& z);
+THRUST_HOST ::std::basic_istream<CharT, Traits>& operator>>(std::basic_istream<CharT, Traits>& is, complex<T>& z);
+#endif // !THRUST_COMPILER(NVRTC)
 
 /* --- Equality Operators --- */
 
@@ -757,6 +765,7 @@ THRUST_HOST std::basic_istream<CharT, Traits>& operator>>(std::basic_istream<Cha
 template <typename T0, typename T1>
 THRUST_HOST_DEVICE bool operator==(const complex<T0>& x, const complex<T1>& y);
 
+#if !THRUST_COMPILER(NVRTC)
 /*! Returns true if two \p complex numbers are equal and false otherwise.
  *
  *  \param x The first \p complex.
@@ -771,7 +780,8 @@ THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator==(const complex<T0>& x, cons
  *  \param y The second \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator==(const std::complex<T0>& x, const complex<T1>& y);
+THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator==(const ::std::complex<T0>& x, const complex<T1>& y);
+#endif // !THRUST_COMPILER(NVRTC)
 
 /*! Returns true if the imaginary part of the \p complex number is zero and
  *  the real part is equal to the scalar. Returns false otherwise.
@@ -791,6 +801,7 @@ THRUST_HOST_DEVICE bool operator==(const T0& x, const complex<T1>& y);
 template <typename T0, typename T1>
 THRUST_HOST_DEVICE bool operator==(const complex<T0>& x, const T1& y);
 
+#if !THRUST_COMPILER(NVRTC)
 /*! Returns true if two \p complex numbers are different and false otherwise.
  *
  *  \param x The first \p complex.
@@ -805,7 +816,7 @@ THRUST_HOST_DEVICE bool operator!=(const complex<T0>& x, const complex<T1>& y);
  *  \param y The second \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator!=(const complex<T0>& x, const std::complex<T1>& y);
+THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator!=(const complex<T0>& x, const ::std::complex<T1>& y);
 
 /*! Returns true if two \p complex numbers are different and false otherwise.
  *
@@ -813,7 +824,8 @@ THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator!=(const complex<T0>& x, cons
  *  \param y The second \p complex.
  */
 template <typename T0, typename T1>
-THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator!=(const std::complex<T0>& x, const complex<T1>& y);
+THRUST_HOST THRUST_STD_COMPLEX_DEVICE bool operator!=(const ::std::complex<T0>& x, const complex<T1>& y);
+#endif // !THRUST_COMPILER(NVRTC)
 
 /*! Returns true if the imaginary part of the \p complex number is not zero or
  *  the real part is different from the scalar. Returns false otherwise.
@@ -833,6 +845,11 @@ THRUST_HOST_DEVICE bool operator!=(const T0& x, const complex<T1>& y);
 template <typename T0, typename T1>
 THRUST_HOST_DEVICE bool operator!=(const complex<T0>& x, const T1& y);
 
+/*!
+ * \} end group complex_numbers
+ * \} end group numerics
+ */
+
 THRUST_NAMESPACE_END
 
 #include <thrust/detail/complex/complex.inl>
@@ -840,9 +857,3 @@ THRUST_NAMESPACE_END
 #undef THRUST_STD_COMPLEX_REAL
 #undef THRUST_STD_COMPLEX_IMAG
 #undef THRUST_STD_COMPLEX_DEVICE
-
-/*! \} // complex_numbers
- */
-
-/*! \} // numerics
- */

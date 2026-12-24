@@ -130,7 +130,8 @@ namespace TensileLite
         protected:
             SolutionIterator(std::shared_ptr<MasterSolutionLibrary<ContractionProblemGemm>> library,
                              std::shared_ptr<Hardware> hardware,
-                             bool                      printWinnerOnly);
+                             bool                      printWinnerOnly,
+                             bool                      printRejectedPredicates);
 
             virtual bool checkSolution(ContractionSolution&    solution,
                                        ContractionProblemGemm& problem,
@@ -143,6 +144,10 @@ namespace TensileLite
             std::shared_ptr<Hardware>                                      m_hardware;
             ContractionProblem*                                            m_problem;
             bool                                                           m_printWinnerOnly;
+            // Log the predicate evaluation (debugEval) of rejected solutions at
+            // Verbose. Off by default: debugEval re-evaluates and formats every
+            // predicate of each rejected solution.
+            bool                                                           m_printRejectedPredicates;
         };
 
         class AllSolutionsIterator : public SolutionIterator
@@ -163,6 +168,7 @@ namespace TensileLite
                 int                                                            firstSolutionIdx,
                 int                                                            numSolutions,
                 bool                                                           printWinnerOnly,
+                bool                                                           printRejectedPredicates,
                 RunCriteria runCriteria = RunCriteria());
 
             virtual void preProblem(ContractionProblem* const problem) override;
@@ -182,13 +188,16 @@ namespace TensileLite
             std::unordered_map<int,origami::Formocast::PredictedPerformance> m_predPerf;
 
             double m_predictionThreshold;
-            double m_currentPrediction;
+            double m_currentPrediction = 0.0;
+            // Set by preProblem: the solutions of the current problem are ranked by
+            // predicted performance (m_qSolutionIdx) rather than run in index order.
+            bool m_ranked = false;
 
             int m_firstSolutionIdx;
             int m_lastSolutionIdx;
 
             int m_currentSolutionIdx;
-            int m_currentIdx;
+            int m_currentIdx = 0;
 
             RunCriteria m_runCriteria;
         };
@@ -199,7 +208,8 @@ namespace TensileLite
             BestSolutionIterator(
                 std::shared_ptr<MasterSolutionLibrary<ContractionProblemGemm>> library,
                 std::shared_ptr<Hardware>                                      hardware,
-                bool                                                           printWinnerOnly);
+                bool                                                           printWinnerOnly,
+                bool                                                           printRejectedPredicates);
 
             virtual void preProblem(ContractionProblem* const problem) override;
             virtual void postProblem() override;
@@ -227,7 +237,8 @@ namespace TensileLite
                 double                                                         predictionThreshold,
                 int                                                            numSolutions,
                 bool                                                           requireSelectedSolution,
-                bool                                                           printWinnerOnly);
+                bool                                                           printWinnerOnly,
+                bool                                                           printRejectedPredicates);
 
             virtual void preProblem(ContractionProblem* const problem) override;
             virtual void postProblem() override;
@@ -249,7 +260,10 @@ namespace TensileLite
             int                                               m_numSolutions       = 1;
             int                                               m_currentSolutionIdx = 0;
             double                                            m_predictionThreshold;
-            double                                            m_currentPrediction;
+            double                                            m_currentPrediction = 0.0;
+            // Set by preProblem: the solutions of the current problem are ranked by
+            // predicted performance (m_qSolutionIdx) rather than run in selection order.
+            bool                                              m_ranked = false;
             bool                                              m_requireSelectedSolution  = false;
             int                                               m_problemsWithoutSelection = 0;
         };

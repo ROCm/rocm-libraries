@@ -33,15 +33,15 @@
 
 #include <thrust/random/detail/random_core_access.h>
 
-#include <cstddef> // for size_t
-#include <cstdint>
+#include _THRUST_STD_INCLUDE(cstddef) // for size_t
+#include _THRUST_STD_INCLUDE(cstdint)
+
 #include <iostream>
 
 THRUST_NAMESPACE_BEGIN
 
 namespace random
 {
-
 /*! \addtogroup random_number_engine_templates
  *  \{
  */
@@ -233,7 +233,6 @@ using ranlux48_base = subtract_with_carry_engine<std::uint64_t, 48, 5, 12>;
 
 /*! \} // end predefined_random
  */
-
 } // namespace random
 
 // import names into thrust::

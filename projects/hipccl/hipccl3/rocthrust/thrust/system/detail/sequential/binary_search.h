@@ -30,19 +30,16 @@
 #  pragma system_header
 #endif // no system header
 
-#include <thrust/advance.h>
 #include <thrust/detail/function.h>
-#include <thrust/distance.h>
 #include <thrust/iterator/iterator_traits.h>
+#include <thrust/system/detail/sequential/execution_policy.h>
+
+#include _THRUST_STD_INCLUDE(__iterator/advance.h)
+#include _THRUST_STD_INCLUDE(__iterator/distance.h)
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::sequential
 {
-namespace detail
-{
-namespace sequential
-{
-
 THRUST_EXEC_CHECK_DISABLE
 template <typename DerivedPolicy, typename ForwardIterator, typename T, typename StrictWeakOrdering>
 THRUST_HOST_DEVICE ForwardIterator lower_bound(
@@ -57,14 +54,14 @@ THRUST_HOST_DEVICE ForwardIterator lower_bound(
 
   using difference_type = thrust::detail::it_difference_t<ForwardIterator>;
 
-  difference_type len = thrust::distance(first, last);
+  difference_type len = _THRUST_STD::distance(first, last);
 
   while (len > 0)
   {
     difference_type half   = len >> 1;
     ForwardIterator middle = first;
 
-    thrust::advance(middle, half);
+    _THRUST_STD::advance(middle, half);
 
     if (wrapped_comp(*middle, val))
     {
@@ -95,14 +92,14 @@ THRUST_HOST_DEVICE ForwardIterator upper_bound(
 
   using difference_type = thrust::detail::it_difference_t<ForwardIterator>;
 
-  difference_type len = thrust::distance(first, last);
+  difference_type len = _THRUST_STD::distance(first, last);
 
   while (len > 0)
   {
     difference_type half   = len >> 1;
     ForwardIterator middle = first;
 
-    thrust::advance(middle, half);
+    _THRUST_STD::advance(middle, half);
 
     if (wrapped_comp(val, *middle))
     {
@@ -135,8 +132,5 @@ THRUST_HOST_DEVICE bool binary_search(
 
   return iter != last && !wrapped_comp(val, *iter);
 }
-
-} // end namespace sequential
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::sequential
 THRUST_NAMESPACE_END

@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "1_16_4_4_fp32_nchw_abs",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "operation": "abs"
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
+        "operation": "Pointwise unary forward",
+        "seed": 1,
+        "notes": "Abs forward on an FP32 NCHW tensor",
+        "reference_source": "hipDNN runtime pointwise reference executors"
+      }
+    },
+    {
+      "id": "1_16_4_4_fp32_nchw_identity",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "operation": "identity"
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
+        "operation": "Pointwise unary forward",
+        "seed": 1,
+        "notes": "Identity forward on an FP32 NCHW tensor",
+        "reference_source": "hipDNN runtime pointwise reference executors"
+      }
+    },
+    {
+      "id": "1_16_4_4_fp16_nchw_abs",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "operation": "abs"
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
+        "operation": "Pointwise unary forward",
+        "seed": 1,
+        "notes": "Abs forward on an FP16 NCHW tensor",
+        "reference_source": "hipDNN runtime pointwise reference executors"
+      }
+    },
+    {
+      "id": "1_16_4_4_fp16_nchw_identity",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              16,
+              4,
+              4
+            ],
+            "strides": [
+              256,
+              16,
+              4,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "operation": "identity"
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-written",
+        "generator_version": "1.0.0",
+        "operation": "Pointwise unary forward",
+        "seed": 1,
+        "notes": "Identity forward on an FP16 NCHW tensor",
+        "reference_source": "hipDNN runtime pointwise reference executors"
+      }
+    }
+  ]
+}

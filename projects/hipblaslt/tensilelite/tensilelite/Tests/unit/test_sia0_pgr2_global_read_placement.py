@@ -83,6 +83,22 @@ def _emit_no_sched_global_read(schedule_iter_alg):
     return writer
 
 
+def test_loop_model_sia0_drops_the_scaffold_gl2_modules():
+    """GIR emits the steady GL2 issue. noSched returns before these modules are inserted."""
+    writer = _make_writer()
+    writer.codes.gl2PrefetchIncrement = _marker_module("gl2PrefetchIncrement", "scaffold_gl2_increment")
+    writer.codes.gl2Prefetch = _marker_module("gl2Prefetch", "scaffold_gl2_issue")
+    kernel = _make_kernel(schedule_iter_alg=0)
+    kernel["UseLoopModel"] = True
+    noSchedGlobalRead(writer, kernel,
+                      _marker_module("globalReadIncA", "global_read_inc_a"),
+                      _marker_module("globalReadIncB", "global_read_inc_b"))
+    scheduled = str(writer.codes.unrollLoopHeader)
+    scheduled += "".join(str(module) for module in writer.codes.perIterGlobalRead)
+    assert "scaffold_gl2_increment" not in scheduled
+    assert "scaffold_gl2_issue" not in scheduled
+
+
 def test_sia0_pgr2_global_read_waits_for_local_write_g2l_use():
     writer = _emit_no_sched_global_read(schedule_iter_alg=0)
 

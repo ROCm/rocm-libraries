@@ -1,25 +1,8 @@
-# Apply Patch to Subrepos After Merge (Manual Run)
-# --------------------------------------------------
-# This GitHub Actions workflow lets you manually run the patching logic for
-# previously merged pull requests in the monorepo.
-#
-# It is useful for cases where the automatic patch workflow failed (e.g., due
-# to fork PRs lacking secrets), or if configuration or credentials have changed.
-#
-# Key Steps:
-# 1. Validate that the caller has 'admin' or 'maintain' permission on the monorepo.
-# 2. Accept PR number as input.
-# 3. Generate a GitHub App token for authentication.
-# 4. Use a Python script to detect which subtrees were modified.
-# 5. For each changed subtree:
-#    - Generate a patch from the merge commit for that subtree.
-#    - Determine the appropriate author (based on PR metadata or fallback).
-#    - Clone the target sub-repo and apply the patch.
-#    - Amend the commit message to include links to the monorepo PR and commit.
-#    - Push the commit directly to the sub-repo.
-#
-# This ensures downstream sub-repositories are updated to reflect changes
-# made in the monorepo, even if the original automated job failed.
+# Re-run One Merged PR Through Independent Destination Workers
+# ------------------------------------------------------------
+# The plan job validates the caller and discovers the PR's auto-push targets.
+# Each target then runs as its own ordered, destination-serialized worker, so a
+# failed mirror cannot cancel another destination's manual recovery.
 
 name: Manual Patch Rerun
 
@@ -34,19 +17,27 @@ permissions:
   contents: read
 
 jobs:
-  rerun-patch:
+  plan:
+    name: Plan destination rerun
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
     steps:
       - name: Validate maintainer permissions
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          echo "Actor is: ${{ github.actor }}"
-          PERMISSION=$(gh api \
-            repos/${{ github.repository }}/collaborators/${{ github.actor }}/permission \
+          permission=$(gh api \
+            "repos/$REPOSITORY/collaborators/$ACTOR/permission" \
             --jq .permission)
-          if [[ "$PERMISSION" != "admin" && "$PERMISSION" != "maintain" ]]; then
-            echo "❌ User ${{ github.actor }} is not authorized to run this workflow"
+          if [[ "$permission" != "admin" && "$permission" != "maintain" ]]; then
+            echo "User $ACTOR is not authorized to run this workflow" >&2
             exit 1
           fi
 
@@ -58,55 +49,88 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
-      - name: Checkout code
+      - name: Checkout mirror tooling
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: .github
           sparse-checkout-cone-mode: true
-          token: ${{ steps.generate-token.outputs.token }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
 
-      - name: Install python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install pydantic requests
+      - name: Install Python dependencies
+        run: pip install -r .github/requirements.txt
 
-      - name: Set up Git user
-        run: |
-          git config user.name "assistant-librarian[bot]"
-          git config user.email "assistant-librarian[bot]@users.noreply.github.com"
-
-      - name: Detect changed subtrees from merged PR
+      - name: Detect changed destinations
         id: detect
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           python .github/scripts/pr_detect_changed_subtrees.py \
-            --repo "${{ github.repository }}" \
-            --pr "${{ github.event.inputs.pr }}" \
+            --repo "$REPOSITORY" \
+            --pr "$PR_NUMBER" \
             --config ".github/repos-config.json" \
-            --require-auto-push
+            --require-auto-push \
+            --require-merged
 
-      - name: Checkout full repo with changed subtrees
+  mirror:
+    name: mirror / ${{ matrix.subtree }}
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '{"include":[]}' }}
+    concurrency:
+      group: pr-merge-sync-${{ matrix.subtree }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Generate a token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout mirror tooling and destination history
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: |
             .github
-            ${{ steps.detect.outputs.subtrees }}
-          token: ${{ steps.generate-token.outputs.token }}
+            ${{ matrix.subtree }}
+          sparse-checkout-cone-mode: true
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Generate and apply patches
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install -r .github/requirements.txt
+
+      - name: Synchronize destination
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          REPOSITORY: ${{ github.repository }}
+          SUBTREE: ${{ matrix.subtree }}
         run: |
           python .github/scripts/pr_merge_sync_patches.py \
-            --repo "${{ github.repository }}" \
-            --pr "${{ github.event.inputs.pr }}" \
-            --subtrees "${{ steps.detect.outputs.subtrees }}" \
+            --repo "$REPOSITORY" \
+            --pr "$PR_NUMBER" \
+            --subtrees "$SUBTREE" \
             --config ".github/repos-config.json" \
             --debug

@@ -25,27 +25,42 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_simd_math.hpp"
 
-alignas(64) const Rpp32f sch_mat[16] = {0.701f,  -0.299f, -0.300f, 0.0f,    -0.587f, 0.413f,
-                                        -0.588f, 0.0f,    -0.114f, -0.114f, 0.886f,  0.0f,
-                                        0.0f,    0.0f,    0.0f,    0.0f};
-alignas(64) const Rpp32f ssh_mat[16] = {0.168f,  -0.328f, 1.250f,  0.0f,   0.330f,  0.035f,
-                                        -1.050f, 0.0f,    -0.497f, 0.292f, -0.203f, 0.0f,
-                                        0.0f,    0.0f,    0.0f,    0.0f};
+// Hue/saturation basis, row-major (row c produces output channel c): saturation scales I - L,
+// where every row of L is the Rec.601 luma weights, and hue adds Haeberli's rotation generator.
+alignas(64) const Rpp32f sch_mat[16] = {1.0f - RGB_TO_GREY_WEIGHT_RED,
+                                        -RGB_TO_GREY_WEIGHT_GREEN,
+                                        -RGB_TO_GREY_WEIGHT_BLUE,
+                                        0.0f,
+                                        -RGB_TO_GREY_WEIGHT_RED,
+                                        1.0f - RGB_TO_GREY_WEIGHT_GREEN,
+                                        -RGB_TO_GREY_WEIGHT_BLUE,
+                                        0.0f,
+                                        -RGB_TO_GREY_WEIGHT_RED,
+                                        -RGB_TO_GREY_WEIGHT_GREEN,
+                                        1.0f - RGB_TO_GREY_WEIGHT_BLUE,
+                                        0.0f,
+                                        0.0f,
+                                        0.0f,
+                                        0.0f,
+                                        0.0f};
+alignas(64) const Rpp32f ssh_mat[16] = {0.168f, 0.330f, -0.497f, 0.0f,    -0.328f, 0.035f,
+                                        0.292f, 0.0f,   1.250f,  -1.050f, -0.203f, 0.0f,
+                                        0.0f,   0.0f,   0.0f,    0.0f};
 
 inline void compute_color_jitter_ctm_host(Rpp32f brightnessParam, Rpp32f contrastParam,
                                           Rpp32f hueParam, Rpp32f saturationParam, Rpp32f* ctm) {
     contrastParam += 1.0f;
 
     alignas(64) Rpp32f hue_saturation_matrix[16] = {RGB_TO_GREY_WEIGHT_RED,
-                                                    RGB_TO_GREY_WEIGHT_RED,
-                                                    RGB_TO_GREY_WEIGHT_RED,
-                                                    0.0f,
                                                     RGB_TO_GREY_WEIGHT_GREEN,
-                                                    RGB_TO_GREY_WEIGHT_GREEN,
-                                                    RGB_TO_GREY_WEIGHT_GREEN,
-                                                    0.0f,
                                                     RGB_TO_GREY_WEIGHT_BLUE,
+                                                    0.0f,
+                                                    RGB_TO_GREY_WEIGHT_RED,
+                                                    RGB_TO_GREY_WEIGHT_GREEN,
                                                     RGB_TO_GREY_WEIGHT_BLUE,
+                                                    0.0f,
+                                                    RGB_TO_GREY_WEIGHT_RED,
+                                                    RGB_TO_GREY_WEIGHT_GREEN,
                                                     RGB_TO_GREY_WEIGHT_BLUE,
                                                     0.0f,
                                                     0.0f,
@@ -239,15 +254,15 @@ static inline RppStatus color_jitter_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDes
                 dstPtrTempB += 16;
             }
             for (; vectorLoopCount < bufferLength; vectorLoopCount += 3) {
-                *dstPtrTempR = (Rpp8u)RPPPIXELCHECK(std::round(ctm[0] * srcPtrTemp[0] +
-                                                               ctm[1] * srcPtrTemp[1] +
-                                                               ctm[2] * srcPtrTemp[2] + ctm[3]));
-                *dstPtrTempG = (Rpp8u)RPPPIXELCHECK(std::round(ctm[4] * srcPtrTemp[0] +
-                                                               ctm[5] * srcPtrTemp[1] +
-                                                               ctm[6] * srcPtrTemp[2] + ctm[7]));
-                *dstPtrTempB = (Rpp8u)RPPPIXELCHECK(std::round(ctm[8] * srcPtrTemp[0] +
-                                                               ctm[9] * srcPtrTemp[1] +
-                                                               ctm[10] * srcPtrTemp[2] + ctm[11]));
+                *dstPtrTempR = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[0] * srcPtrTemp[0] + ctm[1] * srcPtrTemp[1] +
+                                   ctm[2] * srcPtrTemp[2] + ctm[3]));
+                *dstPtrTempG = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[4] * srcPtrTemp[0] + ctm[5] * srcPtrTemp[1] +
+                                   ctm[6] * srcPtrTemp[2] + ctm[7]));
+                *dstPtrTempB = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[8] * srcPtrTemp[0] + ctm[9] * srcPtrTemp[1] +
+                                   ctm[10] * srcPtrTemp[2] + ctm[11]));
 
                 srcPtrTemp += 3;
                 dstPtrTempR++;
@@ -290,15 +305,15 @@ static inline RppStatus color_jitter_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDes
                 dstPtrTemp += 48;
             }
             for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
-                dstPtrTemp[0] =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[0] * *srcPtrTempR + ctm[1] * *srcPtrTempG +
-                                                    ctm[2] * *srcPtrTempB + ctm[3]));
-                dstPtrTemp[1] =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[4] * *srcPtrTempR + ctm[5] * *srcPtrTempG +
-                                                    ctm[6] * *srcPtrTempB + ctm[7]));
-                dstPtrTemp[2] =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[8] * *srcPtrTempR + ctm[9] * *srcPtrTempG +
-                                                    ctm[10] * *srcPtrTempB + ctm[11]));
+                dstPtrTemp[0] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[0] * *srcPtrTempR + ctm[1] * *srcPtrTempG +
+                                   ctm[2] * *srcPtrTempB + ctm[3]));
+                dstPtrTemp[1] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[4] * *srcPtrTempR + ctm[5] * *srcPtrTempG +
+                                   ctm[6] * *srcPtrTempB + ctm[7]));
+                dstPtrTemp[2] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[8] * *srcPtrTempR + ctm[9] * *srcPtrTempG +
+                                   ctm[10] * *srcPtrTempB + ctm[11]));
 
                 srcPtrTempR++;
                 srcPtrTempG++;
@@ -334,15 +349,15 @@ static inline RppStatus color_jitter_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDes
                 dstPtrTemp += 48;
             }
             for (; vectorLoopCount < bufferLength; vectorLoopCount += 3) {
-                dstPtrTemp[0] = (Rpp8u)RPPPIXELCHECK(std::round(ctm[0] * srcPtrTemp[0] +
-                                                                ctm[1] * srcPtrTemp[1] +
-                                                                ctm[2] * srcPtrTemp[2] + ctm[3]));
-                dstPtrTemp[1] = (Rpp8u)RPPPIXELCHECK(std::round(ctm[4] * srcPtrTemp[0] +
-                                                                ctm[5] * srcPtrTemp[1] +
-                                                                ctm[6] * srcPtrTemp[2] + ctm[7]));
-                dstPtrTemp[2] = (Rpp8u)RPPPIXELCHECK(std::round(ctm[8] * srcPtrTemp[0] +
-                                                                ctm[9] * srcPtrTemp[1] +
-                                                                ctm[10] * srcPtrTemp[2] + ctm[11]));
+                dstPtrTemp[0] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[0] * srcPtrTemp[0] + ctm[1] * srcPtrTemp[1] +
+                                   ctm[2] * srcPtrTemp[2] + ctm[3]));
+                dstPtrTemp[1] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[4] * srcPtrTemp[0] + ctm[5] * srcPtrTemp[1] +
+                                   ctm[6] * srcPtrTemp[2] + ctm[7]));
+                dstPtrTemp[2] = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[8] * srcPtrTemp[0] + ctm[9] * srcPtrTemp[1] +
+                                   ctm[10] * srcPtrTemp[2] + ctm[11]));
 
                 srcPtrTemp += 3;
                 dstPtrTemp += 3;
@@ -392,15 +407,15 @@ static inline RppStatus color_jitter_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDes
                 dstPtrTempB += 16;
             }
             for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
-                *dstPtrTempR =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[0] * *srcPtrTempR + ctm[1] * *srcPtrTempG +
-                                                    ctm[2] * *srcPtrTempB + ctm[3]));
-                *dstPtrTempG =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[4] * *srcPtrTempR + ctm[5] * *srcPtrTempG +
-                                                    ctm[6] * *srcPtrTempB + ctm[7]));
-                *dstPtrTempB =
-                    (Rpp8u)RPPPIXELCHECK(std::round(ctm[8] * *srcPtrTempR + ctm[9] * *srcPtrTempG +
-                                                    ctm[10] * *srcPtrTempB + ctm[11]));
+                *dstPtrTempR = (Rpp8u)RPPPIXELCHECK(std::nearbyint(ctm[0] * *srcPtrTempR +
+                                                                   ctm[1] * *srcPtrTempG +
+                                                                   ctm[2] * *srcPtrTempB + ctm[3]));
+                *dstPtrTempG = (Rpp8u)RPPPIXELCHECK(std::nearbyint(ctm[4] * *srcPtrTempR +
+                                                                   ctm[5] * *srcPtrTempG +
+                                                                   ctm[6] * *srcPtrTempB + ctm[7]));
+                *dstPtrTempB = (Rpp8u)RPPPIXELCHECK(
+                    std::nearbyint(ctm[8] * *srcPtrTempR + ctm[9] * *srcPtrTempG +
+                                   ctm[10] * *srcPtrTempB + ctm[11]));
 
                 srcPtrTempR++;
                 srcPtrTempG++;
@@ -1129,16 +1144,16 @@ static inline RppStatus color_jitter_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDes
                 srcPtrTempI8[2] = (Rpp32f)srcPtrTemp[2] + 128;
 
                 *dstPtrTempR = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
-                               ctm[2] * srcPtrTempI8[2] + ctm[3]) -
+                    std::nearbyint(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
+                                   ctm[2] * srcPtrTempI8[2] + ctm[3]) -
                     128);
                 *dstPtrTempG = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
-                               ctm[6] * srcPtrTempI8[2] + ctm[7]) -
+                    std::nearbyint(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
+                                   ctm[6] * srcPtrTempI8[2] + ctm[7]) -
                     128);
                 *dstPtrTempB = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
-                               ctm[10] * srcPtrTempI8[2] + ctm[11]) -
+                    std::nearbyint(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
+                                   ctm[10] * srcPtrTempI8[2] + ctm[11]) -
                     128);
 
                 srcPtrTemp += 3;
@@ -1188,16 +1203,16 @@ static inline RppStatus color_jitter_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDes
                 srcPtrTempI8[2] = (Rpp32f)*srcPtrTempB + 128;
 
                 dstPtrTemp[0] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
-                               ctm[2] * srcPtrTempI8[2] + ctm[3]) -
+                    std::nearbyint(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
+                                   ctm[2] * srcPtrTempI8[2] + ctm[3]) -
                     128);
                 dstPtrTemp[1] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
-                               ctm[6] * srcPtrTempI8[2] + ctm[7]) -
+                    std::nearbyint(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
+                                   ctm[6] * srcPtrTempI8[2] + ctm[7]) -
                     128);
                 dstPtrTemp[2] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
-                               ctm[10] * srcPtrTempI8[2] + ctm[11]) -
+                    std::nearbyint(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
+                                   ctm[10] * srcPtrTempI8[2] + ctm[11]) -
                     128);
 
                 srcPtrTempR++;
@@ -1240,16 +1255,16 @@ static inline RppStatus color_jitter_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDes
                 srcPtrTempI8[2] = (Rpp32f)srcPtrTemp[2] + 128;
 
                 dstPtrTemp[0] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
-                               ctm[2] * srcPtrTempI8[2] + ctm[3]) -
+                    std::nearbyint(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
+                                   ctm[2] * srcPtrTempI8[2] + ctm[3]) -
                     128);
                 dstPtrTemp[1] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
-                               ctm[6] * srcPtrTempI8[2] + ctm[7]) -
+                    std::nearbyint(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
+                                   ctm[6] * srcPtrTempI8[2] + ctm[7]) -
                     128);
                 dstPtrTemp[2] = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
-                               ctm[10] * srcPtrTempI8[2] + ctm[11]) -
+                    std::nearbyint(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
+                                   ctm[10] * srcPtrTempI8[2] + ctm[11]) -
                     128);
 
                 srcPtrTemp += 3;
@@ -1306,16 +1321,16 @@ static inline RppStatus color_jitter_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDes
                 srcPtrTempI8[2] = (Rpp32f)*srcPtrTempB + 128;
 
                 *dstPtrTempR = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
-                               ctm[2] * srcPtrTempI8[2] + ctm[3]) -
+                    std::nearbyint(ctm[0] * srcPtrTempI8[0] + ctm[1] * srcPtrTempI8[1] +
+                                   ctm[2] * srcPtrTempI8[2] + ctm[3]) -
                     128);
                 *dstPtrTempG = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
-                               ctm[6] * srcPtrTempI8[2] + ctm[7]) -
+                    std::nearbyint(ctm[4] * srcPtrTempI8[0] + ctm[5] * srcPtrTempI8[1] +
+                                   ctm[6] * srcPtrTempI8[2] + ctm[7]) -
                     128);
                 *dstPtrTempB = (Rpp8s)RPPPIXELCHECKI8(
-                    std::round(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
-                               ctm[10] * srcPtrTempI8[2] + ctm[11]) -
+                    std::nearbyint(ctm[8] * srcPtrTempI8[0] + ctm[9] * srcPtrTempI8[1] +
+                                   ctm[10] * srcPtrTempI8[2] + ctm[11]) -
                     128);
 
                 srcPtrTempR++;

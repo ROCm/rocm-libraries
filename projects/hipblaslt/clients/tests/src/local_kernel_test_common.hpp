@@ -17,12 +17,23 @@
 #include <hipblaslt/hipblaslt-local-kernel.h>
 #include <hipblaslt/hipblaslt.h>
 
+#ifdef TENSILE_MSGPACK
+#include <Tensile/ContractionProblem.hpp>
+#include <Tensile/ContractionSolution.hpp>
+#include <Tensile/MasterSolutionLibrary.hpp>
+#include <Tensile/Tensile.hpp>
+#include <Tensile/msgpack/Writing.hpp>
+#endif
+
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -396,8 +407,8 @@ namespace local_kernel_test
         });
     }
 
-    // Runs `algo` on the current device with A and B all ones and D zeroed,
-    // and returns D in `hD`.
+    // Runs `algo` on the current device with A and B all ones and D and the
+    // workspace zeroed, and returns D in `hD`.
     inline void runMatmul(hipblasLtHandle_t            handle,
                           Problem const&               p,
                           hipblasLtMatmulAlgo_t const& algo,
@@ -418,6 +429,10 @@ namespace local_kernel_test
         ASSERT_EQ(hipMemcpy(dB.ptr, hB.data(), hB.size() * 2, hipMemcpyHostToDevice), hipSuccess);
         ASSERT_EQ(hipMemset(dC.ptr, 0, m * N * 2), hipSuccess);
         ASSERT_EQ(hipMemset(dD.ptr, 0, m * N * 2), hipSuccess);
+        // A kernel that splits K leaves partial sums here for a helper kernel
+        // to reduce into D. Freed memory can come back with an earlier run's
+        // sums, which would make a kernel that wrote nothing look correct.
+        ASSERT_EQ(hipMemset(dWs.ptr, 0, MAX_WORKSPACE), hipSuccess);
 
         float alpha = 1.0f, beta = 0.0f;
         ASSERT_EQ(hipblasLtMatmul(handle,
@@ -466,6 +481,18 @@ namespace local_kernel_test
             return {};
         std::string arch = prop.gcnArchName;
         return arch.substr(0, arch.find(':'));
+    }
+
+    inline bool haveTwoMatchingDevices()
+    {
+        int count = 0;
+        if(hipGetDeviceCount(&count) != hipSuccess || count < 2)
+            return false;
+        hipDeviceProp_t a, b;
+        if(hipGetDeviceProperties(&a, 0) != hipSuccess
+           || hipGetDeviceProperties(&b, 1) != hipSuccess)
+            return false;
+        return std::strcmp(a.gcnArchName, b.gcnArchName) == 0;
     }
 
     inline std::string otherArch()
@@ -520,6 +547,125 @@ namespace local_kernel_test
         return source;
     }
 
+#ifdef TENSILE_MSGPACK
+    // A SolutionUID drawn as SolutionIdGen draws one: milliseconds since
+    // 2026-01-01 UTC above 24 low bits. One drawn now is above every UID this
+    // build's library holds, since those were drawn when it was built or
+    // before, so it names no shipped solution.
+    inline uint64_t freshUid()
+    {
+        using namespace std::chrono;
+        constexpr int64_t            epochMs = 1767225600000; // 2026-01-01T00:00:00Z
+        static std::atomic<uint32_t> drawn{0};
+        const int64_t                ms
+            = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() - epochMs;
+        return (static_cast<uint64_t>(ms) << 24) | ((static_cast<uint64_t>(getpid()) & 0xfff) << 12)
+               | (drawn++ & 0xfff);
+    }
+
+    using PayloadShard
+        = std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>;
+
+    // The payload shard `source` with every solution parsed, or null.
+    inline PayloadShard loadPayloadShard(std::string const& source)
+    {
+        using Problem  = TensileLite::ContractionProblemGemm;
+        using Solution = TensileLite::ContractionSolution;
+        auto shard     = std::dynamic_pointer_cast<TensileLite::MasterSolutionLibrary<Problem>>(
+            TensileLite::LoadLibraryFile<Problem, Solution>(source));
+        if(shard)
+            shard->materializeAllSolutions();
+        return shard;
+    }
+
+    // The shard's solutions in the order registration assigns their indices.
+    inline std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
+        payloadSolutions(PayloadShard const& shard)
+    {
+        std::vector<std::shared_ptr<TensileLite::ContractionSolution>> solutions;
+        if(shard)
+            for(auto const& entry : shard->solutions)
+                if(entry.second)
+                    solutions.push_back(entry.second);
+        return solutions;
+    }
+
+    // The kernel names of the payload shard's solutions, in the order
+    // registration assigns their indices, as getKernelNameFromAlgo reports them.
+    inline std::vector<std::string> payloadKernelNames(std::string const& source)
+    {
+        std::vector<std::string> names;
+        for(auto const& solution : payloadSolutions(loadPayloadShard(source)))
+            names.push_back(solution->kernelName);
+        return names;
+    }
+
+    // Writes the payload shard `source` to `output`, an uncompressed .dat,
+    // giving its solutions, in the order registration assigns their indices,
+    // the SolutionUIDs in `uids`, one per solution.
+    inline bool writePayloadWithUids(std::string const&           source,
+                                     std::string const&           output,
+                                     std::vector<uint64_t> const& uids)
+    {
+        auto       shard     = loadPayloadShard(source);
+        auto const solutions = payloadSolutions(shard);
+        if(solutions.empty() || solutions.size() != uids.size())
+            return false;
+        for(size_t i = 0; i < solutions.size(); ++i)
+            solutions[i]->solutionUid = uids[i];
+
+        auto const    bytes = TensileLite::MessagePackWriteLibraryData(*shard);
+        std::ofstream file(output, std::ios::binary);
+        file.write(reinterpret_cast<char const*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        return static_cast<bool>(file);
+    }
+
+    // writePayloadWithUids with a fresh UID for each solution. Returns the
+    // UIDs, or nothing on failure.
+    inline std::vector<uint64_t> writePayloadWithFreshUids(std::string const& source,
+                                                           std::string const& output)
+    {
+        std::vector<uint64_t> uids(payloadSolutions(loadPayloadShard(source)).size());
+        for(auto& uid : uids)
+            uid = freshUid();
+        return writePayloadWithUids(source, output, uids) ? uids : std::vector<uint64_t>{};
+    }
+
+    // The exit status of a worker that found no SolutionUID map in this build,
+    // where registered kernels keep no UID.
+    inline constexpr int WORKER_SKIPPED = 77;
+
+    // Set, as the local kernels CI sets it, the build must have a UID map, so
+    // a worker that finds none fails its test instead of skipping it.
+    inline constexpr char REQUIRE_UID_MAP_ENV[] = "HIPBLASLT_LOCAL_KERNEL_TEST_REQUIRE_UID_MAP";
+
+    // In a worker: ends it with WORKER_SKIPPED if this build has no UID map.
+    inline void exitIfNoUidMap(hipblasLtHandle_t handle)
+    {
+        std::vector<hipblasLtMatmulHeuristicResult_t> found;
+        if(hipblaslt_ext::getAlgosFromUid(handle, {}, found) != HIPBLAS_STATUS_NOT_SUPPORTED)
+            return;
+        std::printf("no SolutionUID map in this build\n");
+        std::fflush(stdout);
+        hipblasLtDestroy(handle);
+        std::exit(WORKER_SKIPPED);
+    }
+#endif
+
+// In a test that runs a worker: skips it if the worker found no UID map, or
+// fails it if REQUIRE_UID_MAP_ENV is set.
+#define LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(status)                                       \
+    do                                                                                  \
+    {                                                                                   \
+        if((status) == ::local_kernel_test::WORKER_SKIPPED)                             \
+        {                                                                               \
+            if(std::getenv(::local_kernel_test::REQUIRE_UID_MAP_ENV))                   \
+                FAIL() << "no SolutionUID map, but this build must have one";           \
+            GTEST_SKIP() << "no SolutionUID map in this build";                         \
+        }                                                                               \
+    } while(false)
+
     // Copies the first half of `from` to `to`.
     inline bool writeTruncatedCopy(std::string const& from, std::string const& to)
     {
@@ -555,10 +701,15 @@ namespace local_kernel_test
         }
     };
 
-    // Re-runs this executable with only the named DISABLED_ case enabled and
-    // returns its exit status, or -1 if it could not be run. Uses posix_spawn
-    // because forking after HIP initialization is unsafe.
-    inline int runWorker(std::string const& filter)
+    inline constexpr char LIBRARY_ENV[] = "HIPBLASLT_LOCAL_KERNEL_LIBRARY";
+
+    // Starts this executable with only the named DISABLED_ case enabled and
+    // returns its pid, or -1. Uses posix_spawn because forking after HIP
+    // initialization is unsafe. The child does not inherit LIBRARY_ENV; `env`
+    // adds "NAME=value" entries. A non-empty `errorLog` receives its stderr.
+    inline pid_t spawnWorker(std::string const&              filter,
+                             std::vector<std::string> const& env      = {},
+                             std::string const&              errorLog = {})
     {
         std::string exe = selfExe();
         if(exe.empty())
@@ -568,13 +719,50 @@ namespace local_kernel_test
         std::string filterArg    = "--gtest_filter=" + filter;
         char*       argv[]       = {exe.data(), alsoDisabled.data(), filterArg.data(), nullptr};
 
-        pid_t pid = 0;
-        if(posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv, environ) != 0)
-            return -1;
+        const std::string        prefix = std::string(LIBRARY_ENV) + "=";
+        std::vector<std::string> owned(env);
+        std::vector<char*>       envp;
+        for(char** entry = environ; *entry; ++entry)
+            if(std::strncmp(*entry, prefix.c_str(), prefix.size()) != 0)
+                envp.push_back(*entry);
+        for(auto& entry : owned)
+            envp.push_back(entry.data());
+        envp.push_back(nullptr);
 
+        posix_spawn_file_actions_t actions;
+        if(posix_spawn_file_actions_init(&actions) != 0)
+            return -1;
+        if(!errorLog.empty()
+           && posix_spawn_file_actions_addopen(
+                  &actions, STDERR_FILENO, errorLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644)
+                  != 0)
+        {
+            posix_spawn_file_actions_destroy(&actions);
+            return -1;
+        }
+
+        pid_t      pid = 0;
+        const bool spawned
+            = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, envp.data()) == 0;
+        posix_spawn_file_actions_destroy(&actions);
+        return spawned ? pid : -1;
+    }
+
+    // Exit status of a spawned worker, or -1.
+    inline int waitWorker(pid_t pid)
+    {
+        if(pid < 0)
+            return -1;
         int status = 0;
         if(waitpid(pid, &status, 0) < 0)
             return -1;
         return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+    inline int runWorker(std::string const&              filter,
+                         std::vector<std::string> const& env      = {},
+                         std::string const&              errorLog = {})
+    {
+        return waitWorker(spawnWorker(filter, env, errorLog));
     }
 } // namespace local_kernel_test

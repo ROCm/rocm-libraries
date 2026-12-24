@@ -28,6 +28,7 @@
 #include <miopen/conv/data_invoke_params.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/conv/heuristics/ai_heuristics.hpp>
+#include <miopen/utility/transposing_solver.hpp>
 
 #include <cassert>
 #include <functional>
@@ -72,6 +73,15 @@ solver::ConvSolution FindRunSolution(ExecutionContext ctx,
     ctx.disable_search_enforce = true;
     auto db                    = MakeConvDbGetter(ctx);
     return solver.FindSolution(ctx, problem, db, {});
+}
+
+/// Whether the workspace a run needs must come from its resolved configuration: only a tunable
+/// solver whose workspace depends on the configuration, and only with perf-db access (GWSS turns
+/// it off and takes GetWorkspaceSize()). Every other solver needs exactly GetWorkspaceSize().
+bool ResolvesRunConfig(const ExecutionContext& ctx, const solver::AnySolver& solver)
+{
+    return solver.MayNeedWorkspace() && solver.IsTunable() && solver.WorkspaceDependsOnConfig() &&
+           !ctx.disable_perfdb_access;
 }
 
 template <class TDb>
@@ -138,9 +148,11 @@ std::vector<miopenConvSolution_t> GetSolutions(const ExecutionContext& ctx,
     /// with wrong values, and the record may come from another library version. The solver's own
     /// requirement is used instead:
     /// - IsEnoughWorkspace() checks the workspace of the configuration that would run. For a
-    ///   tunable solver that is the perf-db (or default) configuration, resolved the same way as
-    ///   in CompileSolution(). Checking the maximum over configurations instead would drop a
-    ///   solver whose tuned configuration fits the buffer.
+    ///   tunable solver whose workspace depends on the configuration (WorkspaceDependsOnConfig()),
+    ///   that is the perf-db (or default) configuration, resolved the same way as in
+    ///   CompileSolution(). Checking the maximum over configurations instead would drop a solver
+    ///   whose tuned configuration fits the buffer. Every other solver's GetWorkspaceSize() is
+    ///   what its configuration needs, so no configuration is resolved for it.
     /// - The reported size is the same, except in Find (non-zero InvokeParams), which reports
     ///   the solver's GetWorkspaceSize(), i.e. the maximum over its configurations, like GWSS.
     /// - With perf-db access disabled (GWSS), the configuration is not resolved and
@@ -150,14 +162,11 @@ std::vector<miopenConvSolution_t> GetSolutions(const ExecutionContext& ctx,
     std::sort(begin(interim), end(interim), SolutionTimeComparator{});
     auto out = std::vector<miopenConvSolution_t>{};
     out.reserve(maxSolutionCount);
-    auto n_copied              = 0;
-    const auto resolves_config = [&](const solver::AnySolver& solver) {
-        return solver.IsTunable() && !ctx.disable_perfdb_access;
-    };
+    auto n_copied            = 0;
     const auto run_workspace = [&](const solver::AnySolver& solver) -> std::size_t {
         if(!solver.MayNeedWorkspace())
             return 0;
-        if(resolves_config(solver))
+        if(ResolvesRunConfig(ctx, solver))
         {
             const auto solution = FindRunSolution(ctx, problem, solver);
             if(solution.Succeeded())
@@ -174,10 +183,9 @@ std::vector<miopenConvSolution_t> GetSolutions(const ExecutionContext& ctx,
         const auto required = run_workspace(solver);
         if(!conv::IsEnoughWorkspace("GetSolutions", solver_id, required, invokeParams))
             continue;
-        const auto reported =
-            (invokeParams != nullptr && solver.MayNeedWorkspace() && resolves_config(solver))
-                ? solver.GetWorkspaceSize(ctx, problem)
-                : required;
+        const auto reported = (invokeParams != nullptr && ResolvesRunConfig(ctx, solver))
+                                  ? solver.GetWorkspaceSize(ctx, problem)
+                                  : required;
         if(required != s.workspace_size)
             MIOPEN_LOG_I2(solver_id.ToString() << ": find-db workspace " << s.workspace_size
                                                << " differs from required " << required);
@@ -248,14 +256,14 @@ Invoker LoadOrPrepareInvoker(const ExecutionContext& ctx,
     return PrepareInvoker(ctx, problem, config, solver_id);
 }
 
-static void
+static Invoker
 CompileSolution(solver::Id solver_id, ExecutionContext ctx, const conv::ProblemDescription& problem)
 {
     if(!solver_id.IsValid())
         MIOPEN_THROW(miopenStatusBadParm, "solver_id = " + solver_id.ToString());
 
     ctx.disable_search_enforce = true;
-    LoadOrPrepareInvoker(ctx, problem, solver_id);
+    return LoadOrPrepareInvoker(ctx, problem, solver_id);
 }
 
 /// Keep only the best within algorithm, remove all others.
@@ -434,7 +442,7 @@ std::vector<Solution> VerifiedFDBSolution(const ExecutionContext& ctx,
                     const auto id       = solver::Id{s.solution_id};
                     const auto& solver  = id.GetSolver();
                     auto workspace_size = s.workspace_size;
-                    if(solver.MayNeedWorkspace() && solver.IsTunable())
+                    if(ResolvesRunConfig(ctx, solver))
                     {
                         const auto run = FindRunSolution(ctx, problem, solver);
                         if(run.Succeeded())
@@ -1187,7 +1195,13 @@ void ConvolutionDescriptor::CompileSolution(const ExecutionContext& ctx,
                                             solver::Id solver_id) const
 {
     MIOPEN_LOG_I("solver_id = " << solver_id.ToString());
-    miopen::CompileSolution(solver_id, ctx, problem);
+    const auto invoker = miopen::CompileSolution(solver_id, ctx, problem);
+    using TransposingInvoker =
+        solver::TransposingInvoker<conv::ProblemDescription, conv::TransposeConvInvokeParams>;
+    // Strides are not part of the invoker cache key. Prepare the fallback on the cached
+    // invoker itself, so the first padded launch needs no compilation or cache lookup.
+    if(const auto* transposing = invoker.target<TransposingInvoker>())
+        transposing->Prepare(ctx.GetStream(), problem);
 }
 
 void ConvolutionDescriptor::ConvolutionForwardImmediate(const Handle& handle,

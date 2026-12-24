@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <optional>
 
 #include "contraction_solution.hpp"
 #include "hash.hpp"
@@ -47,19 +48,25 @@ namespace std
 
 namespace hiptensor
 {
-    std::array<std::vector<std::size_t>, 8>
+    // Reorders the modes of A, B, D and E into the M, N and K groups of the CK kernels, or returns
+    // nothing if the kernels cannot address them.
+    std::optional<std::array<std::vector<std::size_t>, 8>>
         normalizeTensorModes(std::vector<std::size_t> const& a_ms_ks_lengths,
                              std::vector<std::size_t> const& a_ms_ks_strides,
                              std::vector<int32_t> const&     a_ms_ks_modes,
                              std::vector<std::size_t> const& b_ns_ks_lengths,
                              std::vector<std::size_t> const& b_ns_ks_strides,
                              std::vector<int32_t> const&     b_ns_ks_modes,
+                             std::vector<std::size_t> const& ds_ms_ns_lengths,
+                             std::vector<std::size_t> const& ds_ms_ns_strides,
+                             std::vector<int32_t> const&     ds_ms_ns_modes,
                              std::vector<std::size_t> const& e_ms_ns_lengths,
                              std::vector<std::size_t> const& e_ms_ns_strides,
                              std::vector<int32_t> const&     e_ms_ns_modes);
 
-    bool isColMajorLayout(std::vector<std::size_t> const& strides,
-                          std::vector<std::size_t> const& lengths);
+    // True if the (normalized) tensor is packed column-major, ignoring unit-length modes.
+    bool isPackedColMajorLayout(std::vector<std::size_t> const& strides,
+                                std::vector<std::size_t> const& lengths);
     std::vector<std::size_t>
         applyCKColMajorStridesOptimizationForContraction(std::vector<std::size_t> const& lengths);
 
@@ -84,32 +91,31 @@ namespace hiptensor
         {
         }
 
-        bool initArgs(void const*                alpha,
-                      void const*                A,
-                      void const*                B,
-                      void const*                beta,
-                      void const*                D,
-                      void*                      E,
-                      std::vector<std::size_t>   a_ms_ks_lengths,
-                      std::vector<std::size_t>   a_ms_ks_strides,
-                      std::vector<int32_t>       a_ms_ks_modes,
-                      std::vector<std::size_t>   b_ns_ks_lengths,
-                      std::vector<std::size_t>   b_ns_ks_strides,
-                      std::vector<int32_t>       b_ns_ks_modes,
-                      std::vector<std::size_t>   ds_ms_ns_lengths,
-                      std::vector<std::size_t>   ds_ms_ns_strides,
-                      std::vector<int32_t>       ds_ms_ns_modes,
-                      std::vector<std::size_t>   e_ms_ns_lengths,
-                      std::vector<std::size_t>   e_ms_ns_strides,
-                      std::vector<int32_t>       e_ms_ns_modes,
-                      ContractionUnaryOps const& unaryOps,
-                      void*                      workspacePtr) override
+        ContractionArgs makeArgs(void const*                alpha,
+                                 void const*                A,
+                                 void const*                B,
+                                 void const*                beta,
+                                 void const*                D,
+                                 void*                      E,
+                                 std::vector<std::size_t>   a_ms_ks_lengths,
+                                 std::vector<std::size_t>   a_ms_ks_strides,
+                                 std::vector<int32_t>       a_ms_ks_modes,
+                                 std::vector<std::size_t>   b_ns_ks_lengths,
+                                 std::vector<std::size_t>   b_ns_ks_strides,
+                                 std::vector<int32_t>       b_ns_ks_modes,
+                                 std::vector<std::size_t>   ds_ms_ns_lengths,
+                                 std::vector<std::size_t>   ds_ms_ns_strides,
+                                 std::vector<int32_t>       ds_ms_ns_modes,
+                                 std::vector<std::size_t>   e_ms_ns_lengths,
+                                 std::vector<std::size_t>   e_ms_ns_strides,
+                                 std::vector<int32_t>       e_ms_ns_modes,
+                                 ContractionUnaryOps const& unaryOps,
+                                 void*                      workspacePtr) const override
         {
             using Base   = ContractionSolution;
             using Traits = MetaTraits<DeviceOp>;
 
-            // Clear out the previous arguments
-            resetArgs();
+            ContractionArgs args;
 
             // Promote to derived class for necessary functions such as
             // MakeArgumentPointer and MakeInvokerPointer.
@@ -131,49 +137,61 @@ namespace hiptensor
                     beta, convertToComputeType(HipTensorDataType_v<typename Traits::ComputeDataT>));
             }
 
-            auto [normal_a_ms_ks_lengths,
-                  normal_a_ms_ks_strides,
-                  normal_b_ns_ks_lengths,
-                  normal_b_ns_ks_strides,
-                  normal_ds_ms_ns_lengths,
-                  normal_ds_ms_ns_strides,
-                  normal_e_ms_ns_lengths,
-                  normal_e_ms_ns_strides]
-                = normalizeTensorModes(a_ms_ks_lengths,
-                                       a_ms_ks_strides,
-                                       a_ms_ks_modes,
-                                       b_ns_ks_lengths,
-                                       b_ns_ks_strides,
-                                       b_ns_ks_modes,
-                                       e_ms_ns_lengths,
-                                       e_ms_ns_strides,
-                                       e_ms_ns_modes);
+            auto normal = normalizeTensorModes(a_ms_ks_lengths,
+                                               a_ms_ks_strides,
+                                               a_ms_ks_modes,
+                                               b_ns_ks_lengths,
+                                               b_ns_ks_strides,
+                                               b_ns_ks_modes,
+                                               ds_ms_ns_lengths,
+                                               ds_ms_ns_strides,
+                                               ds_ms_ns_modes,
+                                               e_ms_ns_lengths,
+                                               e_ms_ns_strides,
+                                               e_ms_ns_modes);
+            if(!normal)
+            {
+                return {};
+            }
+            auto& [normal_a_ms_ks_lengths,
+                   normal_a_ms_ks_strides,
+                   normal_b_ns_ks_lengths,
+                   normal_b_ns_ks_strides,
+                   normal_ds_ms_ns_lengths,
+                   normal_ds_ms_ns_strides,
+                   normal_e_ms_ns_lengths,
+                   normal_e_ms_ns_strides]
+                = *normal;
 
             // CK has its own format for indices...
             auto toCKVec = [](std::vector<size_t> const& v) {
                 return std::vector<ck::index_t>(v.begin(), v.end());
             };
 
-            //Apply CK ColMajor strides for col major layout
-            if(isColMajorLayout(a_ms_ks_strides, a_ms_ks_lengths))
+            // The CK ColMajor strides relabel the indices of every mode group, which gives
+            // the same result only when all tensors are relabeled together: apply them
+            // only if every tensor is packed column-major in its normalized mode order.
+            if(isPackedColMajorLayout(normal_a_ms_ks_strides, normal_a_ms_ks_lengths)
+               && isPackedColMajorLayout(normal_b_ns_ks_strides, normal_b_ns_ks_lengths)
+               && isPackedColMajorLayout(normal_ds_ms_ns_strides, normal_ds_ms_ns_lengths)
+               && isPackedColMajorLayout(normal_e_ms_ns_strides, normal_e_ms_ns_lengths))
+            {
                 normal_a_ms_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_a_ms_ks_lengths);
-            if(isColMajorLayout(b_ns_ks_strides, b_ns_ks_lengths))
                 normal_b_ns_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_b_ns_ks_lengths);
-            if(isColMajorLayout(ds_ms_ns_strides, ds_ms_ns_lengths))
                 normal_ds_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_ds_ms_ns_lengths);
-            if(isColMajorLayout(e_ms_ns_strides, e_ms_ns_lengths))
                 normal_e_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_e_ms_ns_lengths);
+            }
 
             // Initialize the argument pointer
             if constexpr(std::is_same_v<typename Traits::AOp, ck::tensor_operation::element_wise::PassThrough> 
                       && std::is_same_v<typename Traits::BOp, ck::tensor_operation::element_wise::PassThrough> 
                       &&(std::is_same_v<typename Traits::CDEOp, ck::tensor_operation::element_wise::Bilinear> || std::is_same_v<typename Traits::CDEOp, ck::tensor_operation::element_wise::BilinearComplex>))
             {
-                Base::mInvokerArgPtr = std::move(deviceOp->MakeArgumentPointer(
+                args.mInvokerArgPtr = std::move(deviceOp->MakeArgumentPointer(
                     A,
                     B,
                     std::array<const void*, 1>{D},
@@ -192,7 +210,7 @@ namespace hiptensor
             }
             else
             {
-                Base::mInvokerArgPtr = std::move(deviceOp->MakeArgumentPointer(
+                args.mInvokerArgPtr = std::move(deviceOp->MakeArgumentPointer(
                     A,
                     B,
                     std::array<const void*, 1>{D},
@@ -213,42 +231,45 @@ namespace hiptensor
             }
 
             // Attach the workspace pointer
-            deviceOp->SetWorkSpacePointer(Base::mInvokerArgPtr.get(), workspacePtr);
+            deviceOp->SetWorkSpacePointer(args.mInvokerArgPtr.get(), workspacePtr);
 
             // Initialize the invoker
-            Base::mInvokerPtr = std::move(deviceOp->MakeInvokerPointer());
+            args.mInvokerPtr = std::move(deviceOp->MakeInvokerPointer());
 
             // Fill problem metrics
-            Base::mM = std::accumulate(normal_a_ms_ks_lengths.begin(),
-                                       normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mM = std::accumulate(normal_a_ms_ks_lengths.begin(),
+                                               normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
-            Base::mN = std::accumulate(normal_b_ns_ks_lengths.begin(),
-                                       normal_b_ns_ks_lengths.begin() + MaxNumDimsN,
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mN = std::accumulate(normal_b_ns_ks_lengths.begin(),
+                                               normal_b_ns_ks_lengths.begin() + MaxNumDimsN,
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
-            Base::mK = std::accumulate(normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
-                                       normal_a_ms_ks_lengths.end(),
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mK = std::accumulate(normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
+                                               normal_a_ms_ks_lengths.end(),
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
             // Byte count
-            Base::mBytes = sizeof(typename Traits::ADataT) * Base::mM * Base::mK
-                           + sizeof(typename Traits::BDataT) * Base::mK * Base::mN
-                           + sizeof(typename Traits::DDataT) * Base::mM * Base::mN
-                           + sizeof(typename Traits::EDataT) * Base::mM * Base::mN;
+            args.mMetrics.mBytes
+                = sizeof(typename Traits::ADataT) * args.mMetrics.mM * args.mMetrics.mK
+                  + sizeof(typename Traits::BDataT) * args.mMetrics.mK * args.mMetrics.mN
+                  + sizeof(typename Traits::DDataT) * args.mMetrics.mM * args.mMetrics.mN
+                  + sizeof(typename Traits::EDataT) * args.mMetrics.mM * args.mMetrics.mN;
 
             // Arg test
-            Base::mValid = deviceOp->IsSupportedArgument(Base::mInvokerArgPtr.get());
+            args.mValid = deviceOp->IsSupportedArgument(args.mInvokerArgPtr.get());
 
-            if(!Base::mValid)
+            if(!args.mValid)
             {
-                resetArgs();
+                return {};
             }
 
-            return Base::mValid;
+            args.mMetrics.mWorkspaceSize = deviceOp->GetWorkSpaceSize(args.mInvokerArgPtr.get());
+
+            return args;
         }
     };
 
@@ -268,32 +289,31 @@ namespace hiptensor
         {
         }
 
-        bool initArgs(void const*                alpha,
-                      void const*                A,
-                      void const*                B,
-                      void const*                beta,
-                      void const*                D,
-                      void*                      E,
-                      std::vector<std::size_t>   a_ms_ks_lengths,
-                      std::vector<std::size_t>   a_ms_ks_strides,
-                      std::vector<int32_t>       a_ms_ks_modes,
-                      std::vector<std::size_t>   b_ns_ks_lengths,
-                      std::vector<std::size_t>   b_ns_ks_strides,
-                      std::vector<int32_t>       b_ns_ks_modes,
-                      std::vector<std::size_t>   ds_ms_ns_lengths,
-                      std::vector<std::size_t>   ds_ms_ns_strides,
-                      std::vector<int32_t>       ds_ms_ns_modes,
-                      std::vector<std::size_t>   e_ms_ns_lengths,
-                      std::vector<std::size_t>   e_ms_ns_strides,
-                      std::vector<int32_t>       e_ms_ns_modes,
-                      ContractionUnaryOps const& unaryOps,
-                      void*                      workspacePtr) override
+        ContractionArgs makeArgs(void const*                alpha,
+                                 void const*                A,
+                                 void const*                B,
+                                 void const*                beta,
+                                 void const*                D,
+                                 void*                      E,
+                                 std::vector<std::size_t>   a_ms_ks_lengths,
+                                 std::vector<std::size_t>   a_ms_ks_strides,
+                                 std::vector<int32_t>       a_ms_ks_modes,
+                                 std::vector<std::size_t>   b_ns_ks_lengths,
+                                 std::vector<std::size_t>   b_ns_ks_strides,
+                                 std::vector<int32_t>       b_ns_ks_modes,
+                                 std::vector<std::size_t>   ds_ms_ns_lengths,
+                                 std::vector<std::size_t>   ds_ms_ns_strides,
+                                 std::vector<int32_t>       ds_ms_ns_modes,
+                                 std::vector<std::size_t>   e_ms_ns_lengths,
+                                 std::vector<std::size_t>   e_ms_ns_strides,
+                                 std::vector<int32_t>       e_ms_ns_modes,
+                                 ContractionUnaryOps const& unaryOps,
+                                 void*                      workspacePtr) const override
         {
             using Base   = ContractionSolution;
             using Traits = MetaTraits<DeviceOp>;
 
-            // Clear previous data
-            resetArgs();
+            ContractionArgs args;
 
             // Promote to derived class for necessary functions such as
             // MakeArgumentPointer and MakeInvokerPointer.
@@ -309,39 +329,51 @@ namespace hiptensor
                     convertToComputeType(HipTensorDataType_v<typename Traits::ComputeDataT>));
             }
 
-            auto [normal_a_ms_ks_lengths,
-                  normal_a_ms_ks_strides,
-                  normal_b_ns_ks_lengths,
-                  normal_b_ns_ks_strides,
-                  _1,
-                  _2,
-                  normal_e_ms_ns_lengths,
-                  normal_e_ms_ns_strides]
-                = normalizeTensorModes(a_ms_ks_lengths,
-                                       a_ms_ks_strides,
-                                       a_ms_ks_modes,
-                                       b_ns_ks_lengths,
-                                       b_ns_ks_strides,
-                                       b_ns_ks_modes,
-                                       e_ms_ns_lengths,
-                                       e_ms_ns_strides,
-                                       e_ms_ns_modes);
+            auto normal = normalizeTensorModes(a_ms_ks_lengths,
+                                               a_ms_ks_strides,
+                                               a_ms_ks_modes,
+                                               b_ns_ks_lengths,
+                                               b_ns_ks_strides,
+                                               b_ns_ks_modes,
+                                               {},
+                                               {},
+                                               {},
+                                               e_ms_ns_lengths,
+                                               e_ms_ns_strides,
+                                               e_ms_ns_modes);
+            if(!normal)
+            {
+                return {};
+            }
+            auto& [normal_a_ms_ks_lengths,
+                   normal_a_ms_ks_strides,
+                   normal_b_ns_ks_lengths,
+                   normal_b_ns_ks_strides,
+                   _1,
+                   _2,
+                   normal_e_ms_ns_lengths,
+                   normal_e_ms_ns_strides]
+                = *normal;
 
             // CK has its own format for indices...
             auto toCKVec = [](std::vector<size_t> const& v) {
                 return std::vector<ck::index_t>(v.begin(), v.end());
             };
 
-            //Apply CK ColMajor strides for col major layout
-            if(isColMajorLayout(a_ms_ks_strides, a_ms_ks_lengths))
+            // The CK ColMajor strides relabel the indices of every mode group, which gives
+            // the same result only when all tensors are relabeled together: apply them
+            // only if every tensor is packed column-major in its normalized mode order.
+            if(isPackedColMajorLayout(normal_a_ms_ks_strides, normal_a_ms_ks_lengths)
+               && isPackedColMajorLayout(normal_b_ns_ks_strides, normal_b_ns_ks_lengths)
+               && isPackedColMajorLayout(normal_e_ms_ns_strides, normal_e_ms_ns_lengths))
+            {
                 normal_a_ms_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_a_ms_ks_lengths);
-            if(isColMajorLayout(b_ns_ks_strides, b_ns_ks_lengths))
                 normal_b_ns_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_b_ns_ks_lengths);
-            if(isColMajorLayout(e_ms_ns_strides, e_ms_ns_lengths))
                 normal_e_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_e_ms_ns_lengths);
+            }
 
             // Initialize the argument pointer
             if constexpr(
@@ -350,7 +382,7 @@ namespace hiptensor
                     ck::tensor_operation::element_wise::
                         PassThrough> && std::is_same_v<typename Traits::BOp, ck::tensor_operation::element_wise::PassThrough>)
             {
-                Base::mInvokerArgPtr = std::move(
+                args.mInvokerArgPtr = std::move(
                     deviceOp->MakeArgumentPointer(A,
                                                   B,
                                                   std::array<const void*, 0>{},
@@ -369,7 +401,7 @@ namespace hiptensor
             }
             else
             {
-                Base::mInvokerArgPtr = std::move(
+                args.mInvokerArgPtr = std::move(
                     deviceOp->MakeArgumentPointer(A,
                                                   B,
                                                   std::array<const void*, 0>{},
@@ -388,41 +420,44 @@ namespace hiptensor
             }
 
             // Attach the workspace pointer
-            deviceOp->SetWorkSpacePointer(Base::mInvokerArgPtr.get(), workspacePtr);
+            deviceOp->SetWorkSpacePointer(args.mInvokerArgPtr.get(), workspacePtr);
 
             // Initialize the invoker
-            Base::mInvokerPtr = std::move(deviceOp->MakeInvokerPointer());
+            args.mInvokerPtr = std::move(deviceOp->MakeInvokerPointer());
 
             // Fill problem metrics
-            Base::mM = std::accumulate(normal_a_ms_ks_lengths.begin(),
-                                       normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mM = std::accumulate(normal_a_ms_ks_lengths.begin(),
+                                               normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
-            Base::mN = std::accumulate(normal_b_ns_ks_lengths.begin(),
-                                       normal_b_ns_ks_lengths.begin() + MaxNumDimsN,
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mN = std::accumulate(normal_b_ns_ks_lengths.begin(),
+                                               normal_b_ns_ks_lengths.begin() + MaxNumDimsN,
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
-            Base::mK = std::accumulate(normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
-                                       normal_a_ms_ks_lengths.end(),
-                                       ck::index_t{1},
-                                       std::multiplies<ck::index_t>{});
+            args.mMetrics.mK = std::accumulate(normal_a_ms_ks_lengths.begin() + MaxNumDimsM,
+                                               normal_a_ms_ks_lengths.end(),
+                                               ck::index_t{1},
+                                               std::multiplies<ck::index_t>{});
 
             // Byte count
-            Base::mBytes = sizeof(typename Traits::ADataT) * Base::mM * Base::mK
-                           + sizeof(typename Traits::BDataT) * Base::mK * Base::mN
-                           + sizeof(typename Traits::EDataT) * Base::mM * Base::mN;
+            args.mMetrics.mBytes
+                = sizeof(typename Traits::ADataT) * args.mMetrics.mM * args.mMetrics.mK
+                  + sizeof(typename Traits::BDataT) * args.mMetrics.mK * args.mMetrics.mN
+                  + sizeof(typename Traits::EDataT) * args.mMetrics.mM * args.mMetrics.mN;
 
             // Arg test
-            Base::mValid = deviceOp->IsSupportedArgument(Base::mInvokerArgPtr.get());
+            args.mValid = deviceOp->IsSupportedArgument(args.mInvokerArgPtr.get());
 
-            if(!Base::mValid)
+            if(!args.mValid)
             {
-                resetArgs();
+                return {};
             }
 
-            return Base::mValid;
+            args.mMetrics.mWorkspaceSize = deviceOp->GetWorkSpaceSize(args.mInvokerArgPtr.get());
+
+            return args;
         }
     };
 

@@ -29,12 +29,15 @@
 
 #include <Tensile/ScaleAlphaVec.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
+#include <Tensile/SliceAlignment.hpp>
 
 #include "TimingInstrumentation.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iostream>
+#include <numeric>
 #include <stdexcept>
 
 namespace TensileLite
@@ -123,6 +126,8 @@ namespace TensileLite
             , m_fusedA2AExtents(args.count("fused-a2a-extent")
                                     ? args["fused-a2a-extent"].as<std::vector<int>>()
                                     : std::vector<int>())
+            , m_a2aStagingKeep(args.count("a2a-staging-keep")
+                               && args["a2a-staging-keep"].as<bool>())
             , m_metadataLayout(args["metadata-layout"].as<int>())
             , m_aOps(args["a-ops"].as<TensorOps>())
             , m_bOps(args["b-ops"].as<TensorOps>())
@@ -196,38 +201,30 @@ namespace TensileLite
                 m_padMXScaleTensorFreeDim = (archName.find("gfx950") != std::string::npos);
             }
 
-            std::vector<bool> isComplex;
-            if(args.count("problem-identifier"))
-            {
-                ContractionProblemGemm::IdentifierToIndices(
-                    args["problem-identifier"].as<std::string>(),
-                    m_freeIndices,
-                    m_batchIndices,
-                    m_boundIndices,
-                    m_aOps,
-                    m_bOps,
-                    m_cOps,
-                    m_dOps);
-
-                for(size_t i = 0; i < isComplex.size(); i++)
-                {
-                    if(isComplex[i])
-                    {
-                        std::runtime_error("Complex is not supported.");
-                    }
-                }
-            }
-            else
-            {
-                std::runtime_error("Currently only accepts identifier as input.");
-            }
+            // The problem layout comes only from the identifier; without it there are no
+            // free/batch/bound indices to build problems from.
+            if(!args.count("problem-identifier"))
+                throw std::runtime_error("Currently only accepts identifier as input.");
+            ContractionProblemGemm::IdentifierToIndices(args["problem-identifier"].as<std::string>(),
+                                                        m_freeIndices,
+                                                        m_batchIndices,
+                                                        m_boundIndices,
+                                                        m_aOps,
+                                                        m_bOps,
+                                                        m_cOps,
+                                                        m_dOps);
 
             // Slice factory of --split-devices N. --split-dim M: M becomes this device's share
             // (A split, B replicated). --split-dim N: N becomes its share (B split, A replicated).
-            // The first N-1 devices take size/N; the last takes the remainder.
+            // The shares are cut in createProblems, once D's type and strides are known: they are
+            // rounded so every device's D slice starts on 256 bytes when that is nearly free.
             if(m_sliceCount > 1)
             {
                 m_splitN   = args["split-dim"].as<std::string>() == "N";
+                if(args.count("split-align")
+                   && !SliceAlignment::parseMode(args["split-align"].as<std::string>(),
+                                                 m_splitAlign))
+                    throw std::runtime_error("--split-align must be auto, off or force");
                 auto mFree = std::find_if(m_freeIndices.begin(),
                                           m_freeIndices.end(),
                                           [&](auto const& f) { return f.isA != m_splitN; });
@@ -236,18 +233,6 @@ namespace TensileLite
                                                          m_splitN ? "B" : "A"));
                 m_splitFree        = *mFree;
                 m_fullProblemSizes = m_problemSizes;
-                for(auto& sizes : m_problemSizes)
-                {
-                    size_t& m     = sizes.at(mFree->d);
-                    size_t  share = m / m_sliceCount;
-                    if(share == 0)
-                        throw std::runtime_error(concatenate("--split-devices=",
-                                                             m_sliceCount,
-                                                             " is larger than ",
-                                                             m_splitN ? "N=" : "M=",
-                                                             m));
-                    m = m_sliceIdx + 1 < m_sliceCount ? share : m - share * (m_sliceCount - 1);
-                }
             }
 
             // Default datatype
@@ -340,6 +325,9 @@ namespace TensileLite
 
             if(args.count("bias-type-args"))
                 m_biasTypeArgs = args["bias-type-args"].as<std::vector<rocisa::DataType>>();
+            if(args.count("scaleAlphaVec-type-args"))
+                m_scaleAlphaVecTypeArgs
+                    = args["scaleAlphaVec-type-args"].as<std::vector<rocisa::DataType>>();
             if(args.count("factor-dim-args"))
                 m_factorDimArgs = args["factor-dim-args"].as<std::vector<int>>();
             if(args.count("activation-type"))
@@ -371,6 +359,13 @@ namespace TensileLite
             if(m_deviceScalarAlpha && !m_useScaleAlphaVec)
                 throw std::invalid_argument(
                     "device-scalar-alpha requires use-scaleAlphaVec to be enabled");
+            if(m_deviceScalarAlpha
+               && std::count(m_scaleAlphaVecTypeArgs.begin(),
+                             m_scaleAlphaVecTypeArgs.end(),
+                             rocisa::DataType::None))
+                throw std::invalid_argument(
+                    "scaleAlphaVec-type-args None cannot run with device-scalar-alpha: the device "
+                    "scalar is read through the scaleAlphaVec pointer");
             if(args.count("max-workspace-size"))
                 m_maxWorkspaceSize = args["max-workspace-size"].as<size_t>();
 
@@ -437,6 +432,43 @@ namespace TensileLite
             }
         }
 
+        // Rows (or columns) of the split dimension each of the first sliceCount-1 devices takes,
+        // cut from the full-size problem. Plain is total / sliceCount, rounded up as --split-align
+        // says so that every cut matrix's slice starts on 256 bytes; see
+        // Tensile/SliceAlignment.hpp. The cut matrices are the ones PartitionedGemm gives the rule
+        // (the split operand, C and D), so the client runs the slices the library runs, although
+        // its A, B and C are per-device buffers whose slices start at the buffer.
+        size_t ClientProblemFactory::splitShare(ContractionProblemGemm const& full) const
+        {
+            // 256 bytes = 2048 bits; elementSize is a float and fractional for fp4 and fp6.
+            auto const bits = [](TensorDescriptor const& t) {
+                return static_cast<int64_t>(
+                    std::llround(DataTypeInfo::Get(t.dataType()).elementSize * 8.0f));
+            };
+            auto const step = [](TensorDescriptor const& t, size_t dim) {
+                return static_cast<int64_t>(t.strides().at(dim));
+            };
+            auto const&                         op = m_splitN ? full.b() : full.a();
+            std::vector<SliceAlignment::Matrix> cut{
+                {m_splitN ? "B" : "A", step(op, m_splitFree.i), bits(op)},
+                {"C", step(full.c(), m_splitFree.c), bits(full.c())},
+                {"D", step(full.d(), m_splitFree.d), bits(full.d())}};
+            size_t total = full.d().sizes().at(m_splitFree.d);
+            auto   r     = SliceAlignment::split(
+                static_cast<int64_t>(total), m_sliceCount, cut, m_splitAlign);
+            if(r.share == 0)
+                throw std::runtime_error(concatenate("--split-devices=",
+                                                     m_sliceCount,
+                                                     " is larger than ",
+                                                     m_splitN ? "N=" : "M=",
+                                                     total));
+            if(m_sliceIdx == 0)
+                for(auto const& line : SliceAlignment::hints(
+                        r, m_splitN ? SliceAlignment::Dim::N : SliceAlignment::Dim::M, m_sliceCount))
+                    std::cout << "--split-devices: " << line << std::endl;
+            return static_cast<size_t>(r.share);
+        }
+
         size_t ClientProblemFactory::numSlices() const
         {
             return m_slices.empty() ? 1 : m_slices.size();
@@ -459,8 +491,9 @@ namespace TensileLite
             auto const* gemm = dynamic_cast<ContractionProblemGemm const*>(full);
             if(m_slices.empty() || gemm == nullptr)
                 return 0;
-            auto const& free  = m_slices[0]->m_splitFree;
-            size_t      share = gemm->d().sizes().at(free.d) / m_slices.size();
+            auto const& free = m_slices[0]->m_splitFree;
+            // The share the slice factories cut this problem with.
+            size_t share = m_slices[0]->m_splitShares.at(m_problemIndex.at(full));
             return device * share * gemm->d().strides().at(free.d);
         }
 
@@ -519,6 +552,7 @@ namespace TensileLite
         {
             rv.clear();
             int biasSize       = std::max(1, (int)m_biasTypeArgs.size());
+            int scaleAlphaVecSize = std::max(1, (int)m_scaleAlphaVecTypeArgs.size());
             int gateSize       = std::max(1, (int)m_gateTypeArgs.size());
             int activationSize = std::max(1, (int)m_activationEnumArg.size());
             const int vectorAlphaMode = scaleAlphaVectorMode(m_useScaleAlphaVec);
@@ -529,8 +563,8 @@ namespace TensileLite
             // twice (one static pass, one dynamic pass) so a single
             // tlrun invocation covers both code paths of an SK5 kernel.
             int streamKHybridModeSize = std::max(1, (int)m_streamKHybridMode.size());
-            rv.reserve(m_problemSizes.size() * activationSize * biasSize * gateSize * factorDimSize
-                       * streamKHybridModeSize);
+            rv.reserve(m_problemSizes.size() * activationSize * biasSize * scaleAlphaVecSize
+                       * gateSize * factorDimSize * streamKHybridModeSize);
 
             std::vector<size_t> aStrides, bStrides, cStrides, dStrides, eStrides, biasStrides,
                 gateStrides;
@@ -559,6 +593,21 @@ namespace TensileLite
             {
                 for(int k = 0; k < biasSize; k++)
                 {
+                    // A None entry runs that variant with a null bias or scaleAlphaVec pointer.
+                    const bool biasIsNone = k < (int)m_biasTypeArgs.size()
+                                            && m_biasTypeArgs[k] == rocisa::DataType::None;
+                    const int  useBias    = biasIsNone ? 0 : m_useBias;
+                    // Kept at the k loop's indentation, like the streamk-hybrid-mode loop.
+                    for(int v = 0; v < scaleAlphaVecSize; v++)
+                    {
+                    const bool scaleAlphaVecIsNone
+                        = v < (int)m_scaleAlphaVecTypeArgs.size()
+                          && m_scaleAlphaVecTypeArgs[v] == rocisa::DataType::None;
+                    const int scaleAlphaVecMode = scaleAlphaVecIsNone ? 0 : vectorAlphaMode;
+                    const rocisa::DataType scaleAlphaVecType
+                        = v < (int)m_scaleAlphaVecTypeArgs.size()
+                              ? m_scaleAlphaVecTypeArgs[v]
+                              : m_constantTypes[ContractionProblemGemm::CONST::ALPHA];
                     for(int g = 0; g < gateSize; g++)
                     {
                         for(int j = 0; j < activationSize; j++)
@@ -589,16 +638,17 @@ namespace TensileLite
                                     gateStrides
                                         = m_tensorStrides[ContractionProblemGemm::TENSOR::GATE_RESIDUAL][i];
 
-                                if(!m_deviceScalarAlpha && m_useBias && vectorAlphaMode
-                                   && m_useBias != vectorAlphaMode)
+                                if(!m_deviceScalarAlpha && useBias && scaleAlphaVecMode
+                                   && useBias != scaleAlphaVecMode)
                                     continue;
 
-                                int factorDim = (vectorAlphaMode == 1 || m_useBias == 1)   ? 0
-                                                : (vectorAlphaMode == 2 || m_useBias == 2) ? 1
-                                                : (vectorAlphaMode == 3 || m_useBias == 3)
+                                int factorDim = (scaleAlphaVecMode == 1 || useBias == 1)   ? 0
+                                                : (scaleAlphaVecMode == 2 || useBias == 2) ? 1
+                                                : (scaleAlphaVecMode == 3 || useBias == 3)
                                                     ? m_factorDimArgs[l]
                                                     : 0;
-                                auto make = [&](std::vector<size_t> const& aS,
+                                auto make = [&](std::vector<size_t> const& sizes,
+                                                std::vector<size_t> const& aS,
                                                 std::vector<size_t> const& bS,
                                                 std::vector<size_t> const& cS,
                                                 std::vector<size_t> const& dS) {
@@ -606,7 +656,7 @@ namespace TensileLite
                                     m_freeIndices,
                                     m_batchIndices,
                                     m_boundIndices,
-                                    m_problemSizes[i],
+                                    sizes,
                                     m_tensorTypes[ContractionProblemGemm::TENSOR::A],
                                     aS,
                                     m_aOps,
@@ -625,70 +675,55 @@ namespace TensileLite
                                 auto aS = aStrides, bS = bStrides, cS = cStrides, dS = dStrides;
                                 if(m_sliceCount > 1)
                                 {
-                                    // Strides that were tight for the full size are tight for this
-                                    // slice too. Padded strides stay as given.
-                                    auto probe       = make(aS, bS, cS, dS);
-                                    bool changed     = false;
-                                    auto fullStrides = [&](ContractionProblemGemm::TENSOR t, size_t dim) {
+                                    // The problem at the full size. Its descriptors give the
+                                    // strides along the split dimension and the element sizes
+                                    // that the share is rounded with.
+                                    auto probe       = make(m_fullProblemSizes[i], aS, bS, cS, dS);
+                                    auto fullStrides = [&](ContractionProblemGemm::TENSOR t) {
+                                        return probe.tensors()[t].strides();
+                                    };
+                                    size_t total = m_fullProblemSizes[i].at(m_splitFree.d);
+                                    size_t share = splitShare(probe);
+                                    auto sliceSizes = m_fullProblemSizes[i];
+                                    sliceSizes.at(m_splitFree.d)
+                                        = m_sliceIdx + 1 < m_sliceCount
+                                              ? share
+                                              : total - share * (m_sliceCount - 1);
+
+                                    auto retighten = [&](ContractionProblemGemm::TENSOR t,
+                                                         std::vector<size_t>&           strides) {
+                                        // Strides that were tight for the full size are tight for
+                                        // this slice too. Padded strides stay as given.
+                                        if(strides.empty())
+                                            return;
                                         auto const& desc  = probe.tensors()[t];
                                         auto        sizes = desc.sizes();
-                                        sizes.at(dim)     = m_fullProblemSizes[i].at(m_splitFree.d);
-                                        TensorDescriptor fullDesc(
+                                        TensorDescriptor tight(
                                             "", desc.dataType(), sizes.begin(), sizes.end());
-                                        return fullDesc.strides();
-                                    };
-                                    auto retighten = [&](ContractionProblemGemm::TENSOR t,
-                                                         size_t                         dim,
-                                                         std::vector<size_t>&           strides) {
-                                        if(!strides.empty() && fullStrides(t, dim) == strides)
-                                        {
+                                        if(tight.strides() == strides)
                                             strides.clear();
-                                            changed = true;
-                                        }
                                     };
                                     // The split operand (A for M, B for N) and C shrink with the
                                     // slice; the other operand is replicated whole.
                                     if(!m_splitN)
-                                        retighten(ContractionProblemGemm::TENSOR::A, m_splitFree.i, aS);
+                                        retighten(ContractionProblemGemm::TENSOR::A, aS);
                                     else
-                                        retighten(ContractionProblemGemm::TENSOR::B, m_splitFree.i, bS);
-                                    retighten(ContractionProblemGemm::TENSOR::C, m_splitFree.c, cS);
+                                        retighten(ContractionProblemGemm::TENSOR::B, bS);
+                                    retighten(ContractionProblemGemm::TENSOR::C, cS);
                                     // D keeps the full strides: the slice sits inside a full-size D
                                     // at its final offset, where an all-gather can add the peers'.
                                     // A partial list (a padded ld with the other entries left at
                                     // the default) is resolved against the full sizes, so the batch
                                     // stride is that of the full D and not that of the slice.
-                                    {
-                                        auto const& dDesc
-                                            = probe.tensors()[ContractionProblemGemm::TENSOR::D];
-                                        auto sizes = dDesc.sizes();
-                                        sizes.at(m_splitFree.d)
-                                            = m_fullProblemSizes[i].at(m_splitFree.d);
-                                        TensorDescriptor fullD("",
-                                                               dDesc.dataType(),
-                                                               sizes.begin(),
-                                                               sizes.end(),
-                                                               dS.begin(),
-                                                               dS.end());
-                                        if(fullD.strides() != dS)
-                                        {
-                                            dS      = fullD.strides();
-                                            changed = true;
-                                        }
-                                    }
+                                    dS = fullStrides(ContractionProblemGemm::TENSOR::D);
                                     if(m_cEqualsD)
-                                    {
-                                        cS      = dS;
-                                        changed = true;
-                                    }
-                                    if(changed)
-                                        rv.push_back(make(aS, bS, cS, dS));
-                                    else
-                                        rv.push_back(std::move(probe));
+                                        cS = dS;
+                                    rv.push_back(make(sliceSizes, aS, bS, cS, dS));
+                                    m_splitShares.push_back(share);
                                 }
                                 else
                                 {
-                                    rv.push_back(make(aS, bS, cS, dS));
+                                    rv.push_back(make(m_problemSizes[i], aS, bS, cS, dS));
                                 }
 
                                 rv.back().setComputeInputTypeA(m_computeInputTypeA);
@@ -717,7 +752,7 @@ namespace TensileLite
                                 rv.back().setHighPrecisionAccumulate(m_highPrecisionAccumulate);
                                 rv.back().setUseGradient(m_useGradient);
                                 rv.back().setParams().setUniformSummationOrder(m_uniformSummationOrder);
-                                rv.back().setUseBias(m_useBias);
+                                rv.back().setUseBias(useBias);
                                 rv.back().setUseGateResidual(m_useGateResidual);
                                 rv.back().setUseE(m_useE);
                                 rv.back().setOutputAmaxD(m_outputAmaxD);
@@ -743,6 +778,7 @@ namespace TensileLite
                                                         rv.back().freeSizeA(0)));
                                     rv.back().setWorld(m_worlds[i]);
                                     rv.back().setFusedA2AExtent(m_fusedA2AExtents[i]);
+                                    rv.back().setA2AStagingKeep(m_a2aStagingKeep);
                                     if(m_fusedA2A == FusedA2A::A2AGemm
                                        && rv.back().boundSize(0) % m_worlds[i] != 0)
                                         throw std::invalid_argument(
@@ -757,12 +793,12 @@ namespace TensileLite
                                     auto length
                                         = (m_biasSrc == ContractionProblemGemm::TENSOR::B)
                                             ? rv.back().d().sizes()[1]
-                                        : (m_useBias == 1
+                                        : (useBias == 1
                                             || (m_biasSrc != ContractionProblemGemm::TENSOR::D))
                                             ? rv.back().d().sizes()[0]
                                             : rv.back().d().sizes()[factorDim];
                                     bool isBiasOutput = m_useGradient ? true : false;
-                                    auto biasStride   = biasStrides.size() < 2 ? 0 : biasStrides[2];
+                                    auto biasStride   = biasStrides.size() < 3 ? 0 : biasStrides[2];
                                     rv.back().setBias(
                                         m_biasTypeArgs[k],
                                         length,
@@ -842,10 +878,10 @@ namespace TensileLite
                             }
                             rv.back().setUseScaleAlphaVec(m_deviceScalarAlpha
                                                              ? ScaleAlphaVecDeviceScalarBit
-                                                             : vectorAlphaMode);
+                                                             : scaleAlphaVecMode);
                             rv.back().setParams().setDeviceScalarAlpha(m_deviceScalarAlpha);
                             rv.back().setScaleAlphaVec(
-                                m_constantTypes[ContractionProblemGemm::CONST::ALPHA],
+                                scaleAlphaVecType,
                                 m_deviceScalarAlpha ? 1 : rv.back().d().sizes()[factorDim],
                                 factorDim);
                             rv.back().setGroupedGemm(m_groupedGemm);
@@ -879,6 +915,7 @@ namespace TensileLite
                             } // for i
                         } // for j
                     } // for g
+                    } // for v
                 } // for k
             } // for l
             } // streamk-hybrid-mode outer loop (for m)

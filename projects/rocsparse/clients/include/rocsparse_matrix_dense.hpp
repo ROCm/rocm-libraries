@@ -391,6 +391,18 @@ private:
     using allocator = rocsparse_allocator<MODE, T>;
 
 public:
+    /*! \brief Number of elements of the storage of a matrix, padding included. */
+    static size_t storage_size(I m_, I n_, int64_t ld_, rocsparse_order order_)
+    {
+        return size_t(ld_) * size_t((order_ == rocsparse_order_column) ? n_ : m_);
+    }
+
+    /*! \brief Number of elements of the storage of this matrix, padding included. */
+    size_t storage_size() const
+    {
+        return storage_size(this->m, this->n, this->ld, this->order);
+    }
+
     dense_matrix(){};
     ~dense_matrix()
     {
@@ -399,7 +411,8 @@ public:
             ROCSPARSE_CLIENTS_ROUTINE_TRACE;
 
 #ifdef GOOGLE_TEST
-            allocator::check_guards(this->data(), size_t(this->m) * size_t(this->n));
+            allocator::check_guards(this->data(),
+                                    storage_size(this->m, this->n, this->ld, this->order));
 #endif
             allocator::free_noexcept(this->data());
         }
@@ -436,6 +449,15 @@ public:
                                         allocator::malloc(size_t(m_) * size_t(n_)),
                                         (order_ == rocsparse_order_column) ? m_ : n_,
                                         order_){};
+
+    /*! \brief Constructor with an explicit leading dimension.
+     *  \details The storage holds \p ld * (number of columns) elements for the column order
+     *  (\p ld * (number of rows) for the row order). The leading dimension padding is not
+     *  initialized, and the transfer methods leave it untouched.
+     */
+    dense_matrix(I m_, I n_, int64_t ld_, rocsparse_order order_ = rocsparse_order_column)
+        : dense_matrix_view<MODE, T, I>(
+            m_, n_, allocator::malloc(storage_size(m_, n_, ld_, order_)), ld_, order_){};
 
     /*! \brief Copy constructor from a dense_matrix_view with the same memory mode. */
     explicit dense_matrix(const dense_matrix_view<MODE, T, I>& that, bool transfer = true)

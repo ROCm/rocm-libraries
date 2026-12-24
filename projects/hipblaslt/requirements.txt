@@ -8,3 +8,4 @@ simplejson
 ujson
 orjson
 yappi
+filelock

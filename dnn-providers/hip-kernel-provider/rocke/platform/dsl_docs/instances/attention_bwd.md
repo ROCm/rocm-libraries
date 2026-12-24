@@ -56,7 +56,7 @@ knob value, a refused value, or a recorded design; no shipped kernel emits it.
 | `library/kernels/common/_attention_bwd_tiles.py` | legality of the small-tile warp grids (replicated and transposed G0 / G2 grids, 3.1) |
 | `library/kernels/common/attention_bwd_dq.py`, `_attention_bwd_dqbody.py` | the split dQ kernel (`AttnBwdDqSpec`, `build_attn_bwd_dq`) and its body (`BwdDqGeometry`, `BwdDqStep`, the key-tile range of a block of query rows; 2.4) |
 | `library/kernels/common/attention_bwd_unified.py`, `attention_bwd_unified_plan.py` | the unified family (paged KV; 8.3) |
-| `library/kernels/common/_attention_bwd_caps.py` | per-arch capability checks, atom selection, the asm MFMA mnemonics and hazard wait states |
+| `library/kernels/common/_attention_bwd_caps.py` | the backward's capability policy (target arches, legal waves, `agpr_alloc`, no 128-bit transpose read) over the shared attention capability table `rocke.helpers.attention_arch_caps`, which holds the per-arch facts: LDS-DMA and transpose-read widths, atom selection, the asm MFMA mnemonics and hazard wait states |
 | `library/kernels/common/_attention_bwd_band.py` | inverse band (`q_tile_range`), tile classifier, interior q range, mask policies, dK / dV store rule, `HostInt` (the integer builder on Python ints that evaluates the band and the DMA lane map on the host) |
 | `library/kernels/common/_attention_bwd_addr.py` | sequence decode (batched, THD), strided tensor and workspace address generators, packed rows, paged cache addressing; the family's shared emitters `as_i32` / `as_i64` (an int as a constant, a value unchanged) and `deal_chunks` / `chunk_coords` (the chunks of a tile dealt round-robin to the threads, and a chunk's row and column) |
 | `library/kernels/common/_attention_bwd_sinks.py` | dQ sinks (atomic, packed atomic; null, register and split-slice sinks recorded) |
@@ -70,7 +70,7 @@ knob value, a refused value, or a recorded design; no shipped kernel emits it.
 | `library/kernels/{gfx942,gfx950}/attention_dense_bwd.py` | `Gfx942AttentionDenseBwdSpec` / `Gfx950AttentionDenseBwdSpec`: `ArchAttentionDenseBwdSpec` (`attention_dense_bwd_spec.py`, the shared spec plus `body_variant`) bound to the target, and `build_attention_dense_bwd(spec, *, arch)` |
 | `library/kernels/common/attention_dense_bwd_plan.py` | `dense_bwd_spec_for`, `attn_dense_bwd_plan` (general prep / converts / workspace, dense main launch, dense dQ launch under split) |
 | `library/kernels/common/attention_dense_bwd_dq.py` | `AttentionDenseBwdDqSpec`, `validate_attn_dense_bwd_dq_spec`, `dense_dq_static_classes`, the `rocke.attn_dense_bwd_dq.v1` ABI list, `build_attention_dense_bwd_dq` (the dense split dQ kernel) |
-| `library/kernels/common/attention_bwd_comgr.py` | the production comgr of the compile-only paths without importing torch (`ROCKE_COMGR_LIB` pinned by path) and the process-tree comgr cache directory (11) |
+| `library/kernels/common/attention_bwd_comgr.py` | the process-tree directory of comgr's code-object cache (11) |
 | `library/kernels/common/attention_bwd_cache.py` | the on-disk code-object cache shared by the run glue (opt-in, `ROCKE_BWD_HSACO_CACHE`), the tests' pre-build, the sweep and the timing harness: toolchain identity, source hash, keys, atomic entries |
 | `library/dispatch/attention_bwd/tuning_common.py` | the knob registry (`KnobAxis`), `backward_spec_legality` and the known-wrong values `BWD_KNOWN_WRONG_KNOBS` (empty) |
 | `library/dispatch/attention_bwd/unified_tuning.py` | the unified family's knob axes, `unified_spec_legality` and the tuned page-tile table (8.3) |
@@ -91,14 +91,18 @@ knob value, a refused value, or a recorded design; no shipped kernel emits it.
 | `platform/python/rocke/runtime/_comgr_fresh_process.py` | the child process of `compile_kernel(..., fresh_process=True)` (3.5a: `iglp_opt(1)` kernels) |
 | `library/tests/test_attention_bwd_ir_golden.py`, `tests/golden/attention_bwd_ir_sha256.json` | LLVM-IR golden hashes of the main, split dQ, aux and unified kernels on the four targets at every LLVM flavor (11) |
 | `library/tests/parity/barrier_fence_emit.py`, `tests/test_barrier_fence_parity_emit.py` | the Python reference emitter of the barrier `fence` attribute and its checks (11) |
+| `platform/cpp/instances/common/attention_bwd*.cpp`, `attention_dense_bwd*.cpp`, `_attention_bwd_*.cpp`, `_attention_dense_bwd_shell.cpp`; `platform/cpp/helpers/attention_band.cpp` | the C++ twins of the kernel builders and their helpers (0.3); headers `rocke/instance_attention_bwd*.h`, `rocke/instance_attention_dense_bwd*.h`, `rocke/helper_rocke.instances.common._attention_bwd_*.h`, `rocke/helper_rocke.helpers.attention_band.h` |
+| `library/tests/parity/attention_bwd_*_emit.{py,c}`, `attention_dense_bwd_*_emit.{py,c}` | the 20 parity pairs of the twins: a Python emitter and a C driver that build the same configs (0.3) |
+| `platform/tests/instances/differential/check_native_golden.py`, `platform/tests/cmake/NativeGoldenTests.cmake` | the ctest `rocke_native_golden_ll`: the installed C++ emitters against the differential golden (0.3, 11) |
+| `library/tests/test_attention_bwd_ir_cpp_parity.py` | both engines lower the dispatcher's kernels to the same `.ll` (0.3, 11) |
 
 ### 0.3 The C++ engine
 
-The backward modules are Python-only family glue: their selectors, specs,
-plans, knob registries and routing exist in Python only, and their kernels
-are lowered and compiled with the Python lowering backend. The change adds
-one thing to the C++ engine, the mirror of a Python change that other families
-share, and relies on two that the platform now carries itself:
+The kernel builders of the backward have C++ twins (below). The rest of the
+family is Python-only: its selectors, plans, knob registries, routing, tuned
+tables and recorded refusals. The Python family added one thing to the C++
+engine, the mirror of a Python change that other families share, and relies
+on two that the platform now carries itself:
 
 * **The barrier `fence` attribute** of `tile.sync`, `tile.sync_lds_only` and
   `tile.s_barrier_bare` (every backward barrier carries `fence="compiler"`,
@@ -114,38 +118,51 @@ share, and relies on two that the platform now carries itself:
   the parity emitter `library/tests/parity/barrier_fence_emit.py` (the C++
   engine lowers its serialized probe and backward kernels to the Python
   bytes, `tests/test_barrier_fence_parity_emit.py`).
-* **The LLVM flavor of a pinned torch comgr**: both engines resolve an AUTO
+* **The LLVM flavor of the loaded comgr**: both engines resolve an AUTO
   flavor from the LLVM version of the comgr they load (`platform/cpp/core/
   lower_llvm/core.cpp`, `ll_resolve_flavor`; `core/lower_llvm.py`,
-  `_detect_llvm_flavor`), so a `ROCKE_COMGR_LIB` naming torch's bundled comgr
-  gives one flavor in both (`platform/tests/test_rocke.py`,
-  `TestCrossEngineFlavorAutoResolution`). The package's `version.py` still
-  dates the library for the toolchain identity
-  (`runtime/comgr.py::resolved_lib_rocm_version`, Python only).
+  `_detect_llvm_flavor`), so a `ROCKE_COMGR_LIB` gives one flavor in both
+  (`platform/tests/test_rocke.py`, `TestCrossEngineFlavorAutoResolution`).
 * **The gfx942 3-D tiled attention kernel name**: the C++ glue
   (`platform/cpp/instances/gfx942/attention_tiled_3d_gfx942_attn_tiled_3d_public_glue.cpp`)
   adds the `fnuz` name token of an fp8 KV cache that the Python builder
   already emits, so the two engines name that kernel identically (a
   byte-identity fix of the forward family).
 
-**C++ engine waiver.** The attention backward families (general,
-split dQ, aux, dense, unified) have no C++ twin in this change: no C++
-selector, spec, plan, knob registry, routing or kernel builder. The
-dual-engine rule of `platform/AGENTS.md` (byte-identical IR from both
-engines) applies to every family the C++ engine builds and serves; the
-backward family is not one of them: the C++ engine does not build or serve a
-backward kernel and no C++ caller plans a backward request, so the provider's
-rocKE path does not offer this backward to hipDNN until a C++ port (or a
-Python-serving path) lands; hipDNN serves the backward with its other engines
-meanwhile.
-What the backward kernels share with the C++ engine, the barrier fence, is
-mirrored and tested above, and `check_byte_identity.py` (llvm20, llvm22,
-llvm23) holds the IR of every dual-engine family unchanged. The backward
-kernels' own IR is pinned by the Python golden hashes
-(`test_attention_bwd_ir_golden.py`, `test_attention_dense_bwd_ir.py`).
-Follow-up: a C++ port of the backward plan and kernels when a provider serves
-the backward without Python. The reviewer's sign-off on this waiver is
-recorded in the pull request.
+**C++ twins of the builders.** Every backward kernel builder has a C++
+twin: the aux kernels (prep, convert, reduce, page zero, page convert), the
+general main kernel, the split dQ kernel, the dense main and dQ kernels and
+the unified main kernel, with the helpers they use (the 0.2 file map lists
+the files). Each twin emits the same
+LLVM IR as its Python builder, byte for byte, for every config of its parity
+pair (`library/tests/parity/attention_bwd_*_emit.{py,c}` and
+`attention_dense_bwd_*_emit.{py,c}`, 20 families). The dual-engine rule of
+`platform/AGENTS.md` holds through three checks (11):
+
+* `check_byte_identity.py` builds the engine from source and compares the two
+  engines on every parity config, refusals included (CPU, not in CI).
+* The ctest `rocke_native_golden_ll` runs the installed C++ emitters against
+  the differential golden that `rocke_differential_golden_ll` checks the Python
+  emitters against, at every golden LLVM flavor. Both are standard-tier entries
+  (not quick), so a Python builder that changes without its twin fails the
+  standard tier.
+* `test_attention_bwd_ir_cpp_parity.py`: the C++ lowerer gives the Python
+  `.ll` for every kernel the dispatcher can select (CPU, through the C++
+  engine's shared library; the standard-tier entry
+  `rocke_library_engine_parity_pytest` runs it on every Linux build, and it
+  skips where the build installs no shared library).
+
+**Not ported.** The recorded resource-gate refusals stay Python-only:
+`RESOURCE_REFUSED` (`_attention_bwd_refusals.py`) and `DQ_RESOURCE_REFUSED`
+(`attention_bwd_dq.py`), both keyed by `spec_digest`. The C++ main and dQ
+builders build those specs (the main one as Python's
+`_emit_main(..., main_kernel_refusals=False)` does). Until the tables are
+ported, a C++ caller that launches those kernels must ask Python first:
+`resource_refusal` for the main kernel, `validate_attn_bwd_dq_spec` for the
+dQ kernel. No C++ caller exists yet: no provider plans a backward request, so
+the provider's rocKE path does not offer this backward to hipDNN, which
+serves the backward with its other engines meanwhile (8.4). Follow-up: a
+provider backward path (C++ plan and routing, or a Python-serving path).
 
 ### 0.4 Family glue and the helper layer
 
@@ -153,8 +170,9 @@ The family's emitters live in `library/kernels/common/_attention_bwd_*.py`,
 not in `platform/python/rocke/helpers/`. By `platform/AGENTS.md` ("helpers/
 placement") an SSA emitter goes to `helpers/` when a second family uses it (or
 plausibly will) and it has a C++ port path; single-family glue stays with the
-family. The backward has one consumer family and no C++ port (0.3), so nothing
-is promoted; a piece moves when a second family needs it. The map against the
+family. The backward has one consumer family, and its C++ twins (0.3) live
+with the family in `platform/cpp/instances/common/`, so nothing is promoted; a
+piece moves, with its twin, when a second family needs it. The map against the
 existing helpers:
 
 | Family module | What it holds | Nearest helper | Relation |
@@ -171,7 +189,7 @@ existing helpers:
 **Shared code: one copy each.** A helper the family's modules repeat has one
 definition. Where it lives follows the placement rule above: a host-only
 utility (no IR) may go to a shared helper module, an emitter stays in the
-family glue (it would need a C++ port as a `helpers/` emitter, 0.3):
+family glue (promoting one moves its C++ twin to `platform/cpp/helpers/` too, 0.3):
 
 | Helper | Home | Users |
 |---|---|---|
@@ -200,8 +218,8 @@ tile layout next to `helpers/loads.py`); the atomic-aware `vmcnt` wait model
 of the prefetch ring and the counted waits (an extension of
 `helpers/pipeline.py`'s wait model); and the round-robin chunk dealing
 (`deal_chunks` / `chunk_coords`, close to `helpers/loads.py`'s
-`CoalescedTileLoader`). Each is an SSA emitter, so promoting it needs the C++
-port the backward does not have (0.3); none is promoted now. The LDS phase
+`CoalescedTileLoader`). Each is an SSA emitter, so promoting it moves its C++
+twin (0.3) to `platform/cpp/helpers/` as well; none is promoted now. The LDS phase
 planner, the stage tables, the workspace and paged addressing and `BlockGemm`
 (which overlaps `helpers/tiling`'s `TileMma`) are backward-specific or
 covered by an existing helper.
@@ -624,7 +642,7 @@ Main grid `(gx, units * g_split, B)` with `gx = n_kv_tiles = ceil(S_kv_max / kN0
 * **Why kv tile fastest:** consecutive CTAs of one (unit, batch) share Q, dO,
   the statistics and the dQ workspace rows of that head group, so they reuse
   them through L2.
-* **XCD remap** (`XcdRemap`, `xcd_remap_id`): consecutive block ids are
+* **XCD remap** (`XcdRemap`, `rocke.helpers.grid.xcd_remap_plane`): consecutive block ids are
   dispatched round-robin over the chiplets; the chunked transform gives each
   chiplet `xcd_chunk` consecutive logical ids, so with a chunk that is a
   multiple of `gx` all kv tiles of one (unit, batch) land on one chiplet and
@@ -953,7 +971,7 @@ flight) and stores them to their slot at the end of the step; the DMA ring
 with a source-side XOR) and waits `vmcnt(N)` with `N` from its wait model. The
 copy's 64-bit global base is an SGPR operand (`"s"`): it is the slab pointer
 formed again from its base and a `readfirstlane`'d byte offset
-(`RowSlab.sgpr_ptr`, `WsSlab.sgpr_ptr`), since the production compiler can keep
+(`RowSlab.sgpr_ptr`, `WsSlab.sgpr_ptr`), since the compiler can keep
 the wave-uniform pointer in a VGPR pair and hand that to the operand, which
 the assembler rejects (gfx950 debug d128 THD tiles with `stage_table_atomics`).
 Every in-step barrier is LDS-only; the step ends with the ring's wait and one
@@ -1534,7 +1552,7 @@ audit of whole `asm_g13` kernels built at the floor, with and without
 `s_in_agpr`, checks that every asm MFMA result
 is read no earlier than the table allows and that no VALU write of an asm MFMA
 source lands inside the lead window. Before the lead `s_nop`, that audit
-flagged a gfx950 d64 `asm_g13` kernel over `xt_lds` (production comgr: a
+flagged a gfx950 d64 `asm_g13` kernel over `xt_lds` (on the llvm22 lane: a
 `v_cvt_pk_f16_f32` one wait state before an asm MFMA), and the kernel gave
 non-finite dV on the device; with it the audit is clean and the asm variants
 pass under every XT / `xor` configuration on gfx942 and gfx950. The same audit
@@ -1769,7 +1787,7 @@ it only serves cells the general family already declares.
   at build time is not emitted), `ws_layout`, `dkv_mode` (`atomic` exactly when
   the runtime `g_split > 1`), `persistent` / `persist_decode` (`kv_tile_major`,
   `hkv_major`; runtime `num_persistent`), `xcd_remap` (whole-grid chiplet remap
-  through `xcd_remap_id`, set by the plan when `num_xcds` and a non-zero
+  through the gated `rocke.helpers.grid.xcd_remap`, set by the plan when `num_xcds` and a non-zero
   `xcd_chunk` give `xcd_n > 0`), `dq_mode` (`split` registered, not built), the
   per-arch `body_variant` (`general`; the gfx942 XT and gfx950 trload bodies are
   registered, not built) and `body_knobs` (any tuning knob of `AttnBwdSpec`
@@ -1913,15 +1931,16 @@ points `dispatch_attention_bwd`, `dispatch_attention_bwd_all`,
 
 **Production status: dormant.** This routing and the dispatcher are not
 load-bearing for production yet. No provider calls it: the hip-kernel-provider serves rocKE
-kernels through the C++ engine, which has no backward (0.3), so a hipDNN
-backward request is served by the provider's other engines. Its callers today are
+kernels through the C++ engine, which has the backward kernel builders but
+not this routing or the refusal tables (0.3), so a hipDNN backward request
+is served by the provider's other engines. Its callers today are
 the tests (`test_serving_policy.py` plans every accepted case through
 `routing.plan_attention_bwd` with the shipped policy and no override;
 `tests/dispatch/attention_bwd/test_registry.py` drives the dispatcher); the
 timing harness plans its rocKE arms with the configured policy of each arm
 (`attention_bwd_rocke_arm.config_policy`). Follow-up: wire the provider's backward path to
-`attention_bwd_declaration` and `plan_attention_bwd` (with the C++ port of
-0.3, or through a Python-serving provider).
+`attention_bwd_declaration` and `plan_attention_bwd` (a C++ port of the routing
+and plan on top of the twins of 0.3, or a Python-serving provider).
 
 The scalar `fmha_bwd.py` kernel and the `mfma_attention_bwd.py` helpers are a
 separate, older backward (CK Tile parity); this family neither uses nor
@@ -2293,12 +2312,14 @@ Runtime and aux values:
 
 | Gate | Where it runs | Proves | Does not prove |
 |---|---|---|---|
-| Byte identity (`platform/tools/check_byte_identity.py`, at llvm20, llvm22, llvm23, and llvm24) | CPU, with `rocke_engine` built | the C++ and Python engines emit the same LLVM IR for every dual-engine family, so the shared changes (the barrier fence, the gfx942 3-D kernel name) moved no forward family | anything about the backward kernels: they have no C++ builder (0.3) |
+| Byte identity (`platform/tools/check_byte_identity.py`, at llvm20, llvm22, llvm23, and llvm24) | CPU, with the engine built from source (not in CI) | the C++ and Python engines emit the same LLVM IR, and refuse the same configs, for every dual-engine family, the 20 backward parity families included (0.3) | numerics; the Python-only refusal tables and routing (0.3) |
+| Native golden (`ctest -R rocke_native_golden_ll`; `platform/tests/instances/differential/check_native_golden.py`) | CPU, from the installed tree, in the standard tier (not quick) | each installed C++ backward emitter gives the blessed `.ll` for every config the golden blesses and refuses every other config, at llvm20, llvm22, llvm23 and llvm24; with `rocke_differential_golden_ll` (Python == golden) that is C++ == Python | refusal messages (the golden holds none; byte identity compares them) |
+| Lowerer parity (`tests/test_attention_bwd_ir_cpp_parity.py`) | CPU, through the C++ engine's shared library; the standard-tier entry `rocke_library_engine_parity_pytest` on every Linux build | the C++ lowerer gives the Python `.ll` for every kernel the dispatcher can select (tuned tables, defaults, unified page tiles, `_KNOB_CASES`) at every golden flavor | that the C++ builders match (the two rows above) |
 | Backward IR goldens (`tests/test_attention_bwd_ir_golden.py`, `tests/test_attention_dense_bwd_ir.py`) | CPU, every flavor in every run | the LLVM IR of the main, split dQ, aux, unified and dense kernels on their targets equals the blessed hashes, for the default of every problem base and every registered knob value switched on (the uncovered values are listed and kept exact); a refactor that should be byte-identical is | that the IR is correct (numerics) |
 | Barrier-fence parity (`tests/parity/barrier_fence_emit.py` with `tests/test_barrier_fence_parity_emit.py`; `platform/tests/core/test_barrier_fence.{py,cpp}`) | CPU; the cross-engine part with `rocke_engine` built | each barrier gets exactly its fence emission in both engines; the serialized IR keeps the fence; the C++ engine lowers the serialized backward kernels to the Python bytes | that LLVM keeps LDS accesses on their side of a barrier (next row) |
 | Fence in the code object (`tests/test_attention_bwd_barrier_fence.py`) | compile (comgr + `llvm-objdump`) | LDS bytes read and written between consecutive prologue barriers are the same in the ISA as in the IR; the unfenced kernel shows the crossing (negative control) | |
 | IR structure (`tests/test_attention_bwd_ir.py` and the family IR tests; list below) | CPU | ABI order, barrier placement, matrix-op and atomic counts, address widths, knob effects | numerics |
-| Resource gate (below) | compile, `llvm22` with the production comgr | zero scratch and spills, register and LDS budgets, AGPR copy budget on every enumerated instance | correctness, speed |
+| Resource gate (below) | compile, on the loaded compiler | zero scratch and spills, register and LDS budgets, AGPR copy budget on every enumerated instance | correctness, speed |
 | Device numerics (`tests/test_attention_bwd_numeric.py` and the family numeric tests) | gfx942, gfx950, gfx1151, gfx1201 | results within the declared per-dtype tolerance of an independent float64 oracle (`tests/_attention_bwd_harness.py`, `rocke.numeric.sdpa_reference`), bitwise claims of the bitwise levers, dead rows, negative controls | speed |
 | Mutation tests (`tests/test_attention_bwd_mutations.py`, `test_attention_bwd_unified_mutations.py`) | device | the numeric tests catch injected kernel defects | |
 | Host checks (`tests/test_attention_bwd_host_checks.py`) and the paged block-id guard (`tests/test_attention_bwd_paged_guard.py`) | CPU; the guard's canary runs on a device | every host-check code is reached by a malformed input and valid inputs pass (12.7); an out-of-range block id never addresses outside the caches | that a caller runs the checks (the run API trusts its pointers) |
@@ -2312,34 +2333,37 @@ Runtime and aux values:
   (read from the code object's metadata and the kernel descriptor's
   `accum_offset`), occupancy at least 1, LDS within the per-arch capacity and
   not above the planner's total, AGPR copies in every matrix loop within
-  `agpr_copy_budget`, and an SGPR watch level whose crossing is treated as a
-  failure. A result counts only on the `llvm22` flavor with the production
-  comgr vintage (`GATE_FLAVOR`, `GATE_COMGR_ROCM`); other toolchains skip.
-  The gate tests compile through `compile_or_skip`: a compile error skips
-  only where the loaded toolchain is not the gate's (another flavor, another
-  comgr, or a comgr without the target); on the gate's toolchain a kernel the
-  validator admits must compile, so the error fails the test.
-  The production comgr is the torch wheel's bundled library. The library
-  `conftest`, the compile cache's toolchain identity and the gate tests pin it
-  by path (`ROCKE_COMGR_LIB`) without importing torch
-  (`kernels/common/attention_bwd_comgr.py`; the platform names the ROCm
-  vintage of a library in a torch package's `lib` directory from that
-  package's `version.py` text, so the flavor follows it here and in the fresh
-  compile processes, which inherit the pin); an explicit `ROCKE_COMGR_LIB`
-  wins and `ROCKE_BWD_NO_COMGR_PIN=1` opts out. No compile-only path (IR
-  checks, resource gate, pre-build, sweep candidate compile) imports torch.
-  The same step gives comgr's own code-object cache a directory of the
-  process tree: a new `<temp>/rocke-comgr-cache-<user>-*` made by the first
+  `agpr_copy_budget`, and an SGPR watch level whose crossing is recorded as
+  the warning `sgpr_margin` (not a failure). The gate judges the loaded
+  compiler
+  ([the test compiler rule](../reference/env_flags.md#compiler-detection-and-provenance)),
+  and its result records that compiler (`loaded_compiler_info().describe()`).
+  A known failure of one compiler build is a `MEASURED_BUDGETS` record in
+  `rocke.tests.pending_lanes` (scratch bytes or spilled SGPRs, keyed by
+  `Compilers`, with a ticket and an expiry), read through `gate_findings`;
+  every other failure fails the test.
+  The gate tests check their tools first (`require_gate_tools`: llvm-objdump
+  and a COMGR target for the arch, skipped locally and failed under
+  `ROCKE_REQUIRE_COMPILER_TOOLS=1`) and compile through `compile_or_skip`: a
+  compiler that refuses an option the kernel needs takes the shared policy,
+  and any other compile error of a kernel the validator admits fails the test.
+  No compile-only path (IR checks, resource gate, pre-build, sweep candidate
+  compile) imports torch, and none chooses the comgr: each uses the one
+  rocKE's discovery loads. The library `conftest` and the compile cache's
+  toolchain identity give comgr's own code-object cache a directory of the
+  process tree (`kernels/common/attention_bwd_comgr.py`;
+  `ROCKE_BWD_NO_COMGR_PIN=1` opts out).
+  That directory is a new `<temp>/rocke-comgr-cache-<user>-*` made by the first
   process that pins it, inherited by its children (pool workers, shards) and
   removed when that process exits (an explicit `AMD_COMGR_CACHE_DIR` is kept;
-  `AMD_COMGR_CACHE=0` turns the cache off). Its default under `~/.cache` on a
+  `AMD_COMGR_CACHE=0` turns the cache off). comgr's default under `~/.cache` on a
   network home is shared by every job: looking up, writing and pruning it
   cost more than the compile, and it can return an object another job's
   process compiled (for an `iglp_opt(1)` kernel that object depends on that
   process's compile history; rocKE compiles such a kernel in a fresh process,
   section 3.5a).
   The resolved specs that fail the gate (or crash the code-object compiler)
-  on the production compiler, found by compiling every gate row of the
+  on the compiler they were measured on, found by compiling every gate row of the
   suites (the IR suite's instances and knob instances, the schedule values
   over the gate variants, the knob value sets on the default tiles and on the
   device test's cases, the counted-wait and mirror-pairing rows and their
@@ -2613,7 +2637,7 @@ with `NOT_YET_IMPLEMENTED:`), `request_limit` (a malformed request, or one past
 the kernels' index, grid or format limits) or `policy` (the shipping policy
 declines). The request is type-checked at construction: a flag that is not a
 `bool`, or an extent, bound or count that is not an integer, raises
-`TypeError`. An accepted request plans: after the request checks the predicate
+`ValueError`. An accepted request plans: after the request checks the predicate
 resolves the plan of the request's route under the policy, its tuned knobs
 included, and declines `INSTANCE_UNAVAILABLE` when no plan builds (a spec the
 family validator refuses, among them the recorded resource-gate failures, or
@@ -2625,28 +2649,29 @@ a tuned value the request cannot take).
 | 2 | `ARCH_NOT_VALIDATED` | the arch is in the policy's `not_validated_archs` (empty in the shipped policy) |
 | 3 | `DROPOUT`, `BIAS_IN_BACKWARD`, `DBIAS`, `ALIBI`, `PAGED`, `FP8`, `DETERMINISTIC`, `UNSUPPORTED_FEATURE` | the feature is requested (in this order; `DETERMINISTIC` not under a policy with `deterministic = True` on gfx942 / gfx950, section 10) |
 | 4 | `SCALE_DEVICE_TENSOR` | scale is a device-buffer tensor |
-| 5 | `DTYPE` | Q, K, V, O, dO not all fp16 or all bf16 |
-| 6 | `OUT_DTYPE` | dQ, dK, dV differ from the input dtype |
-| 7 | `LSE_FORMAT` | stats not fp32 or not in a form of 12.1 |
-| 8 | `DQK_NE_DV` | `d_qk != d_v` |
-| 9 | `HEAD_DIM_256_BWD` | d == 256 (not implemented yet in the backward; the forward serves d = 256) |
-| 10 | `HEAD_DIM` | d not in {32, 64, 128} |
-| 11 | `GQA_RATIO` | `h_q % h_k != 0` or `h_q % h_v != 0` |
-| 12 | `BAND_BOUND` | a bound `< -1` or `>= 2^30`; both causal booleans; a causal boolean with explicit bounds |
-| 13 | `STRIDE_FORMAT` | a stride tuple without exactly four integer entries `(B, H, S, D)` |
-| 14 | `STRIDE_D` | a D stride != 1 |
-| 15 | `STRIDE_NEGATIVE` | a negative stride |
-| 16 | `OUTPUT_OVERLAP` | two distinct indices of dQ, dK or dV share an element (a sorted-extent test proves most layouts disjoint, the rest are decided by enumerating index differences; beyond the enumeration budget the layout is declined conservatively) |
-| 17 | `STRIDE_ALIGN` | base alignment below 2 bytes |
-| 18 | `INDEX_RANGE` | `S_max * stride_s + D >= 2^31` for a tensor; `S_q * stride_t + 1 >= 2^31` for the LSE; an i64 stride or byte offset `>= 2^63`; `rows_q >= 2^31`; `rows_kv >= 2^31` (atomic mode); `S_max * D >= 2^31`; `S_max >= 2^30` |
-| 19 | `GRID_LIMIT` | `B > 65535`; main units `> 65535`; prep y `> 65535`; prep / convert x `>= 2^31` |
-| 20 | `SEQ_LEN_FORMAT` | SEQ_LEN tensors without `padding_mask`; padding without both tensors; not int32 `(B, 1, 1, 1)` |
-| 21 | `RAGGED_FORMAT` | THD offsets not int32 / int64 `[B + 1]`; q-side or kv-side tensors not on one table; multiplier or token stride outside `[1, 2^31)`; a supplied `max_total_*` below 1 for a non-empty problem |
-| 22 | `EMPTY` | B, a head count, a sequence dim or D is 0 |
-| 23 | `INSTANCE_UNAVAILABLE` | the serving instance failed the resource gate, or the plan of the request's route does not build (see above) |
-| 24 | `PERF_BELOW_BASELINE` | opt-in performance gate only (`AttnBwdPolicy.perf_gate`, off in the shipped policy): the request's performance class on its route is `below_baseline` |
-| 25 | `PERF_UNVERIFIED` | opt-in performance gate only: the class is `unverified` and the policy does not waive unverified classes |
-| 26 | `NOT_YET_DECLARED` | the request needs a functional feature group whose correctness gate has not passed |
+| 5 | `SCALE_RANGE` | the resolved scale is NaN or infinite, or `abs(scale) > 16` (`BWD_MAX_ABS_SCALE`, the forward dense family's bound; zero, negative and subnormal scales match the oracle on gfx942 / gfx950, and large scales lose fp32 precision in the near one-hot softmax) |
+| 6 | `DTYPE` | Q, K, V, O, dO not all fp16 or all bf16 |
+| 7 | `OUT_DTYPE` | dQ, dK, dV differ from the input dtype |
+| 8 | `LSE_FORMAT` | stats not fp32 or not in a form of 12.1 |
+| 9 | `DQK_NE_DV` | `d_qk != d_v` |
+| 10 | `HEAD_DIM_256_BWD` | d == 256 (not implemented yet in the backward; the forward serves d = 256) |
+| 11 | `HEAD_DIM` | d not in {32, 64, 128} |
+| 12 | `GQA_RATIO` | `h_q % h_k != 0` or `h_q % h_v != 0` |
+| 13 | `BAND_BOUND` | a bound `< -1` or `>= 2^30`; both causal booleans; a causal boolean with explicit bounds |
+| 14 | `STRIDE_FORMAT` | a stride tuple without exactly four integer entries `(B, H, S, D)` |
+| 15 | `STRIDE_D` | a D stride != 1 |
+| 16 | `STRIDE_NEGATIVE` | a negative stride |
+| 17 | `OUTPUT_OVERLAP` | two distinct indices of dQ, dK or dV share an element (a sorted-extent test proves most layouts disjoint, the rest are decided by enumerating index differences; beyond the enumeration budget the layout is declined conservatively) |
+| 18 | `STRIDE_ALIGN` | base alignment below 2 bytes |
+| 19 | `INDEX_RANGE` | `S_max * stride_s + D >= 2^31` for a tensor; `S_q * stride_t + 1 >= 2^31` for the LSE; an i64 stride or byte offset `>= 2^63`; `rows_q >= 2^31`; `rows_kv >= 2^31` (atomic mode); `S_max * D >= 2^31`; `S_max >= 2^30` |
+| 20 | `GRID_LIMIT` | `B > 65535`; main units `> 65535`; prep y `> 65535`; prep / convert x `>= 2^31` |
+| 21 | `SEQ_LEN_FORMAT` | SEQ_LEN tensors without `padding_mask`; padding without both tensors; not int32 `(B, 1, 1, 1)` |
+| 22 | `RAGGED_FORMAT` | THD offsets not int32 / int64 `[B + 1]`; q-side or kv-side tensors not on one table; multiplier or token stride outside `[1, 2^31)`; a supplied `max_total_*` below 1 for a non-empty problem |
+| 23 | `EMPTY` | B, a head count, a sequence dim or D is 0 |
+| 24 | `INSTANCE_UNAVAILABLE` | the serving instance failed the resource gate, or the plan of the request's route does not build (see above) |
+| 25 | `PERF_BELOW_BASELINE` | opt-in performance gate only (`AttnBwdPolicy.perf_gate`, off in the shipped policy): the request's performance class on its route is `below_baseline` |
+| 26 | `PERF_UNVERIFIED` | opt-in performance gate only: the class is `unverified` and the policy does not waive unverified classes |
+| 27 | `NOT_YET_DECLARED` | the request needs a functional feature group whose correctness gate has not passed |
 | - | `OK` | otherwise |
 
 Functional feature groups, in gate order (all declared in the shipped

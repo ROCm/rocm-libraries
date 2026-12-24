@@ -18,12 +18,18 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+#include "../../../shared/precision_type.h"
 #include "client_data_layout_helpers.h"
 #include "data_set.h"
+#include "data_set_test_access.h"
+#include "enum_printer.h"
 #include <algorithm>
+#include <array>
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -34,16 +40,14 @@
 extern size_t random_seed;
 extern size_t num_random_cases;
 
-struct data_set_test_access
-{
-    static void reorder_length_axes(data_set_t& data_set, const std::vector<size_t>& order)
-    {
-        data_set.reorder_length_axes(order);
-    }
-};
-
 namespace
 {
+    bool pins_innermost_axis(rocfft_array_type type)
+    {
+        return type == rocfft_array_type_real || type == rocfft_array_type_hermitian_interleaved
+               || type == rocfft_array_type_hermitian_planar;
+    }
+
     std::vector<size_t> reversed(std::vector<size_t> v)
     {
         std::reverse(v.begin(), v.end());
@@ -56,6 +60,72 @@ namespace
         for(auto x : v)
             ret += " " + std::to_string(x);
         return ret + " }";
+    }
+
+    // all array types, unset included; the tables below follow this order
+    const rocfft_array_type all_array_types[] = {rocfft_array_type_unset,
+                                                 rocfft_array_type_complex_interleaved,
+                                                 rocfft_array_type_complex_planar,
+                                                 rocfft_array_type_real,
+                                                 rocfft_array_type_hermitian_interleaved,
+                                                 rocfft_array_type_hermitian_planar};
+    const rocfft_precision  all_precisions[]
+        = {rocfft_precision_half, rocfft_precision_single, rocfft_precision_double};
+
+    // (a function pointer would drop the default offsets)
+    data_set_t with_type(const data_set_t&               data_set,
+                         rocfft_array_type               array_type,
+                         std::optional<rocfft_precision> precision,
+                         const std::array<size_t, 2>&    offsets = {0, 0})
+    {
+        return data_set_test_access::with_type(data_set, array_type, precision, offsets);
+    }
+
+    rocfft_array_type type_of(const data_set_t& data_set)
+    {
+        return data_set.has_array_type() ? data_set.get_array_type() : rocfft_array_type_unset;
+    }
+    std::optional<rocfft_precision> precision_of(const data_set_t& data_set)
+    {
+        return data_set.has_precision() ? std::make_optional(data_set.get_precision())
+                                        : std::nullopt;
+    }
+    std::string to_str(std::optional<rocfft_precision> precision)
+    {
+        return precision ? PrintPrecision(*precision) : "unset";
+    }
+    rocfft_array_type complex_counterpart(rocfft_array_type t)
+    {
+        return t == rocfft_array_type_hermitian_interleaved ? rocfft_array_type_complex_interleaved
+               : t == rocfft_array_type_hermitian_planar    ? rocfft_array_type_complex_planar
+                                                            : t;
+    }
+
+    // outcome of a call: accepted, std::invalid_argument, std::logic_error reporting
+    // something not implemented yet, or any other std::logic_error
+    enum outcome
+    {
+        Y,
+        I,
+        N,
+        L
+    };
+    template <typename F>
+    outcome outcome_of(F&& f)
+    {
+        try
+        {
+            f();
+            return Y;
+        }
+        catch(const std::invalid_argument&)
+        {
+            return I;
+        }
+        catch(const std::logic_error& e)
+        {
+            return std::string(e.what()).find("not implemented yet") != std::string::npos ? N : L;
+        }
     }
 }
 
@@ -86,11 +156,32 @@ protected:
         std::shuffle(ret.begin(), ret.end(), rng);
         return ret;
     }
+    rocfft_array_type random_array_type()
+    {
+        return all_array_types[uniform(0, std::size(all_array_types) - 1)];
+    }
+    rocfft_array_type random_set_array_type()
+    {
+        return all_array_types[uniform(1, std::size(all_array_types) - 1)];
+    }
+    std::array<size_t, 2> random_offsets(rocfft_array_type type)
+    {
+        const size_t first  = uniform(0, 1) ? 0 : uniform(1, 20);
+        const size_t second = array_type_is_planar(type) ? (uniform(0, 1) ? 0 : uniform(1, 20)) : 0;
+        return {first, second};
+    }
+    // unset in about a quarter of the cases
+    std::optional<rocfft_precision> random_precision()
+    {
+        const auto idx = uniform(0, std::size(all_precisions));
+        return idx < std::size(all_precisions) ? std::make_optional(all_precisions[idx])
+                                               : std::nullopt;
+    }
     // Full-range data set of random ranks/spans whose axes are laid out in random order,
     // with random padding between consecutive axes (non-aliasing, not necessarily packed).
-    data_set_t random_full_range()
+    data_set_t random_full_range(size_t min_len_rank = 1)
     {
-        const auto          len_rank   = uniform(1, 4);
+        const auto          len_rank   = uniform(min_len_rank, 4);
         const auto          batch_rank = uniform(1, 2);
         const auto          spans      = random_vec(len_rank + batch_rank, 1, 7);
         std::vector<size_t> strides(spans.size());
@@ -118,7 +209,7 @@ TEST_F(data_set_test, constructor_rejects_bad_input)
 
 TEST_F(data_set_test, single_batch_axis_accessors)
 {
-    auto one = data_set_t::default_full_range({4, 8}, 3);
+    auto one = data_set_test_access::default_full_range({4, 8}, 3);
     EXPECT_EQ(one.batch(), 3u);
     EXPECT_EQ(one.distance(), 32u);
 
@@ -142,7 +233,7 @@ TEST_F(data_set_test, default_layouts_match_client_helpers)
         const auto rL = reversed(L);
         const auto rB = reversed(B);
 
-        const auto cplx = data_set_t::default_full_range(L, B);
+        const auto cplx = data_set_test_access::default_full_range(L, B);
         EXPECT_EQ(cplx.strides(),
                   reversed(default_strides(
                       fft_transform_type_complex_forward, fft_placement_inplace, fft_io_in, rL)));
@@ -151,7 +242,9 @@ TEST_F(data_set_test, default_layouts_match_client_helpers)
             reversed(default_distances(
                 fft_transform_type_complex_forward, fft_placement_inplace, fft_io_in, rL, rB)));
 
-        const auto real = data_set_t::default_full_range(L, B, true);
+        const auto real = with_type(data_set_test_access::default_full_range(L, B, true),
+                                    rocfft_array_type_real,
+                                    rocfft_precision_single);
         EXPECT_EQ(real.strides(),
                   reversed(default_strides(
                       fft_transform_type_real_forward, fft_placement_inplace, fft_io_in, rL)));
@@ -159,8 +252,7 @@ TEST_F(data_set_test, default_layouts_match_client_helpers)
                   reversed(default_distances(
                       fft_transform_type_real_forward, fft_placement_inplace, fft_io_in, rL, rB)));
 
-        const auto herm = real.get_other_inplace_data_set_for(io_data_label::OUTPUT,
-                                                              rocfft_transform_type_real_forward);
+        const auto herm = real.get_other_inplace_data_set();
         ASSERT_TRUE(herm.has_value());
         auto herm_lengths = L;
         herm_lengths[0]   = L[0] / 2 + 1;
@@ -186,14 +278,24 @@ TEST_F(data_set_test, padded_buffer_element_count)
         const auto B = random_vec(uniform(1, 3), 1, 5);
         SCOPED_TRACE("lengths " + to_str(L) + " batches " + to_str(B));
 
-        const auto packed = data_set_t::default_full_range(L, B);
-        const auto padded = data_set_t::default_full_range(L, B, true);
-        const auto n      = L[0];
-        const auto P      = 2 * (n / 2 + 1);
-        const auto N      = packed.buffer_element_count();
+        const auto offsets = random_offsets(rocfft_array_type_real);
+        const auto packed  = with_type(data_set_test_access::default_full_range(L, B),
+                                      rocfft_array_type_real,
+                                      rocfft_precision_single,
+                                      offsets);
+        const auto padded  = with_type(data_set_test_access::default_full_range(L, B, true),
+                                      rocfft_array_type_real,
+                                      rocfft_precision_single,
+                                      offsets);
+        const auto n       = L[0];
+        const auto P       = 2 * (n / 2 + 1);
+        const auto N       = packed.inbuffer_span();
         EXPECT_EQ(N, packed.logical_count());
+        EXPECT_EQ(packed.buffer_element_count(), offsets[0] + N);
         EXPECT_EQ(padded.logical_count(), packed.logical_count());
-        EXPECT_EQ(padded.buffer_element_count(), P * (N / n) - (P - n));
+        const auto expected_padded_span = P * (N / n) - (P - n);
+        EXPECT_EQ(padded.inbuffer_span(), expected_padded_span);
+        EXPECT_EQ(padded.buffer_element_count(), offsets[0] + expected_padded_span);
     }
 }
 
@@ -268,14 +370,33 @@ TEST_F(data_set_test, offset_in)
             inner_lo[d] = uniform(outer_lo[d], outer_hi[d] - 1);
             inner_hi[d] = uniform(inner_lo[d] + 1, outer_hi[d]);
         }
-        const data_set_t outer(outer_lo, outer_hi, outer_stride, full.get_batch_rank());
-        const data_set_t inner(inner_lo, inner_hi, random_vec(rank, 1, 100), full.get_batch_rank());
+        const auto array_type    = random_set_array_type();
+        const auto precision     = random_precision();
+        const auto outer_offsets = random_offsets(array_type);
+        const auto inner_offsets = random_offsets(array_type);
+        const auto outer
+            = with_type(data_set_t(outer_lo, outer_hi, outer_stride, full.get_batch_rank()),
+                        array_type,
+                        precision,
+                        outer_offsets);
+        const auto inner = with_type(
+            data_set_t(inner_lo, inner_hi, random_vec(rank, 1, 100), full.get_batch_rank()),
+            array_type,
+            precision,
+            inner_offsets);
         SCOPED_TRACE("outer " + outer.str() + " / inner " + inner.str());
 
-        size_t expected = 0;
+        size_t relative = 0;
         for(size_t d = 0; d < rank; d++)
-            expected += outer_stride[d] * (inner_lo[d] - outer_lo[d]);
-        EXPECT_EQ(inner.offset_in(outer), expected);
+            relative += outer_stride[d] * (inner_lo[d] - outer_lo[d]);
+        const bool planar = array_type_is_planar(array_type);
+        for(auto part : {data_part::ALL, data_part::REAL, data_part::IMAGINARY})
+        {
+            if(planar == (part == data_part::ALL))
+                EXPECT_THROW(inner.offset_in(outer, part), std::invalid_argument);
+            else
+                EXPECT_EQ(inner.offset_in(outer, part), outer.get_offset(part) + relative);
+        }
 
         // first element outside outer along one random axis (below or above)
         auto       bad_lo = inner_lo;
@@ -283,17 +404,32 @@ TEST_F(data_set_test, offset_in)
         const auto d      = uniform(0, rank - 1);
         bad_lo[d]         = (outer_lo[d] > 0 && uniform(0, 1)) ? outer_lo[d] - 1 : outer_hi[d];
         bad_hi[d]         = bad_lo[d] + 1;
-        const data_set_t outside(bad_lo, bad_hi, outer_stride, full.get_batch_rank());
-        EXPECT_THROW(outside.offset_in(outer), std::invalid_argument);
+        const auto outside
+            = with_type(data_set_t(bad_lo, bad_hi, outer_stride, full.get_batch_rank()),
+                        array_type,
+                        precision,
+                        inner_offsets);
+        const auto valid_part = planar ? data_part::REAL : data_part::ALL;
+        EXPECT_THROW(outside.offset_in(outer, valid_part), std::invalid_argument);
     }
 
+    // unset array type is rejected with std::logic_error
+    const auto untyped = data_set_t::full_range({8, 8}, {1, 8}, 1, 64);
+    EXPECT_THROW(untyped.offset_in(untyped), std::logic_error);
+
     // data sets must have the same numbers of length and batch axes
-    const auto data_set_2d = data_set_t::full_range({8, 8}, {1, 8}, 1, 64);
-    const auto data_set_1d = data_set_t::full_range({8}, {1}, 1, 8);
+    const auto data_set_2d = with_type(data_set_t::full_range({8, 8}, {1, 8}, 1, 64),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
+    const auto data_set_1d = with_type(data_set_t::full_range({8}, {1}, 1, 8),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
     EXPECT_THROW(data_set_1d.offset_in(data_set_2d), std::invalid_argument);
 
     // even with the same total number of axes
-    const data_set_t data_set_1d_two_batches({0, 0, 0}, {8, 8, 1}, {1, 8, 64}, 2);
+    const auto data_set_1d_two_batches = with_type(data_set_t({0, 0, 0}, {8, 8, 1}, {1, 8, 64}, 2),
+                                                   rocfft_array_type_complex_interleaved,
+                                                   rocfft_precision_single);
     EXPECT_THROW(data_set_1d_two_batches.offset_in(data_set_2d), std::invalid_argument);
 }
 
@@ -303,7 +439,7 @@ TEST_F(data_set_test, offset_in)
 TEST_F(data_set_test, continuous_chunk)
 {
     // 4x8 transform, batch 1: rows 2-4 of the length-8 axis are one unbroken run
-    const auto       batch_of_one = data_set_t::default_full_range({4, 8}, 1);
+    const auto       batch_of_one = data_set_test_access::default_full_range({4, 8}, 1);
     const data_set_t rows({0, 2, 0}, {4, 5, 1}, {1, 4, 32});
     EXPECT_TRUE(rows.is_continuous_in(batch_of_one));
 
@@ -439,8 +575,18 @@ TEST_F(data_set_test, intersection)
                 hi[k][d] = uniform(lo[k][d], upper[d]);
             }
         }
-        const data_set_t first(lo[0], hi[0], full.strides_and_distances(), full.get_batch_rank());
-        const data_set_t second(lo[1], hi[1], random_vec(rank, 1, 100), full.get_batch_rank());
+        const auto array_type = random_array_type();
+        const auto precision  = random_precision();
+        const auto first      = with_type(
+            data_set_t(lo[0], hi[0], full.strides_and_distances(), full.get_batch_rank()),
+            array_type,
+            precision,
+            random_offsets(array_type));
+        const auto second
+            = with_type(data_set_t(lo[1], hi[1], random_vec(rank, 1, 100), full.get_batch_rank()),
+                        array_type,
+                        precision,
+                        random_offsets(array_type));
         SCOPED_TRACE("first " + first.str() + " / second " + second.str());
 
         std::vector<size_t> exp_lo(rank), exp_hi(rank), exp_stride(rank);
@@ -458,10 +604,12 @@ TEST_F(data_set_test, intersection)
         EXPECT_EQ(overlap.logical_count(), count);
         EXPECT_EQ(overlap.is_empty(), count == 0);
         EXPECT_EQ(overlap.strides_and_distances(), exp_stride);
+        if(overlap.has_array_type())
+            EXPECT_EQ(overlap.get_offsets(), (std::array<size_t, 2>{0, 0}));
     }
 
     // arguments must have the same length/batch split...
-    const auto       full_3d = data_set_t::default_full_range({4, 8, 2}, 3);
+    const auto       full_3d = data_set_test_access::default_full_range({4, 8, 2}, 3);
     const data_set_t two_batches({0, 0, 0, 0}, {4, 8, 2, 3}, {1, 4, 32, 64}, 2);
     EXPECT_THROW(data_set_t::make_contiguous_intersection_of(full_3d, two_batches),
                  std::invalid_argument);
@@ -492,7 +640,8 @@ TEST_F(data_set_test, inplace_complex_is_unchanged)
         // Batch axes may be partial ranges (unlike length axes), so cut a random
         // sub-range along them. Then keep a random subset of the length axes, which
         // gives an embedded data set unless every length axis is kept: the embedding
-        // map must survive the copy too.
+        // map must survive the copy too. The data set gets a random array type of the
+        // complex side and a random precision.
         const auto full = random_full_range();
         auto       lo   = full.lower();
         auto       hi   = full.upper();
@@ -501,21 +650,20 @@ TEST_F(data_set_test, inplace_complex_is_unchanged)
             lo[d] = uniform(0, hi[d] - 1);
             hi[d] = uniform(lo[d] + 1, hi[d]);
         }
-        const data_set_t batch_range(lo, hi, full.strides_and_distances(), full.get_batch_rank());
-        auto             len_axes = random_permutation(full.get_len_rank());
+        const auto array_type = uniform(0, 1) ? rocfft_array_type_complex_interleaved
+                                              : rocfft_array_type_complex_planar;
+        const auto batch_range
+            = with_type(data_set_t(lo, hi, full.strides_and_distances(), full.get_batch_rank()),
+                        array_type,
+                        random_precision(),
+                        random_offsets(array_type));
+        auto len_axes = random_permutation(full.get_len_rank());
         len_axes.resize(uniform(1, len_axes.size()));
         const auto data_set
             = batch_range.get_data_set_for_len_axes({len_axes.begin(), len_axes.end()});
 
-        // the same copy is expected for either direction and either side: draw one
-        // combination per case rather than checking all four every time
-        const auto fft_type = uniform(0, 1) ? rocfft_transform_type_complex_forward
-                                            : rocfft_transform_type_complex_inverse;
-        const auto io       = uniform(0, 1) ? io_data_label::INPUT : io_data_label::OUTPUT;
-        SCOPED_TRACE("data set " + data_set.str() + " / fft_type " + std::to_string(fft_type)
-                     + " / io " + (io == io_data_label::INPUT ? "INPUT" : "OUTPUT"));
-
-        const auto other = data_set.get_other_inplace_data_set_for(io, fft_type);
+        SCOPED_TRACE("data set " + data_set.str());
+        const auto other = data_set.get_other_inplace_data_set();
         ASSERT_TRUE(other.has_value());
         EXPECT_TRUE(*other == data_set) << other->str();
         // operator== ignores the embedding map, so compare it separately
@@ -525,17 +673,22 @@ TEST_F(data_set_test, inplace_complex_is_unchanged)
     }
 }
 
-// real -> Hermitian -> real gives back the original data set, for both real
-// transform directions and for even and odd innermost lengths; the wrong parity
-// flag must not.
+// real -> Hermitian -> real gives back the original data set for even and odd
+// innermost lengths; the wrong parity flag must not.
 TEST_F(data_set_test, inplace_real_round_trip)
 {
     for(size_t i = 0; i < num_random_cases; i++)
     {
-        const auto L    = random_vec(uniform(1, 4), 1, 33);
-        const auto B    = random_vec(uniform(1, 3), 1, 5);
-        const bool odd  = L[0] % 2 == 1;
-        const auto full = data_set_t::default_full_range(L, B, true);
+        const auto     L           = random_vec(uniform(1, 4), 1, 33);
+        const auto     B           = random_vec(uniform(1, 3), 1, 5);
+        const bool     odd         = L[0] % 2 == 1;
+        const auto     precision   = random_precision();
+        constexpr auto herm_type   = rocfft_array_type_hermitian_interleaved;
+        const size_t   real_offset = uniform(0, 1) ? 0 : 2 * uniform(1, 10);
+        const auto     full        = with_type(data_set_test_access::default_full_range(L, B, true),
+                                    rocfft_array_type_real,
+                                    precision,
+                                    {real_offset, 0});
         // Multi-device plans also derive in-place data sets for embedded (lower-dimensional)
         // views, which must keep the embedding's innermost axis for real transforms (see
         // plan.cpp). Keep axis 0 and a random subset of the other length axes; keeping all
@@ -547,39 +700,48 @@ TEST_F(data_set_test, inplace_real_round_trip)
         const auto real = full.get_data_set_for_len_axes(kept);
         SCOPED_TRACE("full " + full.str() + " / kept " + to_str({kept.begin(), kept.end()}));
 
-        for(auto [fft_type, herm_io] :
-            {std::pair{rocfft_transform_type_real_forward, io_data_label::OUTPUT},
-             std::pair{rocfft_transform_type_real_inverse, io_data_label::INPUT}})
+        const auto herm = real.get_other_inplace_data_set();
+        ASSERT_TRUE(herm.has_value());
+        EXPECT_EQ(herm->lengths()[0], L[0] / 2 + 1);
+        EXPECT_EQ(type_of(*herm), herm_type);
+        EXPECT_EQ(precision_of(*herm), precision);
+
+        // the Hermitian side of the view is the view of the Hermitian side of the whole,
+        // except for the array type: a view of fewer length axes is not Hermitian itself
+        const auto herm_full = full.get_other_inplace_data_set();
+        ASSERT_TRUE(herm_full.has_value());
+        const auto                  herm_full_view = herm_full->get_data_set_for_len_axes(kept);
+        const std::array<size_t, 2> herm_offsets   = {real_offset / 2, 0};
+        EXPECT_EQ(herm->get_offsets(), herm_offsets);
+        EXPECT_TRUE(*herm == with_type(herm_full_view, herm_type, precision, herm_offsets))
+            << herm->str();
+        EXPECT_EQ(type_of(herm_full_view),
+                  kept.size() == L.size() ? herm_type : complex_counterpart(herm_type));
+        EXPECT_EQ(precision_of(herm_full_view), precision);
+        // and so is the embedding of a view
+        const auto herm_embedding = herm->get_embedding_data_set();
+        EXPECT_TRUE(herm_embedding
+                    == with_type(*herm_full, type_of(herm_embedding), precision, herm_offsets))
+            << herm_embedding.str();
+        EXPECT_EQ(type_of(herm_embedding),
+                  herm->is_embedded() ? complex_counterpart(herm_type) : herm_type);
+        EXPECT_EQ(herm->corresponding_axes_in_embedding(), real.corresponding_axes_in_embedding());
+
+        const auto back = herm->get_other_inplace_data_set(odd);
+        ASSERT_TRUE(back.has_value());
+        EXPECT_TRUE(*back == real) << back->str();
+        // operator== ignores the embedding map, so compare it separately
+        EXPECT_TRUE(back->get_embedding_data_set() == full) << back->str();
+
+        // a Hermitian innermost length of 1 only comes from a real one of 1
+        if(L[0] == 1)
         {
-            const auto real_io = other(herm_io);
-            const auto herm    = real.get_other_inplace_data_set_for(herm_io, fft_type);
-            ASSERT_TRUE(herm.has_value());
-            EXPECT_EQ(herm->lengths()[0], L[0] / 2 + 1);
-
-            // the Hermitian side of the view is the view of the Hermitian side of the whole
-            const auto herm_full = full.get_other_inplace_data_set_for(herm_io, fft_type);
-            ASSERT_TRUE(herm_full.has_value());
-            EXPECT_TRUE(*herm == herm_full->get_data_set_for_len_axes(kept)) << herm->str();
-            EXPECT_EQ(herm->corresponding_axes_in_embedding(),
-                      real.corresponding_axes_in_embedding());
-
-            const auto back = herm->get_other_inplace_data_set_for(real_io, fft_type, odd);
-            ASSERT_TRUE(back.has_value());
-            EXPECT_TRUE(*back == real) << back->str();
-            // operator== ignores the embedding map, so compare it separately
-            EXPECT_TRUE(back->get_embedding_data_set() == full) << back->str();
-
-            // a Hermitian innermost length of 1 only comes from a real one of 1
-            if(L[0] == 1)
-            {
-                EXPECT_THROW(herm->get_other_inplace_data_set_for(real_io, fft_type, !odd),
-                             std::invalid_argument);
-                continue;
-            }
-            const auto wrong = herm->get_other_inplace_data_set_for(real_io, fft_type, !odd);
-            ASSERT_TRUE(wrong.has_value());
-            EXPECT_FALSE(*wrong == real) << wrong->str();
+            EXPECT_THROW(herm->get_other_inplace_data_set(!odd), std::invalid_argument);
+            continue;
         }
+        const auto wrong = herm->get_other_inplace_data_set(!odd);
+        ASSERT_TRUE(wrong.has_value());
+        EXPECT_FALSE(*wrong == real) << wrong->str();
     }
 }
 
@@ -630,42 +792,46 @@ TEST_F(data_set_test, inplace_real_counterpart_rules)
             strides[d] = extent + uniform(0, 3);
             extent     = std::max(extent, P) + (spans[d] - 1) * strides[d];
         }
-        const data_set_t data_set(std::vector<size_t>(rank, 0), spans, strides, batch_rank);
-
-        // query the counterpart of either side, for either real transform
-        const auto fft_type = uniform(0, 1) ? rocfft_transform_type_real_forward
-                                            : rocfft_transform_type_real_inverse;
-        const auto herm_io  = fft_type == rocfft_transform_type_real_forward ? io_data_label::OUTPUT
-                                                                             : io_data_label::INPUT;
-        const bool from_real = uniform(0, 1);
-        const auto other_io  = from_real ? herm_io : other(herm_io);
-        const bool odd       = uniform(0, 1);
-        SCOPED_TRACE("data set " + data_set.str() + " / fft_type " + std::to_string(fft_type)
-                     + (from_real ? " / real side" : " / Hermitian side"));
+        const bool   from_real = uniform(0, 1);
+        const bool   odd       = uniform(0, 1);
+        const auto   precision = random_precision();
+        const size_t offset    = uniform(0, 1) ? 0 : uniform(1, 10);
+        const auto   data_set  = with_type(
+            data_set_t(std::vector<size_t>(rank, 0), spans, strides, batch_rank),
+            from_real ? rocfft_array_type_real : rocfft_array_type_hermitian_interleaved,
+            precision,
+            {offset, 0});
+        SCOPED_TRACE("data set " + data_set.str() + " / odd counterpart length "
+                     + std::to_string(odd));
 
         bool follows_rules = spans[0] == 1 || strides[0] == 1;
         if(from_real)
+        {
+            follows_rules &= offset % 2 == 0;
             for(size_t d = 1; d < rank; d++)
                 if(spans[d] > 1)
                     follows_rules &= strides[d] % 2 == 0 && strides[d] >= P;
+        }
 
-        // expected counterpart: innermost length and strides in units of its own elements
+        // expected counterpart: innermost length, strides and offset in units of its own elements
         auto other_spans   = spans;
         auto other_strides = strides;
         other_spans[0]     = from_real ? n / 2 + 1 : 2 * (n - 1) + (odd ? 1 : 0);
         for(size_t d = 1; d < rank; d++)
             other_strides[d] = from_real ? strides[d] / 2 : 2 * strides[d];
-        const data_set_t expected(
-            std::vector<size_t>(rank, 0), other_spans, other_strides, batch_rank);
+        const auto expected = with_type(
+            data_set_t(std::vector<size_t>(rank, 0), other_spans, other_strides, batch_rank),
+            from_real ? rocfft_array_type_hermitian_interleaved : rocfft_array_type_real,
+            precision,
+            {from_real ? offset / 2 : 2 * offset, 0});
 
         // a Hermitian innermost length of 1 only comes from a real one of 1
         if(!from_real && n == 1 && !odd)
         {
-            EXPECT_THROW(data_set.get_other_inplace_data_set_for(other_io, fft_type, odd),
-                         std::invalid_argument);
+            EXPECT_THROW(data_set.get_other_inplace_data_set(odd), std::invalid_argument);
             continue;
         }
-        const auto counterpart = data_set.get_other_inplace_data_set_for(other_io, fft_type, odd);
+        const auto counterpart = data_set.get_other_inplace_data_set(odd);
         ASSERT_EQ(counterpart.has_value(), follows_rules);
         if(counterpart)
         {
@@ -677,37 +843,72 @@ TEST_F(data_set_test, inplace_real_counterpart_rules)
 
 TEST_F(data_set_test, inplace_query_rejects_bad_arguments)
 {
-    auto data_set = data_set_t::default_full_range({8}, 1);
-    EXPECT_THROW(data_set.get_other_inplace_data_set_for(io_data_label::OUTPUT,
-                                                         static_cast<rocfft_transform_type>(99)),
-                 std::invalid_argument);
-
     // a data set covering nothing has no counterpart
-    data_set_t empty({0, 0}, {0, 1}, {1, 1});
-    EXPECT_THROW(empty.get_other_inplace_data_set_for(io_data_label::OUTPUT,
-                                                      rocfft_transform_type_real_forward),
-                 std::logic_error);
+    const auto empty = with_type(
+        data_set_t({0, 0}, {0, 1}, {1, 1}), rocfft_array_type_real, rocfft_precision_single);
+    EXPECT_THROW(empty.get_other_inplace_data_set(), std::logic_error);
 
     // a Hermitian innermost length of 1 only comes from a real innermost length of 1, so
     // the real side cannot be requested as even (it would have a length of 0)
-    const auto herm_of_one = data_set_t::default_full_range({1}, 3);
-    EXPECT_THROW(herm_of_one.get_other_inplace_data_set_for(
-                     io_data_label::INPUT, rocfft_transform_type_real_forward, false),
-                 std::invalid_argument);
-    const auto real_of_one = herm_of_one.get_other_inplace_data_set_for(
-        io_data_label::INPUT, rocfft_transform_type_real_forward, true);
+    const auto herm_of_one = with_type(data_set_test_access::default_full_range({1}, 3),
+                                       rocfft_array_type_hermitian_interleaved,
+                                       rocfft_precision_single);
+    EXPECT_THROW(herm_of_one.get_other_inplace_data_set(false), std::invalid_argument);
+    const auto real_of_one = herm_of_one.get_other_inplace_data_set(true);
     ASSERT_TRUE(real_of_one.has_value());
     EXPECT_EQ(real_of_one->lengths(), (std::vector<size_t>{1}));
 
     // length axes must be full, batch axes need not be
-    for(auto fft_type : {rocfft_transform_type_complex_forward, rocfft_transform_type_real_forward})
+    for(auto type : {rocfft_array_type_complex_interleaved, rocfft_array_type_real})
     {
-        data_set_t partial_len({0, 1, 0}, {8, 4, 3}, {1, 10, 40});
-        EXPECT_THROW(partial_len.get_other_inplace_data_set_for(io_data_label::OUTPUT, fft_type),
-                     std::logic_error);
-        data_set_t partial_batch({0, 0, 1}, {8, 4, 3}, {1, 10, 40});
-        EXPECT_NO_THROW(
-            partial_batch.get_other_inplace_data_set_for(io_data_label::OUTPUT, fft_type));
+        const auto partial_len = with_type(
+            data_set_t({0, 1, 0}, {8, 4, 3}, {1, 10, 40}), type, rocfft_precision_single);
+        EXPECT_THROW(partial_len.get_other_inplace_data_set(), std::logic_error);
+        const auto partial_batch = with_type(
+            data_set_t({0, 0, 1}, {8, 4, 3}, {1, 10, 40}), type, rocfft_precision_single);
+        EXPECT_TRUE(partial_batch.get_other_inplace_data_set().has_value());
+    }
+}
+
+TEST_F(data_set_test, inplace_query_array_types)
+{
+    constexpr auto R  = rocfft_array_type_real;
+    constexpr auto HI = rocfft_array_type_hermitian_interleaved;
+    for(auto type : all_array_types)
+    {
+        const auto len = type == HI ? 5u : 8u;
+        const auto data_set
+            = with_type(data_set_test_access::default_full_range({len}, 3, type == R),
+                        type,
+                        rocfft_precision_single);
+        SCOPED_TRACE(data_set.str());
+        if(type == rocfft_array_type_unset)
+        {
+            EXPECT_EQ(outcome_of([&] { data_set.get_other_inplace_data_set(); }), L);
+            continue;
+        }
+        if(type == rocfft_array_type_hermitian_planar)
+        {
+            EXPECT_FALSE(data_set.get_other_inplace_data_set().has_value());
+            continue;
+        }
+
+        const auto counterpart = data_set.get_other_inplace_data_set();
+        ASSERT_TRUE(counterpart.has_value());
+        if(type == R || type == HI)
+        {
+            const auto expected = with_type(
+                data_set_test_access::default_full_range({type == R ? 5u : 8u}, 3, type == HI),
+                type == R ? HI : R,
+                rocfft_precision_single);
+            EXPECT_EQ(*counterpart, expected);
+
+            const auto strided
+                = with_type(data_set_t({0, 0}, {len, 3}, {2, 20}), type, rocfft_precision_single);
+            EXPECT_FALSE(strided.get_other_inplace_data_set().has_value());
+        }
+        else
+            EXPECT_EQ(*counterpart, data_set);
     }
 }
 
@@ -716,12 +917,13 @@ TEST_F(data_set_test, axes_by_increasing_stride)
     for(size_t i = 0; i < num_random_cases; i++)
     {
         // distinct strides in random axis order
-        const auto       rank = uniform(1, 6);
+        const auto       rank = uniform(2, 6);
         std::set<size_t> distinct;
         while(distinct.size() < rank)
             distinct.insert(uniform(1, 1000));
         std::vector<size_t> strides(distinct.begin(), distinct.end());
         std::shuffle(strides.begin(), strides.end(), rng);
+        std::iter_swap(strides.begin(), std::max_element(strides.begin(), strides.end()));
         const auto data_set
             = data_set_t::full_range(random_vec(rank, 1, 8), strides, 1, 1 + *distinct.rbegin());
         SCOPED_TRACE("strides " + to_str(strides));
@@ -739,8 +941,66 @@ TEST_F(data_set_test, axes_by_increasing_stride)
         for(auto [stride, d] : rest_by_stride)
             pinned.push_back(d);
 
-        EXPECT_EQ(data_set.length_axes_by_increasing_strides(false), unpinned);
-        EXPECT_EQ(data_set.length_axes_by_increasing_strides(true), pinned);
+        for(const auto type : all_array_types)
+        {
+            const auto typed = with_type(data_set, type, std::nullopt);
+            SCOPED_TRACE(typed.str());
+            if(type == rocfft_array_type_unset)
+            {
+                EXPECT_THROW(typed.length_axes_by_increasing_strides(), std::logic_error);
+                continue;
+            }
+            EXPECT_EQ(typed.length_axes_by_increasing_strides(),
+                      pins_innermost_axis(type) ? pinned : unpinned);
+        }
+    }
+    // 1D unset data sets must also reject the query rather than silently returning {0}
+    const auto untyped_1d = data_set_t::full_range({8}, {1}, 2, 8);
+    EXPECT_THROW(untyped_1d.length_axes_by_increasing_strides(), std::logic_error);
+}
+
+TEST_F(data_set_test, reorder_length_axes_respects_pinned_axis)
+{
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        const auto          full = random_full_range(2);
+        std::vector<size_t> order(full.get_len_rank());
+        for(const auto type : all_array_types)
+        {
+            const auto typed = with_type(full, type, std::nullopt);
+            SCOPED_TRACE(typed.str());
+            std::iota(order.begin(), order.end(), 0);
+            do
+            {
+                SCOPED_TRACE("order " + to_str(order));
+                auto reordered = typed;
+                if(type == rocfft_array_type_unset)
+                {
+                    EXPECT_THROW(data_set_test_access::reorder_length_axes(reordered, order),
+                                 std::logic_error);
+                    EXPECT_EQ(reordered, typed);
+                }
+                else if(order.front() != 0 && pins_innermost_axis(type))
+                {
+                    EXPECT_THROW(data_set_test_access::reorder_length_axes(reordered, order),
+                                 std::invalid_argument);
+                    EXPECT_EQ(reordered, typed);
+                }
+                else
+                {
+                    ASSERT_NO_THROW(data_set_test_access::reorder_length_axes(reordered, order));
+                    const auto lengths           = typed.lengths();
+                    const auto strides           = typed.strides();
+                    const auto reordered_lengths = reordered.lengths();
+                    const auto reordered_strides = reordered.strides();
+                    for(size_t d = 0; d < order.size(); d++)
+                    {
+                        EXPECT_EQ(reordered_lengths[d], lengths[order[d]]);
+                        EXPECT_EQ(reordered_strides[d], strides[order[d]]);
+                    }
+                }
+            } while(std::next_permutation(order.begin(), order.end()));
+        }
     }
 }
 
@@ -748,8 +1008,14 @@ TEST_F(data_set_test, embedding_round_trip)
 {
     for(size_t i = 0; i < num_random_cases; i++)
     {
-        const auto L        = random_full_range();
-        const auto len_rank = L.get_len_rank();
+        // random array type and precision, both possibly unset: views of fewer length
+        // axes (and their embeddings) of a Hermitian data set are not Hermitian themselves
+        const auto array_type = random_array_type();
+        const auto precision  = random_precision();
+        const auto offsets    = random_offsets(array_type);
+        const auto L          = with_type(random_full_range(), array_type, precision, offsets);
+        const auto L_complex  = with_type(L, complex_counterpart(array_type), precision, offsets);
+        const auto len_rank   = L.get_len_rank();
         SCOPED_TRACE("L " + L.str());
 
         // random non-empty subset S of L's length axes
@@ -759,8 +1025,11 @@ TEST_F(data_set_test, embedding_round_trip)
         const std::vector<size_t> sorted_S(S.begin(), S.end());
         SCOPED_TRACE("S " + to_str(sorted_S));
 
-        auto sub = L.get_data_set_for_len_axes(S);
-        EXPECT_TRUE(sub.get_embedding_data_set() == L);
+        auto       sub       = L.get_data_set_for_len_axes(S);
+        const bool S_is_full = S.size() == len_rank;
+        EXPECT_EQ(type_of(sub), S_is_full ? array_type : complex_counterpart(array_type));
+        EXPECT_EQ(precision_of(sub), precision);
+        EXPECT_TRUE(sub.get_embedding_data_set() == (S_is_full ? L : L_complex));
         EXPECT_EQ(sub.corresponding_axes_in_embedding(), sorted_S);
 
         // subset of a subset still maps back to L
@@ -771,21 +1040,31 @@ TEST_F(data_set_test, embedding_round_trip)
         std::vector<size_t>    subsub_axes;
         for(auto j : S2)
             subsub_axes.push_back(sorted_S[j]);
-        EXPECT_TRUE(subsub.get_embedding_data_set() == L);
+        const bool subsub_is_full = S_is_full && S2.size() == len_rank;
+        EXPECT_EQ(type_of(subsub), subsub_is_full ? array_type : complex_counterpart(array_type));
+        EXPECT_EQ(precision_of(subsub), precision);
+        EXPECT_TRUE(subsub.get_embedding_data_set() == (subsub_is_full ? L : L_complex));
         EXPECT_EQ(subsub.corresponding_axes_in_embedding(), subsub_axes);
 
         // Reordering keeps the embedding consistent only for embedded data sets;
         // selecting every axis returns a plain copy without an embedding map.
-        if(S.size() == len_rank)
+        if(S_is_full)
             continue;
         ASSERT_TRUE(sub.is_embedded());
-        const auto order = random_permutation(sub.get_len_rank());
+        auto order = random_permutation(sub.get_len_rank());
+        if(!sub.has_array_type())
+        {
+            EXPECT_THROW(data_set_test_access::reorder_length_axes(sub, order), std::logic_error);
+            continue;
+        }
+        if(pins_innermost_axis(type_of(sub)))
+            std::iter_swap(order.begin(), std::find(order.begin(), order.end(), 0));
         SCOPED_TRACE("order " + to_str(order));
         data_set_test_access::reorder_length_axes(sub, order);
         std::vector<size_t> permuted_axes;
         for(auto j : order)
             permuted_axes.push_back(sorted_S[j]);
-        EXPECT_TRUE(sub.get_embedding_data_set() == L);
+        EXPECT_TRUE(sub.get_embedding_data_set() == L_complex);
         EXPECT_EQ(sub.corresponding_axes_in_embedding(), permuted_axes);
 
         // and a subset of the reordered subset still maps back to L
@@ -793,14 +1072,428 @@ TEST_F(data_set_test, embedding_round_trip)
         std::vector<size_t> sub3_axes;
         for(auto j : S2)
             sub3_axes.push_back(permuted_axes[j]);
-        EXPECT_TRUE(sub3.get_embedding_data_set() == L);
+        EXPECT_TRUE(sub3.get_embedding_data_set() == L_complex);
         EXPECT_EQ(sub3.corresponding_axes_in_embedding(), sub3_axes);
     }
 }
 
 TEST_F(data_set_test, subset_of_axes_rejects_bad_input)
 {
-    auto data_set = data_set_t::default_full_range({4, 8, 2}, 3);
+    auto data_set = data_set_test_access::default_full_range({4, 8, 2}, 3);
     EXPECT_THROW(data_set.get_data_set_for_len_axes({}), std::invalid_argument);
     EXPECT_THROW(data_set.get_data_set_for_len_axes({0, 7}), std::invalid_argument);
+}
+
+TEST_F(data_set_test, type_and_precision_unset_by_default)
+{
+    for(const auto& data_set : {data_set_t({0, 0}, {4, 3}, {1, 4}),
+                                data_set_t::full_range({4}, {1}, 3, 4),
+                                data_set_test_access::default_full_range({4, 8}, 3),
+                                data_set_test_access::default_full_range({4, 8}, {3, 2}, true)})
+    {
+        SCOPED_TRACE(data_set.str());
+        EXPECT_FALSE(data_set.has_array_type());
+        EXPECT_THROW(data_set.get_array_type(), std::logic_error);
+        EXPECT_FALSE(data_set.has_precision());
+        EXPECT_THROW(data_set.get_precision(), std::logic_error);
+        EXPECT_THROW(data_set.element_byte_size(), std::logic_error);
+        EXPECT_THROW(data_set.buffer_size_bytes(), std::logic_error);
+    }
+}
+
+// Expected outcomes for all pairs of array types (unset included), rows and columns in
+// all_array_types order: enabling a pair is a one-entry change.
+// reinterpret_as(to) on a data set of array type from (rows):
+// relabeling only, real <-> complex not implemented yet
+const outcome reinterpret_outcomes[6][6] = {
+    //unset CI CP R  HI HP
+    {I, I, I, I, I, I}, // unset
+    {I, Y, I, N, Y, I}, // CI
+    {I, I, Y, N, I, Y}, // CP
+    {I, N, N, Y, N, N}, // R
+    {I, Y, I, N, Y, I}, // HI
+    {I, I, Y, N, I, Y}, // HP
+};
+// make_contiguous_intersection_of, offset_in, is_continuous_in and operator== relate two
+// data sets describing the same data, so their array types must be identical (and so
+// must their precisions)
+const bool same_data_array_types[6][6] = {
+    //unset  CI     CP     R      HI     HP
+    {true, false, false, false, false, false}, // unset
+    {false, true, false, false, false, false}, // CI
+    {false, false, true, false, false, false}, // CP
+    {false, false, false, true, false, false}, // R
+    {false, false, false, false, true, false}, // HI
+    {false, false, false, false, false, true}, // HP
+};
+
+TEST_F(data_set_test, array_type_pair_rules)
+{
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        // random data set, embedded about half the time; random precisions, often equal
+        const auto full     = random_full_range();
+        auto       len_axes = random_permutation(full.get_len_rank());
+        len_axes.resize(uniform(1, len_axes.size()));
+        const auto data_set
+            = uniform(0, 1) ? full.get_data_set_for_len_axes({len_axes.begin(), len_axes.end()})
+                            : full;
+        const auto prec_a = random_precision();
+        const auto prec_b = uniform(0, 1) ? prec_a : random_precision();
+
+        for(size_t ta = 0; ta < std::size(all_array_types); ta++)
+        {
+            for(size_t tb = 0; tb < std::size(all_array_types); tb++)
+            {
+                const auto type_a    = all_array_types[ta];
+                const auto type_b    = all_array_types[tb];
+                const auto offsets_a = random_offsets(type_a);
+                const auto offsets_b = (same_data_array_types[ta][tb] && prec_a == prec_b)
+                                           ? offsets_a
+                                           : random_offsets(type_b);
+                const auto a         = with_type(data_set, type_a, prec_a, offsets_a);
+                const auto b         = with_type(data_set, type_b, prec_b, offsets_b);
+                SCOPED_TRACE("a " + a.str() + " / b " + b.str());
+
+                // only the array type changes; operator== ignores the embedding map, so
+                // compare it separately
+                const auto reinterpret = outcome_of([&] {
+                    const auto relabeled = a.reinterpret_as(type_b);
+                    const auto expected  = with_type(a, type_b, prec_a, offsets_a);
+                    EXPECT_TRUE(relabeled == expected) << relabeled.str();
+                    EXPECT_TRUE(relabeled.get_embedding_data_set()
+                                == expected.get_embedding_data_set());
+                    EXPECT_EQ(relabeled.corresponding_axes_in_embedding(),
+                              a.corresponding_axes_in_embedding());
+                });
+                EXPECT_EQ(reinterpret, reinterpret_outcomes[ta][tb]);
+
+                const bool same = same_data_array_types[ta][tb] && prec_a == prec_b;
+                EXPECT_EQ(a == b, same);
+                const auto intersection = outcome_of([&] {
+                    const auto xsect = data_set_t::make_contiguous_intersection_of(a, b);
+                    EXPECT_EQ(type_of(xsect), type_a);
+                    EXPECT_EQ(precision_of(xsect), prec_a);
+                    if(xsect.has_array_type())
+                        EXPECT_EQ(xsect.get_offsets(), (std::array<size_t, 2>{0, 0}));
+                });
+                const auto part = array_type_is_planar(type_b) ? data_part::REAL : data_part::ALL;
+                const auto offset
+                    = outcome_of([&] { EXPECT_EQ(a.offset_in(b, part), b.get_offset(part)); });
+                const auto continuous = outcome_of([&] { EXPECT_TRUE(a.is_continuous_in(b)); });
+                EXPECT_EQ(intersection, same ? Y : I);
+                EXPECT_EQ(offset, same ? (type_b == rocfft_array_type_unset ? L : Y) : I);
+                EXPECT_EQ(continuous, same ? Y : I);
+            }
+        }
+    }
+}
+
+TEST_F(data_set_test, type_and_precision_in_str)
+{
+    const auto base = data_set_test_access::default_full_range({8}, 2);
+    EXPECT_NE(base.str().find("precision unset"), std::string::npos) << base.str();
+    EXPECT_NE(base.str().find("array type NA"), std::string::npos) << base.str();
+
+    const auto typed = with_type(base, rocfft_array_type_hermitian_planar, rocfft_precision_double);
+    EXPECT_NE(typed.str().find("precision double"), std::string::npos) << typed.str();
+    EXPECT_NE(typed.str().find("array type HP"), std::string::npos) << typed.str();
+}
+
+TEST_F(data_set_test, clear_and_full_range_reset)
+{
+    auto data_set = with_type(data_set_test_access::default_full_range({8, 4}, 2),
+                              rocfft_array_type_hermitian_planar,
+                              rocfft_precision_half,
+                              {3, 5})
+                        .get_data_set_for_len_axes({0});
+    ASSERT_TRUE(data_set.is_embedded());
+
+    // full_range_reset replaces layout, embedding, and offsets while keeping type & precision
+    data_set_test_access::full_range_reset(data_set, {16}, 3, {7, 11});
+    EXPECT_EQ(data_set.lengths(), std::vector<size_t>{16});
+    EXPECT_EQ(data_set.batches(), std::vector<size_t>{3});
+    EXPECT_FALSE(data_set.is_embedded());
+    EXPECT_EQ(data_set.get_array_type(), rocfft_array_type_complex_planar);
+    EXPECT_EQ(data_set.get_precision(), rocfft_precision_half);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{7, 11}));
+
+    // omitting offsets resets them to {0, 0}
+    data_set_test_access::full_range_reset(data_set, {8}, 2);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{0, 0}));
+
+    // non-zero second offset on a non-planar type is rejected without mutating
+    data_set_test_access::set_array_type(data_set, rocfft_array_type_real);
+    const auto before = data_set;
+    EXPECT_THROW(data_set_test_access::full_range_reset(data_set, {4}, 1, {2, 3}),
+                 std::invalid_argument);
+    EXPECT_EQ(data_set, before);
+
+    // clear() resets everything back to the default-constructed state
+    data_set_test_access::clear(data_set);
+    EXPECT_EQ(data_set.get_full_rank(), 0u);
+    EXPECT_FALSE(data_set.has_array_type());
+    EXPECT_FALSE(data_set.has_precision());
+    EXPECT_FALSE(data_set.is_embedded());
+    EXPECT_THROW(data_set.get_offsets(), std::logic_error);
+}
+
+TEST_F(data_set_test, element_and_buffer_sizes)
+{
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        const auto base = random_full_range();
+        const auto span = base.inbuffer_span();
+        EXPECT_GT(span, 0u);
+        EXPECT_THROW(base.buffer_element_count(), std::logic_error);
+        EXPECT_THROW(base.buffer_element_count(data_part::REAL), std::logic_error);
+
+        for(auto precision : all_precisions)
+        {
+            for(auto array_type : all_array_types)
+            {
+                const auto offsets  = random_offsets(array_type);
+                const auto data_set = with_type(base, array_type, precision, offsets);
+                SCOPED_TRACE(data_set.str());
+                EXPECT_EQ(data_set.inbuffer_span(), span);
+                if(array_type == rocfft_array_type_unset)
+                {
+                    EXPECT_THROW(data_set.element_byte_size(), std::logic_error);
+                    EXPECT_THROW(data_set.buffer_element_count(), std::logic_error);
+                    EXPECT_THROW(data_set.buffer_size_bytes(), std::logic_error);
+                    continue;
+                }
+                const auto bytes = data_set.element_byte_size();
+                EXPECT_EQ(bytes, ::element_size(precision, array_type));
+                const bool planar = array_type_is_planar(array_type);
+                for(auto part : {data_part::ALL, data_part::REAL, data_part::IMAGINARY})
+                {
+                    if(planar == (part == data_part::ALL))
+                    {
+                        EXPECT_THROW(data_set.buffer_element_count(part), std::invalid_argument);
+                        EXPECT_THROW(data_set.buffer_size_bytes(part), std::invalid_argument);
+                        continue;
+                    }
+                    const auto expected_count = data_set.get_offset(part) + span;
+                    EXPECT_EQ(data_set.buffer_element_count(part), expected_count);
+                    EXPECT_EQ(data_set.buffer_size_bytes(part), expected_count * bytes);
+                }
+            }
+        }
+    }
+
+    // 2/4/8 bytes per real component, doubled for interleaved complex types
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    EXPECT_EQ(with_type(base, rocfft_array_type_complex_interleaved, rocfft_precision_half)
+                  .element_byte_size(),
+              4u);
+    EXPECT_EQ(with_type(base, rocfft_array_type_real, rocfft_precision_double).element_byte_size(),
+              8u);
+    EXPECT_EQ(with_type(base, rocfft_array_type_hermitian_planar, rocfft_precision_single)
+                  .element_byte_size(),
+              4u);
+
+    // an empty data set needs no buffer, wherever it would start
+    const auto empty = with_type(data_set_t({0, 0}, {0, 2}, {1, 1}),
+                                 rocfft_array_type_complex_interleaved,
+                                 rocfft_precision_single,
+                                 {4, 0});
+    EXPECT_EQ(empty.inbuffer_span(), 0u);
+    EXPECT_EQ(empty.buffer_element_count(), 0u);
+
+    // an array type without a precision
+    const auto no_precision = with_type(base, rocfft_array_type_real, std::nullopt);
+    EXPECT_THROW(no_precision.element_byte_size(), std::logic_error);
+    EXPECT_THROW(no_precision.buffer_size_bytes(), std::logic_error);
+}
+
+TEST_F(data_set_test, representable_buffer_size)
+{
+    const auto max = std::numeric_limits<size_t>::max();
+
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        const auto precision  = all_precisions[uniform(0, std::size(all_precisions) - 1)];
+        const auto array_type = all_array_types[uniform(1, std::size(all_array_types) - 1)];
+        const auto part       = array_type_is_planar(array_type) ? data_part::REAL : data_part::ALL;
+        // largest element count of a buffer whose size in bytes is representable
+        const auto max_count = max / ::element_size(precision, array_type);
+
+        // random axes, one of which has two elements only: its stride tunes the element count
+        const auto rank    = uniform(2, 5);
+        const auto tuned   = uniform(0, rank - 1);
+        const auto lower   = random_vec(rank, 0, 5);
+        auto       spans   = random_vec(rank, 1, 7);
+        auto       strides = random_vec(rank, 1, 1000);
+        spans[tuned]       = 2;
+        auto upper         = lower;
+        strides[tuned]     = max_count - 1;
+        for(size_t dim = 0; dim < rank; dim++)
+        {
+            upper[dim] += spans[dim];
+            if(dim != tuned)
+                strides[tuned] -= (spans[dim] - 1) * strides[dim];
+        }
+
+        const auto largest = with_type(data_set_t(lower, upper, strides), array_type, precision);
+        SCOPED_TRACE(largest.str());
+        ASSERT_EQ(largest.buffer_element_count(part), max_count);
+        EXPECT_TRUE(largest.has_representable_buffer_size());
+
+        strides[tuned]++;
+        const auto too_large = with_type(data_set_t(lower, upper, strides), array_type, precision);
+        EXPECT_FALSE(too_large.has_representable_buffer_size()) << too_large.str();
+
+        // strides do not matter for empty or single-element data sets
+        std::fill(strides.begin(), strides.end(), max);
+        upper[tuned] = lower[tuned]; // <-- empty data set
+        EXPECT_TRUE(with_type(data_set_t(lower, upper, strides), array_type, precision)
+                        .has_representable_buffer_size());
+        for(size_t dim = 0; dim < rank; dim++)
+            upper[dim] = lower[dim] + 1; // <-- single-element data set
+        EXPECT_TRUE(with_type(data_set_t(lower, upper, strides), array_type, precision)
+                        .has_representable_buffer_size());
+    }
+
+    // element sizes are required
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    EXPECT_THROW(base.has_representable_buffer_size(), std::logic_error);
+    EXPECT_THROW(
+        with_type(base, rocfft_array_type_real, std::nullopt).has_representable_buffer_size(),
+        std::logic_error);
+    EXPECT_THROW(with_type(base, rocfft_array_type_unset, rocfft_precision_single)
+                     .has_representable_buffer_size(),
+                 std::logic_error);
+}
+
+TEST_F(data_set_test, packed_data_set)
+{
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        // random sub-range along every axis of a random data set, embedded about half the
+        // time, with random array type and precision
+        const auto full = random_full_range();
+        auto       lo   = full.lower();
+        auto       hi   = full.upper();
+        for(size_t d = 0; d < full.get_full_rank(); d++)
+        {
+            lo[d] = uniform(0, hi[d] - 1);
+            hi[d] = uniform(lo[d] + 1, hi[d]);
+        }
+        const auto type = random_array_type();
+        auto       data_set
+            = with_type(data_set_t(lo, hi, full.strides_and_distances(), full.get_batch_rank()),
+                        type,
+                        random_precision(),
+                        random_offsets(type));
+        if(uniform(0, 1))
+        {
+            auto len_axes = random_permutation(full.get_len_rank());
+            len_axes.resize(uniform(1, len_axes.size()));
+            data_set = data_set.get_data_set_for_len_axes({len_axes.begin(), len_axes.end()});
+        }
+        const bool padding = uniform(0, 1);
+        SCOPED_TRACE("data set " + data_set.str() + " / padding " + std::to_string(padding));
+
+        const auto packed = data_set.get_packed_data_set(padding);
+        EXPECT_EQ(packed.get_len_rank(), data_set.get_len_rank());
+        EXPECT_EQ(packed.lower(), data_set.lower());
+        EXPECT_EQ(packed.upper(), data_set.upper());
+        const auto expected = data_set_test_access::default_full_range(
+            data_set.lengths(), data_set.batches(), padding);
+        EXPECT_EQ(packed.strides_and_distances(), expected.strides_and_distances());
+        EXPECT_EQ(type_of(packed), type_of(data_set));
+        EXPECT_EQ(precision_of(packed), precision_of(data_set));
+        EXPECT_FALSE(packed.is_embedded());
+        if(packed.has_array_type())
+            EXPECT_EQ(packed.get_offsets(), (std::array<size_t, 2>{0, 0}));
+    }
+}
+
+TEST_F(data_set_test, offsets_default_to_zero_and_require_set_array_type)
+{
+    const auto untyped = data_set_test_access::default_full_range({8}, 2);
+    EXPECT_THROW(untyped.num_planes(), std::logic_error);
+    EXPECT_THROW(untyped.get_offset(), std::logic_error);
+    EXPECT_THROW(untyped.get_offsets(), std::logic_error);
+
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    for(size_t idx = 1; idx < std::size(all_array_types); idx++)
+    {
+        const auto type     = all_array_types[idx];
+        const auto data_set = with_type(base, type, rocfft_precision_single);
+        SCOPED_TRACE(data_set.str());
+        EXPECT_EQ(data_set.num_planes(), array_type_is_planar(type) ? 2u : 1u);
+        EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{0, 0}));
+        for(auto part : {data_part::ALL, data_part::REAL, data_part::IMAGINARY})
+        {
+            if(array_type_is_planar(type) == (part == data_part::ALL))
+                EXPECT_THROW(data_set.get_offset(part), std::invalid_argument);
+            else
+                EXPECT_EQ(data_set.get_offset(part), 0u);
+        }
+    }
+}
+
+TEST_F(data_set_test, offsets_setters_enforce_invariant)
+{
+    auto data_set = data_set_test_access::default_full_range({8, 4}, 2);
+    data_set_test_access::set_array_type(data_set, rocfft_array_type_complex_planar);
+    data_set_test_access::set_offsets(data_set, {1, 2});
+    EXPECT_EQ(data_set.get_offset(data_part::REAL), 1u);
+    EXPECT_EQ(data_set.get_offset(data_part::IMAGINARY), 2u);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{1, 2}));
+
+    // set_offset(size_t) is rejected on planar types without modifying the object
+    EXPECT_THROW(data_set_test_access::set_offset(data_set, 9), std::invalid_argument);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{1, 2}));
+
+    // switching to a non-planar type with a non-zero second offset fails without mutating
+    for(auto type : all_array_types)
+    {
+        if(array_type_is_planar(type))
+            continue;
+        EXPECT_THROW(data_set_test_access::set_array_type(data_set, type), std::invalid_argument);
+        EXPECT_EQ(data_set.get_array_type(), rocfft_array_type_complex_planar);
+        EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{1, 2}));
+    }
+
+    // zeroing the second offset first allows switching to a non-planar type
+    data_set_test_access::set_offsets(data_set, {1, 0});
+    data_set_test_access::set_array_type(data_set, rocfft_array_type_complex_interleaved);
+    EXPECT_EQ(data_set.get_array_type(), rocfft_array_type_complex_interleaved);
+    EXPECT_EQ(data_set.get_offset(), 1u);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{1, 0}));
+    EXPECT_THROW(data_set.get_offset(data_part::IMAGINARY), std::invalid_argument);
+
+    // non-planar set_offset succeeds, while non-zero second offset via set_offsets fails
+    data_set_test_access::set_offset(data_set, 4);
+    EXPECT_EQ(data_set.get_offset(), 4u);
+    EXPECT_THROW(data_set_test_access::set_offsets(data_set, {4, 5}), std::invalid_argument);
+    EXPECT_EQ(data_set.get_offsets(), (std::array<size_t, 2>{4, 0}));
+}
+
+TEST_F(data_set_test, offsets_equality_is_strict)
+{
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    const auto make = [&base](const std::array<size_t, 2>& offsets) {
+        return with_type(base, rocfft_array_type_complex_planar, rocfft_precision_single, offsets);
+    };
+    EXPECT_TRUE(make({1, 2}) == make({1, 2}));
+    EXPECT_FALSE(make({1, 2}) == make({1, 3}));
+    EXPECT_FALSE(make({1, 2}) == make({0, 2}));
+    EXPECT_FALSE(make({1, 2}) == make({0, 0}));
+}
+
+TEST_F(data_set_test, offsets_in_str)
+{
+    const auto base = data_set_test_access::default_full_range({8}, 2);
+    EXPECT_NE(base.str().find("offsets 0"), std::string::npos) << base.str();
+    const auto planar
+        = with_type(base, rocfft_array_type_complex_planar, rocfft_precision_single, {3, 5});
+    EXPECT_NE(planar.str().find("offsets 3 5"), std::string::npos) << planar.str();
+    const auto interleaved
+        = with_type(base, rocfft_array_type_complex_interleaved, rocfft_precision_single, {3, 0});
+    EXPECT_NE(interleaved.str().find("offsets 3"), std::string::npos) << interleaved.str();
+    EXPECT_EQ(interleaved.str().find("offsets 3 0"), std::string::npos) << interleaved.str();
 }

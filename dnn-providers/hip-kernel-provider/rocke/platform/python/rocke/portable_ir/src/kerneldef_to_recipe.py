@@ -68,14 +68,14 @@ def _op_to_instr(op):
             "then": [_op_to_instr(o) for o in op.regions[0].ops],
         }
     if op.name == "scf.if_else":
-        from rocke.portable_ir.src.recording_builder import refuse_if_else_results
+        from rocke.portable_ir.src.recording_builder import if_else_result_fields
 
-        refuse_if_else_results(op)
         return {
             "op": "scf_if_else",
             "cond": _reg(op.operands[0]),
             "then": [_op_to_instr(o) for o in op.regions[0].ops],
             "else": [_op_to_instr(o) for o in op.regions[1].ops],
+            **if_else_result_fields(op),
         }
     if op.name == "cf.return":
         return {"op": "ret"}

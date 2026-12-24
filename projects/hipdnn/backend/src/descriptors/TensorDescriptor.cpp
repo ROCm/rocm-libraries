@@ -30,6 +30,15 @@ void TensorDescriptor::finalize()
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::finalize() failed: data type not set");
 
+    THROW_IF_TRUE(_data.ragged_offset_multiplier < 1,
+                  HIPDNN_STATUS_BAD_PARAM,
+                  "TensorDescriptor::finalize() failed: ragged offset multiplier must be >= 1");
+    // Deserialization finalizes tensors before linking their ragged offset descriptors.
+    THROW_IF_TRUE(
+        _data.ragged_offset_multiplier != 1 && !_data.ragged_offset_tensor_uid.has_value(),
+        HIPDNN_STATUS_BAD_PARAM,
+        "TensorDescriptor::finalize() failed: ragged offset multiplier requires a ragged offset");
+
     // Pass-by-value tensors are currently required to supply a value at descriptor
     // creation time. In the future, pass-by-value tensors may also support setting
     // values through variant packs.
@@ -289,7 +298,7 @@ void TensorDescriptor::setTensorValue(hipdnnBackendAttributeType_t attributeType
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::setAttribute(): data type must be set before tensor value");
 
-    auto expectedSize = getDataTypeByteSize(_data.data_type);
+    const auto expectedSize = getDataTypeByteSize(_data.data_type);
     THROW_IF_FALSE(elementCount == expectedSize,
                    HIPDNN_STATUS_BAD_PARAM,
                    "TensorDescriptor::setAttribute(): elementCount (" + std::to_string(elementCount)
@@ -396,7 +405,7 @@ void TensorDescriptor::getTensorValue(hipdnnBackendAttributeType_t attributeType
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::getAttribute(): tensor value is not set");
 
-    auto byteSize = getDataTypeByteSize(_data.data_type);
+    const auto byteSize = getDataTypeByteSize(_data.data_type);
     THROW_IF_FALSE(requestedElementCount >= byteSize,
                    HIPDNN_STATUS_BAD_PARAM,
                    "TensorDescriptor::getAttribute(): requestedElementCount ("

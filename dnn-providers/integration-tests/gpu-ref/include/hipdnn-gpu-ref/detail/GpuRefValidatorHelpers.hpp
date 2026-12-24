@@ -29,8 +29,7 @@ static_assert((VALIDATOR_BLOCK_SIZE & (VALIDATOR_BLOCK_SIZE - 1)) == 0,
 
 std::vector<std::string> buildValidatorDefines(const char* dataType, const char* computeType);
 
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args);
+bool launchFlagValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
 
 // The kernels index every logical position of the padded dims, which for a ragged
 // tensor aliases other batches' rows or runs past the end of its buffer.

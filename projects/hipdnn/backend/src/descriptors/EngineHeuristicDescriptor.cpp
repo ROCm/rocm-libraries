@@ -91,23 +91,33 @@ std::vector<int64_t> EngineHeuristicDescriptor::resolveHeuristicPolicyOrder()
                                  _policyOrder.size());
         return _policyOrder;
     }
-    // 3. Default policy list — Config first so HIPDNN_HEUR_CONFIG_PATH
-    // rules win when set; StaticOrdering is the last-resort fallback and always succeeds
-    // when there is at least one candidate. Vendor heuristic plugins may be inserted via env
-    // or descriptor attribute above.
+    // 3. The heuristic mode's list, as CUDNN_ATTR_ENGINEHEUR_MODE selects cuDNN's heuristic.
+    // Config runs first so HIPDNN_HEUR_CONFIG_PATH rules and the exact-match autotune cache
+    // win when they apply. Mode A then ranks applicable engines by their engine-level (L1)
+    // prediction in the ranking metric and mode B by their configuration-level (L2) one,
+    // falling back to L1 (RFC 0019 §11.2); either declines when no engine has a usable
+    // prediction. StaticOrdering is last: the model-free order, and all of FALLBACK.
     //
     // StaticOrdering ranks engines (RFC 0007); it is unrelated to RFC 0019's `static_order`
-    // UHD adapter, which ranks kernels inside one engine. Prediction policies (ModeA/ModeB)
-    // are not injected here: callers request them through the policy order (RFC 0007 §5.3.2).
-    std::vector<int64_t> policyIds = {
-        hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::Config"),
-        hipdnn_data_sdk::utilities::policyNameToId("SelectionHeuristic::StaticOrdering"),
-    };
-    HIPDNN_BACKEND_LOG_WARN(
-        "No heuristic policy order configured, falling back to built-in defaults "
-        "[SelectionHeuristic::Config, SelectionHeuristic::StaticOrdering]. "
-        "Set HIPDNN_HEUR_POLICY_ORDER or the descriptor attribute to silence "
-        "this warning.");
+    // UHD adapter, which ranks kernels inside one engine.
+    using hipdnn_data_sdk::utilities::policyNameToId;
+    std::vector<int64_t> policyIds{policyNameToId("SelectionHeuristic::Config")};
+    switch(_heuristicMode)
+    {
+    case HIPDNN_HEUR_MODE_A:
+        policyIds.push_back(policyNameToId(hipdnn_data_sdk::utilities::MODE_A_POLICY_NAME));
+        break;
+    case HIPDNN_HEUR_MODE_B:
+        policyIds.push_back(policyNameToId(hipdnn_data_sdk::utilities::MODE_B_POLICY_NAME));
+        break;
+    case HIPDNN_HEUR_MODE_FALLBACK:
+    default: // setHeuristicMode() admits no other mode.
+        break;
+    }
+    policyIds.push_back(policyNameToId("SelectionHeuristic::StaticOrdering"));
+    HIPDNN_BACKEND_LOG_DEBUG("Using the policy order of heuristic mode {}: {} policies",
+                             static_cast<int>(_heuristicMode),
+                             policyIds.size());
     return policyIds;
 }
 
@@ -146,7 +156,7 @@ void EngineHeuristicDescriptor::syncPolicySlots(const std::vector<int64_t>& orde
     _policySlots.clear();
 
     auto handle = _graph->getHandle();
-    auto heurRm = handle->getHeuristicPluginResourceManager();
+    const auto heurRm = handle->getHeuristicPluginResourceManager();
 
     // Create one SelectionHeuristic per policy slot. The slot holds a
     // shared_ptr to the resource manager so the underlying plugin and handle
@@ -257,7 +267,7 @@ void EngineHeuristicDescriptor::finalize()
           };
 
     // Resolve ordered policy IDs
-    auto orderedPolicyIds = resolveHeuristicPolicyOrder();
+    const auto orderedPolicyIds = resolveHeuristicPolicyOrder();
 
     // Ensure policy slots match the ordered policy list
     syncPolicySlots(orderedPolicyIds);
@@ -297,7 +307,7 @@ void EngineHeuristicDescriptor::finalize()
     // setDeviceProperties failure must not break the chain. Disable every slot
     // backed by a failed plugin handle so the policy loop skips it via the
     // existing nullptr branch.
-    auto disableSlotsForHandle = [&](hipdnnHeuristicHandle_t failedHandle) {
+    const auto disableSlotsForHandle = [&](hipdnnHeuristicHandle_t failedHandle) {
         for(size_t i = 0; i < _policySlots.size(); ++i)
         {
             if(_policySlots[i] != nullptr
@@ -335,7 +345,7 @@ void EngineHeuristicDescriptor::finalize()
     bool success = false;
     for(size_t i = 0; i < _policySlots.size(); ++i)
     {
-        auto& selection = _policySlots[i];
+        const auto& selection = _policySlots[i];
         if(selection == nullptr)
         {
             // Policy plugin not loaded - continue to next policy
@@ -522,8 +532,9 @@ void EngineHeuristicDescriptor::setHeuristicMode(hipdnnBackendAttributeType_t at
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
         "EngineHeuristicDescriptor failed to set heuristic mode: Heuristic mode is null.");
 
-    auto heurModeValue = *heurMode;
-    if(heurModeValue != HIPDNN_HEUR_MODE_FALLBACK)
+    const auto heurModeValue = *heurMode;
+    if(heurModeValue != HIPDNN_HEUR_MODE_FALLBACK && heurModeValue != HIPDNN_HEUR_MODE_A
+       && heurModeValue != HIPDNN_HEUR_MODE_B)
     {
         throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
                               "EngineHeuristicDescriptor::setHeuristicMode() is not "
@@ -548,7 +559,7 @@ void EngineHeuristicDescriptor::setGraph(hipdnnBackendAttributeType_t attributeT
                 HIPDNN_STATUS_BAD_PARAM,
                 "EngineHeuristicDescriptor failed to set graph: Invalid element count.");
 
-    auto graph = HipdnnBackendDescriptor::unpackDescriptor<const GraphDescriptor>(
+    const auto graph = HipdnnBackendDescriptor::unpackDescriptor<const GraphDescriptor>(
         arrayOfElements,
         HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
         "EngineHeuristicDescriptor failed to set graph: Null pointer.");
@@ -597,6 +608,11 @@ void EngineHeuristicDescriptor::getEngineConfigs(hipdnnBackendAttributeType_t at
                 HIPDNN_STATUS_BAD_PARAM,
                 "EngineHeuristicDescriptor failed to get engine configs: Invalid attribute type.");
 
+    THROW_IF_TRUE(requestedElementCount < 0,
+                  HIPDNN_STATUS_BAD_PARAM,
+                  "EngineHeuristicDescriptor failed to get engine configs: Negative requested "
+                  "element count.");
+
     // Return the number of engine configs if they aren't requesting any.
     if(requestedElementCount == 0)
     {
@@ -622,13 +638,13 @@ void EngineHeuristicDescriptor::getEngineConfigs(hipdnnBackendAttributeType_t at
         for(size_t i = 0; i < _engineIds.size() && i < static_cast<size_t>(requestedElementCount);
             ++i)
         {
-            auto config = HipdnnBackendDescriptor::unpackDescriptor<EngineConfigDescriptor>(
+            const auto config = HipdnnBackendDescriptor::unpackDescriptor<EngineConfigDescriptor>(
                 outputArray[i],
                 HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                 "EngineHeuristicDescriptor failed to get engine config: Config "
                 "descriptor is null.");
 
-            auto engine = std::make_shared<EngineDescriptor>();
+            const auto engine = std::make_shared<EngineDescriptor>();
             // A result engine's own prediction answers in the metric it was ranked by.
             engine->setAttribute(HIPDNN_ATTR_ENGINE_PREDICTION_METRIC_EXT,
                                  HIPDNN_TYPE_CHAR,

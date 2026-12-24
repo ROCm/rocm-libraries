@@ -59,6 +59,7 @@
     X(GFX1200, FWD_ARG)                        \
     X(GFX1201, FWD_ARG)                        \
     X(GFX1250, FWD_ARG)                        \
+    X(GFX1251, FWD_ARG)                        \
     /* End of list */
 
 namespace rocwmma

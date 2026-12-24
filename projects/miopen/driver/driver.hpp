@@ -42,8 +42,7 @@
 #include <../test/tensor_holder.hpp>
 #include "util_driver.hpp"
 #include "rocrand_wrapper.hpp"
-using half         = half_float::half;
-using hip_bfloat16 = bfloat16;
+using half = half_float::half;
 #include <hip_float8.hpp>
 using float16      = half_float::half;
 using float8_fnuz  = miopen_f8::hip_f8<miopen_f8::hip_f8_type::fp8>;
@@ -395,8 +394,10 @@ inline std::string ParseBaseArg(int argc, char* argv[])
                                                         "bnormbfp16fp32",
                                                         "rnn",
                                                         "rnnfp16",
+                                                        "rnnbfp16",
                                                         "rnn_seq",
                                                         "rnn_seqfp16",
+                                                        "rnn_seqbfp16",
                                                         "gemm",
                                                         "gemmfp16",
                                                         "ctc",

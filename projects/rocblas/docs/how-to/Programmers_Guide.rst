@@ -1528,6 +1528,39 @@ rocblas-bench timing
 rocblas-bench uses ``hipEvent_t`` recording to time API calls and ignore the overhead of any ``hipStreamSynchronize`` call.
 To switch back to the earlier timing approach that uses ``hipStreamSynchronize`` to ensure work completion, set the environment variable ``ROCBLAS_BENCH_STREAM_SYNC=1``.
 
+rocblas-bench bandwidth
+^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``rocblas-GB/s`` column is the effective bandwidth: the bytes a call is modeled to move between device memory
+and the GPU (``clients/include/bytes.hpp``), multiplied by the batch count and divided by the time per call.
+The model is the same as in BLAS++: each input is read once, each output is written once, and an operand that is
+both read and written, such as ``y`` in ``axpy`` and ``gemv`` or ``A`` in ``ger``, is counted twice, assuming that
+``beta`` is not zero. For matrices, only the elements the function accesses are counted: the full matrix for general
+storage, the stored triangle for symmetric, Hermitian, and triangular matrices (including packed storage), and the
+stored band for banded matrices. The column is reported only for functions with a byte count: most Level 1 and
+Level 2 functions, ``syrk``, and ``herk``.
+
+.. _rocblas_bench_freq:
+
+rocblas-bench clock frequencies
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+GPU clocks vary with power and thermal limits, which can affect the measured performance.
+rocblas-bench can use AMD SMI to sample clock frequencies every 50 ms during the timed iterations of each function 
+and report the results in MHz. The first sample is taken 5 ms after the timed iterations start,
+so results with timed iterations lasting less than 5 ms report 0:
+
+*  ``ROCBLAS_BENCH_FREQ=1``: ``lowest-avg-freq`` and ``lowest-median-freq``, the average and median engine clock of the slowest XCD,
+   and ``avg-MCLK`` and ``median-MCLK``, the average and median memory clock.
+*  ``ROCBLAS_BENCH_FREQ_ALL=1``: the average and median engine clocks clock of every XCD in the ``avg-freq_<i>`` and ``median-freq_<i>`` columns
+   instead of the two ``lowest`` columns.
+*  ``ROCBLAS_BENCH_PERF=1``: the clock columns plus, for GEMM functions on gfx942 and gfx950, an ``efficiency`` column that reports the
+   achieved GFLOP/s as a percentage of the matrix-core peak at the lowest average engine clock.
+
+.. code-block:: bash
+
+   ROCBLAS_BENCH_FREQ=1 ./rocblas-bench -f gemm -r f32_r -m 4096 -n 4096 -k 4096
+
 rocblas-gemm-tune
 -----------------
 
@@ -2050,6 +2083,8 @@ To add new data-driven tests to the rocBLAS GoogleTest Framework, follow these s
    The category is automatically changed to ``known_bug`` if the test matches a test in ``known_bugs.yaml``.
 
    The ``function`` must be one of the functions tested for and recognized in steps D-F.
+
+   Index ``int32`` overflow tests should be named with a ``_size_t`` suffix.
 
    The syntax and idioms of the YAML files is best understood by looking at the
    existing ``*_gtest.yaml`` files as examples.

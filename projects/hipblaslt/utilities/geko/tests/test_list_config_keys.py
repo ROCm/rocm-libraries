@@ -63,6 +63,8 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert set(overrides) == set(LIST_FORWARDED_KEYS)
     assert overrides["EPILOGUES"] is False
     assert overrides["LIBRARY_TYPE"] == "OOB"
+    assert overrides["GSU_PER_MI"] is False
+    assert overrides["DATA_INIT"] is None
 
 
 def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:
@@ -78,6 +80,7 @@ def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:
             "MI_FILTER": 0,
             "CLUSTER": 1,
             "DUCTILE_VALIDATION_PROFILE": 2,
+            "AUTO_POP_SIZE": False,
         },
     )
     _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
@@ -87,6 +90,7 @@ def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:
     assert overrides["MI_FILTER"] == 0
     assert overrides["CLUSTER"] == 1
     assert overrides["DUCTILE_VALIDATION_PROFILE"] == 2
+    assert overrides["AUTO_POP_SIZE"] is False
 
 
 def test_list_yaml_mx_keys_leave_other_log_types_alone(tmp_path: Path) -> None:

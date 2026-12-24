@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "ba8d94ec-a89d-5d38-a7c7-0c228fe8cf64",
+  "name": "flydsl sdpa_gfx1250_prefill: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_gfx1250_prefill.kernel_match"
+}

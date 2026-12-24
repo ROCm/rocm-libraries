@@ -22,6 +22,7 @@
 #define ROCPRIM_DEVICE_DETAIL_DEVICE_SEGMENTED_RADIX_SORT_HPP_
 
 #include <iterator>
+#include <limits>
 #include <type_traits>
 
 #include "../../config.hpp"
@@ -71,13 +72,19 @@ class segmented_radix_sort_helper
                                                                    1,
                                                                    1,
                                                                    TargetWaveSize>;
+    using wide_scan_type          = typename ::rocprim::block_scan<size_t,
+                                                                   BlockSize,
+                                                                   block_scan_algorithm::default_algorithm,
+                                                                   1,
+                                                                   1,
+                                                                   TargetWaveSize>;
     using sort_and_scatter_helper = radix_sort_and_scatter_helper<BlockSize,
                                                                   ItemsPerThread,
                                                                   RadixBits,
                                                                   Descending,
                                                                   key_type,
                                                                   value_type,
-                                                                  unsigned int,
+                                                                  size_t,
                                                                   TargetWaveSize>;
 
 public:
@@ -101,8 +108,8 @@ public:
               value_type * values_tmp,
               ValuesOutputIterator values_output,
               bool to_output,
-              unsigned int begin_offset,
-              unsigned int end_offset,
+              size_t begin_offset,
+              size_t end_offset,
               unsigned int bit,
               unsigned int begin_bit,
               unsigned int end_bit,
@@ -179,8 +186,8 @@ public:
               value_type * values_tmp,
               value_type * values_output,
               bool to_output,
-              unsigned int begin_offset,
-              unsigned int end_offset,
+              size_t begin_offset,
+              size_t end_offset,
               unsigned int bit,
               unsigned int begin_bit,
               unsigned int end_bit,
@@ -253,13 +260,13 @@ private:
               KeysOutputIterator keys_output,
               ValuesInputIterator values_input,
               ValuesOutputIterator values_output,
-              unsigned int begin_offset,
-              unsigned int end_offset,
+              size_t begin_offset,
+              size_t end_offset,
               unsigned int bit,
               unsigned int current_radix_bits,
               storage_type& storage)
     {
-        unsigned int digit_count;
+        size_t digit_count;
         count_helper_type().count_digits(keys_input,
                                          begin_offset,
                                          end_offset,
@@ -268,9 +275,20 @@ private:
                                          storage.count_helper,
                                          digit_count);
 
-        unsigned int digit_start;
-        scan_type().exclusive_scan(digit_count, digit_start, 0);
-        digit_start += begin_offset;
+        size_t digit_start = begin_offset;
+        if(end_offset - begin_offset <= ::std::numeric_limits<unsigned int>::max())
+        {
+            // All digit counts and prefixes fit into unsigned int, and the 32-bit scan is faster
+            unsigned int digit_prefix;
+            scan_type().exclusive_scan(static_cast<unsigned int>(digit_count), digit_prefix, 0);
+            digit_start += digit_prefix;
+        }
+        else
+        {
+            size_t digit_prefix;
+            wide_scan_type().exclusive_scan(digit_count, digit_prefix, 0);
+            digit_start += digit_prefix;
+        }
 
         ::rocprim::syncthreads();
 
@@ -328,8 +346,8 @@ public:
               Value*               values_tmp,
               ValuesOutputIterator values_output,
               bool                 to_output,
-              unsigned int         begin_offset,
-              unsigned int         end_offset,
+              size_t               begin_offset,
+              size_t               end_offset,
               unsigned int         begin_bit,
               unsigned int         end_bit,
               storage_type&        storage)
@@ -369,8 +387,8 @@ public:
               Value*        values_tmp,
               Value*        values_output,
               bool          to_output,
-              unsigned int  begin_offset,
-              unsigned int  end_offset,
+              size_t        begin_offset,
+              size_t        end_offset,
               unsigned int  begin_bit,
               unsigned int  end_bit,
               storage_type& storage)
@@ -395,8 +413,8 @@ public:
               KeysOutputIterator   keys_output,
               ValuesInputIterator  values_input,
               ValuesOutputIterator values_output,
-              unsigned int         begin_offset,
-              unsigned int         end_offset,
+              size_t               begin_offset,
+              size_t               end_offset,
               unsigned int         begin_bit,
               unsigned int         end_bit,
               storage_type&        storage)
@@ -494,8 +512,8 @@ public:
               KeysOutputIterator,
               ValuesInputIterator,
               ValuesOutputIterator,
-              unsigned int,
-              unsigned int,
+              size_t,
+              size_t,
               unsigned int,
               unsigned int,
               storage_type&)
@@ -649,8 +667,8 @@ public:
               KeysOutputIterator   keys_output,
               ValuesInputIterator  values_input,
               ValuesOutputIterator values_output,
-              unsigned int         begin_offset,
-              unsigned int         end_offset,
+              size_t               begin_offset,
+              size_t               end_offset,
               unsigned int         begin_bit,
               unsigned int         end_bit,
               storage_type&        storage)
@@ -703,8 +721,8 @@ public:
               Value*               values_tmp,
               ValuesOutputIterator values_output,
               bool                 to_output,
-              unsigned int         begin_offset,
-              unsigned int         end_offset,
+              size_t               begin_offset,
+              size_t               end_offset,
               unsigned int         begin_bit,
               unsigned int         end_bit,
               storage_type&        storage)
@@ -768,7 +786,8 @@ void segmented_sort(KeysInputIterator keys_input,
     static constexpr bool         warp_sort_enabled = params.enable_unpartitioned_warp_sort;
 
     using key_type   = typename std::iterator_traits<KeysInputIterator>::value_type;
-    using value_type = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using value_type        = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using segment_size_type = size_t;
 
     using single_block_helper_type = segmented_radix_sort_single_block_helper<key_type,
                                                                               value_type,
@@ -805,8 +824,8 @@ void segmented_sort(KeysInputIterator keys_input,
 
     const unsigned int segment_id = ::rocprim::detail::block_id<0>();
 
-    const unsigned int begin_offset = begin_offsets[segment_id];
-    const unsigned int end_offset   = end_offsets[segment_id];
+    const size_t begin_offset = begin_offsets[segment_id];
+    const size_t end_offset   = end_offsets[segment_id];
 
     // Empty segment
     if(end_offset <= begin_offset)
@@ -814,7 +833,10 @@ void segmented_sort(KeysInputIterator keys_input,
         return;
     }
 
-    if(end_offset - begin_offset > items_per_block)
+    const segment_size_type segment_length
+        = static_cast<segment_size_type>(end_offset - begin_offset);
+
+    if(segment_length > items_per_block)
     {
         // Large segment
         for(unsigned int bit = begin_bit; bit < end_bit; bit += radix_bits)
@@ -836,7 +858,7 @@ void segmented_sort(KeysInputIterator keys_input,
             to_output = !to_output;
         }
     }
-    else if(!warp_sort_enabled || end_offset - begin_offset > items_per_warp)
+    else if(!warp_sort_enabled || segment_length > items_per_warp)
     {
         // Small segment
         single_block_helper_type().sort(keys_input,
@@ -903,7 +925,9 @@ void segmented_sort_large(KeysInputIterator keys_input,
     static constexpr unsigned int items_per_block  = block_size * items_per_thread;
 
     using key_type   = typename std::iterator_traits<KeysInputIterator>::value_type;
-    using value_type = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using value_type         = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using segment_size_type  = size_t;
+    using segment_index_type = size_t;
 
     using single_block_helper_type = segmented_radix_sort_single_block_helper<key_type,
                                                                               value_type,
@@ -927,16 +951,20 @@ void segmented_sort_large(KeysInputIterator keys_input,
     } storage;
 
     const unsigned int block_id     = ::rocprim::detail::block_id<0>();
-    const unsigned int segment_id   = segment_indices[block_id];
-    const unsigned int begin_offset = begin_offsets[segment_id];
-    const unsigned int end_offset   = end_offsets[segment_id];
+    const segment_index_type segment_id   = segment_indices[block_id];
+    const segment_index_type begin_offset = begin_offsets[segment_id];
+    const segment_index_type end_offset   = end_offsets[segment_id];
 
+    // Empty segment
     if(end_offset <= begin_offset)
     {
         return;
     }
 
-    if(end_offset - begin_offset > items_per_block)
+    const segment_size_type segment_length
+        = static_cast<segment_size_type>(end_offset - begin_offset);
+
+    if(segment_length > items_per_block)
     {
         for(unsigned int bit = begin_bit; bit < end_bit; bit += radix_bits)
         {
@@ -993,7 +1021,7 @@ void segmented_sort_medium_or_small(KeysInputIterator keys_input,
                           typename std::iterator_traits<ValuesInputIterator>::value_type * values_tmp,
                           ValuesOutputIterator values_output,
                           bool to_output,
-                          unsigned int num_segments,
+                          size_t num_segments,
                           SegmentIndexIterator segment_indices,
                           OffsetIterator begin_offsets,
                           OffsetIterator end_offsets,
@@ -1013,7 +1041,8 @@ void segmented_sort_medium_or_small(KeysInputIterator keys_input,
     static constexpr unsigned int warps_per_block = block_size / logical_warp_size;
 
     using key_type   = typename std::iterator_traits<KeysInputIterator>::value_type;
-    using value_type = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using value_type         = typename std::iterator_traits<ValuesInputIterator>::value_type;
+    using segment_index_type = size_t;
 
     using warp_helper_small
         = select_warp_sort_helper_config_t<params.warp_sort_config.partitioning_allowed,
@@ -1038,16 +1067,17 @@ void segmented_sort_medium_or_small(KeysInputIterator keys_input,
 
     const unsigned int block_id        = ::rocprim::detail::block_id<0>();
     const unsigned int logical_warp_id = ::rocprim::detail::logical_warp_id<logical_warp_size>();
-    const unsigned int segment_index   = block_id * warps_per_block + logical_warp_id;
-    if(segment_index >= num_segments)
+    const segment_index_type segment_index = block_id * warps_per_block + logical_warp_id;
+    if(static_cast<size_t>(segment_index) >= num_segments)
     {
         return;
     }
 
-    const unsigned int segment_id   = segment_indices[segment_index];
-    const unsigned int begin_offset = begin_offsets[segment_id];
-    const unsigned int end_offset   = end_offsets[segment_id];
+    const segment_index_type segment_id   = segment_indices[segment_index];
+    const segment_index_type begin_offset = begin_offsets[segment_id];
+    const segment_index_type end_offset   = end_offsets[segment_id];
 
+    // Empty segment
     if(end_offset <= begin_offset)
     {
         return;

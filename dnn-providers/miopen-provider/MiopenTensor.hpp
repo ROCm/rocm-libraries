@@ -19,6 +19,11 @@ public:
                  const std::vector<int64_t>& inputDims,
                  const std::vector<int64_t>& inputStrides);
 
+    static MiopenTensor createWithLayout(int64_t uid,
+                                         hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                                         miopenTensorLayout_t layout,
+                                         const std::vector<int64_t>& inputDims);
+
     MiopenTensor(const MiopenTensor&) = delete;
     MiopenTensor& operator=(const MiopenTensor&) = delete;
 
@@ -32,6 +37,8 @@ public:
     miopenTensorDescriptor_t tensorDescriptor() const;
 
 private:
+    MiopenTensor(int64_t uid, miopenTensorDescriptor_t descriptor);
+
     int64_t _uid;
     miopenTensorDescriptor_t _descriptor{nullptr};
 };

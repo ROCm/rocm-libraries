@@ -24,7 +24,7 @@ import pytest
 from hkp_pack.errors import HkpPackError
 from hkp_pack.kernel_signature import kernel_signature
 from hkp_pack.kpack_resolver import load_kpack
-from pack_helpers import _run_cli, read_shipped, run_pipeline
+from pack_helpers import _run_cli, marshalled_signature, read_shipped, run_pipeline
 
 ARCH = "gfx942"
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "multi_launch_decode_merge"
@@ -93,7 +93,15 @@ def _root(tmp_path, spec):
     return root
 
 
-def _pack(root, tmp_path, hipcc, rocm_kpack_dir, export=None):
+def _pack(
+    root,
+    tmp_path,
+    hip_compiler,
+    rocm_kpack_dir,
+    hip_path=None,
+    device_lib_path=None,
+    export=None,
+):
     override = os.environ.get("HKP_PACK_OUTPUT_DIR")
     out = Path(override) / export if override and export else tmp_path / "out"
     if out.exists():
@@ -102,25 +110,17 @@ def _pack(root, tmp_path, hipcc, rocm_kpack_dir, export=None):
         source_root=root,
         arches=[ARCH],
         out_root=out,
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
     )
     return out
 
 
-def _expected_signature(kernel):
-    """The marshalled argument list a builder's params describe: names and kinds."""
-    from rocke.core.ir import PtrType
-
-    return [
-        (p.name, "global_buffer" if isinstance(p.type, PtrType) else "by_value")
-        for p in kernel.params
-    ]
-
-
 def test_the_split_kv_module_packs_both_launches_from_one_object(
-    tmp_path, hipcc, rocm_kpack_dir, rocke_available
+    tmp_path, hip_compiler, hip_path, device_lib_path, rocm_kpack_dir, rocke_available
 ):
     from kernels.gfx942.attention_tiled_3d import (
         build_unified_attention_3d_tiled_module,
@@ -130,8 +130,10 @@ def test_the_split_kv_module_packs_both_launches_from_one_object(
     out = _pack(
         _root(tmp_path, spec),
         tmp_path,
-        hipcc,
+        hip_compiler,
         rocm_kpack_dir,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         export="gfx942_unified_3d",
     )
     kdp = out / ARCH / "multi_launch.kdp.json"
@@ -160,7 +162,7 @@ def test_the_split_kv_module_packs_both_launches_from_one_object(
     ):
         assert ks["signature"] == kernel_signature(blob, ks["symbol"], "t")
         assert [(a["name"], a["kind"]) for a in ks["signature"]] == (
-            _expected_signature(kernel)
+            marshalled_signature(kernel)
         )
     assert segment["signature"] != reduce["signature"]
 
@@ -170,7 +172,7 @@ def test_the_split_kv_module_packs_both_launches_from_one_object(
 
 
 def test_a_module_the_predicate_refuses_is_refused_at_pack_time(
-    tmp_path, hipcc, rocm_kpack_dir, rocke_available
+    tmp_path, hip_compiler, hip_path, device_lib_path, rocm_kpack_dir, rocke_available
 ):
     from kernels.gfx942.attention_tiled_3d import (
         supports_unified_attention_3d_tiled_module,
@@ -185,7 +187,14 @@ def test_a_module_the_predicate_refuses_is_refused_at_pack_time(
     assert not ok and "LDS" in reason
 
     with pytest.raises(HkpPackError) as excinfo:
-        _pack(_root(tmp_path, spec), tmp_path, hipcc, rocm_kpack_dir)
+        _pack(
+            _root(tmp_path, spec),
+            tmp_path,
+            hip_compiler,
+            rocm_kpack_dir,
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
+        )
     assert re.search(
         rf"spec rejected by {PREDICATE} for builder '{BUILDER}' @ {ARCH}: "
         + re.escape(reason),

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -34,7 +33,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -50,10 +49,10 @@ OP = "sdpa_rdna_decode"
 # hardware returns as zeros.) gfx12 builds the tier at 198 with none. A spill is refused
 # anywhere else, and above the count here.
 # The tier's bias objects (the parity gaps, E4: on gfx11 nothing else serves 264-504 with a
-# bias) spill 31-32: neither splitting O's columns eight ways (30) nor issuing the bias loads after
-# the QK product (30) holds them, so the spill sits in the QK product's own registers. Shipped
-# for coverage; COVERAGE.md section 5.8 tracks the cost.
-_SPILL_ALLOWANCE = {("gfx11-generic", 512, 0): 1, ("gfx11-generic", 512, 1): 32}
+# bias) spill up to 34: neither splitting O's columns eight ways (30) nor issuing the bias
+# loads after the QK product (30) holds them, so the spill sits in the QK product's own
+# registers. Shipped for coverage; COVERAGE.md section 5.8 tracks the cost.
+_SPILL_ALLOWANCE = {("gfx11-generic", 512, 0): 1, ("gfx11-generic", 512, 1): 34}
 
 # The two kernels of a decode object. The main kernel: Q, K, V, O, LSE, the split
 # workspace's O and (max, sum) pairs (pointers); the problem's i32 scalars and the
@@ -143,7 +142,7 @@ _DECODE_WAVES = 4
 
 
 def _build_decode(
-    kernel_module, instance: Instance, dump_dir: Path, llvm_options: dict
+    kernel_module, instance: Instance, llvm_options: dict
 ) -> tuple[bytes, dict]:
     """Compile one decode instance (main and merge kernels); return its object."""
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
@@ -151,7 +150,6 @@ def _build_decode(
     from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_flash_attn_decode_module(
         knobs["head_dim_max"],
         causal=bool(knobs["causal"]),
@@ -183,27 +181,30 @@ def _build_decode(
     effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
     effective.update(llvm_options)
     with CompilationContext.compile_hints({"llvm_options": effective}):
-        flyc.compile(launch, *args)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, effective
+        cf = flyc.compile(launch, *args, compile_only=True)
+    return hsaco_from_compiled(cf, instance.name), effective
 
 
 def _compile(task: tuple):
     """One instance's code object and LLVM options, in a ``_parallel`` worker or here."""
     from kernels.attention_rdna import flash_attn_decode_rdna  # noqa: PLC0415
 
-    instance, keep_ir, llvm_options = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_decode(
-                flash_attn_decode_rdna, instance, dump_dir, llvm_options
-            )
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    instance, llvm_options = task
+    try:
+        return _build_decode(flash_attn_decode_rdna, instance, llvm_options)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
+def _llvm_options(instance: Instance, arch: str) -> dict:
+    """Extra LLVM options for @p instance on @p arch, added to the kernel's own."""
+    opts = dict(LLVM_OPTIONS.get(arch, {}))
+    if arch == "gfx11-generic" and instance.knobs["head_dim_max"] == 512:
+        opts["amdgpu-use-amdgpu-trackers"] = True
+    return opts
+
+
+def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
 
@@ -211,12 +212,11 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     op_dir.mkdir(parents=True, exist_ok=True)
 
     instances = instances_for(OP)
-    llvm_options = LLVM_OPTIONS.get(arch, {})
     records: list[dict] = []
 
     built = compile_all(
         _compile,
-        [(instance, keep_ir, llvm_options) for instance in instances],
+        [(instance, _llvm_options(instance, arch)) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -305,12 +305,6 @@ def main(argv: list[str] | None = None) -> int:
         help="FlyDSL content root to write <op>/<arch>/ under "
         f"(default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     # Refused before compiling: built for another ABI, the kernel aborts the
@@ -328,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

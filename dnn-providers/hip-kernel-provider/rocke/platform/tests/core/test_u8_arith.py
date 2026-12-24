@@ -134,16 +134,18 @@ def test_u8_ops_lower_to_uint8_t_in_hip():
 
 
 def test_u8_hip_source_compiles(tmp_path):
-    if not shutil.which("hipcc"):
-        pytest.skip("hipcc not in PATH")
+    if not shutil.which("amdclang++"):
+        pytest.skip("amdclang++ not in PATH")
     path = tmp_path / "kernel.hip"
     path.write_text(lower_kernel_to_hip(_u8_arith_kernel(), arch="gfx90a"))
     subprocess.run(
         [
-            "hipcc",
-            "--offload-arch=gfx90a",
-            "--cuda-device-only",
+            "amdclang++",
+            "--offload-device-only",
             "-fsyntax-only",
+            "-x",
+            "hip",
+            "--offload-arch=gfx90a",
             str(path),
         ],
         check=True,
@@ -195,8 +197,18 @@ _UNSIGNED_CASES = {
     "umax_of_i32": (
         lambda b, x, y: b.umax(b.const_i32(1), b.const_i32(1)),
         (
-            ValueError,
-            "umax expects two operands of one unsigned integer type, got i32 and i32",
+            TypeError,
+            "arith.umax failed - operand type='i32', expected an unsigned integer scalar",
+        ),
+    ),
+    "umax_of_vector": (
+        lambda b, x, y: b.umax(b.vector_splat(x, 4), b.vector_splat(y, 4)),
+        (
+            TypeError,
+            (
+                "arith.umax failed - operand type='vec<u8x4>', expected an "
+                "unsigned integer scalar"
+            ),
         ),
     ),
     "uitofp_f32_of_i32": (
@@ -382,6 +394,7 @@ def _expected(a, b, c, f):
         }
 
 
+@pytest.mark.gpu
 def test_u8_ops_on_gpu_match_numpy_uint8():
     a, b, c, f = _inputs()
     host_dtype = {U8: np.uint8, F32: np.float32, I32: np.int32}

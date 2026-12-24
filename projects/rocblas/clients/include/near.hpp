@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -101,6 +101,17 @@ template <>
 inline constexpr double sum_error_tolerance_for_gfx11<rocblas_double_complex,
                                                       rocblas_double_complex,
                                                       rocblas_double_complex> = 1 / 1000000.0;
+
+// Relative spacing of the values of an output type: a result rounded or truncated to it differs from
+// the exact value by less than this times its magnitude.
+template <class T>
+inline constexpr double output_rounding_tolerance = get_epsilon<T>();
+
+template <>
+inline constexpr double output_rounding_tolerance<rocblas_bfloat16> = 1 / 128.0;
+
+template <>
+inline constexpr double output_rounding_tolerance<rocblas_half> = 1 / 1024.0;
 
 template <typename T>
 double sum_near_tolerance(int64_t n, real_t<T> sum)
@@ -259,6 +270,54 @@ inline void near_check_general(int64_t                       M,
 {
     abs_error *= sqrthalf;
     NEAR_CHECK(M, N, lda, 0, hCPU, hGPU, 1, abs_error, NEAR_ASSERT_COMPLEX);
+}
+
+#ifdef GOOGLE_TEST
+inline ::testing::AssertionResult
+    near_rounded(double cpu, double gpu, double abs_error, double rounding)
+{
+    if(std::isnan(cpu))
+        return std::isnan(gpu) ? ::testing::AssertionSuccess()
+                               : ::testing::AssertionFailure() << "CPU is NaN, GPU is " << gpu;
+    const double tol = abs_error + rounding * std::max(std::abs(cpu), std::abs(gpu));
+    if(std::abs(cpu - gpu) <= tol)
+        return ::testing::AssertionSuccess();
+    return ::testing::AssertionFailure() << "CPU " << cpu << ", GPU " << gpu << ", difference "
+                                         << std::abs(cpu - gpu) << ", tolerance " << tol;
+}
+#endif
+
+// Compares results of type T computed in a wider type: each element may differ from the reference by
+// abs_error, for the accumulation, plus the rounding to T, which may round or truncate.
+template <typename T, typename T_hpa = T>
+inline void near_check_rounded_general(int64_t                        M,
+                                       int64_t                        N,
+                                       int64_t                        lda,
+                                       const std::remove_cv_t<T_hpa>* hCPU,
+                                       const T*                       hGPU,
+                                       double                         abs_error)
+{
+#ifdef GOOGLE_TEST
+    constexpr double rounding = output_rounding_tolerance<T>;
+    for(int64_t j = 0; j < N; j++)
+        for(int64_t i = 0; i < M; i++)
+        {
+            const auto cpu = hCPU[i + j * lda];
+            const auto gpu = hGPU[i + j * lda];
+            if constexpr(rocblas_is_complex<T>)
+            {
+                ASSERT_TRUE(near_rounded(std::real(cpu), std::real(gpu), abs_error, rounding))
+                    << "real part at (" << i << ", " << j << ")";
+                ASSERT_TRUE(near_rounded(std::imag(cpu), std::imag(gpu), abs_error, rounding))
+                    << "imaginary part at (" << i << ", " << j << ")";
+            }
+            else
+            {
+                ASSERT_TRUE(near_rounded(double(cpu), double(gpu), abs_error, rounding))
+                    << "at (" << i << ", " << j << ")";
+            }
+        }
+#endif
 }
 
 template <typename T, typename T_hpa = T>

@@ -1,38 +1,60 @@
 # RUN: %stinkytofu-opt --arch gfx1250 %s --EpilogueStoreSinkPass --print-output
 #
 # Epilogue store-sink msb guard (avoidMsbXcntDrain, on by default). The guard
-# reads VGPR numbers, not s_set_vgpr_msb, so no msb pass is needed here: v300 is
-# bank 1, everything else bank 0.
+# reads VGPR numbers, not s_set_vgpr_msb, so no msb pass is needed here: v300+ is
+# bank 1, everything else bank 0. A store lands only where InsertVgprMsb puts no
+# s_set_vgpr_msb right behind it; here that is in front of the SALU or a load.
 
-#--- Store sinks past the same-bank VALU but stops before the bank flip.
-# CHECK-LABEL: @msb_guard_stops_at_flip
-# CHECK: v20 = "st.v_add_f32"
-# CHECK: v23 = "st.v_add_f32"
-# CHECK: buffer_store_b32
+#--- The store crosses the bank flip and lands in front of the SALU.
+# CHECK-LABEL: @msb_guard_lands_past_flip
 # CHECK: v300 = "st.v_add_f32"
-# CHECK: v26 = "st.v_add_f32"
+# CHECK-NEXT: v23 = "st.v_add_f32"
+# CHECK-NEXT: buffer_store_b32
+# CHECK-NEXT: s_add_u32
 
-st.func @msb_guard_stops_at_flip() {
+st.func @msb_guard_lands_past_flip() {
 ^entry:
-  v20 = "st.v_add_f32"(v21, v22) { issueCycles = 1, latencyCycles = 5 }
-  "st.buffer_store_b32"(v12, off, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
-  v23 = "st.v_add_f32"(v24, v25) { issueCycles = 1, latencyCycles = 5 }
+  "st.buffer_store_b32"(v12, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
   v300 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
-  v26 = "st.v_add_f32"(v27, v28) { issueCycles = 1, latencyCycles = 5 }
+  v23 = "st.v_add_f32"(v24, v25) { issueCycles = 1, latencyCycles = 5 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
 }
 
-#--- Same shape with no bank flip: the store sinks the whole way. Pairs with the
-#--- case above to show the stop is the flip, not the guard blocking everything.
-# CHECK-LABEL: @msb_guard_no_flip_sinks
-# CHECK: v20 = "st.v_add_f32"
-# CHECK: v23 = "st.v_add_f32"
-# CHECK: v26 = "st.v_add_f32"
-# CHECK: buffer_store_b32
+#--- More than targetValu (10) VALU before the first clean spot: the store still
+#--- gets there rather than staying in front of a flip.
+# CHECK-LABEL: @msb_guard_escapes_past_target
+# CHECK: v411 = "st.v_add_f32"
+# CHECK-NEXT: buffer_store_b32
+# CHECK-NEXT: s_add_u32
 
-st.func @msb_guard_no_flip_sinks() {
+st.func @msb_guard_escapes_past_target() {
 ^entry:
-  v20 = "st.v_add_f32"(v21, v22) { issueCycles = 1, latencyCycles = 5 }
-  "st.buffer_store_b32"(v12, off, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
-  v23 = "st.v_add_f32"(v24, v25) { issueCycles = 1, latencyCycles = 5 }
-  v26 = "st.v_add_f32"(v27, v28) { issueCycles = 1, latencyCycles = 5 }
+  "st.buffer_store_b32"(v12, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v401 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v402 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v403 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v404 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v405 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v406 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v407 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v408 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v409 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v410 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v411 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- It never crosses another memory instruction: it lands in front of the load.
+# CHECK-LABEL: @msb_guard_stops_at_load
+# CHECK: v300 = "st.v_add_f32"
+# CHECK-NEXT: buffer_store_b32
+# CHECK-NEXT: buffer_load_b32
+
+st.func @msb_guard_stops_at_load() {
+^entry:
+  "st.buffer_store_b32"(v12, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v300 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v30 = "st.buffer_load_b32"(v11, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v303 = "st.v_add_f32"(v304, v305) { issueCycles = 1, latencyCycles = 5 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
 }

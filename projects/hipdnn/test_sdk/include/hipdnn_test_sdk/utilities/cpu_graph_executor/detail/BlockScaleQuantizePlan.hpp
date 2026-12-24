@@ -3,15 +3,20 @@
 
 #pragma once
 
+#include <optional>
+
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBlockScaleQuantize.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleTypeVisitors.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/BlockScaleRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -23,12 +28,15 @@ struct BlockScaleQuantizeParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& yAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& scaleAttributes,
         int32_t blockSize,
-        std::optional<int64_t> axis = std::nullopt)
+        std::optional<int64_t> axis = std::nullopt,
+        hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , yTensor(unpackTensorAttributes(yAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
         , blockSize(blockSize)
         , axis(axis)
+        , computeType(computeType)
     {
     }
 
@@ -37,16 +45,19 @@ struct BlockScaleQuantizeParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT scaleTensor;
     int32_t blockSize;
     std::optional<int64_t> axis;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename InputDataType,
-          typename OutputDataType,
-          typename ScaleDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time. x is loaded into a compute-type copy (used in
+// place when it already has the compute type); the quantization itself is type specific (the
+// scale is rounded up in the scale type, y is clamped to its own range, integers saturate), so y
+// and the scale are written through the typed reference in their own storage types, picked by a
+// run-time switch over the types the reference implements.
 class BlockScaleQuantizePlan : public IGraphNodePlanExecutor
 {
 public:
-    BlockScaleQuantizePlan(BlockScaleQuantizeParams&& params)
+    explicit BlockScaleQuantizePlan(BlockScaleQuantizeParams&& params)
         : _params(std::move(params))
     {
     }
@@ -58,51 +69,44 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowXTensor = createShallowTensor<InputDataType>(
-            _params.xTensor, variantPack.at(_params.xTensor.uid));
+        visitBlockScaleComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
 
-        auto shallowYTensor = createShallowTensor<OutputDataType>(
-            _params.yTensor, variantPack.at(_params.yTensor.uid));
+            auto x = ComputeTypeTensor<ComputeType>::load(_params.xTensor,
+                                                          variantPack.at(_params.xTensor.uid));
 
-        auto shallowScaleTensor = createShallowTensor<ScaleDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            visitBlockScaleOutputType(_params.yTensor.data_type, [&](auto outputTag) {
+                using OutputType = decltype(outputTag);
 
-        utilities::CpuFpReferenceBlockScaleQuantize::
-            quantize<InputDataType, OutputDataType, ScaleDataType, ComputeDataType>(
-                *shallowXTensor,
-                *shallowYTensor,
-                *shallowScaleTensor,
-                _params.blockSize,
-                _params.axis);
+                visitBlockScaleScaleType(_params.scaleTensor.data_type, [&](auto scaleTag) {
+                    using ScaleType = decltype(scaleTag);
+
+                    const auto y = createShallowTensor<OutputType>(
+                        _params.yTensor, variantPack.at(_params.yTensor.uid));
+                    const auto scale = createShallowTensor<ScaleType>(
+                        _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+
+                    utilities::CpuFpReferenceBlockScaleQuantize::
+                        quantize<ComputeType, OutputType, ScaleType, ComputeType>(
+                            x.tensor(), *y, *scale, _params.blockSize, _params.axis);
+                });
+            });
+        });
     }
 
 private:
     BlockScaleQuantizeParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType InputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class BlockScaleQuantizePlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using InputDataType = utilities::DataTypeToNative<InputDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ScaleDataType = utilities::DataTypeToNative<ScaleDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_BlockScaleQuantizeAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -113,9 +117,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), InputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
+        if(!utilities::reference_rules::acceptsBlockScaleQuantize(
+               utilities::reference_rules::blockScaleQuantizeDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -136,19 +142,16 @@ public:
         const auto& tensorMap = graph.getTensorMap();
 
         const auto blockSize = nodeAttributes->block_size();
-        const auto axis = nodeAttributes->axis()
-                              ? std::make_optional(nodeAttributes->axis().value())
-                              : std::nullopt;
+        const auto axis = nodeAttributes->axis();
 
         BlockScaleQuantizeParams params(*tensorMap.at(nodeAttributes->x_tensor_uid()),
                                         *tensorMap.at(nodeAttributes->y_tensor_uid()),
                                         *tensorMap.at(nodeAttributes->scale_tensor_uid()),
                                         blockSize,
-                                        axis);
+                                        axis,
+                                        node.compute_data_type());
 
-        return std::make_unique<
-            BlockScaleQuantizePlan<InputDataType, OutputDataType, ScaleDataType, ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<BlockScaleQuantizePlan>(std::move(params));
     }
 };
 

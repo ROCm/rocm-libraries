@@ -20,6 +20,7 @@ import pytest
 from codegen_harness import (
     canonicalize_asm,
     emit_kernels_from_logic,
+    normalize_cluster_barrier_labels,
 )
 from config_harness import (
     _select_benchmark_problem,
@@ -28,6 +29,7 @@ from config_harness import (
     benchmark_problem_fingerprints,
     emit_kernels_from_config,
     golden_digest,
+    sgpr_hazards,
 )
 from tensilelite.Common.Architectures import gfxToIsa
 from rocisa_test_state import preserve_rocisa_kernel_state
@@ -129,6 +131,27 @@ def test_canonicalize_neutralizes_random_labels():
     assert canon.count("_LBL0") == 2  # def + reference preserved as a pair
     assert canon.count("_LBL1") == 2
     assert canonicalize_asm(canon) == canon  # idempotent
+
+
+def test_normalize_cluster_barrier_labels():
+    labels = [
+        ("label_ClusterAIDSplitN", "label_ClusterAIDSplitN"),
+        ("label_TDMGlobalOffsetA", "label_TDMGlobalOffsetA"),
+        ("label_TDMGlobalOffsetA_1", "label_TDMGlobalOffsetA_1"),
+        ("label_skipCBPreSignal_aB3dE6gH9jK2mN5p", "label_skipCBPreSignal_L0"),
+        ("label_InitCIterWmma_label_skipCBPreSignal_aB3dE6gH9jK2mN5p_0",
+         "label_InitCIterWmma_label_skipCBPreSignal_L0_0"),
+        ("label_skipCBPreSignal_LCL_0123456789ABCDEF", "label_skipCBPreSignal_LCL_L1"),
+        ("label_Inner_CBWaveNz_zY8xW7vU6tS5rQ4p", "label_Inner_CBWaveNz_L2"),
+        ("label_Other_CBWaveNz_zY8xW7vU6tS5rQ4p", "label_Other_CBWaveNz_L2"),
+        ("label_skipCBPreSignal_init0", "label_skipCBPreSignal_init0"),
+        ("label_skipCBPreSignal_0123456789ABCDE", "label_skipCBPreSignal_0123456789ABCDE"),
+        ("label_skipCBPreSignal_0123456789ABCDEFG", "label_skipCBPreSignal_0123456789ABCDEFG"),
+        ("label_skipCBPreSignal_0123456789ABCDEg_named", "label_skipCBPreSignal_0123456789ABCDEg_named"),
+    ]
+    raw = "".join(f"s_branch {label}\n{label}:\n" for label, _ in labels)
+    expected = "".join(f"s_branch {label}\n{label}:\n" for _, label in labels)
+    assert normalize_cluster_barrier_labels(raw) == expected
 
 
 def test_config_source_patterns_observe_named_instruction(monkeypatch):
@@ -266,6 +289,53 @@ def test_problem_fingerprint_selection_rejects_missing_group():
 
     with pytest.raises(ValueError, match=rf"does not exist.*{available}"):
         _select_benchmark_problem(entries, "config.yaml", 0, "not-present")
+
+
+@pytest.mark.parametrize(
+    "src,expected",
+    [
+        ("v_readfirstlane_b32 s0, v0\nlabel_A:\nv_mov_b32 v1, s0\n", 1),
+        ("v_readlane_b32 s4, v0, 0\ns_add_u32 s4, s4, 1\nlabel_skip:  /// tail\nv_mov_b32 v1, s4\n", 1),
+        ("v_readfirstlane_b32 s0, v0\ns_cbranch_scc1 label_T\ns_nop 4\nlabel_T:\nv_mov_b32 v1, s0\n", 1),
+        ("v_readfirstlane_b32 s0, v0\ns_branch label_T\nv_mov_b32 v1, s0\nlabel_T:\ns_nop 0\nv_mov_b32 v1, s0\n", 0),
+    ],
+    ids=["fall-through-label", "commented-label", "branch-target", "after-s_branch"],
+)
+def test_sgpr_hazards_follow_control_flow(src, expected):
+    assert len(sgpr_hazards(src)) == expected
+
+
+@pytest.mark.parametrize(
+    "src,expected",
+    [
+        ("v_readfirstlane_b32 s8, v0\ns_nop 3\nbuffer_load_dword v1, v2, s[0:3], s8 offen\n", 1),
+        ("v_readfirstlane_b32 s8, v0\ns_nop 4\nbuffer_load_dword v1, v2, s[0:3], s8 offen\n", 0),
+        ("v_readfirstlane_b32 s0, v0\ns_nop 2\nv_readlane_b32 s1, v1, s0\n", 1),
+        ("v_readfirstlane_b32 s0, v0\ns_nop 3\nv_readlane_b32 s1, v1, s0\n", 0),
+    ],
+    ids=["vmem-4-waits", "vmem-5-waits", "lane-select-3-waits", "lane-select-4-waits"],
+)
+def test_sgpr_hazards_wait_states(src, expected):
+    assert len(sgpr_hazards(src)) == expected
+
+
+def test_sgpr_hazards_resolve_chained_set():
+    src = ".set sgprA, 4\n.set sgprB, sgprA+1\nv_readfirstlane_b32 s5, v0\nv_mov_b32 v1, s[sgprB]\n"
+    assert len(sgpr_hazards(src)) == 1
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "v_readfirstlane_b32 s[sgprA], v0\n",
+        "v_readfirstlane_b32 s5, v0\nv_mov_b32 v1, s[sgprA]\n",
+        ".set sgprA, 5\n.set sgprA, UNDEF\nv_mov_b32 v1, s[sgprA]\n",
+    ],
+    ids=["unknown-writer", "unknown-reader", "undefined-reader"],
+)
+def test_sgpr_hazards_reject_unresolved_operand(src):
+    with pytest.raises(ValueError, match="unresolved SGPR operand"):
+        sgpr_hazards(src)
 
 
 def test_emit_golden_digest(snapshot):
