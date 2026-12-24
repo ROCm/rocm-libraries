@@ -116,9 +116,12 @@ def test_owning_tdm3_changes_the_tdm3_kernels_alone():
     assert len(fallbacks) == len(tdm3(observed) - tdm3(owned))
 
 
-def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s():
+@pytest.mark.parametrize("problem", [6, 10, 11])
+def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s(problem):
+    # Problems 10 and 11 have LocalSplitU 2. StinkyTofu aborts when a cross-wave hazard of an owned
+    # kernel reaches its consumer on a path without a fence, so emitting one checks its fences.
     results = emit_kernels_from_config(corpus.CORPUS_CONFIG, limit=1, arch="gfx1250",
-                                       canonical=False, problem_index=6,
+                                       canonical=False, problem_index=problem,
                                        global_overrides=_OWN_TDM3, with_kernels=True)
     [(_base, src, err, kernel)] = results
     assert err == 0 and Families.classify(kernel) == Families.TDM3

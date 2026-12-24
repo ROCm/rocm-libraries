@@ -22,7 +22,7 @@ _REGION_PIPELINE = {"OptLevel": 3, "EnableWaitCntInsertion": False}
 def _kernel(**overrides):
     """A tdm2_pgr2 kernel written without the loop model."""
     kernel = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
-              "ProblemType": {}, "MIWaveGroup": [2, 2]}
+              "ProblemType": {}, "NumThreads": 128, "WavefrontSize": 32}
     kernel.update(overrides)
     return kernel
 
