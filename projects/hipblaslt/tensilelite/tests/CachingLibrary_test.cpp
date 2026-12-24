@@ -578,3 +578,162 @@ TEST(CachingLibraryTest, TopUpUpgradesAlreadyRetAllForEqualSizedResult)
     EXPECT_EQ(sub->calls.load(), callsAfterTopUp)
         << "repeating N+1 should reuse upgraded cache entry instead of rescanning sub-library";
 }
+
+TEST(CacheMapLruTest, ParseMaxCacheEntries)
+{
+    constexpr size_t kDefault = 4096;
+    EXPECT_EQ(parseMaxCacheEntries(nullptr, kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("   ", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("0", kDefault), 0u);
+    EXPECT_EQ(parseMaxCacheEntries("128", kDefault), 128u);
+    EXPECT_EQ(parseMaxCacheEntries("  256", kDefault), 256u);
+    EXPECT_EQ(parseMaxCacheEntries("-1", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries(" -5", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("abc", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("128x", kDefault), kDefault);
+    EXPECT_EQ(parseMaxCacheEntries("999999999999999999999999999999", kDefault), kDefault);
+}
+
+TEST(CacheMapLruTest, HitsAndEvictsLeastRecentlyUsed)
+{
+    CacheMap<int, int, std::string> cache(-1, /*maxEntries=*/2);
+
+    cache.add(10, "A", 1);
+    cache.add(20, "B", 1);
+    EXPECT_EQ(cache.size(), 2u);
+
+    // Touch A so B becomes least recently used.
+    EXPECT_EQ(cache.find("A", 1), 10);
+
+    // Inserting C should evict B, keeping A and C.
+    cache.add(30, "C", 1);
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_EQ(cache.find("B", 1), -1);
+    EXPECT_EQ(cache.find("A", 1), 10);
+    EXPECT_EQ(cache.find("C", 1), 30);
+}
+
+TEST(CacheMapLruTest, SingleEntrySameOuterKeyEviction)
+{
+    CacheMap<int, int, std::string> cache(-1, /*maxEntries=*/1);
+
+    cache.add(100, "A", 1);
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ(cache.find("A", 1), 100);
+
+    // Replacing with a different inner key under the same outer key must not
+    // leave a dangling outer-map iterator after pruning the old entry.
+    cache.add(200, "A", 2);
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ(cache.find("A", 1), -1);
+    EXPECT_EQ(cache.find("A", 2), 200);
+}
+
+TEST(CacheMapLruTest, UpdateExistingEntryRefreshesLruWithoutEvicting)
+{
+    CacheMap<int, int, std::string> cache(-1, /*maxEntries=*/2);
+
+    cache.add(10, "A", 1);
+    cache.add(20, "B", 1);
+
+    // Updating A refreshes it to MRU without changing size.
+    cache.add(11, "A", 1);
+    EXPECT_EQ(cache.size(), 2u);
+
+    cache.add(30, "C", 1);
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_EQ(cache.find("B", 1), -1);
+    EXPECT_EQ(cache.find("A", 1), 11);
+    EXPECT_EQ(cache.find("C", 1), 30);
+}
+
+TEST(CacheMapLruTest, ZeroMaxEntriesDisablesCaching)
+{
+    CacheMap<int, int, std::string> cache(-1, /*maxEntries=*/0);
+    EXPECT_EQ(cache.maxEntries(), 0u);
+
+    cache.add(42, "A", 1);
+    EXPECT_EQ(cache.size(), 0u);
+    EXPECT_EQ(cache.find("A", 1), -1);
+
+    cache.addIfPreferred(
+        42, [](int existing, int incoming) { return incoming > existing; }, "A", 1);
+    EXPECT_EQ(cache.size(), 0u);
+    EXPECT_EQ(cache.find("A", 1), -1);
+}
+
+TEST(CacheMapLruTest, AddIfPreferredEnforcesLimitAndLru)
+{
+    CacheMap<int, int, std::string> cache(-1, /*maxEntries=*/2);
+    auto preferLarger = [](int existing, int incoming) { return incoming > existing; };
+
+    cache.addIfPreferred(10, preferLarger, "A", 1);
+    cache.addIfPreferred(20, preferLarger, "B", 1);
+    // Lower incoming value is ignored, but A is still touched to MRU.
+    cache.addIfPreferred(5, preferLarger, "A", 1);
+    EXPECT_EQ(cache.find("A", 1), 10);
+
+    // Inserting C should evict B.
+    cache.addIfPreferred(30, preferLarger, "C", 1);
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_EQ(cache.find("B", 1), -1);
+    EXPECT_EQ(cache.find("A", 1), 10);
+    EXPECT_EQ(cache.find("C", 1), 30);
+}
+
+TEST(CacheMapLruTest, ConcurrentReadsAndWritesStayBounded)
+{
+    constexpr size_t                kCap = 16;
+    CacheMap<int, int, std::string> cache(-1, kCap);
+
+    std::vector<std::thread> threads;
+    for(int t = 0; t < 4; ++t)
+    {
+        threads.emplace_back([&, t] {
+            for(int i = 0; i < 500; ++i)
+            {
+                std::string key = "k_" + std::to_string((t * 17 + i) % 64);
+                cache.add(i, key, 1);
+                (void)cache.find(key, 1);
+            }
+        });
+    }
+    for(auto& th : threads)
+        th.join();
+
+    EXPECT_LE(cache.size(), kCap);
+}
+
+TEST(CachingLibraryTest, BoundedCacheEvictsLeastRecentlyUsedProblem)
+{
+    auto sub     = std::make_shared<CountingSubLibrary>();
+    auto caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub, /*maxCacheEntries=*/2);
+
+    const AMDGPU device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+
+    auto p1 = problemWithSmCountTarget(1);
+    auto p2 = problemWithSmCountTarget(2);
+    auto p3 = problemWithSmCountTarget(3);
+
+    auto s1 = caching->findBestSolution(p1, device);
+    auto s2 = caching->findBestSolution(p2, device);
+    EXPECT_EQ(sub->callCount.load(), 2);
+
+    // Touch p1 so p2 becomes least recently used.
+    EXPECT_EQ(caching->findBestSolution(p1, device), s1);
+    EXPECT_EQ(sub->callCount.load(), 2);
+
+    // Adding p3 evicts p2; p1 remains cached.
+    auto s3 = caching->findBestSolution(p3, device);
+    EXPECT_EQ(sub->callCount.load(), 3);
+    EXPECT_NE(s3, nullptr);
+    EXPECT_NE(caching->findSolutionInCache(p1, device), nullptr);
+    EXPECT_EQ(caching->findSolutionInCache(p2, device), nullptr);
+    EXPECT_NE(caching->findSolutionInCache(p3, device), nullptr);
+
+    // Re-querying evicted p2 hits the sub-library again.
+    auto s2Again = caching->findBestSolution(p2, device);
+    EXPECT_EQ(sub->callCount.load(), 4);
+    EXPECT_NE(s2Again->solutionName, s2->solutionName);
+}
