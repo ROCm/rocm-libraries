@@ -1367,24 +1367,24 @@ rocblas_status gebal_multiblock(rocblas_handle handle,
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);
     const I bc = batch_count;
-    const I bcb = (bc - 1) / BS1 + 1;
+    const I bcb = ceildiv(bc, BS1);
     gebal_mb_state<S, I> st(ws, n, bc);
 
     ROCSOLVER_LAUNCH_KERNEL((gebal_mb_init_kernel<S, I>), dim3(bcb), dim3(BS1), 0, stream, n, bc, ws);
     if(job != rocsolver_balance_scale)
     {
-        ROCSOLVER_LAUNCH_KERNEL((gebal_mb_rowcnt_kernel<BS, T, I, S>), dim3((n - 1) / 64 + 1, bc),
+        ROCSOLVER_LAUNCH_KERNEL((gebal_mb_rowcnt_kernel<BS, T, I, S>), dim3(ceildiv(n, 64), bc),
                                 dim3(BS), 0, stream, n, A, shiftA, lda, strideA, bc, ws);
         ROCSOLVER_LAUNCH_KERNEL((gebal_mb_search_kernel<BS, T>), dim3(bc), dim3(BS), 0, stream,
                                 true, n, A, shiftA, lda, strideA, scale, strideS, bc, ws);
         const I nwaves = BS / 64;
         ROCSOLVER_LAUNCH_KERNEL((gebal_mb_colcnt_kernel<BS, T, I, S>),
-                                dim3(std::min((n - 1) / nwaves + 1, I(4096)), bc), dim3(BS), 0,
+                                dim3(std::min(ceildiv(n, nwaves), I(4096)), bc), dim3(BS), 0,
                                 stream, n, A, shiftA, lda, strideA, bc, ws);
         ROCSOLVER_LAUNCH_KERNEL((gebal_mb_search_kernel<BS, T>), dim3(bc), dim3(BS), 0, stream,
                                 false, n, A, shiftA, lda, strideA, scale, strideS, bc, ws);
     }
-    ROCSOLVER_LAUNCH_KERNEL((gebal_mb_scale_init_kernel<T, I>), dim3((n - 1) / BS1 + 1, bc),
+    ROCSOLVER_LAUNCH_KERNEL((gebal_mb_scale_init_kernel<T, I>), dim3(ceildiv(n, BS1), bc),
                             dim3(BS1), 0, stream, n, scale, strideS, bc, ws);
 
     if(job != rocsolver_balance_permute)

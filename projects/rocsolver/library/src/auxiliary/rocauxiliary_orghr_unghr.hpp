@@ -226,7 +226,7 @@ rocblas_status rocsolver_orghr_unghr_template(rocblas_handle handle,
     // active columns ilo-1..ihi-1 (0-indexed): shift the nh Householder vectors one column
     // to the right in place, and set the first column and row of A[ilo-1:ihi-1, ilo-1:ihi-1]
     // to e0 and the rest of the columns to zero
-    rocblas_int blocks = (n - 1) / ORGHR_SHIFT_THREADS + 1;
+    rocblas_int blocks = ceildiv(n, ORGHR_SHIFT_THREADS);
     ROCSOLVER_LAUNCH_KERNEL(orghr_shift_right<T>, dim3(blocks, 1, batch_count),
                             dim3(ORGHR_SHIFT_THREADS), 0, stream, n, ilo, ihi, A, shiftA, lda,
                             strideA);

@@ -194,10 +194,10 @@ rocblas_status trevc3_norms(rocblas_handle handle,
 {
     constexpr int BS = 256;
     HIP_CHECK(hipMemsetAsync(tmax_s, 0, sizeof(S) * batch_count, stream));
-    const I ncb = std::min((n - 1) / (BS / 64) + 1, I(4096));
+    const I ncb = std::min(ceildiv(n, BS / 64), I(4096));
     ROCSOLVER_LAUNCH_KERNEL((trevc3_colsums_kernel<BS, T>), dim3(ncb, batch_count), dim3(BS), 0,
                             stream, n, A, shiftT, ldt, strideT, tmax_s);
-    ROCSOLVER_LAUNCH_KERNEL((trevc3_rowsums_kernel<BS, T>), dim3((n - 1) / 64 + 1, batch_count),
+    ROCSOLVER_LAUNCH_KERNEL((trevc3_rowsums_kernel<BS, T>), dim3(ceildiv(n, 64), batch_count),
                             dim3(BS), 0, stream, n, A, shiftT, ldt, strideT, tmax_s);
     return rocblas_status_success;
 }
@@ -732,7 +732,7 @@ rocblas_status rocsolver_trevc3_template(rocblas_handle handle,
     {
         // blocks of eigenvectors from the last one (the back-transformation of block
         // p0:p1-1 only reads the columns 0:p1-1 of VR)
-        const I nblk = (n - 1) / ncmax + 1;
+        const I nblk = ceildiv(n, ncmax);
         for(I kb = nblk - 1; kb >= 0; kb--)
         {
             const I p0 = kb * ncmax;
@@ -757,9 +757,9 @@ rocblas_status rocsolver_trevc3_template(rocblas_handle handle,
 
                 const I ncols = p1 - std::max(i0, p0);
                 ROCSOLVER_LAUNCH_KERNEL((trevc3_solve_kernel<false, NB, BS, T>),
-                                        dim3((ncols - 1) / BS + 1, batch_count), dim3(BS), 0,
-                                        stream, n, A, shiftT, ldt, strideT, i0, nb, p0, p1, R,
-                                        strideR, X, strideX, tmaxS, info);
+                                        dim3(ceildiv(ncols, BS), batch_count), dim3(BS), 0, stream,
+                                        n, A, shiftT, ldt, strideT, i0, nb, p0, p1, R, strideR, X,
+                                        strideX, tmaxS, info);
             }
 
             // back-transformation and normalization
@@ -806,9 +806,9 @@ rocblas_status rocsolver_trevc3_template(rocblas_handle handle,
 
                 const I ncols = std::min(i1, p1) - p0;
                 ROCSOLVER_LAUNCH_KERNEL((trevc3_solve_kernel<true, NB, BS, T>),
-                                        dim3((ncols - 1) / BS + 1, batch_count), dim3(BS), 0,
-                                        stream, n, A, shiftT, ldt, strideT, i0, nb, p0, p1, R,
-                                        strideR, X, strideX, tmaxS, info);
+                                        dim3(ceildiv(ncols, BS), batch_count), dim3(BS), 0, stream,
+                                        n, A, shiftT, ldt, strideT, i0, nb, p0, p1, R, strideR, X,
+                                        strideX, tmaxS, info);
             }
 
             // back-transformation and normalization

@@ -768,8 +768,8 @@ rocblas_status hseqr_multishift(rocblas_handle handle,
         ROCBLAS_CHECK(rocblasCall_gemm(handle, transA, rocblas_operation_none, m, nn, k, &one, A, 0,
                                        lda, 0, B, 0, ldb, 0, &zero, Ws, 0, ldw, 0, I(1),
                                        (T**)nullptr));
-        const I blocksx = (m - 1) / BS2 + 1;
-        const I blocksy = (nn - 1) / BS2 + 1;
+        const I blocksx = ceildiv(m, BS2);
+        const I blocksy = ceildiv(nn, BS2);
         ROCSOLVER_LAUNCH_KERNEL((copy_mat<T, T*, T*>), dim3(blocksx, blocksy, 1), dim3(BS2, BS2), 0,
                                 gstream, m, nn, Ws, 0, ldw, 0, C, 0, ldc, 0);
         return rocblas_status_success;
@@ -1117,7 +1117,7 @@ rocblas_status hseqr_multishift(rocblas_handle handle,
                 {
                     const I mw = r1 - r0 + 1;
                     ROCSOLVER_LAUNCH_KERNEL(
-                        (hseqr_copy_band_kernel<T>), dim3((mw - 1) / BS2 + 1, (mw - 1) / BS2 + 1),
+                        (hseqr_copy_band_kernel<T>), dim3(ceildiv(mw, BS2), ceildiv(mw, BS2)),
                         dim3(BS2, BS2), 0, stream, mw, I(3), (const T*)h(r0, r0), ldh, Wwin, ldw);
                 }
                 T* Hc = Wwin - (r0 - 1) - size_t(r0 - 1) * ldw;
@@ -1132,7 +1132,7 @@ rocblas_status hseqr_multishift(rocblas_handle handle,
                 {
                     const I mw = r1 - lo + 1;
                     ROCSOLVER_LAUNCH_KERNEL(
-                        (hseqr_copy_band_kernel<T>), dim3((mw - 1) / BS2 + 1, (mw - 1) / BS2 + 1),
+                        (hseqr_copy_band_kernel<T>), dim3(ceildiv(mw, BS2), ceildiv(mw, BS2)),
                         dim3(BS2, BS2), 0, stream, mw, I(3),
                         (const T*)(Wwin + idx2D(lo - r0, lo - r0, ldw)), ldw, h(lo, lo), ldh);
                 }
@@ -1175,7 +1175,7 @@ rocblas_status hseqr_multishift(rocblas_handle handle,
                     // (rows of U per thread-block, with at most 48 KB of shared memory)
                     constexpr size_t lds_bytes = 49152;
                     const I nr = std::max(I(1), std::min(kdu, I(lds_bytes / (sizeof(T) * kdu))));
-                    const I nblk = (kdu - 1) / nr + 1;
+                    const I nblk = ceildiv(kdu, nr);
                     ROCSOLVER_LAUNCH_KERNEL((laqr5_build_u_kernel<256, T>), dim3(nblk), dim3(256),
                                             sizeof(T) * nr * kdu, side.s1, ktop, kbot, nbmps, incol,
                                             (const T*)Vb, nr, U, ldh);
@@ -1347,7 +1347,7 @@ rocblas_status rocsolver_hseqr_template(rocblas_handle handle,
     // small matrices, and batches of medium-size matrices (see HSEQR_BATCH_NMAX):
     // single-shift QR (ZLAHQR), all the matrices of the batch in parallel (when n == 0 the
     // kernel only sets info = 0)
-    const I batch_min = std::max(I(HSEQR_BATCH_MIN), (n + HSEQR_BATCH_NPER - 1) / HSEQR_BATCH_NPER);
+    const I batch_min = std::max(I(HSEQR_BATCH_MIN), ceildiv(n, HSEQR_BATCH_NPER));
     if(n <= HSEQR_NMIN || (n <= HSEQR_BATCH_NMAX && batch_count >= batch_min))
     {
         I* dilo1 = (n > 0) ? work + LAQR0_STATUS_SIZE : nullptr;
@@ -1433,8 +1433,8 @@ rocblas_status rocsolver_hseqr_template(rocblas_handle handle,
         const I nl = std::max(n, I(HSEQR_NL));
         T* Hl = workT + hseqr_workT_layout(nl).size;
         unsigned* dbar = reinterpret_cast<unsigned*>(work + LAQR0_STATUS_SIZE + batch_count);
-        const I blocks = (nl - 1) / BS1 + 1;
-        const I blocks2 = (nl - 1) / BS2 + 1;
+        const I blocks = ceildiv(nl, BS1);
+        const I blocks2 = ceildiv(nl, BS2);
         for(I b = 0; b < batch_count; b++)
         {
             if(!(hinfo[b] > 0 && hinfo[b] >= hilo1[b]))
@@ -1497,7 +1497,7 @@ rocblas_status rocsolver_hseqr_template(rocblas_handle handle,
     // of the batch at a time (the control flow depends on the data)
     ROCBLAS_CHECK(hseqr_chase_groups<T>(handle, maxgroups));
 
-    const I blocks = (n - 1) / BS1 + 1;
+    const I blocks = ceildiv(n, BS1);
     ROCSOLVER_LAUNCH_KERNEL((hseqr_prepare_kernel<T>), dim3(blocks, batch_count), dim3(BS1), 0,
                             stream, compz, n, ilo, ihi, H, shiftH, ldh, strideH, W, strideW, Z,
                             shiftZ, ldz, strideZ);

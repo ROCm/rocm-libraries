@@ -535,7 +535,7 @@ rocblas_status rocsolver_geev_template(rocblas_handle handle,
     // quick return (no eigenvalues; info = 0)
     if(n == 0)
     {
-        ROCSOLVER_LAUNCH_KERNEL(reset_info, dim3((batch_count - 1) / BS1 + 1), dim3(BS1), 0, stream,
+        ROCSOLVER_LAUNCH_KERNEL(reset_info, dim3(ceildiv(batch_count, BS1)), dim3(BS1), 0, stream,
                                 info, batch_count, 0);
         return rocblas_status_success;
     }
@@ -549,7 +549,7 @@ rocblas_status rocsolver_geev_template(rocblas_handle handle,
     I* ihi = iloihi + batch_count;
     const rocblas_stride strideP = n;
     const rocblas_stride strideS = n;
-    const I blocks = (n - 1) / BS2 + 1;
+    const I blocks = ceildiv(n, BS2);
     const dim3 grid2(blocks, blocks, batch_count);
     const dim3 threads2(BS2, BS2, 1);
 
@@ -754,9 +754,8 @@ rocblas_status rocsolver_geev_template(rocblas_handle handle,
     }
 
     // undo the scaling of the eigenvalues
-    ROCSOLVER_LAUNCH_KERNEL((geev_unscale_kernel<T>), dim3((n - 1) / BS1 + 1, batch_count),
-                            dim3(BS1), 0, stream, n, W, strideW, (const S*)anrmS, (const I*)ilo,
-                            (const I*)info);
+    ROCSOLVER_LAUNCH_KERNEL((geev_unscale_kernel<T>), dim3(ceildiv(n, BS1), batch_count), dim3(BS1),
+                            0, stream, n, W, strideW, (const S*)anrmS, (const I*)ilo, (const I*)info);
 
     return rocblas_status_success;
 }

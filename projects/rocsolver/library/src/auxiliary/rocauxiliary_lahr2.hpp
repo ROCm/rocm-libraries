@@ -537,20 +537,20 @@ rocblas_status rocsolver_lahr2_template(rocblas_handle handle,
             constexpr rocblas_int PART_DIM_X = 64;
             constexpr rocblas_int PART_DIM_Y = 4;
             const rocblas_int n1 = m - j;
-            const rocblas_int rowblocks = (m - 1) / PART_DIM_X + 1;
-            rocblas_int nsplit = (LAHR2_SPLIT_BLOCKS_PER_CU * ncu + rowblocks - 1) / rowblocks;
+            const rocblas_int rowblocks = ceildiv(m, PART_DIM_X);
+            rocblas_int nsplit = ceildiv(LAHR2_SPLIT_BLOCKS_PER_CU * ncu, rowblocks);
             nsplit = std::max(rocblas_int(1), std::min({nsplit, n1, rocblas_int(LAHR2_MAX_SPLIT)}));
-            const rocblas_int chunk = (n1 - 1) / nsplit + 1;
-            nsplit = (n1 - 1) / chunk + 1;
+            const rocblas_int chunk = ceildiv(n1, nsplit);
+            nsplit = ceildiv(n1, chunk);
             const rocblas_stride strideP = rocblas_stride(n) * LAHR2_MAX_SPLIT;
             ROCSOLVER_LAUNCH_KERNEL((lahr2_computeY_part_kernel<PART_DIM_X, PART_DIM_Y, T>),
                                     dim3(rowblocks, nsplit, batch_count),
                                     dim3(PART_DIM_X, PART_DIM_Y), 0, stream, n, k, j, chunk, A,
                                     shiftA, lda, strideA, norms, strideP);
             ROCSOLVER_LAUNCH_KERNEL((lahr2_computeY_sum_kernel<T>),
-                                    dim3((m - 1) / BS1 + 1, 1, batch_count), dim3(BS1), 0, stream,
-                                    n, k, j, nsplit, (const T*)norms, strideP, Y, shiftY, ldy,
-                                    strideY, F, 0, ldf, strideF, tau, strideT);
+                                    dim3(ceildiv(m, BS1), 1, batch_count), dim3(BS1), 0, stream, n,
+                                    k, j, nsplit, (const T*)norms, strideP, Y, shiftY, ldy, strideY,
+                                    F, 0, ldf, strideF, tau, strideT);
         }
         else
         {

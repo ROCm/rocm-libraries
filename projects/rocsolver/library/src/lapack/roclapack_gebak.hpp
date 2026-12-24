@@ -338,8 +338,8 @@ rocblas_status rocsolver_gebak_template(rocblas_handle handle,
     // backward balance
     if(job == rocsolver_balance_scale || job == rocsolver_balance_both)
     {
-        const I blocksx = (n - 1) / BS2 + 1;
-        const I blocksy = (m - 1) / BS2 + 1;
+        const I blocksx = ceildiv(n, BS2);
+        const I blocksy = ceildiv(m, BS2);
         ROCSOLVER_LAUNCH_KERNEL((gebak_scale_kernel<T>), dim3(blocksx, blocksy, batch_count),
                                 dim3(BS2, BS2), 0, stream, side, n, m, ilo, ihi, scale, strideS, V,
                                 shiftV, ldv, strideV, info);
@@ -357,7 +357,7 @@ rocblas_status rocsolver_gebak_template(rocblas_handle handle,
             tx *= 2;
         while(tx * ty < GEBAK_GATHER_THDS && ty < m)
             ty *= 2;
-        const I blocks = (std::min(m, I(GEBAK_GATHER_COLS)) - 1) / ty + 1;
+        const I blocks = ceildiv(std::min(m, I(GEBAK_GATHER_COLS)), ty);
         if(n <= tx * 4)
             ROCSOLVER_LAUNCH_KERNEL((gebak_gather_kernel<4, false, T>), dim3(blocks, batch_count),
                                     dim3(tx, ty), 0, stream, n, m, ilo, ihi, scale, strideS, V,

@@ -742,7 +742,7 @@ inline bool larft_splitk(const rocblas_direct direct,
     const bool use = direct == rocblas_forward_direction && storev == rocblas_column_wise
         && k <= I(LARFT_SPLITK_MAXK) && n - k >= I(LARFT_SPLITK_MIN);
     if(nchunks)
-        *nchunks = use ? (n - k - 1) / I(LARFT_SPLITK_ROWS) + 1 : 0;
+        *nchunks = use ? ceildiv(n - k, I(LARFT_SPLITK_ROWS)) : 0;
     return use;
 }
 
@@ -774,7 +774,7 @@ void rocsolver_larft_getMemorySize(const I n,
     if(n - 1 >= I(LARFT_SPLITK_MIN))
     {
         const size_t ks = std::min(k, I(LARFT_SPLITK_MAXK));
-        const size_t nchunks = (n - 2) / I(LARFT_SPLITK_ROWS) + 1;
+        const size_t nchunks = ceildiv(n - 1, I(LARFT_SPLITK_ROWS));
         *size_work = std::max(*size_work, sizeof(T) * nchunks * ks * ks * batch_count);
     }
 
@@ -889,11 +889,10 @@ rocblas_status rocsolver_larft_template(rocblas_handle handle,
                                          static_cast<uint32_t>(npg)),
                                     dim3(GBS), 0, stream, u2_n, k, V, shiftV + idx2D(u1_n, 0, ldv),
                                     ldv, strideV, work, strideP);
-            ROCSOLVER_LAUNCH_KERNEL((larft_gram_sum<T>),
-                                    dim3(static_cast<uint32_t>((k * k - 1) / 256 + 1),
-                                         static_cast<uint32_t>(batch_count)),
-                                    dim3(256), 0, stream, k, nchunks, (const T*)work, strideP, F,
-                                    ldf, strideF);
+            ROCSOLVER_LAUNCH_KERNEL(
+                (larft_gram_sum<T>),
+                dim3(static_cast<uint32_t>(ceildiv(k * k, 256)), static_cast<uint32_t>(batch_count)),
+                dim3(256), 0, stream, k, nchunks, (const T*)work, strideP, F, ldf, strideF);
         }
         else if(direct == rocblas_forward_direction && storev == rocblas_column_wise)
         {

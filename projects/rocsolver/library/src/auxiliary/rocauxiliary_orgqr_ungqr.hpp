@@ -143,7 +143,7 @@ template <typename T>
 inline T** orgqr_panel_ptrs(T* work, const size_t panel_entries)
 {
     const size_t a = alignof(T*);
-    const size_t bytes = ((panel_entries * sizeof(T) + a - 1) / a) * a;
+    const size_t bytes = roundup(panel_entries * sizeof(T), a);
     return reinterpret_cast<T**>(reinterpret_cast<char*>(work) + bytes);
 }
 
@@ -304,7 +304,7 @@ rocblas_status rocsolver_orgqr_ungqr_template(rocblas_handle handle,
             T* Wb = Abyx_tmptr;
             T* Q1 = Abyx_tmptr + jb * jb;
             T* P = Abyx_tmptr + 2 * jb * jb;
-            const I bx = (jb - 1) / BS2 + 1;
+            const I bx = ceildiv(jb, BS2);
             ROCSOLVER_LAUNCH_KERNEL((orgqr_panel_w<T, I>), dim3(bx, bx, batch_count),
                                     dim3(BS2, BS2), 0, stream, jb, A, shiftA + idx2D(j, j, lda),
                                     lda, strideA, trfact, ldw, strideW, Wb, strideQ);
@@ -323,10 +323,9 @@ rocblas_status rocsolver_orgqr_ungqr_template(rocblas_handle handle,
                                BATCHED ? orgqr_panel_ptrs(Abyx_tmptr, strideQ * batch_count)
                                        : workArr);
             }
-            ROCSOLVER_LAUNCH_KERNEL((orgqr_panel_store<T, I>),
-                                    dim3((mj - 1) / BS2 + 1, bx, batch_count), dim3(BS2, BS2), 0,
-                                    stream, mj, jb, A, shiftA + idx2D(j, j, lda), lda, strideA, Q1,
-                                    P, m, strideQ);
+            ROCSOLVER_LAUNCH_KERNEL(
+                (orgqr_panel_store<T, I>), dim3(ceildiv(mj, BS2), bx, batch_count), dim3(BS2, BS2),
+                0, stream, mj, jb, A, shiftA + idx2D(j, j, lda), lda, strideA, Q1, P, m, strideQ);
         }
 
         j -= jb;
