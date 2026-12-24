@@ -67,12 +67,7 @@ const vector<vector<int>> matrix_size_range = {
     {12, 20, 12},
     {20, 15, 20},
     {35, 35, 50},
-    {60, 300, 64},
-    {1500, 40, 1500},
-    // few rows or few columns
-    {2, 5000, 2},
-    {700, 1, 700},
-    {3000, 3, 3010}};
+    {60, 300, 64}};
 
 const vector<vector<int64_t>> matrix_size_range_64 = {
     // quick return
@@ -87,19 +82,30 @@ const vector<vector<int64_t>> matrix_size_range_64 = {
     {12, 20, 12},
     {20, 15, 20},
     {35, 35, 50},
-    {60, 300, 64},
-    {1500, 40, 1500},
-    // few rows or few columns
-    {2, 5000, 2},
-    {700, 1, 700},
-    {3000, 3, 3010}};
+    {60, 300, 64}};
 
 // for daily_lapack tests
-const vector<vector<int>> large_matrix_size_range
-    = {{192, 192, 192}, {640, 300, 700}, {300, 640, 300}, {1024, 2000, 1024}, {2547, 2547, 2550}};
+const vector<vector<int>> large_matrix_size_range = {{192, 192, 192},
+                                                     {640, 300, 700},
+                                                     {300, 640, 300},
+                                                     {1024, 2000, 1024},
+                                                     {1500, 40, 1500},
+                                                     {2547, 2547, 2550},
+                                                     // few rows or few columns
+                                                     {2, 5000, 2},
+                                                     {700, 1, 700},
+                                                     {3000, 3, 3010}};
 
-const vector<vector<int64_t>> large_matrix_size_range_64
-    = {{192, 192, 192}, {640, 300, 700}, {300, 640, 300}, {1024, 2000, 1024}, {2547, 2547, 2550}};
+const vector<vector<int64_t>> large_matrix_size_range_64 = {{192, 192, 192},
+                                                            {640, 300, 700},
+                                                            {300, 640, 300},
+                                                            {1024, 2000, 1024},
+                                                            {1500, 40, 1500},
+                                                            {2547, 2547, 2550},
+                                                            // few rows or few columns
+                                                            {2, 5000, 2},
+                                                            {700, 1, 700},
+                                                            {3000, 3, 3010}};
 
 // for weekly_lapack tests with more rows or columns than the grids cover (the blocks loop over
 // them), and with enough entries (2^24) for the sum of squares of the 'T' case to overflow in
