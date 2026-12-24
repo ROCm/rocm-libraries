@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""GPU check of the native-NCHW wgrad plans the engine runs (gfx950 only).
+"""GPU check of the native-NCHW wgrad plans the engines run (gfx950, gfx942).
 
 ``tools/nchw_native_harness.py`` proves the engine's C++ plans
 (``ConvNchwNativeWgradGeometry.hpp``) equal to its records step for step. For the
@@ -18,10 +18,13 @@ match a float64 reference. Where a host C++ compiler exists, the C++ half of the
 harness must also give the same record for each case, so the plan checked here is
 the engine's.
 
-Skipped without a gfx950 GPU.
+The device's arch picks the binaries: the labels below are gfx950's, and on a gfx942
+device their gfx942 twins (the same knobs; the plans are arch-independent) run, built
+for gfx942 as its catalog packages them. Skipped without a gfx950 or gfx942 GPU.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,15 +46,18 @@ import nchw_native_harness as harness  # noqa: E402
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
 _SRC = _REPO / "dnn-providers" / "hip-kernel-provider" / "src"
-_ARCH = "gfx950"
+#: The archs whose wgrad engines ship native-NCHW packs.
+_ARCHES = ("gfx950", "gfx942")
 
 conv_aot_common.bind_rocke(_ROCKE)
 
 from rocke.runtime.hip_module import get_device_arch  # noqa: E402
 
 _DEVICE = get_device_arch(0)
+_ARCH = _DEVICE if _DEVICE in _ARCHES else "gfx950"
 pytestmark = pytest.mark.skipif(
-    _DEVICE != _ARCH, reason=f"needs a {_ARCH} GPU (found {_DEVICE or 'none'})"
+    _DEVICE not in _ARCHES,
+    reason=f"needs a {' or '.join(_ARCHES)} GPU (found {_DEVICE or 'none'})",
 )
 
 #: One entry of every shipped pack: its harness label ("<instance_id>@split=<the
@@ -324,21 +330,64 @@ def _cpp_records(cases):
     return [line.split("\t")[2] for line in ran.stdout.splitlines()]
 
 
+def _on_device_arch(label):
+    """``label`` (a gfx950 one) for the device's arch."""
+    return label.replace("-gfx950-", f"-{_ARCH}-")
+
+
+def _refusal(label):
+    """Why the catalog tool refuses ``label`` on its arch, or None."""
+    from builders.common.convolution_nchw_native import nchw_native_label_reason
+
+    return nchw_native_label_reason(label.partition("@split=")[0], _ARCH)
+
+
+#: The tail of an LDS-budget refusal (rocKE's validator, through the catalog tool).
+_LDS_BUDGET = re.compile(r"LDS \d+ B exceeds \d+ B$")
+
+
+def _lds_only_on_gfx950(why):
+    """Whether refusal ``why`` of a case on the device's arch is its LDS budget
+    alone (a gfx950 window past gfx942's 64 KiB), as rocKE's
+    ``_lds_only_on_gfx950`` skips: any other refusal is a regression the test
+    reports, not a skip."""
+    return _ARCH != "gfx950" and bool(_LDS_BUDGET.search(why))
+
+
+class _Refused(str):
+    """A refusal of a case's label that is not its LDS budget: the test fails."""
+
+    def __new__(cls, label, why):
+        return super().__new__(cls, f"{label} refused on {_ARCH}: {why}")
+
+
 @pytest.fixture(scope="module")
 def planned():
-    """{case: (label, problem, record)}, the C++ records checked equal when possible."""
-    out = {}
+    """{case: (label, problem, record)} of the cases whose label packages on the
+    device's arch (else {case: reason}), the C++ records checked equal when
+    possible. A case refused for anything but its LDS budget off gfx950 maps to
+    a :class:`_Refused` its test fails on."""
+    out, refused = {}, {}
     for case, (label, problem) in _CASES.items():
+        label = _on_device_arch(label)
+        why = _refusal(label)
+        if why:
+            refused[case] = why if _lds_only_on_gfx950(why) else _Refused(label, why)
+            continue
         out[case] = (label, problem, _record(label, problem))
     cpp = _cpp_records([(label, problem) for label, problem, _ in out.values()])
     if cpp is not None:
         for (case, (_, _, record)), cpp_record in zip(out.items(), cpp):
             assert cpp_record == record, f"{case}: C++ {cpp_record} != {record}"
-    return out
+    return {**out, **refused}
 
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_the_plan_of_every_pack_computes_dw(case, planned):
+    if isinstance(planned[case], _Refused):
+        pytest.fail(f"{case}: {planned[case]}")
+    if isinstance(planned[case], str):
+        pytest.skip(f"{case} does not package on {_ARCH}: {planned[case]}")
     label, problem, record = planned[case]
     zero, _, zws, steps = _parse(record)
     assert [s[0] for s in steps] == _STEPS[case], record

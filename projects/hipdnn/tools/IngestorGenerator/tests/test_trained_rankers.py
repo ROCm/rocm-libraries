@@ -44,6 +44,7 @@ from catalog_fingerprint import (  # noqa: E402
     kdp_files_fingerprint,
 )
 import codegen_fingerprint  # noqa: E402
+from tests.helpers import is_native_nchw_pack  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -553,6 +554,18 @@ class TestShippedRankers:
 #: PRODUCT_ENGINE, engine_slug, TRAINED_RANKERS and TRAINED_CATALOG_SHA256.
 _GENERATED_SELECTIONS = ["make_gfx942_conv_wgrad_aot_config"]
 
+#: Generated engines whose shipped catalog has grown past the one their ranker was
+#: trained on, keyed by tool: the reason names the pending retrain. The catalog check
+#: is a strict xfail for these, so it turns red again the moment the retrain lands
+#: (drop the entry then) and the ranker is never silently taken as current.
+_PENDING_RETRAIN = {
+    "make_gfx942_conv_wgrad_aot_config": (
+        "the gfx942 wgrad ranker was trained before the native NCHW packs "
+        "(*_nchw_native*.kdp.json) joined the catalog; it is retrained on them, and "
+        "TRAINED_CATALOG_SHA256 re-recorded, in the conv engines staging PR (#17171)"
+    ),
+}
+
 
 @pytest.mark.parametrize("tool_name", _GENERATED_SELECTIONS)
 class TestShippedGeneratedRankers:
@@ -572,10 +585,14 @@ class TestShippedGeneratedRankers:
             f"TRAINED_CATALOG_SHA256 entry in {tool.__name__}."
         )
 
-    def test_trained_on_the_shipped_catalog(self, tool, bundle):
+    def test_trained_on_the_shipped_catalog(self, tool, tool_name, bundle, request):
         kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
         if not kdps:
             pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {bundle}")
+        if tool_name in _PENDING_RETRAIN:
+            request.applymarker(
+                pytest.mark.xfail(strict=True, reason=_PENDING_RETRAIN[tool_name])
+            )
         # The engine's packs are shards of one catalog: the ranker ranks all of them.
         shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
         for arch, trained in tool.TRAINED_CATALOG_SHA256.items():
@@ -584,6 +601,29 @@ class TestShippedGeneratedRankers:
                 f"were trained on catalog {trained}, but its KDPs are now {shipped}: "
                 f"retrain on the new catalog (hipdnn-uhd skill) and record the new "
                 f"fingerprint in {tool.__name__}, or remove the binding."
+            )
+
+    def test_pending_retrain_still_matches_the_rest_of_the_catalog(
+        self, tool, tool_name, bundle
+    ):
+        """While the retrain is pending (strict xfail above), the packs the ranker
+        was trained on must still fingerprint as trained: the xfail covers the
+        native NCHW packs it never saw, not a change to the ones it did."""
+        if tool_name not in _PENDING_RETRAIN:
+            pytest.skip(f"{tool_name} has no pending retrain")
+        kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
+        if not kdps:
+            pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {bundle}")
+        trained_on = [kdp for kdp in kdps if not is_native_nchw_pack(kdp)]
+        assert len(trained_on) < len(kdps), (
+            f"{bundle} ships no native NCHW pack: the retrain is not pending, drop "
+            f"{tool_name} from _PENDING_RETRAIN"
+        )
+        shipped = catalog_fingerprints(json.loads(k.read_text()) for k in trained_on)
+        for arch, trained in tool.TRAINED_CATALOG_SHA256.items():
+            assert shipped == trained, (
+                f"{tool.PRODUCT_ENGINE}'s {arch} packs other than the native NCHW "
+                f"ones are now {shipped}, not the trained {trained}"
             )
 
     def test_the_shipped_ued_binds_the_configured_ids(self, tool, bundle):

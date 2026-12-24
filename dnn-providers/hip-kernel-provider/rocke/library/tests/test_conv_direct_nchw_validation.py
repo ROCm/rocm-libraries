@@ -278,6 +278,12 @@ def test_the_wgrad_launch_guard_accepts_the_implied_sizes():
     assert {k: vals[k] for k in ("dY", "X", "dW", "dY_bytes", "X_bytes", "split")} == (
         dict(dY=1, X=2, dW=3, dY_bytes=dy, X_bytes=x, split=2)
     )
+    # The device's XCD count is the last kernarg before groups (8 by default).
+    assert list(vals)[-1] == "num_xcds" and vals["num_xcds"] == 8
+    assert direct_nchw_wgrad_launch_values(spec, 1, 2, 3, dy, x, 2, 6)["num_xcds"] == 6
+    for bad in (0, -1, True, 6.0):
+        with pytest.raises(ValueError, match="num_xcds"):
+            direct_nchw_wgrad_launch_values(spec, 1, 2, 3, dy, x, 2, bad)
     p = spec.problem
     assert [vals[k] for k in ("N", "C", "K", "H", "W", "Ho", "Wo")] == [
         p.N,
@@ -337,11 +343,13 @@ def test_the_wgrad_launch_guard_bounds_the_i32_tile_partition():
             check_direct_nchw_wgrad_launch(spec, *_wgrad_bytes(spec), split)
 
 
+@pytest.mark.parametrize("xcds", [1, 6, 8])
 @pytest.mark.parametrize("n_blocks", range(1, 130))
-def test_the_xcd_remap_is_a_bijection_on_any_grid(n_blocks):
-    # Every grid size, the 8-XCD tail included (n_blocks % 8 != 0): each
-    # logical tile is visited exactly once.
-    ids = sorted(xcd_remap_host(lin, n_blocks) for lin in range(n_blocks))
+def test_the_xcd_remap_is_a_bijection_on_any_grid(n_blocks, xcds):
+    # Every grid size and XCD count (the num_xcds kernarg: 8 on gfx950 and the
+    # 304-CU gfx942 part, 6 on the 228-CU one), the tail included
+    # (n_blocks % xcds != 0): each logical tile is visited exactly once.
+    ids = sorted(xcd_remap_host(lin, n_blocks, xcds) for lin in range(n_blocks))
     assert ids == list(range(n_blocks))
 
 

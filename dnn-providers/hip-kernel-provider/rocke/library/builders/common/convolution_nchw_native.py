@@ -4,7 +4,7 @@
 engines.
 
 The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` and
-``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+``hipkernel:Gfx942Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
 This module packages rocKE direct kernels next to those plans by their label:
 the native-NCHW families (the ``direct_nchw_*`` families of
@@ -128,11 +128,6 @@ NATIVE_ALGORITHMS = {
     ),
 }
 
-#: The cache directions whose native families stay gfx950 only (``ARCHES`` names
-#: the archs of the forward and dgrad families; the flex families are gfx950 only
-#: too): ``_NCHW_ARCH_PORTED`` in direct_aot_jobs.py.
-_ARCH_ONLY_DIRECTIONS = ("direct_wgrad",)
-
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
 #: main kernel must have (in another direction: :data:`RECIPE_ALGORITHMS`).
@@ -246,13 +241,10 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         return (
             f"{identity.direction}/{identity.algorithm} is not a packaged native family"
         )
-    if arch != _ARCH and (
-        identity.direction in _ARCH_ONLY_DIRECTIONS
-        or is_flex_algorithm(identity.algorithm)
-    ):
-        # The gfx942 grid ports the native forward and dgrad families only; its
-        # engines decode no wgrad or flex label (ConvWgradAotNative.cpp,
-        # ConvFlexGeometry.hpp are gfx950 only).
+    if arch != _ARCH and is_flex_algorithm(identity.algorithm):
+        # The gfx942 grid ports the native forward, dgrad and wgrad families
+        # (``_NCHW_ARCH_PORTED`` in direct_aot_jobs.py); its engines decode no
+        # flex label (ConvFlexGeometry.hpp is gfx950 only).
         return f"{identity.algorithm} instances are packaged for {_ARCH} only"
     if recipe and is_flex_algorithm(identity.algorithm):
         return "a flex instance runs no recipe"
@@ -548,7 +540,7 @@ def probe_spec(instance_id: str):
     recipe, label = split_recipe(instance_id)
     identity = KernelIdentity.from_label(label)
     if recipe == "stem":
-        return stem_main_spec(identity)[0]
+        return stem_main_spec(identity, identity.arch)[0]
     job = direct_job_for_identity(identity)
     probe = probe_problem(
         DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs

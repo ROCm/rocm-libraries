@@ -3480,9 +3480,11 @@ _NCHW_PATCH_VARIANTS = (
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
 )
-#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward and
-#: dgrad. The wgrad families stay gfx950 only (direct_nchw_wgrad hard-codes
-#: gfx950's 16x16x32 atom; the others are not ported).
+#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward, dgrad
+#: and wgrad. direct_nchw_wgrad has no atom knob: on gfx942 it runs its
+#: 16x16x32 steps as two 16x16x16 MFMAs and reads its X fragments without
+#: the transpose read (conv_direct_nchw_wgrad.K32Mfma); the depthwise wgrad
+#: is VALU and the patch wgrad's 32x32x8 atom is gfx942's too.
 _NCHW_ARCH_PORTED = (
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
@@ -3491,6 +3493,9 @@ _NCHW_ARCH_PORTED = (
     DIRECT_NCHW_DW_DGRAD,
     DIRECT_NCHW_PATCH_FWD,
     DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_WGRAD,
+    DIRECT_NCHW_DW_WGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
 )
 _PATCH_TILES = (
     dict(tm=2, tn=2, waves_m=2, waves_n=2),
@@ -7494,10 +7499,9 @@ def _knob_grid_base(
             )
     elif variant_layout(variant) == "NCHW" and arch != "gfx950":
         # The native-NCHW grids are tuned on gfx950. An arch of
-        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad grid with
-        # its MFMA atoms and persistent-grid size (nchw_arch_knobs); the
-        # validator drops what does not fit there (LDS, missing atoms). The
-        # wgrad families stay gfx950 only.
+        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad / wgrad
+        # grid with its MFMA atoms and persistent-grid size (nchw_arch_knobs);
+        # the validator drops what does not fit there (LDS, missing atoms).
         from kernels.common.conv_direct_nchw_common import (
             NCHW_ARCH_ATOMS,
             nchw_arch_knobs,
@@ -8770,6 +8774,19 @@ def tf32_narrow_reason(variant: str, problem, knobs: dict, arch: str) -> Optiona
     return None
 
 
+def _pp_vmcnt_saturates(spec, arch: str) -> bool:
+    """Whether the cache skips a row-pipelined (``pp``) wgrad spec on ``arch``:
+    its row waits saturate vmcnt (deep ``pp_depth`` on gfx942, whose pp DMAs are
+    four one-dword loads per 16-byte lane), so it would time as an unpipelined
+    kernel. A cache-scope rule, not a kernel limit: the validator still accepts
+    the spec, so a JIT sweep can try it."""
+    if not getattr(spec, "pp", False):
+        return False
+    from kernels.common.conv_direct_nchw_wgrad_pp import pp_vmcnt_saturates
+
+    return pp_vmcnt_saturates(spec, arch)
+
+
 def _caps_jobs(
     arch: str,
     wave_size: int,
@@ -8851,6 +8868,8 @@ def _caps_jobs(
             if not validate_spec(variant, spec, arch)[0]:
                 continue
         if variant in _HALO_VARIANTS and _nongrouped_spills(spec, arch):
+            continue
+        if variant == DIRECT_NCHW_WGRAD and _pp_vmcnt_saturates(spec, arch):
             continue
         if variant == "direct_depthwise" and _depthwise_stream_spills(spec):
             continue

@@ -3470,10 +3470,61 @@ def test_native_nchw_variants_cache_nothing_off_gfx950_gfx942(arch):
             )
 
 
+def test_native_nchw_wgrad_pp_rows_that_saturate_vmcnt_are_skipped(monkeypatch):
+    # gfx942's pp DMAs are four one-dword loads per 16-byte lane: a deep
+    # pp_depth asks for more loads in flight than its 6-bit vmcnt holds, so
+    # every row wait drains every load. The cache skips such a row there and
+    # keeps it on gfx950 (one 16-byte DMA per lane); the grid's own rows
+    # (pp_depth 2) fit both, so both arches cache the same pp rows.
+    import kernels.conv.direct_aot_jobs as jobs
+    from kernels.common.conv_direct_nchw_wgrad_pp import pp_vmcnt_saturates
+
+    variant = "direct_nchw_wgrad"
+    caps = next(
+        c
+        for c in jobs.DIRECT_NCHW_CAPABILITIES[variant][1]
+        if (c.KH, c.PAD, c.stride, c.kw) == (3, 1, 1, 0) and not (c.cpg or c.kpg)
+    )
+
+    def pp_rows(arch):
+        cell = jobs._caps_jobs(arch, 64, variant, "wgrad", caps, "fp16")[1]
+        rows = [json.loads(job.identity.knobs) for _, job in cell]
+        return sorted(json.dumps(k, sort_keys=True) for k in rows if k.get("pp"))
+
+    shipped = pp_rows("gfx950")
+    assert len(shipped) == 2
+    assert pp_rows("gfx942") == shipped
+
+    # 32 x 32 on one wave: (2 + 3) DMAs per row, four one-dword loads each on
+    # gfx942, so 4 rows (pp_depth 5) in flight are 80 > 63 loads; its LDS fits
+    # both arches, so only the saturation tells the two grids apart.
+    row = dict(
+        pp=True,
+        tile_w=32,
+        tile_h=0,
+        tile_m=32,
+        tile_c=32,
+        waves_m=1,
+        waves_c=1,
+        pp_depth=5,
+        pp_pong=False,
+    )
+    probe = jobs.probe_problem(caps, "fp16", variant, row)
+    spec = jobs.make_spec(variant, probe, row, 64)
+    assert pp_vmcnt_saturates(spec, "gfx942")
+    assert not pp_vmcnt_saturates(spec, "gfx950")
+    assert not pp_vmcnt_saturates(replace(spec, pp_depth=4), "gfx942")
+    monkeypatch.setitem(jobs._NCHW_WGRAD_PP_KNOBS, (3, 3, 1, 1, 1), (row,))
+    deep = json.dumps(row, sort_keys=True)
+    assert deep in pp_rows("gfx950")
+    assert deep not in pp_rows("gfx942")
+
+
 def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
-    # gfx942 caches the forward / dgrad native-NCHW families: the gfx950 grid
-    # with each 16-bit atom at half its reduction depth (no 16x16x32 /
-    # 32x32x16 there) and persistent grids sized for 304 CUs; no wgrad.
+    # gfx942 caches the forward / dgrad / wgrad native-NCHW families: the
+    # gfx950 grid with each 16-bit atom at half its reduction depth (no
+    # 16x16x32 / 32x32x16 there) and persistent grids sized for 304 CUs. The
+    # wgrad families carry no atom knob: their rows are gfx950's.
     from kernels.common.conv_direct_nchw_common import ARCH_XCD_CUS, nchw_arch_knobs
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
 
@@ -3487,6 +3538,9 @@ def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
         "direct_nchw_dw_dgrad",
         "direct_nchw_patch_fwd",
         "direct_nchw_patch_dgrad",
+        "direct_nchw_wgrad",
+        "direct_nchw_dw_wgrad",
+        "direct_nchw_patch_wgrad",
     }
     for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
         for caps in caps_list:

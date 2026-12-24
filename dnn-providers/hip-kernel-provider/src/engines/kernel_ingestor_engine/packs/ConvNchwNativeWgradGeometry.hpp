@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -121,7 +122,7 @@ struct WgradInstance
 enum class WgradKernel
 {
     /// direct_nchw_wgrad_signature: dY, X, dW, then dY_bytes, X_bytes, split, N, C, K,
-    /// H, W, Ho, Wo, nwt_magic, nwt_shift, nht_magic, nht_shift [, groups].
+    /// H, W, Ho, Wo, nwt_magic, nwt_shift, nht_magic, nht_shift, num_xcds [, groups].
     NCHW_WGRAD,
     /// conv_direct_args_signature(direction="wgrad"): A = dY, B = X, D = the fp32 slots,
     /// then A_bytes, B_bytes, D_bytes and the 14 direct-conv extents and strides.
@@ -183,10 +184,17 @@ struct WgradPlan
     std::array<int64_t, 3> graphBytes{};
 };
 
+/// The num_xcds kernarg of an NCHW_WGRAD step in a plan (rocKE's DEFAULT_NUM_XCDS: the 8
+/// XCDs of gfx950 and of the 304-CU gfx942 part). The dispatch replaces it with the
+/// device's XCD count when the device reports one (withDeviceXcds).
+constexpr int64_t DEFAULT_NUM_XCDS = 8;
+/// The index of num_xcds in an NCHW_WGRAD step's args.
+constexpr size_t NCHW_WGRAD_NUM_XCDS_ARG = 14;
+
 /// The kernarg names of each step ABI after its pointers (and the pointer names), in
 /// rocKE's order; the engine declares the signatures from these.
 constexpr std::array<std::string_view, 3> NCHW_WGRAD_POINTER_NAMES{"dY", "X", "dW"};
-constexpr std::array<std::string_view, 14> NCHW_WGRAD_KERNARG_NAMES{"dY_bytes",
+constexpr std::array<std::string_view, 15> NCHW_WGRAD_KERNARG_NAMES{"dY_bytes",
                                                                     "X_bytes",
                                                                     "split",
                                                                     "N",
@@ -199,7 +207,8 @@ constexpr std::array<std::string_view, 14> NCHW_WGRAD_KERNARG_NAMES{"dY_bytes",
                                                                     "nwt_magic",
                                                                     "nwt_shift",
                                                                     "nht_magic",
-                                                                    "nht_shift"};
+                                                                    "nht_shift",
+                                                                    "num_xcds"};
 constexpr std::array<std::string_view, 3> DIRECT_WGRAD_POINTER_NAMES{"A", "B", "D"};
 constexpr std::array<std::string_view, 17> DIRECT_WGRAD_KERNARG_NAMES_NATIVE{"A_bytes",
                                                                              "B_bytes",
@@ -560,7 +569,8 @@ inline std::optional<WgradStep> denseWgradStep(const WgradInstance& s,
                  nwt->multiplier,
                  nwt->shift,
                  nht->multiplier,
-                 nht->shift};
+                 nht->shift,
+                 static_cast<int32_t>(DEFAULT_NUM_XCDS)};
     if(s.grouped)
     {
         step.args.push_back(wgradI32(p.groups));
@@ -703,6 +713,25 @@ inline std::optional<WgradStep> castStep(
 }
 
 } // namespace detail
+
+/// @p plan with the num_xcds kernarg of every NCHW_WGRAD step set to @p xcdCount, the
+/// device's XCD count (DeviceProperties::xcdCount); a count the device did not report
+/// (0) keeps DEFAULT_NUM_XCDS. Any count >= 1 computes the same dW: it only changes which
+/// XCD's L2 a workgroup's tiles share.
+inline void withDeviceXcds(WgradPlan& plan, int xcdCount)
+{
+    if(xcdCount < 1)
+    {
+        return;
+    }
+    for(auto& step : plan.steps)
+    {
+        if(step.kernel == WgradKernel::NCHW_WGRAD)
+        {
+            step.args.at(NCHW_WGRAD_NUM_XCDS_ARG) = static_cast<int32_t>(xcdCount);
+        }
+    }
+}
 
 /// The plan of @p instance on @p p, or nullopt where rocKE refuses the binary (and where
 /// a launch would leave the i32 ABI or the hardware grid).
@@ -972,6 +1001,21 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     plan.steps.push_back(std::move(gather));
     plan.graphBytes = graphBytes;
     return plan;
+}
+
+/// The launches @p plan runs from the kernel's `sources` (make_conv_nchw_native_kdp's
+/// RECIPE_LAUNCHES): none for a single-launch plan.
+inline std::set<std::string> planLaunchNames(const WgradPlan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(!step.launchName.empty())
+        {
+            names.insert(step.launchName);
+        }
+    }
+    return names;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native

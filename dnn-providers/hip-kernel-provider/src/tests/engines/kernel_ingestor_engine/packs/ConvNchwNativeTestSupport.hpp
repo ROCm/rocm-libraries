@@ -48,6 +48,38 @@ inline void expectReachesCodeLoading(
     {
         const std::string message = error.what();
         EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+        EXPECT_EQ(message.find("tensor bindings"), std::string::npos) << message;
+    }
+}
+
+/// Expects @p handler's prepare to refuse @p kernel on @p bound with each of @p uidTokens
+/// (the graph matcher's dY / X / dW uid tokens) in turn bound to another tensor's uid:
+/// the handler launches only the graph matcher's own bindings.
+inline void expectBindingRefusals(
+    const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>& handler,
+    const testing::GraphFixture& fixture,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::set<std::string>& uidTokens)
+{
+    for(const auto& token : uidTokens)
+    {
+        SCOPED_TRACE(token);
+        const auto found = bound.find(token);
+        ASSERT_NE(found, bound.end()) << "the graph matcher binds no " << token;
+        ASSERT_NE(std::get_if<int64_t>(&found->second), nullptr);
+        auto rebound = bound;
+        rebound[token] = std::get<int64_t>(found->second) + 1000;
+        try
+        {
+            handler.prepare(fixture.context(), rebound, kernel);
+            ADD_FAILURE() << "prepare accepted bindings other than the graph matcher's";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_NE(std::string(error.what()).find("tensor bindings"), std::string::npos)
+                << error.what();
+        }
     }
 }
 
