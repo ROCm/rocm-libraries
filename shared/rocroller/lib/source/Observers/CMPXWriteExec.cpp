@@ -12,7 +12,9 @@ namespace rocRoller
         {
             if(trigger(inst))
             {
-                for(auto const& regId : m_context.lock()->getEXEC()->getRegisterIds())
+                // Keep EXEC alive while the generator runs: it holds only `this`.
+                auto exec = m_context.lock()->getEXEC();
+                for(auto const& regId : exec->getRegisterIds())
                 {
                     (*m_hazardMap)[regId].push_back(
                         WaitStateHazardCounter(getMaxNops(inst), writeTrigger()));
