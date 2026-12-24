@@ -1771,6 +1771,23 @@ TEST(SolutionQueries, GroupedHostAndSynchronizerSizes)
     EXPECT_EQ(s.requiredSynchronizerSize(problem, hw), 2u * 2u * 2u * 3u * sizeof(int));
 }
 
+TEST(SolutionQueries, Int32ClampParametersHaveTypedConstantDescriptors)
+{
+    auto problem = makeProblem(16, 16, 64);
+    problem.setBetaType(DT::Int32);
+    problem.setActivationComputeType(DT::Int32);
+    problem.setParams().setActivationEnum(ActivationType::Clamp);
+    for(auto type : {ActivationType::Clamp, ActivationType::All, ActivationType::Hipblaslt_all})
+    {
+        SCOPED_TRACE(ToString(type));
+        problem.setActivationType(type);
+        auto constants = problem.constants();
+        ASSERT_EQ(constants.size(), ContractionProblemGemm::CONST_COUNT);
+        EXPECT_EQ(constants[ContractionProblemGemm::ACTALPHA].dataType, DT::Int32);
+        EXPECT_EQ(constants[ContractionProblemGemm::ACTBETA].dataType, DT::Int32);
+    }
+}
+
 TEST(SolutionQueries, GroupedActivationWorkspaceMatchesSerializedArguments)
 {
     struct Case
