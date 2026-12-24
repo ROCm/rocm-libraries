@@ -21,8 +21,9 @@ the other axis, uses the generic per-K-step images, double-buffered in LDS.
 A pre-shuffled operand fills each K step's slot in 1 KB chunks of paired
 tiles (TileInfo.fp6Paired).
 
-Scheduling: a ring or cacheline-image GR waits for the LRs of what it
-overwrites, through the scheduler's usual dependencies and barriers.
+Scheduling: a slot's GRs that overwrite nothing its own LRs read issue
+between its LRs (LogicalScheduler._markIssueEarly), and the instruction
+scheduler interleaves and spreads them (_interleaveReadsAndLoads).
 
 When both operands are cacheline images or rings, K that is not a whole
 DepthU runs a tail of one to three K steps (build_tailloop_pgr0), which refills ring slots
