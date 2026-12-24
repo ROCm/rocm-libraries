@@ -53,11 +53,12 @@ def ownable(state):
     loop model, as far as its family does not already say.
 
     GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
-    and they order more than one wave. The frame analysis counts only the waves of MIWaveGroup, so
-    the waves LocalSplitU and WaveSplitK add along K would get no cross-wave fence. The ring turns
-    once per trip only with one loop body, which HalfPLR, ExpandPointerSwap,
-    UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or triple, and decoupled PGR,
-    TDMSplit and PrefetchAcrossPersistent rotate their buffers otherwise.
+    and they order more than one wave. The frame analysis counts the waves LocalSplitU adds along K
+    (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count those of
+    WaveSplitK, which stays out. The ring turns once per trip only with one loop body, which
+    HalfPLR, ExpandPointerSwap, UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or
+    triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
+    otherwise.
 
     Three features put LDS accesses or address writes in the region that the recorder does not
     describe. A fused all-to-all kernel passes its election ticket through LDS.
@@ -71,7 +72,7 @@ def ownable(state):
         and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
         and state["PrefetchGlobalRead"] == 2 \
         and state["NumThreads"] > state["WavefrontSize"] \
-        and state["LocalSplitU"] == 1 and not state.get("WaveSplitK") \
+        and not state.get("WaveSplitK") \
         and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
         and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
         and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
