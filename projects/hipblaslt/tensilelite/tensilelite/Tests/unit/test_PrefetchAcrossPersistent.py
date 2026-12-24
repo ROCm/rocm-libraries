@@ -191,6 +191,7 @@ class _SetupNewTilePapTdmWriter:
             kernel={"TDMInst": 3, "TDMPlusLdsBuf": 0},
             waveIdxReleasedAfterStagger=False,
             tdmParityPackedInArgType=False,
+            pglePlacement=None,
         )
         self.do = {"executeToInitEnd": False}
         self.dontAppendCode = False

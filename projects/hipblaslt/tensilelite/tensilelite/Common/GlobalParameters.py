@@ -622,6 +622,7 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGL2": [0]},
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
+    {"PrefetchGL2Entry": [-1]},
     {"ClusterLocalRead": [1]},
     {"PrefetchLocalReadA": [-1]},
     {"PrefetchLocalReadB": [-1]},

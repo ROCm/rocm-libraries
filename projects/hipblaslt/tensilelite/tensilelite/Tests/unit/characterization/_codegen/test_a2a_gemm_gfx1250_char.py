@@ -250,7 +250,8 @@ def _plain_kernels(cluster):
     group[0]["FusedA2A"] = "Disabled"
     group[1]["ForkParameters"] += [{"OptNoLoadLoop": [0]},
                                    {"AssertSummationElementMultiple": [64]},
-                                   {"ExpandPointerSwap": [False]}]
+                                   {"ExpandPointerSwap": [False]},
+                                   {"PrefetchGL2Entry": [0]}]
     for size in group[1]["BenchmarkFinalParameters"][0]["ProblemSizes"]:
         size["Exact"].pop("world", None)
     with tempfile.TemporaryDirectory() as tmp:
@@ -553,7 +554,8 @@ def _gl2_plain_kernels(group):
     size_group = problem[1]
     depth_u = next(f["DepthU"] for f in size_group["ForkParameters"] if "DepthU" in f)
     size_group["ForkParameters"] += [{"OptNoLoadLoop": [0]}, {"AssertSummationElementMultiple": depth_u},
-                                     {"ExpandPointerSwap": [False]}, {"PrefetchGL2SAddr": [True]}]
+                                     {"ExpandPointerSwap": [False]}, {"PrefetchGL2SAddr": [True]},
+                                     {"PrefetchGL2Entry": [0]}]
     for size in size_group["BenchmarkFinalParameters"][0]["ProblemSizes"]:
         size["Exact"].pop("world", None)
     with tempfile.TemporaryDirectory() as tmp:

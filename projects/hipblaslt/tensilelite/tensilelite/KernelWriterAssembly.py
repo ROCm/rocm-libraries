@@ -79,6 +79,7 @@ from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsK
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
+from .Components import GL2EntryPrefetch
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
@@ -4071,6 +4072,39 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(SSetRegIMM32B32(HWRegContainer(reg="26", value=[bitPos, 1]), src=1, comment="Disable WMMA arb stall"))
     return mod
 
+  def gl2EntryPrefetchAtEntry(self, kernel, sgprArgType, sgprTmp) -> Module:
+    """PrefetchGL2Entry right after the cluster_id s_getreg, ahead of the cluster remap, on the raw ArgType, the
+    work-group ids from ttmp, the C VGPRs (GL2EntryPrefetch.numVgprs, K-tile 1 in place),
+    GL2EntryPrefetch.NUM_ENTRY_SGPRS SGPRs from sgprTmp, which hold nothing yet, and the even-aligned SADDR SGPRs
+    (GL2EntryPrefetch.entryPairSgprs). Moves the block after the tile setup when an operand it reads is not preloaded
+    or it does not fit the C VGPRs and the SGPRs."""
+    window = self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum
+    start = self.sgprs["SizesFree"]
+    # The kernels with the block have a batch index: two strides each.
+    operands = [("SizesFree", 2), ("SizesSum", 1), ("AddressA", 2), ("AddressB", 2), ("StridesA", 2), ("StridesB", 2),
+                ("Alpha", self.states.numSgprAlpha)]
+    for tc in GL2EntryPrefetch.scaleTensors(kernel):
+      operands += [("Address%s" % tc, 2), ("Strides%s" % tc, 2)]
+    preloaded = self.states.numSgprPreload > 0 and all(
+      start <= self.sgprs[name] + i < start + window for name, num in operands for i in range(num))
+    pairSgprs = GL2EntryPrefetch.entryPairSgprs(kernel)
+    if not (preloaded and self.states.c.numVgprValu >= GL2EntryPrefetch.numVgprs(kernel, inPlaceK1=True)
+            and self.tmpSgprFits(pairSgprs, 2)):
+      self.states.pglePlacement = GL2EntryPrefetch.AFTER_TILE
+      return Module("PrefetchGL2Entry deferred")
+    with self.allocTmpSgpr(pairSgprs, alignment=2, tag="PrefetchGL2Entry SADDR") as pair:
+      return GL2EntryPrefetch.gl2EntryPrefetch(self, kernel, GL2EntryPrefetch.ENTRY, sgprTmp, pair.idx,
+                                               vgprBase=self.states.c.startVgprValu, argTypeRawSgpr=sgprArgType)
+
+  def gl2EntryPrefetch(self, kernel, where) -> Module:
+    """PrefetchGL2Entry after the tile setup (Components/GL2EntryPrefetch.py) on GL2EntryPrefetch.NUM_SGPRS SGPRs, the
+    SADDR pairs first; left out when they do not fit under MaxSgpr."""
+    if not self.tmpSgprFits(GL2EntryPrefetch.NUM_SGPRS, 2):
+      return Module("PrefetchGL2Entry left out: too few SGPRs")
+    with self.allocTmpSgpr(GL2EntryPrefetch.NUM_SGPRS, alignment=2, tag="PrefetchGL2Entry") as tmp:
+      return GL2EntryPrefetch.gl2EntryPrefetch(self, kernel, where, tmp.idx + GL2EntryPrefetch.NUM_ENTRY_PAIR_SGPRS,
+                                               tmp.idx)
+
   def groupedGemmWaveSearchSupported(self, kernel) -> bool:
     """
     The wave search computes tile counts with shifts and replaces the linear
@@ -4835,12 +4869,19 @@ class KernelWriterAssembly(KernelWriter):
           moduleRegInit.add(SLShiftRightB32(dst=sgpr("WorkGroup2"), shiftHex=hex(0x10), src="ttmp7"))
         else:
           module.addComment1("Init workgroup id from ttmp with cluster remap")
-          with self.allocTmpSgpr(5, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
+          # PrefetchGL2Entry at ENTRY borrows the remap's temporaries after cluster_id: one more than the remap takes.
+          pgleAtEntry = self.states.pglePlacement == GL2EntryPrefetch.ENTRY
+          numRemapTmp = 1 + GL2EntryPrefetch.NUM_ENTRY_SGPRS if pgleAtEntry else 5
+          with self.allocTmpSgpr(numRemapTmp, tag="defineAndResources_tmpSgprInfo") as tmpSgprInfo:
             sTmp = tmpSgprInfo.idx
             label_enable_cluster = Label(label="EnableCluster", comment="")
             label_calculate_workgroup_done = Label(label="RemapWorkGroupDone", comment="")
             moduleRegInit.add(SGetRegB32(dst=sgpr(sTmp+0), src=HWRegContainer(reg="HW_REG_IB_STS2", \
                        value=[6, 4]), comment="cluster_id"))
+            # PrefetchGL2Entry right after cluster_id: it derives the remap's ids and borrows its temporaries, which
+            # the remap only writes below.
+            if pgleAtEntry:
+              moduleRegInit.add(self.gl2EntryPrefetchAtEntry(kernel, sgprArgType, sTmp+1))
             moduleRegInit.add(SCmpEQU32(src0=sgpr(sTmp+0), src1=0, comment="cluster_id == 0x0 ?"))
             moduleRegInit.add(SCBranchSCC0(label_enable_cluster.getLabelName()))
             moduleRegInit.add(SMovB32(dst=sgpr("WorkGroup0"), src="ttmp9", comment=""))

@@ -135,6 +135,7 @@ def getRequiredParametersMin() -> set:
         'PrefetchGL2',
         'PrefetchGL2Inc64Bit',
         'PrefetchGL2SAddr',
+        'PrefetchGL2Entry',
         'PreloadKernArgs',
         'ReuseAcrossPersistent',
         'ScheduleIterAlg',
