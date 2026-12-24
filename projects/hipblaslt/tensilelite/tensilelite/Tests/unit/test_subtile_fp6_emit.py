@@ -92,9 +92,10 @@ def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, m
     assert "%s: bytes of a 16-row panel" % other not in src
 
 
-def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assembler):
+def test_pre_shuffled_operand_reads_its_planes(gp_gfx950, gfx950_iim, assembler):
     src = emit(gfx950_iim, assembler, _MT32x32, problem=_STA)
-    assert "A: pre-shuffled operand = 24 * lane" in src
+    assert "A: 16 B plane = 16 * lane" in src
+    assert "A: 8 B plane = 1024 + 8 * lane" in src
     assert "B: canonical operand" in src
     assert "A: canonical operand" not in src
 

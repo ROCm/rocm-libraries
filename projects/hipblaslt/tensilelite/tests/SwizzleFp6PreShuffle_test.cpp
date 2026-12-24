@@ -30,12 +30,13 @@ namespace
     }
 
     // Byte j of the 24-byte group (row, kGroup) of an operand with k K: lane
-    // 16 * (kGroup % 4) + row % 16 of the 1536 B block (panel row / 16, K step kGroup / 4).
+    // 16 * (kGroup % 4) + row % 16 of the 1536 B block (panel row / 16, K step kGroup / 4),
+    // bytes 0-15 in the block's 16 B plane and bytes 16-23 in its 8 B plane.
     size_t laneOrderOffset(size_t row, size_t kGroup, size_t j, size_t k)
     {
         const size_t block = (row / 16) * (k / 128) + kGroup / 4;
         const size_t lane  = 16 * (kGroup % 4) + row % 16;
-        return block * 1536 + 24 * lane + j;
+        return block * 1536 + (j < 16 ? 16 * lane + j : 1024 + 8 * lane + j - 16);
     }
 }
 

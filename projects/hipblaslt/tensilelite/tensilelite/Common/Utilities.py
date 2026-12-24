@@ -817,9 +817,10 @@ SWIZZLE_LOAD_BYTES = 16
 # an oversized step would be emitted verbatim rather than rejected.
 SWIZZLE_DTL_OFFSET12_MAX = 4095
 
-# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is the other types'
-# pre-shuffle: for each 16-row panel, its 128-K steps in turn, each
-# SWIZZLE_FP6_BLOCK_BYTES of every MFMA lane's 32 K (24 B) in lane order. Block
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand): for each 16-row panel,
+# its 128-K steps in turn, each SWIZZLE_FP6_BLOCK_BYTES holding every MFMA lane's
+# 32 K (24 B) in two planes: the lanes' first 16 B at 16 * lane, then their last
+# 8 B at 1024 + 8 * lane (lane = 16 * K group + row % 16). Block
 # (panel p, K step s) starts at (p * K / 128 + s) * SWIZZLE_FP6_BLOCK_BYTES, so a
 # panel is 12 * K bytes, which plays the part of a leading dimension.
 SWIZZLE_FP6_BLOCK_K = 128
