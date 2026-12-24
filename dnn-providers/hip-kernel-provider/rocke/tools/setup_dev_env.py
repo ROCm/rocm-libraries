@@ -937,7 +937,8 @@ def venv_group(arch: str, llvm: str) -> str:
 
 def checkout_venv_name(checkout: Path) -> str:
     """Per-checkout venv name: readable directory name plus a path hash."""
-    tag = hashlib.sha1(str(checkout.resolve()).encode()).hexdigest()[:6]
+    path = str(checkout.resolve()).encode()
+    tag = hashlib.sha1(path, usedforsecurity=False).hexdigest()[:6]
     return f"{checkout.name}-{tag}"
 
 
