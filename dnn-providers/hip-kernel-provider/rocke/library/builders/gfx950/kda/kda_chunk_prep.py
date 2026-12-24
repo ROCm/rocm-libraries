@@ -31,7 +31,14 @@ from rocke.helpers.compile import compile_kernel  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
-from builders.common.kda_host import ChunkTiles, check_prep, tile_inputs  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    ChunkTiles,
+    check_device_numel,
+    check_tiles,
+    check_i32_index_span,
+    check_prep,
+    tile_inputs,
+)
 from kernels.gfx950.kda_chunkwise import (  # noqa: E402
     KdaChunkPrepSpec,
     KdaTileSpec,
@@ -90,6 +97,48 @@ def run_prep(
     """Launch the prep kernel over device ``q/k/g/beta`` already packed by chunk
     or raw, on ``stream`` (0: the default stream)."""
     num_tiles = q.shape[0] if not spec.raw_inputs else batch * heads * nc
+    # head_v=0: the prep kernel reads no DV-sized buffer (no v pointer; it
+    # writes only C*C and C*DK tiles).
+    if spec.raw_inputs:
+        from kernels.gfx950.kda_chunkwise import g_elem_dtype
+
+        check_i32_index_span(
+            batch=batch,
+            heads=heads,
+            tseq=tseq,
+            nc=nc,
+            chunk=spec.tile.chunk,
+            head_k=spec.head_k,
+            head_v=0,
+            kv_group=spec.kv_group,
+        )
+        hk = heads // spec.kv_group
+        bt = batch * tseq
+        g_elems = bt * heads if spec.gate_kind == "gdn" else bt * heads * spec.head_k
+        dt_elems = heads if spec.gate_kind == "gdn" else heads * spec.head_k
+        check_device_numel(
+            q=(q, bt * hk * spec.head_k, spec.dtype),
+            k=(k, bt * hk * spec.head_k, spec.dtype),
+            g=(g, g_elems, g_elem_dtype(spec)),
+            beta=(beta, bt * heads, "fp32"),
+            a_log=(a_log, heads, "fp32"),
+            dt_bias=(dt_bias, dt_elems, "fp32"),
+        )
+    else:
+        check_i32_index_span(
+            num_tiles=num_tiles,
+            chunk=spec.tile.chunk,
+            head_k=spec.head_k,
+            head_v=0,
+        )
+        tile = num_tiles * spec.tile.chunk
+        check_device_numel(
+            q=(q, tile * spec.head_k, spec.dtype),
+            k=(k, tile * spec.head_k, spec.dtype),
+            g=(g, tile * spec.head_k, "fp32"),
+            beta=(beta, tile, "fp32"),
+        )
+    check_tiles(ws, num_tiles, spec.tile.chunk, spec.head_k)
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_prep_grid(spec, num_tiles),

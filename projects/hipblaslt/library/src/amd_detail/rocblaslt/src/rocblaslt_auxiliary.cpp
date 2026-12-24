@@ -3516,6 +3516,8 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+            return gate;
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3555,12 +3557,21 @@ rocblaslt_status
                                         rocblaslt_matmul_heuristic_result heuristicResultsArray[],
                                         int*                              returnAlgoCount)
 {
-    // Check if handle is valid
-    if(handle == nullptr || matmul_desc == nullptr || pref == nullptr || matA == nullptr
-       || matB == nullptr || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr)
+    // Only a NULL handle means the library is not initialized; any other NULL is an invalid
+    // value. Neither failure writes the caller's count. The search zeroes
+    // heuristicResultsArray before writing it, so it may be NULL only when nothing is
+    // requested.
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid handle pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    if(matmul_desc == nullptr || pref == nullptr || matA == nullptr || matB == nullptr
+       || matC == nullptr || matD == nullptr || returnAlgoCount == nullptr
+       || (heuristicResultsArray == nullptr && requestedAlgoCount >= 1))
     {
         log_error(__func__, "invalid pointer");
-        return rocblaslt_status_invalid_handle;
+        return rocblaslt_status_invalid_pointer;
     }
     *returnAlgoCount = 0;
 
@@ -3587,6 +3598,7 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
@@ -3637,6 +3649,13 @@ rocblaslt_status
         }
         auto prob = construct_rocblaslt_problem(
             handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
+
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+        {
+            if(dummy_bias_address)
+                matmul_desc->bias = nullptr;
+            return gate;
+        }
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.

@@ -43,6 +43,8 @@ To apply labels:
     -d '{"labels": ["bug", "needs-review"]}'
 """
 
+import base64
+import binascii
 import io
 import json
 import logging
@@ -200,6 +202,159 @@ class GitHubCLIClient:
                             f"Max retries reached for method {method} at {url}. Giving up."
                         )
                         return {}
+
+    def _request_json_strict(
+        self,
+        method: str,
+        url: str,
+        payload: Optional[dict] = None,
+        *,
+        error_msg: str,
+        allow_not_found: bool = False,
+        retries: int = 3,
+    ) -> Optional[dict]:
+        """Return JSON or raise after bounded retries; optionally accept a 404."""
+        for attempt in range(retries):
+            try:
+                response = self.session.request(method, url, json=payload, timeout=10)
+            except requests.RequestException as error:
+                if attempt == retries - 1:
+                    raise RuntimeError(error_msg) from error
+                time.sleep(2**attempt)
+                continue
+            if response.status_code == 404 and allow_not_found:
+                return None
+            if response.ok:
+                if response.status_code == 204 or not response.text.strip():
+                    return {}
+                return response.json()
+            if response.status_code in {403, 429, 500, 502, 503, 504}:
+                if attempt < retries - 1:
+                    time.sleep(2**attempt)
+                    continue
+            detail = response.text.strip()[:500]
+            raise RuntimeError(f"{error_msg}: HTTP {response.status_code} {detail}")
+        raise RuntimeError(error_msg)
+
+    def get_repository_ref(
+        self, repo: str, branch: str, *, allow_missing: bool = False
+    ) -> Optional[str]:
+        """Return a branch head SHA."""
+        encoded = quote(branch, safe="")
+        payload = self._request_json_strict(
+            "GET",
+            f"{self.api_url}/repos/{repo}/git/ref/heads/{encoded}",
+            error_msg=f"Failed to read {repo} branch {branch}",
+            allow_not_found=allow_missing,
+        )
+        return payload["object"]["sha"] if payload else None
+
+    def create_repository_ref(self, repo: str, branch: str, sha: str) -> None:
+        """Create a branch at an existing commit."""
+        self._request_json_strict(
+            "POST",
+            f"{self.api_url}/repos/{repo}/git/refs",
+            {"ref": f"refs/heads/{branch}", "sha": sha},
+            error_msg=f"Failed to create {repo} branch {branch}",
+        )
+
+    def create_git_blob(self, repo: str, content: str) -> str:
+        """Create one UTF-8 Git blob and return its SHA."""
+        payload = self._request_json_strict(
+            "POST",
+            f"{self.api_url}/repos/{repo}/git/blobs",
+            {"content": content, "encoding": "utf-8"},
+            error_msg=f"Failed to create state blob in {repo}",
+        )
+        return payload["sha"]
+
+    def create_git_tree(self, repo: str, path: str, blob_sha: str) -> str:
+        """Create an orphan tree containing one file."""
+        payload = self._request_json_strict(
+            "POST",
+            f"{self.api_url}/repos/{repo}/git/trees",
+            {
+                "tree": [
+                    {
+                        "path": path,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": blob_sha,
+                    }
+                ]
+            },
+            error_msg=f"Failed to create state tree in {repo}",
+        )
+        return payload["sha"]
+
+    def create_git_commit(self, repo: str, message: str, tree_sha: str) -> str:
+        """Create a parentless commit and return its SHA."""
+        payload = self._request_json_strict(
+            "POST",
+            f"{self.api_url}/repos/{repo}/git/commits",
+            {"message": message, "tree": tree_sha, "parents": []},
+            error_msg=f"Failed to create initial state commit in {repo}",
+        )
+        return payload["sha"]
+
+    def get_repository_file(
+        self, repo: str, path: str, ref: str
+    ) -> Optional[tuple[str, str]]:
+        """Return UTF-8 file content and blob SHA, or None when it is absent."""
+        encoded_path = quote(path, safe="/")
+        query = urlencode({"ref": ref})
+        payload = self._request_json_strict(
+            "GET",
+            f"{self.api_url}/repos/{repo}/contents/{encoded_path}?{query}",
+            error_msg=f"Failed to read {path} from {repo}@{ref}",
+            allow_not_found=True,
+        )
+        if payload is None:
+            return None
+        if payload.get("encoding") != "base64" or not payload.get("content"):
+            raise RuntimeError(f"{repo}@{ref}:{path} is not a base64 file")
+        try:
+            encoded_content = "".join(payload["content"].split())
+            content = base64.b64decode(encoded_content, validate=True).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError(f"{repo}@{ref}:{path} is not valid UTF-8") from error
+        return content, payload["sha"]
+
+    def put_repository_file(
+        self,
+        repo: str,
+        path: str,
+        branch: str,
+        content: str,
+        message: str,
+        *,
+        blob_sha: Optional[str] = None,
+    ) -> str:
+        """Create or update one UTF-8 file and return the resulting commit SHA."""
+        encoded_path = quote(path, safe="/")
+        payload = {
+            "message": message,
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            "branch": branch,
+        }
+        if blob_sha:
+            payload["sha"] = blob_sha
+        result = self._request_json_strict(
+            "PUT",
+            f"{self.api_url}/repos/{repo}/contents/{encoded_path}",
+            payload,
+            error_msg=f"Failed to write {path} to {repo}@{branch}",
+        )
+        return result["commit"]["sha"]
+
+    def get_commit_tree_sha(self, repo: str, commit_sha: str) -> str:
+        """Return the root tree SHA for a repository commit."""
+        payload = self._request_json_strict(
+            "GET",
+            f"{self.api_url}/repos/{repo}/git/commits/{commit_sha}",
+            error_msg=f"Failed to read commit {commit_sha} from {repo}",
+        )
+        return payload["tree"]["sha"]
 
     def get_changed_files(self, repo: str, pr: int) -> List[str]:
         """Fetch the changed files in a pull request using GitHub API."""

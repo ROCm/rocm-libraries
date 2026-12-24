@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include <miopen/pooling/solvers.hpp>
+#include "launchNd.hpp"
+#include <miopen/generic_search.hpp>
 
 #include <miopen/pooling/invoke_params.hpp>
 #include <miopen/datatype.hpp>
@@ -87,53 +89,48 @@ bool PoolingForwardNd::IsApplicable(const ExecutionContext& context,
 {
     static const auto strict = TensorDescriptor::LayoutValidationMode::StrictDecreasingStrides;
 
-    return problem.GetDirection() == miopen::pooling::Direction::Forward                      //
-           && problem.GetXDesc().GetNumDims() == 5                                            //
-           && problem.GetXDesc().IsPossibleLayout4D5D("NCDHW", strict)                        //
-           && problem.GetYDesc().IsPossibleLayout4D5D("NCDHW", strict)                        //
-           && problem.GetXDesc().GetType() == problem.GetYDesc().GetType()                    //
-           && (problem.GetXDesc().GetType() == miopenFloat                                    //
-               || problem.GetXDesc().GetType() == miopenHalf                                  //
-               || problem.GetXDesc().GetType() == miopenBFloat16)                             //
-           && (problem.GetPooling().GetMode() == miopenPoolingMax                             //
-               || problem.GetPooling().GetMode() == miopenPoolingAverage                      //
-               || problem.GetPooling().GetMode() == miopenPoolingAverageInclusive)            //
-           && sizeof_private_memory(problem) <= TargetProperties::GetMaxWaveScratchSize()     //
-                                                    / context.GetStream().GetWavefrontWidth() //
+    return problem.GetDirection() == miopen::pooling::Direction::Forward           //
+           && problem.GetXDesc().GetNumDims() == 5                                 //
+           && problem.GetXDesc().IsPossibleLayout4D5D("NCDHW", strict)             //
+           && problem.GetYDesc().IsPossibleLayout4D5D("NCDHW", strict)             //
+           && problem.GetXDesc().GetType() == problem.GetYDesc().GetType()         //
+           && (problem.GetXDesc().GetType() == miopenFloat                         //
+               || problem.GetXDesc().GetType() == miopenHalf                       //
+               || problem.GetXDesc().GetType() == miopenBFloat16)                  //
+           && (problem.GetPooling().GetMode() == miopenPoolingMax                  //
+               || problem.GetPooling().GetMode() == miopenPoolingAverage           //
+               || problem.GetPooling().GetMode() == miopenPoolingAverageInclusive) //
+           && problem.GetPooling().lens.size() == 3 && problem.GetPooling().strides.size() == 3 &&
+           sizeof_private_memory(problem) <= TargetProperties::GetMaxWaveScratchSize()     //
+                                                 / context.GetStream().GetWavefrontWidth() //
            /// \todo This solver does not support workspace index mask mode yet.
            &&
            !(problem.GetPooling().GetMode() == miopenPoolingMax                                 //
              && problem.GetPooling().GetWorkspaceIndexMode() == miopenPoolingWorkspaceIndexMask //
-             && problem.SaveIndex() == true);
+             && problem.SaveIndex() == true) &&
+           FindPoolingNdConfig<PerformanceConfigPoolingNdForward>(context, problem).has_value();
 }
 
 ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
                                            const miopen::pooling::ProblemDescription& problem,
                                            const PerformanceConfigPoolingNdForward& config) const
 {
+    const auto launch = GetPoolingNdLaunch(problem, config);
+    if(!launch)
+        return ConvSolution{miopenStatusNotImplemented};
+
     auto result = ConvSolution{miopenStatusSuccess};
 
-    const int batch = problem.GetXDesc().GetLengths()[0];
-    const int chal  = problem.GetXDesc().GetLengths()[1];
-
     const kernel_params kp(problem);
-
-    const int top_d = *(problem.GetYDesc().GetLengths().rbegin() + 2);
-    const int top_h = *(problem.GetYDesc().GetLengths().rbegin() + 1);
-    const int top_w = *(problem.GetYDesc().GetLengths().rbegin());
 
     const int top_w_per_work = config.pix_w_per_work;
     const int top_h_per_work = config.pix_h_per_work;
     const int top_d_per_work = config.pix_d_per_work;
 
-    const int top_blk_w = std::max((top_w + top_w_per_work - 1) / top_w_per_work, 1);
-    const int top_blk_h = std::max((top_h + top_h_per_work - 1) / top_h_per_work, 1);
-    const int top_blk_d = std::max((top_d + top_d_per_work - 1) / top_d_per_work, 1);
-
-    const int max_activ_workitem = 65536;
-    const int total_work         = batch * chal * top_blk_w * top_blk_h * top_blk_d;
-    const int activ_work         = std::min(total_work, max_activ_workitem);
-
+    constexpr auto max_activ_workitem = static_cast<int>(PoolingNdLaunch::max_activ_workitem);
+    const auto total_work             = launch->total_work;
+    const auto lcl_work               = launch->lcl_work;
+    const auto grp_num                = launch->grp_num;
     {
         auto kernel = KernelInfo{};
 
@@ -145,9 +142,6 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
                                  : ((problem.GetPooling().mode == miopenPoolingAverage)
                                         ? MLO_POOLING_OP_AVE
                                         : MLO_POOLING_OP_AVE_INCLUSIVE);
-
-        const size_t lcl_work = config.local_size;
-        const size_t grp_num  = (activ_work + lcl_work - 1) / lcl_work;
 
         auto build_params = KernelBuildParameters{
             {"MLO_POOLING_OP_ID", static_cast<long long>(pooling_method)},
@@ -186,23 +180,17 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
         result.construction_params.push_back(kernel);
     }
 
-    result.invoker_factory = [=](const std::vector<Kernel>& kernels) {
+    result.invoker_factory = [total_work](const std::vector<Kernel>& kernels) {
         return [=](const Handle& handle_, const AnyInvokeParams& raw_params) {
             decltype(auto) kernel = handle_.Run(kernels.front());
             decltype(auto) params = raw_params.CastTo<miopen::pooling::FwdInvokeParams>();
 
-            const int batch_ = params.xDesc.GetLengths()[0];
-            const int chal_  = params.xDesc.GetLengths()[1];
+            const auto batch_ = params.xDesc.GetLengths()[0];
+            const auto chal_  = params.xDesc.GetLengths()[1];
 
-            const int top_d_ = *(params.yDesc.GetLengths().rbegin() + 2);
-            const int top_h_ = *(params.yDesc.GetLengths().rbegin() + 1);
-            const int top_w_ = *(params.yDesc.GetLengths().rbegin());
-
-            const int top_blk_w_ = std::max((top_w_ + top_w_per_work - 1) / top_w_per_work, 1);
-            const int top_blk_h_ = std::max((top_h_ + top_h_per_work - 1) / top_h_per_work, 1);
-            const int top_blk_d_ = std::max((top_d_ + top_d_per_work - 1) / top_d_per_work, 1);
-
-            const int total_work_ = batch_ * chal_ * top_blk_w_ * top_blk_h_ * top_blk_d_;
+            const auto top_d_ = *(params.yDesc.GetLengths().rbegin() + 2);
+            const auto top_h_ = *(params.yDesc.GetLengths().rbegin() + 1);
+            const auto top_w_ = *(params.yDesc.GetLengths().rbegin());
 
             kernel(params.x,
                    params.y,
@@ -226,7 +214,7 @@ ConvSolution PoolingForwardNd::GetSolution(const ExecutionContext& context,
                    static_cast<unsigned>(params.yDesc.GetStrides()[1]),
                    static_cast<unsigned>(params.yDesc.GetStrides()[2]),
                    static_cast<unsigned>(params.yDesc.GetStrides()[3]),
-                   static_cast<unsigned>(total_work_));
+                   static_cast<unsigned>(total_work));
         };
     };
 
@@ -281,11 +269,19 @@ bool PoolingForwardNd::IsValidPerformanceConfig(
 }
 
 PerformanceConfigPoolingNdForward PoolingForwardNd::GetDefaultPerformanceConfig(
-    const ExecutionContext&, const miopen::pooling::ProblemDescription& problem) const
+    const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem) const
 {
-    PerformanceConfigPoolingNdForward config;
-    config.HeuristicInit(problem);
-    return config;
+    if(const auto config = FindPoolingNdConfig<PerformanceConfigPoolingNdForward>(context, problem))
+        return *config;
+    MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingForwardNd launch configuration");
+}
+
+PerformanceConfigPoolingNdForward
+PoolingForwardNd::Search(const ExecutionContext& context,
+                         const miopen::pooling::ProblemDescription& problem,
+                         const AnyInvokeParams& invoke_context) const
+{
+    return GenericSearch(*this, context, problem, invoke_context);
 }
 
 } // namespace pooling

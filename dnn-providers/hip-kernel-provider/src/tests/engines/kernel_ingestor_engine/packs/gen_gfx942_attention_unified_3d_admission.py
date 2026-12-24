@@ -43,12 +43,26 @@ from dispatch.attention.strided_decode import make_candidate
 
 NUM_CUS = 304
 BATCHES = (1, 3, 64)
-# (Hq, Hkv): GQA ratios 8, 4, 3, 32, 1, 16 and 2. Every ratio the engine ships (1, 2, 4, 8,
-# 16) is sampled, plus 3 (rocKE admits it, v1 refuses it) and 32 (both refuse it).
-HEADS = ((8, 1), (32, 8), (12, 4), (32, 1), (16, 16), (16, 1), (8, 4))
+# (Hq, Hkv): GQA ratios 8, 4, 3, 32, 1, 16, 2, 5, 6, 7 and 9. Every ratio the engine
+# ships (1-8 and 16) is sampled; the non-dividing ones (3, 5, 6, 7) with Hkv > 1 and Hq
+# not a multiple of 16. rocKE admits 9 (standing for 9-15) and D256 at 3, 5, 6 and 7;
+# the engine refuses them. Both refuse 32.
+HEADS = (
+    (8, 1),
+    (32, 8),
+    (12, 4),
+    (32, 1),
+    (16, 16),
+    (16, 1),
+    (8, 4),
+    (10, 2),
+    (12, 2),
+    (28, 4),
+    (18, 2),
+)
 SEQLEN_Q = (1, 2)
 SEQLEN_K = (1, 64, 256, 512, 8192)
-# 192: rocKE admits it, v1 refuses it. 96: both refuse it.
+# 192: rocKE admits it, the engine refuses it. 96: both refuse it.
 HEAD_SIZES = (64, 96, 128, 192, 256)
 DTYPES = ("fp16", "bf16")
 # (C++ mask spelling, rocKE mask type, sliding_window)

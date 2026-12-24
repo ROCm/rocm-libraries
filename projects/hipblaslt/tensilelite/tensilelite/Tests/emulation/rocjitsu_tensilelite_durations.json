@@ -175,7 +175,7 @@
   "test_config[tensilelite/Tests/common/gemm/gfx12/vgpr_pressure.yaml]": 8,
   "test_config[tensilelite/Tests/common/gemm/gfx12/wave_separate_global_read.yaml]": 27,
   "test_config[tensilelite/Tests/common/gemm/gfx12/wave_splitk.yaml]": 41,
-  "test_config[tensilelite/Tests/common/gemm/gfx12/wave_tile_contiguous_a_gfx1250.yaml]": 48,
+  "test_config[tensilelite/Tests/common/gemm/gfx12/wave_tile_contiguous_gfx1250.yaml]": 48,
   "test_config[tensilelite/Tests/common/gemm/gfx12/workgroup_advanced.yaml]": 23,
   "test_config[tensilelite/Tests/common/gemm/gfx12/workgroup_mapping.yaml]": 34,
   "test_config[tensilelite/Tests/common/gemm/gfx12/workspace_hints.yaml]": 124,

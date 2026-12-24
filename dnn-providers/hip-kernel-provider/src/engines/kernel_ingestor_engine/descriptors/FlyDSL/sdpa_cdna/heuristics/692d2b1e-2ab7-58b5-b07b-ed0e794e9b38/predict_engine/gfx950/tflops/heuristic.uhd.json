@@ -1,15 +1,23 @@
 {
-  "version": "1.0",
-  "id": "99f042a2-2bf4-4b14-8ad9-56fa0557239d",
-  "name": "hipkernel:flydsl_sdpa_cdna (gfx950, 87 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "de007066-abf3-47a6-9de6-aba901734dec",
+  "name": "hipkernel:flydsl_sdpa_cdna (gfx950, 34 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
+    "$device.memory_clock_rate",
+    "$device.peak_memory_bandwidth",
     "$flydsl_sdpa_cdna.bias.vectorized",
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.dropout_p",
+    "$flydsl_sdpa_cdna.ragged_mul_k",
+    "$flydsl_sdpa_cdna.ragged_mul_o",
+    "$flydsl_sdpa_cdna.ragged_mul_q",
+    "$flydsl_sdpa_cdna.ragged_mul_stats",
+    "$flydsl_sdpa_cdna.ragged_mul_v",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
     "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.stats.packed",
     "$flydsl_sdpa_cdna.v.heads",
@@ -635,7 +643,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_cdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -664,7 +690,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:47dd466bb88d44af",
+  "features_hash": "sha256:17f3c3110145ca54",
   "trained_against": {
     "ued": {
       "id": "692d2b1e-2ab7-58b5-b07b-ed0e794e9b38",
@@ -680,23 +706,26 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/fa64d1eb87c6386c0bee79b8c50ac17006afd3c9ae1f939241b178b0eeab8344",
+    "selector_revision": "generic-untuned-v1/3db401512bdb3788dc059d7c66c19a0ded49cd80e92a40d576e2c825ee8e2d82",
+    "codegen_revision": "generic-codegen-v1/62ee6b6438070fef1c7e29b4cffd7b553e29c4b038394aa2670981a10f11d9ab",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/27f786b1b45061662ab429944c616d12f22aa506de18ac4d99acefd46c1f163b",
+        "to": "generic-untuned-v1/3db401512bdb3788dc059d7c66c19a0ded49cd80e92a40d576e2c825ee8e2d82",
         "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "`rankers` changed",
+            "rule": null,
+            "count": 4
+          }
         ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
+        "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
+        "unproven": [
+          "4 change(s) in 1 group(s) are not covered by a rule of this tool"
         ]
       }
     ]
@@ -707,8 +736,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "562539cedb164615cc55b0bf647281309cef823a65b20e5bffe2d735cc58fd71"
+    "hash": "c3a3a548d56575515322379cc9c7c74dcee401fc6ea327238fdec1af6cb9c971"
   }
 }

@@ -109,6 +109,9 @@ class _Writer:
             self.overflowedResources = 0
             # No fixture builds the three-buffer TDM path; the real method returns {}.
             self.kernel = {}
+            # Nor the GIR frame contract, so the pass plans every tagged access itself.
+            self.useGirFrame = False
+            self.unrollLoopCopies = 1
 
     class _DebugConfig:
         printSolutionRejectionReason = False
@@ -124,6 +127,10 @@ class _Writer:
     def setOverflowedResources(self, kernel, code):
         """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""
         self.states.overflowedResources = code
+
+    def girContractActive(self):
+        """Delegate to KernelWriter.girContractActive."""
+        return KernelWriter.girContractActive(self)
 
 
 def _waveParityKernel(**overrides):

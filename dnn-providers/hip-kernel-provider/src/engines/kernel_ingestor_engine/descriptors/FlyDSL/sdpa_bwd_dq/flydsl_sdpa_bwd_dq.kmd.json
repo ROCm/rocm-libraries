@@ -93,6 +93,11 @@
       "type": "string"
     },
     {
+      "name": "bwd_policy",
+      "type": "int",
+      "default_value": 0
+    },
+    {
       "name": "split_kv",
       "type": "int",
       "default_value": 0

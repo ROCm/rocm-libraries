@@ -158,7 +158,9 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    with `cmake --install <build> --prefix $SCRATCH/RUN/prefix`; list installed core tests with
    `ctest --test-dir $SCRATCH/RUN/prefix/bin/hipdnn -N`.
 5. **Run.** Run CPU-only selections locally. Run a GPU selection only when it is listed under `Approved:` in dispatch-context.md;
-   put every other GPU selection under **Approval requests**.
+   put every other GPU selection under **Approval requests**. Whenever the PR description quotes a literal CLI smoke command and
+   result (exit code, output size, or summary) that can run on the host or within `Approved:`, execute that exact command
+   verbatim and record its exit code and output for `AUTH-f1` reconciliation.
    Loading a HIP or ROCm runtime library on the host to check which libraries it maps (dlopen,
    `/proc/self/maps`, `ldd`) is host work and needs no approval; device enumeration, kernel
    launches and GPU test selections do.

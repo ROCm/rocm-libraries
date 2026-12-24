@@ -1968,6 +1968,10 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestoreMerged,
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredPrepSinkV2HandlerLaunchesWhatThePreparedOneLaunches)
 {
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "prep sink_v2 / dsink_reduce is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.dsink = true;
     c.sinkType = DataType::FLOAT;
@@ -1982,6 +1986,10 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredDkdvSplitQHandlerLaunchesWhatThePreparedOneLaunches)
 {
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_split_q is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.batch = 1;
     c.heads = 8;
@@ -2001,9 +2009,9 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredDqSplitKvHandlerLaunchesWhatThePreparedOneLaunches)
 {
     const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(arch.rfind("gfx950", 0) == 0)
+    if(arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx1250", 0) == 0)
     {
-        GTEST_SKIP() << "dq_split_kv is not used on gfx950";
+        GTEST_SKIP() << "dq_split_kv is not used on " << arch;
     }
     auto c = plainCase();
     c.batch = 1;

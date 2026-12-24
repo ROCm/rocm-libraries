@@ -19,6 +19,7 @@ class GeneratorPackages:
             "tensilelite": python_root,
             "_tensilelite_client_binding": python_root,
             "tensilelite_configure_client": python_root,
+            "tensilelite_verify_stinky_elf_text": python_root,
             "rocisa": native_root,
         }
 

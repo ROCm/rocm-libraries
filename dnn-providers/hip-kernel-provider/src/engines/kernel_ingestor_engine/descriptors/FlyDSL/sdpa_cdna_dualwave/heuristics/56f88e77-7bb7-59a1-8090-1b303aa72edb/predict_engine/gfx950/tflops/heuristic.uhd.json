@@ -1,7 +1,7 @@
 {
-  "version": "1.0",
-  "id": "262eca2c-d6e6-4809-8957-4f6e222d2d14",
-  "name": "hipkernel:flydsl_sdpa_cdna_dualwave (gfx950, 47 contribution(s))",
+  "version": "1.2",
+  "id": "ab6da306-12dc-494a-b102-a06bc4f4ebaa",
+  "name": "hipkernel:flydsl_sdpa_cdna_dualwave (gfx950, 26 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.bias.vectorized",
@@ -9,7 +9,10 @@
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
+    "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.v.heads",
+    "$flydsl_sdpa_cdna.window_lo",
     "$graph.arithmetic_intensity",
     "$graph.flops",
     "$graph.flops_by_type.SdpaAttributes",
@@ -193,6 +196,72 @@
     },
     {
       "value_or_default": [
+        "$graph.nodes[0].sink_token.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.virtual",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
         "$graph.nodes[0].stats.data_type",
         -1
       ]
@@ -274,12 +343,18 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_cdna.sink.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_cdna.stats.uid",
         -1
       ]
     }
   ],
-  "features_hash": "sha256:0b0c1e65be90b421",
+  "features_hash": "sha256:c6a8aaf6f3a89553",
   "trained_against": {
     "ued": {
       "id": "56f88e77-7bb7-59a1-8090-1b303aa72edb",
@@ -296,25 +371,8 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/5dccca3f4726c7f6810d93ed1f0864f8caf494bda44a8930df78ff8adf0062d8",
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "codegen_revision": "generic-codegen-v1/1eb8f1c4f8ad6ee2dbcfcecef70ad786afe67004ea51d0d740fbfc51f272a782",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -324,6 +382,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "7a923e6fdb18000afb173570c020b62b36107c1017c768d56909c4840abf346c"
+    "hash": "2e6e270d31c61dc1731bbc68f379cadc692f11a6ecf1bfda8cfef93de5e649d5"
   }
 }

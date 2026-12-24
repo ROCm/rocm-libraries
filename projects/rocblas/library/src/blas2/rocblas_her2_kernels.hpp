@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,6 +25,7 @@
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_her2.hpp"
 
 template <typename API_INT, typename T>
@@ -43,19 +44,9 @@ __forceinline__ __device__ void rocblas_her2_kernel_calc(bool        is_upper,
     if(i >= area)
         return;
 
-    size_t ri = !is_upper ? area - 1 - i : i;
-
-    // linearized triangle with diagonal to col, row
-    int k  = int(sqrt(8 * ri + 1) - 1) / 2;
-    int ty = k;
-    int tx = ri - k * size_t(k + 1) / 2;
-
-    if(!is_upper)
-    {
-        int maxIdx = n - 1;
-        tx         = maxIdx - tx;
-        ty         = maxIdx - ty;
-    }
+    // linearized triangle with diagonal to row, col
+    int tx, ty;
+    rocblas_packed_triangle_coords(is_upper, int(n), int64_t(i), tx, ty);
 
     if(is_upper ? tx < ty : ty < tx)
     {

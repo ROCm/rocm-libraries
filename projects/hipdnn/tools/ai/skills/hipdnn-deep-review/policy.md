@@ -80,8 +80,10 @@ diff; reformat churn mixed into a functional change.
 - A test the change adds to `quick` that is not a basic (host-only) unit test, or a basic unit test over 2 s, or a change that adds more than
   30 s to `quick`, is `IMPORTANT` whatever its measured time: `quick` is paid for in every run of every tier and holds only ultra-fast
   tests (budget 5 min). A non-unit test (a GPU test, a bundle, a kernel build) holds `Closure: OPEN` until the reviewer moves it or
-  accepts it as `ACCEPTED-RISK`. Thresholds and the other tier rules are in [lanes/test-tiers.md](lanes/test-tiers.md); a timeout
-  overrun stays `BLOCKING` by the rule above.
+  accepts it as `ACCEPTED-RISK`. Exception: an applicability-decline or pure-validation case added to a GPU fixture whose
+  existing cases already run in `quick` (so device/handle init is amortized), that neither compiles nor executes a kernel beyond
+  the decline check, and whose measured runtime is under 50 ms (`QUICK_AMORTIZED_GPU_MAX`) is at most `SUGGESTION`. Thresholds
+  and the other tier rules are in [lanes/test-tiers.md](lanes/test-tiers.md); a timeout overrun stays `BLOCKING` by the rule above.
 - A Windows path over 259 characters that a test or loader passes to a file API is `BLOCKING` when a required set provably fails to
   load, else `IMPORTANT`; a caller that uses a `\\?\` path is exempt.
 - Documentation is prose that no tool, build, install, packaging or CI step reads:

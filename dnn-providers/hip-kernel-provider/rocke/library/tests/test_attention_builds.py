@@ -460,11 +460,22 @@ def _gfx950_dense_prefill_budget_cases() -> list[_BudgetCase]:
 
 def _gfx942_dispatched_dense_budget_cases() -> list[_BudgetCase]:
     """The gfx942 dense prefill specs the dispatch factory ships: D64 / D128 x
-    fp16 / bf16, with and without LSE."""
+    fp16 / bf16 x bf16 / fp8 K/V, with and without LSE.
+
+    The fp8 rows are not a variation on the bf16 ones. The sync-dequant loader
+    holds a whole chunk of each tile live in registers where the bf16 DMA holds
+    none (it moves HBM straight to LDS), so fp8 is the register-pressure
+    direction of this kernel and the one that can start spilling without any
+    of the bf16 rows moving. The fp8 specs also inherit their ``waves_per_eu``
+    from the bf16 row of the same (head_size, dtype) -- see
+    :func:`kernels.gfx942.attention_dense._tuned_waves_per_eu` -- so the budget
+    the compiler is held to under fp8 was picked by a measurement that did not
+    include fp8. These rows are what notices if that inheritance stops fitting.
+    """
     from dispatch.attention import AttentionRequest, attention_tuning_spec
     from kernels.gfx942.attention_dense import build_attention_dense
 
-    def build(head_size, dtype, emit_lse):
+    def build(head_size, dtype, emit_lse, use_fp8):
         request = AttentionRequest(
             batch=1,
             nhead_q=32,
@@ -477,18 +488,22 @@ def _gfx942_dispatched_dense_budget_cases() -> list[_BudgetCase]:
             mask_type=1,
             dtype=dtype,
             emit_lse=emit_lse,
+            use_fp8=use_fp8,
+            # gfx942 decodes FNUZ; the OCP spelling is refused on this arch.
+            fp8_fnuz=use_fp8,
         )
         spec = attention_tuning_spec(request, "gfx942_dense").kernel_spec
+        assert bool(spec.kv_storage_dtype) == use_fp8, spec.kernel_name()
         return build_attention_dense(spec, arch="gfx942")
 
     return [
         _BudgetCase(
-            dict(head_size=head_size, dtype=dtype, emit_lse=emit_lse),
+            dict(head_size=head_size, dtype=dtype, emit_lse=emit_lse, use_fp8=use_fp8),
             "gfx942",
-            lambda args=(head_size, dtype, emit_lse): build(*args),
+            lambda args=(head_size, dtype, emit_lse, use_fp8): build(*args),
         )
-        for head_size, dtype, emit_lse in itertools.product(
-            (64, 128), ("fp16", "bf16"), (False, True)
+        for head_size, dtype, emit_lse, use_fp8 in itertools.product(
+            (64, 128), ("fp16", "bf16"), (False, True), (False, True)
         )
     ]
 
@@ -5600,12 +5615,20 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
             v: self._spec(**self._BASE_KWARGS, **kw, use_sinks=True)
             for v, (kw, _) in self._PERSIST_VARIANTS.items()
         }
+        # fp8 KV appends k_scale/v_scale after scale and retypes the K/V
+        # pointers. Dropping either from the signature mis-binds every kernarg
+        # after it, and the runner packs by that signature, so the damage shows
+        # on GPU only. D64 on the default grid: the fp8 gate refuses the
+        # transposed V path and the persistent grid.
+        fp8_kwargs = dict(self._BASE_KWARGS, head_size=64)
+        fp8 = self._spec(**fp8_kwargs, block_m=128, kv_storage_dtype="fp8e4m3")
 
         for arm, spec in (
             ("runtime-shape", rt),
             *persist.items(),
             ("runtime-shape+sinks", rt_sinks),
             *((f"{v}+sinks", s) for v, s in persist_sinks.items()),
+            ("fp8-kv", fp8),
         ):
             with self.subTest(arm=arm):
                 params = build_attention_dense(spec, arch="gfx942").params

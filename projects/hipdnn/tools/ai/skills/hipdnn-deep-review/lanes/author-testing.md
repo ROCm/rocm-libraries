@@ -7,9 +7,10 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
 ## Method
 
 1. **Claimed.** Extract every claim from the PR description. For a testing claim record command, suite, architecture, OS,
-   configuration and result; flag claims with no command or arch. Confirm a claim from CI or the author's own log; report each
-   claim neither confirms as a finding or as `pending RUN` for `AUTH-f1`; list each confirmed one under **Checked, no finding**
-   with its evidence.
+   configuration and result; flag claims with no command or arch. Whenever the PR description quotes a literal CLI smoke command
+   with an observed exit code or output (such as a file size or summary line), record that exact command and claimed result as
+   `pending RUN` for `AUTH-f1`. Confirm a claim from CI or the author's own log; report each claim neither confirms as a finding
+   or as `pending RUN` for `AUTH-f1`; list each confirmed one under **Checked, no finding** with its evidence.
 2. **Executed in CI.** For every check run at `$HEAD` that executes tests, record suite, arch, OS, and executed and skipped counts:
    `gh api --paginate "repos/<owner>/<repo>/commits/$HEAD/check-runs" --jq '.check_runs[] | [.name,.conclusion,.html_url] | @tsv'`;
    the run id is the `/runs/<id>/` segment of a check's `html_url`. Save each log, never print it:
@@ -62,8 +63,9 @@ serialized data; a log of a freshly built plan credits none ([../policy.md](../p
 
 ## Reconcile with `RUN` (`AUTH-f1`)
 
-Compare each `pending RUN` claim with the matching `RUN` suite row (selected, passed, skipped, failed, engine). Report a claim `RUN`
-contradicts or could not execute. Standing check: every consumer in **Consumers** ([orient.md](orient.md); `CONTEXT.md`) needs an
+Compare each `pending RUN` claim with the matching `RUN` suite row (selected, passed, skipped, failed, engine) and each literal
+CLI smoke command with `RUN`'s verbatim execution result (exit code and output/size). Report any claim `RUN` contradicts or
+could not execute (`process` at `IMPORTANT`). Standing check: every consumer in **Consumers** ([orient.md](orient.md); `CONTEXT.md`) needs an
 executed test, from CI or `RUN`; report each one with none. Credit each flag `RUN` enabled (its `Flag:` lines under **Coverage**) against the
 change's **Options and guards**: a changed file whose flag no run enabled is unexercised, at the tier [../policy.md](../policy.md)
 *Review rules* gives it.

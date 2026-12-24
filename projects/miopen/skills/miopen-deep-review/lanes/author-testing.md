@@ -35,10 +35,26 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      updated architecture.
    - A public API or split change → the ABI gates in `component-ci-miopen.yml` and, when the provider mirror moves, the
      `miopenprovider` TheRock job.
-4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
+4. **Required tier depth.** Decide whether gtest tiers apply and whether standard PR testing is enough. Write one literal line
+   under **Checked, no finding**:
+   `Test-scope: N/A|standard sufficient|run comprehensive before merge|run full before merge|nightly comprehensive acceptable - <reason>`.
+   Use the tests that actually reach the changed behavior, not the diff size:
+   - `N/A`: docs/tooling-only or another change for which gtest tiers do not apply; name the relevant tooling or documentation check.
+   - `standard sufficient`: standard directly exercises every changed path and the remaining matrix is not materially affected.
+   - `run comprehensive before merge`: affected cases first appear in `Comprehensive`, or the change broadly alters shapes, data
+     types, layouts, support, solver selection/defaults, or test filtering that standard samples too narrowly.
+   - `run full before merge`: affected behavior is selected only by `Full`, is exhaustive or release-critical, or tier/category
+     logic could silently drop full-only cases. Do not request full merely because it is the largest tier.
+   - `nightly comprehensive acceptable`: standard directly executes the changed path and comprehensive supplies only low-risk
+     breadth. State the residual risk and that a post-merge nightly cannot gate this PR. Nightly is not a substitute for required
+     pre-merge evidence, and it does not run the full tier.
+   When a pre-merge comprehensive or full run is required, inspect the pinned workflows and TheRock configuration and name a
+   mechanism that really selects that tier (local installed-tree command, PR run, or workflow dispatch); do not assume a
+   `test_filter:` label works. Include affected architectures and a practical runtime/budget assessment.
+5. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
    the PR body's architecture or device coverage section when it has one: report it narrower than step 3. Performance claims
    need the MIOpenDriver command lines, the GPU and the baseline (`projects/miopen/CONTRIBUTING.md`, *Responsibility of the Author*).
-5. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
+6. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
    the `therock-pr-bot` check result and the policy under `tools/libraries_pr_bot/` at `$HEAD`. Give the M-lines in the
    format of [../findings.md](../findings.md) *Lane report* (`M4: ...`, `M5: ...`) and `PR bot: pass|fail|absent <rule>`. With no
    PR, `M4: N/A (no PR)` and `M5: N/A (no PR)`, each noting that it is settled at PR time; the PR bot line is `absent`.
@@ -58,12 +74,14 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 - Checklist items marked passed with no log or CI run: `process` finding (IMPORTANT).
 - Results from a head other than `$HEAD` when the delta touches the tested code: `process` finding (IMPORTANT).
 - Performance claims without method, baseline and hardware: hand to `PERF` (it owns evidence against risk); file here only a claim the PR text states and no log supports.
+- Deferring to nightly when the required tier-depth classification calls for pre-merge comprehensive or full evidence:
+  `process` finding (IMPORTANT), naming the changed behavior that would otherwise merge untested.
 
-Close each gap with the suite, arch and run that covers it. For a family PR CI does not test, that is a `workflow_dispatch` of
-`therock-multi-arch-ci.yml` (inputs `linux_amdgpu_families` and `pr_labels`, e.g. `test:miopen,test_filter:quick`; it runs the `quick` tier, so check the tests
-carry it) or the PR labels `ci:<family>` and `ci:test:<family>`, not a PR rerun. Take supported families from TheRock's
-`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list. Fetch it without cloning
-TheRock (`AUTH` must not clone it):
+Close each gap with the suite, architecture and run that covers it. For a family PR CI does not test, inspect the pinned
+`therock-multi-arch-ci.yml` and TheRock configuration, then name a `workflow_dispatch` or PR-label combination that actually
+selects the required job, family and tier; do not hardcode `test_filter:quick` or assume a tier override works. A PR rerun does
+not add a missing family. Take supported families from TheRock's `build_tools/github_actions/amdgpu_family_matrix.py` at the pin,
+not the workflow's default build list. Fetch it without cloning TheRock (`AUTH` must not clone it):
 
 ```bash
 . ./env.sh

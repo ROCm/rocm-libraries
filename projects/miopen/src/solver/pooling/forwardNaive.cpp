@@ -8,6 +8,12 @@
 #include <miopen/pooling/invoke_params.hpp>
 #include <miopen/pooling/solvers.hpp>
 #include <miopen/solver/implicitgemm_util.hpp>
+#include <miopen/generic_search.hpp>
+#include <miopen/hipoc_kernel.hpp>
+
+#include <cstdint>
+#include <limits>
+#include <optional>
 
 #define WORKAROUND_ISSUE_MIFIN_80 1 // https://github.com/ROCm/MIFin/issues/80
 
@@ -18,14 +24,6 @@ namespace solver {
 namespace pooling {
 
 namespace {
-
-#if !MIOPEN_NDEBUG && !WORKAROUND_ISSUE_MIFIN_80
-template <typename T>
-bool IsPower2(T v)
-{
-    return (v != 0) && ((v & (v - 1)) == 0);
-}
-#endif
 
 #if !WORKAROUND_ISSUE_MIFIN_80
 template <typename T>
@@ -44,9 +42,177 @@ inline uint32_t RoundUpNearestPower2Positive(uint32_t v)
 }
 #endif
 
+struct NaiveLaunch
+{
+    std::size_t g0;
+    std::size_t g1;
+    std::size_t g2;
+    std::size_t w0;
+    std::size_t w1;
+    std::size_t w2;
+};
+
+std::optional<NaiveLaunch>
+GetNaiveLaunch(const ExecutionContext& context,
+               const miopen::pooling::ProblemDescription& problem,
+               [[maybe_unused]] const PerformanceConfigPoolingForwardNaive& config,
+               [[maybe_unused]] bool allow_unit_default)
+{
+    const auto& bot  = problem.GetXDesc();
+    const auto& top  = problem.GetYDesc();
+    const auto ndims = bot.GetNumDims();
+    if((ndims != 4 && ndims != 5) || top.GetNumDims() != ndims)
+        return std::nullopt;
+    const std::size_t spatial_dim = ndims - 2;
+    const auto& pooling           = problem.GetPooling();
+    if(pooling.GetLengths().size() != spatial_dim || pooling.GetStrides().size() != spatial_dim ||
+       pooling.GetPads().size() != spatial_dim)
+        return std::nullopt;
+    for(std::size_t i = 0; i < spatial_dim; ++i)
+    {
+        if(pooling.GetStrides()[i] <= 0)
+            return std::nullopt;
+    }
+
+    const auto& bot_lens    = bot.GetLengths();
+    const auto& top_lens    = top.GetLengths();
+    const auto& bot_strides = bot.GetStrides();
+    const auto& top_strides = top.GetStrides();
+    if(bot_strides.size() != ndims || top_strides.size() != ndims)
+        return std::nullopt;
+
+    constexpr auto max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    constexpr auto max_u32 = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+    for(std::size_t i = 0; i < ndims; ++i)
+    {
+        // MIOpenPoolingForwardNaive.cpp uses unsigned 32-bit N/C grid coords, narrows spatial
+        // lengths to signed int (int_dstart/hend/wend), and multiplies spatial strides in 32-bit
+        // unsigned int before widening to size_t.
+        const std::size_t len_limit = (i < 2) ? max_u32 : max_int;
+        if(bot_lens[i] == 0 || top_lens[i] == 0 || bot_lens[i] > len_limit ||
+           top_lens[i] > len_limit)
+            return std::nullopt;
+        if(i >= 2)
+        {
+            if(bot_strides[i] > max_u32 || top_strides[i] > max_u32)
+                return std::nullopt;
+            if(bot_lens[i] > 1 && bot_strides[i] > max_u32 / (bot_lens[i] - 1))
+                return std::nullopt;
+            if(top_lens[i] > 1 && top_strides[i] > max_u32 / (top_lens[i] - 1))
+                return std::nullopt;
+        }
+    }
+    for(std::size_t s = 0; s < spatial_dim; ++s)
+    {
+        const int filter_len = pooling.GetLengths()[s];
+        if(filter_len < 0)
+            return std::nullopt;
+        const auto filter_stride = static_cast<std::size_t>(pooling.GetStrides()[s]);
+        const auto max_coord     = top_lens[2 + s] - 1;
+        if(max_coord > (max_int - static_cast<std::size_t>(filter_len)) / filter_stride)
+            return std::nullopt;
+    }
+
+    const std::size_t all_n = bot_lens[0];
+    const std::size_t all_c = bot_lens[1];
+    const std::size_t top_d = (ndims == 4) ? 1 : top_lens[2];
+    const std::size_t top_h = (ndims == 4) ? top_lens[2] : top_lens[3];
+    const std::size_t top_w = (ndims == 4) ? top_lens[3] : top_lens[4];
+    if(problem.SaveIndex() && pooling.GetMode() == miopenPoolingMax)
+    {
+        // Mask spatial strides (top_w, top_w * top_h) and spatial mask offsets are 32-bit unsigned.
+        if(top_w > max_u32 / top_h)
+            return std::nullopt;
+        const std::size_t mask_d_stride = top_w * top_h;
+        if(top_d > 1 && mask_d_stride > max_u32 / (top_d - 1))
+            return std::nullopt;
+        if(pooling.GetWorkspaceIndexMode() == miopenPoolingWorkspaceIndexImage)
+        {
+            const std::size_t bot_d = (ndims == 4) ? 1 : bot_lens[2];
+            const std::size_t bot_h = (ndims == 4) ? bot_lens[2] : bot_lens[3];
+            const std::size_t bot_w = (ndims == 4) ? bot_lens[3] : bot_lens[4];
+            if(bot_w > max_u32 / bot_h)
+                return std::nullopt;
+            const std::size_t bot_hw = bot_h * bot_w;
+            if(bot_hw > (max_u32 + 1) / bot_d)
+                return std::nullopt;
+        }
+    }
+    const std::size_t dim2 = (top_d == 1) ? top_h : top_d;
+    std::size_t w0         = 1;
+    std::size_t w1         = 1;
+    std::size_t w2         = 1;
+    std::size_t g0         = 0;
+    std::size_t g1         = 0;
+    std::size_t g2         = 0;
+#if WORKAROUND_ISSUE_MIFIN_80
+    const bool is_unit_default = allow_unit_default && config.local_size0 == 1 &&
+                                 config.local_size1 == 1 && config.local_size2 == 1;
+    if(!is_unit_default && !config.IsValidValue())
+        return std::nullopt;
+    w0 = static_cast<std::size_t>(config.local_size0);
+    w1 = static_cast<std::size_t>(config.local_size1);
+    w2 = static_cast<std::size_t>(config.local_size2);
+
+    const std::size_t groups_x = (all_n - 1) / w0 + 1;
+    const std::size_t groups_y = (all_c - 1) / w1 + 1;
+    const std::size_t groups_z = (dim2 - 1) / w2 + 1;
+    const auto max_yz          = GetMaxWorkgroupsYZ(context.GetStream().GetDeviceName());
+    if(groups_y > max_yz || groups_z > max_yz)
+        return std::nullopt;
+    if(groups_x > max_u32 / w0 || groups_y > max_u32 / w1 || groups_z > max_u32 / w2)
+        return std::nullopt;
+    g0 = groups_x * w0;
+    g1 = groups_y * w1;
+    g2 = groups_z * w2;
+#else
+    constexpr std::size_t max_pow2 = std::size_t{1} << 31;
+    if(all_n > max_pow2 || all_c > max_pow2 || dim2 > max_pow2)
+        return std::nullopt;
+    const auto wavesize = static_cast<std::size_t>(context.GetStream().GetWavefrontWidth());
+    if(wavesize == 0)
+        return std::nullopt;
+    g0             = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_n));
+    g1             = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_c));
+    g2             = RoundUpNearestPower2Positive(static_cast<uint32_t>(dim2));
+    auto work_left = wavesize;
+    w0             = (g0 < work_left) ? g0 : work_left;
+    work_left /= w0;
+    w1 = (g1 < work_left) ? g1 : work_left;
+    work_left /= w1;
+    w2                = (g2 < work_left) ? g2 : work_left;
+    const auto max_yz = GetMaxWorkgroupsYZ(context.GetStream().GetDeviceName());
+    if(g1 / w1 > max_yz || g2 / w2 > max_yz)
+        return std::nullopt;
+#endif
+    return NaiveLaunch{g0, g1, g2, w0, w1, w2};
+}
+
+std::optional<PerformanceConfigPoolingForwardNaive>
+FindNaiveConfig([[maybe_unused]] const ExecutionContext& context,
+                [[maybe_unused]] const miopen::pooling::ProblemDescription& problem)
+{
+#if !MIOPEN_BACKEND_HIP
+    return std::nullopt;
+#else
+    PerformanceConfigPoolingForwardNaive seed;
+    seed.HeuristicInit(problem);
+    if(GetNaiveLaunch(context, problem, seed, true).has_value())
+        return seed;
+
+    PerformanceConfigPoolingForwardNaive config{false};
+    do
+    {
+        if(GetNaiveLaunch(context, problem, config, false).has_value())
+            return config;
+    } while(config.SetNextValue(problem));
+    return std::nullopt;
+#endif
+}
+
 } // namespace
 
-bool PoolingForwardNaive::IsApplicable(const ExecutionContext&,
+bool PoolingForwardNaive::IsApplicable(const ExecutionContext& context,
                                        const miopen::pooling::ProblemDescription& problem) const
 {
     static const auto strict = TensorDescriptor::LayoutValidationMode::StrictDecreasingStrides;
@@ -67,7 +233,8 @@ bool PoolingForwardNaive::IsApplicable(const ExecutionContext&,
                   (problem.GetXDesc().GetNumDims() == 4                            //
                    && problem.GetXDesc().IsPossibleLayout4D5D("NCHW", strict)      //
                    && problem.GetYDesc().IsPossibleLayout4D5D("NCHW", strict))     //
-              );
+                  )                                                                //
+           && FindNaiveConfig(context, problem).has_value();
 }
 
 ConvSolution
@@ -75,8 +242,11 @@ PoolingForwardNaive::GetSolution(const ExecutionContext& context,
                                  const miopen::pooling::ProblemDescription& problem,
                                  const PerformanceConfigPoolingForwardNaive& config) const
 {
-    auto result = ConvSolution{miopenStatusSuccess};
+    const auto launch = GetNaiveLaunch(context, problem, config, true);
+    if(!launch)
+        return ConvSolution{miopenStatusNotImplemented};
 
+    auto result     = ConvSolution{miopenStatusSuccess};
     const auto bot  = problem.GetXDesc();
     const auto top  = problem.GetYDesc();
     const bool is2d = (bot.GetNumDims() == 4);
@@ -170,38 +340,13 @@ PoolingForwardNaive::GetSolution(const ExecutionContext& context,
     /// The workgroup size does not have the restrictions imposed by synchronization between
     /// workitems because the kernel does not require synchronization.
 
-#if !WORKAROUND_ISSUE_MIFIN_80
-    const auto wavesize = static_cast<uint32_t>(context.GetStream().GetWavefrontWidth());
-#if !MIOPEN_NDEBUG
-    assert(IsPower2(wavesize));
-#endif
-#endif
-
     const auto is2d_kernel = (top_d == 1); // For 2D + optimize for 3D where the 1st dim is 1.
-    uint32_t g0, g1, g2, w0, w1, w2;
-#if WORKAROUND_ISSUE_MIFIN_80
-    w0 = static_cast<uint32_t>(config.local_size0);
-    w1 = static_cast<uint32_t>(config.local_size1);
-    w2 = static_cast<uint32_t>(config.local_size2);
-
-    // compute global sizes from local sizes
-    g0 = ((all_n + w0 - 1) / w0) * w0;
-    g1 = ((all_c + w1 - 1) / w1) * w1;
-    g2 = (((is2d_kernel ? top_h : top_d) + w2 - 1) / w2) * w2;
-#else
-    g0 = RoundUpNearestPower2Positive(all_n);
-    g1 = RoundUpNearestPower2Positive(all_c);
-    g2 = RoundUpNearestPower2Positive(is2d_kernel ? top_h : top_d);
-
-    // determine w0, w1, w2 such that w0 * w1 * w2 == wavesize
-    auto work_left = wavesize / 1;
-    w0             = (g0 < work_left) ? g0 : work_left;
-    work_left /= w0;
-    w1 = (g1 < work_left) ? g1 : work_left;
-    work_left /= w1;
-    w2 = (g2 < work_left) ? g2 : work_left;
-#endif
-
+    const auto g0          = launch->g0;
+    const auto g1          = launch->g1;
+    const auto g2          = launch->g2;
+    const auto w0          = launch->w0;
+    const auto w1          = launch->w1;
+    const auto w2          = launch->w2;
     {
         auto kernel = KernelInfo{};
 
@@ -358,7 +503,7 @@ bool PerformanceConfigPoolingForwardNaive::IsValidValue() const
 }
 
 bool PerformanceConfigPoolingForwardNaive::IsValid(
-    const ExecutionContext&,
+    [[maybe_unused]] const ExecutionContext& context,
     [[maybe_unused]] const miopen::pooling::ProblemDescription& problem) const
 {
 #if !MIOPEN_BACKEND_HIP
@@ -368,8 +513,7 @@ bool PerformanceConfigPoolingForwardNaive::IsValid(
     {
     case miopenHalf:
     case miopenFloat:
-    case miopenBFloat16: return IsValidValue();
-
+    case miopenBFloat16: return GetNaiveLaunch(context, problem, *this, false).has_value();
     case miopenDouble:
     case miopenFloat8_fnuz:
     case miopenBFloat8_fnuz:
@@ -397,11 +541,19 @@ bool PoolingForwardNaive::IsValidPerformanceConfig(
 }
 
 PerformanceConfigPoolingForwardNaive PoolingForwardNaive::GetDefaultPerformanceConfig(
-    const ExecutionContext&, const miopen::pooling::ProblemDescription& problem) const
+    const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem) const
 {
-    PerformanceConfigPoolingForwardNaive config;
-    config.HeuristicInit(problem);
-    return config;
+    if(const auto config = FindNaiveConfig(context, problem))
+        return *config;
+    MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingForwardNaive launch configuration");
+}
+
+PerformanceConfigPoolingForwardNaive
+PoolingForwardNaive::Search(const ExecutionContext& context,
+                            const miopen::pooling::ProblemDescription& problem,
+                            const AnyInvokeParams& invoke_context) const
+{
+    return GenericSearch(*this, context, problem, invoke_context);
 }
 
 } // namespace pooling

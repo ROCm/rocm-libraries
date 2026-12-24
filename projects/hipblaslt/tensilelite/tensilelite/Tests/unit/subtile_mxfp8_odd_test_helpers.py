@@ -67,23 +67,25 @@ def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.Common.Types import DebugConfig
     import rocisa
+    from rocisa_test_state import preserve_rocisa_kernel_state
 
     sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
     assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u} PrefetchGlobalRead={PrefetchGlobalRead}"
     assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
-    for kernel in generateKernelObjectsFromSolutions([sol]):
-        ri = rocisa.rocIsa.getInstance()
-        ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
-        ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
-        kernel["BaseName"] = "odd_mxfp8_probe"
-        try:
-            kernel.duplicate = False
-        except Exception:
-            pass
-        kwa = KernelWriterAssembly(assembler, DebugConfig())
-        res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-        assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
-        return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+    with preserve_rocisa_kernel_state():
+        for kernel in generateKernelObjectsFromSolutions([sol]):
+            ri = rocisa.rocIsa.getInstance()
+            ri.init(tuple(kernel["ISA"]), shutil.which(cxx))
+            ri.setKernel(tuple(kernel["ISA"]), kernel["WavefrontSize"])
+            kernel["BaseName"] = "odd_mxfp8_probe"
+            try:
+                kernel.duplicate = False
+            except Exception:
+                pass
+            kwa = KernelWriterAssembly(assembler, DebugConfig())
+            res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
+            assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
+            return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
     pytest.fail("no kernel object generated")
 
 

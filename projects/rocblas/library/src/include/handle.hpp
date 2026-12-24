@@ -43,9 +43,12 @@
 
 // forward declare hipblaslt handle
 typedef void* hipblasLtHandle_t;
+struct rocblas_hipblaslt_plan_cache;
 
 // forcing early cleanup
 extern "C" ROCBLAS_EXPORT void rocblas_shutdown();
+
+ROCBLAS_NO_EXPORT const char* read_env(const char* env_var);
 
 // Round up size to the nearest MIN_CHUNK_SIZE
 constexpr size_t roundup_device_memory_size(size_t size)
@@ -617,6 +620,11 @@ private:
     // hipBLASLt handle is created at handle creation time and remains in effect for the life of the handle.
     std::shared_ptr<hipblasLtHandle_t> hipblasLtHandle;
     int                                hipblasltEnvVar = -1;
+
+    // hipBLASLt objects kept for repeated GEMM problems. hipblaslt_host.cpp defines the type; a
+    // shared_ptr, unlike a unique_ptr, can be destroyed in handle.cpp where the type is incomplete
+    std::shared_ptr<rocblas_hipblaslt_plan_cache> hipblaslt_plan_cache;
+    friend struct rocblas_hipblaslt_plan_cache;
 
     // used in constructor initialization list
     int       getActiveDevice();

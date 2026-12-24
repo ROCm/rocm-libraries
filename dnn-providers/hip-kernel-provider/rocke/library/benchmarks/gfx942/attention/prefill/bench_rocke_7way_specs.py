@@ -430,16 +430,18 @@ def add_module_paths(rocke: Path) -> None:
             sys.path.insert(0, str(p))
 
 
-def fp32_reference(q, k, v, *, scale: float, chunk: int):
+def fp32_reference(q, k, v, *, scale: float, chunk: int, causal_offset: int = 0):
     """Chunked causal GQA SDPA in NumPy FP32 over the exact BF16 inputs.
 
     Batches and KV heads are processed separately. Peak score matrix is
     (Hq/Hkv, chunk, S) so largest shapes do not allocate an S-by-S tensor.
+    ``causal_offset`` shifts the causal diagonal: ``key_index <= query_index + causal_offset``
+    (0 for top-left alignment; ``sk - sq`` for bottom-right alignment).
     """
-    batch, sq, hq, d = q.shape
+    batch, sq, hq, _ = q.shape
     _, sk, hkv, _ = k.shape
     gqa = hq // hkv
-    result = np.empty((batch, sq, hq, d), dtype=np.float32)
+    result = np.empty((batch, sq, hq, v.shape[-1]), dtype=np.float32)
     key_indices = np.arange(sk)[None, :]
     for b in range(batch):
         for h in range(hkv):
@@ -451,8 +453,8 @@ def fp32_reference(q, k, v, *, scale: float, chunk: int):
                 query = q[b, qs:qe, first:last, :].transpose(1, 0, 2)
                 scores = np.matmul(query, kt)
                 scores *= np.float32(scale)
-                # Bottom-left aligned causal mask: key_index <= query_index.
-                masked = key_indices > np.arange(qs, qe)[:, None]
+                # Causal mask: key_index <= query_index + causal_offset.
+                masked = key_indices > (np.arange(qs, qe)[:, None] + causal_offset)
                 np.copyto(scores, -np.inf, where=masked[None, :, :])
                 scores -= np.max(scores, axis=-1, keepdims=True)
                 np.exp(scores, out=scores)

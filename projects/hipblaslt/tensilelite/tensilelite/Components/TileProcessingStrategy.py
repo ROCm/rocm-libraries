@@ -135,7 +135,8 @@ class DataParallel(TileProcessingStrategy):
         so prefetch can also map a reserved tile without consuming it.
         """
         module = Module("DataParallel materializeTile")
-        if kernel["PrefetchGlobalRead"] and not skipLroReset:
+        # deferLdsAddrs rebuilds the local-read offsets from scratch at ShadowInitStart.
+        if kernel["PrefetchGlobalRead"] and not skipLroReset and not writer.states.deferLdsAddrs:
             if kernel["UseSubtileImpl"]:
                 module.add(localReadResetOffsetsSubtile(writer, kernel))
             else:

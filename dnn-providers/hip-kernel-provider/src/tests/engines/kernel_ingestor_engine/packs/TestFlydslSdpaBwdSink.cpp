@@ -563,6 +563,10 @@ void expectMatchesReference(const SinkCase& c, const Staged<T>& staged, const Ou
 template <typename T>
 void expectServed(std::string_view engine, const SinkCase& c)
 {
+    if(c.withDsink && packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "prep sink_v2 / dsink_reduce is not shipped on gfx1250";
+    }
     const auto staged = stageOf<T>(c);
     Outputs<T> out;
     execute<T>(engine, c, staged, out);
@@ -578,6 +582,10 @@ void expectServed(std::string_view engine, const SinkCase& c)
 template <typename T>
 void expectRepeatable(std::string_view engine, const SinkCase& c)
 {
+    if(c.withDsink && packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "prep sink_v2 / dsink_reduce is not shipped on gfx1250";
+    }
     const auto staged = stageOf<T>(c);
     Outputs<T> first;
     Outputs<T> second;

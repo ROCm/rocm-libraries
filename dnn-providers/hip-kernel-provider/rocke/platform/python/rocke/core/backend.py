@@ -359,11 +359,17 @@ def lower_kernel_via_backend(
     llvm_flavor: Optional[str] = None,
     arch: Optional[str] = None,
     python_lower: Callable[..., str],
+    backend: Optional[str] = None,
 ) -> str:
     """Lower a built ``KernelDef`` through the resolved backend.
 
     ``python_lower(kernel, llvm_flavor=, arch=)`` is the native lowerer
     (passed in to avoid an import cycle with ``lower_llvm``).
+
+    ``backend`` is ``"python"``, ``"cpp"`` or ``"both"``; precedence is the
+    explicit argument, then ``ROCKE_BACKEND``, then the package default
+    (``"cpp"``), validated alike by :func:`resolve_backend` (unknown -> BackendError).
+    It is used as given, with no ``ROCKE_BACKEND`` mutation, so it is thread-safe.
 
     Dispatch:
 
@@ -397,7 +403,7 @@ def lower_kernel_via_backend(
 
     arch_domain.mode()
 
-    chosen = resolve_backend()
+    chosen = resolve_backend(backend)
 
     if chosen == BACKEND_PYTHON:
         return python_lower(kernel, llvm_flavor=llvm_flavor, arch=arch)

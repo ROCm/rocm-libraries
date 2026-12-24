@@ -75,7 +75,7 @@ For example, rocPRIM headers install under ``/opt/rocm/include/hipccl/rocprim``,
 A component doesn't install a ``install_prefix/include/component_name`` path of its own.
 That avoids a collision between hipCCL's bundled copy and a separately installed copy of rocPRIM, hipCUB, or rocThrust that uses the same install prefix.
 
-During the deprecation window, ``HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS`` also installs a compatibility symlink at the old flat location for each built component.
+``HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS`` also installs a compatibility symlink at the old flat location for each built component.
 The default is ``ON``.
 Code that uses ``#include <rocprim/...>`` with ``-Iinstall_prefix/include`` keeps working without changes.
 The symlink is a temporary migration aid.

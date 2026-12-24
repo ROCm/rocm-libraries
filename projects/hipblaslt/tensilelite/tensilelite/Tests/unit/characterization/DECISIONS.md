@@ -113,9 +113,11 @@ a class that shadows a same-named submodule attribute, so
 
 ## D12 — TensileBenchmarkCluster: pin the `--results-only` constraint crash rather than asserting clean workflow steps
 
+**Status:** Superseded by D54
+
 **ADR:** [`adr/0001-pin-results-only-boolop-crash.md`](adr/0001-pin-results-only-boolop-crash.md)
 
-**Defect:** [`AIHPBLAS-4298`](https://amd-hub.atlassian.net/browse/AIHPBLAS-4298)
+**Defect:** [`AIHPBLAS-4298`](https://amd.atlassian.net/browse/AIHPBLAS-4298)
 
 **Decision:** Pin the real `AssertionError` that `--results-only` raises today, instead of asserting the intended-but-unreachable clean workflow tuple. Root cause: `ExpressionEvaluator`'s `BoolOp` handler only evaluates the first two operands of an n-ary boolean constraint.
 
@@ -735,3 +737,11 @@ from independent parameter additions merged silently into a broken golden
 
 The three instruction-table snapshots no longer include nine-field layouts.
 YAML layout conversion and validation still use the same base shapes.
+
+## D54 — TensileBenchmarkCluster: `--results-only` n-ary `BoolOp` crash is fixed, D12's pin flipped
+
+**ADR:** [`adr/0043-fix-results-only-boolop-constraint-eval.md`](adr/0043-fix-results-only-boolop-constraint-eval.md), superseding [`adr/0001-pin-results-only-boolop-crash.md`](adr/0001-pin-results-only-boolop-crash.md)
+
+**Defect:** [`AIHPBLAS-4298`](https://amd.atlassian.net/browse/AIHPBLAS-4298)
+
+**Decision:** Fixed `ExpressionEvaluator`'s `BoolOp` handling to consider all operands in order with short-circuiting so `TensileBenchmarkCluster --results-only` constructs with `(False, False, True)`. Replaced `test_results_only_raises_due_to_boolop_bug` with `test_results_only_steps`, plus a companion test confirming all-`False` workflow steps still fail the constraint.

@@ -26,7 +26,7 @@ from rocke.runtime.hip_module import Runtime
 from rocke.runtime.host_buffers import as_u8_buffer, nbytes, require_numpy
 from rocke.runtime.packing import pack_args
 
-from builders.common.kda_host import dense_inputs, initial_state
+from builders.common.kda_host import check_i32_index_span, dense_inputs, initial_state
 
 from .hostpack import (
     PackedFused,
@@ -124,6 +124,20 @@ def run_kda_fused_manifest_problem(
     tol = float(manifest.get("verify_tol", _DEFAULT_TOL))
     signature = list(manifest["args_signature"])
     threads = int(manifest["threads_per_block"])
+    if logical_head_v <= 0 or logical_head_v % head_v:
+        raise ValueError(
+            f"logical head_v ({logical_head_v}) must be a positive multiple of "
+            f"the partition head_v ({head_v})"
+        )
+    # The same guard as PartitionedLaunch, over every partitioned stream
+    # (BH * parts), before the inputs are generated or packed.
+    check_i32_index_span(
+        bh=B * H * (logical_head_v // head_v),
+        tseq=T,
+        chunk=chunk,
+        head_k=head_k,
+        head_v=head_v,
+    )
 
     q, k, v, g, beta = dense_inputs(B, H, T, head_k, logical_head_v, gate_low=gate_low)
     packed: PackedFused = pack_v_partitions(chunk, head_v, q, k, v, g, beta)

@@ -165,8 +165,8 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 |---|---|---|---|
 | `CORR<k>` | [correctness](lanes/correctness.md) | Logic, error paths, ownership, code quality of one partition | Non-documentation file changes |
 | `TESTQ` | [test-quality](lanes/test-quality.md) | Whether each test fails on a plausible bug | Non-documentation file changes |
-| `TESTB` | [test-breadth](lanes/test-breadth.md) | Which changed behaviors have tests at all | Non-documentation file changes |
-| `AUTH` | [author-testing](lanes/author-testing.md) | What the author and CI ran against what the change needs; M4, M5, PR bot. Its claims reconciliation against what `RUN` executed is the follow-up `AUTH-f1` | Always |
+| `TESTB` | [test-breadth](lanes/test-breadth.md) | Which changed behaviors have tests at all, and whether risky or material additions under a `Quick*` prefix belong there | Non-documentation file changes |
+| `AUTH` | [author-testing](lanes/author-testing.md) | What the author and CI ran against what the change needs; whether gtest tiers are N/A, standard is enough, or comprehensive/full must run before merge versus nightly; M4, M5, PR bot. Its claims reconciliation against what `RUN` executed is the follow-up `AUTH-f1` | Always |
 | `BUILD` | [build-packaging](lanes/build-packaging.md) | CMake targets, option defaults and registration, install rules, exported config, dependency manifests, test registration, CI files | `CMakeLists.txt`, `*.cmake`, `*.cmake.in`, any `CMakePresets.json`, `*test_categories*.yaml`, `rbuild.ini`, `Dockerfile*`, `Jenkinsfile`, `.github/` or `version.json` changes |
 | `DEPS` | [dependencies](lanes/dependencies.md) | New dependencies and boundary crossings | CMake, `pyproject.toml`, `requirements*.txt`, `dev-requirements*.txt`, `rbuild.ini`, `.github/` or C/C++/HIP source (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.hip`, `.cu`, `.cuh`) changes |
 | `API` | [public-api](lanes/public-api.md) | Public surfaces, behavior changes in source, docs of new public declarations | A file in the brief's surfaces table, or non-test source under `projects/miopen/` or `dnn-providers/miopen-provider/`, changes |
@@ -366,11 +366,12 @@ Decisions row with an empty Decision cell keeps `Closure: OPEN`; move an answere
 from Open questions into Decisions.
 
 **Local draft (default).** Run `comments.py draft "$EVIDENCE" <N>` for `COMMENTS.md`
-(needs `ID-MAP.md`): an `OPEN` or `UNVERIFIED` `BLOCKING` or `IMPORTANT` finding whose first
-`Where` is `path:line` inside a changed hunk becomes an inline entry, every other one a
-`## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
-`SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
-line. Review and edit the local draft. Re-dispatch `LEAK` for its output sweep
+(needs `ID-MAP.md`). An `OPEN` or `UNVERIFIED` `BLOCKING` or `IMPORTANT` finding whose
+first `Where` is `path:line` inside a changed hunk becomes an inline entry; every other one
+is a `## General` item, and an `UNVERIFIED` one is marked with the verifier's Reason.
+An `OPEN` `SUGGESTION` or `FUTURE WORK` finding is its own grouped General item. Every
+Open questions row is a General `**Decision needed**` item with its options and recommendation.
+Review and edit the local draft. Re-dispatch `LEAK` for its output sweep
 ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the
 user sees the report or draft. Redact each hit it reports in the output and in the published
 `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again.
@@ -387,8 +388,8 @@ After this gate, if the user wants separate curation and fact-checking, hand off
 `<PR URL> findings:ledger:<evidence dir>:<N>`. Pass the same `terms:` file if set and
 optionally `checkout:<dir>` holding the pinned SHAs. If the PR head has moved since this
 round, start a new round before handing it off. Use the latest round number: the sibling
-reads the current ledger with `comments.py universe`, which rejects older rounds.
-It does not use the local `COMMENTS.md` as posting text.
+reads current eligible findings and open questions with `comments.py universe`, which
+rejects older rounds. It does not use the local `COMMENTS.md` as posting text.
 Let the sibling handle presentation and posting instead of posting the local draft.
 The handoff is not approval to post: the user must approve the exact final inline
 bodies and any review body in the sibling workflow. There is no handoff for branch or

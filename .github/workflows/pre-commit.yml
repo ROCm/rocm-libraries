@@ -22,6 +22,7 @@ concurrency:
 jobs:
   pre-commit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       # For PRs, diff against the base branch. For pushes, diff against the
       # commit that existed before the push (github.event.before).
@@ -37,6 +38,7 @@ jobs:
           # the projects touched by the diff instead of the full ~9 GB tree.
           filter: blob:none
           sparse-checkout: .github
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -75,6 +77,40 @@ jobs:
               echo "${project}_changed=false" >> "$GITHUB_OUTPUT"
             fi
           done
+
+      - name: Detect mirror tooling changes
+        id: mirror-changes
+        env:
+          CHANGED_FILES_FILE: ${{ steps.prep.outputs.changed_files_file }}
+        run: |
+          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|mirror_git|mirror_state|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range|reconcile)|repo_config_model|verified_mirror)\.py|scripts/tests/test_(github_cli_client|mirror_state|verified_mirror|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range|reconcile))\.py|workflows/(pre-commit|pr-merge-sync-(patches(-manual)?|reconcile))\.yml)$'
+          if grep -qE "$mirror_pattern" "$CHANGED_FILES_FILE"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            grep_status=$?
+            if [ "$grep_status" -ne 1 ]; then
+              exit "$grep_status"
+            fi
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install mirror tooling test dependencies
+        if: steps.mirror-changes.outputs.changed == 'true'
+        run: python -m pip install -r .github/requirements.txt
+
+      - name: Run mirror tooling tests
+        if: steps.mirror-changes.outputs.changed == 'true'
+        run: |
+          git sparse-checkout add .github/scripts
+          python -m pytest \
+            .github/scripts/tests/test_github_cli_client.py \
+            .github/scripts/tests/test_mirror_state.py \
+            .github/scripts/tests/test_pr_detect_changed_subtrees.py \
+            .github/scripts/tests/test_pr_merge_sync_patches.py \
+            .github/scripts/tests/test_pr_merge_sync_push_range.py \
+            .github/scripts/tests/test_pr_merge_sync_reconcile.py \
+            .github/scripts/tests/test_verified_mirror.py \
+            -q
 
       # To install optional deps for a project:
       # 1. Add project name to PROJECTS_WITH_OPTIONAL_DEPS above

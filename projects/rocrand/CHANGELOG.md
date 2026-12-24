@@ -21,6 +21,7 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
+* Fixed the `rocrand_generate*` functions (and the hipRAND `hiprandGenerate*` functions built on them) returning `ROCRAND_STATUS_LAUNCH_FAILURE` when an earlier, unrelated HIP call had failed and its error was not cleared with `hipGetLastError()`. rocRAND now clears a pending HIP error before launching its kernels, so it is no longer reported by a later `hipGetLastError()` call.
 
 ### Optimized
 
