@@ -12,6 +12,7 @@
  */
 
 #include <memory>
+#include <mutex>
 
 #include "hip/hip_runtime.h"
 
@@ -306,6 +307,30 @@ __global__ void getWrapperFn(WrappedFnPointer *ptr) {
 }
 
 /**
+ * @brief Mapped host slot the getWrapperFn kernels write into, shared by every Callable_t.
+ *
+ * Allocated once and never freed: hipHostFree implicitly synchthat to 8 bytes per process, and the static keeps it reachable so
+ * LeakSanitizer doesn't report it (ROCM-321ronizes the device, which can deadlock while the
+ * persistent scheduler runs. One shared slot keeps 82).
+ */
+struct WrapperFnSlot {
+    WrappedFnPointer *host = nullptr;
+    WrappedFnPointer *device = nullptr;
+    ::std::mutex mutex; // the slot is shared, so concurrent first calls for different Callable_t take turns
+
+    __host__ WrapperFnSlot() {
+        __LIBHIPTHREADS_HIP_CHECK__(hipHostMalloc(reinterpret_cast<void **>(&host), sizeof(*host), hipHostMallocMapped));
+        __LIBHIPTHREADS_HIP_CHECK__(hipHostGetDevicePointer(reinterpret_cast<void **>(&device), host, 0));
+    }
+};
+
+// Not a template and inline, so the whole program shares one slot.
+inline __host__ WrapperFnSlot &getWrapperFnSlot() {
+    static WrapperFnSlot slot;
+    return slot;
+}
+
+/**
  * @brief Host utility: obtain device-side wrapper function pointer for a given Callable_t.
  *
  *
@@ -334,15 +359,11 @@ __host__ WrappedFnPointer getWrapperFn() {
 
     // Note that we only do this once for a given set of Fn_t and Args_t types
     static WrappedFnPointer saved_wrapper_fn = []() {
-        WrappedFnPointer *tmp, *tmp_d;
-        __LIBHIPTHREADS_HIP_CHECK__(hipHostMalloc(reinterpret_cast<void **>(&tmp), sizeof(tmp), hipHostRegisterMapped));
-        __LIBHIPTHREADS_HIP_CHECK__(hipHostGetDevicePointer(reinterpret_cast<void **>(&tmp_d), tmp, 0));
-        hipLaunchKernelGGL(getWrapperFn<WorkNode<Callable_t>>, dim3(1), dim3(1), 0, getEnqueingStream(), tmp_d);
+        WrapperFnSlot &slot = getWrapperFnSlot();
+        ::std::lock_guard<::std::mutex> lock(slot.mutex);
+        hipLaunchKernelGGL(getWrapperFn<WorkNode<Callable_t>>, dim3(1), dim3(1), 0, getEnqueingStream(), slot.device);
         __LIBHIPTHREADS_HIP_CHECK__(hipStreamSynchronize(getEnqueingStream()));
-        // TODO: Memory Leak! We can't un-register or free tmp because of the implicit hipDeviceSynchronize() that would
-        // cause. However, this should only be a small amount of memory, and because this code only runs once per
-        // specialization of the WorkNode class, it cannot grow indefinitely.
-        return *tmp;
+        return *slot.host;
     }();
     return saved_wrapper_fn;
 }
