@@ -1006,7 +1006,7 @@ protected:
         const std::vector<int64_t> marked{0, sliceImages - 1, sliceImages, problem.n - 1};
 
         const ScopedPluginLogCapture capture(this);
-        auto& recorder = capture.recorder();
+        const auto& recorder = capture.recorder();
         const auto graph = buildWgradGraph(dtype, problem);
         auto knobs = kernel.knobs;
         knobs.push_back(benchmarkingKnob(false));
@@ -1327,6 +1327,9 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
         << uncovered.front();
 }
 
+namespace
+{
+
 /// The problems a native-NCHW wgrad @p instance is tried on, cheapest first: its baked
 /// filter, padding, stride and dilation (a pw: / pwf: entry the 1x1 stride-2 problem it
 /// subsamples, a stem: entry the stride-2 R x R stem of C = 3 its T x T phase kernel
@@ -1425,6 +1428,8 @@ std::vector<WgradProblem> nativeProblems(
     });
     return problems;
 }
+
+} // namespace
 
 // Every native-NCHW instance of the dtype is pinned on the cheapest all-NCHW graph its plan
 // accepts (ConvNchwNativeWgradGeometry.hpp, the engine's own): the engine must select

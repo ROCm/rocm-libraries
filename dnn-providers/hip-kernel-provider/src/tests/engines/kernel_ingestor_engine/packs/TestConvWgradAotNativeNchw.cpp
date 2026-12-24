@@ -334,7 +334,7 @@ std::vector<Route> routes(const Engine& engine)
          labelOn(TS, engine.arch),
          16,
          tsShape(),
-         4U * 64 * 64},
+         size_t{4} * 64 * 64},
         // Xs (2 * N * C * Ho * Wo = 2 * 2 * 64 * 32 * 32 = 262144 bytes, a multiple of 256)
         // at 0, then the fp32 accumulator (4 * K * C = 16384 bytes) at 262144.
         {dispatchSymbol(engine, "pw_ts"),
@@ -360,7 +360,7 @@ std::vector<Route> routes(const Engine& engine)
          labelOn(FOLD, engine.arch),
          0,
          depthwiseShape(),
-         2U * 9 * 32 * 4},
+         size_t{2} * 9 * 32 * 4},
     };
 }
 
@@ -496,7 +496,7 @@ TEST_P(TestConvWgradAotNativeNchw, RefusesALabelOfAnotherArchitectureOrDtype)
 // dW is also KCYX, so over NCHW dY and X the graph is all-NCHW, and the native plan refuses
 // it: not matched, scored as a refusal, and no handler reports a workspace. gfx950's
 // matcher admits no fp32 dW at all. The same graph with a 16-bit dW is served by both.
-TEST_P(TestConvWgradAotNativeNchw, AnFp32WeightGradientIsNotOfferedTheNativeKernel)
+TEST_P(TestConvWgradAotNativeNchw, AnF32WeightGradientIsNotOfferedTheNativeKernel)
 {
     const auto& engine = GetParam();
     const std::string archive = archiveOf(engine, "fp32_dw");

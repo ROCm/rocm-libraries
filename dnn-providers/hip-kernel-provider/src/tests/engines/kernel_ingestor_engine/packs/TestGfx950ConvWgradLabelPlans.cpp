@@ -278,7 +278,7 @@ TEST(TestGfx950ConvWgradLabelPlans, SlabPlanStoresSlabsAndFoldsThem)
     EXPECT_EQ(plan->steps[1].values, (std::vector<int32_t>{6, static_cast<int32_t>(elems)}));
     // Every slab is stored whole: no zero fill.
     EXPECT_FALSE(plan->zeroWs || plan->zeroDw);
-    EXPECT_EQ(plan->workspaceBytes(), 4 * 6 * elems);
+    EXPECT_EQ(plan->workspaceBytes(), int64_t{4} * 6 * elems);
     // One split leaves nothing to fold; a dW the fold's quads do not tile is refused
     // (check_wgrad_slab_fold_launch).
     EXPECT_FALSE(wgrad::tiledSlabPlan(p, *g, wgrad::DirectGeometry{{4, 4, 1}, 256, 1, 0}));
@@ -351,7 +351,7 @@ std::optional<wgrad::AotInstance> deepTwoStage(const std::string& dtype, const w
         const auto plan = wgrad::instancePlan(p, *entry.instance);
         if(plan && plan->splitK > 4)
         {
-            return *entry.instance;
+            return entry.instance;
         }
     }
     return std::nullopt;
@@ -624,10 +624,15 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
         if(instance->isHelper())
         {
             const auto& d = *instance->direct;
-            const auto extra = d.variant == wgrad::DirectVariant::HELPER_FOLD ? d.taps
-                               : d.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD
-                                   ? d.slabSlices
-                                   : d.reduceWsReplicas;
+            auto extra = d.reduceWsReplicas;
+            if(d.variant == wgrad::DirectVariant::HELPER_FOLD)
+            {
+                extra = d.taps;
+            }
+            else if(d.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD)
+            {
+                extra = d.slabSlices;
+            }
             const HelperKey key{instance->dtype, d.variant, extra};
             inPack[kernel.pack].insert(key);
             inArchive[key].insert(kernel.name);
