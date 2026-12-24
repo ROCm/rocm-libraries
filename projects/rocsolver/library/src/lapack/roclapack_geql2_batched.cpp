@@ -74,7 +74,7 @@ try
     // size of temporary array to store diagonal elements
     size_t size_diag;
 
-    I constexpr MEDIUM_BATCH_COUNT = (8 * 1024);
+    I constexpr MEDIUM_BATCH_COUNT = (6 * 1024);
     I const small_size = GEQxF_GEQx2_SWITCHSIZE;
     bool const is_small = (m <= small_size) || (n <= small_size);
     I const max_batch_count = (!is_small) ? MEDIUM_BATCH_COUNT : MAX_BATCH_COUNT;

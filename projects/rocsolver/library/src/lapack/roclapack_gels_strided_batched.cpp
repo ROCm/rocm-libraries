@@ -80,7 +80,7 @@ try
     // extra requirements for calling ORMQR/ORMLQ and to copy B
     size_t size_ipiv_savedB;
 
-    I constexpr MEDIUM_BATCH_COUNT = (8 * 1024);
+    I constexpr MEDIUM_BATCH_COUNT = (6 * 1024);
     I const small_size = 128;
     bool const is_small = (m <= small_size) || (n <= small_size);
     I const max_batch_count = (!is_small) ? MEDIUM_BATCH_COUNT : MAX_BATCH_COUNT;
