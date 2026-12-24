@@ -1285,7 +1285,8 @@ def subtileNumSubIterK(state, dualPeriodMXFP8: bool) -> int:
             return 2  # a scale local read covers 2 scale MMA tiles in K
         if state["ProblemType"][f"TLU{tc}"]:
             return 1  # one MFMA-K per DU iteration
-        return 1 if state["ProblemType"][f"DataType{tc}"].is8bitFloat() else 2
+        dtype = state["ProblemType"][f"DataType{tc}"]
+        return 1 if dtype.is8bitFloat() or dtype.is6bitFloat() else 2
     return max(forTensor('A'), forTensor('B'))
 
 
@@ -2407,8 +2408,12 @@ class Solution(collections.abc.Mapping):
           isgfx950
           and state["PrefetchGlobalRead"] == 2
           and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
-          and state["ProblemType"]["DataTypeA"].is8bitFloat()
-          and state["ProblemType"]["DataTypeB"].is8bitFloat()
+          and ((state["ProblemType"]["DataTypeA"].is8bitFloat()
+                and state["ProblemType"]["DataTypeB"].is8bitFloat())
+               or (state["ProblemType"]["DataTypeA"].is6bitFloat()
+                   and state["ProblemType"]["DataTypeB"].is6bitFloat()
+                   and state["ProblemType"]["SwizzleTensorA"]
+                   and state["ProblemType"]["SwizzleTensorB"]))
           and not state["ProblemType"]["TLUA"]
           and not state["ProblemType"]["TLUB"]
           and state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16)
