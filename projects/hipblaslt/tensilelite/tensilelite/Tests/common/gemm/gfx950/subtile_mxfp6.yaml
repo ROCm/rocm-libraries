@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 # MXFP6 TN through UseSubtileImpl on gfx950: E2M3, E3M2, and each mix of the
-# two. At DepthU 512 with PGR1 each operand, with at most two waves along its
-# other axis, is held in LDS as single-buffered cacheline images, and with
+# two. At DepthU 512 with PGR1 each operand, with at most four waves along
+# its other axis, is held in LDS as single-buffered cacheline images, and with
 # AssertSummationElementMultiple 128 the rest of K is a tail of one to three K
 # steps. Every other kernel keeps per-K-step images and has no fp6 tail loop,
 # so K is a multiple of DepthU.
@@ -194,7 +194,8 @@ BenchmarkProblems:
           - Exact: [656, 400, 2, 2048]  # M,N edges over several MT320x64 tiles, batched
 
   # DepthU 512, K three whole 128 B cachelines per row, under PGR0, PGR1 and
-  # PGR2.
+  # PGR2. Under PGR1 also four waves along one axis, which load the other
+  # operand's cacheline images two tiles a round.
   -
     - # canonical A and B
       OperationType: GEMM
@@ -215,6 +216,8 @@ BenchmarkProblems:
         - Groups:
           - - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 1}   # MT64x128 wg1x2
             - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 6,  2, 2], PrefetchGlobalRead: 1}   # MT128x192 wg2x2
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 8, 4,  1, 4], PrefetchGlobalRead: 1}   # MT128x256 wg1x4
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 8,  4, 1], PrefetchGlobalRead: 1}   # MT256x128 wg4x1
             - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 0}
             - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 2}
         - PrefetchLocalRead: [1]
