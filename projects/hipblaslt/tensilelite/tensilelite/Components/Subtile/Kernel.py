@@ -10,12 +10,12 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, CachelineReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import SWIZZLE_FP6_BLOCK_BYTES
+from ...Common.Utilities import SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -65,6 +65,8 @@ from rocisa.instruction import (
 from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
+from .SubtileFp6Pipeline import usesKRing, usesCachelineImages
+from .SubtileFp6Cachelines import CACHELINE_BYTES, OPERAND_READS, cachelineKRange
 from .SubtileGeometry import (
   RegList,
   LoadShape,
@@ -696,14 +698,18 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
+    # LDS pipeline (_initLdsImage)
+    self.isCachelineImages = False
+    self.kRingSlots = 0
     self.fp6Paired = False
+    self.grAddrVgpr = None     # fp6 paired GR address VGPR (SubtileGREmit._emitFp6PairedLoads)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
         self.loopDepthUGlobalBytes = int(self.loopDepthU * self.globalBpe)
-        self._initLdsImage()
+        self._initLdsImage(kernel)
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -748,9 +754,14 @@ class TileInfo:
   def isPreShuffledFp6(self):
     return self.isPreShuffled and self.isFp6
 
+  @property
+  def singleLdsBuffer(self):
+    """Cacheline images and K-step rings refill in place, so LDS holds them once."""
+    return self.isCachelineImages or bool(self.kRingSlots)
+
   # --- Consistency validation ---
 
-  def _initLdsImage(self):
+  def _initLdsImage(self, kernel):
     """Byte layout of this operand's LDS image.
 
     Load and partition math is done in the bpe footprint (subtileSize,
@@ -764,8 +775,30 @@ class TileInfo:
     self.ldsSubtileSize = int(self.subtileSize * packing)
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
-    if self.isPreShuffledFp6:
+    if not self.isFp6:
+      return
+    pgr = kernel["PrefetchGlobalRead"]
+    # Cacheline images (SubtileFp6Pipeline): a K window is a cacheline image, a
+    # tile's LDS its 16 rows of 128 B in each image.
+    self.isCachelineImages = usesCachelineImages(self.isPreShuffled, self.depthU, pgr,
+                                       self.numWaves // self.waveGroupSize)
+    if self.isCachelineImages:
+      self.numCachelines = self.depthUGlobalBytes // CACHELINE_BYTES
+      self.cachelineKRanges = [cachelineKRange(p) for p in range(self.numCachelines)]
+      self.ldsRowBytes = CACHELINE_BYTES
+      self.ldsSubtileSize = SWIZZLE_BLOCK_ROWS * CACHELINE_BYTES
+      self.ldsLoadBackoff = 0
+      self.cachelineImageBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
+      # One LR address VGPR per (K step, b64) read; the ds_read offset holds
+      # the tile offset.
+      self.cachelineLRReps = [(k, c) for k in range(int(self.localSubtileGrid[1]))
+                              for c in range(OPERAND_READS)]
+      self.numLRPerSubtile = len(self.cachelineLRReps)
+      self.numGRTotal = int(self.localSubtileGrid[0] * self.numCachelines / self.loadRatioGR)
+    if self.isPreShuffled:
       self._initFp6Pairs()
+    if usesKRing(self.isPreShuffled, self.depthU, pgr):
+      self.kRingSlots = 2
 
   def _initFp6Pairs(self):
     """A pre-shuffled K step is filled in whole, 1 KB-aligned chunk loads:
@@ -795,9 +828,13 @@ class TileInfo:
     return min(self.numWaves * i, max(self.fp6PairedChunks - self.numWaves, 0))
 
   def ldsSubtileOffset(self, sId0, sId1):
-    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
+    cacheline image for cacheline images)."""
+    if self.isCachelineImages:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.cachelineImageBytes)
     if self.fp6Paired:
-      return int(sId0 * self.ldsSubtileSize + sId1 * self.fp6PairedSlotBytes)
+      slot = sId1 % self.kRingSlots if self.kRingSlots else sId1
+      return int(sId0 * self.ldsSubtileSize + slot * self.fp6PairedSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1593,6 +1630,11 @@ def mainLoop(writer, kernel):
     grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
   if tiB.fp6Paired:
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
+  # Cacheline images load by cacheline rather than by K step.
+  if tiA.isCachelineImages:
+    grAGran = CachelineReadGranularity(mn=grAGran.mn, k=1, imageKRanges=tuple(tiA.cachelineKRanges))
+  if tiB.isCachelineImages:
+    grBGran = CachelineReadGranularity(mn=grBGran.mn, k=1, imageKRanges=tuple(tiB.cachelineKRanges))
   def _scaleLRGran(ti):
     return ReadGranularity(mn=scaleLocalReadTiles(ti.oddTileScale, ti.lrSubtileShape[0]), k=ti.lrSubtileShape[1])
   lrSAGran = _scaleLRGran(scaleTiA) if scaleTiA else None
@@ -1660,8 +1702,10 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  singlePartition = ((pgr == 0) or (schedulerPlr == 0)) \
-      and not schedulerPartitionPrefetch
+  # A K-step ring runs one partition, so a whole tile over the VGPR budget is
+  # a register overflow.
+  singlePartition = (tiA.kRingSlots or tiB.kRingSlots) \
+      or (((pgr == 0) or (schedulerPlr == 0)) and not schedulerPartitionPrefetch)
   if forcedPartition is not None:
       candidates = [forcedPartition]
   else:
@@ -1763,6 +1807,7 @@ def mainLoop(writer, kernel):
         partitionSizeM=partSizeM,
         partitionSizeN=partSizeN,
         pgr=schedulerPgr,
+        kRing={t: ti.kRingSlots for t, ti in (('A', tiA), ('B', tiB)) if ti.kRingSlots} or None,
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
         prefetchNextPartition=schedulerPartitionPrefetch,

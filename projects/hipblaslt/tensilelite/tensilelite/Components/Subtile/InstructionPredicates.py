@@ -6,7 +6,8 @@ the subtile schedulers, their passes and their checks."""
 
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import (
-    SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, SCBranchSCC0, SCBranchSCC1, SWaitCnt, SBarrier,
+    SAddCU32, SSubBU32, SCSelectB32, SCSelectB64, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64,
+    SWaitCnt, SBarrier,
     MFMAInstruction, MXMFMAInstruction, LocalReadInstruction, LocalWriteInstruction,
     GlobalReadInstruction, GlobalWriteInstruction, CommonInstruction, SMemLoadInstruction,
 )
@@ -151,7 +152,8 @@ def readsSccCarry(inst) -> bool:
 
 
 def _readsScc(inst) -> bool:
-    return readsSccCarry(inst) or isinstance(inst, (SCBranchSCC0, SCBranchSCC1))
+    return readsSccCarry(inst) or isinstance(
+        inst, (SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64))
 
 
 def _isScalarAlu(inst) -> bool:
