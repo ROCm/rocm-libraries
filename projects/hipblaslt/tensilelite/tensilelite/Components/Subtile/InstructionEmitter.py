@@ -551,9 +551,10 @@ class InstructionEmitter:
             return [SWaitTensorcnt(tensorcnt=tdmCnt,
                                    comment=f"Wait TDM ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")]
 
-        # TODO. Hardcoded for now, but we should just get this from atomic emit codes (emitSingleBufferLoad, ...)
-        grMap = {'A': max(1,int(1.0/self.tileInfoA.loadRatioGR)),
-                 'B':  max(1,int(1.0/self.tileInfoB.loadRatioGR)),
+        def loadsPerAtom(ti):
+            return ti.fp6PairedRounds if ti.fp6Paired else max(1, int(1.0 / ti.loadRatioGR))
+        grMap = {'A': loadsPerAtom(self.tileInfoA),
+                 'B': loadsPerAtom(self.tileInfoB),
                  'SA': 1, 
                  'SB': 1}  
         if force_drain:
@@ -569,8 +570,10 @@ class InstructionEmitter:
             sb_info = self.tileInfoMap.get('SB')
             def _to_loads(n, ratio):
                 return math.ceil(n / ratio) if (n and ratio) else 0
-            nA  = _to_loads(counts.A,  self.tileInfoA.loadRatioGR)
-            nB  = _to_loads(counts.B,  self.tileInfoB.loadRatioGR)
+            def _dataLoads(n, ti):
+                return n * loadsPerAtom(ti) if ti.fp6Paired else _to_loads(n, ti.loadRatioGR)
+            nA  = _dataLoads(counts.A, self.tileInfoA)
+            nB  = _dataLoads(counts.B, self.tileInfoB)
             nSA = _to_loads(counts.SA, sa_info.loadRatioGR) if sa_info else 0
             nSB = _to_loads(counts.SB, sb_info.loadRatioGR) if sb_info else 0
             grCnt = nA + nB + nSA + nSB
