@@ -22823,7 +22823,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrfStridedBatched(hipblasHandle_t     h
     A           pointer to type. Array on the GPU of dimension lda*n.
                 The factors L and U of the factorization A = P*L*U returned by \ref hipblasSgetrf "getrf".
     @param[in]
-    lda         int. lda >= n.
+    lda         int. lda >= max(1, n).
                 The leading dimension of A.
     @param[in]
     ipiv        pointer to int. Array on the GPU of dimension n.
@@ -22833,7 +22833,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrfStridedBatched(hipblasHandle_t     h
                 - On entry, the right hand side matrix B.
                 - On exit, the solution matrix X.
     @param[in]
-    ldb         int. ldb >= n.
+    ldb         int. ldb >= max(1, n).
                 The leading dimension of B.
     @param[out]
     info      pointer to a int on the host.
@@ -22923,7 +22923,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrs(hipblasHandle_t          handle,
     A           Array of pointers to type. Each pointer points to an array on the GPU of dimension lda*n.
                 The factors L_i and U_i of the factorization A_i = P_i*L_i*U_i returned by \ref hipblasSgetrfBatched "getrfBatched".
     @param[in]
-    lda         int. lda >= n.
+    lda         int. lda >= max(1, n).
                 The leading dimension of matrices A_i.
     @param[in]
     ipiv        pointer to int. Array on the GPU.
@@ -22933,7 +22933,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrs(hipblasHandle_t          handle,
                 - On entry, the right hand side matrices B_i.
                 - On exit, the solution matrix X_i of each system in the batch.
     @param[in]
-    ldb         int. ldb >= n.
+    ldb         int. ldb >= max(1, n).
                 The leading dimension of matrices B_i.
     @param[out]
     info      pointer to a int on the host.
@@ -23032,7 +23032,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrsBatched(hipblasHandle_t          han
     A           pointer to type. Array on the GPU (the size depends on the value of strideA).
                 The factors L_i and U_i of the factorization A_i = P_i*L_i*U_i returned by \ref hipblasSgetrfStridedBatched "getrfStridedBatched".
     @param[in]
-    lda         int. lda >= n.
+    lda         int. lda >= max(1, n).
                 The leading dimension of matrices A_i.
     @param[in]
     strideA     hipblasStride.
@@ -23050,7 +23050,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgetrsBatched(hipblasHandle_t          han
                 - On entry, the right hand side matrices B_i.
                 - On exit, the solution matrix X_i of each system in the batch.
     @param[in]
-    ldb         int. ldb >= n.
+    ldb         int. ldb >= max(1, n).
                 The leading dimension of matrices B_i.
     @param[in]
     strideB     hipblasStride.
