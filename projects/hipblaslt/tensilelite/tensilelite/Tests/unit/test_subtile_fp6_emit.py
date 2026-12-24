@@ -1,10 +1,11 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Emitted gfx950 MXFP6 subtile kernels: how canonical tiles are copied to LDS.
+"""Emitted gfx950 MXFP6 subtile kernels: how tiles are copied to LDS.
 
 A 16x128 fp6 tile is 1536 B, its rows packed at 96 B.  A 64-lane load copies
-1 KB, so a tile is two loads, the second placed 512 B in so both stay inside
-the tile (ldsLoadBackoff); where they overlap they copy the same bytes.
+1 KB, so a canonical tile is two loads, the second placed 512 B in so both
+stay inside the tile (ldsLoadBackoff); where they overlap they copy the same
+bytes.  Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.
 """
 
 import re
@@ -100,7 +101,30 @@ def test_pre_shuffled_operand_reads_its_planes(gp_gfx950, gfx950_iim, assembler)
     assert "A: canonical operand" not in src
 
 
+@pytest.mark.parametrize("mi,chunks", [(_MT64x64, 6), (_MT320x64, 30)], ids=["MT64x64", "MT320x64"])
+def test_pre_shuffled_k_step_copies_every_chunk(gp_gfx950, gfx950_iim, assembler, mi, chunks):
+    # 2n tiles are 3n whole 1 KB chunks.  Wave w's load lands w KB past the
+    # destination below (LocalWriteBase), so a K step's rounds of 4 waves cover
+    # each chunk, in a slot of just those chunks.
+    src = emit(gfx950_iim, assembler, mi, problem=_STA, PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    dests = _ldsDests(src, "A")
+    assert len(dests) == 2 * -(-chunks // 4) and all(d % 1024 == 0 for d in dests)
+    for k in (0, 1):
+        starts = [d // 1024 - chunks * k for d in dests if d // 1024 // chunks == k]
+        assert {s + w for s in starts for w in range(4)} == set(range(chunks))
+
+
 def test_pre_shuffled_depth_u_stops_at_the_load_immediate(gfx950_iim, assembler):
     # A pre-shuffled K step is 1536 B; at DepthU 512 the fourth passes the 12-bit load immediate.
     assert solve(gfx950_iim, assembler, _MT64x64, 256, _STA).get("Valid")
     assert not solve(gfx950_iim, assembler, _MT64x64, 512, _STA).get("Valid")
+
+
+@pytest.mark.parametrize("mi,problem", [
+    ([16, 16, 128, 1, 1, 10, 2, 2, 2], _STA),
+    ([16, 16, 128, 1, 1, 2, 10, 2, 2], _STB),
+], ids=["MT320x64_A", "MT64x320_B"])
+def test_pre_shuffled_uneven_last_round_fits_lds(gp_gfx950, gfx950_iim, assembler, mi, problem):
+    # 20 tiles pair into 30 chunks over 4 waves: the last round starts early
+    # rather than padding the slot, so the kernel fits LDS at DepthU 256.
+    emit(gfx950_iim, assembler, mi, problem=problem)

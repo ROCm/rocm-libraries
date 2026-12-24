@@ -15,6 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
+from ...Common.Utilities import SWIZZLE_FP6_BLOCK_BYTES
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -695,6 +696,7 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
+    self.fp6Paired = False
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -762,9 +764,40 @@ class TileInfo:
     self.ldsSubtileSize = int(self.subtileSize * packing)
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
+    if self.isPreShuffledFp6:
+      self._initFp6Pairs()
+
+  def _initFp6Pairs(self):
+    """A pre-shuffled K step is filled in whole, 1 KB-aligned chunk loads:
+    tiles in pairs, each pair 3 chunks, the two tiles' images in turn.
+    Chunk c goes to c KB of the K step's slot, and in round i wave w copies
+    chunk fp6PairedRoundStart(i) + w (SubtileGREmit).  A last round that is not
+    every wave's starts early and repeats chunks of the round before, so the
+    slot is just its chunks.
+
+    Pairs need single-tile subtiles and an even tile count, which AB_B6 and
+    the even MIWaveTile that MX subtile kernels require guarantee.
+    """
+    tiles = int(self.globalSubtileGrid[0])
+    loadBytes = self.waveSize * self.loadWidthGR
+    assert tuple(self.subtileShape) == (1, 1) and tiles % 2 == 0 \
+        and 2 * SWIZZLE_FP6_BLOCK_BYTES == 3 * loadBytes, \
+        "%s: pre-shuffled fp6 needs pairs of single-tile subtiles" % self.tc
+    self.fp6Paired = True
+    self.fp6PairedChunks = tiles // 2 * 3
+    self.fp6PairedRounds = -(-self.fp6PairedChunks // self.numWaves)
+    self.numGRTotal = self.fp6PairedRounds * int(self.localSubtileGrid[1])
+    self.fp6PairedSlotBytes = max(self.fp6PairedChunks, self.numWaves) * loadBytes
+
+  def fp6PairedRoundStart(self, i):
+    """First chunk of a paired slot's load round i, wave w copying chunk
+    start + w."""
+    return min(self.numWaves * i, max(self.fp6PairedChunks - self.numWaves, 0))
 
   def ldsSubtileOffset(self, sId0, sId1):
     """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    if self.fp6Paired:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.fp6PairedSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1555,6 +1588,11 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
+  # A paired pre-shuffled fp6 operand copies a K step of every tile in one atom per wave.
+  if tiA.fp6Paired:
+    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
+  if tiB.fp6Paired:
+    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
   def _scaleLRGran(ti):
     return ReadGranularity(mn=scaleLocalReadTiles(ti.oddTileScale, ti.lrSubtileShape[0]), k=ti.lrSubtileShape[1])
   lrSAGran = _scaleLRGran(scaleTiA) if scaleTiA else None
