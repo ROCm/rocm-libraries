@@ -513,9 +513,9 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
         const bool cutoff_naive = defer_naive && is_naive && non_naive_succeeded;
 
         auto* timing = timings.empty() ? nullptr : &timings[idx];
-        if(timing && timing->failed)
+        if(timing != nullptr && timing->failed)
             continue;
-        if(timing && !is_naive
+        if(timing != nullptr && !is_naive
                ? !timing->fits
                : !conv::IsEnoughWorkspace(
                      "EvaluateInvokers", solver::Id{sol.solver_id}, sol.workspace_sz, &invoke_ctx))
@@ -560,12 +560,12 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
         {
             skip_time *= env::value(MIOPEN_FIND_SKIP_PCT) / 100.0f;
         }
-        if(!timing || !timing->invoker)
+        if(timing == nullptr || !timing->invoker)
             MIOPEN_LOG_I("Evaluating Solver: " << algorithm_name.ToString() << ":"
                                                << sol.solver_id);
 
         std::vector<Program> programs;
-        const auto invoker = timing && timing->invoker
+        const auto invoker = timing != nullptr && timing->invoker
                                  ? std::move(timing->invoker)
                                  : handle.PrepareInvoker(*sol.invoker_factory,
                                                          sol.construction_params,
@@ -603,7 +603,7 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
             int i                           = 0;
             samples.clear();
 
-            const bool interleaved = timing && !timing->samples.empty();
+            const bool interleaved = timing != nullptr && !timing->samples.empty();
             if(interleaved)
             {
                 samples = std::move(timing->samples);
@@ -834,7 +834,7 @@ FindCoreResult FindCore(const AnyInvokeParams& invoke_ctx,
     // timed naive warmups on their existing paths.
     std::vector<InvokerTiming> timings;
     if(const auto* p = dynamic_cast<const conv::ProblemDescription*>(&problem);
-       p && p->IsDirectionForward() && total > 1 && !force_attach_binary &&
+       p != nullptr && p->IsDirectionForward() && total > 1 && !force_attach_binary &&
        !env::value(MIOPEN_SEARCH_CUTOFF) && env::value(MIOPEN_DEVICE_ARCH).empty())
         timings = InterleaveForward(handle, solutions, invoke_ctx, total);
 
