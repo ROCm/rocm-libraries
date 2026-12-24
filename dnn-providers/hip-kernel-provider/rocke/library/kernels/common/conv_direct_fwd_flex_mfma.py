@@ -466,7 +466,7 @@ class FwdFlexMfmaSpec:
         # Every flag changes the emitted kernel or its name, so a non-bool
         # ("false", 1, numpy.bool_) is refused rather than read by truthiness;
         # the C++ binding refuses the same values (dict_spec_flag). xcd is the
-        # one knob annotated bool that also takes 2 and 3 (ABI 27):
+        # one knob annotated bool that also takes 2 and 3 (ABI 28):
         # engine_bridge._xcd_int checks it instead.
         flags, _ = annotated_bool_fields(type(self))
         require_bool_fields(self, *(name for name in flags if name != "xcd"))

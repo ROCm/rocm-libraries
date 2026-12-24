@@ -1170,7 +1170,6 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_bwd_ir_cpp_parity.py",
         "library/tests/test_attention_bwd_lds_alignment.py",
-        "library/tests/test_attention_ir_cpp_parity.py",
         "library/tests/test_gdn_decode_ir_cpp_parity.py",
     ),
     *_waiting(
@@ -1221,6 +1220,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build them; its cases that lower through the C++ engine's shared library "
         "(librocke) skip where the build installs none (the Windows provider build)",
         _LIBRARY,
+        "library/tests/test_attention_ir_cpp_parity.py",
         "library/tests/test_conv_direct_grouped_backend_parity.py",
     ),
     *_waiting(
@@ -1252,6 +1252,8 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_dense_gfx950_binding.py",
         "library/tests/test_dgrad_smallc_mfma.py",
+        "library/tests/test_attention_dense_gfx942_binding.py",
+        "library/tests/test_attention_dense_paged_launch.py",
         "library/tests/test_dgrad_stem_wmma.py",
         "library/tests/test_direct_dgrad_wmma.py",
         "library/tests/test_direct_dw_fwd_wmma.py",

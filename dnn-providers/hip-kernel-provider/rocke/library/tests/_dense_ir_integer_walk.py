@@ -80,17 +80,30 @@ class IntegerThread:
         self._params, self._block, self._tid = params, block, tid
         self._ivs = {}
         self._memo = {}
+        self._other_memo = {}
 
     def set_iv(self, loop, value):
         self._ivs[id(loop)] = value
         self._memo.clear()
+        if self._other_memo:
+            self._other_memo.clear()
 
     def value(self, v, tid=None):
-        tid = self._tid if tid is None else tid
+        if tid is None or tid == self._tid:
+            key = id(v)
+            memo = self._memo
+            res = memo.get(key)
+            if res is None:
+                res = self._compute(v, self._tid)
+                memo[key] = res
+            return res
         key = (id(v), tid)
-        if key not in self._memo:
-            self._memo[key] = self._compute(v, tid)
-        return self._memo[key]
+        memo = self._other_memo
+        res = memo.get(key)
+        if res is None:
+            res = self._compute(v, tid)
+            memo[key] = res
+        return res
 
     def _compute(self, v, tid):
         op = v.op
@@ -98,12 +111,21 @@ class IntegerThread:
             assert v.name in self._params, f"address reads parameter {v.name}"
             return self._params[v.name]
         name = op.name
+        if name == "arith.constant":
+            return op.attrs["value"]
         operands = op.operands
+        if name == "arith.add":
+            return self.value(operands[0], tid) + self.value(operands[1], tid)
+        if name == "arith.mul":
+            return self.value(operands[0], tid) * self.value(operands[1], tid)
+        if name == "arith.zext":
+            return self.value(operands[0], tid) & _U32
+        fn = _INT_OPS.get(name)
+        if fn is not None:
+            return fn(self.value(operands[0], tid), self.value(operands[1], tid))
         if name == "scf.for":
             assert v.name == op.attrs["iv"], f"address reads loop-carried {v.name}"
             return self._ivs[id(op)]
-        if name == "arith.constant":
-            return op.attrs["value"]
         if name == "gpu.thread_id":
             return tid
         if name == "gpu.block_id":
@@ -115,17 +137,17 @@ class IntegerThread:
             return self.value(operands[0], tid - tid % WAVE_LANES)
         if name == "tile.pin_sgpr":
             return self.value(operands[0], tid)
-        if name == "arith.zext":
-            return self.value(operands[0], tid) & _U32
         if name == "arith.cmp":
-            a, b = (self.value(o, tid) for o in operands)
-            return _PREDICATES[op.attrs["pred"]](a, b)
+            return _PREDICATES[op.attrs["pred"]](
+                self.value(operands[0], tid), self.value(operands[1], tid)
+            )
         if name == "arith.select":
-            cond, a, b = (self.value(o, tid) for o in operands)
-            return a if cond else b
-        assert name in _INT_OPS, f"address computes {name} ({v.name})"
-        a, b = (self.value(o, tid) for o in operands)
-        return _INT_OPS[name](a, b)
+            return (
+                self.value(operands[1], tid)
+                if self.value(operands[0], tid)
+                else self.value(operands[2], tid)
+            )
+        raise AssertionError(f"address computes {name} ({v.name})")
 
 
 def path_walk(wanted, what):
@@ -138,24 +160,33 @@ def path_walk(wanted, what):
     on_path = {}
 
     def ops_to_walk(region):
-        """The ops of ``region`` that ``wanted`` accepts or that hold one."""
-        if id(region) not in on_path:
-            on_path[id(region)] = [
-                op
-                for op in region.ops
-                if wanted(op) or any(ops_to_walk(r) for r in op.regions)
-            ]
-        return on_path[id(region)]
+        """``(op, is_wanted)`` pairs of ``region`` that ``wanted`` accepts or that hold one."""
+        rid = id(region)
+        cached = on_path.get(rid)
+        if cached is None:
+            cached = []
+            for op in region.ops:
+                if wanted(op):
+                    cached.append((op, True))
+                elif any(ops_to_walk(r) for r in op.regions):
+                    cached.append((op, False))
+            on_path[rid] = cached
+        return cached
 
     def walk(region, thread, visit, loops=()):
-        for op in ops_to_walk(region):
-            if wanted(op):
+        for op, is_wanted in ops_to_walk(region):
+            if is_wanted:
                 visit(op, thread, loops)
             elif op.name == "scf.for":
-                lo, hi, step = (thread.value(o) for o in op.operands[:3])
+                ops = op.operands
+                lo = thread.value(ops[0])
+                hi = thread.value(ops[1])
+                step = thread.value(ops[2])
+                body = op.regions[0]
+                oid = id(op)
                 for i in range(lo, hi, step):
                     thread.set_iv(op, i)
-                    walk(op.regions[0], thread, visit, (*loops, (id(op), i)))
+                    walk(body, thread, visit, (*loops, (oid, i)))
             elif op.name == "scf.if":
                 if thread.value(op.operands[0]):
                     walk(op.regions[0], thread, visit, loops)

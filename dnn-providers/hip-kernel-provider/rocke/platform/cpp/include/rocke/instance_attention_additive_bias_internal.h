@@ -4,7 +4,7 @@
  * _attention_additive_bias.py: the four trailing kernel params and the load-and-add
  * of the fp32 bias at seq*batch_stride + q_head*head_stride + q_row*sq_stride + col
  * (a stride of 0 broadcasts that dimension). Used by the gfx950 tiled 2D and 3D
- * builders and the gfx950 dense builder. Not a public caller-owned spec ABI.
+ * builders and both gfx942/gfx950 dense builders. Not a public caller-owned spec ABI.
  *
  *   Python (_attention_additive_bias.py)   C99 (this file)
  *   AdditiveBiasParams                     rocke_additive_bias_params_t
@@ -63,7 +63,9 @@ static inline rocke_additive_bias_params_t rocke_declare_additive_bias_params(ro
 }
 
 /* Element index of key 0 in the bias row of (seq_idx, q_head, q_row). Loop-invariant
- * for a query row, so a kernel can hoist it out of its KV loop. */
+ * for a query row, so a kernel can hoist it out of its KV loop. Dense callers
+ * must first bound all live indices with rocke_attention_dense_check_additive_bias_reach
+ * or equivalent: the i32 multiplies and additions precede zero-extension. */
 static inline rocke_value_t* rocke_additive_bias_row(rocke_ir_builder_t* b,
                                                      const rocke_additive_bias_params_t* p,
                                                      rocke_value_t* seq_idx,

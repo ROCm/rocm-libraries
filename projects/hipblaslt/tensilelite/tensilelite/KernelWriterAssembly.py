@@ -75,7 +75,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
-  mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+  mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
@@ -110,7 +110,8 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
 from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
-from .SolutionStructs.segment_interleave import b_rotate_mid_group as segBRotateMidGroup, \
+from .SolutionStructs.segment_interleave import a_rotate_mid_group as segARotateMidGroup, \
+    b_rotate_mid_group as segBRotateMidGroup, \
   b_rotate_col_bytes as segBRotateColBytes
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
@@ -6749,8 +6750,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(gsucLabel)
       gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
       loopCounterName = self.loopCounterName(kernel, self.states.unrollIdx)
-      module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
-                                  comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+      module.add(self.calculateGsuNumIter(kernel, loopCounterName, ContinuousRegister(idx=stmp, size=2)))
       module.add(self.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
       module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthU, comment=gsuOffsetStr))
       module.add(gsucLabelEnd)
@@ -8626,6 +8626,15 @@ class KernelWriterAssembly(KernelWriter):
       # LRA update (swap, reset, inc) loops over all of them instead.
       return module
     maxOff = self.states.regCaps["maxLDSConstOffset"]
+    if tc == "A" and kernel.get("LDSSegmentARotate"):
+      midGroup = segARotateMidGroup(kernel)
+      assert numLra == (3 if midGroup else 2) and maxOff == 65536, "LDSSegmentARotate needs 2 A local-read addresses, 3 with an odd vIdx count"
+      module.add(VAddU32(dst=vgpr("LocalReadAddrA+1"), src0=sgpr("ARotateLRDelta"), src1=vgpr("LocalReadAddrA+0"), \
+                         comment="A-rotate: other component"))
+      if midGroup:
+        module.add(VAddU32(dst=vgpr("LocalReadAddrA+2"), src0=sgpr("ARotateMidDelta"), src1=vgpr("LocalReadAddrA+0"), \
+                           comment="A-rotate: middle vIdx group"))
+      return module
     if tc == "B" and kernel.get("LDSSegmentBRotate"):
       # +0 already carries the pair offset; +1 = +0 + per-wave delta (see lraDeclareAddresses).
       midGroup = segBRotateMidGroup(kernel)
@@ -8636,14 +8645,14 @@ class KernelWriterAssembly(KernelWriter):
         module.add(VAddU32(dst=vgpr("LocalReadAddrB+2"), src0=sgpr("BRotateMidDelta"), src1=vgpr("LocalReadAddrB+0"), \
                            comment="B-rotate: middle vIdx group"))
       return module
-    if tc == "MXSB" and mxsbRotateSplit(kernel):
-      midGroup = mxsbRotateMidGroup(kernel)
-      assert numLra == (3 if midGroup else 2), "LDSSegmentBRotate: split MXSB needs 2 local-read addresses, 3 with an odd vIdx count"
-      module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+1"), src0=sgpr("MXSBRotateLRDelta"), \
-                         src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: other vIdx half"))
+    if (tc == "MXSB" and mxsbRotateSplit(kernel)) or (tc == "MXSA" and mxsaRotateSplit(kernel)):
+      midGroup = mxsbRotateMidGroup(kernel) if tc == "MXSB" else mxsaRotateMidGroup(kernel)
+      assert numLra == (3 if midGroup else 2), "LDSSegmentRotate: split %s needs 2 local-read addresses, 3 with an odd vIdx count" % tc
+      module.add(VAddU32(dst=vgpr("LocalReadAddr%s+1" % tc), src0=sgpr("%sRotateLRDelta" % tc), \
+                         src1=vgpr("LocalReadAddr%s+0" % tc), comment="%s-rotate: other vIdx half" % tc))
       if midGroup:
-        module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+2"), src0=sgpr("MXSBRotateMidDelta"), \
-                           src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: middle vIdx group"))
+        module.add(VAddU32(dst=vgpr("LocalReadAddr%s+2" % tc), src0=sgpr("%sRotateMidDelta" % tc), \
+                           src1=vgpr("LocalReadAddr%s+0" % tc), comment="%s-rotate: middle vIdx group" % tc))
       return module
     windows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
     if windows is not None:
@@ -8754,7 +8763,7 @@ class KernelWriterAssembly(KernelWriter):
         readStride = _segOff.get("readStrideBytesB", compStride)
         baseDelta = compStride - readStride % self.states.regCaps["maxLDSConstOffset"]
         midGroup = segBRotateMidGroup(kernel)
-        waveCols = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["VectorWidthB"]
+        waveCols = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["VectorWidthB"] * kernel["MIWaveGroup"][1] // 2
         pairStride = compStride + (segBRotateColBytes(kernel, waveCols) if midGroup else 0)
         strideName = "D" if midGroup else "S"
         with self.allocTmpSgpr(2 if midGroup else 1, tag="bRotatePair") as tmpSgprInfo:
@@ -8764,8 +8773,12 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
                                      comment="B-rotate: wave id"))
           if midGroup:
-            module.add(SLShiftRightB32(dst=waveSgpr, shiftHex=1, src=pairSgpr, comment="B-rotate: wave id >> 1"))
-            module.add(SAndB32(dst=waveSgpr, src0=waveSgpr, src1=1, comment="B-rotate: wn = (wave id >> 1) & 1"))
+            halfShift = log2(kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1] // 2)
+            if halfShift:
+              module.add(SLShiftRightB32(dst=waveSgpr, shiftHex=halfShift, src=pairSgpr, comment="B-rotate: wave id >> %u" % halfShift))
+              module.add(SAndB32(dst=waveSgpr, src0=waveSgpr, src1=1, comment="B-rotate: wn = (wave id >> %u) & 1" % halfShift))
+            else:
+              module.add(SAndB32(dst=waveSgpr, src0=pairSgpr, src1=1, comment="B-rotate: wn = wave id & 1"))
             module.add(SMulI32(dst=waveSgpr, src0=waveSgpr, \
                                src1=compStride - segBRotateColBytes(kernel, kernel["MacroTile1"] // 2), \
                                comment="B-rotate: wn * (S - component columns)"))
@@ -8780,26 +8793,62 @@ class KernelWriterAssembly(KernelWriter):
                                comment="B-rotate: middle group delta = wn * (S - component columns) - pair * D"))
           module.add(VAddU32(dst=vgpr("LocalReadAddrB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrB+0"), \
                              comment="B-rotate: pair 1 reads the other component first"))
-      if tc == "MXSB" and mxsbRotateSplit(kernel):
-        # Split MXSB: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
-        # follow the rotated B halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
-        halfStride = Component.LocalRead.find(self).getMxsbRotateHalfStride(kernel)
-        with self.allocTmpSgpr(1, tag="mxsbRotatePair") as tmpSgprInfo:
+      if tc == "A" and kernel.get("LDSSegmentARotate") and segARotateMidGroup(kernel):
+        groupBytes = _segOff["aGroupBytes"]
+        pairStride = (segARotateMidGroup(kernel) + 1) * groupBytes
+        with self.allocTmpSgpr(1, tag="aRotatePair") as tmpSgprInfo:
           pairSgpr = sgpr(tmpSgprInfo.idx)
-          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="MXSB-rotate: tId"))
+          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="A-rotate: tId"))
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
-                                     comment="MXSB-rotate: wave id"))
-          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="MXSB-rotate: pair = wave id & 1"))
-          module.add(SMulI32(dst=sgpr("MXSBRotateLRDelta"), src0=pairSgpr, src1=2 * halfStride, \
-                             comment="MXSB-rotate: pair * 2H"))
-          module.add(SSubU32(dst=sgpr("MXSBRotateLRDelta"), src0=halfStride, \
-                             src1=sgpr("MXSBRotateLRDelta"), comment="MXSB-rotate: H - pair*2H"))
-          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=halfStride, comment="MXSB-rotate: pair * H"))
-          if mxsbRotateMidGroup(kernel):
-            module.add(SSubU32(dst=sgpr("MXSBRotateMidDelta"), src0=0, src1=pairSgpr, \
-                               comment="MXSB-rotate: middle group delta = -pair * H"))
-          module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrMXSB+0"), \
-                             comment="MXSB-rotate: pair 1 reads the other vIdx half first"))
+                                     comment="A-rotate: wave id"))
+          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="A-rotate: pair = wave id & 1"))
+          module.add(SMulI32(dst=sgpr("ARotateLRDelta"), src0=pairSgpr, src1=2 * pairStride, \
+                             comment="A-rotate: pair * 2D"))
+          module.add(SSubU32(dst=sgpr("ARotateLRDelta"), src0=pairStride, \
+                             src1=sgpr("ARotateLRDelta"), comment="A-rotate: D - pair*2D"))
+          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=pairStride, comment="A-rotate: pair * D"))
+          module.add(SSubU32(dst=sgpr("ARotateMidDelta"), src0=0, src1=pairSgpr, \
+                             comment="A-rotate: middle group delta = -pair * D"))
+          module.add(VAddU32(dst=vgpr("LocalReadAddrA+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrA+0"), \
+                             comment="A-rotate: pair 1 reads the other groups first"))
+      elif tc == "A" and kernel.get("LDSSegmentARotate"):
+        compStride = _segOff["writeStrideBytes"]
+        readStride = _segOff.get("readStrideBytesA", compStride)
+        baseDelta = compStride - readStride % self.states.regCaps["maxLDSConstOffset"]
+        with self.allocTmpSgpr(1, tag="aRotatePair") as tmpSgprInfo:
+          pairSgpr = sgpr(tmpSgprInfo.idx)
+          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="A-rotate: tId"))
+          module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
+                                     comment="A-rotate: wave id"))
+          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="A-rotate: pair = wave id & 1"))
+          module.add(SMulI32(dst=sgpr("ARotateLRDelta"), src0=pairSgpr, src1=2 * compStride, \
+                             comment="A-rotate: pair * 2S"))
+          module.add(SSubU32(dst=sgpr("ARotateLRDelta"), src0=baseDelta, \
+                             src1=sgpr("ARotateLRDelta"), comment="A-rotate: component delta minus pair*2S"))
+          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=compStride, comment="A-rotate: pair * S"))
+          module.add(VAddU32(dst=vgpr("LocalReadAddrA+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrA+0"), \
+                             comment="A-rotate: pair 1 reads the other component first"))
+      if (tc == "MXSB" and mxsbRotateSplit(kernel)) or (tc == "MXSA" and mxsaRotateSplit(kernel)):
+        # Split MXS: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
+        # follow the rotated halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
+        midGroupMXS = mxsbRotateMidGroup(kernel) if tc == "MXSB" else mxsaRotateMidGroup(kernel)
+        halfStride = Component.LocalRead.find(self).getMxsbRotateHalfStride(kernel, tc)
+        with self.allocTmpSgpr(1, tag="mxsRotatePair") as tmpSgprInfo:
+          pairSgpr = sgpr(tmpSgprInfo.idx)
+          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="%s-rotate: tId" % tc))
+          module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
+                                     comment="%s-rotate: wave id" % tc))
+          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="%s-rotate: pair = wave id & 1" % tc))
+          module.add(SMulI32(dst=sgpr("%sRotateLRDelta" % tc), src0=pairSgpr, src1=2 * halfStride, \
+                             comment="%s-rotate: pair * 2H" % tc))
+          module.add(SSubU32(dst=sgpr("%sRotateLRDelta" % tc), src0=halfStride, \
+                             src1=sgpr("%sRotateLRDelta" % tc), comment="%s-rotate: H - pair*2H" % tc))
+          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=halfStride, comment="%s-rotate: pair * H" % tc))
+          if midGroupMXS:
+            module.add(SSubU32(dst=sgpr("%sRotateMidDelta" % tc), src0=0, src1=pairSgpr, \
+                               comment="%s-rotate: middle group delta = -pair * H" % tc))
+          module.add(VAddU32(dst=vgpr("LocalReadAddr%s+0" % tc), src0=pairSgpr, src1=vgpr("LocalReadAddr%s+0" % tc), \
+                             comment="%s-rotate: pair 1 reads the other vIdx half first" % tc))
 
     if tP["isA"]:
       numVgpr = self.states.a.numVgprLocalReadAddr
@@ -10398,6 +10447,31 @@ class KernelWriterAssembly(KernelWriter):
     module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
     module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
 
+    return module
+
+  def calculateGsuNumIter(self, kernel, destName, tmpSgprRes: ContinuousRegister):
+    """Unroll iterations that GSU splits over its groups, before the split.
+
+    calculateLoopNumIterOffsetGsu turns this count into a group's start, so it
+    must equal the count the loop counter is split from. DepthU need not be a
+    power of 2, so this divides rather than shifts.
+
+    tmpSgprRes must be an even-aligned pair that does not overlap destName: a
+    non-power-of-2 divide shifts it as one 64-bit register.
+    """
+    module = Module("calculateGsuNumIter")
+    depthU = kernel["DepthU"]
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+      # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+      assert depthU & (depthU - 1) == 0, "tail folding needs a power-of-2 DepthU"
+      module.add(SAddU32(dst=sgpr(destName), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                         comment="TailFolding: SizesSum + DepthU - 1"))
+      module.add(SLShiftRightB32(dst=sgpr(destName), src=sgpr(destName), shiftHex=log2(depthU), \
+                                 comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
+    else:
+      module.addComment("numIter = SizesSum / DepthU(%u)" % depthU)
+      module.add(scalarStaticDivideAndRemainder(qReg=destName, rReg=-1, dReg="SizesSum", divisor=depthU, \
+                                                tmpSgprRes=tmpSgprRes, doRemainder=False))
     return module
 
   def calculateLoopNumIterOffsetGsu(self, kernel, destName, tmpSgprRes: ContinuousRegister):
@@ -13633,11 +13707,88 @@ class KernelWriterAssembly(KernelWriter):
     accsPerTile = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] \
                   // kernel["WavefrontSize"] * kernel["MIRegPerOut"]
     midGroup = segBRotateMidGroup(kernel)
+    if not kernel.get("LDSSegmentBRotate"):
+      assert accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, "LDSSegmentARotate: unexpected accumulator layout"
+      midA = segARotateMidGroup(kernel)
+      vwa = kernel["VectorWidthA"]
+      assert midA or wt0 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+      shift = (midA + 1) * vwa if midA else wt0 // 2
+      numSwap = midA * vwa if midA else wt0 // 2
+      skip = Label(self.labels.getUniqueNamePrefix("ARotate_Unswap_End"), "")
+      self._emitTdmWaveParitySCCAuto(module, kernel, "A-rotate: SIMD pair 1 (odd wave)?")
+      module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
+      for j in range(wt1):
+        for i in range(numSwap):
+          a = (j * wt0 + i) * accsPerTile
+          b = (j * wt0 + i + shift) * accsPerTile
+          for r in range(accsPerTile):
+            module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                comment="A-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i + shift, j) if r == 0 else ""))
+      module.add(skip)
+      return module
     assert (wt1 % 2 == 0 or midGroup) and accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, \
       "LDSSegmentBRotate: unexpected accumulator layout"
     skip = Label(self.labels.getUniqueNamePrefix("BRotate_Unswap_End"), "")
     self._emitTdmWaveParitySCCAuto(module, kernel, "B-rotate: SIMD pair 1 (odd wave)?")
     module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
+    if kernel.get("LDSSegmentARotate"):
+      midA = segARotateMidGroup(kernel)
+      if midA:
+        assert not midGroup and wt1 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+        vwa = kernel["VectorWidthA"]
+        shift = (midA + 1) * vwa
+
+        def permA(i):
+          v = i // vwa
+          return i + shift if v < midA else i - shift if v > midA else i
+
+        h1 = wt1 // 2
+        for j in range(wt1):
+          for i in range(wt0):
+            i1, j1 = permA(i), (j + h1) % wt1
+            a = (j * wt0 + i) * accsPerTile
+            b = (j1 * wt0 + i1) * accsPerTile
+            if a >= b:
+              continue
+            for r in range(accsPerTile):
+              module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                  comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i1, j1) if r == 0 else ""))
+        module.add(skip)
+        return module
+      if midGroup:
+        assert wt0 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+        vwb = kernel["VectorWidthB"]
+        shiftB = (midGroup + 1) * vwb
+        h0 = wt0 // 2
+
+        def permBMid(j):
+          v = j // vwb
+          return j + shiftB if v < midGroup else j - shiftB if v > midGroup else j
+
+        for j in range(wt1):
+          for i in range(wt0):
+            i1, j1 = (i + h0) % wt0, permBMid(j)
+            a = (j * wt0 + i) * accsPerTile
+            b = (j1 * wt0 + i1) * accsPerTile
+            if a >= b:
+              continue
+            for r in range(accsPerTile):
+              module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                  comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i1, j1) if r == 0 else ""))
+        module.add(skip)
+        return module
+      assert wt0 % 2 == 0 and wt1 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+      h0, h1 = wt0 // 2, wt1 // 2
+      for j in range(h1):
+        for i in range(h0):
+          for (i0, j0, i1, j1) in ((i, j, i + h0, j + h1), (i, j + h1, i + h0, j)):
+            a = (j0 * wt0 + i0) * accsPerTile
+            b = (j1 * wt0 + i1) * accsPerTile
+            for r in range(accsPerTile):
+              module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                  comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i0, j0, i1, j1) if r == 0 else ""))
+      module.add(skip)
+      return module
     vwb = kernel["VectorWidthB"]
     numSwap = midGroup * vwb if midGroup else wt1 // 2
     half = (midGroup + 1) * vwb if midGroup else wt1 // 2
@@ -13648,6 +13799,30 @@ class KernelWriterAssembly(KernelWriter):
         for r in range(accsPerTile):
           module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
                               comment="B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i, j + half) if r == 0 else ""))
+    module.add(skip)
+    return module
+
+  def _rotateUnswapBiasSum(self, kernel):
+    module = Module("rotateUnswapBiasSum")
+    pt = kernel["ProblemType"]
+    if not (pt["Gradient"] and pt["UseBias"]):
+      return module
+    if pt["BiasSrc"] == "A" and kernel.get("LDSSegmentARotate"):
+      tc, wt, vw, mid = "A", kernel["MIWaveTile"][0], kernel["VectorWidthA"], segARotateMidGroup(kernel)
+    elif pt["BiasSrc"] == "B" and kernel.get("LDSSegmentBRotate"):
+      tc, wt, vw, mid = "B", kernel["MIWaveTile"][1], kernel["VectorWidthB"], segBRotateMidGroup(kernel)
+    else:
+      return module
+    assert self.states.bias.numVgprValu == wt and (mid or wt % 2 == 0), \
+      "%s-rotate: unexpected bias sum layout" % tc
+    numSwap = mid * vw if mid else wt // 2
+    shift = (mid + 1) * vw if mid else wt // 2
+    skip = Label(self.labels.getUniqueNamePrefix("%sRotate_UnswapBiasSum_End" % tc), "")
+    self._emitTdmWaveParitySCCAuto(module, kernel, "%s-rotate: SIMD pair 1 (odd wave)?" % tc)
+    module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: bias sums already in order"))
+    for i in range(numSwap):
+      module.add(VSwapB32(dst=vgpr("ValuSum+%u" % i), src=vgpr("ValuSum+%u" % (i + shift)), \
+                          comment="%s-rotate: bias sum %u <-> %u" % (tc, i, i + shift)))
     module.add(skip)
     return module
 
@@ -13680,8 +13855,9 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["StorePriorityOpt"]:
       module.add(SSetPrior(prior=0, comment="optimization store"))
 
-    if kernel.get("LDSSegmentBRotate"):
+    if kernel.get("LDSSegmentBRotate") or kernel.get("LDSSegmentARotate"):
       module.add(self._bRotateUnswapAcc(kernel))
+      module.add(self._rotateUnswapBiasSum(kernel))
 
     if isOptNLL:
       vbegin = self.states.startVgprMisc
@@ -14369,7 +14545,7 @@ class KernelWriterAssembly(KernelWriter):
         return idxAB // vectorWidth, 0
       return idxAB, 0
     vectorWidth = info["vectorWidth"]
-    rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
+    rotateGroups = mxsRotateGroups(kernel, tc)
     if rotateGroups > 1:
       vIdx = idxAB // vectorWidth
       return (vIdx % rotateGroups) * vectorWidth + idxAB % vectorWidth, vIdx // rotateGroups
@@ -19214,6 +19390,8 @@ class KernelWriterAssembly(KernelWriter):
       numLra = self.states.m.numVgprLocalReadAddr
     elif tP["isMXSB"] and mxsbRotateSplit(kernel):
       numLra = self.states.mxsb.numVgprLocalReadAddr
+    elif tP["isMXSA"] and mxsaRotateSplit(kernel):
+      numLra = self.states.mxsa.numVgprLocalReadAddr
 
     module.add(self._lraFanOut(kernel, tc, numLra))
 
@@ -26783,9 +26961,12 @@ class KernelWriterAssembly(KernelWriter):
   # Prefetch across persistent: prefetch next tile's data during the NLL.
   #
   # Durable output from this sequence is limited to the issued first-PGR loads,
-  # PersistentPrefetchState, and saved PAP TDM/DTL LDS-bank bits. The setup below borrows tile
-  # identity, descriptor, stagger, and TDM/DTL descriptor state and restores it
-  # before current-tile code observes those registers again.
+  # PersistentPrefetchState, saved PAP TDM/DTL LDS-bank bits, and the TDM
+  # descriptors. The setup below borrows tile identity, descriptor, stagger, and
+  # DTL descriptor state and restores it before current-tile code observes those
+  # registers again. The TDM descriptors are not restored: they stay on the next
+  # tile until tail entry rebuilds them (papResetTDMDescriptorForTailWaveSeparated)
+  # or, without a separate tail loop, the next tile's full initialization does.
   ##############################################################################
   def prefetchAcrossPersistent(self, kernel, tensorParametersA, tensorParametersB, skipBarrier=False):
     return Component.PersistentLoop.find(self).prefetch(self, kernel, tensorParametersA, tensorParametersB, skipBarrier=skipBarrier)
@@ -27618,7 +27799,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(comp.setIterations(group2, sIter))
 
   def _emitTdmIterateInit(self, mod, kernel, tc, dtype, du, mt, perIssueLoadRowDivisor,
-                          descSgprName, strideRefName, remainRowsSgpr, rowWidthDivisor=1):
+                          descSgprName, strideRefName, remainRowsSgpr, rowWidthDivisor=1, updateOnly=False):
     comp = TensorDataMoverLoad.find(self)
     bpe = dtype.numBytes()
     dss = TensorDataMoverLoad.dataSizeShift(dtype)
@@ -27641,18 +27822,22 @@ class KernelWriterAssembly(KernelWriter):
       raise RuntimeError(
           f"TDM iterate {tc}: iter_count({iter_count}) outside HW range 1~256 (field encodes n-1).")
 
-    # global_inc field = tile_dim1 * strideN * bpe >> dss.
-    with self.allocTmpSgpr(2) as tmp:
-      sIter, sGInc = tmp.idx, tmp.idx + 1
-      strRef = strideRefName()
-      srcArg = strRef if isinstance(strRef, RegisterContainer) else sgpr(strRef)
-      mod.add(SMulI32(sgpr(sGInc), srcArg, tile_dim1,
-                      f"TDM iter global_inc = strideN * tile_dim1({tile_dim1})"))
-      if dtype.isFloat4():
-        mod.add(SLShiftRightB32(sgpr(sGInc), 1, sgpr(sGInc),
-                                "fp4 sub-byte: bytes = elements / 2"))
-      mod.add(comp.setIterationEnabled(descSgprName(1), True))
-      mod.add(comp.setIterationIncrements(descSgprName(2), lds_inc, sGInc))
+    # Only the count depends on the output tile. PAP retains the already
+    # initialized iterate flag and LDS/global strides on each wave's descriptor.
+    with self.allocTmpSgpr(1 if updateOnly else 2) as tmp:
+      sIter = tmp.idx
+      if not updateOnly:
+        sGInc = tmp.idx + 1
+        # global_inc field = tile_dim1 * strideN * bpe >> dss.
+        strRef = strideRefName()
+        srcArg = strRef if isinstance(strRef, RegisterContainer) else sgpr(strRef)
+        mod.add(SMulI32(sgpr(sGInc), srcArg, tile_dim1,
+                        f"TDM iter global_inc = strideN * tile_dim1({tile_dim1})"))
+        if dtype.isFloat4():
+          mod.add(SLShiftRightB32(sgpr(sGInc), 1, sgpr(sGInc),
+                                  "fp4 sub-byte: bytes = elements / 2"))
+        mod.add(comp.setIterationEnabled(descSgprName(1), True))
+        mod.add(comp.setIterationIncrements(descSgprName(2), lds_inc, sGInc))
       self._emitTdmIterCount(mod, sIter, remainRowsSgpr, rows_per_il, tile_dim1)
       mod.add(comp.setIterations(descSgprName(2), sIter))
 
@@ -28501,7 +28686,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
     return mod
 
-  def initTDMDescriptorWaveSeparatedImpl(self, kernel, tP, waveIdxSgpr: int | str = "WaveIdx") -> Module:
+  def initTDMDescriptorWaveSeparatedImpl(self, kernel, tP, waveIdxSgpr: int | str = "WaveIdx", *, updateOnly=False) -> Module:
     """The LDS side of one member's descriptor, over the wave share `tdmWaveComponents` gives.
 
     THE GLOBAL SIDE GOT THIS AND THE LDS SIDE DID NOT.  The start address was taught the share
@@ -28509,14 +28694,24 @@ class KernelWriterAssembly(KernelWriter):
     `A_MX`'s 2/1/1 shares MXSA owns wave 2 ALONE: the right slice is 0 of 1, but the parity
     arithmetic gives `2>>1 = 1` of 2 — the scale lands at a half-tile LDS offset under a
     descriptor declaring half the tile, which is the all-inf output.  Invisible at every
-    equal-share row, where the two readings coincide."""
+    equal-share row, where the two readings coincide.
+
+    updateOnly is the persistent (DataParallel and StreamK) PAP refresh before the
+    current tail (papTdmUpdateDescriptor). Every tile start fully initializes the
+    descriptors, and the loop changes only the global address, the LDS address
+    (which then names PAP's destination buffer), the enable word and, under tail
+    folding, the K dim. Layout, strides, padding, data type and multicast masks are
+    tile-invariant. Enable, global address, tensor dims and iterate count are
+    refreshed. A swizzled tile rewrites the Group1 fields the full path sets after
+    its zero-init (iterate flag, padding, stride, dims and tiles); its data type
+    and multicast mask are kept."""
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     tc: str = tP['tensorChar']
     tlu: int = tP["tlu"]
     unrolledMajor = not tlu
     ti: int = tP["idx"]
     tileChar: str = tP["tileChar"]
-    mod = Module(f"Init TDM Descriptor {tc}")
+    mod = Module(f"{'Update' if updateOnly else 'Init'} TDM Descriptor {tc}")
 
     def descSgprName(idx: int) -> str:
       assert idx < 4
@@ -28577,70 +28772,77 @@ class KernelWriterAssembly(KernelWriter):
                                             for m in (tdmSetGroup(kernel, tc) or ()))))
     group2Name = descSgprName(2) if needGroup23 else None
     stashed = tc in tdmStashedMembers(kernel)
-    if stashed:
-      # Group0 only: the stash's Group1 fields are rewritten into its resident's set at each issue.
-      for i in range(comp.GROUP0_NUM_SGPR):
-        mod.add(SMovB32(sgpr(f"{descSgprName(0)}+{i}"), 1 if i == 0 else 0))
+    if updateOnly:
+      # HalfPLR/RAP can null this word during the final current-tile loads.
+      mod.add(SMovB32(sgpr(f"{descSgprName(0)}+0"), 1, "PAP: re-enable TDM for the next tile"))
+      with self.allocTmpSgpr(max(2, self.states.laneSGPRCount),
+                             tag="papTdmGlobalAddr") as tmpSgprRes:
+        mod.add(self._setTDMGlobalAddr(kernel, tc, descSgprName(0), tmpSgprRes))
     else:
-      # Group 3 aliases Group 2; skip the redundant alias-side zero-init.
-      mod.add(comp.initOperands(descSgprName(0), descSgprName(1), group2Name, None))
-      mod.add(comp.setDataType(dtype, descSgprName(1), tc == "Metadata"))
-      clusterComp = ClusterLoadTDM.find(self)
-      if clusterComp:
-        mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc, waveSeparated=True))
+      if stashed:
+        # Group0 only: the stash's Group1 fields are rewritten into its resident's set at each issue.
+        for i in range(comp.GROUP0_NUM_SGPR):
+          mod.add(SMovB32(sgpr(f"{descSgprName(0)}+{i}"), 1 if i == 0 else 0))
+      else:
+        # Group 3 aliases Group 2; skip the redundant alias-side zero-init.
+        mod.add(comp.initOperands(descSgprName(0), descSgprName(1), group2Name, None))
+        mod.add(comp.setDataType(dtype, descSgprName(1), tc == "Metadata"))
+        clusterComp = ClusterLoadTDM.find(self)
+        if clusterComp:
+          mod.add(clusterComp.applyToDescriptor(self, kernel, descSgprName(1), tc, waveSeparated=True))
 
-    with self.allocTmpSgpr(max(2, self.states.laneSGPRCount),
-                           tag="initTDMDescriptorWaveSeparatedImpl_tmpSgprRes") as tmpSgprRes:
-      waveOffsetSgprIdx: int = tmpSgprRes.idx
-      tmpPadSgprIdx: int = tmpSgprRes.idx + 1
-      mod.add(self._setTDMGlobalAddr(kernel, tc, descSgprName(0), tmpSgprRes))
-      if compShift is None:
-        compIdComment = f"componentId=0 ({tc})"
-      elif compOffset:
-        compIdComment = f"componentId=WaveIdx - {compOffset} ({numComp} components)"
-      elif compShift == 1:
-        compIdComment = "componentId=WaveIdx >> 1"
-      else:
-        compIdComment = f"componentId=WaveIdx ({numComp} components)"
-      mod.add(self.tdmEmitWaveCompId(waveOffsetSgprIdx, compShift, waveIdxSgpr,
-                                     compIdComment, compOffset))
-      mxTileLds = mxFreeTile(kernel, tc) if ("MXS" in tc) else 1
-      # Replicated swizzled tile: every component writes LDS+0 (see SwizzledTdmGeometry.compRows).
-      swzReplicated = bool(tP.get("isSwizzledTDM") and tP["swzGeom"].compRows(numComp)[1])
-      if mxTileLds > 1:
-        # K-split LDS dest is (MT/MXBlockFree) * (mxDU/numComp). Do not do
-        # (MT/MXBlockFree)//numComp first: MT/128 can be 1, which floors to 0
-        # and both components write the same LDS byte. 0 is still correct
-        # when scaleRows*mxDU < numComp: extra comps share LDS+0 (dim0 idle).
-        dataBytes = mxTdmTileM(mt, mxTileLds) * du // numComp * int(bpe * 4) // (4 * dim1Divisor)
-      else:
-        # THE SHARES MUST PARTITION THE TILE.  `mt // numComp` is integer division and nothing
-        # checked it: a [3,1] share at mt=64 gives 64//3 = 21, and 3 waves x 21 = 63 -- the kernel
-        # assembles, runs, and silently drops a row of the tile.  Refuse it here (RuntimeError =
-        # per-kernel) rather than emit a load that covers less than it claims.  The shrunk-tile
-        # arm above is exempt: its floor is documented and intended, and so is a replicated
-        # swizzled tile, which hands every component the same byte and so divides nothing.
-        if mt % numComp and not swzReplicated:
-          raise RuntimeError(
-              f"TDMFuse wave share for {tc} gives numComp={numComp}, which does not divide its tile "
-              f"MacroTile={mt} ({mt} % {numComp} = {mt % numComp}).  `mt // numComp` would truncate "
-              f"and the cooperating waves would cover {numComp * (mt // numComp)} of {mt} rows -- a "
-              f"silent short load.  Choose shares that partition the tile (see "
-              f"Components/TDMFuse.py TDM_GROUPS).")
-        dataBytes = mt // numComp * du * int(bpe * 4) // (4 * dim1Divisor)
-      if swzReplicated:
-        dataBytes = 0
-      mod.add(self.tdmWaveLdsAddr(kernel, tc, numComp, dataBytes,
-                                  ldsConstOffset, ldsBlockSizePerPad, ldsPadSize,
-                                  waveOffsetSgprIdx, tmpPadSgprIdx))
-      mod.add(comp.setLdsAddr(descSgprName(0), sgpr(waveOffsetSgprIdx)))
-      if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
-        # Each descriptor set has one mask, written by whichever wave programs this member.
-        swapMask = tdmPairedSwapMask(kernel, tc)
-        mod.add(SAddU32(sgpr(swapMask), sgpr(waveOffsetSgprIdx),
-                         kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc], "Paired TDM buffer base"))
-        mod.add(SXorB32(sgpr(swapMask), sgpr(swapMask), sgpr(waveOffsetSgprIdx),
-                         "Per-wave paired TDM buffer swap mask"))
+      with self.allocTmpSgpr(max(2, self.states.laneSGPRCount),
+                             tag="initTDMDescriptorWaveSeparatedImpl_tmpSgprRes") as tmpSgprRes:
+        waveOffsetSgprIdx: int = tmpSgprRes.idx
+        tmpPadSgprIdx: int = tmpSgprRes.idx + 1
+        mod.add(self._setTDMGlobalAddr(kernel, tc, descSgprName(0), tmpSgprRes))
+        if compShift is None:
+          compIdComment = f"componentId=0 ({tc})"
+        elif compOffset:
+          compIdComment = f"componentId=WaveIdx - {compOffset} ({numComp} components)"
+        elif compShift == 1:
+          compIdComment = "componentId=WaveIdx >> 1"
+        else:
+          compIdComment = f"componentId=WaveIdx ({numComp} components)"
+        mod.add(self.tdmEmitWaveCompId(waveOffsetSgprIdx, compShift, waveIdxSgpr,
+                                       compIdComment, compOffset))
+        mxTileLds = mxFreeTile(kernel, tc) if ("MXS" in tc) else 1
+        # Replicated swizzled tile: every component writes LDS+0 (see SwizzledTdmGeometry.compRows).
+        swzReplicated = bool(tP.get("isSwizzledTDM") and tP["swzGeom"].compRows(numComp)[1])
+        if mxTileLds > 1:
+          # K-split LDS dest is (MT/MXBlockFree) * (mxDU/numComp). Do not do
+          # (MT/MXBlockFree)//numComp first: MT/128 can be 1, which floors to 0
+          # and both components write the same LDS byte. 0 is still correct
+          # when scaleRows*mxDU < numComp: extra comps share LDS+0 (dim0 idle).
+          dataBytes = mxTdmTileM(mt, mxTileLds) * du // numComp * int(bpe * 4) // (4 * dim1Divisor)
+        else:
+          # THE SHARES MUST PARTITION THE TILE.  `mt // numComp` is integer division and nothing
+          # checked it: a [3,1] share at mt=64 gives 64//3 = 21, and 3 waves x 21 = 63 -- the kernel
+          # assembles, runs, and silently drops a row of the tile.  Refuse it here (RuntimeError =
+          # per-kernel) rather than emit a load that covers less than it claims.  The shrunk-tile
+          # arm above is exempt: its floor is documented and intended, and so is a replicated
+          # swizzled tile, which hands every component the same byte and so divides nothing.
+          if mt % numComp and not swzReplicated:
+            raise RuntimeError(
+                f"TDMFuse wave share for {tc} gives numComp={numComp}, which does not divide its tile "
+                f"MacroTile={mt} ({mt} % {numComp} = {mt % numComp}).  `mt // numComp` would truncate "
+                f"and the cooperating waves would cover {numComp * (mt // numComp)} of {mt} rows -- a "
+                f"silent short load.  Choose shares that partition the tile (see "
+                f"Components/TDMFuse.py TDM_GROUPS).")
+          dataBytes = mt // numComp * du * int(bpe * 4) // (4 * dim1Divisor)
+        if swzReplicated:
+          dataBytes = 0
+        mod.add(self.tdmWaveLdsAddr(kernel, tc, numComp, dataBytes,
+                                    ldsConstOffset, ldsBlockSizePerPad, ldsPadSize,
+                                    waveOffsetSgprIdx, tmpPadSgprIdx))
+        mod.add(comp.setLdsAddr(descSgprName(0), sgpr(waveOffsetSgprIdx)))
+        if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
+          # Each descriptor set has one mask, written by whichever wave programs this member.
+          swapMask = tdmPairedSwapMask(kernel, tc)
+          mod.add(SAddU32(sgpr(swapMask), sgpr(waveOffsetSgprIdx),
+                           kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc], "Paired TDM buffer base"))
+          mod.add(SXorB32(sgpr(swapMask), sgpr(swapMask), sgpr(waveOffsetSgprIdx),
+                           "Per-wave paired TDM buffer swap mask"))
     if stashed:
       return mod
 
@@ -28706,12 +28908,13 @@ class KernelWriterAssembly(KernelWriter):
       remainRowsSgpr: Optional[int] = None
       mod.add(SMulI32(sgpr(tmpSgprIdx), mt, sgpr(wgIdx)))
       mod.add(SSubI32(sgpr(tmpSgprIdx), sgpr(size), sgpr(tmpSgprIdx)))
-      mod.add(comp.setIterationEnabled(descSgprName(1), False))
-      if isTdmIter:
-        # Iterate-mode supplies the pad via the LDS write stride; disable pad_interval.
-        mod.add(comp.setPadding(descSgprName(1), 0, 0))
-      else:
-        mod.add(comp.setPadding(descSgprName(1), ldsBlockSizePerPad, ldsPadSize))
+      if not updateOnly:
+        mod.add(comp.setIterationEnabled(descSgprName(1), False))
+        if isTdmIter:
+          # Iterate-mode supplies the pad via the LDS write stride; disable pad_interval.
+          mod.add(comp.setPadding(descSgprName(1), 0, 0))
+        else:
+          mod.add(comp.setPadding(descSgprName(1), ldsBlockSizePerPad, ldsPadSize))
 
       if ("MXS" in tc):
         mxDU = kernel["DepthU"] // kernel["ProblemType"][f"MXBlock{subTc}"]
@@ -28810,7 +29013,12 @@ class KernelWriterAssembly(KernelWriter):
                                  rowWidthDivisor=geo.rowWidthDivisor,
                                  descSgprName=descSgprName,
                                  strideRefName=strideRefName,
-                                 remainRowsSgpr=remainRowsSgpr)
+                                 remainRowsSgpr=remainRowsSgpr, updateOnly=updateOnly)
+
+    if updateOnly:
+      # the refresh rewrote the K dim: a StreamK unit starts it shorter (tailFoldSkStart)
+      mod.add(self._tailFoldTileStart(kernel, tc, descSgprName(1)))
+      return mod
 
     if tc.startswith("MX"):
       #reset to 0 since scale of sizeTile0 and stride for MX is not required
@@ -28871,6 +29079,13 @@ class KernelWriterAssembly(KernelWriter):
     # Multi-wave TDMSplit recomputes the LDS/global split increments transiently at
     # point of use (see _tdmSplitMultiWaveInc); nothing is initialized here.
 
+    mod.add(self._tailFoldTileStart(kernel, tc, descSgprName(1)))
+
+    return mod
+
+  def _tailFoldTileStart(self, kernel, tc, group1) -> Module:
+    """TailFolding with GSU or StreamK: tc's K dim starts at K - its split / work unit's start k-tile * DU."""
+    mod = Module("TailFolding: tile start %s" % tc)
     if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldMidKStart(kernel) \
         and tc not in tdmStashedMembers(kernel):
       # tail folding with GSU or StreamK: this GSU split / StreamK work unit starts at k-tile S (GSUC == 0:
@@ -28886,10 +29101,9 @@ class KernelWriterAssembly(KernelWriter):
         # paired parity init: both tensors of the pair hold the same SGPRs and K field, so the split start is
         # applied once after the pair (initTDMDescriptorWaveSeparated), sharing one start k-tile (GSU offset or
         # StreamKLocalStart) with the scales
-        self._tfSplitDefer.append((descSgprName(1), field, tc))
+        self._tfSplitDefer.append((group1, field, tc))
         return mod
-      mod.add(self._tailFoldSplitStartInline(kernel, descSgprName(1), field, tc))
-
+      mod.add(self._tailFoldSplitStartInline(kernel, group1, field, tc))
     return mod
 
   def _tailFoldSplitStartInline(self, kernel, group1, field, tc) -> Module:
@@ -29191,12 +29405,15 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(emitFor(tP))
     return mod
 
-  def initTDMDescriptorWaveSeparated(self, kernel, tPA, tPB, waveIdxSgpr: int | str = "WaveIdx") -> Module:
+  def initTDMDescriptorWaveSeparated(self, kernel, tPA, tPB, waveIdxSgpr: int | str = "WaveIdx", *, updateOnly=False) -> Module:
     #TODO: TDM implement
-    mod = Module("TDM Init Wave Separated")
+    mod = Module("TDM Update Wave Separated" if updateOnly else "TDM Init Wave Separated")
+    # The update passes "Init" on purpose: _tdmSharedScaleDispatch re-nulls a stashed
+    # scale on the waves outside its share only for "Init", and the refresh
+    # re-enables every set's Group0 word.
     if tPA is None or tPB is None:
       mod.add(self._tdmLoneScaleSetup(kernel, tPA or tPB, waveIdxSgpr,
-                                      lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr),
+                                      lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr, updateOnly=updateOnly),
                                       "Init"))
       mod.add(self._tailFoldSplitFlush(kernel))
       return mod
@@ -29205,13 +29422,13 @@ class KernelWriterAssembly(KernelWriter):
     # Shared-scale descriptors are initialized on their full assigned wave sets.
     if tdmSharedScaleSetActive(kernel):
       mod.add(self._tdmSharedScaleDispatch(kernel, tPA, tPB, waveIdxSgpr,
-                                       lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr),
+                                       lambda tP: self.initTDMDescriptorWaveSeparatedImpl(kernel, tP, waveIdxSgpr, updateOnly=updateOnly),
                                        "Init"))
       mod.add(self._tailFoldSplitFlush(kernel))
       return mod
     if self.tdmPairOnEveryWave(kernel, tPA, tPB):
-      mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPA, waveIdxSgpr))
-      mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPB, waveIdxSgpr))
+      mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPA, waveIdxSgpr, updateOnly=updateOnly))
+      mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPB, waveIdxSgpr, updateOnly=updateOnly))
       mod.add(self._tailFoldSplitFlush(kernel))
       return mod
 
@@ -29230,10 +29447,10 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(SBitcmp1B32(sgpr(waveIdxSgpr), 0, "Check parity of wId"))
     mod.add(SCBranchSCC1(tdmInitLblB.getLabelName(), f"Jump to {tcOdd} if wId is odd"))
 
-    mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPEven, waveIdxSgpr))
+    mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPEven, waveIdxSgpr, updateOnly=updateOnly))
     mod.add(SBranch(tdmInitLblEnd.getLabelName()))
     mod.add(tdmInitLblB)
-    mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPOdd, waveIdxSgpr))
+    mod.add(self.initTDMDescriptorWaveSeparatedImpl(kernel, tPOdd, waveIdxSgpr, updateOnly=updateOnly))
     mod.add(tdmInitLblEnd)
     if share:
       deferred, self._tfSplitDefer = self._tfSplitDefer, None
@@ -29547,6 +29764,33 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # PAP TDM/DTL LDS-bank helpers.
   ##############################################################################
+  @staticmethod
+  def _papPairedLds(kernel: Mapping) -> bool:
+    return bool((kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"))
+
+  @staticmethod
+  def _papPairedSwapMask(kernel: Mapping, ldsAddrSgprName: str) -> str:
+    """The paired swap mask of the TDM descriptor set whose LDS address is ldsAddrSgprName.
+
+    `tdm<tc>Group0` may carry a word suffix, so tc is the name between the prefix and the group."""
+    return tdmPairedSwapMask(kernel, ldsAddrSgprName.split("Group0")[0][3:])
+
+  @classmethod
+  def _papBankStride(cls, kernel: Mapping, tc: str) -> int:
+    """Ping-to-pong distance of tc's local reads: per tensor when paired, else one block."""
+    if cls._papPairedLds(kernel):
+      return kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc]
+    return kernel["LdsOffsetA_Blk"]
+
+  @staticmethod
+  def _papLdsReadTcs(kernel: Mapping, tPA: Mapping, tPB: Mapping) -> list:
+    tcs = [tPA["tensorChar"], tPB["tensorChar"]]
+    if kernel["ProblemType"]["MXBlockA"]:
+      tcs.append(tPA["MX"]["tensorChar"])
+    if kernel["ProblemType"]["MXBlockB"]:
+      tcs.append(tPB["MX"]["tensorChar"])
+    return tcs
+
   def _shiftLocalReadAddrs(self, tc: str, bank, what: str, prefix: str = "") -> Module:
     """Move every local-read address of tc into the LDS bank `bank` names.
 
@@ -29644,44 +29888,32 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(done)
     return mod
 
-  def papTdmUpdateDescriptor(self, kernel: Mapping, tPA: Mapping, tPB: Mapping, preservePapBank: bool=True) -> Module:
-    comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
+  def papTdmUpdateDescriptor(self, kernel: Mapping, tPA: Mapping, tPB: Mapping) -> Module:
+    """Point the descriptors at the next tile for its first PGR group.
+
+    Refreshes only the tile-dependent fields in place (enable word, global address,
+    tensor dims, iterate count) and keeps every other field. Each set's LDS address
+    already names PAP's destination buffer: the main loop moves it only by its
+    two-bank swap (tdmSwapLdsOffset), since validation rejects TDMSplit and forces
+    TDMPlusLdsBuf=0. The current tile's descriptors are not restored afterwards:
+    nothing reads them before tail entry rebuilds them
+    (papResetTDMDescriptorForTailWaveSeparated), or, without a separate tail loop
+    (NoTailLoop, a tail loop in the NLL, tail folding), before the next tile's
+    full initialization.
+    """
+    assert not kernel.get("TDMSplit"), "TDMSplit would leave its second half's LDS offset on the address"
+    assert not self.states.IncLdsBufSwitch, "the in-place refresh keeps a two-bank LDS address only"
     tcA: str = tPA["tensorChar"]
     tcB: str = tPB["tensorChar"]
     mod = Module(f"PAP TDM refresh descriptor ({tcA}/{tcB})")
     pairs = self.papTdmRefreshPairs(kernel, tPA, tPB)
     if not pairs:
       return mod
-    ldsAddrSgpr: str = comp.getLdsAddrSgprName(f"tdm{tcA}Group0")
-    # Every set sits in the bank ldsAddrSgpr shows; restore it once per set, through the owner.
-    bankSgprs = [ldsAddrSgpr]
-    if tdmSeparateABDescriptors(kernel):
-      bankSgprs = [comp.getLdsAddrSgprName(f"tdm{tc}Group0")
-                   for tc in self.papTdmDescriptorSetOwners(kernel)]
-    # LdsOffsetA_Blk is a byte offset, not a power of two, so the high bank has
-    # to be detected by comparison and reapplied by addition. Masking with it
-    # aliases whichever descriptor base shares bits with it: the MX scale base
-    # (ldsConstOffset + wId * mxBytes) does for odd wId, which silently moved
-    # the next tile's scale writes into the A region.
-    blkOffset: int = kernel["LdsOffsetA_Blk"]
     with self.allocTmpSgpr(1) as waveIdxSgprRes:
       waveIdxSgpr = waveIdxSgprRes.idx
       mod.add(self.papTdmRecomputeWaveIdx(kernel, waveIdxSgpr))
-      if preservePapBank and blkOffset != 0:
-        with self.allocTmpSgpr(1) as tmpSgprRes:
-          papBankSgpr = tmpSgprRes.idx
-          mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-                  comment=f"descriptor in high LDS bank ({blkOffset:#x})?"))
-          mod.add(SCSelectB32(dst=sgpr(papBankSgpr), src0=blkOffset, src1=0,
-                  comment="preserve PAP LDS bank before descriptor refresh"))
-          for pairA, pairB in pairs:
-            mod.add(self.initTDMDescriptorWaveSeparated(kernel, pairA, pairB, waveIdxSgpr))
-          for bankSgpr in bankSgprs:
-            mod.add(SAddU32(dst=sgpr(bankSgpr), src0=sgpr(bankSgpr), src1=sgpr(papBankSgpr),
-                    comment="restore PAP LDS bank after descriptor refresh"))
-      else:
-        for pairA, pairB in pairs:
-          mod.add(self.initTDMDescriptorWaveSeparated(kernel, pairA, pairB, waveIdxSgpr))
+      for pairA, pairB in pairs:
+        mod.add(self.initTDMDescriptorWaveSeparated(kernel, pairA, pairB, waveIdxSgpr, updateOnly=True))
       for pairA, pairB in pairs:
         mod.add(self.tdmGlobalOffsetWaveSeparated(kernel, pairA, pairB, waveIdxSgpr))
       if isPersistent(kernel):
@@ -29700,8 +29932,15 @@ class KernelWriterAssembly(KernelWriter):
       return mod
     with self.allocTmpSgpr(1) as tmpSgprRes:
       papBankSgpr = tmpSgprRes.idx
-      mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-              comment=f"PAP descriptor in high LDS bank ({blkOffset:#x})?"))
+      if self._papPairedLds(kernel):
+        # Paired ping is the lower address: the descriptor is in pong when its swap is lower.
+        mod.add(SXorB32(dst=sgpr(papBankSgpr), src0=sgpr(ldsAddrSgpr), src1=sgpr(self._papPairedSwapMask(kernel, ldsAddrSgpr)),
+                comment="other paired buffer of the PAP descriptor"))
+        mod.add(SCmpLtU32(src0=sgpr(papBankSgpr), src1=sgpr(ldsAddrSgpr),
+                comment="PAP descriptor in paired pong buffer?"))
+      else:
+        mod.add(SCmpGeU32(src0=sgpr(ldsAddrSgpr), src1=blkOffset,
+                comment=f"PAP descriptor in high LDS bank ({blkOffset:#x})?"))
       mod.add(SCSelectB32(dst=sgpr(papBankSgpr), src0=2, src1=0,
               comment="encode PAP high-bank flag in bit 1"))
       mod.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"), src1=sgpr(papBankSgpr),
@@ -29728,28 +29967,26 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(SCmpEQU32(src0=sgpr(papBankSgpr), src1=0, comment="PAP wrote to bank 0?"))
       mod.add(SCBranchSCC1(labelName=skipLbl.getLabelName(), comment="bank 0, no adjustment needed"))
 
-      ldsAddrSgpr: str = comp.getLdsAddrSgprName("tdmAGroup0")
-      mod.add(SAddU32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr), src1=blkOffset,
-              comment="shift A/B descriptor to PAP bank"))
+      def shiftDescriptor(name: str, comment: str):
+        ldsAddrSgpr: str = comp.getLdsAddrSgprName(name)
+        if self._papPairedLds(kernel):
+          # The set starts in ping; its per-wave mask moves it to pong.
+          mod.add(SXorB32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr),
+                  src1=sgpr(self._papPairedSwapMask(kernel, ldsAddrSgpr)), comment=comment))
+        else:
+          mod.add(SAddU32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr), src1=blkOffset, comment=comment))
+
+      shiftDescriptor("tdmAGroup0", "shift A/B descriptor to PAP bank")
 
       if tdmSeparateABDescriptors(kernel):
         # A's set moved above; the scales alias a data set or own a set listed here.
         for owner in self.papTdmDescriptorSetOwners(kernel)[1:]:
-          setLdsAddrSgpr: str = comp.getLdsAddrSgprName(f"tdm{owner}Group0")
-          mod.add(SAddU32(dst=sgpr(setLdsAddrSgpr), src0=sgpr(setLdsAddrSgpr), src1=blkOffset,
-                  comment=f"shift tdm{owner}Group0 descriptor set to PAP bank"))
+          shiftDescriptor(f"tdm{owner}Group0", f"shift tdm{owner}Group0 descriptor set to PAP bank")
       elif kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
-        mxLdsAddrSgpr: str = comp.getLdsAddrSgprName("tdmMXSAGroup0")
-        mod.add(SAddU32(dst=sgpr(mxLdsAddrSgpr), src0=sgpr(mxLdsAddrSgpr), src1=blkOffset,
-                comment="shift MX descriptor to PAP bank"))
+        shiftDescriptor("tdmMXSAGroup0", "shift MX descriptor to PAP bank")
 
-      for tP in (tPA, tPB):
-        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], blkOffset, "to PAP bank"))
-
-      if kernel["ProblemType"]["MXBlockA"]:
-        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], blkOffset, "to PAP bank"))
-      if kernel["ProblemType"]["MXBlockB"]:
-        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], blkOffset, "to PAP bank"))
+      for tc in self._papLdsReadTcs(kernel, tPA, tPB):
+        mod.add(self._shiftLocalReadAddrs(tc, self._papBankStride(kernel, tc), "to PAP bank"))
 
     mod.add(skipLbl)
     return mod
@@ -29828,11 +30065,13 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmSelectTailLdsBank(self, kernel: Mapping, dstSgpr: int) -> Module:
     mod = Module("TDM select tail LDS bank")
-    blkOffset: int = kernel["LdsOffsetA_Blk"]
+    # Unpaired layouts select the block offset. Paired layouts select an all-ones
+    # mask: each buffer has its own ping-to-pong stride, which callers AND with it.
+    tailBank: int = -1 if self._papPairedLds(kernel) else kernel["LdsOffsetA_Blk"]
     mod.add(SAndB32(dst=sgpr(dstSgpr), src0=sgpr("PersistentPrefetchState"), src1=2,
                     comment="extract PAP high-bank flag"))
     mod.add(SCmpEQU32(src0=sgpr(dstSgpr), src1=0, comment="PAP wrote bank 0?"))
-    mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=blkOffset, src1=0,
+    mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=tailBank, src1=0,
                        comment="tail uses opposite physical LDS bank"))
     mod.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="PAP data ready?"))
     mod.add(SCSelectB32(dst=sgpr(dstSgpr), src0=sgpr(dstSgpr), src1=0, comment="no primed PAP, keep tail in bank 0"))
@@ -29840,6 +30079,14 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmSetTailLdsBank(self, kernel: Mapping, ldsAddrSgprName: str, tailBankSgpr: int) -> Module:
     mod = Module("TDM set tail LDS bank")
+    if self._papPairedLds(kernel):
+      mod.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
+      with self.allocTmpSgpr(1, tag="papTdmSetTailPaired") as tmpSgprRes:
+        mod.add(SAndB32(dst=sgpr(tmpSgprRes.idx), src0=sgpr(self._papPairedSwapMask(kernel, ldsAddrSgprName)),
+                        src1=sgpr(tailBankSgpr), comment="paired swap if the tail uses pong"))
+        mod.add(SXorB32(dst=sgpr(ldsAddrSgprName), src0=sgpr(ldsAddrSgprName), src1=sgpr(tmpSgprRes.idx),
+                        comment="set TDM tail write buffer opposite PAP"))
+      return mod
     blkOffset: int = kernel["LdsOffsetA_Blk"]
     descriptorInBank0 = Label(self.labels.getNameInc("PapTailDescriptorInBank0"), "")
     mod.add(SCmpLtU32(src0=sgpr(ldsAddrSgprName), src1=blkOffset,
@@ -29907,17 +30154,20 @@ class KernelWriterAssembly(KernelWriter):
 
   def papTdmShiftTailLdsBank(self, kernel: Mapping, tPA: Mapping, tPB: Mapping) -> Module:
     mod = Module("TDM shift tail local-read LDS bank")
+    # Paired layouts keep LdsOffsetA_Blk non-zero; zero means one LDS bank.
     if kernel["LdsOffsetA_Blk"] == 0:
       return mod
-    with self.allocTmpSgpr(1) as tmpSgprRes:
+    # Paired layouts AND the bank mask with each tensor's stride in a second SGPR.
+    with self.allocTmpSgpr(2 if self._papPairedLds(kernel) else 1) as tmpSgprRes:
       tailBankSgpr = tmpSgprRes.idx
       mod.add(self.papTdmSelectTailLdsBank(kernel, tailBankSgpr))
-      for tP in (tPA, tPB):
-        mod.add(self._shiftLocalReadAddrs(tP["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
-      if kernel["ProblemType"]["MXBlockA"]:
-        mod.add(self._shiftLocalReadAddrs(tPA["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
-      if kernel["ProblemType"]["MXBlockB"]:
-        mod.add(self._shiftLocalReadAddrs(tPB["MX"]["tensorChar"], sgpr(tailBankSgpr), "to TDM write bank", "tail "))
+      for tc in self._papLdsReadTcs(kernel, tPA, tPB):
+        bank = sgpr(tailBankSgpr)
+        if self._papPairedLds(kernel):
+          mod.add(SAndB32(dst=sgpr(tailBankSgpr + 1), src0=sgpr(tailBankSgpr),
+                          src1=self._papBankStride(kernel, tc), comment=f"tail {tc} paired buffer stride"))
+          bank = sgpr(tailBankSgpr + 1)
+        mod.add(self._shiftLocalReadAddrs(tc, bank, "to TDM write bank", "tail "))
     return mod
 
   # The GIR-placeable TDM primitives live in `Components/LoopModel/TdmRegion.py`.  These four
@@ -31043,9 +31293,9 @@ class KernelWriterAssembly(KernelWriter):
 
     # The GSU chunk starts at the same unroll iteration for every tensor, so derive
     # it once here and let each tensor scale it by its own per-iteration increment.
-    with self.allocTmpSgpr(3, tag="gl2PrefetchCalcAddr_gsu") as tmpSgprRes:
-      gsuIterSgpr = tmpSgprRes.idx
-      offsetTmp = ContinuousRegister(idx=tmpSgprRes.idx + 1, size=2)
+    with self.allocTmpSgpr(3, alignment=2, tag="gl2PrefetchCalcAddr_gsu") as tmpSgprRes:
+      offsetTmp = ContinuousRegister(idx=tmpSgprRes.idx, size=2)
+      gsuIterSgpr = tmpSgprRes.idx + 2
       mod.add(comp.calculateGSUIterOffset(self, kernel, gsuIterSgpr, offsetTmp))
       for tp in tpList:
         mod.add(comp.setIncrement(self, kernel, tp))

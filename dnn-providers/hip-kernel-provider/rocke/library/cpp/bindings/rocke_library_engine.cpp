@@ -30,6 +30,8 @@ void register_conv(py::module_& m);
 /* rocke_library_engine_gfx950_attention_dense.cpp: grid and persistent attention. */
 void register_gfx950_attention_dense(py::module_& m);
 
+/* rocke_library_engine_gfx942_attention_dense.cpp: single-buffer/persistent attention. */
+void register_gfx942_attention_dense(py::module_& m);
 /* rocke_library_engine_gfx942_kda_chunkwise.cpp: gfx942 chunkwise KDA (prep, fused, scan). */
 void register_gfx942_kda_chunkwise(py::module_& m);
 
@@ -75,6 +77,7 @@ PYBIND11_MODULE(rocke_library_engine, m)
 
     register_conv(m);
     register_gfx950_attention_dense(m);
+    register_gfx942_attention_dense(m);
     register_gfx942_kda_chunkwise(m);
     register_gfx950_kda_chunkwise(m);
     register_gfx950_gdn_decode(m);
