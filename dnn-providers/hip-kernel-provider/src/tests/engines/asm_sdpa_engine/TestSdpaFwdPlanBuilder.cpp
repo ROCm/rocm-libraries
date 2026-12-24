@@ -4,6 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -31,9 +35,12 @@
 #include "tests/engines/asm_sdpa_engine/SdpaAttnScaleCases.hpp"
 #include "tests/engines/asm_sdpa_engine/SdpaFwdUnservedAttributeCases.hpp"
 #include "tests/engines/asm_sdpa_engine/SdpaSinkTokenGraph.hpp"
+#include "tests/engines/asm_sdpa_engine/SdpaTestArchive.hpp"
 
+#include <hip/hip_runtime.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <optional>
@@ -122,16 +129,20 @@ SdpaLoadRequest& lastSdpaLoadRequest()
 }
 
 // Records the request and refuses it, as a code object HIP cannot load would.
-CachedModule
-    refuseSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+CachedModule refuseSdpaModule(const std::string& tocKey,
+                              const std::string& arch,
+                              int /*deviceOrdinal*/,
+                              const char* funcName)
 {
     lastSdpaLoadRequest() = {tocKey, arch, funcName};
     return nullptr;
 }
 
 // Records the request and returns a module that is never launched.
-CachedModule
-    stubSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+CachedModule stubSdpaModule(const std::string& tocKey,
+                            const std::string& arch,
+                            int /*deviceOrdinal*/,
+                            const char* funcName)
 {
     lastSdpaLoadRequest() = {tocKey, arch, funcName};
     return std::make_shared<HipModuleGuard>();
@@ -1772,7 +1783,7 @@ SdpaFwdPlan createFwdPlanWithRuntimeScale(hipdnn_flatbuffers_sdk::data_objects::
     params.maskType = plan_utils::MaskType::NO_MASK;
     params.attnScale
         = hipdnn_plugin_sdk::ScalarOperand{K_FWD_RUNTIME_SCALE_UID, scaleType, true, 0.0};
-    return {std::make_shared<HipModuleGuard>(), params};
+    return {std::make_shared<HipModuleGuard>(), 0, params};
 }
 
 // A pure runtime scale tensor's value arrives only at execute, so execute returns
@@ -3409,6 +3420,316 @@ TEST_F(TestSdpaFwdPlanBuilder, InitializeExecutionSettingsIsNoOp)
     // Must not throw or log an error — forward has no knobs.
     EXPECT_NO_THROW(_planBuilder.initializeExecutionSettings(_handle, gw, dummyCfg, settings));
 }
+
+// =============================================================================
+// Plans are bound to the device they were built on
+// =============================================================================
+
+// UIDs createValidSdpaFwdGraph assigns to q, k, v and o.
+constexpr int64_t K_Q_UID = 1;
+constexpr int64_t K_K_UID = 2;
+constexpr int64_t K_V_UID = 3;
+constexpr int64_t K_O_UID = 4;
+
+std::string baseArchOf(int ordinal)
+{
+    hipDeviceProp_t properties{};
+    if(hipGetDeviceProperties(&properties, ordinal) != hipSuccess)
+    {
+        return {};
+    }
+    return std::string(hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName));
+}
+
+/// BF16 bit patterns of a deterministic spread of values in [-1, 1).
+std::vector<uint16_t> bf16Pattern(size_t count, uint32_t salt)
+{
+    std::vector<uint16_t> values(count);
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto step = static_cast<uint32_t>((i * 2654435761U + salt) % 2048U);
+        const float value = (static_cast<float>(step) / 1024.0f) - 1.0f;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        values[i] = static_cast<uint16_t>(bits >> 16);
+    }
+    return values;
+}
+
+/// A stream on one device and a provider handle that uses it.
+class DeviceStream
+{
+public:
+    explicit DeviceStream(int ordinal)
+        : _ordinal(ordinal)
+    {
+        int caller = -1;
+        EXPECT_EQ(hipSuccess, hipGetDevice(&caller));
+        EXPECT_EQ(hipSuccess, hipSetDevice(ordinal));
+        EXPECT_EQ(hipSuccess, hipStreamCreate(&_stream));
+        EXPECT_EQ(hipSuccess, hipSetDevice(caller));
+        _handle.setStream(_stream);
+    }
+    ~DeviceStream()
+    {
+        int caller = -1;
+        static_cast<void>(hipGetDevice(&caller));
+        static_cast<void>(hipSetDevice(_ordinal));
+        static_cast<void>(hipStreamDestroy(_stream));
+        static_cast<void>(hipSetDevice(caller));
+    }
+    DeviceStream(const DeviceStream&) = delete;
+    DeviceStream& operator=(const DeviceStream&) = delete;
+    DeviceStream(DeviceStream&&) = delete;
+    DeviceStream& operator=(DeviceStream&&) = delete;
+
+    const Handle& handle() const
+    {
+        return _handle;
+    }
+    hipStream_t stream() const
+    {
+        return _stream;
+    }
+
+private:
+    int _ordinal;
+    hipStream_t _stream = nullptr;
+    Handle _handle;
+};
+
+/// What one execute produced: O, or the exception it threw.
+struct ExecuteResult
+{
+    std::vector<uint16_t> output;
+    std::exception_ptr error;
+};
+
+/// Executes @p plan under @p stream with Q, K, V and O allocated on @p bufferDevice and
+/// @p currentDevice current during the call, so a plan that does not bind its own device
+/// launches from the wrong one.
+ExecuteResult executeWith(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                          const DeviceStream& stream,
+                          int bufferDevice,
+                          int currentDevice,
+                          const std::vector<uint16_t>& q,
+                          const std::vector<uint16_t>& k,
+                          const std::vector<uint16_t>& v,
+                          size_t outputCount)
+{
+    ExecuteResult result;
+    result.output.assign(outputCount, 0);
+    int caller = -1;
+    EXPECT_EQ(hipSuccess, hipGetDevice(&caller));
+    EXPECT_EQ(hipSuccess, hipSetDevice(bufferDevice));
+
+    std::array<void*, 4> buffers{};
+    const std::array<size_t, 4> bytes{q.size() * sizeof(uint16_t),
+                                      k.size() * sizeof(uint16_t),
+                                      v.size() * sizeof(uint16_t),
+                                      outputCount * sizeof(uint16_t)};
+    for(size_t i = 0; i < buffers.size(); ++i)
+    {
+        EXPECT_EQ(hipSuccess, hipMalloc(&buffers[i], bytes[i]));
+    }
+    EXPECT_EQ(hipSuccess, hipMemcpy(buffers[0], q.data(), bytes[0], hipMemcpyHostToDevice));
+    EXPECT_EQ(hipSuccess, hipMemcpy(buffers[1], k.data(), bytes[1], hipMemcpyHostToDevice));
+    EXPECT_EQ(hipSuccess, hipMemcpy(buffers[2], v.data(), bytes[2], hipMemcpyHostToDevice));
+    EXPECT_EQ(hipSuccess, hipMemset(buffers[3], 0, bytes[3]));
+    const std::array<hipdnnPluginDeviceBuffer_t, 4> deviceBuffers{
+        hipdnnPluginDeviceBuffer_t{K_Q_UID, buffers[0]},
+        hipdnnPluginDeviceBuffer_t{K_K_UID, buffers[1]},
+        hipdnnPluginDeviceBuffer_t{K_V_UID, buffers[2]},
+        hipdnnPluginDeviceBuffer_t{K_O_UID, buffers[3]}};
+
+    EXPECT_EQ(hipSuccess, hipSetDevice(currentDevice));
+    try
+    {
+        plan.execute(stream.handle(),
+                     deviceBuffers.data(),
+                     static_cast<uint32_t>(deviceBuffers.size()),
+                     nullptr);
+    }
+    catch(...)
+    {
+        result.error = std::current_exception();
+    }
+
+    // The launch's device switch does not leak into the caller.
+    int current = -1;
+    EXPECT_EQ(hipSuccess, hipGetDevice(&current));
+    EXPECT_EQ(current, currentDevice);
+
+    EXPECT_EQ(hipSuccess, hipSetDevice(bufferDevice));
+    EXPECT_EQ(hipSuccess, hipStreamSynchronize(stream.stream()));
+    EXPECT_EQ(hipSuccess,
+              hipMemcpy(result.output.data(), buffers[3], bytes[3], hipMemcpyDeviceToHost));
+    for(void* buffer : buffers)
+    {
+        EXPECT_EQ(hipSuccess, hipFree(buffer));
+    }
+    EXPECT_EQ(hipSuccess, hipSetDevice(caller));
+    return result;
+}
+
+std::string describe(const std::exception_ptr& error)
+{
+    try
+    {
+        std::rethrow_exception(error);
+    }
+    catch(const std::exception& e)
+    {
+        return e.what();
+    }
+    catch(...)
+    {
+        return "a non-standard exception";
+    }
+}
+
+struct FwdDeviceCase
+{
+    const char* name;
+    std::vector<int64_t> qDims;
+};
+
+/// Two devices of one architecture the SDPA kernels cover, with their archive available.
+class TestGpuSdpaFwdPlanDevice : public ::testing::TestWithParam<FwdDeviceCase>
+{
+protected:
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+        ASSERT_EQ(hipSuccess, hipGetDevice(&_callerDevice));
+
+        _arch = baseArchOf(0);
+        if(_arch != "gfx942" && _arch != "gfx950")
+        {
+            GTEST_SKIP() << "device 0 (" << _arch
+                         << ") is not an architecture the SDPA kernels cover";
+        }
+        if(!sdpaArchiveAvailable(_arch))
+        {
+            GTEST_SKIP() << "the " << _arch << " SDPA archive is not under " << sdpaKpackDir();
+        }
+        int devices = 0;
+        ASSERT_EQ(hipSuccess, hipGetDeviceCount(&devices));
+        for(int ordinal = 1; ordinal < devices && _peer < 0; ++ordinal)
+        {
+            if(baseArchOf(ordinal) == _arch)
+            {
+                _peer = ordinal;
+            }
+        }
+        if(_peer < 0)
+        {
+            GTEST_SKIP() << "needs a second device of architecture " << _arch;
+        }
+
+        const auto& qDims = GetParam().qDims;
+        _count = static_cast<size_t>(qDims[0] * qDims[1] * qDims[2] * qDims[3]);
+        _q = bf16Pattern(_count, 1U);
+        _k = bf16Pattern(_count, 2U);
+        _v = bf16Pattern(_count, 3U);
+    }
+
+    void TearDown() override
+    {
+        if(_callerDevice >= 0)
+        {
+            EXPECT_EQ(hipSuccess, hipSetDevice(_callerDevice));
+        }
+    }
+
+    /// Builds a plan under @p stream's handle with device 0 current, so the plan's device
+    /// has to come from the handle.
+    static void build(const DeviceStream& stream, Context& context)
+    {
+        const auto& qDims = GetParam().qDims;
+        const auto builder = createSdpaFwdGraph(qDims, qDims);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper engineConfig(
+            nullptr, 0);
+        const SdpaFwdPlanBuilder planBuilder;
+
+        ASSERT_EQ(hipSuccess, hipSetDevice(0));
+        ASSERT_TRUE(planBuilder.isApplicable(stream.handle(), graph));
+        ASSERT_NO_THROW(planBuilder.buildPlan(stream.handle(), graph, engineConfig, context));
+    }
+
+    int _callerDevice = -1;
+    std::string _arch;
+    int _peer = -1;
+    size_t _count = 0;
+    std::vector<uint16_t> _q;
+    std::vector<uint16_t> _k;
+    std::vector<uint16_t> _v;
+    // Loads go through the archive under sdpaKpackDir(), which an installed test finds too.
+    ScopedSdpaTestArchive _archive;
+};
+
+// Two handles on two devices of one architecture each build a plan, and each plan loads
+// its own device's module: the process-wide module cache must not hand the second device
+// the first one's. Each plan is executed with the other device current, so it also has to
+// bind its own device for the launch.
+TEST_P(TestGpuSdpaFwdPlanDevice, EachDeviceExecutesItsOwnPlan)
+{
+    const DeviceStream onFirst(0);
+    const DeviceStream onPeer(_peer);
+    Context firstContext;
+    Context peerContext;
+    ASSERT_NO_FATAL_FAILURE(build(onFirst, firstContext));
+    ASSERT_NO_FATAL_FAILURE(build(onPeer, peerContext));
+
+    const auto first = executeWith(firstContext.plan(), onFirst, 0, _peer, _q, _k, _v, _count);
+    const auto peer = executeWith(peerContext.plan(), onPeer, _peer, 0, _q, _k, _v, _count);
+    ASSERT_FALSE(first.error) << describe(first.error);
+    ASSERT_FALSE(peer.error) << describe(peer.error);
+
+    EXPECT_TRUE(std::any_of(first.output.begin(), first.output.end(), [](uint16_t bits) {
+        return bits != 0;
+    })) << "the first device's run wrote no output";
+    // One kernel binary on two devices of one architecture computes the same bits.
+    EXPECT_EQ(first.output, peer.output);
+}
+
+// A plan is bound to its build device: executed under a handle on another device, it
+// refuses before launching rather than launching a module in another device's context.
+TEST_P(TestGpuSdpaFwdPlanDevice, RefusesAHandleOnAnotherDevice)
+{
+    const DeviceStream onFirst(0);
+    const DeviceStream onPeer(_peer);
+    Context context;
+    ASSERT_NO_FATAL_FAILURE(build(onFirst, context));
+
+    const auto result = executeWith(context.plan(), onPeer, _peer, _peer, _q, _k, _v, _count);
+    ASSERT_TRUE(result.error) << "the plan executed under a handle on another device";
+    try
+    {
+        std::rethrow_exception(result.error);
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+        EXPECT_NE(std::string(e.what()).find("built on device 0"), std::string::npos) << e.what();
+    }
+    catch(...)
+    {
+        FAIL() << "unexpected exception: " << describe(result.error);
+    }
+    EXPECT_TRUE(std::all_of(result.output.begin(), result.output.end(), [](uint16_t bits) {
+        return bits == 0;
+    })) << "the refused execute still wrote output";
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuSdpaFwdPlanDevice,
+                         ::testing::Values(FwdDeviceCase{"B1H2S128D128", {1, 2, 128, 128}}),
+                         [](const ::testing::TestParamInfo<FwdDeviceCase>& info) {
+                             return std::string(info.param.name);
+                         });
 
 // =============================================================================
 // Attributes the forward kernels do not serve

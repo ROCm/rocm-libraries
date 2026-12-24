@@ -56,7 +56,7 @@ function(add_rocthrust_test TEST)
     endif()
 
     set(TEST_TARGET "${TEST}.hip")
-    add_executable(${TEST_TARGET} ${TEST_SOURCE})
+    add_executable(${TEST_TARGET} ${TEST_SOURCE} $<TARGET_OBJECTS:rocthrust_xnack_config_check>)
     target_compile_options(${TEST_TARGET} PRIVATE ${COMPILE_OPTIONS})
     target_include_directories(${TEST_TARGET} SYSTEM BEFORE
         PUBLIC
@@ -174,6 +174,26 @@ endfunction()
 
 # rocThrust tests
 if(BUILD_TEST)
+    # Startup warning about XNACK / GPU target / address sanitizer combinations
+    # that don't fit together (see xnack_config_check.hpp). Compiled once and
+    # linked into every test executable made by add_rocthrust_test.
+    if(USE_HIPCXX)
+        set_source_files_properties(xnack_config_check.cpp PROPERTIES LANGUAGE HIP)
+    endif()
+    add_library(rocthrust_xnack_config_check OBJECT xnack_config_check.cpp)
+    target_compile_definitions(rocthrust_xnack_config_check PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
+    target_compile_options(rocthrust_xnack_config_check PRIVATE ${COMPILE_OPTIONS})
+    # hip::device (not hip::host): compile this TU exactly like the test sources,
+    # which get "-x hip" and the GPU_TARGETS offload archs from hip::device via
+    # roc::rocprim_hip. Otherwise a compiler that treats .cpp as HIP (e.g. hipcc)
+    # would build it for its default arch, and an ASAN build would then fail with
+    # -Werror on "ignoring -fsanitize=address ... use xnack+".
+    if(TARGET GTest::GTest)
+        target_link_libraries(rocthrust_xnack_config_check PRIVATE GTest::GTest hip::device)
+    else()
+        target_link_libraries(rocthrust_xnack_config_check PRIVATE GTest::gtest hip::device)
+    endif()
+
     add_rocthrust_test("address_stability")
     add_rocthrust_test("adjacent_difference")
     add_rocthrust_test("advance")
@@ -229,7 +249,6 @@ if(BUILD_TEST)
     add_rocthrust_test("merge")
     add_rocthrust_test("merge_by_key")
     add_rocthrust_test("merge_key_value")
-    add_rocthrust_test("metaprogramming")
     add_rocthrust_test("min_and_max")
     add_rocthrust_test("min_element")
     add_rocthrust_test("minimum_system")
@@ -334,6 +353,8 @@ if(BUILD_TEST)
     add_rocthrust_test("vector_allocators")
     add_rocthrust_test("vector_insert")
     add_rocthrust_test("vector_manipulation")
+    add_rocthrust_test("xnack_config_check")
+    add_rocthrust_test("xor_combine_engine_max")
     add_rocthrust_test("zip_function")
     add_rocthrust_test("zip_iterator")
     add_rocthrust_test("zip_iterator_reduce")

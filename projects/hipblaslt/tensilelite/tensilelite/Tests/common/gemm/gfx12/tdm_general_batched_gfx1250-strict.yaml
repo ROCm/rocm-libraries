@@ -75,6 +75,7 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - WorkGroupMapping: [1]
         - ExpandPointerSwap: [False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

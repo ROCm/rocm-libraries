@@ -822,6 +822,7 @@ SdpaBwdPlan createBwdPlanWithRuntimeScale(hipdnn_flatbuffers_sdk::data_objects::
     return {std::make_shared<HipModuleGuard>(),
             std::make_shared<HipModuleGuard>(),
             std::make_shared<HipModuleGuard>(),
+            0,
             params};
 }
 

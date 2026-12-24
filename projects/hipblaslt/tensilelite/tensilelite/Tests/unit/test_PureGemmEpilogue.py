@@ -103,3 +103,9 @@ def test_final_pass_must_be_gsu1():
     assert _terms(_kernel(), gsuLimit=1, gsuBackup=4) is None
     assert _terms(_kernel(), gsuLimit=1, gsuBackup=1) is not None
     assert _terms(_kernel(), gsuLimit=2, gsuBackup=0) is not None
+
+
+def test_persistent_data_parallel_gsu0_is_a_final_pass():
+    # Persistent DataParallel runs GSU0 with no GSU branch; its one store pass is the final one.
+    assert _terms(_kernel(TileProcessingStrategy="DataParallel"), gsuLimit=1, gsuBackup=0) is not None
+    assert _terms(_kernel(TileProcessingStrategy="StreamK"), gsuLimit=1, gsuBackup=0) is None

@@ -1,6 +1,9 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <cstdint>
+
+#include <miopen/bfloat16.hpp>
 #include <miopen/errors.hpp>
 #include <miopen/reducetensor.hpp>
 #include <miopen/tensor.hpp>
@@ -14,7 +17,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -83,7 +85,8 @@ struct MultiBlockCase
     bool exactOutput = false;
     // the blend with the prior output is made in the compute type: the reference rounds the prior
     // output and beta to it
-    bool computeBlend = false;
+    bool computeBlend           = false;
+    std::size_t workspaceOffset = 0;
 
     friend std::ostream& operator<<(std::ostream& os, const MultiBlockCase& c)
     {
@@ -103,6 +106,11 @@ template <>
 struct ElemT<miopenFloat>
 {
     using type = float;
+};
+template <>
+struct ElemT<miopenBFloat16>
+{
+    using type = bfloat16;
 };
 template <>
 struct ElemT<miopenInt8>
@@ -291,7 +299,7 @@ std::pair<double, double> Tolerance(miopenDataType_t t)
     return {2e-5, 1e-8};
 }
 
-// The value rounded to the nearest value of the type (ties to even)
+// The output conversion policy for each type (BF16 follows the build configuration).
 double RoundToType(double v, miopenDataType_t t)
 {
     if(t == miopenHalf)
@@ -301,6 +309,8 @@ double RoundToType(double v, miopenDataType_t t)
         const double scale = std::ldexp(1.0, 11 - e); // 11 significant bits
         return std::nearbyint(v * scale) / scale;
     }
+    if(t == miopenBFloat16)
+        return static_cast<float>(bfloat16{static_cast<float>(v)});
     if(t == miopenInt8)
         return std::nearbyint(v);
     return static_cast<double>(static_cast<float>(v));
@@ -381,27 +391,50 @@ void RunCase(const MultiBlockCase& c)
 
     const std::size_t wsBytes  = reduceDesc.GetWorkspaceSize(handle, inDesc, outDesc);
     const std::size_t idxBytes = reduceDesc.GetIndicesSize(inDesc, outDesc);
+    if(c.indices == MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES)
+        ASSERT_EQ(idxBytes, outTotal * sizeof(int));
 
     // The workspace has exactly the size ReduceTensor() asks for; the bytes behind it must not
     // be touched (the host-side layout has to agree with the kernels).
-    Workspace wspace{wsBytes + canaryBytes};
-    wspace.Write(std::vector<std::uint8_t>(wsBytes + canaryBytes, canaryByte));
+    const auto wsOffset        = c.workspaceOffset;
+    const auto allocationBytes = wsOffset + wsBytes + canaryBytes;
+    Workspace wspace{allocationBytes};
+    wspace.Write(std::vector<std::uint8_t>(allocationBytes, canaryByte));
     Workspace idxSpace{idxBytes};
 
     auto input_dev  = handle.Write(deviceInput);
     auto output_dev = handle.Write(output);
 
-    reduceDesc.ReduceTensor(handle,
-                            idxBytes > 0 ? idxSpace.ptr() : nullptr,
-                            idxBytes,
-                            wspace.ptr(),
-                            wsBytes,
-                            &c.alpha,
-                            inDesc,
-                            input_dev.get(),
-                            &c.beta,
-                            outDesc,
-                            output_dev.get());
+    auto runReduction = [&](std::size_t bytes) {
+        reduceDesc.ReduceTensor(handle,
+                                idxBytes > 0 ? idxSpace.ptr() : nullptr,
+                                idxBytes,
+                                static_cast<char*>(wspace.ptr()) + wsOffset,
+                                bytes,
+                                &c.alpha,
+                                inDesc,
+                                input_dev.get(),
+                                &c.beta,
+                                outDesc,
+                                output_dev.get());
+    };
+
+    if(wsOffset == 1)
+    {
+        // hipMalloc returns an aligned base, so this slice needs all 63 bytes of slack.
+        ASSERT_EQ(reinterpret_cast<std::uintptr_t>(wspace.ptr()) % 64, 0u);
+        ASSERT_GT(wsBytes, 0u);
+        try
+        {
+            runReduction(wsBytes - 1);
+            ADD_FAILURE() << "the one-byte-short workspace slice was accepted";
+        }
+        catch(const miopen::Exception& e)
+        {
+            EXPECT_EQ(e.status, miopenStatusBadParm);
+        }
+    }
+    runReduction(wsBytes);
 
     const auto gpu = handle.Read<T>(output_dev, outTotal);
 
@@ -422,10 +455,14 @@ void RunCase(const MultiBlockCase& c)
             EXPECT_EQ(gpuIdx[o], ref.indices[o]) << "index of output " << o;
     }
 
-    std::vector<std::uint8_t> wsAfter(wsBytes + canaryBytes);
+    std::vector<std::uint8_t> wsAfter(allocationBytes);
     wspace.ReadTo(wsAfter);
-    EXPECT_TRUE(std::all_of(
-        wsAfter.begin() + wsBytes, wsAfter.end(), [](auto b) { return b == canaryByte; }))
+    EXPECT_TRUE(std::all_of(wsAfter.begin(), wsAfter.begin() + wsOffset, [](auto b) {
+        return b == canaryByte;
+    })) << "the reduction wrote before the start of the workspace slice";
+    EXPECT_TRUE(std::all_of(wsAfter.begin() + wsOffset + wsBytes,
+                            wsAfter.end(),
+                            [](auto b) { return b == canaryByte; }))
         << "the reduction wrote behind the end of the workspace of " << wsBytes << " bytes";
 }
 
@@ -435,6 +472,8 @@ void RunCaseDispatch(const MultiBlockCase& c)
         RunCase<ElemT<miopenHalf>::type>(c);
     else if(c.inType == miopenFloat)
         RunCase<ElemT<miopenFloat>::type>(c);
+    else if(c.inType == miopenBFloat16)
+        RunCase<ElemT<miopenBFloat16>::type>(c);
     else if(c.inType == miopenInt8)
         RunCase<ElemT<miopenInt8>::type>(c);
     else
@@ -523,6 +562,19 @@ std::vector<MultiBlockCase> Fp16CompFp32Standard()
             "AmaxIdx", hf, fl, MIOPEN_REDUCE_TENSOR_AMAX, *s, Pattern::ExtremeIndices, ind));
     }
 
+    // Four FP32 partials leave a gap before the aligned partial indices. Exercise both
+    // internal alignment and the maximum leading padding from the offset-one slice.
+    auto unaligned            = MakeCase("MaxIdxWorkspaceOffset1",
+                              hf,
+                              fl,
+                              MIOPEN_REDUCE_TENSOR_MAX,
+                              thread2Partial,
+                              Pattern::ExtremeIndices,
+                              MIOPEN_REDUCE_TENSOR_FLATTENED_INDICES);
+    unaligned.exactOutput     = true;
+    unaligned.workspaceOffset = 1;
+    cases.push_back(unaligned);
+
     // alpha / beta blend of the combined partials
     auto blend =
         MakeCase("AvgBlend", hf, fl, MIOPEN_REDUCE_TENSOR_AVG, thread2Partial, Pattern::Const100);
@@ -592,6 +644,40 @@ std::vector<MultiBlockCase> RnnBiasGradientStandard()
     std::vector<MultiBlockCase> cases{c, avg};
     for(auto& rnnCase : cases)
         rnnCase.propagateNan = true;
+    return cases;
+}
+
+std::vector<MultiBlockCase> Bf16BiasGradient()
+{
+    // Model the rank-2 modular and rank-3 legacy views of a padded gate-gradient matrix.
+    constexpr std::size_t biasCount = 9, rowStride = 15, multiBlockRows = 2200;
+    // The odd row counts also exercise tail padding and leave a nonzero signed sum.
+    const Shape shapes[] = {
+        {"Direct", {8, biasCount}, {0}, {rowStride, 1}},
+        {"WarpWise", {97, biasCount}, {0}, {rowStride, 1}},
+        {"BlockWise", {385, biasCount}, {0}, {rowStride, 1}},
+        {"MultiBlock",
+         {1, multiBlockRows, biasCount},
+         {0, 1},
+         {multiBlockRows * rowStride, rowStride, 1}},
+    };
+    std::vector<MultiBlockCase> cases;
+    for(const auto& shape : shapes)
+    {
+        auto c         = MakeCase("AddAccumulate",
+                          miopenBFloat16,
+                          miopenFloat,
+                          MIOPEN_REDUCE_TENSOR_ADD,
+                          shape,
+                          Pattern::SignedHalves100);
+        c.beta         = 1.0f;
+        c.outputInit   = 5.0f;
+        c.propagateNan = true;
+        c.exactOutput  = true;
+        // The device allocation is aligned; this forces the maximum 63-byte adjustment.
+        c.workspaceOffset = 1;
+        cases.push_back(c);
+    }
     return cases;
 }
 
@@ -863,8 +949,8 @@ std::vector<WorkspaceSizeCase> GetWorkspaceSizeCases()
         // the compute type is narrower than the input type: the partials are smaller than before
         {"Fp32CompFp16_2x2048", miopenFloat, miopenHalf, {2, 2048}, {2, 1}, 4},
         {"Fp64CompFp32_2x2048", miopenDouble, miopenFloat, {2, 2048}, {2, 1}, 4},
-        // an odd number of partials of a narrower compute type: the size in bytes is not a multiple
-        // of the size of the input type (4106 and 4116 bytes), which callers must not assume
+        // An odd number of partials of a narrower compute type: callers must not assume the
+        // queried size is a multiple of either the input storage width or the alignment.
         {"Fp32CompFp16_1x1280", miopenFloat, miopenHalf, {1, 1280}, {1, 1}, 5},
         {"Fp64CompFp32_1x1280", miopenDouble, miopenFloat, {1, 1280}, {1, 1}, 5},
         // a compute type without a size matters only if there are partial results
@@ -887,6 +973,12 @@ class GPU_ReduceMultiBlock_FP32 : public ::testing::TestWithParam<MultiBlockCase
 class GPU_ReduceMultiBlock_I8 : public ::testing::TestWithParam<MultiBlockCase>
 {
 };
+class GPU_ReduceMultiBlock_BFP16 : public ::testing::TestWithParam<MultiBlockCase>
+{
+};
+class GPU_ReduceRounding_BFP16 : public ::testing::TestWithParam<std::size_t>
+{
+};
 class GPU_ReduceMultiBlockWorkspace_FP16 : public ::testing::TestWithParam<WorkspaceSizeCase>
 {
 };
@@ -894,6 +986,53 @@ class GPU_ReduceMultiBlockWorkspace_FP16 : public ::testing::TestWithParam<Works
 TEST_P(GPU_ReduceMultiBlock_FP16, PartialResultsKeepComputeType) { RunCaseDispatch(GetParam()); }
 TEST_P(GPU_ReduceMultiBlock_FP32, PartialResultsKeepComputeType) { RunCaseDispatch(GetParam()); }
 TEST_P(GPU_ReduceMultiBlock_I8, PartialResultsKeepComputeType) { RunCaseDispatch(GetParam()); }
+TEST_P(GPU_ReduceMultiBlock_BFP16, BiasGradientWithUnalignedWorkspace)
+{
+    RunCaseDispatch(GetParam());
+}
+
+TEST_P(GPU_ReduceRounding_BFP16, CkSumUsesConfiguredRounding)
+{
+    auto&& handle            = get_handle();
+    const auto reducedLength = GetParam();
+
+    const miopen::TensorDescriptor inDesc{miopenBFloat16, std::vector<size_t>{2, reducedLength}};
+    const miopen::TensorDescriptor outDesc{miopenBFloat16, {2, 1}};
+    const miopen::ReduceTensorDescriptor reduceDesc{MIOPEN_REDUCE_TENSOR_ADD,
+                                                    miopenFloat,
+                                                    MIOPEN_NOT_PROPAGATE_NAN,
+                                                    MIOPEN_REDUCE_TENSOR_NO_INDICES,
+                                                    MIOPEN_32BIT_INDICES};
+
+    // Both inputs are exactly representable in BF16. Pad with zeros only for the
+    // multi-block case so both paths have the same exact FP32 sum.
+    std::vector<bfloat16> input(2 * reducedLength);
+    input[0]                 = 1.0f;
+    input[reducedLength - 1] = 3.0f / 512.0f;
+    input[reducedLength]     = 1.0f;
+    input.back()             = 3.0f / 512.0f;
+    const auto inputDev      = handle.Write(input);
+    const auto outputDev     = handle.Write(std::vector<bfloat16>(2));
+    const auto wsBytes       = reduceDesc.GetWorkspaceSize(handle, inDesc, outDesc);
+    Workspace workspace{wsBytes};
+    const float alpha = 1.0f, beta = 0.0f;
+    reduceDesc.ReduceTensor(handle,
+                            nullptr,
+                            0,
+                            workspace.ptr(),
+                            wsBytes,
+                            &alpha,
+                            inDesc,
+                            inputDev.get(),
+                            &beta,
+                            outDesc,
+                            outputDev.get());
+
+    // The sum is 3/4 of a BF16 ULP above 1. Do not use the BF16 constructor as the oracle.
+    constexpr float expected = MIOPEN_USE_RNE_BFLOAT16 ? 1.0f + 1.0f / 128.0f : 1.0f;
+    for(const auto value : handle.Read<bfloat16>(outputDev, 2))
+        EXPECT_EQ(static_cast<float>(value), expected);
+}
 
 TEST_P(GPU_ReduceMultiBlockWorkspace_FP16, PartialsAreStoredInComputeType)
 {
@@ -921,10 +1060,10 @@ TEST_P(GPU_ReduceMultiBlockWorkspace_FP16, PartialsAreStoredInComputeType)
         return;
     }
 
-    // one page for the tensor descriptors of the kernels, then the partial results
-    constexpr std::size_t descriptorPage = 4096;
+    // The descriptor page and compute-typed partials need up to 63 bytes of leading padding.
+    constexpr std::size_t descriptorPage = 4096, alignmentPadding = 63;
     EXPECT_EQ(reduceDesc.GetWorkspaceSize(handle, inDesc, outDesc),
-              descriptorPage + c.partials * TypeSize(c.compType));
+              descriptorPage + c.partials * TypeSize(c.compType) + alignmentPadding);
 }
 
 #define MIOPEN_REDUCE_MULTIBLOCK_NAME [](const auto& info) { return info.param.name; }
@@ -933,6 +1072,18 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_ReduceMultiBlock_FP16,
                          ::testing::ValuesIn(Fp16CompFp32Smoke()),
                          MIOPEN_REDUCE_MULTIBLOCK_NAME);
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ReduceMultiBlock_BFP16,
+                         ::testing::ValuesIn(Bf16BiasGradient()),
+                         MIOPEN_REDUCE_MULTIBLOCK_NAME);
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ReduceRounding_BFP16,
+                         ::testing::Values(std::size_t{2}, std::size_t{2048}),
+                         [](const auto& info) {
+                             return info.param == 2 ? "SingleBlock" : "MultiBlock";
+                         });
 
 // The Standard tier is the one the per-PR CI (TheRock "standard" category) runs
 INSTANTIATE_TEST_SUITE_P(Standard,

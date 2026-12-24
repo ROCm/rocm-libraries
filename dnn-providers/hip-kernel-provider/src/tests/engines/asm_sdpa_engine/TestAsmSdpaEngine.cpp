@@ -496,17 +496,23 @@ TEST_F(TestAsmSdpaEngine, GetPredictionDeclinesAGraphNoBuilderServes)
 #ifdef HIPKERNELPROVIDER_ASM_SDPA_DESCRIPTOR_RELDIR
 /// A device as the shipped models' training rows recorded it: an MI300X for gfx942, an
 /// MI355X for gfx950, in the properties UHD device features read.
-hipDeviceProp_t trainingDevice(const std::string& arch)
+hipdnn_plugin_sdk::PredictionDevice trainingDevice(const std::string& arch)
 {
-    hipDeviceProp_t device{};
-    std::snprintf(device.gcnArchName, sizeof(device.gcnArchName), "%s", arch.c_str());
-    device.warpSize = 64;
-    device.memoryBusWidth = 8192;
+    hipdnn_plugin_sdk::PredictionDevice device{};
+    std::snprintf(
+        device.properties.gcnArchName, sizeof(device.properties.gcnArchName), "%s", arch.c_str());
+    device.properties.warpSize = 64;
+    device.properties.memoryBusWidth = 8192;
     const bool mi300x = arch == "gfx942";
-    device.multiProcessorCount = mi300x ? 304 : 256;
-    device.memoryClockRate = mi300x ? 1300000 : 2000000;
-    device.sharedMemPerBlock = mi300x ? 65536 : 163840;
-    device.totalGlobalMem = mi300x ? 206141652992 : 309220868096;
+    device.properties.multiProcessorCount = mi300x ? 304 : 256;
+    device.properties.memoryClockRate = mi300x ? 1300000 : 2000000;
+    device.properties.sharedMemPerBlock = mi300x ? 65536 : 163840;
+    device.properties.totalGlobalMem = mi300x ? 206141652992 : 309220868096;
+    device.properties.clockRate = mi300x ? 2100000 : 2200000;
+    device.properties.l2CacheSize = 4194304;
+    device.properties.regsPerBlock = 65536;
+    device.xcdCount = 8;
+    device.physicalMultiProcessorCount = device.properties.multiProcessorCount;
     return device;
 }
 
@@ -635,13 +641,13 @@ TEST_F(TestAsmSdpaEngine, EachDeclaredModelEstimatesOnItsArchitecture)
         {
             SCOPED_TRACE(name);
             const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
-            const auto estimate
-                = engine.getPredictionOn(_handle,
-                                         graph,
-                                         config,
-                                         HIPDNN_ENGINE_PREDICTION_ENGINE,
-                                         true,
-                                         [&device]() -> const hipDeviceProp_t& { return device; });
+            const auto estimate = engine.getPredictionOn(
+                _handle,
+                graph,
+                config,
+                HIPDNN_ENGINE_PREDICTION_ENGINE,
+                true,
+                [&device]() -> const hipdnn_plugin_sdk::PredictionDevice& { return device; });
             ASSERT_EQ(estimate.status, PredictionStatus::AVAILABLE) << estimate.reason;
             EXPECT_EQ(estimate.metric, "tflops");
 

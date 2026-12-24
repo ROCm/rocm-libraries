@@ -846,7 +846,7 @@ class StaticGrid(WorkAssignment):
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"),
                                            comment="DP fold: cluster"))
                 from .WorkGroupMappingAlgos import loadClusterAIDStart
-                module.add(loadClusterAIDStart(kernel, "WorkGroup0"))
+                module.add(loadClusterAIDStart(writer, kernel, "WorkGroup0"))
                 module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs * ck)), src=sgpr("WorkGroup0"),
                                           comment="DP fold: cluster * Cs*Ck"))
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),

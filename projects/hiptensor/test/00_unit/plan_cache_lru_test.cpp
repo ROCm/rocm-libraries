@@ -24,10 +24,8 @@
  *
  *******************************************************************************/
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <random>
 #include <set>
 #include <sstream>
@@ -41,15 +39,15 @@
 #include <hiptensor/hiptensor.h>
 
 #include "plan_cache.hpp"
+#include "plan_cache_file.hpp"
 #include "util.hpp"
 
 namespace
 {
-    using Queue     = hiptensor::UpdatablePriorityQueue<std::size_t, int>;
-    using Items     = std::vector<std::pair<std::size_t, int>>;
-    using HashId    = hiptensor::PlanCache::HashId;
-    using Uid       = hiptensor::PlanCache::Uid;
-    using TimePoint = hiptensor::PlanCache::time_point;
+    using Queue  = hiptensor::UpdatablePriorityQueue<std::size_t, int>;
+    using Items  = std::vector<std::pair<std::size_t, int>>;
+    using HashId = hiptensor::PlanCache::HashId;
+    using Uid    = hiptensor::PlanCache::Uid;
 
     // Runs a cleanup function when the scope exits, including through a failed
     // ASSERT_* or GTEST_SKIP, which return early.
@@ -110,44 +108,42 @@ namespace
         Uid    uid;
     };
 
-    // Writes a plan cache file in the layout PlanCache::readFile expects. The time of each
-    // line is its index in seconds, so the first line is the least recently used.
-    void writeCacheFile(TempFile const& file, uint32_t maxCachelines, std::vector<CacheLine> lines)
-    {
-        std::ofstream out(file.mPath, std::ios::out | std::ios::binary);
-        out.write(reinterpret_cast<char const*>(&maxCachelines), sizeof(maxCachelines));
-        std::size_t size = lines.size();
-        out.write(reinterpret_cast<char const*>(&size), sizeof(size));
-        for(auto const& line : lines)
-        {
-            out.write(reinterpret_cast<char const*>(&line.hash), sizeof(line.hash));
-            out.write(reinterpret_cast<char const*>(&line.uid), sizeof(line.uid));
-        }
-        out.write(reinterpret_cast<char const*>(&size), sizeof(size));
-        for(std::size_t i = 0; i < lines.size(); i++)
-        {
-            TimePoint time{std::chrono::seconds(i + 1)};
-            out.write(reinterpret_cast<char const*>(&lines[i].hash), sizeof(lines[i].hash));
-            out.write(reinterpret_cast<char const*>(&time), sizeof(time));
-        }
-    }
-
-    // Reads the cache lines of a plan cache file written by PlanCache::writeFile.
+    // Reads the cache lines of a plan cache file written by hiptensorHandleWritePlanCacheToFile,
+    // least recently used first.
     std::vector<CacheLine> readCacheFile(TempFile const& file)
     {
-        std::ifstream in(file.mPath, std::ios::in | std::ios::binary);
-        uint32_t      maxCachelines = 0;
-        std::size_t   size          = 0;
-        in.read(reinterpret_cast<char*>(&maxCachelines), sizeof(maxCachelines));
-        in.read(reinterpret_cast<char*>(&size), sizeof(size));
-        std::vector<CacheLine> lines(size);
-        for(auto& line : lines)
+        hiptensor_test::PlanCacheFile contents;
+        EXPECT_TRUE(hiptensor_test::readPlanCacheFile(file.mPath, contents))
+            << "unreadable plan cache file " << file.mPath;
+        std::vector<CacheLine> lines;
+        for(auto const& [hash, uid] : contents.lines)
         {
-            in.read(reinterpret_cast<char*>(&line.hash), sizeof(line.hash));
-            in.read(reinterpret_cast<char*>(&line.uid), sizeof(line.uid));
+            lines.push_back({hash, uid});
         }
-        EXPECT_TRUE(in.good()) << "truncated plan cache file " << file.mPath;
         return lines;
+    }
+
+    // Writes a plan cache file that `handle` can read, with the header of the files the handle
+    // writes. The first line is the least recently used. Call it through
+    // ASSERT_NO_FATAL_FAILURE.
+    void writeCacheFile(hiptensorHandle_t      handle,
+                        TempFile const&        file,
+                        uint32_t               maxCachelines,
+                        std::vector<CacheLine> lines)
+    {
+        ASSERT_EQ(hiptensorHandleWritePlanCacheToFile(handle, file.c_str()),
+                  HIPTENSOR_STATUS_SUCCESS);
+        hiptensor_test::PlanCacheFile contents;
+        ASSERT_TRUE(hiptensor_test::readPlanCacheFile(file.mPath, contents))
+            << "unreadable plan cache file " << file.mPath;
+
+        contents.maxCachelines = maxCachelines;
+        contents.lines.clear();
+        for(auto const& line : lines)
+        {
+            contents.lines.emplace_back(line.hash, line.uid);
+        }
+        ASSERT_TRUE(hiptensor_test::writePlanCacheFile(file.mPath, contents));
     }
 
     std::set<HashId> hashesIn(TempFile const& file)
@@ -299,7 +295,6 @@ protected:
 TEST_F(PlanCacheFileTest, WriteThenDestroyHandle)
 {
     TempFile input("in"), output("out");
-    writeCacheFile(input, 8, {{0x1111, 1}, {0x2222, 2}, {0x3333, 3}});
 
     hiptensorHandle_t handle   = nullptr;
     uint32_t          numLines = 0;
@@ -308,6 +303,8 @@ TEST_F(PlanCacheFileTest, WriteThenDestroyHandle)
         if(handle)
             hiptensorDestroy(handle);
     }};
+    ASSERT_NO_FATAL_FAILURE(
+        writeCacheFile(handle, input, 8, {{0x1111, 1}, {0x2222, 2}, {0x3333, 3}}));
     ASSERT_EQ(hiptensorHandleReadPlanCacheFromFile(handle, input.c_str(), &numLines),
               HIPTENSOR_STATUS_SUCCESS);
     EXPECT_EQ(numLines, 3u);
@@ -330,12 +327,12 @@ TEST_F(PlanCacheFileTest, FullCacheEvictsLeastRecentlyUsedForNewLine)
     ASSERT_NO_FATAL_FAILURE(permuteCacheLine(&permute));
 
     TempFile input("in"), output("out");
-    writeCacheFile(input, 2, {{0x1111, 1}, {0x2222, 2}});
 
     hiptensorHandle_t handle   = nullptr;
     uint32_t          numLines = 0;
     ASSERT_EQ(hiptensorCreate(&handle), HIPTENSOR_STATUS_SUCCESS);
     ScopeExit destroyHandle{[&] { hiptensorDestroy(handle); }};
+    ASSERT_NO_FATAL_FAILURE(writeCacheFile(handle, input, 2, {{0x1111, 1}, {0x2222, 2}}));
     ASSERT_EQ(hiptensorHandleReadPlanCacheFromFile(handle, input.c_str(), &numLines),
               HIPTENSOR_STATUS_SUCCESS);
     ASSERT_EQ(numLines, 2u);
@@ -355,12 +352,12 @@ TEST_F(PlanCacheFileTest, FullCacheUpdatesExistingLineInPlace)
     ASSERT_NO_FATAL_FAILURE(permuteCacheLine(&permute));
 
     TempFile input("in"), output("out");
-    writeCacheFile(input, 2, {{0x1111, 1}, permute});
 
     hiptensorHandle_t handle   = nullptr;
     uint32_t          numLines = 0;
     ASSERT_EQ(hiptensorCreate(&handle), HIPTENSOR_STATUS_SUCCESS);
     ScopeExit destroyHandle{[&] { hiptensorDestroy(handle); }};
+    ASSERT_NO_FATAL_FAILURE(writeCacheFile(handle, input, 2, {{0x1111, 1}, permute}));
     ASSERT_EQ(hiptensorHandleReadPlanCacheFromFile(handle, input.c_str(), &numLines),
               HIPTENSOR_STATUS_SUCCESS);
     ASSERT_EQ(numLines, 2u);

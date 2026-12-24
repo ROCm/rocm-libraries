@@ -593,6 +593,7 @@ class _Step:
     problemSizes = types.SimpleNamespace(totalProblemSizes=1)
     factorDimArgs = types.SimpleNamespace(totalProblemSizes=1)
     biasTypeArgs = types.SimpleNamespace(totalProblemSizes=1)
+    scaleAlphaVecTypeArgs = types.SimpleNamespace(totalProblemSizes=1)
     activationArgs = types.SimpleNamespace(totalProblemSizes=1)
     icacheFlushArgs = []
     forkParams = {}
@@ -1676,6 +1677,7 @@ def test_real_loky_serializes_derive_link_and_write_workers(tmp_path):
         solutions=[],
         problemSizes=None,
         biasTypeArgs=None,
+        scaleAlphaVecTypeArgs=None,
         factorDimArgs=None,
         activationArgs=None,
         icacheFlushArgs=[],

@@ -33,6 +33,7 @@
 #include "common.hpp"
 #include "contraction_resource.hpp"
 #include "contraction_test_params.hpp"
+#include "hiptensor_bench_utils.hpp"
 
 #include <gtest/gtest.h>
 
@@ -151,6 +152,7 @@ namespace hiptensor
 
         // Performance
         float64_t mElapsedTimeMs, mTotalGFlops, mMeasuredTFlopsPerSec, mTotalGBytes, mGBytesPerSec;
+        test::BenchReport mBenchReport;
     };
 
 } // namespace hiptensor

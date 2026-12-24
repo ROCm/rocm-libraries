@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -76,6 +78,57 @@ TEST(TensorCore, TensorTransformations) {
                  "Tensor permutation accepted the wrong rank.");
 }
 }  // namespace
+
+TEST(TensorCore, PermutationCyclesReversedAndBroadcastAxes) {
+    using namespace roc::hostnumerics;
+    const std::array<uint8_t, 4> bytes{0x10, 0x32, 0x54, 0x76};
+    const Tensor source = Tensor::copyEncodedBackingStorage(
+        ScalarType::Int4, Layout(Shape{2, 2, 3}, {0, -4, 1}, 5), std::as_bytes(std::span(bytes)));
+
+    const Tensor permuted = source.copyWithPermutedDimensions(Permutation{2, 0, 1});
+    EXPECT_EQ(permuted.shape(), (Shape{3, 2, 2}));
+    const Tensor view = source.permute(Permutation{2, 0, 1}).select(2, 1);
+    EXPECT_EQ(view.layout(), Layout(Shape{3, 2}, {1, 0}, 1));
+    view.storeFrom({0, 1}, -1, truncateAndWrap);
+    EXPECT_EQ(source.loadAs<int>({0, 1, 0}, truncateAndWrap), -1);
+    const std::array<uint8_t, 6> expected{0x15, 0x15, 0x26, 0x26, 0x37, 0x37};
+    EXPECT_TRUE(std::ranges::equal(permuted.rawEncodedBackingStorage(),
+                                   std::as_bytes(std::span(expected))));
+}
+
+TEST(TensorCore, SelectChecksBoundsAndPreservesEmptyOffsets) {
+    using namespace roc::hostnumerics;
+    const auto minimum = std::numeric_limits<ptrdiff_t>::min();
+    const Tensor empty(ScalarType::Int8, Layout(Shape{0, 3}, {5, minimum}, minimum));
+    EXPECT_EQ(empty.select(1, 2).layout(), Layout(Shape{0}, {5}, minimum));
+    EXPECT_THROW(empty.select(0, 0), std::runtime_error);
+    EXPECT_THROW(empty.select(1, 3), std::runtime_error);
+    EXPECT_THROW(empty.select(2, 0), std::runtime_error);
+
+    const Tensor scalar = Tensor(7.0f).expandDims(0).select(0, 0);
+    EXPECT_EQ(scalar.shape(), Shape{});
+    EXPECT_EQ(scalar.item<float>(truncateAndWrap), 7.0f);
+    EXPECT_THROW(scalar.select(0, 0), std::runtime_error);
+}
+
+TEST(TensorCore, SelectedPermutedViewKeepsExternalStorageAlive) {
+    using namespace roc::hostnumerics;
+    auto owner = std::make_shared<std::array<int32_t, 6>>(std::array<int32_t, 6>{0, 1, 2, 3, 4, 5});
+    const std::weak_ptr<void> lifetime = owner;
+    std::optional<Tensor> column;
+    {
+        const Tensor source = Tensor::shareExternalMutableBackingStorage(
+            ScalarType::Int32, Layout::contiguousLastDimensionFastest(Shape{2, 3}), owner,
+            std::as_writable_bytes(std::span(*owner)));
+        owner.reset();
+        column = source.permute(Permutation{1, 0}).select(0, 2);
+    }
+    ASSERT_FALSE(lifetime.expired());
+    EXPECT_EQ(column->loadAs<int>({0}, truncateAndWrap), 2);
+    EXPECT_EQ(column->loadAs<int>({1}, truncateAndWrap), 5);
+    column.reset();
+    EXPECT_TRUE(lifetime.expired());
+}
 
 TEST(TensorCore, ReshapeSharesPackedSubspanWithSingletonAxis) {
     using namespace roc::hostnumerics;

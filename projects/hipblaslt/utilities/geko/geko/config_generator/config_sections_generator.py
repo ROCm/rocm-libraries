@@ -248,6 +248,7 @@ class ConfigSectionGenerator:
             '#PrintSolutionRejectionReason': True,
             'KeepBuildTmp': False,
             'RotatingBufferSize': rotating_buffer_size,
+            'IcacheRotateCopies': 16,
             'UseEffLike': False,
         }
         if self._is_mx():
@@ -359,19 +360,17 @@ class ConfigSectionGenerator:
 
         # pop_size must be <= SearchSpace.n_perms in Ductile GA.
         n_perms = self._compute_n_perms(fork_params)
-        ga_n_gen, pop_default, ga_explicit = self._ga_budget()
-        pop_size = self._safe_pop_size(n_perms, default=pop_default)
+        pop_size = self._safe_pop_size(n_perms)
+
+        ductile_conf = dict(soo=soo, n_elements_to_validate=n_elements_to_validate)
+        if pop_size:
+            ductile_conf["pop_size"] = pop_size
+        if not self.config.get("AUTO_POP_SIZE", True):
+            ductile_conf["auto_pop_size"] = False
 
         non_cms_mask = np.array([not has_priority(grp) for grp in mi_groups], dtype=bool)
         if non_cms_mask.sum() <= 1 or len(sizes) == 0:
-            d = dict(soo=soo, n_elements_to_validate=n_elements_to_validate)
-            if pop_size:
-                d["pop_size"] = pop_size
-                if ga_explicit:
-                    d["auto_pop_size"] = False
-            if ga_n_gen is not None:
-                d["n_gen"] = ga_n_gen
-            return d
+            return ductile_conf
         
         gsu_values = [float(grp["MatrixInstruction"].metadata.get("GSU", 1)) for grp in mi_groups if not has_priority(grp)]
         gsu_min = min(gsu_values) if gsu_values else 1.0
@@ -417,18 +416,9 @@ class ConfigSectionGenerator:
         cost[~non_cms_mask] = cost[non_cms_mask].min()
         cost += _cluster_variant_cost_offsets(mi_groups)
         
-        d = dict(
-            soo=soo,
-            n_elements_to_validate=n_elements_to_validate,
-            weights=[{"group_0": f"{cost.tolist()}"}],
-        )
-        if pop_size:
-            d["pop_size"] = pop_size
-            if ga_explicit:
-                d["auto_pop_size"] = False
-        if ga_n_gen is not None:
-            d["n_gen"] = ga_n_gen
-        return d
+        ductile_conf["weights"] = [{"group_0": f"{cost.tolist()}"}]
+            
+        return ductile_conf
 
     @staticmethod
     def _compute_n_perms(fork_params: Dict[str, Any]) -> int:
@@ -454,25 +444,6 @@ class ConfigSectionGenerator:
         if n_perms < 3:
             return 0
         return min(n_perms, max(3, n_perms - 1))
-
-    def _ga_budget(self):
-        """(n_gen, pop_size_default, explicit) for the active arch + search space.
-
-        Keyed by (arch, search_space): only gfx1250 generic has a budget, so every
-        other arch/mode keeps the previous ``(None, 512)`` behaviour byte for byte.
-
-        ``explicit`` says the budget was configured rather than defaulted. Only then
-        is ``auto_pop_size: False`` emitted -- pinning it unconditionally would change
-        the emitted YAML for gfx942/gfx950, which this change must not touch.
-        """
-        budget = SEARCH_SPACE_GA_BUDGET.get(
-            (self.config.get("ARCH"), self.config.get("search_space"))
-        )
-        if not budget:
-            return None, 512, False
-        # pop_size is per-generation: the number of kernels generated, built, run
-        # and evaluated in each generation. Not a total split across generations.
-        return budget["n_gen"], max(3, int(budget["pop_size"])), True
 
     # ------------------------------------------------------------------
     # Public API

@@ -27,7 +27,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "data_types.hpp"
@@ -37,79 +39,79 @@ namespace hiptensor
 {
     namespace detail
     {
-        inline void appendTensor(std::vector<std::size_t>& out, hiptensorTensorDescriptor_t desc)
+        // Appends the size of the values, then the values, so that the boundary between two
+        // vectors is part of the key.
+        template <typename T>
+        void appendSized(std::vector<std::size_t>& out, std::vector<T> const& values)
         {
-            if(desc != nullptr)
+            out.push_back(values.size());
+            for(auto value : values)
             {
-                out.insert(out.end(), desc->mLengths.begin(), desc->mLengths.end());
+                out.push_back(static_cast<std::size_t>(value));
             }
         }
 
-        inline void appendStrides(std::vector<std::size_t>& out, hiptensorTensorDescriptor_t desc)
+        inline void appendOperand(std::vector<std::size_t>&   out,
+                                  hiptensorTensorDescriptor_t desc,
+                                  std::vector<int32_t> const& modes)
         {
+            out.push_back(desc != nullptr);
             if(desc != nullptr)
             {
-                out.insert(out.end(), desc->mStrides.begin(), desc->mStrides.end());
+                out.push_back(static_cast<std::size_t>(desc->mType));
+                out.push_back(desc->mAlignmentRequirement);
+                appendSized(out, desc->mLengths);
+                appendSized(out, desc->mStrides);
             }
+            appendSized(out, modes);
+        }
+
+        // The splitmix64 finalizer: a bijection of 64-bit values in which every input bit
+        // affects every output bit.
+        inline uint64_t mix64(uint64_t x)
+        {
+            x ^= x >> 30;
+            x *= 0xbf58476d1ce4e5b9ULL;
+            x ^= x >> 27;
+            x *= 0x94d049bb133111ebULL;
+            return x ^ (x >> 31);
         }
     } // namespace detail
 
-    // The plan cache key of earlier versions: tag, data types of A to D, compute type, operation
-    // type, contraction kind, and the lengths, strides and modes of A to D. Composable Kernel
-    // plans keep it, so plan cache files written by earlier versions still apply to them.
-    inline std::size_t legacyPlanCacheKey(hiptensorOperationDescriptor_t desc)
+    // The plan cache key of a problem, for the solutions of the backend whose cache name is
+    // given: the cache name, the tag, the operation type, the contraction kind, the compute and
+    // scalar types, the operators, and the data type, alignment, lengths, strides and modes of
+    // each of A to E. Each operand's rank is part of the key, so problems that only differ in
+    // how their dimensions are split between operands get different keys. Every operator is part
+    // of the key, given its operand or not, as kernel selection reads them all.
+    // The fields are mixed one by one with mix64 rather than combined with Hash, whose
+    // combination of the integers themselves maps many problems with small extents and strides
+    // to the same value. The key is the same on every platform.
+    inline std::size_t planCacheKey(hiptensorOperationDescriptor_t desc,
+                                    std::string const&             cacheName)
     {
-        auto typeOf = [](hiptensorTensorDescriptor_t d) { return d ? d->mType : NONE_TYPE; };
-
-        std::vector<std::size_t> arrLSM;
-        for(auto d : {desc->mDescA, desc->mDescB, desc->mDescC, desc->mDescD})
+        std::vector<std::size_t> fields{desc->mTag,
+                                        static_cast<std::size_t>(desc->mOperationType),
+                                        static_cast<std::size_t>(desc->mContractionOpId),
+                                        static_cast<std::size_t>(desc->mDescCompute),
+                                        static_cast<std::size_t>(desc->mScalarType),
+                                        static_cast<std::size_t>(desc->mOpAC),
+                                        static_cast<std::size_t>(desc->mOpABC)};
+        for(auto op : {desc->mOpA, desc->mOpB, desc->mOpC, desc->mOpD})
         {
-            detail::appendTensor(arrLSM, d);
+            fields.push_back(static_cast<std::size_t>(op));
         }
-        for(auto d : {desc->mDescA, desc->mDescB, desc->mDescC, desc->mDescD})
-        {
-            detail::appendStrides(arrLSM, d);
-        }
-        arrLSM.insert(arrLSM.end(), desc->mModeA.begin(), desc->mModeA.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeB.begin(), desc->mModeB.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeC.begin(), desc->mModeC.end());
-        arrLSM.insert(arrLSM.end(), desc->mModeD.begin(), desc->mModeD.end());
+        detail::appendOperand(fields, desc->mDescA, desc->mModeA);
+        detail::appendOperand(fields, desc->mDescB, desc->mModeB);
+        detail::appendOperand(fields, desc->mDescC, desc->mModeC);
+        detail::appendOperand(fields, desc->mDescD, desc->mModeD);
+        detail::appendOperand(fields, desc->mDescE, desc->mModeE);
 
-        return Hash{}(desc->mTag,
-                      typeOf(desc->mDescA),
-                      typeOf(desc->mDescB),
-                      typeOf(desc->mDescC),
-                      typeOf(desc->mDescD),
-                      desc->mDescCompute,
-                      desc->mOperationType,
-                      desc->mContractionOpId,
-                      arrLSM);
-    }
-
-    // The plan cache key of the other backends: the backend's cache name and the legacy key, with
-    // what the legacy key leaves out: the unary operators, the operators of the elementwise and
-    // reduction operations (opAC, opABC), the alignments, and the trinary contraction's output E.
-    inline std::size_t fullPlanCacheKey(hiptensorOperationDescriptor_t desc,
-                                        std::string const&             cacheName)
-    {
-        std::vector<std::size_t> rest;
-        auto add = [&rest](auto value) { rest.push_back(static_cast<std::size_t>(value)); };
-        for(auto op : {desc->mOpA, desc->mOpB, desc->mOpC, desc->mOpD, desc->mOpAC, desc->mOpABC})
+        uint64_t key = detail::mix64(Hash{}(cacheName));
+        for(auto field : fields)
         {
-            add(op);
+            key = detail::mix64(key ^ static_cast<uint64_t>(field));
         }
-        for(auto d : {desc->mDescA, desc->mDescB, desc->mDescC, desc->mDescD, desc->mDescE})
-        {
-            add(d != nullptr ? d->mAlignmentRequirement : 0u);
-        }
-        auto const descE = desc->mDescE;
-        add(descE != nullptr ? descE->mType : NONE_TYPE);
-        add(descE != nullptr ? descE->mLengths.size() : 0u);
-        detail::appendTensor(rest, descE);
-        detail::appendStrides(rest, descE);
-        add(desc->mModeE.size());
-        rest.insert(rest.end(), desc->mModeE.begin(), desc->mModeE.end());
-
-        return Hash{}(Hash{}(cacheName), legacyPlanCacheKey(desc), rest);
+        return static_cast<std::size_t>(key);
     }
 } // namespace hiptensor

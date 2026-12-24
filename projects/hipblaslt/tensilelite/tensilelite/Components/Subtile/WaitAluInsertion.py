@@ -150,24 +150,32 @@ VALU_WRITE_TO_MFMA_READ_SLOTS = 2
 SCALE_FIX_MFMA_WAIT_COMMENT = "scale fix-up -> MFMA: VALU write to MFMA read distance"
 
 
-def scaleFixRegisters(inst, selectorVgprs):
-  """(dst, src0, src1) vgpr indices of a scale fix-up, or None when inst is not one.
+def vgprPermRegisters(inst):
+  """(dst, src0, src1, selector) vgpr indices of a v_perm_b32 whose operands are all vgprs, else None.
 
-  A scale fix-up (InstructionEmitter.emit_scale_fix) is a v_perm_b32 on vgprs
-  whose selector is one of selectorVgprs.  A v_perm_b32 of other code is not:
-  one with a literal selector (the MX 2D splat) has no register there, and an
-  sgpr selector (the packing of the classic local read) can carry the same
-  index as a selector vgpr.
+  The form of a scale fix-up (InstructionEmitter.emit_scale_fix).  A
+  v_perm_b32 with a literal selector (the MX 2D splat) has no register there,
+  and an sgpr selector (the packing of the classic local read) can carry the
+  same index as a selector vgpr.
   """
   if not isinstance(inst, VPermB32):
     return None
   params = inst.getParams()
   if not all(isinstance(p, RegisterContainer) and p.regType == 'v' for p in params):
     return None
-  dst, src0, src1, sel = (p.regIdx for p in params)
-  if sel not in selectorVgprs:
+  return tuple(p.regIdx for p in params)
+
+
+def scaleFixRegisters(inst, selectorVgprs):
+  """(dst, src0, src1) vgpr indices of a scale fix-up, or None when inst is not one.
+
+  A scale fix-up is a v_perm_b32 on vgprs (vgprPermRegisters) whose selector
+  is one of selectorVgprs; a v_perm_b32 of other code is not.
+  """
+  operands = vgprPermRegisters(inst)
+  if operands is None or operands[3] not in selectorVgprs:
     return None
-  return dst, src0, src1
+  return operands[:3]
 
 
 def _instructionSlots(inst):

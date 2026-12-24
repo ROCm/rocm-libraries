@@ -14,9 +14,20 @@ Judge whether each added or changed test, and each change to test configuration,
   what the fix changed does not confirm M1. That run comes from `RUN` ([build-validate.md](build-validate.md) step 7).
 - **No weakened tests.** Every disabled, skipped, deleted or loosened test needs a stated reason (M3 allows no waiver for
   greening CI). In hipDNN most weakening happens outside test source, so diff these too:
-  - Provider `--test-config` TOMLs (`dnn-providers/**/config/*.toml`): raised `[[tolerance_overrides]]`, new
-    `[[validator_overrides]]` (allclose is the default; an `rms` override that buys slack is a loosening), new or wider
-    `[[test_skips]]` (`filters`, `archs`, `platforms`). See `dnn-providers/integration-tests/docs/file-formats.md` § "Engine test config".
+  - Provider `--test-config` TOMLs (`dnn-providers/**/config/*.toml`): raised `[conv_*_tolerance.*]` tables (including per-arch
+    sub-tables), raised `[[tolerance_overrides]]`, new `[[validator_overrides]]` (allclose is the default; an `rms` override
+    that buys slack is a loosening), and new or wider `[[test_skips]]` (`filters`, `archs`, `platforms`). See
+    `dnn-providers/integration-tests/docs/file-formats.md` § "Engine test config" and
+    `dnn-providers/integration-tests/docs/tolerances.md`.
+    - **Tolerance-term proportionality:** for any tolerance relaxation (`lambda`, `summation_order`, `tolerance_overrides`),
+      compute the effective widening ratio against the SDK default across the reduction range (`K = 1` and `K_typical`,
+      not only the largest failing case) and check whether the observed error scales with the chosen term (for example
+      `sqrt(K) * u32` via `summation_order` vs a flat output-epsilon `lambda`). Accepting a flat-epsilon `lambda` loosening when
+      a narrower existing SDK knob (such as `summation_order`, even if a config parser guard currently hides it) explains the
+      drift is a `test-gap` finding (`IMPORTANT`, or `BLOCKING` when small-`K` cases are widened enough to pass broken outputs).
+    - **Skip blast radius:** for any narrow `[[test_skips]]` quarantine citing a library or solver defect, check whether the
+      underlying defect affects a broader op, dtype or layout class beyond the failing CI shapes; require naming the uncovered
+      failure class along with the tracking ticket and removal condition.
   - Support-claim sidecars removed or narrowed (`<bundle>.support.json` beside a single-graph bundle, `support.json` beside a
     sweep, under `dnn-providers/integration-tests/integration-test-bundles/`), and any `--enforce-support-claims=false`. `dnn-providers/integration-tests/docs/file-formats.md` § "Support-claim sidecars", `dnn-providers/integration-tests/docs/adding-tests.md` § "Updating support claims",
     `dnn-providers/integration-tests/docs/support-claim-enforcement.md`; the `verify-support-claims` pre-commit hook checks the sidecars.

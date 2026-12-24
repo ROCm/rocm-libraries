@@ -1,4 +1,4 @@
-// Copyright (C) 2021 - 2022 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2021 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -58,6 +58,9 @@ public:
     // Checks if  the non-pow2 length input is supported for a Bluestein compute scheme
     static bool
         NonPow2LengthSupported(const function_pool& pool, rocfft_precision precision, size_t len);
+
+    // Largest length that NonPow2LengthSupported can report as supported
+    static size_t MaxNonPow2LengthSupported(const function_pool& pool, rocfft_precision precision);
 
     // Gets a (potentially non-pow2) length to run Bluestein
     static size_t

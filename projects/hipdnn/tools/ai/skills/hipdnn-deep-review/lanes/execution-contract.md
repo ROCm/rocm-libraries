@@ -20,10 +20,10 @@ The lane applies it as follows:
    never scratch or workspace.
 5. **Capture is the default.** Every engine supports capture of `execute()`, including the first execute, in Global,
    ThreadLocal and Relaxed modes with default settings, and reports `SUPPORTS_GRAPH_CAPTURE`. Where a provider integrates a
-   library whose behavior hipDNN cannot control (today MIOpen), the allocation, synchronization or capture behavior that library
-   imposes is documented in that provider's section, and its engines do not report the note unless they capture. Behavior not
-   documented there is a violation. The exception covers documented library behavior only, never other allocation or sync. The
-   note concerns `execute()` only.
+   library whose behavior hipDNN cannot control, the allocation, synchronization or capture behavior that library imposes is
+   documented in `capture-hipgraph.rst` or the provider's docs, and its engines do not report the note unless they capture.
+   Today the documented behaviors are MIOpen's and hipBLASLt's (*Delegated libraries*). Behavior not documented there is a
+   violation. Only the documented behavior is covered, never other allocation or sync. The note concerns `execute()` only.
 6. **By-value scalars.** A pass-by-value scalar frozen into a capture is documented behavior, not a finding. A by-value-only RNG
    seed or offset with no device-tensor form is.
 7. **Lifetime.** Plans, the capturing handle, workspace and buffers outlive replays; replay-after-destroy is never an argument.
@@ -101,11 +101,12 @@ reported.
    `workspaceBytes()` regions with the zero fills.
 9. Advertised capture. For every engine whose `getDetails()` or `.ued.json` `behavior_notes` gains or keeps
    `supports_graph_capture` (including `GRAPH_CAPTURE_OPS` in `flydsl/gen_descriptors.py`), walk its execute path through steps 4
-   to 8. Check that the provider's integration-test capture category covers it (hip-kernel-provider:
-   `GRAPH_CAPTURE_test_categories_integration.yaml`; hipblaslt-provider: `test_categories_graph_capture.yaml`). A provider with
-   no capture category leaves the note untested: hand that to `TESTB`.
-10. Capture docs. When the change adds `SUPPORTS_GRAPH_CAPTURE` to an engine, adds or changes a delegated-library exception or a
-   capture-relevant restore path (deserialization, `from_compiled_plan_binary`, `restoreLaunch`), changes
+   to 8. Check that the provider's integration-test capture categories cover it (hip-kernel-provider:
+   `GRAPH_CAPTURE_test_categories_integration.yaml` and `GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml`;
+   hipblaslt-provider: `test_categories_graph_capture.yaml`). A provider with no capture category leaves the note untested:
+   hand that to `TESTB`.
+10. Capture docs. When the change adds `SUPPORTS_GRAPH_CAPTURE` to an engine, adds or changes a documented delegated-library
+   behavior or a capture-relevant restore path (deserialization, `from_compiled_plan_binary`, `restoreLaunch`), changes
    `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst`, or changes an engine that reports the note (a changed engine,
    definition below), check that `capture-hipgraph.rst` states:
    - the resource lifetime: plans, the capturing handle, workspace and loaded modules outlive replays;
@@ -116,8 +117,8 @@ reported.
    Missing statements are `capture-support` findings, filed and tiered as *Severity* sets out; their wording goes to `DOCS`
    (*Handoffs*).
 11. Missing note. For every changed engine (definition below), read its descriptor or `getDetails()` at the head, even when the
-   diff does not touch the note. When it lacks `SUPPORTS_GRAPH_CAPTURE` and the provider's documentation section states no
-   delegated-library exception for it, file one `capture-support` finding (tier in *Severity*), separate from and in addition
+   diff does not touch the note. When it lacks `SUPPORTS_GRAPH_CAPTURE` and no documented delegated-library behavior
+   (*Delegated libraries*) covers it, file one `capture-support` finding (tier in *Severity*), separate from and in addition
    to any other class the change draws. File it once per review, not per file.
 12. Benchmark plans. For a plan that resolves its choice on the first `execute()` with benchmarking on (the benchmark knob or
    `HIPDNN_FORCE_BENCHMARKING`; the ingestor `BenchmarkPlan` resolves lazily in `resolveChosen`, sampling with `sampleRuns`),
@@ -167,8 +168,8 @@ when a claim cannot be proved from source at all.
 | Situation | Tier | Derivation |
 |---|---|---|
 | `uninit-workspace` | `BLOCKING` | Wrong results; the policy's correctness rule |
-| Any class on `execute()` of an engine that reports the note (except device-resolution `off-stream`, the benchmark-plan cases and eviction, below) | `BLOCKING` | The reported contract is false |
-| New engine without the note and without a documented delegated-library exception: `capture-support` | `BLOCKING` | A new engine must meet the default |
+| Any class on `execute()` of an engine that reports the note, including a delegated-library behavior the docs do not state for that op, engine and stage (except device-resolution `off-stream`, the benchmark-plan cases and eviction, below) | `BLOCKING` | The reported contract is false |
+| New engine without the note and without a documented delegated-library behavior: `capture-support` | `BLOCKING` | A new engine must meet the default |
 | Existing engine lacking the note, changed by this PR: `capture-support` | `IMPORTANT`, once per review | An existing gap; the policy forbids `BLOCKING` for unrelated changes |
 | `alloc` or `sync` at any stage other than execute (applicability, options, build, serialize or deserialize, destroy) | `IMPORTANT` | Invalidates another thread's Global capture |
 | `query-prep`, also on an engine that reports the note | `IMPORTANT` | A query is not `execute()`; preparation in a shape-only call invalidates another thread's Global capture |
@@ -179,9 +180,10 @@ when a claim cannot be proved from source at all.
 | Failed or all-unusable timing pass kept or serialized as the choice (step 12): `capture-bake` | `IMPORTANT` | Tuning lost without a status; benchmarking is off by default, so the note stays true; results are correct |
 | `lazy-load` by eviction of a module, table or buffer a live plan's captured work references (contract 7) | `BLOCKING` when the finding shows the eviction path and that the plan's captured work still reads the evicted resource; `IMPORTANT` when the eviction is reachable only under a non-default option or the plan's hold on the resource is not shown | Replay reads freed memory or an unloaded module; the policy's correctness rule |
 | `host-heap` | `IMPORTANT`; `BLOCKING` when growth is unbounded | The policy's leak rule |
-| Delegated library: allocation or sync the provider's section does not document, an extension of a documented exception to another op, or a new engine relying on one | `IMPORTANT` | Undocumented library behavior |
+| Delegated library: allocation or sync the docs (*Delegated libraries*) do not state, on an engine without the note (on `execute()` of an engine that reports the note it is the `BLOCKING` row above) | `IMPORTANT` | Undocumented library behavior |
+| Delegated library: an extension of a documented behavior to another op, engine or stage, or a new engine relying on one, on an engine without the note or at a stage other than `execute()` of an engine that reports it; the finding names the documented behavior it extends (onto `execute()` of an engine that reports the note it is the `BLOCKING` row above) | `IMPORTANT` | The documented behavior's reach grows; no reported note covers the extended reach, and results stay correct |
 | Docs that misstate a library's behavior or claim capture support: `capture-support` | `IMPORTANT` | Docs must match the library |
-| A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a delegated-library exception or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
+| A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a documented delegated-library behavior or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
 | Required `capture-hipgraph.rst` statements missing (step 10) when the change only keeps the note: it changes an engine that reports the note and none of the above | `SUGGESTION`: one `capture-support` finding per review, listing the missing statements | A pre-existing gap the change does not widen |
 | A new engine, arch or registration that reaches an existing violation (template reuse, shared pack) | Full tier of the violation | Introduced by this change; put the new reach in `Actual` and cite the existing violation |
 | The same violation's reach from engines that existed at `$BASE`; unreachable paths; code the change does not touch | `FUTURE WORK` | Not introduced by this change |
@@ -218,22 +220,46 @@ and `path:line`.
 Checked, not exempted. A library call reached from `execute()` that can load, compile, Find or allocate on first use is a
 `lazy-load` or `alloc` candidate unless plan build warms it: hipBLASLt solution and matrix-transform code-object loading, MIOpen
 Find, compile and the default allocator, rocBLAS handle scratch that regrows above a size. A library compile or Find reached
-from an Applicability or Options query (MIOpen `compile=true` in `isApplicable`) is `query-prep`.
+from an Applicability or Options query that the docs below do not state is `query-prep`.
 
-A library behavior is accepted only when the provider's documentation section states it (today the first-execute Find of MIOpen
-convolution plans, in `capture-hipgraph.rst` and the provider docs). It is then neither re-filed nor a `capture-support` finding,
-and its engines do not report the note. Anything else the library does, including MIOpen Find, compile or allocation at
-applicability, build or destroy, is reported. Check the provider docs for accuracy against the code.
+A library behavior is documented only when `capture-hipgraph.rst` or the provider's docs state it at `$BASE`. Today these are:
+
+- MIOpen convolution plans run Find on the first `execute()`; the MIOpen engines do not report the note (`capture-hipgraph.rst`,
+  *MIOpen provider*; `dnn-providers/miopen-provider/docs/Knobs.md`).
+- MIOpen fused convolution, bias and activation plans can allocate and synchronize at the applicability query and at plan
+  build: the fusion compile runs MIOpen's fusion Find fallback, with the default `MIOPEN_FIND_MODE_FUSION=FAST` only when no
+  fusion solver applies to the problem. This is a build-stage behavior, not a first-execute one (`capture-hipgraph.rst`,
+  *MIOpen provider* and *Plan build on another thread*; `Knobs.md`).
+- `HIPBLASLT_ENGINE` reports the note, and its first `execute()` loads the kernel code object, which allocates device memory
+  (`capture-hipgraph.rst`, *Engines that support capture*).
+
+A documented behavior is neither re-filed nor a `capture-support` finding, whether or not the engine reports the note. A change
+that extends one (another op, engine or stage) is reported (*Severity*): the documentation covers only the op, engine and stage
+it states, so an extension onto `execute()` of an engine that reports the note makes the note false. Anything else the library
+does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion case, is
+reported. A behavior the change documents itself is not documented at `$BASE`, so it is reported the same way. Check the
+provider docs for accuracy against the code.
 
 ## Device checks
 
 Capture semantics the source cannot settle are `[INFERENCE]` in **Proof**: a module load inside a capture, implicit syncs in the
-runtime. A pageable copy is settled from source (step 5), not an inference. Put a reproducer under **Approval requests**. The
-integration-test `--graph-capture` run fits only an `execute()` finding on an engine that reports the note: the harness skips
-engines without the note, and it captures one execute in `hipStreamCaptureModeGlobal` after the plan is built and has run
-eagerly. For any other finding, propose a short program that shows `hipErrorStreamCaptureInvalidated`: capture the first
-`execute()` of a fresh plan, or build or destroy a plan on a second thread during a Global capture on the first. A reproducer
-strengthens a finding; it never holds closure.
+runtime. A pageable copy is settled from source (step 5), not an inference. Put a reproducer under **Approval requests**. A
+reproducer strengthens a finding; it never holds closure.
+
+The integration tests have two capture flags, and both skip engines without the note:
+
+- `--graph-capture` captures an `execute()` of a plan that has already run eagerly. It fits a warm `execute()` finding.
+- `--graph-capture-first-execute` captures the first `execute()` of a freshly built plan in Global mode, and in ThreadLocal and
+  Relaxed only after the Global capture passes at verified depth. It fails the test when free device memory changes across
+  the captured `execute()`. It is the route for a first-execute finding on an engine that reports the note and has a
+  first-execute lane.
+
+Mode ordering, the device-wide memory reading, warm code-object caches and which engines have a first-execute lane are in
+`capture-hipgraph.rst`, *Test an engine with the integration tests*, and
+`dnn-providers/integration-tests/docs/running-tests.md`, *Check stream capture*. For a finding the harness cannot reach,
+propose a short program that shows `hipErrorStreamCaptureInvalidated`: capture the first `execute()` of a fresh plan of an
+engine without the note, or of one that reports the note but has no first-execute lane (`HIPBLASLT_ENGINE`), or build or
+destroy a plan on a second thread during a Global capture.
 
 ## Contract knowledge
 

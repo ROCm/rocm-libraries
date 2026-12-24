@@ -11,11 +11,13 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 
 /// @file IngestorPlanPayload.hpp
 /// The format constants of a saved ingestor plan, and the in-memory form of its contents.
@@ -33,16 +35,19 @@ inline constexpr std::array<uint8_t, 4> INGESTOR_PLAN_MARKER = {0x48, 0x4B, 0x49
 /// to this one. The rule for a new format version is in ingestor_plan.fbs. The minor a payload
 /// carries depends on its kind: see `ingestorPlanMinorOf`.
 inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MAJOR = 1;
-inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MINOR = 1;
+inline constexpr uint16_t INGESTOR_PLAN_FORMAT_MINOR = 2;
+
 /// The minor a kind 1 payload carries. Its body is a valid 1.0 body, so a 1.0 reader keeps
 /// loading the single-kernel plans a newer provider saves.
 inline constexpr uint16_t INGESTOR_PLAN_SINGLE_KERNEL_MINOR = 0;
 /// The minor a kind 2 payload carries. A 1.0 reader refuses it.
 inline constexpr uint16_t INGESTOR_PLAN_MULTI_KERNEL_MINOR = 1;
+/// The minor a kind 3 payload carries. A 1.1 reader refuses it.
+inline constexpr uint16_t INGESTOR_PLAN_SLOT_PROGRAM_MINOR = 2;
 
 /// The SHA-256 of ingestor_plan.fbs, with LF line ends. Set it again after each schema edit.
 inline constexpr std::string_view INGESTOR_PLAN_SCHEMA_SHA256
-    = "1dfeba6a78103d4397fc347fd8bafdc5169ceffbd84a0053b161fe57bcbb6fba";
+    = "b47a305f4265da0c388ac36dc9368fafcf0377f82440982a6ead0d2abe692c15";
 
 /// The header size this provider writes. A reader accepts a larger header that keeps the
 /// alignment rule.
@@ -70,6 +75,7 @@ enum class IngestorPlanKind : uint16_t
 {
     SINGLE_KERNEL_PLAN = 1, ///< One selected kernel and one dispatch handler.
     MULTI_KERNEL_PLAN = 2, ///< Ordered stages, each with one or more kernels.
+    SLOT_PROGRAM = 3, ///< Ordered stages whose handlers restore against the saved graph.
 };
 
 /// The format minor a payload of @p kind carries. Throws `HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR`
@@ -82,6 +88,8 @@ constexpr uint16_t ingestorPlanMinorOf(IngestorPlanKind kind)
         return INGESTOR_PLAN_SINGLE_KERNEL_MINOR;
     case IngestorPlanKind::MULTI_KERNEL_PLAN:
         return INGESTOR_PLAN_MULTI_KERNEL_MINOR;
+    case IngestorPlanKind::SLOT_PROGRAM:
+        return INGESTOR_PLAN_SLOT_PROGRAM_MINOR;
     default:
         break;
     }
@@ -112,6 +120,26 @@ struct IngestorPlanPayload
     std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument> recordedSignature;
     std::vector<uint8_t> codeObject;
     /// The version of the provider that saved the plan. Diagnostic only: it never gates a load.
+    std::string providerVersion;
+};
+
+struct SlotStagePayload
+{
+    std::string name;
+    hipdnn_plugin_sdk::ingestor::DescriptorId kernelId{};
+    hipdnn_plugin_sdk::ingestor::SavedLaunchInputs dispatch;
+    uint64_t scratchBytes = 0;
+    // Empty name denotes a single-launch descriptor. An absent optional launch was
+    // not prepared for this graph and must not be loaded during restore.
+    std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::SavedKernelCode>> launches;
+};
+
+struct SlotProgramPayload
+{
+    std::vector<uint8_t> graph;
+    uint64_t alignedSharedBytes = 0;
+    uint64_t workspaceBytes = 0;
+    std::vector<SlotStagePayload> stages;
     std::string providerVersion;
 };
 
@@ -253,7 +281,8 @@ inline bool operator!=(const IngestorMultiKernelPayload& lhs, const IngestorMult
 }
 
 /// What a saved plan holds, by kind.
-using IngestorSavedPlan = std::variant<IngestorPlanPayload, IngestorMultiKernelPayload>;
+using IngestorSavedPlan
+    = std::variant<IngestorPlanPayload, IngestorMultiKernelPayload, SlotProgramPayload>;
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::serialization
 

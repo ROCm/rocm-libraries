@@ -51,7 +51,7 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
                                               const hiptensorPlanPreference_t      planPref,
                                               const hiptensorWorksizePreference_t  workspacePref,
                                               uint64_t* workspaceSizeEstimate);
-// Whether the CK contraction kernels can address the modes and layouts of a contraction or a
+// Whether the CK contraction kernels can address the modes of a contraction or a
 // trinary contraction (hiptensor_contraction.cpp).
 hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName);

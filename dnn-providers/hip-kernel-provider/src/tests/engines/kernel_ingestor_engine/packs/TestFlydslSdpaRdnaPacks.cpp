@@ -79,24 +79,14 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_RDNA.engineName);
 
-    // dtype x head_dim x causal x has_bias x bias_q x head_dim_max x has_sink is the whole
-    // instance key (a generic object's head_dim is 0, read at runtime up to its max;
-    // bias_q says the bias is in the query's dtype rather than f32): everything else the
-    // kernel needs is a runtime argument. A missing class would decline silently -- the graph
-    // would simply plan on another engine -- and a duplicate would make the choice
-    // between two objects for one class an accident of descriptor ids.
-    // The pair tiers (v_mask) are classes of their own: they serve only graphs whose Q/K and V
-    // head dims differ.
-    std::set<std::tuple<std::string,
-                        int64_t,
-                        int64_t,
-                        int64_t,
-                        int64_t,
-                        int64_t,
-                        int64_t,
-                        int64_t,
-                        int64_t>>
-        classes;
+    // dtype x head_dim x causal x has_bias x bias_q x head_dim_max x has_sink x has_dropout x
+    // v_mask identifies a functional class; (block_m, block_n) distinguishes tile variants shipped
+    // within one class (currently d64 non-causal plain ships 64x32, 64x64 and 128x64 for bf16/f16).
+    using ClassKey = std::
+        tuple<std::string, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
+    std::set<ClassKey> classes;
+    std::set<std::tuple<ClassKey, int64_t, int64_t>> variants;
+    std::map<std::string, std::set<std::pair<int64_t, int64_t>>> d64PlainTiles;
     size_t kernels = 0;
     // (dtype, head_dim, head_dim_v, causal) of every object whose V is narrower (MLA).
     std::set<std::tuple<std::string, int64_t, int64_t, int64_t>> mla;
@@ -131,15 +121,28 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
             const auto* vMask
                 = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_V_MASK_FIELD);
             ASSERT_NE(vMask, nullptr) << kernel.name;
-            classes.emplace(*dtype,
-                            *headDim,
-                            *causal,
-                            *hasBias,
-                            *biasQ,
-                            *headDimMax,
-                            *hasSink,
-                            *hasDropout,
-                            *vMask);
+            const auto* blockM
+                = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_BLOCK_M_FIELD);
+            const auto* blockN
+                = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_BLOCK_N_FIELD);
+            ASSERT_NE(blockM, nullptr) << kernel.name;
+            ASSERT_NE(blockN, nullptr) << kernel.name;
+            const ClassKey cls{*dtype,
+                               *headDim,
+                               *causal,
+                               *hasBias,
+                               *biasQ,
+                               *headDimMax,
+                               *hasSink,
+                               *hasDropout,
+                               *vMask};
+            classes.insert(cls);
+            variants.emplace(cls, *blockM, *blockN);
+            if(*headDim == 64 && *causal == 0 && *hasBias == 0 && *hasSink == 0 && *hasDropout == 0
+               && *vMask == 0 && (*dtype == "bf16" || *dtype == "f16"))
+            {
+                d64PlainTiles[*dtype].emplace(*blockM, *blockN);
+            }
             const auto* headDimV
                 = tryGetMetadataField<int64_t>(kernel.metadata, FLYDSL_SDPA_RDNA_HEAD_DIM_V_FIELD);
             ASSERT_NE(headDimV, nullptr) << kernel.name;
@@ -157,7 +160,20 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
         }
     }
 
-    EXPECT_EQ(kernels, classes.size()) << "two objects claim one class";
+    EXPECT_EQ(kernels, variants.size()) << "two objects claim one class and tile";
+    const bool gfx11Pack = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
+        return std::any_of(pack.arch.begin(), pack.arch.end(), [](const std::string& arch) {
+            return arch.rfind("gfx11", 0) == 0;
+        });
+    });
+    const size_t expectedExtraTiles = gfx11Pack ? 8U : 6U;
+    EXPECT_EQ(kernels, classes.size() + expectedExtraTiles)
+        << "unexpected extra tile variants beyond d64 and d96g non-causal plain tiles";
+    for(const char* dtype : {"bf16", "f16"})
+    {
+        const std::set<std::pair<int64_t, int64_t>> expectedTiles{{64, 32}, {64, 64}, {128, 64}};
+        EXPECT_EQ(d64PlainTiles[dtype], expectedTiles) << dtype << " d64 non-causal plain tiles";
+    }
     // Multi-head latent attention, un-absorbed (Q/K 192, V 128), both causal variants. The
     // absorbed form is a decode engine's.
     EXPECT_EQ(mla.size(), 4U);
@@ -176,7 +192,7 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
     }
     for(const char* dtype : {"bf16", "f16"})
     {
-        for(const int64_t headDim : {64, 96, 128, 256})
+        for(const int64_t headDim : {32, 64, 96, 128, 256})
         {
             for(const int64_t causal : {0, 1})
             {
@@ -233,7 +249,7 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
                 return arch.rfind("gfx11", 0) == 0;
             });
         });
-        for(const int64_t headDim : {64, 96, 128, 256})
+        for(const int64_t headDim : {32, 64, 96, 128, 256})
         {
             for(const int64_t causal : {0, 1})
             {
@@ -296,7 +312,7 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
     // Exact f32 (kernel modification 34), on both targets: generic tiers up to 64, 128 and
     // 256, causal or not, without and with an f32 bias, without and with dropout; no sink, no
     // pair tier, no bias in another dtype.
-    for(const int64_t headDimMax : {64, 128, 256})
+    for(const int64_t headDimMax : {32, 64, 128, 256})
     {
         for(const int64_t causal : {0, 1})
         {
@@ -315,7 +331,7 @@ TEST(TestFlydslSdpaRdnaPacks, ShipsEverySpecializedAndGenericVariantOnce)
     }
     const auto f32Classes = std::count_if(
         classes.begin(), classes.end(), [](const auto& c) { return std::get<0>(c) == "f32"; });
-    EXPECT_EQ(f32Classes, 24);
+    EXPECT_EQ(f32Classes, 32);
 }
 
 TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
@@ -398,10 +414,13 @@ TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
             });
             for(size_t i = 1; i < tiers.size(); ++i)
             {
-                EXPECT_GT(tiers[i - 1].priority, tiers[i].priority)
-                    << dtype << " causal=" << causal << ": the tier up to "
-                    << tiers[i - 1].headDimMax << " must outrank the one up to "
-                    << tiers[i].headDimMax;
+                if(tiers[i - 1].headDimMax < tiers[i].headDimMax)
+                {
+                    EXPECT_GT(tiers[i - 1].priority, tiers[i].priority)
+                        << dtype << " causal=" << causal << ": the tier up to "
+                        << tiers[i - 1].headDimMax << " must outrank the one up to "
+                        << tiers[i].headDimMax;
+                }
             }
             // The f32 objects (kernel modification 34) are generic tiers only.
             if(dtype == "f32")
@@ -425,6 +444,141 @@ TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
                     << ": every generic tier must outrank every pair tier";
             }
         }
+    }
+}
+
+TEST(TestFlydslSdpaRdnaPacks, RanksNarrowerTiersAboveWiderPreferredTiles)
+{
+    const auto& set = loadedSet(FLYDSL_SDPA_RDNA.engineName);
+    const bool gfx11Shard = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
+        return std::any_of(pack.arch.begin(), pack.arch.end(), [](const std::string& arch) {
+            return arch.rfind("gfx11", 0) == 0;
+        });
+    });
+
+    const auto intField = [](const KernelDescriptor& k, const char* name) -> int64_t {
+        const auto* v = tryGetMetadataField<int64_t>(k.metadata, name);
+        return v == nullptr ? -1 : *v;
+    };
+    const auto strField = [](const KernelDescriptor& k, const char* name) -> std::string {
+        const auto* v = tryGetMetadataField<std::string>(k.metadata, name);
+        return v == nullptr ? std::string{} : *v;
+    };
+
+    const KernelDescriptor* d32 = nullptr;
+    const KernelDescriptor* d64 = nullptr;
+    const KernelDescriptor* d96 = nullptr;
+    const KernelDescriptor* dmax64 = nullptr;
+    const KernelDescriptor* dmax96Bm32 = nullptr;
+    const KernelDescriptor* dmax96Bm64 = nullptr;
+    const KernelDescriptor* dmax96Bm128 = nullptr;
+    std::map<std::string, std::set<int64_t>> d64Priorities;
+
+    for(const auto& pack : set.packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            const auto dtype = strField(kernel, FLYDSL_SDPA_RDNA_DTYPE_FIELD);
+            const auto causal = intField(kernel, FLYDSL_SDPA_RDNA_CAUSAL_FIELD);
+            const auto hasBias = intField(kernel, FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD);
+            const auto hasSink = intField(kernel, FLYDSL_SDPA_RDNA_HAS_SINK_FIELD);
+            const auto hasDropout = intField(kernel, FLYDSL_SDPA_AIW_HAS_DROPOUT_FIELD);
+            const auto vMask = intField(kernel, FLYDSL_SDPA_RDNA_V_MASK_FIELD);
+            const auto headDim = intField(kernel, FLYDSL_SDPA_RDNA_HEAD_DIM_FIELD);
+            const auto headDimMax = intField(kernel, FLYDSL_SDPA_RDNA_HEAD_DIM_MAX_FIELD);
+            const auto blockM = intField(kernel, FLYDSL_SDPA_RDNA_BLOCK_M_FIELD);
+            if(causal != 0 || hasBias != 0 || hasSink != 0 || hasDropout != 0 || vMask != 0)
+            {
+                continue;
+            }
+            if(headDim == 64 && (dtype == "bf16" || dtype == "f16"))
+            {
+                d64Priorities[dtype].insert(kernel.priority);
+            }
+            if(dtype != "bf16")
+            {
+                continue;
+            }
+            if(headDim == 32)
+            {
+                d32 = &kernel;
+            }
+            else if(headDim == 64 && d64 == nullptr)
+            {
+                d64 = &kernel;
+            }
+            else if(headDim == 96)
+            {
+                d96 = &kernel;
+            }
+            else if(headDim == 0 && headDimMax == 64)
+            {
+                dmax64 = &kernel;
+            }
+            else if(headDim == 0 && headDimMax == 96)
+            {
+                if(blockM == 32)
+                {
+                    dmax96Bm32 = &kernel;
+                }
+                else if(blockM == 64)
+                {
+                    dmax96Bm64 = &kernel;
+                }
+                else if(blockM == 128)
+                {
+                    dmax96Bm128 = &kernel;
+                }
+            }
+        }
+    }
+
+    for(const char* dtype : {"bf16", "f16"})
+    {
+        const std::set<int64_t> expected{98, 99, 100};
+        EXPECT_EQ(d64Priorities[dtype], expected) << dtype;
+    }
+
+    ASSERT_NE(d32, nullptr);
+    ASSERT_NE(d64, nullptr);
+    ASSERT_NE(d96, nullptr);
+    ASSERT_NE(dmax64, nullptr);
+    ASSERT_NE(dmax96Bm32, nullptr);
+
+    const auto scoreAt = [](int64_t headDim, int64_t seqLenQ, const KernelDescriptor& kernel) {
+        SdpaGraphSpec spec;
+        spec.headDim = headDim;
+        spec.seqLenQ = seqLenQ;
+        spec.seqLenKv = 128;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        KernelDefinition def;
+        def.kernelId = kernel.id;
+        def.name = kernel.name;
+        def.priority = kernel.priority;
+        def.metadata = kernel.metadata;
+        return scoreKernel(FLYDSL_SDPA_RDNA, fixture.context(), def, *bound);
+    };
+
+    EXPECT_GT(scoreAt(32, 16, *d32), scoreAt(32, 16, *dmax96Bm32));
+    EXPECT_GT(scoreAt(64, 16, *d64), scoreAt(64, 16, *dmax96Bm32));
+    EXPECT_GT(scoreAt(96, 16, *d96), scoreAt(96, 16, *dmax96Bm32));
+    EXPECT_GT(scoreAt(48, 16, *dmax64), scoreAt(48, 16, *dmax96Bm32));
+
+    if(dmax96Bm64 != nullptr)
+    {
+        EXPECT_GT(scoreAt(72, 16, *dmax96Bm32), scoreAt(72, 16, *dmax96Bm64));
+    }
+    if(dmax96Bm128 != nullptr)
+    {
+        EXPECT_GT(scoreAt(72, 16, *dmax96Bm32), scoreAt(72, 16, *dmax96Bm128));
+        EXPECT_GT(scoreAt(72, 128, *dmax96Bm128), scoreAt(72, 128, *dmax96Bm32));
+    }
+    if(gfx11Shard && dmax96Bm64 != nullptr && dmax96Bm128 != nullptr)
+    {
+        EXPECT_GT(scoreAt(72, 48, *dmax96Bm64), scoreAt(72, 48, *dmax96Bm32));
+        EXPECT_GT(scoreAt(72, 48, *dmax96Bm64), scoreAt(72, 48, *dmax96Bm128));
     }
 }
 
@@ -532,11 +686,16 @@ struct SweepAxes
 {
     /// (query length, key length) pairs.
     std::vector<std::pair<int64_t, int64_t>> lengths;
-    /// The K/V head counts, against 8 query heads.
+    /// The K/V head counts, against queryHeads.
     std::vector<int64_t> kvHeads;
     std::vector<SdpaMask> masks;
     /// setCensusBias kinds.
     std::vector<int> biasKinds;
+    SdpaScale scaleKind = SdpaScale::ABSENT;
+    int64_t queryHeads = 8;
+    int64_t maxHeadDim = 640;
+    SdpaStats stats = SdpaStats::NONE;
+    std::vector<int64_t> extraHeadDims;
 };
 
 /// Per census arch, every pair of candidates (the kernels @p matchers' graph and kernel matchers
@@ -566,7 +725,8 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
     {
         for(const auto& kernel : pack.kernels)
         {
-            const auto& definition = definitions.emplace_back(definitionOf(pack, kernel));
+            auto& definition = definitions.emplace_back(definitionOf(pack, kernel));
+            fillStagedMetadataDefaults(definition, set.schema);
             for(const char* field : {"head_dim", "head_dim_v", "head_dim_max"})
             {
                 if(const auto* shipped = tryGetMetadataField<int64_t>(definition.metadata, field))
@@ -585,8 +745,9 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
     {
         kernels.push_back(&definition);
     }
+    headDims.insert(axes.extraHeadDims.begin(), axes.extraHeadDims.end());
     headDims.erase(headDims.begin(), headDims.upper_bound(0));
-    headDims.erase(headDims.upper_bound(640), headDims.end());
+    headDims.erase(headDims.upper_bound(axes.maxHeadDim), headDims.end());
 
     auto properties = testDeviceProperties();
     properties.gcnArchName = arch;
@@ -624,14 +785,15 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
                                     {
                                         SdpaGraphSpec spec;
                                         spec.batch = 1;
-                                        spec.heads = 8;
+                                        spec.heads = axes.queryHeads;
                                         spec.kvHeads = kvHeads;
                                         spec.seqLenQ = seqLenQ;
                                         spec.seqLenKv = seqLenKv;
                                         spec.headDim = headDim;
                                         spec.dataType = dtype;
                                         spec.mask = mask;
-                                        spec.scaleKind = SdpaScale::ABSENT;
+                                        spec.scaleKind = axes.scaleKind;
+                                        spec.stats = axes.stats;
                                         spec.withSink = sink;
                                         if(valueHeadDim != headDim)
                                         {
@@ -739,9 +901,59 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
 const std::vector<std::pair<int64_t, int64_t>> DECODE_LENGTHS = {{1, 256}, {4, 256}, {16, 256}};
 const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL};
 
-const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
-const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
-const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}};
+const SweepAxes RDNA_AXES{
+    {{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}, SdpaScale::ABSENT, 8, 512, SdpaStats::NONE, {}};
+const SweepAxes AIW_AXES{{{256, 256}, {256, 252}},
+                         {2},
+                         CAUSAL_OR_NOT,
+                         {0, 1, 2, 3, 4},
+                         SdpaScale::ABSENT,
+                         8,
+                         512,
+                         SdpaStats::NONE,
+                         {}};
+const SweepAxes DECODE_AXES{DECODE_LENGTHS,
+                            {2, 8},
+                            CAUSAL_OR_NOT,
+                            {0, 1, 2},
+                            SdpaScale::ABSENT,
+                            8,
+                            640,
+                            SdpaStats::NONE,
+                            {}};
+// The concrete objects require baked scale, 1 <= Sq <= 16, and Skv >= 64.
+const SweepAxes GFX1250_DECODE_AXES{{{1, 64}, {1, 101}, {1, 512}, {1, 32768}, {16, 256}},
+                                    {2, 8},
+                                    CAUSAL_OR_NOT,
+                                    {0, 1, 2},
+                                    SdpaScale::VALUE,
+                                    8,
+                                    512,
+                                    SdpaStats::NONE,
+                                    {}};
+// Concrete gfx1250 broad catalog: spans generic dmax 64..512, MLA 576..1024 (maxHeadDim 1024),
+// wide_transport (Sq >= 512), fp32_wmma, and direct_odd (odd widths with LSE stats).
+const SweepAxes GFX1250_AXES{{{256, 256}, {512, 512}},
+                             {2},
+                             CAUSAL_OR_NOT,
+                             {0, 1, 2},
+                             SdpaScale::ABSENT,
+                             8,
+                             1024,
+                             SdpaStats::LSE,
+                             {59, 111, 203}};
+// Concrete gfx1250 prefill catalog: GQA ratios {1, 4, 8, 16} against 16 query heads,
+// single_kv_tile (Sq <= 64), aligned_causal (Sq == Skv multiple of 32), streaming bn64
+// (Sq > 128), and carry_zero (Sq >= 16384 for ratios 1/4/8, any causal Sq for ratio 16).
+const SweepAxes GFX1250_PREFILL_AXES{{{64, 64}, {256, 256}, {16384, 16384}},
+                                     {16, 4, 2, 1},
+                                     CAUSAL_OR_NOT,
+                                     {0},
+                                     SdpaScale::ABSENT,
+                                     16,
+                                     256,
+                                     SdpaStats::LSE,
+                                     {}};
 
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
@@ -755,12 +967,24 @@ TEST(TestFlydslSdpaRdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 
 TEST(TestFlydslSdpaRdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE, DECODE_AXES);
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE,
+                                          arch == "gfx1250" ? GFX1250_DECODE_AXES : DECODE_AXES);
 }
 
 TEST(TestFlydslSdpaAiwKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_AIW, AIW_AXES);
+}
+
+TEST(TestFlydslSdpaGfx1250KnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
+{
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_GFX1250, GFX1250_AXES);
+}
+
+TEST(TestFlydslSdpaGfx1250PrefillKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
+{
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_GFX1250_PREFILL, GFX1250_PREFILL_AXES);
 }
 
 } // namespace

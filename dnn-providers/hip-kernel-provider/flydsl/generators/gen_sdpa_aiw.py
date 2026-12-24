@@ -182,23 +182,19 @@ _SPILL_ALLOWANCE: dict[tuple[int, int, int, int, int], int] = {
     (192, 1, 0, 0, 0): 13,
     (128, 0, 1, 0, 0): 3,
     (128, 0, 1, 1, 0): 4,
-    (256, 0, 0, 0, 0): 22,
+    (256, 0, 0, 0, 0): 0,
     (256, 0, 1, 0, 0): 30,
     (256, 0, 1, 1, 0): 30,
     (256, 1, 0, 0, 0): 2,
     (256, 1, 1, 0, 0): 19,
     (256, 1, 1, 1, 0): 20,
-    (128, 0, 0, 0, 1): 10,
     (160, 0, 0, 0, 1): 6,
     (224, 0, 0, 0, 1): 23,
     (256, 0, 0, 0, 1): 74,
-    (128, 1, 0, 0, 1): 10,
     (224, 1, 0, 0, 1): 14,
     (256, 1, 0, 0, 1): 48,
-    (128, 0, 1, 0, 1): 14,
-    (128, 0, 1, 1, 1): 26,
-    (128, 1, 1, 0, 1): 22,
-    (128, 1, 1, 1, 1): 36,
+    (128, 0, 1, 0, 1): 4,
+    (128, 0, 1, 1, 1): 6,
     (224, 0, 1, 0, 1): 21,
     (224, 0, 1, 1, 1): 16,
     (224, 1, 1, 0, 1): 30,
@@ -288,7 +284,19 @@ def _plan(instance: Instance):
         # every FlyDSL family uses, so a mask does not depend on the build host's GPU.
         **({"dropout": True, "philox_width": 32} if knobs["has_dropout"] else {}),
     )
-    plan = tuning.plan(meta)
+    if knobs.get("block_m") is not None:
+        overrides = tuning.FmhaKnobs(
+            block_m=knobs["block_m"],
+            block_n=32,
+            row_subtiles=1,
+            k_prefetch_dist=0,
+            v_prefetch_dist=0,
+        )
+    elif knobs["head_dim"] is None and knobs["head_dim_max"] == 80:
+        overrides = tuning.FmhaKnobs(row_subtiles=1)
+    else:
+        overrides = None
+    plan = tuning.plan(meta, overrides=overrides)
     if plan.knobs.block_dmodel != knobs["head_dim_max"]:
         raise GeneratorError(
             f"{instance.name}: the tuning table builds a {plan.knobs.block_dmodel}-wide tile, "
@@ -331,7 +339,22 @@ def _build_one(instance: Instance):
     # argument the placeholder only stands in for.
     dropout = {"dropout_p": 0.5} if knobs["has_dropout"] else {}
     effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
-    if knobs["head_dim"] == 256 and knobs["has_bias"]:
+    use_trackers = (
+        (knobs["head_dim"] == 256 and knobs["has_bias"])
+        or (
+            knobs["head_dim"] == 256
+            and knobs["causal"] == 0
+            and not knobs["has_dropout"]
+        )
+        or (
+            instance.dtype == "f16"
+            and knobs["head_dim"] == 128
+            and knobs["causal"] == 1
+            and knobs["has_dropout"] == 1
+        )
+        or (knobs["head_dim"] is None and knobs["head_dim_max"] == 128)
+    )
+    if use_trackers:
         effective["amdgpu-use-amdgpu-trackers"] = True
     elif (
         instance.dtype == "bf16"

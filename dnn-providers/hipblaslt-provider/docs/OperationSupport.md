@@ -40,9 +40,11 @@ The provider supports OCP MX block-scaled GEMM expressed as a hipDNN graph with 
 Supported MX input element types are **FP8 OCP** (`FP8_E4M3` / `FP8_E5M2`), **OCP MX FP6** (`FP6_E2M3` / `FP6_E3M2`), and **OCP MX FP4** (`FP4_E2M1`), including **mixed pairs** (e.g. FP8 × FP4, or FP6 E2M3 × FP6 E3M2).
 
 > **Build-time feature flag.** This path is gated behind the CMake option
-> `HIPBLASLTPROVIDER_ENABLE_MX_GEMM`, which defaults to **OFF**; when OFF the plugin
-> reports these graphs as unsupported. Build with
-> `-DHIPBLASLTPROVIDER_ENABLE_MX_GEMM=ON` to enable it. With the flag ON the plugin
+> `HIPBLASLTPROVIDER_ENABLE_MX_GEMM`. It is **ON** by default in TheRock builds (opt out
+> with `-DTHEROCK_FLAG_HIPBLASLTPROVIDER_ENABLE_MX_GEMM=OFF`) and **OFF** by default in
+> standalone `hipblaslt-provider` and `rocm-libraries` superbuild builds (enable with
+> `-DHIPBLASLTPROVIDER_ENABLE_MX_GEMM=ON`). When OFF, the plugin reports these graphs as
+> unsupported. With the flag ON the plugin
 > needs HIPRTC (`hiprtc`) to build and links it: it compiles its scale relayout kernel
 > at run time, for the device in use, when the first plan that needs swizzled scales is
 > built; if that compile fails, building the plan fails instead

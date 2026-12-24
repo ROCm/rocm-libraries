@@ -106,7 +106,11 @@ The standard tier includes a mixed BOOLEAN mask with non-unit strides broadcast
 into a rank-5 output: the CPU oracle checks every output element against distinct
 input branches. The other cases derive from frontend captures; the identical
 rank-one/parameterized-ReLU captures are consolidated into one row.
-Their support sidecars are intentionally empty until engine claims are added.
+Their support sidecars claim `hipkernel:StandalonePointwise` on `gfx90a/linux`,
+verified against the CPU reference. Existing `Pointwise/Default`,
+`Pointwise/Activation` and `Pointwise/Binary` bundles also carry verified claims
+for this engine on that target. Claims do not extend to other architectures or
+to normalization fusion.
 The engine-pinned external CTest lanes run these bundles when the configured
 production descriptor root actually ships this pack.
 

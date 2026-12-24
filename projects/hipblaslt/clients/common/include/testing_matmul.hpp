@@ -58,6 +58,7 @@
 #include "near.hpp"
 #include "norm.hpp"
 #include "relaunch_compare.hpp"
+#include "solution_uid.hpp"
 #include "testing_matmul_grouped_c.hpp"
 #include "ulp.hpp"
 #include "uniform_check.hpp"
@@ -92,6 +93,15 @@ namespace hipblaslt_bench
     // Inspect the C++ problems after algorithm queries, including rejected candidates.
     inline thread_local std::function<void(hipblaslt_ext::GemmInstance&)>
         gemm_selection_observer_for_test;
+    // Inspect the algos an index or UID search selected, before they run.
+    inline thread_local std::function<void(const std::vector<hipblasLtMatmulHeuristicResult_t>&)>
+        algo_selection_observer_for_test;
+    // Edit the keys an index or UID search tries, after getAllAlgos found them.
+    inline thread_local std::function<void(std::vector<uint64_t>&)> search_keys_for_test;
+    // Replace getAlgosFromUid in an algo_method uid selection.
+    inline thread_local std::function<hipblasStatus_t(
+        const std::vector<uint64_t>&, std::vector<hipblasLtMatmulHeuristicResult_t>&)>
+        uid_lookup_for_test;
 }
 #endif
 
@@ -1654,6 +1664,21 @@ void check(const Arguments&              arg,
            hipDataType                   Tc,
            hipblasLtBatchMode_t          batchMode = HIPBLASLT_BATCH_MODE_STRIDED)
 {
+    // Complex fp16/bf16 output is checked as 2*M interleaved real fp16/bf16 components.
+    if(hipblaslt_complex::is_lowp(To))
+    {
+        auto twice = [](std::vector<int64_t> v) {
+            for(auto& x : v)
+                x *= 2;
+            return v;
+        };
+        return check(arg, gemm_count, twice(M), N, twice(ldd), lde, twice(stride_d),
+                     stride_e, num_batches, size_bias, hD_gold, hD_1, hAmaxD_gold, hAmaxD,
+                     hE_gold, hE, hBias_gold, hBias, tol, hipblaslt_error,
+                     hipblaslt_atol, hipblaslt_rtol, hipblaslt_max_ulp, hipblaslt_avg_ulp,
+                     To == HIP_C_16F ? HIP_R_16F : HIP_R_16BF, Tbias, Taux, Tc, batchMode);
+    }
+
     // ULP error accumulators (sum/count are used to derive the average below)
     double ulp_sum_total   = 0.0;
     size_t ulp_count_total = 0;
@@ -2165,11 +2190,16 @@ void testing_matmul(const Arguments& arg)
     // FP16 full-matrix accumulator probe (see hipblaslt_init_device fp16_accumulator_probe).
     if(arg.initialization == hipblaslt_initialization::fp16_accumulator_probe)
     {
-        if(tiA != HIP_R_16F || tiB != HIP_R_16F || to != HIP_R_16F || arg.d_type != HIP_R_16F
+        // Complex fp16/bf16 inputs with matching or complex-f32 output use the complex probe.
+        const bool lowp_probe = hipblaslt_complex::is_lowp(tiA) && tiB == tiA
+                                && (to == tiA || to == HIP_C_32F) && arg.d_type == to;
+        if((!lowp_probe
+            && (tiA != HIP_R_16F || tiB != HIP_R_16F || to != HIP_R_16F || arg.d_type != HIP_R_16F))
            || arg.compute_type != HIPBLAS_COMPUTE_32F)
         {
             hipblaslt_cout
-                << "Skipping fp16_accumulator_probe: requires f16 A/B/C/D and HIPBLAS_COMPUTE_32F"
+                << "Skipping fp16_accumulator_probe: requires f16 A/B/C/D (or complex f16/bf16 A/B "
+                   "with matching or f32_c C/D) and HIPBLAS_COMPUTE_32F"
                 << std::endl;
             return;
         }
@@ -2197,7 +2227,7 @@ void testing_matmul(const Arguments& arg)
                 << std::endl;
             return;
         }
-        if(arg.beta != 0.0f)
+        if(arg.beta != 0.0f || (lowp_probe && arg.betai != 0.0f))
         {
             hipblaslt_cout << "Skipping fp16_accumulator_probe: requires beta == 0" << std::endl;
             return;
@@ -2205,10 +2235,12 @@ void testing_matmul(const Arguments& arg)
         const int32_t gemm_count_pe = std::max(1, arg.grouped_gemm);
         for(int32_t i = 0; i < gemm_count_pe; i++)
         {
-            if((arg.K[i] & 1) != 0)
+            // The complex probe needs an even K >= 1024.
+            if((arg.K[i] & 1) != 0 || (lowp_probe && arg.K[i] < 1024))
             {
-                hipblaslt_cout << "Skipping fp16_accumulator_probe: odd K not supported (K="
-                               << arg.K[i] << ")" << std::endl;
+                hipblaslt_cout << "Skipping fp16_accumulator_probe: "
+                               << (lowp_probe ? "requires even K >= 1024" : "odd K not supported")
+                               << " (K=" << arg.K[i] << ")" << std::endl;
                 return;
             }
         }
@@ -2317,7 +2349,7 @@ void testing_matmul(const Arguments& arg)
         }
     }
     else if(to == HIP_R_32F || to == HIP_R_32I || to == HIP_R_8I || to == HIP_R_64F
-            || to == HIP_C_32F || to == HIP_C_64F)
+            || to == HIP_C_32F || to == HIP_C_64F || to == HIP_C_16F || to == HIP_C_16BF)
     {
         //set Tbias to To
         return testing_matmul_with_bias(
@@ -2996,7 +3028,10 @@ void testing_matmul_with_bias(const Arguments& arg,
     const bool useExtPath = arg.use_ext || partitioned;
 
     // If input type is complex then alpha is set to complex datatype else compute type 
-    hipDataType Talpha = (TiA == HIP_C_32F || TiA == HIP_C_64F) ?  TiA : Tc;
+    // (complex fp16/bf16 use complex-f32 alpha/beta).
+    hipDataType Talpha = hipblaslt_complex::is_lowp(TiA)              ? HIP_C_32F
+                         : (TiA == HIP_C_32F || TiA == HIP_C_64F) ? TiA
+                                                                  : Tc;
 
     bool    do_grouped_gemm = arg.grouped_gemm > 0;
     int32_t gemm_count      = std::max(1, arg.grouped_gemm);
@@ -3086,8 +3121,8 @@ void testing_matmul_with_bias(const Arguments& arg,
         M[i] = arg.M[i];
         N[i] = arg.N[i];
         K[i] = arg.K[i];
-        set_alpha_type(h_alpha[i], arg, Tc, TiA);
-        set_beta_type(h_beta[i], arg, Tc, TiA);
+        set_alpha_type(h_alpha[i], arg, Tc, Talpha);
+        set_beta_type(h_beta[i], arg, Tc, Talpha);
         lda[i] = arg.lda[i];
         ldb[i] = arg.ldb[i];
         ldc[i] = arg.ldc[i];
@@ -5658,6 +5693,18 @@ void testing_matmul_with_bias(const Arguments& arg,
     std::vector<std::vector<void*>> dd(groupedGemmBlockCount, std::vector<void*>(gemm_count)); 
 
     std::vector<uint64_t*> dda, ddb, ddc, ddd;
+    // Frees what the arrays still hold on any return, such as CHECK_SOLUTION_FOUND's,
+    // so a --yaml or --data run does not leak them into its next case.
+    struct PointerArraysOwner
+    {
+        std::vector<std::vector<uint64_t*>*> arrays;
+        ~PointerArraysOwner()
+        {
+            for(auto* array : arrays)
+                for(auto* ptr : *array)
+                    static_cast<void>(hipFree(ptr));
+        }
+    } pointerArraysOwner{{&dda, &ddb, &ddc, &ddd}};
     if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
     {
         for(int i = 0; i < block_count; i++)
@@ -6006,15 +6053,29 @@ void testing_matmul_with_bias(const Arguments& arg,
         return HIPBLAS_STATUS_SUCCESS;
     };
 
-    if(arg.algo_method == 2)
+    if(arg.algo_method == 2 || arg.algo_method == 3)
     {
         heuristicResult.clear();
         heuristicTuningIndex.clear();
 
-        const bool indicesAreDiscovered = (arg.solution_index == -1);
+        // algo_method 2 selects by solution index, 3 by SolutionUID. Both search the
+        // same way, so a solution is named by a key: its UID, or its index as an unsigned
+        // value, which converts back to the same index.
+        const bool byUid = (arg.algo_method == 3);
+        const auto keyOfIndex
+            = [](int index) { return static_cast<uint64_t>(static_cast<uint32_t>(index)); };
+        const auto indexOfKey
+            = [](uint64_t key) { return static_cast<int>(static_cast<uint32_t>(key)); };
+        const char* const selectorName = byUid ? "Uid" : "Index";
+        const std::string explicitKeyText
+            = byUid ? hipblaslt_client::format_solution_uid(arg.solution_uid)
+                    : std::to_string(arg.solution_index);
 
-        std::vector<int> validIndices;
-        auto             discoverValidIndices = [&]() {
+        const bool indicesAreDiscovered
+            = byUid ? (arg.solution_uid == 0) : (arg.solution_index == -1);
+
+        std::vector<uint64_t> validIndices;
+        auto                  discoverValidIndices = [&]() {
             std::vector<hipblasLtMatmulHeuristicResult_t> allAlgos;
             EXPECT_HIPBLAS_STATUS(hipblaslt_ext::getAllAlgos(handle,
                                                              gemmType,
@@ -6030,7 +6091,16 @@ void testing_matmul_with_bias(const Arguments& arg,
             validIndices.reserve(allAlgos.size());
             for(auto& a : allAlgos)
             {
-                validIndices.push_back(hipblaslt_ext::getIndexFromAlgo(a.algo));
+                if(!byUid)
+                {
+                    validIndices.push_back(keyOfIndex(hipblaslt_ext::getIndexFromAlgo(a.algo)));
+                    continue;
+                }
+                // An algo with no UID (a JIT kernel, a local kernel that kept no
+                // UID, or a non-TensileLite algo) cannot be selected by UID.
+                const uint64_t uid = hipblaslt_ext::getUidFromAlgo(handle, a.algo);
+                if(uid != 0)
+                    validIndices.push_back(uid);
             }
         };
 
@@ -6038,25 +6108,53 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             discoverValidIndices();
         }
+        std::vector<uint64_t> searchKeys = validIndices;
+#ifdef GOOGLE_TEST
+        if(indicesAreDiscovered && hipblaslt_bench::search_keys_for_test)
+            hipblaslt_bench::search_keys_for_test(searchKeys);
+#endif
+
+        auto getAlgosFromKeys = [&](const std::vector<uint64_t>&                   keys,
+                                    std::vector<hipblasLtMatmulHeuristicResult_t>& out) {
+#ifdef GOOGLE_TEST
+            if(byUid && hipblaslt_bench::uid_lookup_for_test)
+                return hipblaslt_bench::uid_lookup_for_test(keys, out);
+#endif
+            if(byUid)
+                return hipblaslt_ext::getAlgosFromUid(handle, keys, out);
+            std::vector<int> indices;
+            indices.reserve(keys.size());
+            for(uint64_t key : keys)
+                indices.push_back(indexOfKey(key));
+            return hipblaslt_ext::getAlgosFromIndex(handle, indices, out);
+        };
 
         bool selectionWasAttempted = false;
+        // NOT_SUPPORTED without a map, ARCH_MISMATCH with a map for another
+        // architecture: either way no UID can resolve on this device.
+        hipblasStatus_t uidLookupFailure = HIPBLAS_STATUS_SUCCESS;
+        // What getAlgosFrom* returned for an explicit selector.
+        hipblasStatus_t explicitLookupStatus = HIPBLAS_STATUS_SUCCESS;
+        // Searched keys that getAlgosFrom* did not resolve, such as a UID whose map
+        // entry names a solution with another UID.
+        size_t unresolvedKeys = 0;
 
         auto searchForSupportedAlgoViaIndexAPI = [&]() -> hipblasStatus_t {
             constexpr size_t batchSize        = 100;
             size_t           batchStart       = 0;
             bool             explicitConsumed = false;
 
-            auto nextBatchOfIndices = [&]() -> std::optional<std::vector<int>> {
+            auto nextBatchOfIndices = [&]() -> std::optional<std::vector<uint64_t>> {
                 if(indicesAreDiscovered)
                 {
-                    if(batchStart >= validIndices.size())
+                    if(batchStart >= searchKeys.size())
                     {
                         return std::nullopt;
                     }
                     const size_t batchEnd
-                        = std::min<size_t>(batchStart + batchSize, validIndices.size());
-                    std::vector<int> batch(validIndices.begin() + batchStart,
-                                           validIndices.begin() + batchEnd);
+                        = std::min<size_t>(batchStart + batchSize, searchKeys.size());
+                    std::vector<uint64_t> batch(searchKeys.begin() + batchStart,
+                                                searchKeys.begin() + batchEnd);
                     batchStart = batchEnd;
                     return batch;
                 }
@@ -6065,19 +6163,39 @@ void testing_matmul_with_bias(const Arguments& arg,
                     return std::nullopt;
                 }
                 explicitConsumed = true;
-                return std::vector<int>{arg.solution_index};
+                return std::vector<uint64_t>{byUid ? arg.solution_uid
+                                                   : keyOfIndex(arg.solution_index)};
             };
 
             auto fetchAlgosForBatch
-                = [&](std::vector<int>&                              batch,
+                = [&](std::vector<uint64_t>&                         batch,
                       std::vector<hipblasLtMatmulHeuristicResult_t>& candidates) {
                       candidates.clear();
-                      const auto status
-                          = hipblaslt_ext::getAlgosFromIndex(handle, batch, candidates);
-                      if(indicesAreDiscovered)
+                      const auto status = getAlgosFromKeys(batch, candidates);
+                      // Algos store their UID without a map, but only the map looks
+                      // one up, and a map for another architecture serves no UID
+                      // here, so no batch can resolve.
+                      if(byUid
+                         && (status == HIPBLAS_STATUS_NOT_SUPPORTED
+                             || status == HIPBLAS_STATUS_ARCH_MISMATCH))
                       {
-                          EXPECT_HIPBLAS_STATUS(status, HIPBLAS_STATUS_SUCCESS);
+                          uidLookupFailure = status;
+                          return;
                       }
+                      if(!indicesAreDiscovered)
+                      {
+                          explicitLookupStatus = status;
+                          return;
+                      }
+                      // A key the library does not resolve does not stop the others:
+                      // getAlgosFrom* still returns every candidate it resolves.
+                      if(status == HIPBLAS_STATUS_INVALID_VALUE)
+                      {
+                          unresolvedKeys
+                              += batch.size() - std::min(batch.size(), candidates.size());
+                          return;
+                      }
+                      EXPECT_HIPBLAS_STATUS(status, HIPBLAS_STATUS_SUCCESS);
                   };
 
             auto collectTuningsForFirstViableAlgo
@@ -6166,13 +6284,28 @@ void testing_matmul_with_bias(const Arguments& arg,
                 return HIPBLAS_STATUS_SUCCESS;
             };
 
+            // With no UID to search, an empty lookup still reports a missing map or
+            // one for another architecture, so that is not taken for a catalog
+            // without UIDs.
+            if(byUid && indicesAreDiscovered && searchKeys.empty())
+            {
+                std::vector<uint64_t>                         none;
+                std::vector<hipblasLtMatmulHeuristicResult_t> candidates;
+                fetchAlgosForBatch(none, candidates);
+            }
             while(auto batch = nextBatchOfIndices())
             {
                 std::vector<hipblasLtMatmulHeuristicResult_t> candidates;
                 fetchAlgosForBatch(*batch, candidates);
-                if(candidates.empty())
+                if(uidLookupFailure != HIPBLAS_STATUS_SUCCESS)
                 {
                     break;
+                }
+                // A batch whose keys all miss does not end the search: a later one
+                // can still hold a solution.
+                if(candidates.empty())
+                {
+                    continue;
                 }
                 selectionWasAttempted = true;
                 bool foundAlgo        = false;
@@ -6187,15 +6320,15 @@ void testing_matmul_with_bias(const Arguments& arg,
             return HIPBLAS_STATUS_SUCCESS;
         };
 
+#ifdef GOOGLE_TEST
+        // A check of getAlgosFrom*, not of the GEMM, so the bench does not run it.
         auto verifyMixedValidityContract = [&]() {
-            auto verifyShape = [&](const char*             shapeName,
-                                   const std::vector<int>& indices,
-                                   hipblasStatus_t         expectedStatus,
-                                   size_t                  expectedValidCount) {
+            auto verifyShape = [&](const char*                  shapeName,
+                                   const std::vector<uint64_t>& keys,
+                                   hipblasStatus_t              expectedStatus,
+                                   size_t                       expectedValidCount) {
                 std::vector<hipblasLtMatmulHeuristicResult_t> mixedOut;
-                std::vector<int>                              indicesCopy = indices;
-                const auto                                    status
-                    = hipblaslt_ext::getAlgosFromIndex(handle, indicesCopy, mixedOut);
+                const auto status = getAlgosFromKeys(keys, mixedOut);
                 if(status != expectedStatus || mixedOut.size() != expectedValidCount)
                 {
                     hipblaslt_cerr
@@ -6213,26 +6346,34 @@ void testing_matmul_with_bias(const Arguments& arg,
 
             const size_t numValid = validIndices.size();
 
+            // Two keys the library does not have. For an index, INT_MIN is avoided
+            // because under HIPBLASLT_USE_ROCROLLER negative indices route to a
+            // different (rocroller) code path; two large positive out-of-range
+            // values pin the all-miss return in both build configs. Zero is the
+            // only value that is never a UID, so both UID misses are zero.
+            const uint64_t invalidKey = byUid ? 0 : keyOfIndex(std::numeric_limits<int>::max());
+            const uint64_t otherInvalidKey
+                = byUid ? 0 : keyOfIndex(std::numeric_limits<int>::max() - 1);
+
             {
-                std::vector<int> shape = validIndices;
-                shape.push_back(std::numeric_limits<int>::max());
+                std::vector<uint64_t> shape = validIndices;
+                shape.push_back(invalidKey);
                 verifyShape("trailing-invalid", shape, HIPBLAS_STATUS_INVALID_VALUE, numValid);
             }
             {
-                std::vector<int> shape = validIndices;
-                shape.insert(shape.begin() + (numValid / 2),
-                             std::numeric_limits<int>::max());
+                std::vector<uint64_t> shape = validIndices;
+                shape.insert(shape.begin() + (numValid / 2), invalidKey);
                 verifyShape("middle-invalid", shape, HIPBLAS_STATUS_INVALID_VALUE, numValid);
             }
             {
-                std::vector<int> shape = validIndices;
+                std::vector<uint64_t> shape = validIndices;
                 std::reverse(shape.begin(), shape.end());
                 verifyShape("reversed", shape, HIPBLAS_STATUS_SUCCESS, numValid);
             }
             {
-                std::vector<int> shape;
+                std::vector<uint64_t> shape;
                 shape.reserve(2 * numValid);
-                for(int idx : validIndices)
+                for(uint64_t idx : validIndices)
                 {
                     shape.push_back(idx);
                     shape.push_back(idx);
@@ -6243,63 +6384,120 @@ void testing_matmul_with_bias(const Arguments& arg,
                 verifyShape("empty", {}, HIPBLAS_STATUS_SUCCESS, 0);
             }
             {
-                // INT_MIN is avoided here because under HIPBLASLT_USE_ROCROLLER negative
-                // indices route to a different (rocroller) code path; two large positive
-                // out-of-range values pin the all-miss return in both build configs.
-                const std::vector<int> shape{std::numeric_limits<int>::max(),
-                                             std::numeric_limits<int>::max() - 1};
+                const std::vector<uint64_t> shape{invalidKey, otherInvalidKey};
                 verifyShape("all-invalid", shape, HIPBLAS_STATUS_INVALID_VALUE, 0);
             }
         };
+#endif
 
         CHECK_HIPBLASLT_ERROR(searchForSupportedAlgoViaIndexAPI());
 
+        // Before the observers: no problem was configured for them to check.
+        const std::string uidLookupTarget = indicesAreDiscovered
+                                                ? "search the solutions by UID"
+                                                : "select solution_uid=" + explicitKeyText;
+        if(uidLookupFailure == HIPBLAS_STATUS_NOT_SUPPORTED)
+        {
+#if defined(GOOGLE_TEST) && defined(HIPBLASLT_TEST_NO_UID_MAP)
+            HIPBLASLT_SKIP("this build has no lazy loading, so it ships no SolutionUID map");
+#else
+            hipblaslt_cerr << "MatmulAlgoUid: this library has no SolutionUID map, so it cannot "
+                           << uidLookupTarget
+                           << " (a build without lazy loading has none, or the map failed to load)"
+                           << std::endl;
+#ifdef GOOGLE_TEST
+            FAIL() << "NO SolutionUID map";
+#else
+            CHECK_SOLUTION_FOUND(0);
+#endif
+#endif
+        }
+        if(uidLookupFailure == HIPBLAS_STATUS_ARCH_MISMATCH)
+        {
+            hipblaslt_cerr << "MatmulAlgoUid: the SolutionUID map was loaded for another "
+                              "architecture than this device's, so it cannot "
+                           << uidLookupTarget << std::endl;
+#ifdef GOOGLE_TEST
+            FAIL() << "SolutionUID map for another architecture";
+#else
+            CHECK_SOLUTION_FOUND(0);
+#endif
+        }
+
 #ifdef GOOGLE_TEST
         observeSelectionForTest();
+        if(hipblaslt_bench::algo_selection_observer_for_test)
+            hipblaslt_bench::algo_selection_observer_for_test(heuristicResult);
 #endif
 
         if(!indicesAreDiscovered)
         {
             if(!selectionWasAttempted)
             {
-                hipblaslt_cerr
-                    << "MatmulAlgoIndex: explicit solution_index=" << arg.solution_index
-                    << " returned no candidates from getAlgosFromIndex() (M=" << M[0]
-                    << " N=" << N[0] << " K=" << K[0] << " batch=" << num_batches[0]
-                    << " transA=" << arg.transA << " transB=" << arg.transB
-                    << " a=" << hip_datatype_to_string(arg.a_type)
-                    << " b=" << hip_datatype_to_string(arg.b_type)
-                    << " c=" << hip_datatype_to_string(arg.c_type)
-                    << " d=" << hip_datatype_to_string(arg.d_type)
-                    << " compute=" << hipblas_computetype_to_string(arg.compute_type) << ")"
-                    << std::endl;
+                hipblaslt_cerr << "MatmulAlgo" << selectorName << ": explicit solution_"
+                               << (byUid ? "uid=" : "index=") << explicitKeyText
+                               << " returned no candidates from getAlgosFrom" << selectorName
+                               << "() with " << hipblas_status_to_string(explicitLookupStatus)
+                               << " (M=" << M[0] << " N=" << N[0] << " K=" << K[0]
+                               << " batch=" << num_batches[0] << " transA=" << arg.transA
+                               << " transB=" << arg.transB
+                               << " a=" << hip_datatype_to_string(arg.a_type)
+                               << " b=" << hip_datatype_to_string(arg.b_type)
+                               << " c=" << hip_datatype_to_string(arg.c_type)
+                               << " d=" << hip_datatype_to_string(arg.d_type)
+                               << " compute=" << hipblas_computetype_to_string(arg.compute_type)
+                               << ")" << std::endl;
                 CHECK_SOLUTION_FOUND(0);
             }
-            else
+            else if(heuristicResult.empty())
             {
-                CHECK_SOLUTION_FOUND(heuristicResult.size());
+                // A tuning that needs more workspace than the limit is dropped like an
+                // unsupported one, so the limit is part of the reason. The checks after
+                // the selection decide whether that passes, skips or fails.
+                hipblaslt_cerr << "MatmulAlgo" << selectorName
+                               << ": the solution of explicit solution_"
+                               << (byUid ? "uid=" : "index=") << explicitKeyText
+                               << " does not support this problem within max_workspace_size="
+                               << max_workspace_size << std::endl;
             }
         }
-        else if(!validIndices.empty())
+        else if(validIndices.empty())
         {
+            // The checks after the selection decide whether no solution passes, skips or fails.
+            if(byUid)
+                hipblaslt_cerr << "MatmulAlgoUid: no algo from getAllAlgos() has a SolutionUID, "
+                                  "so --solution_uid 0 has nothing to search (each one is a JIT "
+                                  "kernel, a local kernel without a UID or a rocRoller kernel)"
+                               << std::endl;
+        }
+        else
+        {
+            if(unresolvedKeys > 0)
+                hipblaslt_cerr << "MatmulAlgo" << selectorName << ": getAlgosFrom" << selectorName
+                               << "() did not resolve " << unresolvedKeys << " of "
+                               << searchKeys.size() << " discovered "
+                               << (byUid ? "UIDs" : "indices") << "; the search tried the rest"
+                               << std::endl;
             if(heuristicResult.empty())
             {
-                hipblaslt_cerr
-                    << "MatmulAlgoIndex: " << validIndices.size()
-                    << " algo indices discovered via getAllAlgos() but none produced a "
-                       "viable algo+tuning under the workspace budget (M="
-                    << M[0] << " N=" << N[0] << " K=" << K[0]
-                    << " batch=" << num_batches[0] << " transA=" << arg.transA
-                    << " transB=" << arg.transB
-                    << " a=" << hip_datatype_to_string(arg.a_type)
-                    << " b=" << hip_datatype_to_string(arg.b_type)
-                    << " c=" << hip_datatype_to_string(arg.c_type)
-                    << " d=" << hip_datatype_to_string(arg.d_type)
-                    << " compute=" << hipblas_computetype_to_string(arg.compute_type) << ")"
-                    << std::endl;
+                hipblaslt_cerr << "MatmulAlgo" << selectorName << ": " << validIndices.size()
+                               << " algo " << (byUid ? "UIDs" : "indices")
+                               << " discovered via getAllAlgos() but none produced a "
+                                  "viable algo+tuning under the workspace budget (M="
+                               << M[0] << " N=" << N[0] << " K=" << K[0]
+                               << " batch=" << num_batches[0] << " transA=" << arg.transA
+                               << " transB=" << arg.transB
+                               << " a=" << hip_datatype_to_string(arg.a_type)
+                               << " b=" << hip_datatype_to_string(arg.b_type)
+                               << " c=" << hip_datatype_to_string(arg.c_type)
+                               << " d=" << hip_datatype_to_string(arg.d_type)
+                               << " compute=" << hipblas_computetype_to_string(arg.compute_type)
+                               << ")" << std::endl;
                 CHECK_SOLUTION_FOUND(0);
             }
+#ifdef GOOGLE_TEST
             verifyMixedValidityContract();
+#endif
         }
     }
     else if(arg.algo_method == 1)
@@ -6659,7 +6857,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
 
 #ifdef GOOGLE_TEST
-    if(arg.algo_method != 2)
+    if(arg.algo_method != 2 && arg.algo_method != 3)
         observeSelectionForTest();
 #endif
 
@@ -6850,7 +7048,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
 
             computeTypeInterface scale{};
-            set_computeInterface(scale, 1, Talpha, TiA);
+            set_computeInterface(scale, 1, Talpha, Talpha);
             void* scaleAVec   = (arg.scaleA == hipblaslt_scaling_format::Scalar
                                || arg.scaleA == hipblaslt_scaling_format::Vector)
                                     ? hScaleA[gemmIdx].buf()
@@ -8853,12 +9051,16 @@ void testing_matmul_with_bias(const Arguments& arg,
     //Freeing the device memory allocated for the General Batched GEMM Pointer Arrays
     if(batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
     {
-        for(int i = 0; i < block_count; i++)
+        // One pointer at a time leaves the owner, so a failed free is not freed
+        // again, and the owner still frees the ones after it if the check returns.
+        for(auto* array : pointerArraysOwner.arrays)
         {
-            CHECK_HIP_ERROR(hipFree(dda[i]));
-            CHECK_HIP_ERROR(hipFree(ddb[i]));
-            CHECK_HIP_ERROR(hipFree(ddc[i]));
-            CHECK_HIP_ERROR(hipFree(ddd[i]));
+            while(!array->empty())
+            {
+                uint64_t* ptr = array->back();
+                array->pop_back();
+                CHECK_HIP_ERROR(hipFree(ptr));
+            }
         }
     }
 

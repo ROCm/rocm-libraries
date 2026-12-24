@@ -1,4 +1,36 @@
 {
-  "claims": {},
+  "claims": {
+    "hipkernel:StandalonePointwise": [
+      {
+        "cases": [
+          "2_2_2_2_3_fp32_ncdhw_axis_tensor_uid0_noelu_alpha_operationgen_index_c77a51",
+          "2_2_2_2_3_fp32_ncdhw_axis_tensor_uid1_noelu_alpha_operationgen_index_95d123",
+          "2_2_2_2_3_fp32_ncdhw_axis_tensor_uid2_noelu_alpha_operationgen_index_624247",
+          "2_2_2_2_3_fp32_ncdhw_axis_tensor_uid3_noelu_alpha_operationgen_index_581010",
+          "2_2_2_2_3_fp32_ncdhw_axis_tensor_uid4_noelu_alpha_operationgen_index_9d8eca",
+          "2_2_2_2_3_fp32_ncdhw_noaxis_tensor_uid_noelu_alpha_operationrelu_fwd",
+          "2_2_2_3_fp32_nchw_axis_tensor_uid3_noelu_alpha_operationgen_index_601ef1",
+          "2_2_2_3_fp32_nchw_noaxis_tensor_uid_noelu_alpha_operationrelu_fwd",
+          "2_2_2_3_fp32_nchw_noaxis_tensor_uid_noelu_alpha_operationsoftplus_fwd",
+          "2_2_3_bfp16_ncl_noaxis_tensor_uid_elu_alpha1p75_operationelu_fwd",
+          "2_2_3_fp32_ncl_axis_tensor_uid2_noelu_alpha_operationgen_index_423ee6",
+          "2_2_3_fp32_ncl_noaxis_tensor_uid_noelu_alpha_operationrelu_fwd",
+          "2_3_fp16_noaxis_tensor_uid_noelu_alpha_operationswish_fwd",
+          "2_3_fp32_axis_tensor_uid1_noelu_alpha_operationgen_index_838259",
+          "2_3_fp32_noaxis_tensor_uid_noelu_alpha_operationrelu_fwd",
+          "3_fp32_axis_tensor_uid0_noelu_alpha_operationgen_index_5a1d92",
+          "3_fp32_noaxis_tensor_uid_elu_alpha1p75_operationelu_fwd",
+          "3_fp32_noaxis_tensor_uid_noelu_alpha_operationrelu_fwd_443b8f",
+          "3_fp32_noaxis_tensor_uid_noelu_alpha_operationsoftplus_fwd",
+          "3_fp32_noaxis_tensor_uid_noelu_alpha_operationswish_fwd"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
   "version": 1
 }

@@ -13249,8 +13249,6 @@
             "seed": 1182887660
           }
         },
-        "no_gpu_reference": true,
-        "notes": "no_gpu_reference: the GPU reference needs 8,388,627 blocks on grid Y, above 65,535; remove once it has a grid-stride loop on the spatial axis (plan section 6)",
         "minimum_vram_mb": 16385
       }
     },
@@ -13561,8 +13559,6 @@
             "seed": 1265503466
           }
         },
-        "no_gpu_reference": true,
-        "notes": "no_gpu_reference: the GPU reference needs 8,388,627 blocks on grid Y, above 65,535; remove once it has a grid-stride loop on the spatial axis (plan section 6)",
         "minimum_vram_mb": 16385
       }
     },
@@ -13871,9 +13867,7 @@
             "hi": 1.0,
             "seed": 132449498
           }
-        },
-        "no_gpu_reference": true,
-        "notes": "no_gpu_reference: the GPU reference needs 79,137 blocks on grid Y, above 65,535; remove once it has a grid-stride loop on the spatial axis (plan section 6)"
+        }
       }
     }
   ]

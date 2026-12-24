@@ -19,6 +19,14 @@ gtest_discover_tests(
     PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=6"
 )
 
+add_executable(hostnumerics-axis-reduction-tests axis_reduction_test.cpp)
+target_link_libraries(hostnumerics-axis-reduction-tests PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-axis-reduction-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
 add_executable(hostnumerics-scalar-ulp-tests scalar_ulp_test.cpp)
 target_link_libraries(hostnumerics-scalar-ulp-tests PRIVATE roc::hostnumerics GTest::gtest_main)
 gtest_discover_tests(
@@ -39,6 +47,15 @@ add_executable(hostnumerics-sentinel-tests sentinel_test.cpp)
 target_link_libraries(hostnumerics-sentinel-tests PRIVATE roc::hostnumerics GTest::gtest_main)
 gtest_discover_tests(
     hostnumerics-sentinel-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
+add_executable(hostnumerics-two-of-four-metadata-tests two_of_four_metadata_test.cpp)
+target_link_libraries(hostnumerics-two-of-four-metadata-tests
+    PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-two-of-four-metadata-tests
     DISCOVERY_MODE PRE_TEST
     TEST_PREFIX "hostnumerics."
 )

@@ -50,5 +50,5 @@ namespace
         EXPECT_EQ(hipSuccess, hipFree(buffer));
     }
 
-    INSTANTIATE_TEST_SUITE_P(quick, quick_benchmark_timer, testing::Values(0));
+    INSTANTIATE_STANDALONE_TEST_SUITE(quick_benchmark_timer);
 }

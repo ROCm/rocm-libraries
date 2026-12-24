@@ -381,6 +381,26 @@ static bool supportsBlockScaling(rocblaslt_handle handle, const KernelType& kern
     return *hasBlockScaling;
 }
 
+bool rocRollerUsesOcpFp8(rocblaslt_handle handle)
+{
+    try
+    {
+        const auto target = GPUArchitectureTarget::fromString(handle->properties.gcnArchName,
+                                                              handle->properties.asicRevision);
+        const auto archs  = GPUArchitectureLibrary::getInstance();
+        // HasCapability also returns false for unregistered feature variants.
+        // Only treat the target as OCP if rocRoller knows its matrix instructions.
+        return (archs->HasCapability(target, GPUCapability::HasMFMA)
+                || archs->HasCapability(target, GPUCapability::HasWMMA))
+               && !archs->HasCapability(target, GPUCapability::HasNaNoo);
+    }
+    catch(const std::exception&)
+    {
+        // rocRoller cannot run kernels on an unrecognized architecture.
+        return false;
+    }
+}
+
 /**
  * @brief Find the best rocRoller kernels for a given problem
  *
@@ -503,7 +523,7 @@ rocblaslt_status
         // The most important thing to do is set the solutionIndex
         // A rocRoller solution has no SolutionUID, so the algo records none.
         heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
-        rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, index);
+        rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, index, 0);
         rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsArray[i].algo, maxWorkSpaceBytes);
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize            = kernel->workspaceRequired(prob);
@@ -548,7 +568,7 @@ void getRocRollerSolutionsFromIndex(
     rocblaslt_matmul_heuristic_result result;
     memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
     // A rocRoller solution has no SolutionUID, so the algo records none.
-    rocblaslt::algo::setSolution(result.algo, solutionIndex);
+    rocblaslt::algo::setSolution(result.algo, solutionIndex, 0);
     rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
     result.state                    = rocblaslt_status_success;
     result.workspaceSize            = 0;

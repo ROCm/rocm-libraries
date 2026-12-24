@@ -20,9 +20,12 @@
 
 #include "tree_node_bluestein.h"
 #include "../../shared/arithmetic.h"
+#include "../../shared/precision_type.h"
 #include "function_pool.h"
 #include "kernel_launch.h"
 #include "node_factory.h"
+#include <algorithm>
+#include <limits>
 #include <numeric>
 
 size_t BluesteinNode::FindBlue(const function_pool& pool,
@@ -30,6 +33,10 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
                                rocfft_precision     precision,
                                bool                 forcePow2)
 {
+    // the padded length may be as large as twice the next power of two
+    if(len > std::numeric_limits<size_t>::max() / 4)
+        throw std::runtime_error("Transform length is too large for Bluestein");
+
     if(forcePow2)
     {
         size_t p = 1;
@@ -43,7 +50,6 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
         lenPow2 <<= 1;
 
     size_t minLenBlue  = 2 * len - 1;
-    size_t length      = minLenBlue;
     size_t lenPow2Blue = 2 * lenPow2;
 
     // We don't want to choose a non-pow2 length that is too close to lenPow2Blue,
@@ -52,16 +58,20 @@ size_t BluesteinNode::FindBlue(const function_pool& pool,
     // least as fast as its corresponding pow2 length.
     double lenCutOffRatio = .9;
 
-    for(length = minLenBlue; length < lenPow2Blue; ++length)
+    // only search up to the largest supported length, for the search to remain short
+    const size_t searchEnd
+        = std::min(lenPow2Blue, NodeFactory::MaxNonPow2LengthSupported(pool, precision) + 1);
+
+    for(size_t length = minLenBlue; length < searchEnd; ++length)
     {
         auto lenSupported = NodeFactory::NonPow2LengthSupported(pool, precision, length);
         auto lenRatio     = static_cast<double>(length) / static_cast<double>(lenPow2Blue);
 
         if(lenSupported && lenRatio < lenCutOffRatio)
-            break;
+            return length;
     }
 
-    return length;
+    return lenPow2Blue;
 }
 
 void BluesteinNode::ConstructBlueParams()
@@ -70,6 +80,17 @@ void BluesteinNode::ConstructBlueParams()
     // things besides FFTs, so keep radices simple to reduce VGPR usage.
     const bool   useSingleKernel = BluesteinSingleNode::SizeFits(pool, length[0], precision);
     const size_t paddedLength    = FindBlue(pool, length[0], precision, useSingleKernel);
+
+    // Bluestein buffers hold up to (2 + number of 1D transforms) * paddedLength complex elements
+    // This check guards against wrapping: it knowingly avoids product() and such unsafe helpers
+    size_t maxTransforms
+        = std::numeric_limits<size_t>::max() / complex_type_size(precision) / paddedLength;
+    maxTransforms = maxTransforms < 2 ? 0 : maxTransforms - 2;
+    maxTransforms /= batch;
+    for(size_t index = 1; index < length.size(); index++)
+        maxTransforms /= length[index];
+    if(maxTransforms == 0)
+        throw std::runtime_error("Transform is too large for Bluestein");
 
     BluesteinType type = BluesteinType::BT_SINGLE_KERNEL;
     if(!useSingleKernel)

@@ -111,7 +111,8 @@ class STINKYTOFU_EXPORT WaitAluTracker {
     WaitAluMixGap requiredGapMixed(const StinkyInstruction& producer,
                                    const StinkyInstruction& consumer,
                                    const StinkyInstruction* formWmma = nullptr) const;
-    /// Issue `inst`: apply the wait it needs, then record what it produces.
+    /// Issue `inst`: apply the wait it needs, then record what it produces, including the v_nop
+    /// still to be placed after a tensor op (trailingVNops), which the pass will count.
     void commit(const StinkyInstruction& inst);
 
    private:

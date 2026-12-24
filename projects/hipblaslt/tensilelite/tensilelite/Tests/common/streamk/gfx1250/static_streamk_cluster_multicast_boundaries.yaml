@@ -62,6 +62,14 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [true]
         - StreamKFixupTreeReduction: [1]
       BenchmarkFinalParameters: *ragged_tail
+    # PrefetchGL2: each work unit prefetches from its own K start; set up per tile after the first tensor load.
+    - BenchmarkCommonParameters: *dense_defaults
+      ForkParameters:
+        - ClusterDim: [[1, 1], [2, 2]]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGL2: [1]
+      BenchmarkFinalParameters:
+        - ProblemSizes: [{Exact: [33, 65, 2, 1031]}, {Exact: [256, 256, 2, 8192]}]
   # NN gives unequal one-wave K increments: A=8192 bytes, B=128 bytes.
   - - {<<: *dense_problem, TransposeA: false}
     - BenchmarkCommonParameters: *dense_defaults

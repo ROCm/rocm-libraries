@@ -65,7 +65,11 @@ _NEAREST = {
     224: 256,
     256: 256,
 }
-POLICY = {tile: _MEASURED[_NEAREST[tile]] for tile in LADDER}
+POLICY = {
+    **{tile: _MEASURED[_NEAREST[tile]] for tile in LADDER},
+    32: (16, 16, 8),
+    64: (16, 16, 8),
+}
 # gfx12-generic: the gfx11 rows plus the 512 rung, a copy of the hd 256 row.
 POLICY_GFX12 = {**POLICY, 512: POLICY[256]}
 

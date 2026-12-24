@@ -229,7 +229,7 @@ batch when `seq_len_q/kv` are set).
 ### SEM-014: Bias gradient (dBias)
 
 - **Status:** Aligned (CPU and GPU backward references).
-- **cuDNN:** dBias is a reduction (ADD) of dS into the dBias tensor, which has the bias tensor's shape
+- **cuDNN:** dBias is a reduction (ADD) of dS into the dBias tensor, whose shape need not match the bias tensor's
   (cudnn-frontend `node/scaled_dot_product_flash_attention.h`, `red_dP_dBias`). dS is taken before the attention
   scale because the bias is added after scaling. cuDNN's own tests compare it with autograd for a
   `(1, H, Sq, Skv)` bias (`test/python/sdpa/fp16.py`).
@@ -240,7 +240,8 @@ batch when `seq_len_q/kv` are set).
   (`TestCpuFpReferenceSdpaGradCheckDBias`, mutation-checked against using the scaled dS).
   `SdpaBwdNode` rejects a dBias with no bias, or whose dims or dtype differ from the bias's, and fills empty dBias
   dims and dtype from the bias.
-- **Contract:** cuDNN. A dBias whose shape or dtype differs from the bias is declined.
+- **Contract:** cuDNN reduction semantics (sum of unscaled dS over broadcast dims). Requiring dBias to have the bias
+  tensor's shape and dtype is a stricter hipDNN rule; cuDNN does not require dBias to match Bias's shape.
 
 ### SEM-015: Dropout
 

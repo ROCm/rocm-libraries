@@ -50,6 +50,11 @@ _DEVICE = dict(
     memory_bus_width=1,
     memory_clock_rate=1,
     shared_mem_per_block=1,
+    clock_rate=1,
+    l2_cache_size=1,
+    regs_per_block=1,
+    xcd_count=1,
+    physical_multi_processor_count=1,
 )
 
 
@@ -118,7 +123,12 @@ class Sweep:
         lines = ["1.0.0"]
         for name, entries in (graphs or {}).items():
             content = {"content_base64": graph_content(name, bytes([self.count]) * 16)}
-            doc = dict(v=2, device=_DEVICE, graph=content, entries=entries)
+            doc = dict(
+                v=variant_reduce._WHOLE_GRAPH_VERSION,
+                device=_DEVICE,
+                graph=content,
+                entries=entries,
+            )
             lines.append(json.dumps(doc, sort_keys=True))
         (shard / "winners.jsonl").write_text("\n".join(lines) + "\n")
         phase = dict(kind=kind, corpus="c", arm=arm, round=round_)
@@ -282,7 +292,7 @@ _SHIPPED = {
 # spec of the cut cells, the bias part the tile sweep of the bias cells.
 _ARM = {
     "gfx950": dict(plain=1352, bias=640),
-    "gfx942": dict(plain=256, bias=44),
+    "gfx942": dict(plain=260, bias=44),
 }
 
 

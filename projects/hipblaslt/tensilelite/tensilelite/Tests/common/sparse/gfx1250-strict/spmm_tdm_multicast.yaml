@@ -22,7 +22,7 @@ GlobalParameters:
   NumWarmups: 0
   EnqueuesPerSync: 1
   PrintWinnersOnly: False
-  Architecture: gfx1250-strict
+  #Architecture: gfx1250-strict
   KeepBuildTmp: True
   PrintLevel: 2
   ForceGenerateKernel: [True]

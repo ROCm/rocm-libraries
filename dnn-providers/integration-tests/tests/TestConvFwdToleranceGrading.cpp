@@ -1614,4 +1614,30 @@ TEST_F(TestConvFwdToleranceGradingFixture, WrwOutputInsideTheDynamicBandPassesAn
     expectBackwardBandIsTheLimit(backwardSpec(Direction::WRW, true), wrwTolerance<half>());
 }
 
+// A per-arch bfloat16 table with summation_order widens atol by c * sqrt(K) * u32 * sigma while
+// keeping rtol at 2 * eps (ALMIOPEN-3815).
+TEST_F(TestConvFwdToleranceGradingFixture, ReducedPrecisionArchSummationOrderScalesAtolAndKeepsRtol)
+{
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_fwd_tolerance.bfloat16.gfx11]
+summation_order = 9.0
+)");
+    const auto base = hipdnn_test_sdk::utilities::conv::calculateConvFpropOutputTolerance<bfloat16>(
+        defaultFillScale());
+    const auto wide = hipdnn_test_sdk::utilities::conv::calculateConvFpropOutputTolerance<bfloat16>(
+        defaultFillScale(), coefficientsOf(9.0));
+    ASSERT_GT(wide.atol, base.atol);
+    ASSERT_DOUBLE_EQ(wide.rtol, base.rtol);
+
+    Spec spec;
+    spec.isHalf = false;
+    _arch = "gfx1151";
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), wide);
+
+    _arch = "gfx942:sramecc+:xnack-";
+    expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), base);
+}
+
 // NOLINTEND(readability-identifier-naming)

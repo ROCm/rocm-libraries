@@ -486,44 +486,20 @@ public:
         return fft_status_from_rocfftparams(ret);
     }
 
-    void multi_gpu_prepare(const std::vector<hostbuf>& input_data_host,
-                           const std::vector<gpubuf>& /* input_data_gpu (unused) */,
-                           std::vector<void*>& mgpu_ibuffers,
-                           std::vector<void*>& mgpu_obuffers) override
+    void alloc_brick_buffers(std::vector<void*>& ibrick_ptrs,
+                             std::vector<void*>& obrick_ptrs) override
     {
-        if(ifields.empty() && ofields.empty())
-        {
-            // not a multi-device case
-            return;
-        }
-
-        if(input_data_host.empty())
-        {
-            throw std::invalid_argument(
-                "rocfft_params::multi_gpu_prepare: host-residing input buffer does not exist.");
-        }
-        const auto cpu_ref_params = make_params_for_reference_cpu();
-        if(cpu_ref_params.itype == fft_array_type_complex_planar
-           || cpu_ref_params.itype == fft_array_type_hermitian_planar)
-            throw std::logic_error("rocfft_params::multi_gpu_prepare: planar input data considered "
-                                   "by cpu reference calculation.");
-        const auto req_min_size = cpu_ref_params.ibuffer_sizes()[0];
-        if(input_data_host[0].size() < req_min_size)
-        {
-            std::ostringstream excpt_info;
-            excpt_info << "rocfft_params::multi_gpu_prepare: given host-residing input buffer is "
-                          "too small for scattering the multi-device transform inputs.\n"
-                       << "Buffer size is " << input_data_host[0].size()
-                       << ", required min size is " << req_min_size << ".";
-            throw std::invalid_argument(excpt_info.str());
-        }
+        ibrick_buffers.clear();
+        obrick_buffers.clear();
+        ibrick_ptrs.clear();
+        obrick_ptrs.clear();
 
         if(placement == fft_placement_inplace)
         {
             // validate test case configuration with respect to what we assume below (current
             // limitations with respect to what we test for "in-place multi-device")
             const std::runtime_error unmet_mgpu_inplace_requirement(
-                "rocfft_params::multi_gpu_prepare requires in-place tests to have the same total "
+                "rocfft_params::alloc_brick_buffers requires in-place tests to have the same total "
                 "number of fields and number of bricks per field on input and output. All bricks "
                 "should be assigned to the same devices, in the same order on input and output.");
             if(ifields.size() != ofields.size())
@@ -544,12 +520,6 @@ public:
             }
         }
 
-        // I/O raw pointer(s) are left untouched if there is no corresponding field,
-        // i.e., no data decomposition
-        if(!ifields.empty())
-            mgpu_ibuffers.clear();
-        if(!ofields.empty())
-            mgpu_obuffers.clear();
         const auto process_rank = get_process_rank();
         for(size_t f_idx = 0; f_idx < std::max(ifields.size(), ofields.size()); f_idx++)
         {
@@ -571,8 +541,8 @@ public:
                         // for in-place operations
                         continue;
                     }
-                    const auto* io_brick = io == fft_io::fft_io_in ? ibrick : obrick;
-                    auto& io_buffer_vec  = io == fft_io::fft_io_in ? mgpu_ibuffers : mgpu_obuffers;
+                    const auto* io_brick      = io == fft_io::fft_io_in ? ibrick : obrick;
+                    auto&       io_buffer_vec = io == fft_io::fft_io_in ? ibrick_ptrs : obrick_ptrs;
                     if(!io_brick || io_brick->rank != process_rank)
                         continue;
                     // calculate byte size for device allocation:
@@ -593,155 +563,39 @@ public:
                                            * compute_ptrdiff(obrick->length(), obrick->stride));
                     }
 
-                    // scope for device-specific
-                    {
-                        rocfft_scoped_device dev(io_brick->device);
-                        multi_gpu_data.emplace_back();
-                        if(multi_gpu_data.back().alloc(alloc_byte_size) != hipSuccess)
-                            throw std::runtime_error(
-                                "rocfft_params::multi_gpu_prepare: device allocation failed");
-                        io_buffer_vec.push_back(multi_gpu_data.back().data());
-                        if(placement == fft_placement_inplace)
-                            mgpu_obuffers.push_back(multi_gpu_data.back().data());
-
-                        if(io == fft_io::fft_io_in)
-                        {
-                            // copy cpu input data to device buffer(s)
-                            const auto input_data_host_offset = io_brick->lower_field_offset(
-                                cpu_ref_params.istride, cpu_ref_params.idist);
-
-                            // transpose input data to the brick's shape in host memory, then
-                            // memcpy (as is) into allocated device buffer
-                            std::vector<hostbuf> host_tmp(1);
-                            host_tmp.front().alloc(alloc_byte_size);
-
-                            std::vector<size_t> cpu_istrides_with_idist(cpu_ref_params.istride);
-                            cpu_istrides_with_idist.insert(cpu_istrides_with_idist.begin(),
-                                                           cpu_ref_params.idist);
-
-                            copy_buffers(input_data_host,
-                                         host_tmp,
-                                         io_brick->length(),
-                                         /* "nbatch" = */ 1,
-                                         cpu_ref_params.precision,
-                                         cpu_ref_params.itype,
-                                         cpu_istrides_with_idist,
-                                         /* "idist" = */ 0,
-                                         array_type,
-                                         io_brick->stride,
-                                         /* "odist" =  */ 0,
-                                         {input_data_host_offset},
-                                         /* "ooffset" = */ {0});
-
-                            // memcpy the transposed brick to the device
-                            if(hipMemcpy(io_buffer_vec.back(),
-                                         host_tmp.front().data(),
-                                         alloc_byte_size,
-                                         hipMemcpyHostToDevice)
-                               != hipSuccess)
-                            {
-                                throw std::runtime_error(
-                                    "rocfft_params::multi_gpu_prepare: hipMemcpy failed");
-                            }
-                        }
-                    }
+                    rocfft_scoped_device dev(io_brick->device);
+                    auto& io_data = io == fft_io::fft_io_in ? ibrick_buffers : obrick_buffers;
+                    io_data.emplace_back();
+                    if(io_data.back().alloc(alloc_byte_size) != hipSuccess)
+                        throw std::runtime_error(
+                            "rocfft_params::alloc_brick_buffers: device allocation failed");
+                    io_buffer_vec.push_back(io_data.back().data());
+                    if(placement == fft_placement_inplace)
+                        obrick_ptrs.push_back(io_data.back().data());
                 }
             }
         }
     }
 
-    // when preparing for multi-GPU transform, we need to allocate data
-    // on each GPU.  This vector remembers all of those allocations.
-    std::vector<gpubuf> multi_gpu_data;
-
-    void multi_gpu_finalize(std::vector<hostbuf>& gathered_results_host,
-                            std::vector<gpubuf>& /* gathered_results_device (unused) */,
-                            std::vector<void*>& mgpu_obuffers) override
+    // unused until rocfft-test runs round trips with fields
+    void cross_swap_brick_buffers(fft_params& other) override
     {
-        if(ofields.empty())
+        auto& other_rocfft = dynamic_cast<rocfft_params_base&>(other);
+        // in-place transforms use only input brick buffers, ever
+        if(placement == fft_placement_inplace)
+            std::swap(ibrick_buffers, other_rocfft.ibrick_buffers);
+        else
         {
-            // not multi-device, no data gathering to be done
-            return;
-        }
-        if(gathered_results_host.empty())
-        {
-            throw std::invalid_argument(
-                "rocfft_params::multi_gpu_finalize: given host-residing buffer does not exist.");
-        }
-        if(otype == fft_array_type_complex_planar || otype == fft_array_type_hermitian_planar)
-            throw std::logic_error("rocfft_params::multi_gpu_finalize: planar output data "
-                                   "considered by current object.");
-        const auto req_min_size = obuffer_sizes()[0];
-        if(gathered_results_host[0].size() < req_min_size)
-        {
-            throw std::invalid_argument(
-                "rocfft_params::multi_gpu_finalize: given host-residing buffer does not exist or "
-                "is too small for gathering the multi-device transform results.");
-            std::ostringstream excpt_info;
-            excpt_info << "rocfft_params::multi_gpu_finalize: given host-residing buffer is is too "
-                          "small for gathering the multi-device transform results.\n"
-                       << "Buffer size is " << gathered_results_host[0].size()
-                       << ", required min size is " << req_min_size << ".";
-            throw std::invalid_argument(excpt_info.str());
-        }
-
-        const auto          process_rank = get_process_rank();
-        std::vector<size_t> ostrides_with_odist(ostride);
-        ostrides_with_odist.insert(ostrides_with_odist.begin(), odist);
-
-        size_t obuffer_idx = 0;
-        for(const auto& ofield : ofields)
-        {
-            for(const auto& obrick : ofield.bricks)
-            {
-                if(obrick.rank != process_rank)
-                    continue;
-                if(obuffer_idx >= mgpu_obuffers.size())
-                {
-                    throw std::invalid_argument(
-                        "rocfft_params::multi_gpu_finalize: not as many device output buffers as "
-                        "expected when gathering the multi-device transform results.");
-                }
-
-                const size_t brick_byte_size = var_size<size_t>(precision, otype)
-                                               * compute_ptrdiff(obrick.length(), obrick.stride);
-
-                const auto offset_in_gathered_results_host
-                    = obrick.lower_field_offset(ostride, odist);
-
-                // switch device to where we're copying from
-                rocfft_scoped_device dev(obrick.device);
-
-                // copy the device results to host, then copy to gathered_results
-                std::vector<hostbuf> host_tmp(1);
-                host_tmp.front().alloc(brick_byte_size);
-                if(hipMemcpy(host_tmp.front().data(),
-                             mgpu_obuffers[obuffer_idx++],
-                             brick_byte_size,
-                             hipMemcpyDeviceToHost)
-                   != hipSuccess)
-                {
-                    throw std::runtime_error("rocfft_params::multi_gpu_finalize: hipMemcpy failed");
-                }
-
-                copy_buffers(host_tmp,
-                             gathered_results_host,
-                             obrick.length(),
-                             /* "nbatch" =  */ 1,
-                             precision,
-                             otype,
-                             obrick.stride,
-                             /* "idist" = */ 0,
-                             otype,
-                             ostrides_with_odist,
-                             /* "odist" =  */ 0,
-                             /* "ioffset" =  */ {0},
-                             {offset_in_gathered_results_host});
-            }
+            std::swap(ibrick_buffers, other_rocfft.obrick_buffers);
+            std::swap(obrick_buffers, other_rocfft.ibrick_buffers);
         }
     }
 
 private:
+    // buffers of the local input (resp. output) bricks; in-place transforms only have input ones
+    std::vector<gpubuf> ibrick_buffers;
+    std::vector<gpubuf> obrick_buffers;
+
     // return the dimension indexes that a set of bricks is splitting up
     static std::vector<size_t> get_split_dimensions(const fft_params::fft_field& f,
                                                     const std::vector<size_t>&   length_with_batch)

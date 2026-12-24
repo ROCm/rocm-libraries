@@ -398,17 +398,33 @@ def test_a_wrapped_function_without_the_extents_fails_loudly(vendored):
 def test_aotriton_mode_installs_nothing_and_removes_earlier_wrappers(
     vendored, monkeypatch
 ):
-    atf, core = vendored.atf, vendored.core
-    attention, do_test = atf.attention, core._do_test_op_bwd
+    common, atf, core = vendored.common, vendored.atf, vendored.core
+    attention, do_test, assert_layout = (
+        atf.attention,
+        core._do_test_op_bwd,
+        common.assert_layout,
+    )
     importer = types.ModuleType("importer_of_attention")
     importer.attention = attention
     monkeypatch.setitem(sys.modules, "importer_of_attention", importer)
 
     plugin._install_layout_wrappers("aotriton")
-    assert (atf.attention, core._do_test_op_bwd) == (attention, do_test)
+    assert (
+        atf.attention,
+        core._do_test_op_bwd,
+        common.assert_layout,
+        core.assert_layout,
+    ) == (
+        attention,
+        do_test,
+        assert_layout,
+        assert_layout,
+    )
 
     plugin._install_layout_wrappers("pytorch")
     assert atf.attention is not attention and core._do_test_op_bwd is not do_test
+    assert common.assert_layout is not assert_layout
+    assert core.assert_layout is common.assert_layout
     assert (
         importer.attention is atf.attention
     )  # a module that imported the name sees the wrapper
@@ -416,12 +432,22 @@ def test_aotriton_mode_installs_nothing_and_removes_earlier_wrappers(
         "efficient"
     )  # re-installing never wraps a wrapper twice
     assert atf.attention._sdpa_conformance_inner is attention
+    assert common.assert_layout._sdpa_conformance_inner is assert_layout
+    assert core.assert_layout is common.assert_layout
 
     plugin._install_layout_wrappers("aotriton")
-    assert (atf.attention, core._do_test_op_bwd, importer.attention) == (
+    assert (
+        atf.attention,
+        core._do_test_op_bwd,
+        importer.attention,
+        common.assert_layout,
+        core.assert_layout,
+    ) == (
         attention,
         do_test,
         attention,
+        assert_layout,
+        assert_layout,
     )
 
 
@@ -464,3 +490,44 @@ def test_a_bad_mode_aborts_at_configure(pytester, monkeypatch):
     result = pytester.runpytest("-p", "hipdnn_aotriton_plugin")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     result.stderr.fnmatch_lines([f"*{contract.LAYOUT_MODE_ENV}*"])
+
+
+@pytest.mark.parametrize("mode", ["pytorch", "efficient"])
+def test_broadcast_bias_passes_assert_layout_and_dense_mismatch_fails(vendored, mode):
+    common, core = vendored.common, vendored.core
+    plugin._install_layout_wrappers(mode)
+    storage_layout = plugin.storage_layout_for(
+        mode, False, plugin.bwd_shapes(2, 4, 11, 23)
+    )
+    pitches = {"q": 16, "k": 16, "v": 16, "b": 23}
+
+    for spelling in common.BIAS_BROADCAST_SPELLINGS:
+        ctx = common.SdpaContext(
+            2,
+            4,
+            16,
+            11,
+            23,
+            torch.float32,
+            bias_type=spelling,
+            storage_flip=None,
+            device="cpu",
+            fillnan=True,
+            storage_layout=storage_layout,
+        )
+        for name, t in zip(("q", "k", "v", "b"), ctx.dev_tensors):
+            core.assert_layout(t, storage_layout[name], pitches[name], name)
+
+    expected_b = storage_layout["b"]
+    wrong_b = common.SHBD if expected_b != common.SHBD else common.BHSD
+    dense_b = common.alloc_with_layout(
+        (2, 4, 11, 23), wrong_b, dtype=torch.float32, device="cpu"
+    )
+    with pytest.raises(AssertionError):
+        core.assert_layout(dense_b, expected_b, 23, "b")
+
+    bad_broadcast_b = torch.empty(1, 4, 11, 23, dtype=torch.float32).expand(
+        2, 4, 11, 23
+    )
+    with pytest.raises(AssertionError, match="min_pitch"):
+        core.assert_layout(bad_broadcast_b, expected_b, 24, "b")

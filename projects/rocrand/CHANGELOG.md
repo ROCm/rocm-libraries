@@ -16,10 +16,12 @@ Documentation for rocRAND is available at
 ### Changed
 
 * Documented that `rocrand_set_stream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+* **API behavior change:** A device generator is now bound to the device of its stream at its first initialization or generation. Afterwards, `rocrand_initialize_generator` and the `rocrand_generate*` functions return `ROCRAND_STATUS_OUT_OF_RANGE` if the generator's stream belongs to another device (for example after `rocrand_set_stream` to another device's stream, or after `hipSetDevice` when using the default stream). Previously this faulted with an illegal memory access for most generators. Generators without device state (Philox, Threefry, and Sobol when not generating Poisson numbers) used to work across devices and now return this error; create one generator per device instead.
 
 ### Resolved Issues
 
 * Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
+* Fixed the `rocrand_generate*` functions (and the hipRAND `hiprandGenerate*` functions built on them) returning `ROCRAND_STATUS_LAUNCH_FAILURE` when an earlier, unrelated HIP call had failed and its error was not cleared with `hipGetLastError()`. rocRAND now clears a pending HIP error before launching its kernels, so it is no longer reported by a later `hipGetLastError()` call.
 
 ### Optimized
 
@@ -29,6 +31,10 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed the MTGP32 `rocrand_normal` unit test in `test_rocrand_kernel_mtgp32.cpp`, which tested the `double` functions instead of the `float` ones, and tightened its tolerances.
+
+### Resolved Issues
+
+* Fixed test failures in test_rocrand_config_dispatch on gfx906 targets and also SPIR-V builds.
 
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
