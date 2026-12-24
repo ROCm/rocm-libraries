@@ -213,7 +213,7 @@ void testing_sytrd_hetrd_bad_arg()
         // hipsolver_sytrd_hetrd_bufferSize(
         //     API, handle, uplo, n, dA.data(), lda, dD.data(), dE.data(), dTau.data(), &size_W);
         // size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr ? size_W : sizeof(T) * size_W;
-        // device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        // device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         // if(size_W)
         //     CHECK_HIP_ERROR(dWork.memcheck());
 
@@ -255,7 +255,7 @@ void testing_sytrd_hetrd_bad_arg()
         size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                              ? size_W
                              : sizeof(T) * size_W;
-        device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 
@@ -794,7 +794,7 @@ void testing_sytrd_hetrd(Arguments& argus)
     device_strided_batch_vector<S>   dE(size_E, 1, stE, bc);
     device_strided_batch_vector<T>   dTau(size_tau, 1, stP, bc);
     device_strided_batch_vector<int> dInfo(1, 1, 1, bc);
-    device_strided_batch_vector<T>   dWork(bytes_W, 1, bytes_W, 1); // bytes_W accounts for bc
+    device_strided_batch_vector<T>   dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1); // bytes_W accounts for bc
     if(size_D)
         CHECK_HIP_ERROR(dD.memcheck());
     if(size_E)

@@ -273,7 +273,7 @@ void testing_syevdx_heevdx_bad_arg()
         //                                    dW.data(),
         //                                    &size_W);
         // size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr ? size_W : sizeof(T) * size_W;
-        // device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        // device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         // if(size_W)
         //     CHECK_HIP_ERROR(dWork.memcheck());
 
@@ -328,7 +328,7 @@ void testing_syevdx_heevdx_bad_arg()
         size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                              ? size_W
                              : sizeof(T) * size_W;
-        device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 

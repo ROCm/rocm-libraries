@@ -280,7 +280,7 @@ void testing_gesvdj_bad_arg()
         //                             params,
         //                             bc);
         // size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr ? size_W : sizeof(T) * size_W;
-        // device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        // device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         // if(size_W)
         //     CHECK_HIP_ERROR(dWork.memcheck());
 
@@ -342,7 +342,7 @@ void testing_gesvdj_bad_arg()
         size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
                              ? size_W
                              : sizeof(T) * size_W;
-        device_strided_batch_vector<T> dWork(bytes_W, 1, bytes_W, 1);
+        device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 
@@ -919,7 +919,7 @@ void testing_gesvdj(Arguments& argus)
     device_strided_batch_vector<T>   dV(size_V, 1, stV, bc);
     device_strided_batch_vector<T>   dU(size_U, 1, stU, bc);
     device_strided_batch_vector<int> dinfo(1, 1, 1, bc);
-    device_strided_batch_vector<T>   dWork(bytes_W, 1, bytes_W, 1); // bytes_W accounts for bc
+    device_strided_batch_vector<T>   dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1); // bytes_W accounts for bc
     if(size_S)
         CHECK_HIP_ERROR(dS.memcheck());
     if(size_V)
