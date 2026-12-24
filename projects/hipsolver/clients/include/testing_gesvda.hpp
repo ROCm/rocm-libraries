@@ -346,10 +346,7 @@ void testing_gesvda_bad_arg()
                                     stV,
                                     &size_W,
                                     bc);
-        size_t bytes_W = std::getenv("HIPSOLVER_BUFFERSIZE_RETURN_BYTES") != nullptr
-                             ? size_W
-                             : sizeof(T) * size_W;
-        device_strided_batch_vector<T> dWork(bytes_W / sizeof(T), 1, bytes_W / sizeof(T), 1);
+        device_strided_batch_vector<T> dWork(size_W, 1, size_W, 1);
         if(size_W)
             CHECK_HIP_ERROR(dWork.memcheck());
 
