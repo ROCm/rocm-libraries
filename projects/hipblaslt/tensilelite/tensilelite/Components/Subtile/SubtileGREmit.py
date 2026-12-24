@@ -895,7 +895,8 @@ def _grComputeOffsetsPreShuffledFp6Paired(module, writer, kernel, tileInfo, lane
   """Per-lane GR offsets of a pre-shuffled fp6 operand copied into its K-step
   slots in chunks (TileInfo.fp6Paired), one VGPR per load of the wave's atom.
 
-  Load i of wave w fills chunk c = w + fp6PairedRoundStart(i) of the K step: pair
+  Load i of wave w fills chunk c = w + fp6PairedLoadChunk(i) of the K step (with
+  half atoms, 12 * (w >> 1) + (w & 1) + fp6PairedLoadChunk(i)): pair
   p = c / 3 of tiles 2p and 2p + 1, whose two 1536 B images lie in turn, so lane L copies
   byte x = 1024 * (c % 3) + 16 * L of the pair.  With t = 2p + (x >= 1536) the
   tile and a 16-row panel 12 * stride bytes:
@@ -920,8 +921,12 @@ def _grComputeOffsetsPreShuffledFp6Paired(module, writer, kernel, tileInfo, lane
   module.addComment0("%s: pre-shuffled fp6 paired GR offsets" % tc)
   module.add(VLShiftLeftB32(dst=vgpr(lane16), shiftHex=hex(tileInfo.loadWidthGR.bit_length() - 1), src=vgpr(laneId),
                             comment="%s: 16 * lane" % tc))
+  waveChunk = waveId
+  if tileInfo.fp6HalfAtoms:
+    waveChunk = writer.vgprPool.checkOut(1, tag="_grComputeOffsetsPreShuffledFp6Paired_waveChunk")
+    _emitFp6HalfWaveChunk(module, waveChunk, waveId, tile, tc)
   for i, dst in enumerate(tileInfo.sharedVgprGROffset):
-    module.add(VAddU32(dst=vgpr(chunk), src0=tileInfo.fp6PairedRoundStart(i), src1=vgpr(waveId),
+    module.add(VAddU32(dst=vgpr(chunk), src0=tileInfo.fp6PairedLoadChunk(i), src1=vgpr(waveChunk),
                        comment="%s: load %u chunk" % (tc, i)))
     module.add(VMulU32U24(dst=vgpr(pair), src0=171, src1=vgpr(chunk), comment=""))
     module.add(VLShiftRightB32(dst=vgpr(pair), shiftHex=hex(9), src=vgpr(pair),
@@ -942,8 +947,19 @@ def _grComputeOffsetsPreShuffledFp6Paired(module, writer, kernel, tileInfo, lane
     module.add(VMulLOU32(dst=vgpr(dst), src0=sgpr(panelBytes), src1=vgpr(tile),
                          comment="%s: tile * panel bytes" % tc))
     module.add(VAddU32(dst=vgpr(dst), src0=vgpr(x), src1=vgpr(dst), comment="%s: load %u GR offset" % (tc, i)))
+  if waveChunk != waveId:
+    writer.vgprPool.checkIn(waveChunk)
   writer.vgprPool.checkIn(v)
   writer.sgprPool.checkIn(panelBytes)
+
+
+def _emitFp6HalfWaveChunk(module, dst, waveId, tmp, tc):
+  """dst = the wave's first chunk of a half-atom K step, 12 * (w >> 1) + (w & 1)
+  (TileInfo.fp6PairedLoadChunk)."""
+  module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=hex(1), src=vgpr(waveId), comment="%s: chunk run" % tc))
+  module.add(VMulU32U24(dst=vgpr(dst), src0=12, src1=vgpr(dst), comment="%s: 12 KB per run" % tc))
+  module.add(VAndB32(dst=vgpr(tmp), src0=1, src1=vgpr(waveId), comment=""))
+  module.add(VAddU32(dst=vgpr(dst), src0=vgpr(dst), src1=vgpr(tmp), comment="%s: wave's first chunk" % tc))
 
 def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset):
   """Per-lane GR offsets of a canonical (K-contiguous) fp6 operand.
@@ -1809,11 +1825,11 @@ def _addPreShuffleCorrectionToGROffsets(module, writer, kernel, tile, rowOffset)
 ##################################################
 # Subroutine to generate GR load code
 #
-def _emitFp6PairedLoads(tileInfo, kernel, sId1):
+def _emitFp6PairedLoads(tileInfo, kernel, sId0, sId1):
   """The wave's loads of K step sId1 into its slot (TileInfo.fp6Paired):
-  load i fills chunk waveId + fp6PairedRoundStart(i), at that many KB into the slot
-  (the wave's KB is in LocalWriteBase).  The K step's global offset rides in
-  the load immediate.
+  load i of the atom at local tile sId0 fills the wave's first chunk +
+  fp6PairedLoadChunk(i), at that many KB into the slot (the wave's KB is in
+  LocalWriteBase).  The K step's global offset rides in the load immediate.
   """
   module = Module()
   tc = tileInfo.tc
@@ -1821,8 +1837,9 @@ def _emitFp6PairedLoads(tileInfo, kernel, sId1):
   base = tileInfo.ldsSubtileOffset(0, sId1)
   offsetK = sId1 * SWIZZLE_FP6_BLOCK_BYTES
   writeBase = sgpr("LocalWriteBaseAddr%s" % tc)
-  for i, voff in enumerate(tileInfo.sharedVgprGROffset):
-    m0Offset = base + tileInfo.fp6PairedRoundStart(i) * loadBytes
+  for i in tileInfo.fp6PairedLoads(sId0):
+    voff = tileInfo.sharedVgprGROffset[i]
+    m0Offset = base + tileInfo.fp6PairedLoadChunk(i) * loadBytes
     mubuf = MUBUFModifiers(offen=True, offset12=offsetK, lds=True, **_ntModifiers(kernel, tc))
     module.add(SAddU32(dst=mgpr(0), src0=writeBase, src1=m0Offset - offsetK))
     module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
@@ -1866,7 +1883,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     return module
 
   if tileInfo.fp6Paired:
-    return _emitFp6PairedLoads(tileInfo, kernel, sId1)
+    return _emitFp6PairedLoads(tileInfo, kernel, sId0, sId1)
 
   linearId = tileInfo.getLocalSubtileLinearId(sId0, sId1)
   grBaseId = int(math.floor(linearId / tileInfo.loadRatioGR))
@@ -2031,8 +2048,14 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
     if ti.fp6Paired:
       # The wave's first chunk (_emitFp6PairedLoads).
       loadBytes = ti.waveSize * ti.loadWidthGR
-      module.add(VLShiftLeftB32(dst=vgpr(rowOff), shiftHex=hex(loadBytes.bit_length() - 1), src=vgpr(vgprWaveId),
-                                comment="%s: wave * %u" % (ti.tc, loadBytes)))
+      src = vgprWaveId
+      if ti.fp6HalfAtoms:
+        tmp = writer.vgprPool.checkOut(1, tag="globalReadDTLInitCommonSgpr_halfTmp")
+        _emitFp6HalfWaveChunk(module, rowOff, vgprWaveId, tmp, ti.tc)
+        writer.vgprPool.checkIn(tmp)
+        src = rowOff
+      module.add(VLShiftLeftB32(dst=vgpr(rowOff), shiftHex=hex(loadBytes.bit_length() - 1), src=vgpr(src),
+                                comment="%s: wave chunk * %u" % (ti.tc, loadBytes)))
       continue
     _emitLdsRowBytes(writer, module, rowOff, ti, "Apply wave-specific offset for %s" % ti.tc)
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))

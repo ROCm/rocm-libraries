@@ -552,7 +552,7 @@ class InstructionEmitter:
                                    comment=f"Wait TDM ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")]
 
         def loadsPerAtom(ti):
-            return ti.fp6PairedRounds if ti.fp6Paired else max(1, int(1.0 / ti.loadRatioGR))
+            return ti.fp6PairedLoadsPerAtom() if ti.fp6Paired else max(1, int(1.0 / ti.loadRatioGR))
         grMap = {'A': loadsPerAtom(self.tileInfoA),
                  'B': loadsPerAtom(self.tileInfoB),
                  'SA': 1, 
