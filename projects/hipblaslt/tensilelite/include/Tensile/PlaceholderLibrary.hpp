@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <Tensile/CachingLibrary.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/SolutionLibrary.hpp>
@@ -297,6 +298,19 @@ namespace TensileLite
                         solutionSources->merge(newSources);
                     masterSolutions->merge(newSolutions);
                     loadedFiles->merge(newFiles);
+                }
+
+                // A shard file is loaded as a master of its own, so its library
+                // arrives wrapped in a CachingLibrary. A lookup reaches this
+                // placeholder only when the owning master's cache has missed, so
+                // that second cache would keep another copy of every problem and
+                // could answer nothing but a top-up of a list the master holds
+                // (rocm-libraries#18411). Publish the library inside it.
+                if(auto cache
+                   = std::dynamic_pointer_cast<CachingLibrary<MyProblem, MySolution>>(published))
+                {
+                    if(auto inner = cache->library())
+                        published = std::move(inner);
                 }
 
                 // Stored after this load has registered the shard. The hook runs
