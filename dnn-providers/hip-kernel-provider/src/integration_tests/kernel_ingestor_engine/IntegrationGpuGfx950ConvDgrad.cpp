@@ -202,13 +202,19 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, CapturedDirectPlansMatchTheReferenceOnR
         ASSERT_NE(served, nullptr);
         // The MFMA pipelines transform the weights into the caller's workspace.
         const int64_t minimumWorkspaceSize = among(mfma, variants[i]) ? 1 : 0;
-        ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
-            variant,
-            served->problem,
-            {KnobSetting(DIRECT_VARIANT_KNOB, *ordinal), benchmarkingKnob(false)},
-            hipStreamCaptureModeGlobal,
-            minimumWorkspaceSize,
-            47 + static_cast<unsigned int>(i)));
+        for(const auto mode : {hipStreamCaptureModeGlobal,
+                               hipStreamCaptureModeThreadLocal,
+                               hipStreamCaptureModeRelaxed})
+        {
+            SCOPED_TRACE(mode);
+            ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
+                variant,
+                served->problem,
+                {KnobSetting(DIRECT_VARIANT_KNOB, *ordinal), benchmarkingKnob(false)},
+                mode,
+                minimumWorkspaceSize,
+                47 + static_cast<unsigned int>(i)));
+        }
     }
 }
 
