@@ -92,6 +92,11 @@ namespace TensileLite
         // on 0x200000 above.
         bool printNoSolutionUniformSummationOrder() const;
 
+        // Reports, on stderr, the cluster shape a runtime ClusterDim [-1, -1]
+        // kernel resolves for a problem and where it came from (env, origami,
+        // heuristic or none), once per (solution, problem). TENSILE_DB bit 0x800000.
+        bool printRuntimeClusterDim() const;
+
         // Debug override from HIPBLASLT_USO_BYPASS_REFUSALS (1, on or true): when the uniform
         // summation order is on, its selection filter and launch gate admit every kernel
         // instead of refusing one. The USO launch arguments are unchanged.

@@ -134,6 +134,11 @@ namespace TensileLite
         return m_value & 0x400000;
     }
 
+    bool Debug::printRuntimeClusterDim() const
+    {
+        return m_value & 0x800000;
+    }
+
     bool Debug::bypassUniformSummationOrderRefusals() const
     {
         return m_usoBypassRefusals;

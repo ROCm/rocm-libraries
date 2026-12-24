@@ -2469,20 +2469,25 @@ namespace TensileLite
             return dim3(std::get<0>(cached), std::get<1>(cached), 1);
         }
 
-        auto resolve = [&]() -> std::optional<dim3> {
+        char const* source = "heuristic";
+        auto        resolve = [&]() -> std::optional<dim3> {
             if(sizeMapping.isPersistent())
             {
                 // A persistent launch is a whole number of clusters with y = the
                 // cluster height, so no shape hits the cluster launch limits.
                 if(auto forced = forcedRuntimeClusterDim())
                 {
+                    source = "env";
                     if(!isPersistentClusterShape(forced->x, forced->y))
                         return std::nullopt;
                     return forced;
                 }
                 if(auto c = origamiRuntimeClusterDim(*this, problem, hardware);
                    c && isPersistentClusterShape(c->x, c->y))
+                {
+                    source = "origami";
                     return c;
+                }
                 dim3 workGroupSize, tiles;
                 calculateGrid(workGroupSize, tiles, problem);
                 return selectPersistentRuntimeClusterDim(tiles);
@@ -2491,17 +2496,40 @@ namespace TensileLite
             const dim3 grid = unpaddedLaunchGrid(problem, hardware);
             if(auto forced = forcedRuntimeClusterDim())
             {
+                source = "env";
                 if(!clusterGridFits(grid, *forced))
                     return std::nullopt;
                 return forced;
             }
             if(auto c = origamiRuntimeClusterDim(*this, problem, hardware);
                c && isRuntimeClusterShape(c->x, c->y) && clusterGridFits(grid, *c))
+            {
+                source = "origami";
                 return c;
+            }
             return selectRuntimeClusterDim(grid);
         };
 
         const std::optional<dim3> clusterDim = resolve();
+        if(Debug::Instance().printRuntimeClusterDim())
+        {
+            size_t m = 1, n = 1, k = 1, batch = 1;
+            for(size_t i = 0; i < problem.freeIndicesA().size(); i++)
+                m *= problem.freeSizeA(i);
+            for(size_t i = 0; i < problem.freeIndicesB().size(); i++)
+                n *= problem.freeSizeB(i);
+            for(size_t i = 0; i < problem.boundIndices().size(); ++i)
+                k *= problem.boundSize(i);
+            for(size_t i = 0; i < problem.batchIndices().size(); ++i)
+                batch *= problem.batchSize(i);
+            std::cerr << "TensileLite::RUNTIME CLUSTER DIM kernel='" << kernelName << "' problem=("
+                      << m << "," << n << "," << batch << "," << k << ") source=" << source
+                      << " shape=";
+            if(clusterDim)
+                std::cerr << clusterDim->x << "x" << clusterDim->y << std::endl;
+            else
+                std::cerr << "none" << std::endl;
+        }
         clusterDimCache.add(clusterDim ? std::make_tuple(size_t(clusterDim->x), size_t(clusterDim->y))
                                        : std::make_tuple(size_t(0), size_t(0)),
                             problem);
