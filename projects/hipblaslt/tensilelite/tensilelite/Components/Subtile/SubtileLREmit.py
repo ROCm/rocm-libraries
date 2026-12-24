@@ -486,7 +486,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
   A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows and
-  _grComputeOffsetsPreShuffledFp6); lane l reads row r = l % 16 and K group g = l / 16
+  _grComputeOffsetsPreShuffledFp6Paired); lane l reads row r = l % 16 and K group g = l / 16
   (24 B).
 
   Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by

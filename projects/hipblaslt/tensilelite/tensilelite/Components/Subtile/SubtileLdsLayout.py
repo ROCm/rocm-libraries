@@ -104,7 +104,11 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   ``TileInfo.__init__``), so this is the whole region when LSU is 1.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  payload = (int(numStrips * tileInfo.ldsSubtileSize)
+  if tileInfo.fp6Paired:
+    image = int(tileInfo.globalSubtileGrid[1]) * tileInfo.fp6PairedSlotBytes
+  else:
+    image = numStrips * tileInfo.ldsSubtileSize
+  payload = (int(image)
              + int(tileInfo.ldsRowPadBytes) * macroTile
              + swizzlePadPerStrip(tileInfo) * numStrips)
 

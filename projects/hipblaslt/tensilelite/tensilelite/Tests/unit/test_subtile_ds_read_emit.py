@@ -41,6 +41,7 @@ def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
         tc=tc,
         isFp6=isFp6,
         isPreShuffledFp6=isFp6 and isPreShuffled,
+        fp6Paired=False,
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         ldsSubtileOffset=lambda s0, s1: (s0 + s1 * gridX) * ldsSubtileSize,
