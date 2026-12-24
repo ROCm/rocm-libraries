@@ -9,11 +9,16 @@ The IR-sha256 golden for these kernels lives in the platform parity harness
 ``rocke_golden_static`` CTest entry. That golden pins the *Python* lowering only.
 This file adds the other half for the same case set: the C++ engine
 (``rocke_engine``) must lower each of those kernels to byte-identical IR.
-The harness also pins representative ``emit_lse`` cases in that golden (on gfx942 only
-its bias rows; the other gfx942 LSE cases live in
-``tests/golden/attention_dense_gfx942_ir_sha256.json``); the extra dense cases declared
-below (LSE on, and the sliding-window cases with LSE off) widen only the cross-engine
-check.
+The harness also pins representative ``emit_lse`` cases in that golden; the extra
+gfx950 dense cases declared below (LSE on, and the sliding-window cases with LSE off)
+widen only the cross-engine lowerer check. Independent C++ *builder* parity for dense
+attention is split by purpose: the paired emitters of
+``test_attention_dense_gfx950_builder.py`` and ``test_attention_dense_gfx942_builder.py``
+(and ``run_diff.py``) sweep the lever space, while
+``test_gfx942_dense_cpp_builder_matches_python`` below builds EVERY case of the gfx942
+dense golden (``test_attention_dense_gfx942_golden._case_specs``, dispatch-derived
+cases included) with ``rocke_library_engine`` from the same spec the Python builder
+gets, and compares serialized IR and each LLVM flavor.
 
 The original cases are read back from the harness rather than redeclared.
 Importing the harness is the allowed ``library -> platform`` direction (the
@@ -35,8 +40,13 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+import test_attention_dense_gfx942_golden as _dense_942_golden
 from rocke.assets import platform_instances_dir
 from rocke.tests.engines import skip_without_cpp_engine
+
+# Every gfx942 dense golden case's exact spec, for the C++ builder parity test below.
+_DENSE_942_SPECS = _dense_942_golden._case_specs()
 
 # Families whose cases this gate covers (the ones built from library kernels).
 # lightning_indexer is a Python-authored, generically-lowered family (no
@@ -142,91 +152,19 @@ def test_attention_ir_cpp_python_byte_identity():
             }
         )
 
-    # gfx942 has one shared epilogue for both grids; cover each grid with and
-    # without keyless rows, with LSE on (of the harness's gfx942 cases only the bias
-    # rows set it), and the window cases with LSE off too: the same store mask zeroes
-    # their rows.
-    from kernels.gfx942.attention_dense import (
-        Gfx942AttentionDenseSpec,
-        build_attention_dense as build_gfx942_dense,
-    )
-
-    gfx942_base = dict(
-        batch=1,
-        seqlen_q=512,
-        seqlen_kv=512,
-        num_query_heads=8,
-        num_kv_heads=2,
-        head_size=128,
-        dtype="bf16",
-        emit_lse=True,
-    )
-    for label, overrides in (
-        ("ordinary", {}),
-        ("persistent", {"persistent": True, "num_persistent": 304}),
-        ("empty_window", {"seqlen_q": 256, "seqlen_kv": 64, "sliding_window": 64}),
-        (
-            "persistent_empty_window",
-            {
-                "persistent": True,
-                "num_persistent": 304,
-                "seqlen_q": 256,
-                "seqlen_kv": 64,
-                "sliding_window": 64,
-            },
-        ),
-        (
-            "empty_window",
-            {
-                "emit_lse": False,
-                "seqlen_q": 256,
-                "seqlen_kv": 64,
-                "sliding_window": 64,
-            },
-        ),
-        (
-            "persistent_empty_window",
-            {
-                "emit_lse": False,
-                "persistent": True,
-                "num_persistent": 304,
-                "seqlen_q": 256,
-                "seqlen_kv": 64,
-                "sliding_window": 64,
-            },
-        ),
-    ):
-        spec = Gfx942AttentionDenseSpec(**{**gfx942_base, **overrides})
-        cases.append(
-            {
-                "family": "attention_dense",
-                "case_id": (
-                    f"attention_dense_gfx942_{'lse' if spec.emit_lse else 'nolse'}_{label}"
-                ),
-                "arch": "gfx942",
-                "build": lambda spec=spec: build_gfx942_dense(spec, arch="gfx942"),
-            }
-        )
-
-    # Opt-in K LDS double buffering / V register prefetch (bf16 D128 persistent
-    # CFVST), the QK-lookahead body and the xcd_local decode: the gfx942 golden's
-    # pipeline cases, which the harness and the LSE cases above build with every
-    # lever off; and the golden's additive-bias cases, some of which (hkv_major
-    # decode, the persistent D64 LSE bodies, the fp16 wave skip) the harness's bias
-    # rows do not build.
+    # Opt-in gfx942 qk_lookahead=True body: the C++ spec mirrors its validation,
+    # LDS budget and tags, while the C++ builder body is a tracked follow-up
+    # (known_gaps.md §7), so keep its Python-built IR gated through the shared
+    # C++ lowerer here. Every non-qk_lookahead gfx942 golden (including xcd_local)
+    # is built and gated end-to-end by the independent C++ builder below and in
+    # test_attention_dense_gfx942_builder.py.
     import test_attention_dense_gfx942_golden as gfx942_golden
 
-    golden_cases = gfx942_golden._cases()
-    pipeline = {
-        cid: build
-        for cid, build in golden_cases.items()
-        if "_kdb" in cid or "_vpf" in cid or "_xcdlocal" in cid
+    qkla = {
+        cid: build for cid, build in gfx942_golden._cases().items() if "_qkla" in cid
     }
-    assert pipeline, "gfx942 golden declares no KDB/VPF cases"
-    assert any("_qkla" in cid for cid in pipeline), "no qk_lookahead case"
-    bias = {cid: build for cid, build in golden_cases.items() if "/bias_" in cid}
-    assert bias, "gfx942 golden declares no additive-bias cases"
-    for cid, build in {**pipeline, **bias}.items():
+    assert qkla, "gfx942 golden declares no qk_lookahead cases"
+    for cid, build in qkla.items():
         cases.append(
             {
                 "family": "attention_dense",
@@ -235,7 +173,6 @@ def test_attention_ir_cpp_python_byte_identity():
                 "build": build,
             }
         )
-
     prev = os.environ.get("ROCKE_CPP_STRICT")
     os.environ["ROCKE_CPP_STRICT"] = "1"
     mism = []
@@ -326,6 +263,45 @@ def test_mla_prefill_ir_cpp_python_byte_identity():
     assert compared, "no MLA case was compared"
     if gaps:
         pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
+
+
+@pytest.mark.parametrize("cid", tuple(_DENSE_942_SPECS))
+def test_gfx942_dense_cpp_builder_matches_python(cid, monkeypatch):
+    """The C++ builder, given a golden case's exact spec, emits the same serialized
+    IR as the Python builder, and lowers to the same LLVM at every flavor.
+
+    Independent of the shared lowerer checks above: the kernel under test is built by
+    ``rocke_library_engine`` from the spec fields, not lowered from a Python-built
+    kernel. Opt-in ``qk_lookahead=True`` specs must be refused loudly with
+    ``NOT_YET_IMPLEMENTED`` until their C++ builder follow-up lands (known_gaps.md §7).
+    Skips (waiting for the build-variant lane) only where the build makes no
+    ``rocke_library_engine``, as ``test_attention_dense_gfx942_binding.py`` does."""
+    from dataclasses import asdict
+
+    from rocke.core.ir_serialize import serialize
+    from rocke.core.lower_llvm import LLVM_FLAVORS, lower_kernel_to_llvm
+    from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
+    native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+    arch = _dense_942_golden._ARCH
+    spec = _DENSE_942_SPECS[cid]
+    fields = asdict(spec)
+    if getattr(spec, "qk_lookahead", False):
+        with pytest.raises(RuntimeError, match="NOT_YET_IMPLEMENTED.*qk_lookahead"):
+            native.gfx942_attention_dense_serialize_ir(fields, arch)
+        return
+    monkeypatch.setenv("ROCKE_BACKEND", "python")
+    kernel = _dense_942_golden._build_case(spec)
+    assert native.gfx942_attention_dense_serialize_ir(fields, arch) == serialize(
+        kernel
+    ), f"{cid}: serialized IR"
+    for flavor in LLVM_FLAVORS:
+        monkeypatch.setenv("ROCKE_LLVM_FLAVOR", flavor)
+        assert native.gfx942_attention_dense_lower_llvm(
+            fields, arch
+        ) == lower_kernel_to_llvm(
+            kernel, arch=arch, llvm_flavor=flavor
+        ), f"{cid}: LLVM {flavor}"
 
 
 def test_dsa_topk_ir_cpp_python_byte_identity():

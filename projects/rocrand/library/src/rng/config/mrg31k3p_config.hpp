@@ -45,7 +45,7 @@ struct generator_config_selector<ROCRAND_RNG_PSEUDO_MRG31K3P, T>
             case target_arch::gfx908: return 1024;
             case target_arch::gfx906: return 256;
             case target_arch::gfx1150: return 1024;
-            case target_arch::gfx1170: return 1024;
+            case target_arch::gfx1170: return 256;
             case target_arch::gfx1171: return 1024;
             case target_arch::gfx1201: return 1024;
             default: return generator_config_defaults<ROCRAND_RNG_PSEUDO_MRG31K3P, T>::threads;

@@ -264,7 +264,7 @@ void check_case(const jd_val_t* c, const jd_val_t* root, rocke_arena_t* arena)
                 get(e, "resolved_persist_decode")));
     CHECK(eqstr(rocke_attention_dense_spec_resolved_nonpersist_decode(&s.base, s.right_bound != 0),
                 get(e, "resolved_nonpersist_decode")));
-    rocke_gfx950_dense_fields_t names{};
+    rocke_attention_dense_fields_t names{};
     CHECK(rocke_gfx950_attention_dense_runtime_param_fields(&s, &names) == ROCKE_OK);
     strings(names.names, names.count, get(e, "runtime_param_fields"));
     CHECK(rocke_gfx950_attention_dense_shape_kernarg_fields(&s, &names) == ROCKE_OK);
@@ -327,7 +327,7 @@ void check_case(const jd_val_t* c, const jd_val_t* root, rocke_arena_t* arena)
             CHECK(eqstr(sig[i].name, get(signature->arr[i], "name")));
             CHECK(eqstr(sig[i].type, get(signature->arr[i], "type")));
         }
-    rocke_gfx950_dense_runtime_args_t args{};
+    rocke_attention_dense_runtime_args_t args{};
     bool runtime_ok = rocke_gfx950_attention_dense_runtime_args(&s, &args, reason, sizeof(reason));
     const auto* expected_args = get(e, "runtime_args");
     CHECK(expected_args && runtime_ok == (expected_args->kind != JD_NULL));

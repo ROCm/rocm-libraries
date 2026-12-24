@@ -4006,10 +4006,11 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, "Atomic Stream-K not working with LocalSplitU")
       if state.get("PrefetchAcrossPersistent", 0):
         # StreamK PAP emits a next-tile first-PGR handoff inside the NLL
-        # window, then restores borrowed tile identity, descriptors/shadow
+        # window, then restores borrowed tile identity, buffer descriptors/shadow
         # limits, stagger state, and LDS bank state before current-tile code
-        # resumes. Keep rejecting axes whose borrowed-state contract is not
-        # audited below.
+        # resumes. TDM descriptors stay on the next tile: tail entry rebuilds
+        # the current tile's before reading them. Keep rejecting axes whose
+        # borrowed-state contract is not audited below.
         # HalfPLR + PAP is decided in the HalfPLR block (HalfPLR forces
         # SuppressNoLoadLoop after this guard). Accepted only for
         # StreamK==3 and StreamKForceDPOnly==1.
@@ -5701,9 +5702,8 @@ class Solution(collections.abc.Mapping):
       return bool(isaInfoMap[isa].archCaps["HasSchedMode"])
 
     # Let WMMAs issue back to back (SCHED_MODE DISABLE_XDL_ARB_STALL).
-    # Skipped for sparse kernels.
     def evaluateDisableXdlArbStall() -> bool:
-      return not state["ProblemType"]["Sparse"]
+      return True
 
     # Track VALU source operands on VA_VDST (src-operand WAR hazard).
     def evaluateEnableESM2TrackValuVsrc() -> bool:
