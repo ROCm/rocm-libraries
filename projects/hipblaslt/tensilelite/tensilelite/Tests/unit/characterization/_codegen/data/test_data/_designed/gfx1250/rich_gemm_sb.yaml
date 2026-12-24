@@ -24,7 +24,7 @@
 #   - DataType=S (float32) with F32XdlMathOp=X (XFloat32, enum=10)
 #   - HasWMMA_V3=True -> is_wmma_v3=True in KWA
 #   - UseF32XEmulation=True (set by Solution.py when EnableF32XdlMathOp and HPA)
-#   - MatrixInstruction: [16, 16, 32, 1, 1, 1, 1, 1, 1] (WMMA_V3 shape)
+#   - MatrixInstruction: [16, 16, 32, 1, 1, 2, 1, 1, 1] (WMMA_V3 shape; F32X emulation needs two tiles per wave)
 #   - WavefrontSize: 32 (gfx1250 requirement)
 #   - TDMInst: 3 (required for gfx1250 WMMA_V3 F32X path)
 #   - UseScaleAB: Scalar, UseScaleAlphaVec: 1 (exercises scale arms)
@@ -76,7 +76,7 @@ BenchmarkProblems:
         - MaxOccupancy: [40]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 1, 1, 1, 1]
+          - [16, 16, 32, 1, 1, 2, 1, 1, 1]
         - DepthU: [32]
         - WavefrontSize: [32]
         - TransposeLDS: [-1]

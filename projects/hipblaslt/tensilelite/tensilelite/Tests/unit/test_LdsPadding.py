@@ -303,7 +303,6 @@ def fp32_lds_kernel(assembler, gfx1250_iim):
         pytest.param(False, (4, 4), 2, ((1024, 32), (1024, 32)), id="fp32-mt128-vw2"),
         pytest.param(False, (4, 4), 4, ((1024, 2), (1024, 2)), id="fp32-mt128-vw4"),
         pytest.param(False, (8, 4), 4, ((128, 2), (1024, 2)), id="fp32-mt256x128-vw4"),
-        pytest.param(True, (1, 1), 1, ((512, 16), (512, 16)), id="xf32-mt32-vw1"),
         pytest.param(True, (2, 2), 2, ((1024, 32), (1024, 32)), id="xf32-mt64-vw2"),
         pytest.param(True, (4, 4), 1, ((1024, 8), (1024, 8)), id="xf32-mt128-vw1"),
         pytest.param(True, (4, 4), 2, ((1024, 16), (1024, 16)), id="xf32-mt128-vw2"),
