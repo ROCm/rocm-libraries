@@ -154,8 +154,8 @@ struct Spread
 //
 // Grouped by filter shape, with the tf32 entries last. The order is load-bearing at both
 // tie-breaks: preferred_unfold_n takes the smaller packing, and the ranking's stable sort takes the
-// first of configs with equal predicted times. direct-wgrad-config-table.md has the blocks each
-// filter size gave up and why a K-narrow entry precedes its wide twin.
+// first entry of equal index, which on a layer with C == K is common. direct-wgrad-config-table.md
+// has the blocks each filter size gave up and why a K-narrow entry precedes the wide twin it ties.
 constexpr auto spreads = std::array{
     // ---- 2×2, on the C(32) × K(32) wave tile ----
     Spread{TILE_2X2, {.waves_c = 2, .waves_k = 4, .waves_q = 1}}, // C(64)  K(128)
@@ -322,7 +322,7 @@ constexpr auto spreads = std::array{
 
     // ---- 3×1 at tf32, the same three blocks with the tile's row origin in the base ----
     //
-    // tf32 needs this sooner than 16 bits does: window_bytes_at measures on the operand's
+    // tf32 needs this sooner than 16 bits does: window_bytes measures on the operand's
     // own width, so the same layer reaches the 2 GiB buffer window at half the image, and the
     // video stack's folded-depth shapes are what 3×1 is here for.
     //
@@ -433,7 +433,7 @@ constexpr std::size_t count_row_segmented_configs()
     return n;
 }
 
-// Whether a spread has H/W-exchanged configs, which run 1×N layers and one-column N×1 layers.
+// Whether a spread has H/W-exchanged configs, which run 1×N layers.
 //
 // Only the ungrouped, untiled N×1 spreads take it, row-segmented configs included. A tiled
 // loader's window is a run of rows, which the exchange scatters across the image.
@@ -451,29 +451,10 @@ constexpr std::size_t count_exchanged_configs()
     return n;
 }
 
-// Whether a spread has conv3d configs: the untiled 3×3 spreads, at a packing of one.
-//
-// Conv3d layers are 3×3 in H and W in every workload that has them. A conv3d config packs no
-// images; see docs/algorithms/details/direct/direct-wgrad-conv3d.md. Untiled, because no workload
-// has a depth plane over 2 GiB.
-constexpr bool takes_conv3d(const Spread& spread)
-{
-    return spread.tile.kh == 3 && spread.tile.kw == 3 && spread.rows_per_tile == 0;
-}
-
-constexpr std::size_t count_conv3d_configs()
-{
-    std::size_t n = 0;
-    for(const Spread& spread : spreads)
-        if(takes_conv3d(spread))
-            n += takes_row_segments(spread) ? 3 : 2;
-    return n;
-}
-
 constexpr std::size_t count_configs()
 {
     return 2 * count_configs_per_write() + count_row_segmented_configs() +
-           count_exchanged_configs() + count_conv3d_configs();
+           count_exchanged_configs();
 }
 
 // Every spread crossed with the packings it takes, in the order the two tie-breaks need, then
@@ -528,8 +509,8 @@ constexpr auto make_configs()
         }
     }
 
-    // Appended last, so every other config keeps its index.
-    // key_for selects either these or the rest for a layer.
+    // Appended last, so every other config keeps its index. fits_the_layer gives a layer either
+    // these or the rest, so no tie-break compares across them.
     for(const bool no_splits : {false, true})
         for(const Spread& spread : spreads)
         {
@@ -551,27 +532,6 @@ constexpr auto make_configs()
             Config cfg       = entry(spread, unfold_n, false);
             cfg.row_segments = true;
             cfg.exchange_hw  = true;
-            configs[out++]   = cfg;
-        }
-    }
-
-    // Appended last, so every conv2d config keeps its index. fits_the_layer gives a conv3d layer
-    // only conv3d configs and a conv2d layer only conv2d configs.
-    for(const Spread& spread : spreads)
-    {
-        if(!takes_conv3d(spread))
-            continue;
-        for(const bool no_splits : {false, true})
-        {
-            Config cfg     = entry(spread, 1, no_splits);
-            cfg.conv3d     = true;
-            configs[out++] = cfg;
-        }
-        if(takes_row_segments(spread))
-        {
-            Config cfg       = entry(spread, 1, false);
-            cfg.row_segments = true;
-            cfg.conv3d       = true;
             configs[out++]   = cfg;
         }
     }
@@ -628,10 +588,6 @@ constexpr bool table_is_well_formed()
         // the end of the image; see takes_exchange.
         if(cfg.exchange_hw && (cfg.kw != 1 || cfg.rows_per_tile > 0))
             return false;
-
-        // A conv3d entry packs no images, and neither tiles nor exchanges; see takes_conv3d.
-        if(cfg.conv3d && (cfg.unfold_n != 1 || cfg.rows_per_tile > 0 || cfg.exchange_hw))
-            return false;
     }
     return true;
 }
@@ -644,7 +600,7 @@ static_assert(table_is_well_formed(),
               "must fit TILE_VGPR_BUDGET, which the wave tile has to shrink for as the filter "
               "grows; both channel blocks must reach MIN_SWIZZLED_CHANS; a grouped entry's "
               "window must reach a whole cache line; a row-tiled entry must span a whole "
-              "number of unrolled blocks and pack no images; an exchanged entry must be "
-              "Nx1 and untiled; and a conv3d entry must pack, tile and exchange nothing");
+              "number of unrolled blocks and pack no images; and an exchanged entry must be "
+              "Nx1 and untiled");
 
 } // namespace hipconv::cdna4::direct_wgrad
