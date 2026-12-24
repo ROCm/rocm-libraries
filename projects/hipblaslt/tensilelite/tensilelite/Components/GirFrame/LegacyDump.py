@@ -141,7 +141,7 @@ def frontendDump(frame, kernelName="", numWaves=1):
 
 def writeLegacyFrameDump(kernel, frame, path):
     """Write the frontend half of the GIR frame differential for a recorded kernel to `path`."""
-    waves = int(kernel["MIWaveGroup"][0]) * int(kernel["MIWaveGroup"][1])
+    waves = kernel["NumThreads"] // kernel["WavefrontSize"]
     text = frontendDump(frame, os.path.basename(path)[:-len(".frontend.gfd")], waves)
     with open(path, "w", encoding="utf-8") as dump:
         dump.write(text)

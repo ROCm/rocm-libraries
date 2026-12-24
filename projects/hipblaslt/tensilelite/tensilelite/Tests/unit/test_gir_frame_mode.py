@@ -51,6 +51,7 @@ def test_gir_owns_tdm3_by_default_in_every_build(monkeypatch, archName):
 
 @pytest.mark.parametrize("overrides", [
     {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+    {"LocalSplitU": 2},
 ])
 def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     auto(["tdm3"])
@@ -66,8 +67,6 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"_StinkyTofuOptLevel": 0},
     {"PrefetchGlobalRead": 1},
     {"NumThreads": 32},
-    # StinkyTofu counts only MIWaveGroup's waves, so split-K waves would get no cross-wave fence.
-    {"LocalSplitU": 2},
     {"WaveSplitK": True},
     {"TDMSplit": True},
     {"PrefetchAcrossPersistent": True},

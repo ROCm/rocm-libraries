@@ -22,7 +22,7 @@ import pytest
 from config_harness import emit_kernels_from_config
 from legacy_gir_corpus import CORPUS_CONFIG, MANIFEST, entryName
 from tensilelite.Components.GirFrame import Families
-from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+from tensilelite.Components.GirFrame.FrameDiff import compare_directory, parse
 
 pytestmark = pytest.mark.unit
 
@@ -48,6 +48,24 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
     for report in reports:
         for finding in report.warnings():
             warnings.warn("%s: %s" % (report.kernel, finding))
+
+
+@pytest.mark.parametrize("problem, waves", [(10, "4"), (11, "2")])
+def test_the_waves_of_local_split_u_get_cross_wave_fences(problem, waves, tmp_path):
+    # Problem 11 has one wave per K slice: were LocalSplitU not counted, StinkyTofu would see a
+    # single wave, find no cross-agent hazard and have nothing to report as uncovered.
+    results = _emit(CORPUS_CONFIG, problem, 1, str(tmp_path))
+    assert results and not [base for base, _src, err in results if err]
+    [frontend] = tmp_path.glob("*.frontend.gfd")
+    [front] = parse(frontend.read_text(encoding="utf-8"))
+    assert [kernel["num_waves"] for kernel in front.of("kernel")] == [waves]
+    [backend] = tmp_path.glob("*.backend.gfd")
+    backs = parse(backend.read_text(encoding="utf-8"))
+    assert {back.header["num_waves"] for back in backs if "num_waves" in back.header} == {waves}
+    crossing = [h for back in backs for h in back.of("hazard") if h["cross"] == "1"]
+    coverage = [c for back in backs for c in back.of("coverage")]
+    assert crossing and len(coverage) == len(crossing)
+    assert {(c["unfenced"], c["paths"] != "0") for c in coverage} == {("0", True)}
 
 
 # --- mutations ------------------------------------------------------------------------------------

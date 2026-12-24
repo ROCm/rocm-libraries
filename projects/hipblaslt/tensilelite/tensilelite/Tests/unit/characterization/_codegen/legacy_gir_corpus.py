@@ -72,8 +72,8 @@ _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
 #: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
 #: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
-#: fp32, and tdm3 with MX. One kernel each of tdmpluslds_tdm_gfx1250 and tdm_advanced is a tdm3
-#: kernel GIR owns.
+#: fp32, and tdm3 with MX and with LocalSplitU 2. One kernel each of tdmpluslds_tdm_gfx1250 and
+#: tdm_advanced is a tdm3 kernel GIR owns.
 MANIFEST = (
     Entry(CORPUS_CONFIG, 0, 1, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
@@ -83,6 +83,8 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
     Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
+    Entry(CORPUS_CONFIG, 10, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
+    Entry(CORPUS_CONFIG, 11, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
 )
 
 
