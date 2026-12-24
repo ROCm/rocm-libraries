@@ -195,6 +195,19 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             # instead of letting it hold a GPU for the 1500s CTest default.
             set_tests_properties(test_ck_tile_gemm_pipeline_tdm_producer_consumer_wmma
                 PROPERTIES TIMEOUT 900)
+            # Smoke test without the shape sweeps of test_gemm_pipeline_ut_cases.inc; the same source
+            # with only them is the large-cases test below (REGRESSION_TESTS in test/CMakeLists.txt).
+            target_compile_definitions(test_ck_tile_gemm_pipeline_tdm_producer_consumer_wmma
+                PRIVATE CK_TILE_GEMM_UT_CASES_SMOKE)
+            add_gtest_executable(test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+                test_gemm_pipeline_comp_tdm_producer_consumer_wmma.cpp)
+            target_compile_options(test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+                PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
+            target_compile_definitions(test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+                PRIVATE CK_TILE_GEMM_UT_CASES_LARGE)
+            ck_tile_restrict_archs(test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma "^gfx125")
+            set_tests_properties(test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+                PROPERTIES TIMEOUT 900)
             # The same pipeline with a CShuffleEpilogue: the split-K (k_batch > 1) coverage.
             add_gtest_executable(test_ck_tile_gemm_pipeline_tdm_producer_consumer_cshuffle_wmma
                 test_gemm_pipeline_comp_tdm_producer_consumer_cshuffle_wmma.cpp)
@@ -271,7 +284,7 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                 PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
             ck_tile_restrict_archs(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma "^gfx125")
             set_tests_properties(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
-                PROPERTIES TIMEOUT 1500)
+                PROPERTIES TIMEOUT 900)
             # A gfx125-only build is only run on gfx1250, so a device that does not report gfx125
             # is a broken runner: fail instead of letting every case skip as a pass. Mixed-target
             # builds may run on other GPUs, where the skip is correct.
@@ -279,6 +292,24 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             list(FILTER _ra_non_gfx125_targets EXCLUDE REGEX "^gfx125")
             if(NOT _ra_non_gfx125_targets AND TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma)
                 set_property(TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
+                    APPEND PROPERTY ENVIRONMENT "CK_TILE_REQUIRE_GFX125=1")
+            endif()
+            # Smoke test without the shape sweeps (test_gemm_pipeline_ut_cases.inc, RingTailCoverage);
+            # the same sources with only them are the large-cases test below (REGRESSION_TESTS).
+            target_compile_definitions(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
+                PRIVATE CK_TILE_GEMM_UT_CASES_SMOKE)
+            add_gtest_executable(test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
+                test_gemm_pipeline_comp_tdm_run_ahead_wmma.cpp
+                test_gemm_pipeline_comp_tdm_run_ahead_policy_wmma.cpp)
+            target_compile_options(test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
+                PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
+            target_compile_definitions(test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
+                PRIVATE CK_TILE_GEMM_UT_CASES_LARGE)
+            ck_tile_restrict_archs(test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma "^gfx125")
+            set_tests_properties(test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
+                PROPERTIES TIMEOUT 900)
+            if(NOT _ra_non_gfx125_targets AND TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma)
+                set_property(TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
                     APPEND PROPERTY ENVIRONMENT "CK_TILE_REQUIRE_GFX125=1")
             endif()
             # Joined to CK_TILE_GEMM_TEST_TARGETS after the relabel loop below, to keep SMOKE_TEST.
@@ -327,6 +358,12 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
         list(APPEND CK_TILE_GEMM_TEST_TARGETS test_ck_tile_gemm_pipeline_tdm_producer_consumer_wmma)
     endif()
+    if(TEST test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma)
+        set_property(TEST test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+            APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
+        list(APPEND CK_TILE_GEMM_TEST_TARGETS
+            test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma)
+    endif()
     if(TEST test_ck_tile_gemm_pipeline_tdm_producer_consumer_cshuffle_wmma)
         set_property(TEST test_ck_tile_gemm_pipeline_tdm_producer_consumer_cshuffle_wmma
             APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
@@ -350,6 +387,11 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
         set_property(TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
             APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
         list(APPEND CK_TILE_GEMM_TEST_TARGETS test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma)
+    endif()
+    if(TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma)
+        set_property(TEST test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
+            APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
+        list(APPEND CK_TILE_GEMM_TEST_TARGETS test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma)
     endif()
 
     # Umbrella target to build and run all ck_tile gemm tests

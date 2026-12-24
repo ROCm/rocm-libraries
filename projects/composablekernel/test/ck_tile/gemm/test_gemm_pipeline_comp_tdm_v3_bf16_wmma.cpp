@@ -46,7 +46,9 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Batched, RandomBatched)
 }
 
 // Persistent kernel (V3PersistentConfigs, fp8 and bf16): two workgroups loop over 4 x 3 tiles, and
-// over the K splits of split-K, reusing LDS and barriers from one work item to the next.
+// over the K splits of split-K, reusing LDS and barriers from one work item to the next. Split-K
+// over several tiles and batches is in the large test
+// (test_gemm_pipeline_comp_tdm_v3_bf16_large_wmma.cpp).
 template <typename Config>
 class TestCkTileGemmPipelineCompTDMV3Persistent : public TestCkTileGemmPipelineCompTDMV3<Config>
 {
@@ -62,28 +64,8 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, RandomMultiTile)
     this->Run(4 * TypeParam::TileM, 3 * TypeParam::TileN, 3 * TypeParam::TileK, Init::Random);
 }
 TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, SplitK) { this->RunSplitK(); }
-// Split-K over 4 x 3 tiles: 12 * k_batch work items, so both workgroups loop over K splits of
-// several tiles and add each into C atomically. K ends inside a K tile, as in RunSplitK.
-TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, SplitKMultiTile)
-{
-    const ck_tile::index_t M = 4 * TypeParam::TileM;
-    const ck_tile::index_t N = 3 * TypeParam::TileN;
-    const ck_tile::index_t K = 5 * TypeParam::TileK + 32;
-    int ran                  = 0;
-    for(ck_tile::index_t k_batch : {2, 3, 4})
-    {
-        if(!this->ExpectSupported(M, N, K, k_batch))
-            continue;
-        this->Run(M, N, K, Init::Sparse, k_batch);
-        this->Run(M, N, K, Init::Random, k_batch);
-        ++ran;
-    }
-    EXPECT_EQ(ran > 0, this->SplitKSupported(K, 2));
-}
-
-// Persistent batched GEMM: the two workgroups loop over 2 x 3 tiles of every batch, and with
-// split-K over the K splits too, so batch and split boundaries lie between work items of one
-// workgroup.
+// Persistent batched GEMM: the two workgroups loop over 2 x 3 tiles of every batch, so batch
+// boundaries lie between work items of one workgroup.
 TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, IntBatched)
 {
     this->RunBatched(
@@ -92,21 +74,6 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, IntBatched)
 TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, RandomBatched)
 {
     this->RunBatched(TypeParam::TileM, TypeParam::TileN, 3 * TypeParam::TileK, Init::Random, 5);
-}
-TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, SplitKBatched)
-{
-    const ck_tile::index_t M = 2 * TypeParam::TileM;
-    const ck_tile::index_t N = 3 * TypeParam::TileN;
-    const ck_tile::index_t K = 5 * TypeParam::TileK + 32;
-    int ran                  = 0;
-    for(ck_tile::index_t k_batch : {2, 3})
-    {
-        if(!this->ExpectSupported(M, N, K, k_batch))
-            continue;
-        this->RunBatched(M, N, K, Init::Sparse, 3, k_batch);
-        ++ran;
-    }
-    EXPECT_EQ(ran > 0, this->SplitKSupported(K, 2));
 }
 
 } // namespace

@@ -94,6 +94,8 @@ set(REGRESSION_TESTS
     test_ck_tile_gemm_pipeline_comp_tdm_v3_longk_wmma
     test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_large_wmma
     test_ck_tile_gemm_pipeline_comp_tdm_large_tensor_wmma
+    test_ck_tile_gemm_pipeline_tdm_producer_consumer_large_cases_wmma
+    test_ck_tile_gemm_pipeline_tdm_run_ahead_large_cases_wmma
     test_ck_tile_mx_gemm_tdm_scheduled
     test_ck_tile_mx_gemm_tdm_scheduled_large_cases
     test_ck_tile_mx_gemm_tdm_v3_readahead_large_cases
