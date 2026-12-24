@@ -5613,6 +5613,127 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0, bad_args)
 
+        # Direct shared fmha_gfx1250_asm_audit module: custom kernel_tag & min_rules_override.
+        import fmha_gfx1250_asm_audit as shared_audit
+
+        # Python 3.8 compatibility on the extracted shared audit module itself.
+        audit_py = asm_detail_dir / "fmha_gfx1250_asm_audit.py"
+        audit_tree = ast.parse(
+            audit_py.read_text(encoding="utf-8"), filename=audit_py.name
+        )
+        audit_ann_nodes = set()
+        for node in ast.walk(audit_tree):
+            if isinstance(node, ast.FunctionDef):
+                if node.returns:
+                    audit_ann_nodes.update(id(s) for s in ast.walk(node.returns))
+                for arg in (
+                    node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                ):
+                    if arg.annotation:
+                        audit_ann_nodes.update(id(s) for s in ast.walk(arg.annotation))
+            elif isinstance(node, ast.AnnAssign):
+                audit_ann_nodes.update(id(s) for s in ast.walk(node.annotation))
+        audit_runtime_pep585 = [
+            (node.lineno, node.value.id)
+            for node in ast.walk(audit_tree)
+            if isinstance(node, ast.Subscript)
+            and id(node) not in audit_ann_nodes
+            and isinstance(node.value, ast.Name)
+            and node.value.id in ("dict", "list", "tuple", "set", "frozenset", "type")
+        ]
+        self.assertEqual(
+            audit_runtime_pep585,
+            [],
+            "fmha_gfx1250_asm_audit.py runtime PEP 585 breaks Python 3.8",
+        )
+
+        self.assertIs(
+            m128n128_gen._parse_vregs_for_audit, shared_audit.parse_vregs_for_audit
+        )
+        with self.assertRaisesRegex(
+            AssertionError, "CustomKernel WSM=2 hazard violation"
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_mov_b32 v11, 0",
+                ]),
+                quiet=True,
+                kernel_tag="CustomKernel",
+            )
+        # Allow-list override raises required distance cleanly when caller tightens a rule.
+        with self.assertRaisesRegex(
+            AssertionError, "CustomKernel WSM=2 hazard violation RAW:VALU->VALU"
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_mov_b32 v10, 0",
+                    "v_add_f32 v11, v10, v12",
+                ]),
+                quiet=True,
+                kernel_tag="CustomKernel",
+                min_rules_override={"RAW:VALU->VALU": 4},
+            )
+        # Sound context-sensitive pure dispatch tag tracking: shared out-of-line helper returning
+        # via s81 avoids spurious cross-caller unwaited-DS edges, while still failing closed on
+        # real same-caller unwaited DS loads or when s81 is aliased by a 64-bit s[80:81] write.
+        pure_helper_asm = [
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+            "s_cbranch_scc1 .L_caller1",
+            "ds_load_b32 v40, v0",
+            "s_mov_b32 s81, 0",
+            "s_branch .L_helper",
+            ".L_ret0:",
+            "s_wait_dscnt 0x0",
+            "v_add_f32 v41, v40, v42",
+            "s_branch .L_done",
+            ".L_caller1:",
+            "s_mov_b32 s81, 1",
+            "s_branch .L_helper",
+            ".L_ret1:",
+            "v_add_f32 v43, v40, v42",
+            "s_branch .L_done",
+            ".L_helper:",
+            "v_mov_b32 v50, 0",
+            "s_cmp_eq_u32 s81, 0",
+            "s_cbranch_scc1 .L_ret0",
+            "s_branch .L_ret1",
+            ".L_done:",
+            "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0",
+        ]
+        shared_audit.audit_wsm2_hazards(
+            "\n".join(pure_helper_asm),
+            quiet=True,
+            kernel_tag="PureTagOK",
+        )
+        # Real same-caller unwaited DS load at .L_ret0 must still fail closed.
+        bad_same_caller = [ln for ln in pure_helper_asm if ln != "s_wait_dscnt 0x0"]
+        with self.assertRaisesRegex(
+            AssertionError,
+            "PureTagRealHazard WSM=2 unwaited DS load RAW:DS->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join(bad_same_caller),
+                quiet=True,
+                kernel_tag="PureTagRealHazard",
+            )
+        # Any 64-bit SGPR range alias writing s[80:81] disqualifies s81 as a pure tag -> fail closed.
+        aliased_tag = list(pure_helper_asm)
+        aliased_tag.insert(
+            aliased_tag.index(".L_helper:") + 1, "s_mov_b64 s[80:81], 0"
+        )
+        with self.assertRaisesRegex(
+            AssertionError,
+            "AliasedTagReject WSM=2 unwaited DS load RAW:DS->VALU",
+        ):
+            shared_audit.audit_wsm2_hazards(
+                "\n".join(aliased_tag),
+                quiet=True,
+                kernel_tag="AliasedTagReject",
+            )
+
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (
             ("simplified", "s_mask"),

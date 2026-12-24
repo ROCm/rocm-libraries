@@ -25,8 +25,8 @@ Architecture summary:
        which was measured to regress latency).
      - Scalar `S_K_TILE_LO/HI` tracking (no vector column increment in steady loop).
   3. WSM=2 Hazard Audit Scope:
-     - Runs the shared full-CFG fixpoint WSM=2 hazard audit (`_audit_wsm2_hazards` from
-       `gen_qr_tdm_m128n128_asm.py`) unconditionally at generation time across all WSM=2
+     - Runs the shared full-CFG fixpoint WSM=2 hazard audit (`audit_wsm2_hazards` from
+       `fmha_gfx1250_asm_audit.py`) unconditionally at generation time across all WSM=2
        regions (tracking mode-0 producers, concurrent-issue lower bound, wait granularity,
        and RAW/RAW_ACC/WAR/WAW hazards).
 """
@@ -40,9 +40,9 @@ from pathlib import Path
 _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
-from gen_qr_tdm_m128n128_asm import (  # noqa: E402
-    _audit_lds_flush_safety,
-    _audit_wsm2_hazards,
+from fmha_gfx1250_asm_audit import (  # noqa: E402
+    audit_lds_flush_safety as _audit_lds_flush_safety,
+    audit_wsm2_hazards as _audit_wsm2_hazards,
     format_wsm2_hazard_contract,
 )
 
@@ -6173,6 +6173,7 @@ def render_header(
 #pragma once
 
 #include "ck_tile/core/config.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_gfx1250_asm_common.hpp"
 
 #include <cstdint>
 
@@ -6324,54 +6325,7 @@ CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #undef CK_TILE_QR_TDM_M128N256_CSYNC_OFF
 #undef CK_TILE_QR_TDM_M128N256_CSYNC_ON
 
-using f32x4_t   = float __attribute__((ext_vector_type(4)));
-using f32x8_t   = float __attribute__((ext_vector_type(8)));
-using bf16x16_t = __bf16 __attribute__((ext_vector_type(16)));
-
-// Compact cold pure-C++ block (~2.1 KiB vs ~8.5 KiB scalar/vec4) placed after the hot
-// s_endpgm path to force ELF .vgpr_count in [1020, 1024] (required for manual
-// s_set_vgpr_msb Banks 1..3 inside run_m128n256_asm_mainloop) while keeping code size compact.
-// Zero scratch spills and zero compiler high-VGPR leaks outside ASM are verified by
-// check_qr_tdm_sched_resources.cmake.
-CK_TILE_DEVICE void
-reserve_1024_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
-{{
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
-    if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
-    {{
-        // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
-        // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
-        asm volatile("s_mov_b32 s74, 0x7654322e" : "+v"(tid)::"s74", "memory");
-        constexpr int NV   = 126;
-        const f32x8_t* p8  = reinterpret_cast<const f32x8_t*>(sink_ptr + tid * 8u);
-        const bf16x16_t sa = __builtin_bit_cast(bf16x16_t, p8[0]);
-        const f32x4_t* p4  = reinterpret_cast<const f32x4_t*>(sink_ptr + tid * 4u + 1024u);
-        const f32x4_t ex   = p4[0];
-        f32x8_t r[NV];
-        f32x8_t cur = p8[1];
-#pragma unroll
-        for(int i = 0; i < NV; ++i)
-        {{
-            cur  = __builtin_amdgcn_wmma_f32_16x16x32_bf16(0, sa, 0, sa, 0, cur, false, false);
-            r[i] = cur;
-        }}
-        __syncthreads();
-        f32x8_t acc = r[NV - 1];
-#pragma unroll
-        for(int i = 0; i + 1 < NV; i += 2)
-        {{
-            const bf16x16_t a = __builtin_bit_cast(bf16x16_t, r[i]);
-            const bf16x16_t b = __builtin_bit_cast(bf16x16_t, r[i + 1]);
-            acc = __builtin_amdgcn_wmma_f32_16x16x32_bf16(0, a, 0, b, 0, acc, false, false);
-        }}
-        sink_ptr[tid] = acc[0] + acc[1] + ex[0] + ex[1] + ex[2] + ex[3];
-    }}
-#else
-    (void)sink_ptr;
-    (void)tid;
-    (void)cold_flag;
-#endif
-}}
+using ::ck_tile::detail::gfx1250_asm::reserve_1024_vgprs_cold;
 
 }} // namespace qr_tdm_m128n256_asm
 }} // namespace detail
