@@ -4229,6 +4229,26 @@ Tests:
   unit_check: 1
   gpu_arch_exclude: '11\d\d|12[^5]\d'
 
+# With few tiles and a deep K, the auto split-K (GSU -1) kernels of the gfx1201 Prediction
+# libraries need workspace. Without any, selection must return a kernel that needs none.
+- name: matmul_prediction_deep_k_no_workspace_gfx1201
+  category: pre_checkin
+  function:
+    matmul: [ *hpa_half_precision, *hpa_bf16_precision, *f8_precision_dst_f8, *f8_precision_dst_fp16 ]
+  transA_transB:
+    - { transA: N, transB: N }
+    - { transA: N, transB: T }
+    - { transA: T, transB: N }
+  matrix_size:
+    - { M: 64, N: 64, K: 4096 }
+    - { M: 32, N: 64, K: 8192 }
+    - { M: 128, N: 64, K: 8192 }
+  alpha: 1
+  beta: [0, 2]
+  batch_count: 1
+  user_allocated_workspace: [0]
+  gpu_arch: '1201'
+
 - name: matmul_heuristic_all_solutions_no_workspace
   category: nightly
   function:
