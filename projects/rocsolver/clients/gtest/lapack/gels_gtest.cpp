@@ -211,7 +211,7 @@ class GELS_LARGE_BATCH : public GELS_BASE<BATCH_COUNT_LARGE>
 {
 };
 
-int constexpr BATCH_COUNT_MEDIUM = (8 * 1024 + 1);
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
 
 class GELS_MEDIUM_BATCH : public GELS_BASE<BATCH_COUNT_MEDIUM>
 {

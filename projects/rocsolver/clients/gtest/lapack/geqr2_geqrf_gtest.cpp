@@ -104,6 +104,7 @@ template <typename I>
 const static vector<geqrf_tuple<I>> very_large_problem_range = {
     {{220, 220}, 16384},
 };
+// each matrix_size_range is a {m, lda}
 // large batch: small matrices only
 const vector<vector<int>> large_batch_size_range = {
     {15, 15},
@@ -201,27 +202,27 @@ class GEQRF_64 : public GEQR2_GEQRF<true, int64_t>
 
 // large batch
 
-int constexpr BCOUNT = 64 * 1024 + 1;
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GEQR2_LARGE_BATCH : public GEQR2_GEQRF<false, rocblas_int, BCOUNT>
+class GEQR2_LARGE_BATCH : public GEQR2_GEQRF<false, rocblas_int, BATCH_COUNT_LARGE>
 {
 };
 
-class GEQRF_LARGE_BATCH : public GEQR2_GEQRF<true, rocblas_int, BCOUNT>
+class GEQRF_LARGE_BATCH : public GEQR2_GEQRF<true, rocblas_int, BATCH_COUNT_LARGE>
 {
 };
 
-class GEQR2_LARGE_BATCH_64 : public GEQR2_GEQRF<false, int64_t, BCOUNT>
+class GEQR2_LARGE_BATCH_64 : public GEQR2_GEQRF<false, int64_t, BATCH_COUNT_LARGE>
 {
 };
 
-class GEQRF_LARGE_BATCH_64 : public GEQR2_GEQRF<true, int64_t, BCOUNT>
+class GEQRF_LARGE_BATCH_64 : public GEQR2_GEQRF<true, int64_t, BATCH_COUNT_LARGE>
 {
 };
 
 // medium batch
 
-int constexpr BATCH_COUNT_MEDIUM = 8 * 1024 + 1;
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
 
 class GEQR2_MEDIUM_BATCH : public GEQR2_GEQRF<false, rocblas_int, BATCH_COUNT_MEDIUM>
 {

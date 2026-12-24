@@ -137,19 +137,19 @@ class GERQF : public GERQ2_GERQF<true>
 {
 };
 
-int constexpr BCOUNT = (64 * 1024 + 1);
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GERQ2_LARGE_BATCH : public GERQ2_GERQF<false, BCOUNT>
+class GERQ2_LARGE_BATCH : public GERQ2_GERQF<false, BATCH_COUNT_LARGE>
 {
 };
 
-class GERQF_LARGE_BATCH : public GERQ2_GERQF<true, BCOUNT>
+class GERQF_LARGE_BATCH : public GERQ2_GERQF<true, BATCH_COUNT_LARGE>
 {
 };
 
 // medium batch
 
-int constexpr BATCH_COUNT_MEDIUM = 8 * 1024 + 1;
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
 
 class GERQ2_MEDIUM_BATCH : public GERQ2_GERQF<false, BATCH_COUNT_MEDIUM>
 {

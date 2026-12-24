@@ -138,19 +138,19 @@ class GEQLF : public GEQL2_GEQLF<true>
 {
 };
 
-int constexpr BCOUNT = (64 * 1024 + 1);
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GEQL2_LARGE_BATCH : public GEQL2_GEQLF<false, BCOUNT>
+class GEQL2_LARGE_BATCH : public GEQL2_GEQLF<false, BATCH_COUNT_LARGE>
 {
 };
 
-class GEQLF_LARGE_BATCH : public GEQL2_GEQLF<true, BCOUNT>
+class GEQLF_LARGE_BATCH : public GEQL2_GEQLF<true, BATCH_COUNT_LARGE>
 {
 };
 
 // medium batch
 
-int constexpr BATCH_COUNT_MEDIUM = 8 * 1024 + 1;
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
 
 class GEQL2_MEDIUM_BATCH : public GEQL2_GEQLF<false, BATCH_COUNT_MEDIUM>
 {

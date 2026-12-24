@@ -137,19 +137,19 @@ class GELQF : public GELQ2_GELQF<true>
 {
 };
 
-int constexpr BCOUNT = 64 * 1024 + 1;
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GELQ2_LARGE_BATCH : public GELQ2_GELQF<false, BCOUNT>
+class GELQ2_LARGE_BATCH : public GELQ2_GELQF<false, BATCH_COUNT_LARGE>
 {
 };
 
-class GELQF_LARGE_BATCH : public GELQ2_GELQF<true, BCOUNT>
+class GELQF_LARGE_BATCH : public GELQ2_GELQF<true, BATCH_COUNT_LARGE>
 {
 };
 
 // medium batch
 
-int constexpr BATCH_COUNT_MEDIUM = 8 * 1024 + 1;
+int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
 
 class GELQ2_MEDIUM_BATCH : public GELQ2_GELQF<false, BATCH_COUNT_MEDIUM>
 {
