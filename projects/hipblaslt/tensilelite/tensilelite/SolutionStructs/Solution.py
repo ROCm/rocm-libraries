@@ -2411,9 +2411,7 @@ class Solution(collections.abc.Mapping):
           and ((state["ProblemType"]["DataTypeA"].is8bitFloat()
                 and state["ProblemType"]["DataTypeB"].is8bitFloat())
                or (state["ProblemType"]["DataTypeA"].is6bitFloat()
-                   and state["ProblemType"]["DataTypeB"].is6bitFloat()
-                   and state["ProblemType"]["SwizzleTensorA"]
-                   and state["ProblemType"]["SwizzleTensorB"]))
+                   and state["ProblemType"]["DataTypeB"].is6bitFloat()))
           and not state["ProblemType"]["TLUA"]
           and not state["ProblemType"]["TLUB"]
           and state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16)
