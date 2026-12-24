@@ -529,9 +529,7 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
     }
     else if(is_gfx125x && (is_float || is_double) && m > 1024)
     {
-        // Coalesced RPT=8: wave issues 8 unique CL requests simultaneously in the fast path
-        // (rounds spaced DIM_X rows apart → 8 distinct CLs per wavefront).
-        static constexpr int DIM_X   = 256; // Wave32: 8 wavefronts per block
+        static constexpr int DIM_X   = 256;
         static constexpr int RPT     = is_float ? 8 : 4;
         rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
         dim3                 ger_grid(blocksX, n, batch_count);
