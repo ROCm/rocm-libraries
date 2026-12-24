@@ -1,0 +1,47 @@
+---
+# Contractions of every problem class the benchmark harness reports, at sizes the CPU reference
+# validates quickly. Each Lengths entry is paired with the Modes entry at the same position
+# (A, B, C/D; first mode fastest). Index strings follow the TCCG notation D-A-B.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+  - [ HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F ]
+  - [ HIPTENSOR_R_32F, HIPTENSOR_R_32F, NONE_TYPE, HIPTENSOR_R_32F, HIPTENSOR_R_32F ]
+  - [ HIPTENSOR_C_64F, HIPTENSOR_C_64F, NONE_TYPE, HIPTENSOR_C_64F, HIPTENSOR_C_64F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1.1, 0.4]
+Betas:
+  - [0.7, 0.2]
+Lengths:
+  # canonical: A[m0 m1 k0] B[n0 k0] D[m0 m1 n0]
+  - [[16, 8, 24], [12, 24], [16, 8, 12]]
+  # gemm-transposed: A[k m] B[n k] D[n m]
+  - [[24, 32], [16, 24], [16, 32]]
+  # interleaved: abcd-aebf-dfce
+  - [[8, 8, 8, 8], [8, 8, 8, 8], [8, 8, 8, 8]]
+  # stride1-conflict: abc-bda-dc
+  - [[12, 24, 16], [24, 20], [16, 12, 20]]
+  # stride1-conflict, 6 output modes: abcdef-dega-gfbc
+  - [[4, 4, 8, 4], [8, 4, 4, 4], [4, 4, 4, 4, 4, 4]]
+Strides:
+  - []
+Modes:
+  - [[0, 1, 4], [2, 4], [0, 1, 2]]
+  - [[4, 0], [2, 4], [2, 0]]
+  - [[0, 4, 1, 5], [3, 5, 2, 4], [0, 1, 2, 3]]
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[3, 4, 6, 0], [6, 5, 1, 2], [0, 1, 2, 3, 4, 5]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...

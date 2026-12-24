@@ -310,7 +310,7 @@ TEST_P(CPU_LgbmPcfgPicker_NONE, StrictArchSharesBaseArchBucketAndPick)
 // The same check through the production entry point. The test above calls BucketKey and
 // GfxCode directly, so it passes even if PickConfig bypasses them for the raw device name.
 // A mock handle reports the device name, everything else comes from the real device.
-// The problems are fp16 only. The gfx1100 ranking check below needs a gfx1100 bucket, and the
+// The problems are fp16 only. The ConvHipConv control below needs a gfx950 bucket, and the
 // shipped model has none for fp32.
 class GPU_LgbmPcfgPickerStrictArch_FP16 : public CPU_LgbmPcfgPicker_NONE
 {
@@ -336,18 +336,15 @@ protected:
 
 TEST_P(GPU_LgbmPcfgPickerStrictArch_FP16, PickConfigMatchesBaseArch)
 {
-    std::unique_ptr<MockHandle> base, strict, unseen, unseen_strict, gfx950, gfx950_strict, gfx1100,
-        gfx1100_strict;
+    std::unique_ptr<MockHandle> base, strict, unseen, unseen_strict, gfx950, gfx950_strict;
     try
     {
-        base           = MakeHandle("gfx1250");
-        strict         = MakeHandle("gfx1250-strict");
-        unseen         = MakeHandle("gfx9999");
-        unseen_strict  = MakeHandle("gfx9999-strict");
-        gfx950         = MakeHandle("gfx950");
-        gfx950_strict  = MakeHandle("gfx950-strict");
-        gfx1100        = MakeHandle("gfx1100");
-        gfx1100_strict = MakeHandle("gfx1100-strict");
+        base          = MakeHandle("gfx1250");
+        strict        = MakeHandle("gfx1250-strict");
+        unseen        = MakeHandle("gfx9999");
+        unseen_strict = MakeHandle("gfx9999-strict");
+        gfx950        = MakeHandle("gfx950");
+        gfx950_strict = MakeHandle("gfx950-strict");
     }
     catch(const std::exception& e)
     {
@@ -363,7 +360,7 @@ TEST_P(GPU_LgbmPcfgPickerStrictArch_FP16, PickConfigMatchesBaseArch)
     // and returns nothing, on the base name and on the strict name alike. The bucket exists, so
     // an empty result comes from the deferral and not from a missing bucket. Every other solver
     // with a gfx_code feature and a gfx1250 bucket is covered too, so the ranking path is checked
-    // below, on gfx1100, which the two-tower model does not cover.
+    // on gfx950 with ConvHipConv below.
     const std::string solver = "ConvHipImplicitGemmGroupFwdXdlops";
     const auto* model        = meta.Find(solver);
     ASSERT_NE(model, nullptr);
@@ -390,14 +387,13 @@ TEST_P(GPU_LgbmPcfgPickerStrictArch_FP16, PickConfigMatchesBaseArch)
         EXPECT_TRUE(PickConfig(solver, problem, *unseen, default_desc).empty());
         EXPECT_TRUE(PickConfig(solver, problem, *unseen_strict, default_desc).empty());
 
-        const auto picked = PickConfig(solver, problem, *gfx1100, default_desc);
-        ASSERT_FALSE(picked.empty()) << "gfx1100 bucket must be ranked";
-        EXPECT_EQ(PickConfig(solver, problem, *gfx1100_strict, default_desc), picked);
-
-        // ConvHipConv has gfx950 buckets but is held out of the picker on every device name, base
-        // and strict.
-        for(const auto* handle : {gfx950.get(), gfx950_strict.get(), base.get(), strict.get()})
-            EXPECT_TRUE(PickConfig("ConvHipConv", problem, *handle, default_desc).empty());
+        // ConvHipConv has a gfx_code feature, is not covered by the two-tower and is held out
+        // on gfx1250 for every name. On gfx950 it ranks its bucket, on both names.
+        const auto picked = PickConfig("ConvHipConv", problem, *gfx950, default_desc);
+        ASSERT_FALSE(picked.empty()) << "gfx950 bucket must be ranked";
+        EXPECT_EQ(PickConfig("ConvHipConv", problem, *gfx950_strict, default_desc), picked);
+        EXPECT_TRUE(PickConfig("ConvHipConv", problem, *base, default_desc).empty());
+        EXPECT_TRUE(PickConfig("ConvHipConv", problem, *strict, default_desc).empty());
     }
 }
 
@@ -675,7 +671,7 @@ TEST_P(CPU_LgbmPcfgMetadata_NONE, RejectsBucketEntriesOverDecodedBudget)
 using CPU_LgbmPcfgHoldOut_NONE = ::testing::TestWithParam<int>;
 
 // Pins which (solver, arch, direction) combinations the picker holds out, whether or not
-// lgbm_pcfg.bin has buckets for them. ConvHipConv is held out everywhere.
+// lgbm_pcfg.bin has buckets for them. ConvHipConv is held out on gfx1250 in every direction.
 TEST_P(CPU_LgbmPcfgHoldOut_NONE, HeldOutOfPicker)
 {
     using miopen::conv::Direction;
@@ -683,9 +679,9 @@ TEST_P(CPU_LgbmPcfgHoldOut_NONE, HeldOutOfPicker)
 
     for(const auto dir : {Direction::Forward, Direction::BackwardData, Direction::BackwardWeights})
     {
-        EXPECT_TRUE(HeldOutOfPicker(hipconv, "gfx950", dir));
+        EXPECT_FALSE(HeldOutOfPicker(hipconv, "gfx950", dir));
         EXPECT_TRUE(HeldOutOfPicker(hipconv, "gfx1250", dir));
-        EXPECT_TRUE(HeldOutOfPicker(hipconv, "gfx942", dir));
+        EXPECT_FALSE(HeldOutOfPicker(hipconv, "gfx942", dir));
         EXPECT_FALSE(HeldOutOfPicker("ConvHipImplicitGemmV4R1Fwd", "gfx950", dir));
         EXPECT_FALSE(HeldOutOfPicker("ConvHipImplicitGemmV4R1Fwd", "gfx1250", dir));
     }

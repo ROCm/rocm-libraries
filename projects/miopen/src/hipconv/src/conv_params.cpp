@@ -149,10 +149,6 @@ auto to_string(Algorithm algo) -> char const*
         return "direct";
     case Algorithm::ExplicitGemm:
         return "explicit_gemm";
-    case Algorithm::Stream:
-        return "stream";
-    case Algorithm::Fast:
-        return "fast";
     }
     HIPCONV_UNREACHABLE();
 }

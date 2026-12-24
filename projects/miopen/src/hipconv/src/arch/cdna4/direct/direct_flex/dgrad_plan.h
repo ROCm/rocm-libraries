@@ -5,7 +5,6 @@
 
 #include "dynamic_order.h"
 #include "layer_pars.h"
-#include "mathutil.h"
 #include "split_partials.h"
 #include "tile_order.h"
 
@@ -26,9 +25,10 @@ inline AxisPhase axis_phase(int size, int k, int pad, int stride, int dilation, 
 {
     if(stride == 1)
         return {0, k, size, 0, (k - 1) * dilation - pad};
-    const int taps = f < k ? (k - f + stride - 1) / stride : 0;
-    const int u0   = -floor_div(f - pad, stride);
-    const int u1   = floor_div(size - 1 + pad - f, stride);
+    const auto floor_div = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+    const int taps       = f < k ? (k - f + stride - 1) / stride : 0;
+    const int u0         = -floor_div(f - pad, stride);
+    const int u1         = floor_div(size - 1 + pad - f, stride);
     return {f, taps, std::max(u1 - u0 + 1, 0), stride * u0 + f - pad, taps - 1 - u0};
 }
 
@@ -567,7 +567,7 @@ inline LayerPars phased_pars(const Config& cfg,
     pars.ph        = par.pad_h;
     pars.pw        = par.pad_w;
     pars.chunks    = (par.c + C_CHUNK - 1) / C_CHUNK / plan.pieces;
-    pars.tiles_k   = k_tile_count(cfg, par);
+    pars.tiles_k   = (par.k + cfg.k_tile() - 1) / cfg.k_tile();
     pars.k_group   = std::min(pars.tiles_k, 4);
     pars.k_full    = pars.tiles_k / pars.k_group * pars.k_group;
     pars.kg_div    = MagicDiv(static_cast<uint32_t>(pars.k_group));

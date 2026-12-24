@@ -77,7 +77,7 @@ private:
     ConvWrwParams _params;
     mutable std::mutex _algorithmMutex;
     mutable std::optional<miopenConvBwdWeightsAlgorithm_t> _algorithm;
-    mutable size_t _workspaceSize = 0;
+    size_t _workspaceSize = 0;
     HipdnnMiopenSettings _executionSettings;
 };
 
