@@ -46,4 +46,6 @@ if(ROCWMMA_MIXED_FP8_TARGETS)
     list(TRANSFORM ROCWMMA_MIXED_FP8_EXCLUDED_TARGETS PREPEND "--no-offload-arch=")
     set_source_files_properties(${ROCWMMA_MIXED_FP8_SOURCE}
                                 PROPERTIES COMPILE_OPTIONS "${ROCWMMA_MIXED_FP8_EXCLUDED_TARGETS}")
+else()
+    message(STATUS "rocWMMA: skipping mixed_fp8_wmma_builds; GPU_TARGETS must include gfx1200 or gfx1201")
 endif()
