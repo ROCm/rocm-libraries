@@ -8,7 +8,6 @@
 #include <spdlog/pattern_formatter.h>
 #include <spdlog/sinks/sink.h>
 
-#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -16,7 +15,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 namespace hipdnn_backend
 {
@@ -32,9 +30,9 @@ namespace logging
  * registration. The atomic callback pointer disables the sink instantly when it is
  * unregistered, and waitForIdle() waits for invocations that are already in progress.
  *
- * The sink receives only messages logged after it was created. An async logger dispatches a
- * message to the sinks that exist when its worker thread handles it, so without this a
- * message queued before the registration could still reach the new callback.
+ * Logging.cpp publishes immutable logger snapshots whenever callbacks are added, removed,
+ * or switched between SYNC and ASYNC mode. Each message is therefore dispatched to the
+ * exact sinks that were registered in that mode when it was logged.
  */
 class UserCallbackSink : public spdlog::sinks::sink
 {
@@ -49,13 +47,6 @@ public:
 
     void log(const spdlog::details::log_msg& msg) override
     {
-        // Logged before this registration (a message the async worker had not yet dispatched):
-        // not for this callback. msg.time is stamped by the logging thread.
-        if(msg.time < _registeredAt)
-        {
-            return;
-        }
-
         // Recursive, so the callback's own thread may re-enter this sink without deadlock.
         const std::lock_guard<std::recursive_mutex> invocationLock(_invocationMutex);
 
@@ -184,9 +175,6 @@ private:
     std::shared_ptr<std::atomic<hipdnnUserLogCallback_t>> _callbackHolder;
     hipdnnUserLogCallbackHandle_t _userHandle;
 
-    // Messages stamped earlier than this are not delivered; see the class comment.
-    const spdlog::log_clock::time_point _registeredAt = spdlog::log_clock::now();
-
     // Held around each invocation; see log().
     std::recursive_mutex _invocationMutex;
 
@@ -214,66 +202,6 @@ private:
             return HIPDNN_SEV_OFF;
         }
     }
-};
-
-/**
- * Delivers each message to the registered user callback sinks without holding a lock while
- * they run. Adding or removing a sink publishes a new copy of the sink list; a message goes
- * to the list that was current when it was dispatched.
- */
-class UserCallbackDispatchSink : public spdlog::sinks::sink
-{
-public:
-    void addSink(std::shared_ptr<UserCallbackSink> sink)
-    {
-        const std::lock_guard<std::mutex> lock(_listMutex);
-        auto sinks = std::make_shared<SinkList>(*_sinks);
-        sinks->push_back(std::move(sink));
-        _sinks = std::move(sinks);
-    }
-
-    void removeSink(const std::shared_ptr<UserCallbackSink>& sink)
-    {
-        const std::lock_guard<std::mutex> lock(_listMutex);
-        auto sinks = std::make_shared<SinkList>(*_sinks);
-        sinks->erase(std::remove(sinks->begin(), sinks->end(), sink), sinks->end());
-        _sinks = std::move(sinks);
-    }
-
-    void log(const spdlog::details::log_msg& msg) override
-    {
-        const auto sinks = snapshot();
-        for(const auto& sink : *sinks)
-        {
-            if(sink->should_log(msg.level))
-            {
-                sink->log(msg);
-            }
-        }
-    }
-
-    void flush() override
-    {
-        // Nothing to flush for callbacks
-    }
-
-    // Each user callback sink keeps the pattern it was given when it was registered.
-    void set_pattern(const std::string& /*pattern*/) override {}
-
-    void set_formatter(std::unique_ptr<spdlog::formatter> /*sinkFormatter*/) override {}
-
-private:
-    using SinkList = std::vector<std::shared_ptr<UserCallbackSink>>;
-
-    std::shared_ptr<const SinkList> snapshot() const
-    {
-        const std::lock_guard<std::mutex> lock(_listMutex);
-        return _sinks;
-    }
-
-    // Guards only the publication of _sinks; never held while a sink runs.
-    mutable std::mutex _listMutex;
-    std::shared_ptr<const SinkList> _sinks = std::make_shared<const SinkList>();
 };
 
 } // namespace logging
