@@ -159,6 +159,10 @@ inline int& fmha_fwd_test_max_cluster_override_slot()
 }
 } // namespace detail
 
+// Test-only thread-local max-cluster-size hook consulted by generated fmha_fwd dispatch
+// constraints and MakeKargs() cluster-size selection (to simulate smaller max_cluster_size
+// devices such as 2 or 3 on 4-cluster hardware). Does not alter real HIP device capabilities;
+// overrides exceeding the physical device's get_max_cluster_size() are invalid for GPU launches.
 inline int GetFmhaFwdMaxClusterSize()
 {
     const int override_val = detail::fmha_fwd_test_max_cluster_override_slot();
@@ -167,6 +171,7 @@ inline int GetFmhaFwdMaxClusterSize()
     return ck_tile::get_max_cluster_size();
 }
 
+// RAII guard installing a thread-local GetFmhaFwdMaxClusterSize() override for unit tests.
 class ScopedFmhaFwdTestMaxClusterOverride
 {
     public:

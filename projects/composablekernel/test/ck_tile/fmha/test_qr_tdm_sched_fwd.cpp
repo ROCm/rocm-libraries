@@ -2367,8 +2367,9 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
     const std::array<GroupGridScenario, 10> scenarios{{
         {"D64Group512PairedWgpL2", 64, 16, 2, {2048, 1500}, {2048, 1800}, false},
         {"D64Group512M64N256WgpL2", 64, 8, 2, {2048, 1900}, {8192, 8192}, false},
-        // D128 group-mode unrestricted causal without K-length pointers now routes to occ=2
-        // M128xN128 ASM (_o2_hc4 when cluster-capable), superseding C++ occ=1 persistent dual-Q
+        // D128 group-mode unrestricted causal without K-length pointers routes to occ=2
+        // M128xN128 ASM (_o2_hc4_qr_tdm_asm_ when cluster-capable and batch == 1 or BH > num_cus,
+        // otherwise unclustered _o2_qr_tdm_asm_), superseding C++ occ=1 persistent dual-Q
         // (D192 scenarios below continue to cover C++ persistent dual-Q and GroupWgpL2).
         {"D128Group1024T1GqaAsmHc4", 128, 16, 2, b64_q, b64_k, false},
         {"D128Group512SingleBatchAsmHc4", 128, 64, 1, {2048}, {2304}, false},
@@ -2570,7 +2571,12 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     using KernelHc1 = ck_tile::FmhaFwdKernel<
                         ck_tile::BlockFmhaPipelineQRKSVSTdmAsm<Prob, PolicyHc1>,
                         Epilogue>;
-                    if(ck_tile::GetFmhaFwdMaxClusterSize() >= 4)
+                    const long long probe_num_cus = expect_256cu ? 256LL : 96LL;
+                    const bool expect_hc4_probe =
+                        ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
+                        !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <=
+                                           probe_num_cus);
+                    if(expect_hc4_probe)
                     {
                         auto [kargs_probe, grids_probe] =
                             fmha_fwd_create_kargs_and_grids<KernelHc4>(args);
@@ -2582,6 +2588,9 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     {
                         auto [kargs_probe, grids_probe] =
                             fmha_fwd_create_kargs_and_grids<KernelHc1>(args);
+                        EXPECT_EQ(kargs_probe.enable_256cu_wgp_l2, expect_256cu);
+                        EXPECT_EQ(kargs_probe.group_num_xcds,
+                                  static_cast<uint8_t>(expect_256cu ? 8u : 3u));
                         EXPECT_FALSE(kargs_probe.double_q_tiles);
                         EXPECT_EQ(grids_probe.y, expected_q_tiles);
                     }
@@ -4698,17 +4707,29 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         }
     }
 
-    // F8: Dispatch-level check through public fmha_fwd() verifying generated dispatch honors
-    // ScopedFmhaFwdTestMaxClusterOverride{2} (R=4 masked M128xN128 requires max_cluster >= 4 for
-    // hc4, so overriding to 2 must route through dispatch to unclustered _o2_qr_tdm_asm_ and
-    // succeed on GPU instead of keeping _o2_hc4_qr_tdm_asm_).
+    // F8: Dispatch-level checks through public fmha_fwd() verifying generated dispatch honors
+    // ScopedFmhaFwdTestMaxClusterOverride{2} with GPU output verification:
+    //  (1) R=4 masked M128xN128 requires max_cluster >= 4 for hc4 -> falls back to _o2_qr_tdm_asm_.
+    //  (2) R=4 no_mask M128xN128 downgrades to cluster_size=2 (hc2) inside _o2_hc4_qr_tdm_asm_
+    //      and executes end-to-end on GPU (when physical get_max_cluster_size() >= 2).
+    if(ck_tile::get_max_cluster_size() >= 2)
     {
         constexpr int b = 1, hq = 8, hk = 2, sq = 256, sk = 256, d = 128;
         const size_t q_elems = static_cast<size_t>(b) * sq * hq * d;
         const size_t k_elems = static_cast<size_t>(b) * sk * hk * d;
         std::vector<Data> q_h(q_elems, ck_tile::type_convert<Data>(0.25f));
         std::vector<Data> k_h(k_elems, ck_tile::type_convert<Data>(0.25f));
-        std::vector<Data> v_h(k_elems, ck_tile::type_convert<Data>(0.5f));
+        // Distinct constant value per KV head so exact softmax output for query head h is
+        // 0.25f + 0.25f * (h / 4) for every row, catching both NaNs and cross-KV-head mixups.
+        std::vector<Data> v_h(k_elems);
+        for(int row = 0; row < sk; ++row)
+            for(int kh = 0; kh < hk; ++kh)
+                for(int dim = 0; dim < d; ++dim)
+                    v_h[static_cast<size_t>(row) * hk * d + static_cast<size_t>(kh) * d + dim] =
+                        ck_tile::type_convert<Data>(0.25f + 0.25f * static_cast<float>(kh));
+        const Data nan_val = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
+        std::vector<Data> o_h(q_elems, nan_val);
+
         ck_tile::DeviceMem q_d(q_elems * sizeof(Data));
         ck_tile::DeviceMem k_d(k_elems * sizeof(Data));
         ck_tile::DeviceMem v_d(k_elems * sizeof(Data));
@@ -4723,7 +4744,6 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         traits.data_type     = kDataType;
         traits.is_group_mode = false;
         traits.is_v_rowmajor = true;
-        traits.mask_type     = mask_enum::mask_top_left;
         traits.bias_type     = bias_enum::no_bias;
         traits.has_lse       = false;
         traits.qscale_type   = quant_scale_enum::no_scale;
@@ -4756,19 +4776,63 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         args.batch_stride_k       = sk * args.stride_k;
         args.batch_stride_v       = sk * args.stride_v;
         args.batch_stride_o       = sq * args.stride_o;
-        args.mask_type            = static_cast<int>(mask_enum::mask_top_left);
-        args.window_size_left     = -1;
-        args.window_size_right    = 0;
+
+        auto verify_output = [&](const char* label) {
+            o_d.FromDevice(o_h.data());
+            for(int row = 0; row < sq; ++row)
+            {
+                for(int h = 0; h < hq; ++h)
+                {
+                    const float expected = 0.25f + 0.25f * static_cast<float>(h / (hq / hk));
+                    for(int dim = 0; dim < d; ++dim)
+                    {
+                        const float got = ck_tile::type_convert<float>(
+                            o_h[static_cast<size_t>(row) * hq * d + static_cast<size_t>(h) * d +
+                                dim]);
+                        ASSERT_TRUE(std::isfinite(got))
+                            << label << " row=" << row << " h=" << h << " d=" << dim;
+                        ASSERT_NEAR(got, expected, 1e-2f)
+                            << label << " row=" << row << " h=" << h << " d=" << dim;
+                    }
+                }
+            }
+        };
 
         ck_tile::ScopedFmhaFwdTestMaxClusterOverride mc_guard{2};
         ck_tile::ScopedFmhaFwdTestTopologyOverride topo_guard{256u, 8u, true};
         ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
-        const float elapsed = fmha_fwd(traits, args, sc);
-        ASSERT_GE(elapsed, 0.0f);
+
+        // (1) Masked R=4 -> unclustered _o2_qr_tdm_asm_.
+        std::fill(o_h.begin(), o_h.end(), nan_val);
+        o_d.ToDevice(o_h.data());
+        selected_kernel.clear();
+        traits.mask_type       = mask_enum::mask_top_left;
+        args.mask_type         = static_cast<int>(mask_enum::mask_top_left);
+        args.window_size_left  = -1;
+        args.window_size_right = 0;
+        const float elapsed_masked = fmha_fwd(traits, args, sc);
+        ASSERT_GE(elapsed_masked, 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("_o2_qr_tdm_asm_"), std::string::npos) << selected_kernel;
         EXPECT_EQ(selected_kernel.find("_hc4_"), std::string::npos) << selected_kernel;
+        verify_output("MaxCluster2MaskedFallbackHc1");
+
+        // (2) Unmasked R=4 -> _o2_hc4_qr_tdm_asm_ downgraded to cluster_size=2 (hc2) on GPU.
+        std::fill(o_h.begin(), o_h.end(), nan_val);
+        o_d.ToDevice(o_h.data());
+        selected_kernel.clear();
+        traits.mask_type       = mask_enum::no_mask;
+        args.mask_type         = static_cast<int>(mask_enum::no_mask);
+        args.window_size_left  = -1;
+        args.window_size_right = -1;
+        const float elapsed_hc2 = fmha_fwd(traits, args, sc);
+        ASSERT_GE(elapsed_hc2, 0.0f);
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_NE(selected_kernel.find("_o2_hc4_qr_tdm_asm_"), std::string::npos)
+            << selected_kernel;
+        verify_output("MaxCluster2NoMaskDowngradeHc2");
     }
 }
 

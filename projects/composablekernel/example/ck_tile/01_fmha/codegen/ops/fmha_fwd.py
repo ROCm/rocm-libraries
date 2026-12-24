@@ -2316,8 +2316,10 @@ GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
 # - batch-mode BHSD multi-Q-tile launches with BH > FmhaFwdGlobalCausalConfig::kMaxBh (Path::BhsdXcd);
 # - masked R=2 launches (hc1 beats 2-head cluster barriers);
 # - multi-batch group-mode masked launches with BH <= num_cus (varlen grid padding creates empty
-#   early-exit clusters; measured on 256-CU gfx1250: hc1 beats hc4 by +6.5%..+19.2% on B=2..8
-#   while B=1 and saturated B=16 [BH=512 > num_cus] win with hc4 at 1.009x..1.137x).
+#   early-exit clusters; calibrated on 256-CU gfx1250 BF16 unrestricted causal only [B=1..16,
+#   H=32/8, 2K-4K]: hc1 beats hc4 by +6.5%..+19.2% on B=2..8 [BH=64..256] while B=1 and saturated
+#   B=16 [BH=512 > num_cus] win with hc4 at 1.009x..1.137x. Extending the BH <= num_cus threshold
+#   to FP16, finite sliding windows, 256 < BH < 512, and 96-CU partitions is an extrapolation).
 GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT
     & CppConstraint(

@@ -5021,6 +5021,9 @@ class SplitKVDecodeDispatch(unittest.TestCase):
 
 
 class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
+    """Regression coverage for M64 vs M128 async O-span bounds, D64 M64xN256 contracts,
+    D192 64x64 mask-trait pruning, no_mask zero window_size_left, and D192 2-wave causal scope."""
+
     def test_m128n128_wsm2_hazard_audit_fail_closed_and_mutations(self):
         """Pure-Python WSM=2 hazard audit tests (run even without a host C++17 compiler)."""
         asm_detail_dir = str(_FMHA_EXAMPLE_DIR.parents[2] / "include/ck_tile/ops/fmha/detail")
@@ -5079,25 +5082,37 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
-        # Per-MSB CFG join keying: hazard present only when entering shared block under bank 1.
+        # Non-raising cross-bank control: bank-0 write to physical v10 does not alias bank-1 read
+        # of physical v266 (proves the audit tracks MSB rather than ignoring bank bits).
+        m128n128_gen._audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "s_set_vgpr_msb 0x00",
+                "v_exp_f32 v10, v11",
+                "s_set_vgpr_msb 0x55",
+                "v_fma_f32 v12, v10, v13, v14",
+            ]),
+            quiet=True,
+        )
+        # Per-MSB CFG join keying: cbranch queues .L_safe_bank0 BEFORE fall-through, so .L_join
+        # is first reached under msb=0x00 (safe) and only later under msb=0x55 (hazardous).
+        # An audit keyed only by (block, wsm) keeping the first-arriving msb would miss this.
         with self.assertRaises(AssertionError):
             m128n128_gen._audit_wsm2_hazards(
                 "\n".join([
                     "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
                     "s_set_vgpr_msb 0x00",
-                    "s_cbranch_scc1 .L_bank1",
-                    "s_branch .L_join",
-                    ".L_bank1:",
+                    "s_cbranch_scc1 .L_safe_bank0",
                     "s_set_vgpr_msb 0x55",
                     "v_exp_f32 v10, v11",
+                    "s_branch .L_join",
+                    ".L_safe_bank0:",
+                    "s_branch .L_join",
                     ".L_join:",
                     "v_fma_f32 v12, v10, v13, v14",
                 ]),
                 quiet=True,
             )
-
-    """Regression coverage for M64 vs M128 async O-span bounds, D64 M64xN256 contracts,
-    D192 64x64 mask-trait pruning, no_mask zero window_size_left, and D192 2-wave causal scope."""
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (("simplified", "s_mask"), ("generic", "causal")):

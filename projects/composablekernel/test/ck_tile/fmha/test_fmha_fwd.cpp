@@ -6885,6 +6885,22 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              false,
              false,
              "b128x128"},
+            // Companion hc4 empty-KV case: BH = 2 * 160 = 320 > 256 (>= num_cus on both 256-CU
+            // and 96-CU) keeps M128xN128 _o2_hc4_qr_tdm_asm_ so the empty-KV early-exit
+            // cluster_barrier path (Q=500 > K=100 under bottom-right causal) is exercised on GPU.
+            {"GroupCausalRaggedEmptyKvR4Hc4Lse",
+             true,
+             160,
+             40,
+             {2048, 500},
+             {2048, 100},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             true,
+             false,
+             "b128x128"},
             // MHA (R=1) SWA and GQA (R=2) causal fall back to unclustered _o2 b128x128;
             // aligned R=1 Dense upgrades to cluster launch (_o2_hc4).
             {"FallbackMhaR1Swa2048",
