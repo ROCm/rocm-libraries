@@ -91,7 +91,7 @@ TEST_P(CPU_UnitConvSolverFinders_NONE, SmallSampleOutlierFiltering)
         std::size_t idx                = 0;
         std::vector<float> samples;
         const float elapsed =
-            miopen::conv::TimeInvokerRuns([&]() { return times[idx++]; }, samples);
+            miopen::conv::TimeInvokerRuns([&]() { return times.at(idx++); }, samples);
 
         EXPECT_EQ(idx, 3u);
         EXPECT_EQ(samples, (std::vector<float>{1500.0f, 2000.0f}));
@@ -105,7 +105,7 @@ TEST_P(CPU_UnitConvSolverFinders_NONE, SmallSampleOutlierFiltering)
         std::size_t idx                = 0;
         std::vector<float> samples;
         const float elapsed =
-            miopen::conv::TimeInvokerRuns([&]() { return times[idx++]; }, samples);
+            miopen::conv::TimeInvokerRuns([&]() { return times.at(idx++); }, samples);
 
         EXPECT_EQ(idx, 4u);
         EXPECT_EQ(samples, (std::vector<float>{1000.0f, 1000.0f, 3000.0f}));
@@ -118,7 +118,7 @@ TEST_P(CPU_UnitConvSolverFinders_NONE, FastSolverRunsAllMaxRunsAndFiltersOutlier
     const std::vector<float> times = {50.0f, 10.0f, 12.0f, 11.0f, 10.0f, 500.0f, 11.0f, 12.0f};
     std::size_t idx                = 0;
     std::vector<float> samples;
-    const float elapsed = miopen::conv::TimeInvokerRuns([&]() { return times[idx++]; }, samples);
+    const float elapsed = miopen::conv::TimeInvokerRuns([&]() { return times.at(idx++); }, samples);
 
     // Total = 616 ms < 5000 ms -> all 8 runs execute; samples keeps chronological order.
     EXPECT_EQ(idx, 8u);

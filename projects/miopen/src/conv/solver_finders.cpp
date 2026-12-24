@@ -588,9 +588,12 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
 
             if(IsLoggingKernel())
             {
-                // Update the performance config with the collected samples
+                // Update the performance config with the collected samples (or warmup elapsed if
+                // warmup alone exceeded the time limit and left samples empty).
                 if(!samples.empty())
                     AddInvokerTimes(samples);
+                else
+                    AddInvokerTimes({elapsed});
                 // Emit this solver's record now. Relying on the *next* LogSolutionName() to
                 // flush loses the record of the last solver evaluated in a Find -- which is
                 // always a Direct-algorithm solver, i.e. ConvDirectNaiveConv*, because the
