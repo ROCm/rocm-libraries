@@ -435,6 +435,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
         fields = dataclasses.asdict(off)
         for name in (
             "ws_replicas",
+            "ws_store",
             "prefetch_addr",
             "prefetch_global_regs",
             "patch",
@@ -445,6 +446,7 @@ class TestTapOuterKIdentity(unittest.TestCase):
             "dy_halo_kouter_pad",
             "halo_max_wo",
             "split_k_cluster",
+            "out_nchw",
         ):
             del fields[name]
         del fields["streamk"], fields["streamk_reduction"]

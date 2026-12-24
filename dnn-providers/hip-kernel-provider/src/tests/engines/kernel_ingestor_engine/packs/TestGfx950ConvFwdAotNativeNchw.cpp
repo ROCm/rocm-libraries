@@ -331,7 +331,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, PwKernelsRouteToTheirOwnHandler)
     ASSERT_TRUE(bound);
     ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel, *bound));
     // A 1x1 KCYX filter is KRSC already, and C 64 needs no padding: Xs alone.
-    constexpr size_t XS_BYTES = 2U * 2 * 64 * 16 * 16;
+    constexpr size_t XS_BYTES = size_t{2} * 2 * 64 * 16 * 16;
     EXPECT_EQ(pw->workspaceBytes(fixture.context(), *bound, kernel), XS_BYTES);
     EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
     EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
@@ -383,7 +383,7 @@ KernelDefinition labelKernel(const std::string& tags, const std::string& archive
 // writes that Y in place: the engine stages NHWC copies of X and W only. It is refused on
 // an NHWC Y and where the width does not divide Ho*Wo; its base serves all of them, staging
 // Y too on an NCHW one. On an NCHW Y the fallback score ranks the twin just above its base.
-TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
+TEST(TestGfx950ConvFwdAotNativeNchw, AnOnchwTwinWritesAChannelsFirstYInPlace)
 {
     const std::string archive = "test_gfx950_conv_fwd_onchw.kpack";
     fileTransposes(archive);
@@ -394,8 +394,8 @@ TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
 
     // 2 x 64 x 16x16 -> 64, f3x3 s1 p1: X and Y 65536 bytes each, W 73728.
     const auto shape = denseShape(64, 64, 16, 16);
-    constexpr size_t X_BYTES = 2U * 2 * 64 * 16 * 16;
-    constexpr size_t W_BYTES = 2U * 64 * 64 * 9;
+    constexpr size_t X_BYTES = size_t{2} * 2 * 64 * 16 * 16;
+    constexpr size_t W_BYTES = size_t{2} * 64 * 64 * 9;
     constexpr size_t Y_BYTES = X_BYTES;
     const auto nchw = fixtureOf(shape);
     const auto nchwBound = matchesGraph(GFX950_CONV_FWD_AOT, nchw.context());
@@ -431,7 +431,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, AnOutNchwTwinWritesAnNchwYInPlace)
 // A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
 // graph and ranked as a refusal: it stores NCHW at a width the engine cannot tell, so it
 // must not run as an NHWC-output kernel either.
-TEST(TestGfx950ConvFwdAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+TEST(TestGfx950ConvFwdAotNativeNchw, AMalformedOnchwTokenIsRefused)
 {
     const std::string archive = "test_gfx950_conv_fwd_onchw_malformed.kpack";
     fileTransposes(archive);

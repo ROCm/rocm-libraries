@@ -183,9 +183,9 @@ TEST(TestConvNchwNativeWgradGeometry, PpTakesOddChannelsOnlyTwoStageAndBoundsIts
     EXPECT_TRUE(native::wgradPlan(parsed(single, 8), problem(4, 68, 64, 32, 3, 1, 1, 1)));
     EXPECT_FALSE(native::wgradPlan(parsed(single, 8), problem(4, 67, 64, 32, 3, 1, 1, 1)));
     // PP_MAX_DEPTH bounds the ring a label may name.
-    const auto depth = [](int depth_) {
+    const auto depth = [](int ppDepth) {
         auto label = PP_TS;
-        label.insert(label.find("-tile_c="), "-pp_depth=" + std::to_string(depth_));
+        label.insert(label.find("-tile_c="), "-pp_depth=" + std::to_string(ppDepth));
         return label;
     };
     EXPECT_TRUE(native::parseWgradInstance(depth(8), 8));

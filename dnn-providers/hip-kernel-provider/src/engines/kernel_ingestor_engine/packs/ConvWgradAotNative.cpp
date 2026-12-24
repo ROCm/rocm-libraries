@@ -378,10 +378,15 @@ HelperKey helperKey(const KernelDefinition& kernel,
                     const std::string& dtype,
                     const wgrad::DirectInstance& helper)
 {
-    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD ? helper.taps
-                       : helper.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD
-                           ? helper.slabSlices
-                           : helper.reduceWsReplicas;
+    auto extra = helper.reduceWsReplicas;
+    if(helper.variant == wgrad::DirectVariant::HELPER_FOLD)
+    {
+        extra = helper.taps;
+    }
+    else if(helper.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD)
+    {
+        extra = helper.slabSlices;
+    }
     return HelperKey{archiveOf(kernel), kernel.packId, dtype, helper.variant, extra};
 }
 

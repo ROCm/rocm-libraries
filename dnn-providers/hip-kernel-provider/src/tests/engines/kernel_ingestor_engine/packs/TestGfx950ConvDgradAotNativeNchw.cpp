@@ -415,8 +415,8 @@ TEST(TestGfx950ConvDgradAotNativeNchw, DpwKernelsRouteToTheirOwnHandler)
     const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
     ASSERT_TRUE(bound);
     ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernel, *bound));
-    constexpr size_t DXS_BYTES = 2U * 2 * 64 * 16 * 16;
-    constexpr size_t FILTER_BYTES = 2U * 64 * 64;
+    constexpr size_t DXS_BYTES = size_t{2} * 2 * 64 * 16 * 16;
+    constexpr size_t FILTER_BYTES = size_t{2} * 64 * 64;
     EXPECT_EQ(dpw->workspaceBytes(fixture.context(), *bound, kernel), DXS_BYTES + FILTER_BYTES);
     EXPECT_EQ(single.workspaceBytes(fixture.context(), *bound, kernel), 0U);
     EXPECT_EQ(split.workspaceBytes(fixture.context(), *bound, kernel), 0U);
@@ -464,7 +464,7 @@ size_t labelWorkspace(const GraphFixture& fixture, const KernelDefinition& kerne
 // an NHWC dX, at stride 2 (GEMM-M is then no (n, hi, wi)) and where the width does not
 // divide Hi*Wi; its base serves all of them. On an NCHW dX the fallback score ranks the
 // twin just above its base.
-TEST(TestGfx950ConvDgradAotNativeNchw, AnOutNchwTwinWritesAnNchwDxInPlace)
+TEST(TestGfx950ConvDgradAotNativeNchw, AnOnchwTwinWritesAChannelsFirstDxInPlace)
 {
     const std::string archive = "test_gfx950_conv_dgrad_onchw.kpack";
     std::vector<KernelDefinition> kernels{labelKernel("", archive, 73),
@@ -478,7 +478,7 @@ TEST(TestGfx950ConvDgradAotNativeNchw, AnOutNchwTwinWritesAnNchwDxInPlace)
 
     // 1 x 64 x 16x16 dX, 64 dY channels, f3x3 s1 p1: dX 32768 bytes.
     const auto shape = splitShape(64, 64);
-    constexpr size_t DX_BYTES = 2U * 64 * 16 * 16;
+    constexpr size_t DX_BYTES = size_t{2} * 64 * 16 * 16;
     const auto nchw = fixtureOf(shape);
     const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, nchw.context());
     ASSERT_TRUE(bound);
@@ -538,8 +538,8 @@ TEST(TestGfx950ConvDgradAotNativeNchw, APatchTwinReadsTheFilterAndWritesDxInPlac
     const auto& twin = kernels[1];
 
     // dY 2 x 64 x 16x16 (65536 bytes), W 64 x 64 x 2x2 (32768), dX 2 x 64 x 32x32 (262144).
-    constexpr size_t W_BYTES = 2U * 64 * 64 * 2 * 2;
-    constexpr size_t DX_BYTES = 2U * 2 * 64 * 32 * 32;
+    constexpr size_t W_BYTES = size_t{2} * 64 * 64 * 2 * 2;
+    constexpr size_t DX_BYTES = size_t{2} * 2 * 64 * 32 * 32;
     const auto nchw = fixtureOf(patchShape());
     ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), base));
     ASSERT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, nchw.context(), twin));
@@ -560,7 +560,7 @@ TEST(TestGfx950ConvDgradAotNativeNchw, APatchTwinReadsTheFilterAndWritesDxInPlac
 
 // A label whose onchw token does not parse (conv_nchw::labelOutNchw -1) is refused on every
 // graph and ranked as a refusal, NCHW dX or not.
-TEST(TestGfx950ConvDgradAotNativeNchw, AMalformedOutNchwTokenIsRefused)
+TEST(TestGfx950ConvDgradAotNativeNchw, AMalformedOnchwTokenIsRefused)
 {
     const std::string archive = "test_gfx950_conv_dgrad_onchw_malformed.kpack";
     std::vector<KernelDefinition> kernels{labelKernel("", archive, 75),

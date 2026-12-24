@@ -1463,7 +1463,7 @@ TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
 {
     // The K slices of a split-K Stage 1 tile the same output: its padding is the base
     // launch's, and only the device fill gains from the slices.
-    AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    const AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
     auto split = base;
     split.tileK = 64;
     split.splitK = 3;

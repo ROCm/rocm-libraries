@@ -43,7 +43,7 @@ const std::vector<int64_t> ALL_WIDTHS{1, 2, 4, 8};
 // delimited by dashes. A label without the token is no NCHW-output label (0); one whose token
 // does not parse (no digits, a width outside the set, no closing dash) is malformed (-1), which
 // the engines refuse rather than run as an NHWC-output kernel.
-TEST(TestConvNchwTranspose, LabelOutNchwReadsTheStoreWidthToken)
+TEST(TestConvNchwTranspose, AnOnchwLabelTokenNamesTheStoreWidth)
 {
     EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16"), 0);
     EXPECT_EQ(nchw::labelOutNchw("fwd-ig-fp16-wave64"), 0);
