@@ -27,19 +27,23 @@
 # Compile-time checks that must fail with a specific diagnostic.
 #
 # Each source becomes an object library that is not part of the default build.
-# Its test builds it and passes only if the build output contains the expected
-# message. These tests run from the build tree only and are not installed.
+# Its test builds it and passes only if the build fails and the build output contains
+# the expected message (see check_compile_fail.cmake). These tests run from the build
+# tree only and are not installed.
 
 function(add_rocwmma_compile_fail_test TEST_NAME SOURCE EXPECTED_REGEX)
     add_library(${TEST_NAME} OBJECT EXCLUDE_FROM_ALL ${SOURCE})
     target_link_libraries(${TEST_NAME} PRIVATE rocwmma)
     target_include_directories(${TEST_NAME} PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
     add_test(NAME ${TEST_NAME}
-             COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${TEST_NAME} --config $<CONFIG>)
+             COMMAND ${CMAKE_COMMAND}
+                     -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                     -DTARGET=${TEST_NAME}
+                     -DCONFIG=$<CONFIG>
+                     "-DEXPECTED_REGEX=${EXPECTED_REGEX}"
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_compile_fail.cmake)
     # Serialize these builds when CTest runs tests in parallel.
-    set_tests_properties(${TEST_NAME} PROPERTIES
-                        PASS_REGULAR_EXPRESSION "${EXPECTED_REGEX}"
-                        RESOURCE_LOCK rocwmma_build_tree)
+    set_tests_properties(${TEST_NAME} PROPERTIES RESOURCE_LOCK rocwmma_build_tree)
 endfunction()
 
 set(ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE "rocWMMA: the WMMA capability list of this target has two operations")
@@ -49,6 +53,22 @@ add_rocwmma_compile_fail_test(wmma_ops_duplicate_fails
 add_rocwmma_compile_fail_test(wmma_ops_overlap_fails
                               ${CMAKE_CURRENT_SOURCE_DIR}/wmma_ops_overlap.cpp
                               "${ROCWMMA_AMBIGUOUS_WMMA_OPS_MESSAGE}")
+
+add_rocwmma_compile_fail_test(register_layout_transform_unsupported_fails
+                              ${CMAKE_CURRENT_SOURCE_DIR}/register_layout_transform_unsupported.cpp
+                              "Register layout transform is not supported: the source and destination")
+
+# The same source compiles when the user opts in to the previous pass-through behavior.
+add_library(register_layout_transform_unsupported_allowed OBJECT EXCLUDE_FROM_ALL
+            ${CMAKE_CURRENT_SOURCE_DIR}/register_layout_transform_unsupported.cpp)
+target_link_libraries(register_layout_transform_unsupported_allowed PRIVATE rocwmma)
+target_include_directories(register_layout_transform_unsupported_allowed PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
+target_compile_definitions(register_layout_transform_unsupported_allowed
+                           PRIVATE ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM)
+add_test(NAME register_layout_transform_unsupported_allowed
+         COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target register_layout_transform_unsupported_allowed
+                 --config $<CONFIG>)
+set_tests_properties(register_layout_transform_unsupported_allowed PROPERTIES RESOURCE_LOCK rocwmma_build_tree)
 
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")

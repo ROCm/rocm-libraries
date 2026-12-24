@@ -217,6 +217,14 @@ namespace rocwmma
     {
         static bool testSupportedDevice()
         {
+            // Without a device there are no kernels to load. Leave it to the tests, so
+            // that tests which check for a device can skip instead of exiting here.
+            int count = 0;
+            if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
+            {
+                return true;
+            }
+
             auto& device = HipDevice::instance();
 
             if((device->getGcnArch() == HipDevice::hipGcnArch_t::UNSUPPORTED_ARCH)
