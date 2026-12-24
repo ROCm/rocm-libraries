@@ -1037,11 +1037,11 @@ rocblas_status run_steqr_blocked(rocblas_handle handle,
         HIP_CHECK(hipStreamSynchronize(stream));
     }
 
-    ROCSOLVER_LAUNCH_KERNEL((steqr_count_info<S, I>), dim3((n - 1) / 256 + 1), dim3(256), 0, stream,
+    ROCSOLVER_LAUNCH_KERNEL((steqr_count_info<S, I>), dim3(ceildiv(n, 256)), dim3(256), 0, stream,
                             n, E, info);
     ROCSOLVER_LAUNCH_KERNEL((steqr_sort_perm<S, I>), dim3(1), dim3(1), 0, stream, n, D, sw);
-    ROCSOLVER_LAUNCH_KERNEL((steqr_apply_swaps<T, I>), dim3((n - 1) / 64 + 1), dim3(64), 0, stream,
-                            n, Ch, ldc, sw);
+    ROCSOLVER_LAUNCH_KERNEL((steqr_apply_swaps<T, I>), dim3(ceildiv(n, 64)), dim3(64), 0, stream, n,
+                            Ch, ldc, sw);
     return rocblas_status_success;
 }
 

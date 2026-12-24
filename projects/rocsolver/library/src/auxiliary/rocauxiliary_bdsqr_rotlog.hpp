@@ -598,7 +598,7 @@ public:
                 continue;
             T* Xm = X[mat];
             const int ldm = ld[mat];
-            const dim3 gr((Lm - 1) / 256 + 1), bl(256);
+            const dim3 gr(ceildiv(Lm, 256)), bl(256);
             for(const Item& it : plan[mat])
             {
                 if(it.grp < 0)
@@ -1052,7 +1052,7 @@ public:
             const S* lc = (mat == 0 ? lA_c : lB_c);
             const S* ls = (mat == 0 ? lA_s : lB_s);
             const T* dQ = (mat == 0 ? dQA : dQB);
-            const dim3 gr((Lm - 1) / 256 + 1), bl(256);
+            const dim3 gr(ceildiv(Lm, 256)), bl(256);
             for(const bdsqr_rot_grp& gp : grps)
             {
                 if(gp.K == 1)

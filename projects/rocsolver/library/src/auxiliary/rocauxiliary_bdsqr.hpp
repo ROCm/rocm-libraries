@@ -1330,8 +1330,8 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
             // (with side, bdsqr_init did not run: mark the instances with bad input, for which
             // the host iteration set info = n, as it would have)
             if(side)
-                ROCSOLVER_LAUNCH_KERNEL(bdsqr_mark_bad, dim3((batch_count - 1) / 256 + 1),
-                                        dim3(256), 0, stream, n, batch_count, info, completed);
+                ROCSOLVER_LAUNCH_KERNEL(bdsqr_mark_bad, dim3(ceildiv(batch_count, 256)), dim3(256),
+                                        0, stream, n, batch_count, info, completed);
         }
         else
         {
