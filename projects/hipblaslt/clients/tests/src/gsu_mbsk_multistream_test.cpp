@@ -23,17 +23,22 @@
 // A solution whose reported workspace is 0 did not carve flags (GSU=1,
 // including an auto-GSU solution that runs as 1) and is skipped. GSU=2 can
 // wedge the queue; on a stall the process exits without hipFree.
+//
+// The tests above prefer GSU=2, the case that hangs. The SplitK3 tests force
+// GSU=3 through GemmTuning, for fp16 and bf16, to cover the wrong results.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -729,5 +734,288 @@ namespace
                 expectSegment(segment(r.dD[idx], static_cast<size_t>(iter), nD),
                               refs[static_cast<size_t>(idx * kExtIters + iter)],
                               "ext " + std::to_string(idx) + " iter " + std::to_string(iter));
+    }
+
+    struct SplitKCase
+    {
+        const char*        name;
+        hipblasOperation_t opA;
+        hipDataType        typeAB, typeD;
+        uint16_t           one; // 1.0 in typeAB
+        std::vector<Shape> shapes; // k is a power of two, so k * b is exact in typeD
+    };
+
+    // Exact bf16 for integers 1..256.
+    uint16_t bf16PositiveInt(int value)
+    {
+        const float f = static_cast<float>(value);
+        uint32_t    bits;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return static_cast<uint16_t>(bits >> 16);
+    }
+
+    float decodeD(const unsigned char* d, size_t i, hipDataType type)
+    {
+        float value;
+        if(type == HIP_R_32F)
+        {
+            std::memcpy(&value, d + i * sizeof(float), sizeof(value));
+            return value;
+        }
+        uint16_t half;
+        std::memcpy(&half, d + i * sizeof(half), sizeof(half));
+        const uint32_t bits = static_cast<uint32_t>(half) << 16;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    // Two streams on one handle, one workspace per stream, every launch at the
+    // given GSU. A is ones and B is the constant b, so D is k * b. b differs
+    // per launch, so partials left by another launch give a wrong D.
+    void runSplitK(const SplitKCase& c, uint16_t splitK)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        hipDeviceProp_t prop{};
+        ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
+        if(std::string(prop.gcnArchName).find("gfx942") == std::string::npos)
+            GTEST_SKIP() << "scoped to gfx942, this device is " << prop.gcnArchName;
+
+        Resources r;
+        ASSERT_EQ(hipblasLtCreate(&r.handle), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&r.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const hipblasOperation_t opB = HIPBLAS_OP_N;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      r.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &c.opA, sizeof(c.opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      r.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opB, sizeof(opB)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        std::vector<hipblasLtMatmulHeuristicResult_t> algos;
+        ASSERT_EQ(hipblaslt_ext::getAllAlgos(r.handle,
+                                             hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                             c.opA,
+                                             opB,
+                                             c.typeAB,
+                                             c.typeAB,
+                                             c.typeD,
+                                             c.typeD,
+                                             HIPBLAS_COMPUTE_32F,
+                                             algos),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        const float               alpha = 1.f, beta = 0.f;
+        hipblaslt_ext::GemmTuning tuning;
+        tuning.setSplitK(splitK);
+        Chosen chosen;
+        for(const Shape& shape : c.shapes)
+        {
+            const bool    transA = c.opA != HIPBLAS_OP_N;
+            const int64_t rowsA  = transA ? shape.k : shape.m;
+            const int64_t colsA  = transA ? shape.m : shape.k;
+            for(auto* layout : {&r.layA, &r.layB, &r.layD})
+                if(*layout)
+                {
+                    hipblasLtMatrixLayoutDestroy(*layout);
+                    *layout = nullptr;
+                }
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.layA, c.typeAB, rowsA, colsA, rowsA),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.layB, c.typeAB, shape.k, shape.n, shape.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&r.layD, c.typeD, shape.m, shape.n, shape.m),
+                      HIPBLAS_STATUS_SUCCESS);
+            hipblaslt_ext::Gemm query(
+                r.handle, c.opA, opB, c.typeAB, c.typeAB, c.typeD, c.typeD, HIPBLAS_COMPUTE_32F);
+            // setProblem rejects null; the query never reads the buffers.
+            void* const unread = &r;
+            ASSERT_EQ(query.setProblem(r.desc,
+                                       &alpha,
+                                       unread,
+                                       r.layA,
+                                       unread,
+                                       r.layB,
+                                       &beta,
+                                       unread,
+                                       r.layD,
+                                       unread,
+                                       r.layD),
+                      HIPBLAS_STATUS_SUCCESS);
+            for(auto& candidate : algos)
+            {
+                const std::string name
+                    = hipblaslt_ext::getSolutionNameFromAlgo(r.handle, candidate.algo);
+                size_t workspace = 0;
+                if(name.find("_GSUAMBSK_") == std::string::npos
+                   || name.find("ISA942") == std::string::npos
+                   || query.isAlgoSupported(candidate.algo, tuning, workspace)
+                          != HIPBLAS_STATUS_SUCCESS
+                   || workspace == 0)
+                    continue;
+                chosen.algo      = candidate.algo;
+                chosen.name      = name;
+                chosen.workspace = workspace;
+                chosen.shape     = shape;
+                chosen.gsu       = splitK;
+                break;
+            }
+            if(chosen.workspace)
+                break;
+        }
+        if(!chosen.workspace)
+            GTEST_SKIP() << "No gfx942 GSUAMBSK solution runs " << c.name << " at GSU=" << splitK;
+        logChosen(c.name, prop, chosen);
+
+        const size_t sizeD  = c.typeD == HIP_R_32F ? sizeof(float) : sizeof(uint16_t);
+        const size_t nA     = static_cast<size_t>(chosen.shape.m * chosen.shape.k);
+        const size_t nB     = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
+        const size_t nD     = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        const int    total  = kThreads * kExtIters;
+        const size_t bytesD = nD * sizeD;
+
+        std::vector<uint16_t> hostA(nA, c.one);
+        std::vector<uint16_t> hostB(static_cast<size_t>(total) * nB);
+        for(int i = 0; i < total; ++i)
+            std::fill_n(hostB.begin() + static_cast<size_t>(i) * nB,
+                        nB,
+                        c.typeAB == HIP_R_16BF ? bf16PositiveInt(1 + i) : fp16PositiveInt(1 + i));
+        ASSERT_EQ(hipMalloc(&r.dA, nA * sizeof(uint16_t)), hipSuccess);
+        ASSERT_EQ(hipMemcpy(r.dA, hostA.data(), nA * sizeof(uint16_t), hipMemcpyHostToDevice),
+                  hipSuccess);
+        void* dB = nullptr;
+        ASSERT_EQ(hipMalloc(&dB, hostB.size() * sizeof(uint16_t)), hipSuccess);
+        r.dB.push_back(dB);
+        ASSERT_EQ(
+            hipMemcpy(dB, hostB.data(), hostB.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
+            hipSuccess);
+        for(int idx = 0; idx < kThreads; ++idx)
+        {
+            void*       d      = nullptr;
+            void*       ws     = nullptr;
+            hipStream_t stream = nullptr;
+            ASSERT_EQ(hipMalloc(&d, static_cast<size_t>(kExtIters) * bytesD), hipSuccess);
+            r.dD.push_back(d);
+            ASSERT_EQ(hipMalloc(&ws, chosen.workspace), hipSuccess);
+            r.dWs.push_back(ws);
+            ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+            r.streams.push_back(stream);
+        }
+
+        const auto outOf = [&](int idx, int iter) {
+            return static_cast<unsigned char*>(r.dD[idx]) + static_cast<size_t>(iter) * bytesD;
+        };
+        std::vector<hipblaslt_ext::Gemm> gemms;
+        gemms.reserve(static_cast<size_t>(total));
+        for(int slot = 0; slot < total; ++slot)
+        {
+            const int idx = slot / kExtIters;
+            void*     out = outOf(idx, slot % kExtIters);
+            gemms.emplace_back(
+                r.handle, c.opA, opB, c.typeAB, c.typeAB, c.typeD, c.typeD, HIPBLAS_COMPUTE_32F);
+            auto& gemm = gemms.back();
+            gemm.setMaxWorkspaceBytes(chosen.workspace);
+            ASSERT_EQ(gemm.setProblem(r.desc,
+                                      &alpha,
+                                      r.dA,
+                                      r.layA,
+                                      static_cast<uint16_t*>(dB) + static_cast<size_t>(slot) * nB,
+                                      r.layB,
+                                      &beta,
+                                      out,
+                                      r.layD,
+                                      out,
+                                      r.layD),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(gemm.initialize(chosen.algo, tuning, r.dWs[idx], false, r.streams[idx]),
+                      HIPBLAS_STATUS_SUCCESS);
+        }
+
+        const auto wrongOutputs = [&](std::string& first) {
+            int                        wrong = 0;
+            std::vector<unsigned char> host(bytesD);
+            for(int slot = 0; slot < total; ++slot)
+            {
+                if(hipMemcpy(host.data(),
+                             outOf(slot / kExtIters, slot % kExtIters),
+                             bytesD,
+                             hipMemcpyDeviceToHost)
+                   != hipSuccess)
+                {
+                    first = "hipMemcpy failed";
+                    return -1;
+                }
+                const float want = static_cast<float>(chosen.shape.k * (1 + slot));
+                for(size_t i = 0; i < nD; ++i)
+                {
+                    const float got = decodeD(host.data(), i, c.typeD);
+                    if(got == want)
+                        continue;
+                    if(wrong++ == 0)
+                        first = "stream " + std::to_string(slot / kExtIters) + " launch "
+                                + std::to_string(slot % kExtIters) + " got " + std::to_string(got)
+                                + " want " + std::to_string(want);
+                    break;
+                }
+            }
+            return wrong;
+        };
+        const auto clearD = [&] {
+            for(void* d : r.dD)
+                ASSERT_EQ(hipMemset(d, 0xff, static_cast<size_t>(kExtIters) * bytesD), hipSuccess);
+        };
+
+        // One launch at a time first: the kernel itself has to be right.
+        std::string first;
+        clearD();
+        if(::testing::Test::HasFatalFailure())
+            return;
+        for(int slot = 0; slot < total; ++slot)
+        {
+            const hipStream_t stream = r.streams[slot / kExtIters];
+            ASSERT_EQ(gemms[slot].run(stream), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_TRUE(drain({stream}, c.name));
+        }
+        ASSERT_EQ(wrongOutputs(first), 0) << "launches run one at a time: " << first;
+
+        // Then both streams at once, queued behind a hold kernel.
+        clearD();
+        if(::testing::Test::HasFatalFailure())
+            return;
+        int wall = 0;
+        ASSERT_EQ(hipDeviceGetAttribute(&wall, hipDeviceAttributeWallClockRate, 0), hipSuccess);
+        const unsigned long long ticks = static_cast<unsigned long long>(wall) * 20;
+        hold<<<1, 1, 0, r.streams[0]>>>(ticks);
+        hold<<<1, 1, 0, r.streams[1]>>>(ticks);
+        for(int iter = 0; iter < kExtIters; ++iter)
+            for(int idx = 0; idx < kThreads; ++idx)
+                ASSERT_EQ(gemms[idx * kExtIters + iter].run(r.streams[idx]),
+                          HIPBLAS_STATUS_SUCCESS);
+        ASSERT_TRUE(drain(r.streams, c.name));
+        EXPECT_EQ(wrongOutputs(first), 0)
+            << "of " << total << " outputs are wrong with two streams in flight; first: " << first;
+    }
+
+    TEST(GsuMbsk_pre_checkin, SplitK3Fp16MatchesExactResult)
+    {
+        runSplitK({"SplitK3Fp16",
+                   HIPBLAS_OP_N,
+                   HIP_R_16F,
+                   HIP_R_32F,
+                   kFp16One,
+                   {{2048, 64, 2048}, {4096, 64, 1024}, {1024, 128, 2048}}},
+                  3);
+    }
+
+    TEST(GsuMbsk_pre_checkin, SplitK3Bf16MatchesExactResult)
+    {
+        runSplitK({"SplitK3Bf16",
+                   HIPBLAS_OP_T,
+                   HIP_R_16BF,
+                   HIP_R_16BF,
+                   bf16PositiveInt(1),
+                   {{6144, 8, 4096}, {4096, 8, 4096}, {2048, 64, 2048}}},
+                  3);
     }
 } // namespace
