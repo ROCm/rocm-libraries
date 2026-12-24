@@ -445,6 +445,29 @@ class DenseSpace(WavesPerEuSpace):
     # whatever the base spec says, and the decode order is never recorded for it.
     pinned_axes: frozenset = frozenset()
 
+    def refuse(self, base, knobs):
+        # An fp8 KV base pins use_cfvst=False (the sync-dequant loader cannot
+        # fill a transposed V_lds), which takes the axis out of scope: without
+        # this, a pinned use_cfvst=True is filtered out as "a known knob this
+        # problem does not read" and the caller is handed the opposite kernel
+        # with no word that the pin was dropped. The kernel's own validator
+        # refuses the combination, but the pin never reaches it.
+        #
+        # Scoped to fp8 on purpose. The other bases that resolve cfvst off
+        # (bf16 D64, paged K/V) leave the field None, and their pins are
+        # dropped by the same rule; widening the refusal to them would change
+        # what every existing dense pin returns, which is not this change's
+        # business.
+        if getattr(base, "kv_storage_dtype", None) is not None and bool(
+            knobs.get("use_cfvst", False)
+        ):
+            return (
+                "use_cfvst=True is rejected with an fp8 KV cache: the "
+                "sync-dequant loader writes V_lds in [token, dim] order and "
+                "has no transposed store -- see default_use_cfvst"
+            )
+        return None
+
     def recorded(self, base):
         # A moving bottom-right diagonal on the default grid resolves its query
         # tile and KV-segment count per problem (the short-chunk rule), so both

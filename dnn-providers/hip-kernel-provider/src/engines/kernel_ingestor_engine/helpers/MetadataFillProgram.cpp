@@ -420,7 +420,11 @@ hipFunction_t loadMetadataFillOnDevice(const std::vector<uint8_t>& codeObject, i
     try
     {
         auto loaded = compilation::loadCodeObjectOnDevice(
-            codeObject, METADATA_FILL_SYMBOL, deviceOrdinal, KERNEL_LABEL);
+            codeObject,
+            METADATA_FILL_SYMBOL,
+            deviceOrdinal,
+            KERNEL_LABEL,
+            compilation::ModuleLoadLeakCheck::PROCESS_LIFETIME);
 
         // Once the module is cached it is never unloaded: dropping the program would
         // hipModuleUnload the module, which invalidates another thread's stream capture and any

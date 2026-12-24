@@ -221,6 +221,9 @@ add_library(
     engines/plans/MiopenConvBwdPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlanBuilder.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivChecks.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlan.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlanBuilder.cpp
     engines/plans/MiopenConvFwdPlan.cpp
     engines/plans/MiopenConvPlanBuilder.cpp
     engines/plans/MiopenConvWrwPlan.cpp
@@ -436,10 +439,15 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/public_stand_in")
         list(APPEND DNN_PROVIDER_TEST_RUN_DEPENDS miopen_plugin_public_stand_in)
     endif()
-    # In a discrete build the re-entry entry runs a small test binary, so the check targets
-    # build it. They do not build the combined miopen_gtest.
-    if(miopen_plugin_abi_checks AND MIOPEN_TEST_DISCRETE AND TARGET test_hipdnn_reentry)
-        list(APPEND DNN_PROVIDER_TEST_RUN_DEPENDS test_hipdnn_reentry)
+    # The re-entry entry runs a small wrapper test binary (test_hipdnn_reentry in a discrete
+    # build, miopen_wrapper_gtest in a combined build), so the check targets build it without
+    # pulling in the monolithic miopen_gtest.
+    if(miopen_plugin_abi_checks)
+        if(MIOPEN_TEST_DISCRETE AND TARGET test_hipdnn_reentry)
+            list(APPEND DNN_PROVIDER_TEST_RUN_DEPENDS test_hipdnn_reentry)
+        elseif(NOT MIOPEN_TEST_DISCRETE AND TARGET miopen_wrapper_gtest)
+            list(APPEND DNN_PROVIDER_TEST_RUN_DEPENDS miopen_wrapper_gtest)
+        endif()
     endif()
 
     # Finalize test targets with prefix to avoid collisions in superbuild mode
@@ -577,7 +585,7 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
         if(MIOPEN_TEST_DISCRETE)
             set(miopen_plugin_reentry_gtest test_hipdnn_reentry)
         else()
-            set(miopen_plugin_reentry_gtest miopen_gtest)
+            set(miopen_plugin_reentry_gtest miopen_wrapper_gtest)
         endif()
         if(TARGET miopen_plugin_public_stand_in AND TARGET ${miopen_plugin_reentry_gtest})
             add_test(NAME ${PROJECT_NAME}-plugin-reentry-guard

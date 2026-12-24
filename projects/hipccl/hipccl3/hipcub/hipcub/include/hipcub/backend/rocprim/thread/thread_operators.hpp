@@ -73,8 +73,8 @@ struct HIPCUB_DEPRECATED_BECAUSE("Use hip::minimum instead") Min
 };
 
 // Restored for backward compatibility with code written against older hipCUB (e.g. hipcomp-core).
-// Deprecated: new code should use hip::sum<> instead.
-struct HIPCUB_DEPRECATED_BECAUSE("Use hip::sum instead") Sum
+// Deprecated: new code should use hip::std::plus<> instead.
+struct HIPCUB_DEPRECATED_BECAUSE("Use hip::std::plus instead") Sum
 {
     template<class T, class U>
     HIPCUB_HOST_DEVICE inline constexpr auto operator()(T&& t, U&& u) const -> decltype(auto)

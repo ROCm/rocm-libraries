@@ -128,15 +128,17 @@ namespace rocblaslt::algo
 
     /**
      * The UID to store for the Tensile solution at `index`: `solutionUid` for
-     * a solution of the shipped library, 0 for a negative index or a JIT or
-     * local kernel. A JIT or local kernel's solution can carry a UID, such as
-     * the one in a registered payload's shard, but that UID is not in the
-     * shipped UID map, so getAlgosFromUid could not find it, and it can equal
-     * the UID of the shipped solution a payload was copied from.
+     * a solution of the shipped library or a registered local kernel, 0 for a
+     * negative index or a JIT kernel. A JIT kernel's solution can carry a UID,
+     * but getAlgosFromUid could not find it by that UID. A local kernel keeps
+     * its payload's UID only when registration found no other solution with
+     * it; otherwise registration set its `solutionUid` to 0.
      */
     constexpr uint64_t storableUid(int32_t index, uint64_t solutionUid)
     {
-        return (index < 0 || index >= TensileLite::JitKernelIndexBase) ? 0 : solutionUid;
+        const bool jit = index >= TensileLite::JitKernelIndexBase
+                         && index < TensileLite::LocalKernelIndexBase;
+        return (index < 0 || jit) ? 0 : solutionUid;
     }
 
     /**

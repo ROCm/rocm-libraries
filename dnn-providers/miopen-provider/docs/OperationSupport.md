@@ -21,6 +21,7 @@ The following table lists all operations currently supported in hipDNN:
 | Convolution Dgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Convolution Forward + (Bias) + Activation<sup>4</sup> | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Fused graph<sup>2,3,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
+| Convolution Forward + Residual Add + Bias + ReLU<sup>4</sup> | FP16, BFP16, FP32 | NHWC, NDHWC | Fused graph<sup>2,3</sup>, Non-deterministic only, FP32 on CDNA only |
 | Convolution Wgrad   | FP16, BFP16, FP32 | NCL, NLC, NCHW, NHWC, NCDHW, NDHWC | Cross-correlation only<sup>2,6</sup>, Deterministic<sup>5</sup>, Applicability limits<sup>10</sup> |
 | Pointwise Activation (standalone) | FP16, FP32 | Rank 1-4, any dimension order | Single-node graph<sup>7</sup> |
 | Pointwise Unary Elementwise (standalone) | FP16, FP32 | Rank 1-5, any dense dimension order | Single-node graph |
@@ -74,6 +75,16 @@ The following table lists all operations currently supported in hipDNN:
     - Packed in the input's layout; strides of unit dimensions are included in the comparison
 - Pass-by-value tensors are not supported
 
+### Convolution Forward + Residual Add + Bias + ReLU
+- 4-node graph: `ConvolutionFwd -> ADD(z) -> ADD(bias) -> RELU_FWD` or `ConvolutionFwd -> ADD(bias) -> ADD(z) -> RELU_FWD` (both ADD orders supported, with implicit unit scales `alpha1 = alpha2 = 1.0`).
+- 5-node scaled residual graph: `ConvolutionFwd -> MUL(z, alpha2) -> ADD -> ADD(bias) -> RELU_FWD` (either ADD order, commutative `MUL`/`ADD` operand slots, any valid topological node order), where `alpha1 = 1.0` and `alpha2` is a compile-time constant scalar (`FLOAT`, `HALF`, `BFP16`, or finite `DOUBLE` within float range; `alpha2` dtype may differ from IO dtype).
+- Default (non-deterministic) engine only (`MIOPEN_ENGINE`); declined by `MIOPEN_ENGINE_DETERMINISTIC`.
+- Layout: 2D canonical packed `NHWC` and 3D canonical packed `NDHWC` (`x`, `w`, `z`, `y`).
+- Data types: `FP16`, `BFP16`, `FP32` on supported CDNA architectures (`gfx908`, `gfx942`, `gfx950`); `FP16` and `BFP16` on supported RDNA architectures (FP32 requires CDNA). All external tensor buffers (`x`, `w`, `z`, `bias`, `y`) share one data type; virtual intermediates use `FP32` or the IO data type.
+- Compute types: `FP32` on Convolution Forward and ReLU; `FP32` or IO data type on both ADD nodes and the optional MUL node.
+- Activation: plain `RELU_FWD` only (no upper clip, non-zero lower clip, or leaky slope).
+- Bias operand: per-channel `[1, K, 1, 1]` (2D) or `[1, K, 1, 1, 1]` (3D), or right-aligned lower-rank `[K, 1, ...]` with unit channel stride when `K > 1`.
+- Size limits: positive `int32_t`-bounded dims/strides, fewer than `2^31` elements per tensor, and at most 2 GiB per external tensor. Runtime pass-by-value, non-`alpha2` pass-by-value, ragged, and override-shape graphs are declined.
 ## Operation Notes
 
 > [!NOTE]
@@ -100,6 +111,7 @@ The following table lists all operations currently supported in hipDNN:
 >   - **Batchnorm Inference + DReLU + Backward:** Combines batchnorm inference, activation backward (DReLU), and batchnorm backward
 >   - **Batchnorm Training + Activation:** Combines batchnorm training with forward activation
 >   - **Convolution Forward + (Bias) + Activation:** Combines convolution forward, optional bias addition, and forward activation
+>   - **Convolution Forward + Residual Add + Bias + ReLU:** Combines 2D NHWC or 3D NDHWC convolution forward, optional compile-time scalar residual scaling (`MUL(z, alpha2)`), residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation
 
 > [!NOTE]
 > **Activation Functions (fused):** Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see the ReLU parameters note below). Leaky ReLU (non-zero `relu_lower_clip_slope`), Sigmoid and Tanh are **not** supported when fused onto a producer op; use a standalone activation node for those.

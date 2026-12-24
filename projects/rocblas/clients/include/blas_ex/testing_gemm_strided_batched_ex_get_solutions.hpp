@@ -60,6 +60,74 @@ void testing_gemm_strided_batched_ex_get_solutions(const Arguments& arg)
     // check for invalid sizes
     bool invalid_size = M < 0 || N < 0 || K < 0 || lda < A_row || ldb < B_row || ldc < M || ldd < M
                         || batch_count < 0;
+    if(!invalid_size && (!M || !N || !batch_count))
+    {
+        EXPECT_ROCBLAS_STATUS(rocblas_gemm_strided_batched_ex_get_solutions(handle,
+                                                                            transA,
+                                                                            transB,
+                                                                            M,
+                                                                            N,
+                                                                            K,
+                                                                            &h_alpha_Tc,
+                                                                            nullptr,
+                                                                            arg.a_type,
+                                                                            lda,
+                                                                            stride_a,
+                                                                            nullptr,
+                                                                            arg.b_type,
+                                                                            ldb,
+                                                                            stride_b,
+                                                                            &h_beta_Tc,
+                                                                            nullptr,
+                                                                            arg.c_type,
+                                                                            ldc,
+                                                                            stride_c,
+                                                                            nullptr,
+                                                                            arg.d_type,
+                                                                            ldd,
+                                                                            stride_d,
+                                                                            batch_count,
+                                                                            arg.compute_type,
+                                                                            algo,
+                                                                            rocblas_gemm_flags_none,
+                                                                            nullptr,
+                                                                            nullptr),
+                              rocblas_status_invalid_pointer);
+        rocblas_int size = -1;
+        CHECK_ROCBLAS_ERROR(rocblas_gemm_strided_batched_ex_get_solutions(handle,
+                                                                          transA,
+                                                                          transB,
+                                                                          M,
+                                                                          N,
+                                                                          K,
+                                                                          &h_alpha_Tc,
+                                                                          nullptr,
+                                                                          arg.a_type,
+                                                                          lda,
+                                                                          stride_a,
+                                                                          nullptr,
+                                                                          arg.b_type,
+                                                                          ldb,
+                                                                          stride_b,
+                                                                          &h_beta_Tc,
+                                                                          nullptr,
+                                                                          arg.c_type,
+                                                                          ldc,
+                                                                          stride_c,
+                                                                          nullptr,
+                                                                          arg.d_type,
+                                                                          ldd,
+                                                                          stride_d,
+                                                                          batch_count,
+                                                                          arg.compute_type,
+                                                                          algo,
+                                                                          rocblas_gemm_flags_none,
+                                                                          nullptr,
+                                                                          &size));
+        EXPECT_EQ(size, 0);
+        return;
+    }
+
     if(invalid_size || !M || !N || !batch_count)
     {
         EXPECT_ROCBLAS_STATUS(rocblas_gemm_strided_batched_ex(handle,

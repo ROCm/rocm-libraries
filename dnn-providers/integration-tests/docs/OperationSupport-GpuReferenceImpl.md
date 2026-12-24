@@ -296,7 +296,7 @@ Notes:
 
 **Where the references differ.** Data types are not a difference: both executors call the same rule. The
 differences are builder-level mode and feature limits. The GPU lacks the sixteen modes in the table above, addresses
-at most 5 dimensions, and declines ragged tensors and runtime pass-by-value operands. The CPU reference
+at most 5 dimensions, and declines ragged tensors and all pass-by-value operands (both compile-time baked constant scalars and runtime pass-by-value scalars). The CPU reference
 implements every mode and has no rank limit. See the
 [CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions).
 
@@ -310,8 +310,7 @@ deeper is declined in `isApplicable`, which is a capability miss: the default `a
 on to the CPU reference, and `--verification-mode gpu` fails the bundle, as it does for any op the GPU cannot
 run. The node never reaches the kernel launch, which would throw.
 
-A pointwise node with a runtime pass-by-value operand is rejected, as are Convolution Forward, Backward Data and
-Backward Weights nodes with such an operand.
+A pointwise node with any pass-by-value operand (compile-time baked constant scalar or runtime pass-by-value scalar) is declined in `GpuPointwisePlanBuilder`, falling back to the CPU reference executor; Convolution Forward, Backward Data and Backward Weights nodes decline runtime pass-by-value operands.
 
 `TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
 check that both executors accept a pointwise graph exactly when the rule accepts its data types, with the GPU

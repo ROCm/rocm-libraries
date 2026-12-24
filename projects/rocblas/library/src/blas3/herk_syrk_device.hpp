@@ -23,6 +23,7 @@
 #pragma once
 
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 
 template <typename API_INT, bool HERK, typename T, typename U>
 ROCBLAS_KERNEL_ILF void
@@ -1350,8 +1351,9 @@ rocblas_copy_triangular_syrk_herk_kernel(rocblas_int    n,
             // Ensure row and col are within matrix bounds and exclude diagonal elements
             if(row < n && col < n && row > col)
             {
-                // Calculate the index in the destination matrix W_C
-                int64_t index = (int64_t(row) * (row - 1)) / 2 + col;
+                // W_C stores the strict lower triangle row by row, i.e. the transpose packed as an
+                // (n-1) x (n-1) upper triangle: (row, col) maps to packed (col, row - 1)
+                int64_t index = rocblas_packed_triangle_upper_index(col, row - 1);
                 if constexpr(copy_from_C_to_W_C)
                     W_C_batch[index] = C[row + col * int64_t(ldc)];
                 else
@@ -1363,8 +1365,9 @@ rocblas_copy_triangular_syrk_herk_kernel(rocblas_int    n,
             // Ensure row and col are within matrix bounds and exclude diagonal elements
             if(row < n && col < n && row < col)
             {
-                // Calculate the index in the destination matrix W_C
-                int64_t index = (int64_t(row) * (2 * int64_t(n) - row - 1)) / 2 + (col - row - 1);
+                // W_C stores the strict upper triangle row by row, i.e. the transpose packed as an
+                // (n-1) x (n-1) lower triangle: (row, col) maps to packed (col - 1, row)
+                int64_t index = rocblas_packed_triangle_lower_index(n - 1, col - 1, row);
                 if constexpr(copy_from_C_to_W_C)
                     W_C_batch[index] = C[row + col * int64_t(ldc)];
                 else

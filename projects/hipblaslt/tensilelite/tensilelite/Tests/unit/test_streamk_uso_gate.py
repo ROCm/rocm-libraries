@@ -40,7 +40,7 @@ import pytest
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
 
 from rocisa.code import Module
-from rocisa.container import ContinuousRegister, vgpr
+from rocisa.container import ContinuousRegister, sgpr, vgpr
 from rocisa.instruction import (
     SAndB32,
     SBitcmp1B32,
@@ -118,7 +118,7 @@ def _writer(inVgprs):
         # gfx1250 hands back a scratch index; everyone else the named SGPR.
         acquirePersistentConstSgpr=lambda k, name: pool.checkOut(1, name) if inVgprs else name,
         releasePersistentConstSgpr=lambda x: pool.checkIn(x) if isinstance(x, int) else None,
-        isPersistentConstantsToVgprEnabled=lambda k: inVgprs,
+        isPersistentConstantsToVgprEnabled=lambda k, name=None: inVgprs,
         labels=SimpleNamespace(
             getNameInc=lambda n, c=itertools.count(): "%s_%d" % (n, next(c))),
         sgprPool=pool,
@@ -195,6 +195,19 @@ def test_vgpr_arm_readfirstlanes_into_a_released_transient():
         "the transient must be released before the caller acquires "
         "skTiles/skGrid, or it raises the peak SGPR count at the site"
     )
+
+
+def test_sk_tile_index_reads_the_parked_shift_into_the_spare_temp():
+    # PAP's next-tile setup runs skTileIndex at the kernel's SGPR peak. Its callers hand in four
+    # temps and it writes three, so the parked magic shift reads back into the fourth and only one
+    # parked constant holds a fresh SGPR at a time.
+    writer = _writer(True)
+    module = StreamKTwoTileDPFirst().skTileIndex(writer, dict(KERNEL, PrefetchGlobalRead=1), 60,
+                                                 None, None, skipLroReset=True)
+    shiftVgpr = str(vgpr(_SK_CONST_VGPRS["MagicShiftItersPerTile"]))
+    reads = [list(inst.getParams()) for inst in module.flatitems() if isinstance(inst, VReadfirstlaneB32)]
+    assert [str(dst) for dst, src in reads if str(src) == shiftVgpr] == [str(sgpr(63))]
+    assert writer.sgprPool.peak == 1
 
 
 @pytest.mark.parametrize("inVgprs", [False, True])

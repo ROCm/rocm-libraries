@@ -768,6 +768,24 @@ def test_optnll_store_goes_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assemb
   assert bool(optNLL["buffer"]) == (not tdm), optNLL
 
 
+def test_optnll_reuses_global_read_sgprs(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Both store paths can reuse GlobalReadIncsB for ActivationType before allocating SrdScaleAlphaVec."""
+  sol, asm = _emit_asm(
+    gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], DepthU=128,
+    VectorWidthA=2, VectorWidthB=4, LDSSegmentInterleave=1, ClusterDim=[4, 4],
+    TDMStoreInst=True, OptNoLoadLoop=1,
+    ProblemType={"UseBias": 1, "UseScaleAlphaVec": 1, "Activation": True,
+                 "ActivationType": "hipblaslt_all", "SupportUserArgs": True})
+  assert sol.get("Valid") and asm, capsys.readouterr().out
+  opt, ordinary = asm.split("label_OptNLL_End:", 1)
+  assert "label_Summation_End_OptNLL:" in opt
+  # Restoring the SGPR pool after OptNLL must also restore the pending releases for the ordinary path.
+  for path in (opt, ordinary):
+    assert "tensor_store_from_lds" in path
+    release = path.find(".set sgprGlobalReadIncsB, UNDEF")
+    assert 0 <= release < path.find(".set sgprActivationType,")
+
+
 def test_turning_it_on_collapses_only_the_direct_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
   """In a kernel without MultipleBufferSingleKernel, TDMStoreInst replaces the store-width cascade of each beta of the
   direct store with one TDM block: the NonEdge, EdgeN and EdgeM blocks, their labels and the edge checks that branch

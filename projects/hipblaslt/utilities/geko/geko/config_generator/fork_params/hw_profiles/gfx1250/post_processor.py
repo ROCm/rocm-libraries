@@ -26,45 +26,6 @@ from geko.config_generator.fork_params.post_processor import (
 )
 from geko.config_generator.shared_utils import ForkParameter, GroupDimension, SizeContext
 
-MIN_MI_WAVE_TILE = 4
-
-_MI_WAVE_TILE_IDX = (5, 6)
-
-
-def _wave_tile_ok(entry: Dict[str, ForkParameter]) -> bool:
-    """True when both MIWaveTile components are >= :data:`MIN_MI_WAVE_TILE`.
-
-    Entries that are too short to carry a wave tile are kept: this filter should
-    narrow a known geometry, never silently discard something it cannot parse.
-    """
-    mi = entry["MatrixInstruction"].values
-    if len(mi) <= max(_MI_WAVE_TILE_IDX):
-        return True
-    return all(mi[i] >= MIN_MI_WAVE_TILE for i in _MI_WAVE_TILE_IDX)
-
-
-class _GFX1250WaveTileFilter:
-    """MIWaveTile filter for the gfx1250 generic post-processor."""
-
-    @mark_post_process
-    def filter_small_wave_tiles(
-        self,
-        fork_params: Dict[str, ForkParameter],
-        mi_groups: GroupDimension,
-        ctx: SizeContext,
-    ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
-        """Drop MI groups whose MIWaveTile has a component < MIN_MI_WAVE_TILE.
-
-        Never empties the group list. A shape whose every candidate is filtered out
-        would otherwise produce a config that generates no kernels at all, which is
-        strictly worse than tuning a narrow geometry -- so in that case the original
-        list is kept and the shape is left as it was.
-        """
-        kept = [e for e in mi_groups if _wave_tile_ok(e)]
-        if not kept or len(kept) == len(mi_groups):
-            return fork_params, mi_groups
-        return fork_params, kept
-
 
 def _mi_wave_tile(mi: Sequence[int]) -> Tuple[int, int]:
     """``MIWaveTile`` as Tensile derives it: ``[mi[5], mi[6]]``.
@@ -299,6 +260,9 @@ class _GFX1250TDMFuseNarrowing:
         mi_groups: GroupDimension,
         ctx: SizeContext,
     ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
+        # Skip when the grouped policy handles TDMFuse/TH instead.
+        if getattr(self, "config", {}).get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return fork_params, mi_groups
         fp = fork_params.get("TDMFuse")
         if fp is None or not fp.active or not isinstance(fp.values, list) or not mi_groups:
             return fork_params, mi_groups
@@ -330,10 +294,54 @@ def _mi_is_square(entry: Dict[str, ForkParameter]) -> bool:
     return mi[0] == mi[1]
 
 
-def _cluster_dim_is_coupled(fork_params: Dict[str, ForkParameter]) -> bool:
+def _cluster_dim_is_coupled(fork_params: Dict[str, ForkParameter], config: dict = None) -> bool:
     """True when _GFX1250ClusterDimCoupling will move ClusterDim into the MI groups."""
+    if config and config.get("ClusterDimPolicy", "flat") != "coupled":
+        return False
     fp = fork_params.get("ClusterDim")
     return fp is not None and fp.active and len(fp.values) >= 2
+
+
+class _GFX1250SourceSwapPerMI:
+    """Pin SourceSwap per MI: [False, True] for non-square MIs, remove from flat.
+
+    Non-square MIs (e.g. 32×16) produce different macro tiles under
+    SourceSwap=True vs False, so both must be searched.  Square MIs are
+    unaffected by SourceSwap; they keep the flat value (which Tensile
+    defaults to False).  This step removes SourceSwap from flat params and
+    attaches it only to the non-square MI entries, so the GA does not waste
+    budget benchmarking a no-op SourceSwap=True on square MIs.
+
+    Runs only when SourceSwap is active and some MI is non-square.
+    When ClusterDim coupling is active, the existing _GFX1250SourceSwapSplit
+    takes over instead (it also pairs SourceSwap with ClusterDim per tile).
+    """
+
+    @mark_post_process
+    def pin_source_swap_per_mi(
+        self,
+        fork_params: Dict[str, ForkParameter],
+        mi_groups: GroupDimension,
+        ctx: SizeContext,
+    ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
+        fp = fork_params.get("SourceSwap")
+        if fp is None or not fp.active or not isinstance(fp.values, list) or True not in fp.values:
+            return fork_params, mi_groups
+        # Skip when ClusterDim coupling is active — _GFX1250SourceSwapSplit handles it.
+        if _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
+            return fork_params, mi_groups
+        if all(_mi_is_square(e) for e in mi_groups):
+            return fork_params, mi_groups
+
+        split = []
+        for entry in mi_groups:
+            if _mi_is_square(entry):
+                split.append(entry)
+            else:
+                for v in fp.values:
+                    split.append({**entry, "SourceSwap": self._make_param("SourceSwap", [v])})
+        del fork_params["SourceSwap"]
+        return fork_params, split
 
 
 class _GFX1250SourceSwapSplit:
@@ -365,7 +373,7 @@ class _GFX1250SourceSwapSplit:
         fp = fork_params.get("SourceSwap")
         if fp is None or not fp.active or not isinstance(fp.values, list) or True not in fp.values:
             return fork_params, mi_groups
-        if all(_mi_is_square(e) for e in mi_groups) or not _cluster_dim_is_coupled(fork_params):
+        if all(_mi_is_square(e) for e in mi_groups) or not _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
             return fork_params, mi_groups
         split = []
         for entry in mi_groups:
@@ -457,7 +465,7 @@ class _GFX1250ClusterDimCoupling:
         mi_groups,
         ctx: SizeContext,
     ) -> Tuple[Dict[str, ForkParameter], list]:
-        if not _cluster_dim_is_coupled(fork_params):
+        if not _cluster_dim_is_coupled(fork_params, getattr(self, "config", None)):
             return fork_params, mi_groups
         fp = fork_params["ClusterDim"]
         coupled = []
@@ -475,28 +483,22 @@ class _GFX1250ClusterDimCoupling:
 
 # Base order is load-bearing. ``BasePostProcessor.__init__`` collects steps by
 # walking ``reversed(type(self).__mro__)``, so the LAST base listed contributes
-# its steps FIRST. _GFX1250GeometryNarrowing must run after
-# _GFX1250WaveTileFilter -- it derives HalfPLR / LDSSegmentInterleave from the
-# surviving MI groups, and narrowing against groups the wave-tile filter is
-# about to drop would be needlessly conservative. Listing the narrowing first
-# here therefore runs it second. _GFX1250ClusterDimCoupling is listed first so
-# it runs last, on the final, de-duplicated MI groups. Before it, in run order:
-# _GFX1250TDMFuseNarrowing, which runs after the geometry narrowing so Rule C
-# has already dropped an LDSSegmentInterleave=1 that no MI can build, and
-# _GFX1250SourceSwapSplit, which repeats every MI entry once per SourceSwap
-# value right before the coupling, so the coupling ranks each entry on the tile
-# it builds. TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat. The
-# steps therefore run as: _GFX1250WaveTileFilter, _GFX1250GeometryNarrowing,
-# _GFX1250DropMIGroupGSU, _GFX1250TDMFuseNarrowing, _GFX1250SourceSwapSplit,
-# _GFX1250ClusterDimCoupling.
+# its steps FIRST. Run order:
+#   _GFX1250GeometryNarrowing, _GFX1250DropMIGroupGSU,
+#   _GFX1250TDMFuseNarrowing (flat TDMFuseHintPolicy only; no-op when grouped),
+#   _GFX1250SourceSwapPerMI (flat ClusterDim policy, default),
+#   _GFX1250SourceSwapSplit (coupled ClusterDim policy only),
+#   _GFX1250ClusterDimCoupling (coupled ClusterDim policy only).
+# With the default "grouped" TDMFuseHintPolicy, TDMFuse/TH are emitted as a
+# separate group dimension by the profile's tdm_fuse_hint_group @group method.
 class GFX1250GAPostProcessor(
     GFX1250GAOrigamiPolicy,
     _GFX1250ClusterDimCoupling,
     _GFX1250SourceSwapSplit,
+    _GFX1250SourceSwapPerMI,
     _GFX1250TDMFuseNarrowing,
     _GFX1250DropMIGroupGSU,
     _GFX1250GeometryNarrowing,
-    _GFX1250WaveTileFilter,
     BasePostProcessor,
 ):
     """gfx1250 generic (GA) post-processor (no MI augmentation, no CMS)."""

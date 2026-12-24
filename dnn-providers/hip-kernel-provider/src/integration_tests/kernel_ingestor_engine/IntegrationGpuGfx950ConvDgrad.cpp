@@ -176,32 +176,40 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryRe
     }
 }
 
-TEST_F(IntegrationGpuGfx950ConvDgradAot, CapturedDirectAndMfmaPlansMatchTheReferenceOnReplay)
+TEST_F(IntegrationGpuGfx950ConvDgradAot, CapturedDirectPlansMatchTheReferenceOnReplay)
 {
     const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
     const auto& catalog = shippedCatalog();
-    const auto direct = catalog.ordinal(DIRECT_VARIANT_KNOB, "depthwise_dgrad");
-    const auto mfma = catalog.ordinal(DIRECT_VARIANT_KNOB, "grouped_dgrad_mfma");
-    ASSERT_TRUE(direct);
-    ASSERT_TRUE(mfma);
+    const auto& variants = Gfx950Traits::variants();
+    const auto& mfma = Gfx950Traits::mfmaVariants();
 
-    // Pin a single-launch depthwise variant and an MFMA variant with a weight transform.
-    const DgradProblem depthwiseProblem{2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96};
-    const DgradProblem mfmaProblem{1, 4, 320, 14, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-    ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
-        variant,
-        depthwiseProblem,
-        {KnobSetting(DIRECT_VARIANT_KNOB, *direct), benchmarkingKnob(false)},
-        hipStreamCaptureModeGlobal,
-        0,
-        47));
-    ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
-        variant,
-        mfmaProblem,
-        {KnobSetting(DIRECT_VARIANT_KNOB, *mfma), benchmarkingKnob(false)},
-        hipStreamCaptureModeGlobal,
-        1,
-        53));
+    // Index 0 is implicit GEMM, which ACapturedPlanRestoresItsTablesOnEveryReplay captures.
+    // Every direct pipeline is pinned on the first graph the catalog serves it on.
+    for(size_t i = 1; i < variants.size(); ++i)
+    {
+        SCOPED_TRACE(variants[i]);
+        const auto ordinal = catalog.ordinal(DIRECT_VARIANT_KNOB, variants[i]);
+        ASSERT_TRUE(ordinal);
+        const DgradGraph* served = nullptr;
+        for(const auto& graphCase : Gfx950Traits::graphs())
+        {
+            if(count(graphCase, variant.dtype, variants[i]) > 0)
+            {
+                served = &graphCase;
+                break;
+            }
+        }
+        ASSERT_NE(served, nullptr);
+        // The MFMA pipelines transform the weights into the caller's workspace.
+        const int64_t minimumWorkspaceSize = among(mfma, variants[i]) ? 1 : 0;
+        ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
+            variant,
+            served->problem,
+            {KnobSetting(DIRECT_VARIANT_KNOB, *ordinal), benchmarkingKnob(false)},
+            hipStreamCaptureModeGlobal,
+            minimumWorkspaceSize,
+            47 + static_cast<unsigned int>(i)));
+    }
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----
