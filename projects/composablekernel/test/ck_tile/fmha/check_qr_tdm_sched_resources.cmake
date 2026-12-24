@@ -16,6 +16,7 @@
 # Usage: cmake -DTEST_BINARY=<exe> -DLLVM_OBJDUMP=<llvm-objdump> -DLLVM_READELF=<llvm-readelf>
 #              [-DEXPECTED_MIN_KERNELS=<n>] [-DEXPECTED_MIN_D128_512_KERNELS=<n>]
 #              [-DEXPECTED_MIN_M128N256_ASM_KERNELS=<n>] [-DEXPECTED_MIN_M128N128_ASM_KERNELS=<n>]
+#              [-DEXPECTED_MIN_BP_M256N64_ASM_KERNELS=<n>] [-DEXPECTED_MIN_BP_M128N64_ASM_KERNELS=<n>]
 #              [-DDELETE_ON_FAILURE=ON] -DWORK_DIR=<dir>
 #              -P check_qr_tdm_sched_resources.cmake
 
@@ -36,6 +37,12 @@ if(NOT DEFINED EXPECTED_MIN_M128N256_ASM_KERNELS OR "${EXPECTED_MIN_M128N256_ASM
 endif()
 if(NOT DEFINED EXPECTED_MIN_M128N128_ASM_KERNELS OR "${EXPECTED_MIN_M128N128_ASM_KERNELS}" STREQUAL "")
     set(EXPECTED_MIN_M128N128_ASM_KERNELS 0)
+endif()
+if(NOT DEFINED EXPECTED_MIN_BP_M256N64_ASM_KERNELS OR "${EXPECTED_MIN_BP_M256N64_ASM_KERNELS}" STREQUAL "")
+    set(EXPECTED_MIN_BP_M256N64_ASM_KERNELS 0)
+endif()
+if(NOT DEFINED EXPECTED_MIN_BP_M128N64_ASM_KERNELS OR "${EXPECTED_MIN_BP_M128N64_ASM_KERNELS}" STREQUAL "")
+    set(EXPECTED_MIN_BP_M128N64_ASM_KERNELS 0)
 endif()
 
 macro(_fail_resource_check msg)
@@ -254,6 +261,8 @@ set(num_o3_kernels 0)
 set(num_d128_512_kernels 0)
 set(num_m128n256_asm_kernels 0)
 set(num_m128n128_asm_kernels 0)
+set(num_bp_m256n64_asm_kernels 0)
+set(num_bp_m128n64_asm_kernels 0)
 set(failures "")
 foreach(co ${code_objects})
     execute_process(COMMAND "${LLVM_READELF}" --notes "${co}"
@@ -271,10 +280,14 @@ foreach(co ${code_objects})
     set(is_sched FALSE)
     set(is_m128n256_asm FALSE)
     set(is_m128n128_asm FALSE)
+    set(is_bp_m256n64_asm FALSE)
+    set(is_bp_m128n64_asm FALSE)
     set(vgpr_limit 1024)
     set(pending_lds -1)
     set(m128n256_asm_names "")
     set(m128n128_asm_names "")
+    set(bp_m256n64_asm_names "")
+    set(bp_m128n64_asm_names "")
     foreach(line ${lines})
         if(line MATCHES "^[ ]+\\.group_segment_fixed_size:[ ]+([0-9]+)")
             set(pending_lds "${CMAKE_MATCH_1}")
@@ -283,6 +296,8 @@ foreach(co ${code_objects})
             set(is_sched FALSE)
             set(is_m128n256_asm FALSE)
             set(is_m128n128_asm FALSE)
+            set(is_bp_m256n64_asm FALSE)
+            set(is_bp_m128n64_asm FALSE)
             set(vgpr_limit 1024)
             if((name MATCHES "31BlockFmhaPipelineQRKSVSTdmSchedI" OR
                 name MATCHES "29BlockFmhaPipelineQRKSVSTdmAsmI") AND
@@ -333,26 +348,51 @@ foreach(co ${code_objects})
                     list(APPEND failures
                          "unrecognized kentry occupancy mangling in ${name}")
                 endif()
+            elseif(name MATCHES "51BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTileI" AND
+                   NOT name MATCHES "GroupWgpL2KernelProbe")
+                # Match only the P64 BF16 vLLM 2D plain-mode (!sink, NO_BIAS, !softcap, !LSE,
+                # !KvSplits_==2) page-tile kernels that dispatch into the gfx1250 inline-ASM
+                # mainloops; ps128/non-vLLM/feature-enabled b128x64 instances stay on the C++ path.
+                set(_bp_asm_traits_pat
+                    "Lb0ELi64ENS_26TileFmhaBatchPrefillTraitsILb1ELb1ELb0ELb0ELb0ELNS_22BlockAttentionBiasEnumE0ELb0ELb0ELb0ELNS_28BlockAttentionQuantScaleEnumE0ELi(n1|[0-9]+)ELb0ELb0ELi64ELNS_37BlockAttentionKVCacheMemoryLayoutEnumE[01]ELNS_36BlockAttentionKVCacheLookupTableEnumE0E")
+                if(name MATCHES "36BlockFmhaBatchPrefillPipelineProblemIDF16bDF16bDF16b" AND
+                   name MATCHES "DF16bNS_13TileFmhaShapeI" AND
+                   name MATCHES "${_bp_asm_traits_pat}")
+                    if(name MATCHES "6kentry(INS_8gfx125_tE|I)Li2EN" AND
+                       name MATCHES "sequenceIJLi256ELi64ELi32ELi64ELi32ELi64EEE")
+                        set(is_bp_m256n64_asm TRUE)
+                        set(vgpr_limit 512)
+                        math(EXPR num_bp_m256n64_asm_kernels "${num_bp_m256n64_asm_kernels} + 1")
+                        list(APPEND bp_m256n64_asm_names "${name}")
+                    elseif(name MATCHES "6kentry(INS_8gfx125_tE|I)Li4EN" AND
+                           name MATCHES "sequenceIJLi128ELi64ELi32ELi64ELi32ELi64EEE")
+                        set(is_bp_m128n64_asm TRUE)
+                        set(vgpr_limit 256)
+                        math(EXPR num_bp_m128n64_asm_kernels "${num_bp_m128n64_asm_kernels} + 1")
+                        list(APPEND bp_m128n64_asm_names "${name}")
+                    endif()
+                endif()
             endif()
             set(pending_lds -1)
-        elseif(is_sched AND
+        elseif((is_sched OR is_bp_m256n64_asm OR is_bp_m128n64_asm) AND
                line MATCHES "^[ ]+\\.(private_segment_fixed_size|vgpr_spill_count):[ ]+([0-9]+)")
             if(NOT CMAKE_MATCH_2 EQUAL 0)
                 list(APPEND failures "${CMAKE_MATCH_1} = ${CMAKE_MATCH_2} in ${name}")
             endif()
-        elseif((is_m128n256_asm OR is_m128n128_asm) AND
+        elseif((is_m128n256_asm OR is_m128n128_asm OR is_bp_m256n64_asm OR is_bp_m128n64_asm) AND
                line MATCHES "^[ ]+\\.(sgpr_spill_count):[ ]+([0-9]+)")
             if(NOT CMAKE_MATCH_2 EQUAL 0)
                 list(APPEND failures "${CMAKE_MATCH_1} = ${CMAKE_MATCH_2} in ${name}")
             endif()
-        elseif(is_sched AND line MATCHES "^[ ]+\\.vgpr_count:[ ]+([0-9]+)")
+        elseif((is_sched OR is_bp_m256n64_asm OR is_bp_m128n64_asm) AND
+               line MATCHES "^[ ]+\\.vgpr_count:[ ]+([0-9]+)")
             if(CMAKE_MATCH_1 GREATER vgpr_limit)
                 list(APPEND failures
                      ".vgpr_count = ${CMAKE_MATCH_1} > ${vgpr_limit} in ${name}")
             elseif(is_m128n256_asm AND CMAKE_MATCH_1 LESS 1020)
                 list(APPEND failures
                      ".vgpr_count = ${CMAKE_MATCH_1} < 1020 (cold 1024-VGPR reservation failed) in ${name}")
-            elseif(is_m128n128_asm AND CMAKE_MATCH_1 LESS 508)
+            elseif((is_m128n128_asm OR is_bp_m256n64_asm) AND CMAKE_MATCH_1 LESS 508)
                 list(APPEND failures
                      ".vgpr_count = ${CMAKE_MATCH_1} < 508 (cold 512-VGPR reservation failed) in ${name}")
             endif()
@@ -428,6 +468,41 @@ foreach(co ${code_objects})
             CHECK_HIGH_VGPR_LEAKS
             OUT_FAILURES failures)
     endforeach()
+
+    # Build-time ISA safety gate for Batch Prefill D64 M256xN64 occ=2 hybrid inline-ASM kernels
+    # (default strict online-softmax / nolm, guarded-max, and Q-prescaled variants, unsplit & split).
+    foreach(asm_kname ${bp_m256n64_asm_names})
+        check_gfx1250_asm_kernel_isa(
+            CODE_OBJECT "${co}"
+            KERNEL_NAME "${asm_kname}"
+            LABEL "BP-M256xN64"
+            SENTINEL_SGPR "s58"
+            PRE_ENTRY_ALLOW_INSNS 2
+            REQUIRE_TDM_LOAD
+            REQUIRE_TDM_STORE
+            REQUIRE_ORDERED_LDS_FLUSH
+            REQUIRE_ENTRY_WSM0
+            REQUIRE_EXIT_MSB_RESET
+            CHECK_DTYPE
+            CHECK_HIGH_VGPR_LEAKS
+            OUT_FAILURES failures)
+    endforeach()
+
+    # Build-time ISA safety gate for Batch Prefill D64 M128xN64 occ=4 Bank-0 inline-ASM kernels
+    # (<= 256 VGPRs, zero s_set_vgpr_msb, global_store_b128 epilogue).
+    foreach(asm_kname ${bp_m128n64_asm_names})
+        check_gfx1250_asm_kernel_isa(
+            CODE_OBJECT "${co}"
+            KERNEL_NAME "${asm_kname}"
+            LABEL "BP-M128xN64"
+            SENTINEL_SGPR "s58"
+            PRE_ENTRY_ALLOW_INSNS 0
+            REQUIRE_TDM_LOAD
+            REQUIRE_ENTRY_WSM0
+            CHECK_DTYPE
+            CHECK_HIGH_VGPR_LEAKS
+            OUT_FAILURES failures)
+    endforeach()
 endforeach()
 
 file(REMOVE_RECURSE "${WORK_DIR}")
@@ -450,13 +525,26 @@ if(num_m128n128_asm_kernels LESS EXPECTED_MIN_M128N128_ASM_KERNELS)
         "expected at least ${EXPECTED_MIN_M128N128_ASM_KERNELS} D128 M128xN128 occ=2 ASM "
         "BlockFmhaPipelineQRKSVSTdmAsm kernels in ${TEST_BINARY}, found ${num_m128n128_asm_kernels}")
 endif()
+if(num_bp_m256n64_asm_kernels LESS EXPECTED_MIN_BP_M256N64_ASM_KERNELS)
+    _fail_resource_check(
+        "expected at least ${EXPECTED_MIN_BP_M256N64_ASM_KERNELS} D64 M256xN64 occ=2 ASM "
+        "BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile kernels in ${TEST_BINARY}, "
+        "found ${num_bp_m256n64_asm_kernels}")
+endif()
+if(num_bp_m128n64_asm_kernels LESS EXPECTED_MIN_BP_M128N64_ASM_KERNELS)
+    _fail_resource_check(
+        "expected at least ${EXPECTED_MIN_BP_M128N64_ASM_KERNELS} D64 M128xN64 occ=4 ASM "
+        "BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedPageTile kernels in ${TEST_BINARY}, "
+        "found ${num_bp_m128n64_asm_kernels}")
+endif()
 if(failures)
     string(REPLACE ";" "\n" failures "${failures}")
     _fail_resource_check("qr_tdm_sched kernels violate resource/spill budget:\n${failures}")
 endif()
 message(STATUS
-    "qr_tdm_sched resources (${bin_name}): ${num_kernels} kernels "
+    "qr_tdm_sched resources (${bin_name}): ${num_kernels} fwd kernels "
     "(o1=${num_o1_kernels} [d128_512=${num_d128_512_kernels}, m128n256_asm=${num_m128n256_asm_kernels}], "
     "o2=${num_o2_kernels} [m128n128_asm=${num_m128n128_asm_kernels}], "
     "o3=${num_o3_kernels}), "
+    "bp_asm=(m256n64=${num_bp_m256n64_asm_kernels}, m128n64=${num_bp_m128n64_asm_kernels}), "
     "no scratch, no VGPR spills, within occupancy VGPR limits")

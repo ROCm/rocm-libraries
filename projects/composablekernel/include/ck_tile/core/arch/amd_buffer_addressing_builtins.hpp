@@ -2980,9 +2980,37 @@ __device__ void amd_async_global_load_to_lds(CK_TILE_LDS_ADDR T* smem_ptr,
 
 // Keep s_wait_xcnt in the same asm as the stores so the compiler cannot reuse their address
 // operands before the wait. Eight per burst is a batching choice, not a hardware limit: an active
-// D128 wave issues two bursts (16 address operands per asm instead of 32); 4 and 16 were not
-// measured. No bounds check; the caller waits on DScnt before, and calls
+// D128 wave issues two bursts (16 address operands per asm instead of 32), while an active D64
+// M64 wave issues one 4-store burst. No bounds check; the caller waits on DScnt before, and calls
 // amd_async_global_store_from_lds_wait() before the LDS is reused or released.
+CK_TILE_DEVICE void amd_async_global_store_from_lds_b128_x4(const void* global_base,
+                                                            const uint32_t (&global_offset)[4],
+                                                            const uint32_t (&lds_addr)[4])
+{
+#if defined(__gfx125__)
+    asm volatile("global_store_async_from_lds_b128 %0, %4, %8\n\t"
+                 "global_store_async_from_lds_b128 %1, %5, %8\n\t"
+                 "global_store_async_from_lds_b128 %2, %6, %8\n\t"
+                 "global_store_async_from_lds_b128 %3, %7, %8\n\t"
+                 "s_wait_xcnt 0x0"
+                 :
+                 : "v"(global_offset[0]),
+                   "v"(global_offset[1]),
+                   "v"(global_offset[2]),
+                   "v"(global_offset[3]),
+                   "v"(lds_addr[0]),
+                   "v"(lds_addr[1]),
+                   "v"(lds_addr[2]),
+                   "v"(lds_addr[3]),
+                   "s"(global_base)
+                 : "memory");
+#else
+    ignore = global_base;
+    ignore = global_offset;
+    ignore = lds_addr;
+#endif
+}
+
 CK_TILE_DEVICE void amd_async_global_store_from_lds_b128_x8(const void* global_base,
                                                             const uint32_t (&global_offset)[8],
                                                             const uint32_t (&lds_addr)[8])

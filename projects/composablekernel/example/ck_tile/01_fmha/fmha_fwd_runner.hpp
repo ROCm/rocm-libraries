@@ -30,6 +30,10 @@
 #error "we should enable fmha_fwd_splitkv() api in order to cooperate with fmha_fwd_appendkv()"
 #endif
 
+#ifndef CK_TILE_FMHA_FWD_API
+#define CK_TILE_FMHA_FWD_API 1
+#endif
+
 #if __clang_major__ >= 23
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wlifetime-safety-invalidation"
@@ -1020,8 +1024,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
     }
 #endif
 
+#if CK_TILE_FMHA_FWD_API
     const ck_tile::index_t block_scale_size_kv_ =
         fmha_fwd_block_scale_size_kv(data_type, hdim_q, hdim_v);
+#else
+    const ck_tile::index_t block_scale_size_kv_ = 128;
+#endif
 
     const auto seqstart_q_host              = to_seqstarts(seqlen_qs);
     const auto seqstart_k_host              = to_seqstarts(seqlen_ks);
@@ -1264,8 +1272,15 @@ fwd_result fmha_fwd_run(mode_enum mode,
     // that holds a whole K/V tile. gfx1100 is the exception -- it has a bn0=32
     // split-KV tile and the pipeline merges a tile straddling one page, so it
     // serves the 16-row pages vLLM allocates.
-    const bool need_aligned_page = (CK_TILE_FMHA_FWD_APPENDKV_API || CK_TILE_FMHA_FWD_SPLITKV_API ||
-                                    CK_TILE_FMHA_FWD_PAGEDKV_API);
+    const bool routed_to_batch_prefill =
+        CK_TILE_FMHA_FWD_BATCH_PREFILL_API && (1 == num_splits) && !force_split && !kv_vectorized &&
+        (0 < page_block_size) && (mode == mode_enum::group) && !need_append_kvcache &&
+        !use_cache_batch_idx && !has_group_padding && is_v_rowmajor &&
+        (qscale.type == quant_scale_enum::no_scale || qscale.type == quant_scale_enum::pertensor ||
+         qscale.type == quant_scale_enum::kv_blockscale);
+    const bool need_aligned_page =
+        !routed_to_batch_prefill && (CK_TILE_FMHA_FWD_APPENDKV_API ||
+                                     CK_TILE_FMHA_FWD_SPLITKV_API || CK_TILE_FMHA_FWD_PAGEDKV_API);
     const bool requires_splitkv_page_support =
         CK_TILE_FMHA_FWD_SPLITKV_API && 0 < page_block_size && page_block_size % 128 != 0 &&
         !(0 < seqlen_knew) && !(0 < rotary_dim) &&
@@ -1279,8 +1294,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
                   << " are currently supported" << std::endl;
         return fwd_result::invalid_args;
     }
+    if(qscale.type == quant_scale_enum::kv_blockscale && page_block_size <= 0)
+    {
+        std::cerr << "kv_blockscale requires paged-kvcache (page_block_size > 0)" << std::endl;
+        return fwd_result::invalid_args;
+    }
 #if CK_TILE_FMHA_FWD_SPLITKV_API || CK_TILE_FMHA_FWD_PAGEDKV_API
-    if(0 < p_drop && (1 < num_splits || use_kvcache))
+    if(!routed_to_batch_prefill && 0 < p_drop && (1 < num_splits || use_kvcache))
         ignore_dropout();
 #endif
 
@@ -2520,9 +2540,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
             else if constexpr(std::is_same_v<fmha_batch_prefill_args, std::decay_t<decltype(args)>>)
             {
                 // Fields already set by the outer else block above:
-                //   bias_ptr, lse_ptr, o_ptr, seqlen_k, max_seqlen_q, scale_s,
+                //   bias_ptr, lse_ptr, o_ptr, stride_k/v, nhead_stride_k/v, scale_s,
                 //   logits_soft_cap, stride_bias/o, nhead/batch stride for bias/lse/o,
                 //   window_size_left/right, sink_size, mask_type.
+                // In group mode, fmha_batch_prefill expects per-sequence maxima rather than
+                // batch-summed lengths.
+                args.max_seqlen_q = max_seqlen_q;
+                args.seqlen_k     = max_seqlen_k;
 
                 // scale_p/scale_o: batch_prefill-specific fields absent from fmha_fwd_args.
                 args.scale_p = 1.f;
@@ -2560,28 +2584,37 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // group mode required: seqstart_q is prefix-sum of per-batch seqlen_q
                 args.seqstart_q_ptr = seqstart_q_buf.GetDeviceBuffer();
 
-                // batch_prefill LINEAR_LAYOUT strides for runner's K layout
-                // [max_num_page_blocks, nhead_k, page_block_size, hdim]:
-                //   stride_k       = hdim_q           (token stride within one head's page slice)
-                //   nhead_stride_k = page_block_size * hdim_q  (head stride)
-                //   batch_stride_k = nhead_k * page_block_size * hdim_q  (page stride, already set)
-                args.stride_k       = hdim_q;
-                args.nhead_stride_k = page_block_size * hdim_q;
-                // V is row-major, same layout convention
-                args.stride_v       = hdim_v;
-                args.nhead_stride_v = page_block_size * hdim_v;
-
-                // descale: not used for fp16/bf16
-                args.q_descale_ptr                  = nullptr;
-                args.k_descale_ptr                  = nullptr;
-                args.v_descale_ptr                  = nullptr;
-                args.nblock_stride_kv_block_descale = 0;
-                args.nhead_stride_kv_block_descale  = 0;
+                if(qscale.type == quant_scale_enum::pertensor)
+                {
+                    args.q_descale_ptr                  = q_descale_buf.GetDeviceBuffer();
+                    args.k_descale_ptr                  = k_descale_buf.GetDeviceBuffer();
+                    args.v_descale_ptr                  = v_descale_buf.GetDeviceBuffer();
+                    args.nblock_stride_kv_block_descale = 0;
+                    args.nhead_stride_kv_block_descale  = 0;
+                }
+                else if(qscale.type == quant_scale_enum::kv_blockscale)
+                {
+                    args.q_descale_ptr                  = q_descale_buf.GetDeviceBuffer();
+                    args.k_descale_ptr                  = k_descale_buf.GetDeviceBuffer();
+                    args.v_descale_ptr                  = v_descale_buf.GetDeviceBuffer();
+                    args.nblock_stride_kv_block_descale = nhead_k;
+                    args.nhead_stride_kv_block_descale  = 1;
+                }
+                else
+                {
+                    args.q_descale_ptr                  = nullptr;
+                    args.k_descale_ptr                  = nullptr;
+                    args.v_descale_ptr                  = nullptr;
+                    args.nblock_stride_kv_block_descale = 0;
+                    args.nhead_stride_kv_block_descale  = 0;
+                }
             }
         }
     };
 
     auto run_appendkv = [&]([[maybe_unused]] const ck_tile::stream_config& sc) {
+        if(need_append_kvcache && qscale.type != quant_scale_enum::no_scale)
+            return -1.0f;
 #if CK_TILE_FMHA_FWD_APPENDKV_API
         if(need_append_kvcache)
         {
@@ -2606,7 +2639,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
     auto run_fwd = [&](const ck_tile::stream_config& sc) {
 #if CK_TILE_FMHA_FWD_BATCH_PREFILL_API
         // batch_prefill: group mode + paged KV, tested against the same CPU reference
-        if(1 == num_splits && use_kvcache && mode == mode_enum::group && !force_split)
+        if(routed_to_batch_prefill)
         {
             fmha_batch_prefill_traits bp_traits;
             init_traits(bp_traits);
@@ -2614,13 +2647,17 @@ fwd_result fmha_fwd_run(mode_enum mode,
             fmha_batch_prefill_args bp_args;
             init_args(bp_args);
 
-            const float ave_time = fmha_batch_prefill(bp_traits, bp_args, sc);
-            if(ave_time >= 0.0f)
-                return ave_time;
+            const float bp_ave_time = fmha_batch_prefill(bp_traits, bp_args, sc);
+            if(bp_ave_time >= 0.0f)
+                return bp_ave_time;
+            if(!(page_block_size % page_alignment == 0) || 0 < p_drop ||
+               qscale.type != quant_scale_enum::no_scale)
+                return bp_ave_time;
         }
 #endif // CK_TILE_FMHA_FWD_BATCH_PREFILL_API
 #if CK_TILE_FMHA_FWD_PAGEDKV_API
-        if(1 == num_splits && use_kvcache && !force_split && !requires_splitkv_page_support)
+        if(1 == num_splits && use_kvcache && !force_split && !requires_splitkv_page_support &&
+           qscale.type == quant_scale_enum::no_scale)
         {
             fmha_fwd_pagedkv_traits fmha_pagedkv_traits;
             init_traits(fmha_pagedkv_traits);
@@ -2650,6 +2687,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
             return fmha_fwd_splitkv(fmha_splitkv_traits, fmha_splitkv_args, sc);
         }
 #endif // CK_TILE_FMHA_FWD_SPLITKV_API
+        if(1 < num_splits || use_kvcache || force_split)
+            return -1.0f;
+#if CK_TILE_FMHA_FWD_API
         fmha_fwd_traits fmha_traits;
         init_traits(fmha_traits);
 
@@ -2657,6 +2697,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
         init_args(fmha_args);
 
         return fmha_fwd(fmha_traits, fmha_args, sc);
+#else
+        (void)sc;
+        return -1.0f;
+#endif
     };
 
     // all-one bytes are a NaN in bf16, fp16 and fp32
@@ -2697,7 +2741,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
     }
 
     float fwd_ave_time = -1.0f;
-#if CK_TILE_FMHA_ENABLE_HEAD_GROUPING
+#if CK_TILE_FMHA_ENABLE_HEAD_GROUPING && CK_TILE_FMHA_FWD_API
     const bool allow_head_grouping = !i_perm && !use_kvcache && (num_splits <= 1) && !force_split &&
                                      !need_append_kvcache &&
                                      (mode == mode_enum::batch || mode == mode_enum::group);

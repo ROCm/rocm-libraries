@@ -413,6 +413,27 @@ struct fmha_batch_prefill_args
 
     ck_tile::index_t nblock_stride_kv_block_descale = 0;
     ck_tile::index_t nhead_stride_kv_block_descale  = 0;
+
+    ck_tile::index_t num_splits           = 1;
+    void* o_acc_ptr                       = nullptr;
+    void* lse_acc_ptr                     = nullptr;
+    ck_tile::index_t stride_o_acc         = 0;
+    ck_tile::index_t nhead_stride_o_acc   = 0;
+    ck_tile::index_t split_stride_o_acc   = 0;
+    ck_tile::index_t nhead_stride_lse_acc = 0;
+    ck_tile::index_t split_stride_lse_acc = 0;
+    std::size_t o_acc_bytes               = 0;
+    // Opt-in toggle (default false): when true, caller guarantees Q is already pre-scaled by
+    // (scale_s * log2(e)) in BF16/FP16 before launch. On gfx1250 D64 BF16 M256xN64 ASM this
+    // routes to the Dual-Loop Spike-Safe Zero-FMA qpre kernel (with LazyMax guard -> v_pk_add
+    // exact fallback). Rejected when combined with logits_soft_cap, bias, sink, or descales.
+    bool q_prescaled                      = false;
+    // Opt-in toggle (default false): when true on gfx1250 D64 BF16 M256xN64 ASM, routes to the
+    // LazyMax-Exact guarded-max kernel (L_tile <= 4096 + Cold Exact Handler). By default (both
+    // q_prescaled and guarded_max false), gfx1250 D64 BF16 M256xN64 ASM uses the 100% strict
+    // textbook online-softmax kernel (run_d64_m256n64_occ2_nolm_mainloop). Mutually exclusive
+    // with q_prescaled.
+    bool guarded_max                      = false;
 };
 
 struct fmha_fwd_traits

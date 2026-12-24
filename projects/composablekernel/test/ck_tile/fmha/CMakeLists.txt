@@ -576,7 +576,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         endforeach()
     endforeach()
 
-    if(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
+    if(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS OR "gfx1250" IN_LIST FMHA_QR_TDM_SCHED_GPU_TARGETS)
         get_filename_component(_hip_llvm_bin_dir "${CMAKE_HIP_COMPILER}" DIRECTORY)
         get_filename_component(_cxx_llvm_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
         set(_llvm_tool_hints
@@ -598,6 +598,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         if(NOT CK_LLVM_READELF)
             find_program(CK_LLVM_READELF llvm-readelf REQUIRED)
         endif()
+    endif()
+
+    if(FMHA_QR_TDM_SCHED_RESOURCE_TARGETS)
         foreach(_sched_target _sched_min_per_arch _sched_min_d128_512_per_arch
                 _sched_min_m128n256_asm_per_arch _sched_min_m128n128_asm_per_arch IN ZIP_LISTS
                 FMHA_QR_TDM_SCHED_RESOURCE_TARGETS
@@ -649,6 +652,408 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             set_tests_properties(${_sched_check} PROPERTIES
                 LABELS "${_sched_stage_label};${TEST_NAME};CK_TILE_FMHA_TESTS")
         endforeach()
+    endif()
+
+    # Batch prefill with a physical page size independent of the N128 tile. One kernel per
+    # binary, compiled with the scheduled-TDM FMHA flags, so that each tested code object is the
+    # one a single-instance build produces: with several of these kernels in one translation
+    # unit the compiler emitted different code for some of them, and the P16 residency limit
+    # these tests guard is an empirical property of the generated code.
+    # add_page_tile_gtest(<name> [definitions...]) adds the binary
+    # test_ck_tile_fmha_batch_prefill_page_tile_<name>. <name> starts with
+    # p<page>_d<head dim>_<dense|causal>, which select the instance together with the further
+    # CK_TILE_FMHA_PAGE_TILE_TEST_* definitions.
+    if(DEFINED CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS)
+        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL
+            ${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS})
+    elseif(DEFINED CMAKE_HIP_COMPILER_VERSION AND NOT CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)
+        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL 1)
+    else()
+        set(CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL 0)
+    endif()
+
+    if("gfx1250" IN_LIST FMHA_QR_TDM_SCHED_GPU_TARGETS)
+    # Keep an orthogonal set of page-tile binaries in SMOKE_TEST (for PR CI
+    # `ctest -R test_ck_tile_fmha -L SMOKE_TEST` and `ninja smoke`) while registering the
+    # remaining cross-product combinations under REGRESSION_TESTS. Every binary still joins
+    # `${TEST_NAME}` via add_qr_tdm_sched_gtest() so the unanchored `-R test_ck_tile_fmha`
+    # regex never encounters an unbuilt executable (#17257).
+    set(FMHA_BATCH_PREFILL_SMOKE_PAGE_TILES
+        p16_d64_causal
+        p64_d64_causal
+        p128_d64_dense
+        p128_d128_causal
+        p64_d64_causal_m64
+        p16_d64_causal_vec
+        p64_d64_causal_vec
+        p128_d128_dense_vec
+        p64_d64_causal_vec_m64
+        p64_d128_causal_vec_m64
+        p64_d64_causal_fp16
+        p128_d128_causal_fp16
+        p64_d64_causal_fp8
+        p64_d64_causal_vec_fp8
+        p64_d64_causal_vec_fp8_m64
+        p64_d64_causal_vec_split
+        p64_d128_dense_vec_split_m64
+        p64_d128_causal_vec_split_tail
+        p128_d128_causal_lse
+        p64_d128_causal_sink
+        p64_d64_causal_softcap
+        p64_d128_causal_softcap
+        p128_d64_causal_softcap_vec
+        p16_d64_causal_alibi
+        p64_d128_causal_alibi
+        p64_d128_causal_alibi_vec
+        p128_d128_causal_bias
+        p64_d64_causal_sglang
+        p16_d128_causal_sglang
+        p256_d64_causal_vec)
+
+    function(add_page_tile_gtest name)
+        string(REGEX MATCH "^p([0-9]+)_d([0-9]+)_(dense|causal)(_|$)" fields "${name}")
+        set(page ${CMAKE_MATCH_1})
+        set(head_dim ${CMAKE_MATCH_2})
+        string(COMPARE EQUAL "${CMAKE_MATCH_3}" causal causal)
+        if(NOT fields)
+            message(FATAL_ERROR
+                "add_page_tile_gtest: ${name} does not start with p<page>_d<head dim>_<dense|causal>")
+        endif()
+        set(target test_ck_tile_fmha_batch_prefill_page_tile_${name})
+        if(NOT "${name}" IN_LIST FMHA_BATCH_PREFILL_SMOKE_PAGE_TILES)
+            list(APPEND REGRESSION_TESTS ${target})
+        endif()
+        add_qr_tdm_sched_gtest(${target} test_batch_prefill_page_tile.cpp)
+        if(TARGET ${target})
+            set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES gfx1250)
+            target_compile_definitions(${target} PRIVATE
+                CK_TILE_FMHA_PAGE_TILE_TEST_PAGE=${page}
+                CK_TILE_FMHA_PAGE_TILE_TEST_HEAD_DIM=${head_dim}
+                CK_TILE_FMHA_PAGE_TILE_TEST_CAUSAL=${causal}
+                CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
+                CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL}
+                ${ARGN})
+            # fmha_reference.hpp compares floats exactly by design.
+            target_compile_options(${target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                -fgpu-flush-denormals-to-zero)
+        endif()
+        set(FMHA_QR_TDM_SCHED_TEST_TARGETS ${FMHA_QR_TDM_SCHED_TEST_TARGETS} PARENT_SCOPE)
+    endfunction()
+
+    foreach(page IN ITEMS 16 64 128 256 1024)
+        foreach(head_dim IN ITEMS 64 128)
+            foreach(mask IN ITEMS dense causal)
+                add_page_tile_gtest(p${page}_d${head_dim}_${mask})
+            endforeach()
+        endforeach()
+    endforeach()
+
+    # FP16: P16, P64 and P128 (the three page-writer paths) at both head dimensions and masks.
+    foreach(page IN ITEMS 16 64 128)
+        foreach(head_dim IN ITEMS 64 128)
+            foreach(mask IN ITEMS dense causal)
+                add_page_tile_gtest(p${page}_d${head_dim}_${mask}_fp16
+                    CK_TILE_FMHA_PAGE_TILE_TEST_FP16=1)
+            endforeach()
+        endforeach()
+    endforeach()
+
+    # LSE output: P128 at both head dimensions and masks (the LSE store does not depend on the
+    # page size).
+    foreach(head_dim IN ITEMS 64 128)
+        foreach(mask IN ITEMS dense causal)
+            add_page_tile_gtest(p128_d${head_dim}_${mask}_lse CK_TILE_FMHA_PAGE_TILE_TEST_LSE=1)
+        endforeach()
+    endforeach()
+
+    # Sink instance (sink tokens and per-head sink logits): the page-id lookups follow the jump from
+    # the sink tiles to the window, so every page writer path is covered at both head dimensions.
+    foreach(page IN ITEMS 16 64 128 1024)
+        foreach(head_dim IN ITEMS 64 128)
+            add_page_tile_gtest(p${page}_d${head_dim}_causal_sink
+                CK_TILE_FMHA_PAGE_TILE_TEST_SINK=1)
+        endforeach()
+    endforeach()
+
+    # Tanh logits soft cap: every page-id lookup at both head dimensions (causal), and P128 dense.
+    foreach(variant IN ITEMS p16_d64_causal p16_d128_causal p64_d64_causal p64_d128_causal
+                             p128_d64_causal p128_d128_causal p128_d64_dense p128_d128_dense)
+        add_page_tile_gtest(${variant}_softcap CK_TILE_FMHA_PAGE_TILE_TEST_SOFTCAP=1)
+    endforeach()
+
+    # Elementwise bias (1) and ALiBi (2): both head dimensions on every page-id lookup, P128 dense,
+    # and P128/D128 with the sink instance (bias seeds the row max with the sink logit).
+    foreach(bias_kind IN ITEMS 1 2)
+        if(bias_kind EQUAL 1)
+            set(bias_name bias)
+        else()
+            set(bias_name alibi)
+        endif()
+        foreach(variant IN ITEMS p16_d64_causal p16_d128_causal p64_d128_causal p128_d64_causal
+                                 p128_d128_causal p128_d128_dense p128_d128_causal_sink)
+            if(variant MATCHES "_sink$")
+                set(sink 1)
+            else()
+                set(sink 0)
+            endif()
+            add_page_tile_gtest(${variant}_${bias_name}
+                CK_TILE_FMHA_PAGE_TILE_TEST_SINK=${sink}
+                CK_TILE_FMHA_PAGE_TILE_TEST_BIAS=${bias_kind})
+        endforeach()
+    endforeach()
+
+    # Vectorized KV cache layout (K [page][head][D/8][P][8], V [page][head][P/8][D][8]).
+    foreach(page IN ITEMS 16 64 128 256 1024)
+        foreach(head_dim IN ITEMS 64 128)
+            foreach(mask IN ITEMS dense causal)
+                add_page_tile_gtest(p${page}_d${head_dim}_${mask}_vec
+                    CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1)
+            endforeach()
+        endforeach()
+    endforeach()
+    # Vectorized layout with the other features: one tuple each (name: extra definitions).
+    foreach(variant IN ITEMS
+            "p16_d64_causal_sink_vec:CK_TILE_FMHA_PAGE_TILE_TEST_SINK=1"
+            "p128_d128_causal_sink_vec:CK_TILE_FMHA_PAGE_TILE_TEST_SINK=1"
+            "p128_d128_causal_bias_vec:CK_TILE_FMHA_PAGE_TILE_TEST_BIAS=1"
+            "p16_d128_causal_bias_vec:CK_TILE_FMHA_PAGE_TILE_TEST_BIAS=1"
+            "p64_d128_causal_alibi_vec:CK_TILE_FMHA_PAGE_TILE_TEST_BIAS=2"
+            "p128_d64_causal_softcap_vec:CK_TILE_FMHA_PAGE_TILE_TEST_SOFTCAP=1"
+            "p128_d128_dense_lse_vec:CK_TILE_FMHA_PAGE_TILE_TEST_LSE=1"
+            "p16_d128_causal_sglang_vec:CK_TILE_FMHA_PAGE_TILE_TEST_SGLANG=1"
+            "p64_d64_causal_sglang_vec:CK_TILE_FMHA_PAGE_TILE_TEST_SGLANG=1")
+        string(REPLACE ":" ";" parts "${variant}")
+        list(GET parts 0 name)
+        list(GET parts 1 extra)
+        add_page_tile_gtest(${name} CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1 ${extra})
+    endforeach()
+
+    # FP16 + VECTORIZED_LAYOUT coverage across P16/P64/P128, D64/D128, dense and causal.
+    foreach(variant IN ITEMS
+            p16_d64_causal_vec_fp16
+            p64_d64_dense_vec_fp16
+            p64_d64_causal_vec_fp16
+            p128_d64_causal_vec_fp16
+            p64_d128_causal_vec_fp16
+            p128_d128_dense_vec_fp16)
+        add_page_tile_gtest(${variant}
+            CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_FP16=1)
+    endforeach()
+
+    # M64 small-grid tiles (vectorized KV D64/D128 and linear KV D64, P64/P128; D64 with K64 PV
+    # stages): the configurations the generated dispatch selects on small grids.
+    foreach(page IN ITEMS 64 128)
+        foreach(head_dim IN ITEMS 64 128)
+            foreach(mask IN ITEMS dense causal)
+                add_page_tile_gtest(p${page}_d${head_dim}_${mask}_vec_m64
+                    CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1
+                    CK_TILE_FMHA_PAGE_TILE_TEST_M64=1)
+            endforeach()
+        endforeach()
+        foreach(mask IN ITEMS dense causal)
+            add_page_tile_gtest(p${page}_d64_${mask}_m64
+                CK_TILE_FMHA_PAGE_TILE_TEST_M64=1)
+        endforeach()
+    endforeach()
+
+    # KV split (the kernel with KvSplits 2 and the merge, launched as the generated instances
+    # launch them): the generated split instances, M64 tiles unmasked at P64/P128 x D64/D128,
+    # M128 tiles dense and causal at P128 D64, P64 D64 and P64 D128, and the query tail (M64
+    # tiles after M128 ones) dense and causal at P64 D128.
+    foreach(variant IN ITEMS
+            p64_d64_dense_vec_split_m64 p128_d64_dense_vec_split_m64
+            p64_d128_dense_vec_split_m64 p128_d128_dense_vec_split_m64
+            p128_d64_dense_vec_split p128_d64_causal_vec_split
+            p64_d64_dense_vec_split p64_d64_causal_vec_split
+            p64_d128_dense_vec_split p64_d128_causal_vec_split
+            p64_d128_dense_vec_split_tail p64_d128_causal_vec_split_tail)
+        if(variant MATCHES "_(m64|tail)$")
+            set(m64 1)
+        else()
+            set(m64 0)
+        endif()
+        if(variant MATCHES "_tail$")
+            set(tail 1)
+        else()
+            set(tail 0)
+        endif()
+        add_page_tile_gtest(${variant}
+            CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_M64=${m64}
+            CK_TILE_FMHA_PAGE_TILE_TEST_KV_SPLITS=2
+            CK_TILE_FMHA_PAGE_TILE_TEST_QUERY_TAIL=${tail})
+    endforeach()
+
+    # SGLang 1D page list: the three page-id lookups (P16 fragments, two ids per tile for P64,
+    # one id per tile) at both head dimensions, causal only (the lookup does not depend on the
+    # mask).
+    foreach(page IN ITEMS 16 64 128)
+        foreach(head_dim IN ITEMS 64 128)
+            add_page_tile_gtest(p${page}_d${head_dim}_causal_sglang
+                CK_TILE_FMHA_PAGE_TILE_TEST_SGLANG=1)
+        endforeach()
+    endforeach()
+
+    # FP8 page tile (fp8bf16, per-tensor descales): linear and vectorized (x = 16) pools, P64 D64,
+    # M128 and the M64 small-grid tile, dense and causal.
+    foreach(mask IN ITEMS dense causal)
+        add_page_tile_gtest(p64_d64_${mask}_fp8
+            CK_TILE_FMHA_PAGE_TILE_TEST_FP8=1)
+        add_page_tile_gtest(p64_d64_${mask}_fp8_m64
+            CK_TILE_FMHA_PAGE_TILE_TEST_FP8=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_M64=1)
+        add_page_tile_gtest(p64_d64_${mask}_vec_fp8
+            CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_FP8=1)
+        add_page_tile_gtest(p64_d64_${mask}_vec_fp8_m64
+            CK_TILE_FMHA_PAGE_TILE_TEST_VECTORIZED=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_FP8=1
+            CK_TILE_FMHA_PAGE_TILE_TEST_M64=1)
+    endforeach()
+
+    # FP8 page tile (fp8bf16): the policy's operand pairing and split softmax on the window's LDS
+    # tiles (M128, and M64 with CK_TILE_FMHA_FP8_OPERAND_LAYOUT_TEST_M64), and the native FP8
+    # conversions and WMMA on subnormals, with the page-tile gtests' flags.
+    foreach(name IN ITEMS operand_layout operand_layout_m64 native_controls)
+        set(target test_ck_tile_fmha_batch_prefill_fp8_${name})
+        string(REGEX REPLACE "_m64$" "" source ${name})
+        add_qr_tdm_sched_gtest(${target} test_batch_prefill_fp8_${source}.cpp)
+        if(TARGET ${target})
+            set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES gfx1250)
+            target_compile_options(${target} PRIVATE -Wno-float-equal
+                "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+                -fgpu-flush-denormals-to-zero)
+            target_compile_definitions(${target} PRIVATE
+                CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
+                CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL})
+            if(name MATCHES "_m64$")
+                target_compile_definitions(${target} PRIVATE
+                    CK_TILE_FMHA_FP8_OPERAND_LAYOUT_TEST_M64=1)
+            endif()
+        endif()
+    endforeach()
+
+    # Compile and link generated fmha_batch_prefill_api.cpp + representative generated .cpp TUs
+    # (including standalone 8-wave D64 M256xN128, M128/M64, FP16 linear, BF16 linear/vectorized,
+    # and FP8 linear/vectorized instances) with production per-source flags.
+    set(bp_api_example ${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha)
+    file(GLOB_RECURSE bp_api_codegen_scripts CONFIGURE_DEPENDS ${bp_api_example}/codegen/*.py)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${bp_api_example}/generate.py ${bp_api_codegen_scripts})
+    include(${bp_api_example}/cmake/fmha_fwd_source_flags.cmake)
+    set(BP_API_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/bp_api_gen)
+    file(MAKE_DIRECTORY ${BP_API_GEN_DIR})
+    string(JOIN "|" BP_API_GEN_FILTER
+        "*_ps64_*_nlogits_nbias_*mask_nlse_ndropout_*_nsink_*_vllm"
+        "*_d64_bf16_group_ps16_*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm"
+        "*_d64_bf16_group_ps128_*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_*_vllm"
+        "*_d64_bf16_group_ps64_b128*_nlogits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_sglang"
+        "*_d64_bf16_group_ps64_b128*_nlogits_alibi_mask_nlse_ndropout_nqscale_nsink_linear_vllm"
+        "*_d64_bf16_group_ps64_b128*_logits_nbias_mask_nlse_ndropout_nqscale_nsink_linear_vllm"
+        "*_d64_bf16_group_ps64_b128*_nlogits_nbias_mask_nlse_ndropout_nqscale_sink_linear_vllm"
+        "*_d64_bf16_group_ps64_b128*_nlogits_nbias_mask_lse_ndropout_nqscale_nsink_linear_vllm"
+        "*_d128_*_group_ps64_b256*_nlogits_nbias_*mask_lse_ndropout_nqscale_nsink_*_vllm"
+        "*_d128_bf16_group_ps128_b256*_nlogits_nbias_*mask_*lse_ndropout_nqscale_nsink_linear_vllm")
+    set(BP_API_GEN_ARGS
+        ${bp_api_example}/generate.py
+        --targets gfx1250
+        --api batch_prefill
+        --receipt 200
+        --filter "${BP_API_GEN_FILTER}")
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} ${BP_API_GEN_ARGS}
+            --list_blobs ${BP_API_GEN_DIR}/bp_blob_list.txt
+        RESULT_VARIABLE bp_gen_ret)
+    if(bp_gen_ret AND NOT bp_gen_ret EQUAL 0)
+        message(FATAL_ERROR "Failed to list generated batch_prefill blobs for API test")
+    endif()
+    file(STRINGS ${BP_API_GEN_DIR}/bp_blob_list.txt BP_API_GEN_BLOBS)
+    add_custom_command(
+        OUTPUT ${BP_API_GEN_BLOBS}
+        COMMAND ${Python3_EXECUTABLE} ${BP_API_GEN_ARGS} --output_dir ${BP_API_GEN_DIR}
+        DEPENDS ${bp_api_example}/generate.py ${bp_api_codegen_scripts}
+        COMMENT "Generating filtered batch_prefill C++ API and instances for test"
+        VERBATIM)
+    set_source_files_properties(${BP_API_GEN_BLOBS} PROPERTIES LANGUAGE HIP)
+    add_library(test_ck_tile_fmha_batch_prefill_codegen_api_instances OBJECT EXCLUDE_FROM_ALL
+        ${BP_API_GEN_BLOBS})
+    target_include_directories(test_ck_tile_fmha_batch_prefill_codegen_api_instances PRIVATE
+        ${bp_api_example})
+    set_property(TARGET test_ck_tile_fmha_batch_prefill_codegen_api_instances
+        PROPERTY HIP_ARCHITECTURES gfx1250)
+    target_compile_options(test_ck_tile_fmha_batch_prefill_codegen_api_instances PRIVATE
+        -Wno-float-equal -Wno-undefined-func-template
+        -DCK_TILE_FMHA_FWD_FAST_EXP2=1 -fgpu-flush-denormals-to-zero)
+    if(CK_USE_OCP_FP8)
+        target_compile_definitions(test_ck_tile_fmha_batch_prefill_codegen_api_instances PRIVATE
+            CK_TILE_USE_OCP_FP8)
+    endif()
+    ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${BP_API_GEN_BLOBS})
+    add_qr_tdm_sched_gtest(test_ck_tile_fmha_batch_prefill_codegen_api
+        test_batch_prefill_codegen_api.cpp)
+    if(TARGET test_ck_tile_fmha_batch_prefill_codegen_api)
+        set_property(TARGET test_ck_tile_fmha_batch_prefill_codegen_api
+            PROPERTY HIP_ARCHITECTURES gfx1250)
+        target_link_libraries(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
+            test_ck_tile_fmha_batch_prefill_codegen_api_instances)
+        target_include_directories(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
+            ${PROJECT_SOURCE_DIR} ${bp_api_example})
+        target_compile_options(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
+            -Wno-float-equal
+            "SHELL:-mllvm -amdgpu-expert-scheduling-mode"
+            -fgpu-flush-denormals-to-zero)
+        target_compile_definitions(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
+            CK_TILE_FMHA_PAGE_TILE_EXPERT_SCHEDULING=1
+            CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_WMMA_OPERANDS=${CK_TILE_FMHA_PAGE_TILE_COMPILER_GUARDS_VAL}
+            CK_TILE_FMHA_FWD_API=0
+            CK_TILE_FMHA_FWD_SPLITKV_API=0
+            CK_TILE_FMHA_FWD_APPENDKV_API=0
+            CK_TILE_FMHA_FWD_PAGEDKV_API=0
+            CK_TILE_FMHA_FWD_BATCH_PREFILL_API=1)
+        if(CK_USE_OCP_FP8)
+            target_compile_definitions(test_ck_tile_fmha_batch_prefill_codegen_api PRIVATE
+                CK_TILE_USE_OCP_FP8)
+        endif()
+        # Build-time + CTest ISA safety and VGPR/spill resource gate for BP D64 ASM kernels
+        # (M256xN64 occ=2 [nolm, qpre, guarded_max] x {unsplit, split} and M128xN64 occ=4 Bank-0).
+        add_custom_command(TARGET test_ck_tile_fmha_batch_prefill_codegen_api POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DTEST_BINARY=$<TARGET_FILE:test_ck_tile_fmha_batch_prefill_codegen_api>
+                -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
+                -DLLVM_READELF=${CK_LLVM_READELF}
+                -DEXPECTED_MIN_KERNELS=0
+                -DEXPECTED_MIN_BP_M256N64_ASM_KERNELS=24
+                -DEXPECTED_MIN_BP_M128N64_ASM_KERNELS=8
+                -DDELETE_ON_FAILURE=ON
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ck_tile_fmha_batch_prefill_codegen_api_postbuild_resources
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake
+            COMMENT "Checking batch_prefill ASM ISA/VGPR/scratch resources on test_ck_tile_fmha_batch_prefill_codegen_api"
+            VERBATIM)
+        add_test(NAME test_ck_tile_fmha_batch_prefill_codegen_api_resources
+            COMMAND ${CMAKE_COMMAND}
+                -DTEST_BINARY=$<TARGET_FILE:test_ck_tile_fmha_batch_prefill_codegen_api>
+                -DLLVM_OBJDUMP=${CK_LLVM_OBJDUMP}
+                -DLLVM_READELF=${CK_LLVM_READELF}
+                -DEXPECTED_MIN_KERNELS=0
+                -DEXPECTED_MIN_BP_M256N64_ASM_KERNELS=24
+                -DEXPECTED_MIN_BP_M128N64_ASM_KERNELS=8
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_ck_tile_fmha_batch_prefill_codegen_api_resources
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qr_tdm_sched_resources.cmake)
+        set_tests_properties(test_ck_tile_fmha_batch_prefill_codegen_api_resources PROPERTIES
+            LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS")
+    endif()
+
+    add_test(NAME test_ck_tile_fmha_batch_prefill_wmma_guard_isa
+        COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_batch_prefill_wmma_guard_isa.py
+            --compiler=${CMAKE_HIP_COMPILER}
+            --ck-root=${PROJECT_SOURCE_DIR}
+            --ck-build=${PROJECT_BINARY_DIR} -v)
+    set_tests_properties(test_ck_tile_fmha_batch_prefill_wmma_guard_isa PROPERTIES
+        LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS;SMOKE_TEST"
+        TIMEOUT 180)
     endif()
 endif()
 
@@ -720,6 +1125,17 @@ add_test(
 )
 set_tests_properties(test_ck_tile_fmha_bf16_rounding_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+
+# Codegen tests for the per-target batch prefill kernels: gfx9 keeps the async pipeline,
+# gfx125x takes the page-tile kernel, mixed builds guard the gfx9 kernels, and the rendered
+# dispatch only admits what the page-tile kernel supports. Pure Python, no GPU required.
+add_test(
+    NAME test_ck_tile_fmha_batch_prefill_codegen
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_batch_prefill_codegen.py -v
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(test_ck_tile_fmha_batch_prefill_codegen PROPERTIES
+    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS;SMOKE_TEST")
 
 # Codegen and compiled host-dispatch regression tests require no GPU.
 add_test(

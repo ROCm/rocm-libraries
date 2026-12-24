@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_vectorized_v_read.hpp"
 
 namespace ck_tile {
 
@@ -13,6 +14,18 @@ struct FmhaTdmSchedTransposeLoad
     template <index_t IAccess, typename DistributedTensor, typename TileWindow_>
     CK_TILE_DEVICE static void LoadAccess(DistributedTensor& dst_tensor,
                                           const TileWindow_& tile_window)
+    {
+        // Token-contiguous (vectorized KV) V tile: the same registers from a plain b128 load.
+        if constexpr(detail::fmha_tdm_is_token_contiguous_lds<remove_cvref_t<TileWindow_>>())
+            FmhaTdmVecVRead::LoadAccess<IAccess>(dst_tensor, tile_window);
+        else
+            LoadAccessRowMajor<IAccess>(dst_tensor, tile_window);
+    }
+
+    private:
+    template <index_t IAccess, typename DistributedTensor, typename TileWindow_>
+    CK_TILE_DEVICE static void LoadAccessRowMajor(DistributedTensor& dst_tensor,
+                                                  const TileWindow_& tile_window)
     {
         using TileWindow      = remove_cvref_t<TileWindow_>;
         using Base            = typename TileWindow::Base;

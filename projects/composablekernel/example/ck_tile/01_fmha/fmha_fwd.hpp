@@ -607,6 +607,10 @@ struct fmha_batch_prefill_args
     const void* k_ptr;
     const void* v_ptr;
     const void* bias_ptr; // bias or alibi_slope pointer
+    // PERTENSOR (qscale pertensor): device pointers to one fp32 descale each; O is
+    // softmax(scale_s * q_descale * k_descale * Q K^T) * (v_descale * V). The kernels read one
+    // element and cannot check the count. The gfx125 FP8 page tile refuses null pointers at
+    // launch.
     const void* q_descale_ptr;
     const void* k_descale_ptr;
     const void* v_descale_ptr;
@@ -646,6 +650,15 @@ struct fmha_batch_prefill_args
     //   kv_page_indices: block_table [batch, max_blocks_per_seq] (2D)
     //   batch_stride_block_table: row stride for block_table
     //   seqlen_k_ptr: per-batch seqlen_k [batch]
+    // The kernels do not check the table. The gfx125x page tile reads the entry of every page of
+    // the sequence (below seqlen_k) that overlaps a 128-key tile it visits, and uses that page's
+    // K / V: a masked key enters P * V with P = 0, so a non-finite value there makes the row
+    // non-finite. For each query tile (128 rows; 64 for the M64 tiles) it visits the key tiles
+    // from the first to the last key that any row of the tile can attend, the last query tile
+    // counting its rows past the sequence's query length, plus the tiles of the sink tokens.
+    // Every such entry must be a valid page id in [0, num_total_pages), and its page's K / V below
+    // seqlen_k finite. No other entry is read (pages past the sequence, or in key tiles that no
+    // query tile visits).
     int32_t num_total_pages;          // total physical pages in KV cache (SGLang/vLLM)
     ck_tile::index_t page_block_size; // tokens per page (SGLang/vLLM)
     ck_tile::BlockAttentionKVCacheMemoryLayoutEnum
@@ -701,6 +714,45 @@ struct fmha_batch_prefill_args
     // v_descale_ptr: [num_block, num_kv_head] - points to v block descale
     ck_tile::index_t nblock_stride_kv_block_descale = 0; // Stride along num_block dimension
     ck_tile::index_t nhead_stride_kv_block_descale  = 0; // Stride along num_kv_head dimension
+
+    // KV split and workspace contract:
+    // 1. Generated fmha_batch_prefill dispatches num_splits == 1 only (num_splits != 1 returns -1).
+    //    On gfx1250 (num_splits == 1, BF16/FP16 vLLM 2D block table, P16/P64/P128, D64/D128,
+    //    unmasked or bottom-right causal window without left bound, NO_BIAS, no sink/softcap/LSE
+    //    or descales), eligible shapes automatically run a runtime KV split or 2D query-tail split
+    //    (up to 24 splits, packing FP32 partial O + partial LSE into a contiguous raw workspace).
+    //    - If o_acc_ptr == nullptr (default): uses an internal thread-, stream-, and device-safe
+    //      workspace pool (or falls back to unsplit execution during HIP Graph capture).
+    //    - If o_acc_ptr != nullptr: must be 4-byte aligned and hold at least
+    //      fmha_batch_prefill_get_workspace_size(traits, args) bytes; if o_acc_bytes > 0, capacity
+    //      is validated before launch and insufficient capacity returns -1.
+    // 2. lse_acc_ptr and *_stride_*_acc are used only by direct C++ callers of static 2-split
+    //    page-tile specializations (FmhaBatchPrefillQrTdmPageTileKernel<..., KvSplits_ = 2> via
+    //    fmha_batch_prefill_split_launch / fmha_batch_prefill_tail_launch):
+    //      O:   o_acc_ptr + split * split_stride_o_acc + row * stride_o_acc
+    //           + head * nhead_stride_o_acc + d,
+    //      LSE: lse_acc_ptr + split * split_stride_lse_acc + head * nhead_stride_lse_acc + row.
+    // 3. Page-tile launches return -1 (after CK_TILE_ERROR) when CheckLaunch refuses the arguments.
+    ck_tile::index_t num_splits           = 1;
+    void* o_acc_ptr                       = nullptr;
+    void* lse_acc_ptr                     = nullptr;
+    ck_tile::index_t stride_o_acc         = 0;
+    ck_tile::index_t nhead_stride_o_acc   = 0;
+    ck_tile::index_t split_stride_o_acc   = 0;
+    ck_tile::index_t nhead_stride_lse_acc = 0;
+    ck_tile::index_t split_stride_lse_acc = 0;
+    std::size_t o_acc_bytes               = 0;
+    // Opt-in toggle (default false): when true, caller guarantees Q is already pre-scaled by
+    // (scale_s * log2(e)) in BF16/FP16 before launch. On gfx1250 D64 BF16 M256xN64 ASM this
+    // routes to the Dual-Loop Spike-Safe Zero-FMA qpre kernel (with LazyMax guard -> v_pk_add
+    // exact fallback). Rejected when combined with logits_soft_cap, bias, sink, or descales.
+    bool q_prescaled                      = false;
+    // Opt-in toggle (default false): when true on gfx1250 D64 BF16 M256xN64 ASM, routes to the
+    // LazyMax-Exact guarded-max kernel (L_tile <= 4096 + Cold Exact Handler). By default (both
+    // q_prescaled and guarded_max false), gfx1250 D64 BF16 M256xN64 ASM uses the 100% strict
+    // textbook online-softmax kernel (run_d64_m256n64_occ2_nolm_mainloop). Mutually exclusive
+    // with q_prescaled.
+    bool guarded_max                      = false;
 };
 
 // Selects the KV-cache load mode for a batch-prefill dispatch arm.
@@ -1402,9 +1454,9 @@ auto fmha_fwd_appendkv_create_kargs_and_grids(fmha_fwd_appendkv_args args)
 }
 
 template <typename FmhaKernel>
-auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args)
+auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args,
+                                               hipStream_t stream = nullptr)
 {
-    assert(args.nhead_q % args.nhead_k == 0);
     using PageTableKargs            = typename FmhaKernel::PageBlockTableKargs;
     const PageTableKargs page_table = [&]() {
         if constexpr(FmhaKernel::kKVLookupTable ==
@@ -1425,113 +1477,299 @@ auto fmha_batch_prefill_create_kargs_and_grids(fmha_batch_prefill_args args)
         // create group mode kernel arguments
         if constexpr(FmhaKernel::kIsGroupMode)
         {
-            return FmhaKernel::MakeKargs(args.q_ptr,
-                                         args.k_ptr,
-                                         args.v_ptr,
-                                         args.bias_ptr,
-                                         args.q_descale_ptr,
-                                         args.k_descale_ptr,
-                                         args.v_descale_ptr,
-                                         args.rand_val_ptr,
-                                         args.lse_ptr,
-                                         args.o_ptr,
-                                         args.seqstart_q_ptr,
-                                         args.hdim_q,
-                                         args.hdim_v,
-                                         args.nhead_q,
-                                         args.nhead_q / args.nhead_k,
-                                         args.num_total_pages,
-                                         args.page_block_size,
-                                         page_table,
-                                         args.scale_s,
-                                         args.scale_p,
-                                         args.scale_o,
-                                         args.logits_soft_cap,
-                                         args.stride_q,
-                                         args.stride_k,
-                                         args.stride_v,
-                                         args.stride_bias,
-                                         args.stride_randval,
-                                         args.stride_o,
-                                         args.nhead_stride_q,
-                                         args.nhead_stride_k,
-                                         args.nhead_stride_v,
-                                         args.nhead_stride_bias,
-                                         args.nhead_stride_randval,
-                                         args.nhead_stride_lse,
-                                         args.nhead_stride_o,
-                                         args.batch_stride_k,
-                                         args.batch_stride_v,
-                                         args.window_size_left,
-                                         args.window_size_right,
-                                         args.sink_size,
-                                         args.mask_type,
-                                         args.p_drop,
-                                         args.s_randval,
-                                         args.drop_seed_offset,
-                                         args.sink_ptr,
-                                         args.nblock_stride_kv_block_descale,
-                                         args.nhead_stride_kv_block_descale);
+            return FmhaKernel::MakeKargs(
+                args.q_ptr,
+                args.k_ptr,
+                args.v_ptr,
+                args.bias_ptr,
+                args.q_descale_ptr,
+                args.k_descale_ptr,
+                args.v_descale_ptr,
+                args.rand_val_ptr,
+                args.lse_ptr,
+                args.o_ptr,
+                args.seqstart_q_ptr,
+                args.hdim_q,
+                args.hdim_v,
+                args.nhead_q,
+                (args.nhead_q > 0 && args.nhead_k > 0 && args.nhead_q % args.nhead_k == 0)
+                    ? (args.nhead_q / args.nhead_k)
+                    : 0,
+                args.num_total_pages,
+                args.page_block_size,
+                page_table,
+                args.scale_s,
+                args.scale_p,
+                args.scale_o,
+                args.logits_soft_cap,
+                args.stride_q,
+                args.stride_k,
+                args.stride_v,
+                args.stride_bias,
+                args.stride_randval,
+                args.stride_o,
+                args.nhead_stride_q,
+                args.nhead_stride_k,
+                args.nhead_stride_v,
+                args.nhead_stride_bias,
+                args.nhead_stride_randval,
+                args.nhead_stride_lse,
+                args.nhead_stride_o,
+                args.batch_stride_k,
+                args.batch_stride_v,
+                args.window_size_left,
+                args.window_size_right,
+                args.sink_size,
+                args.mask_type,
+                args.p_drop,
+                args.s_randval,
+                args.drop_seed_offset,
+                args.sink_ptr,
+                args.nblock_stride_kv_block_descale,
+                args.nhead_stride_kv_block_descale);
         }
         else
         { // create batch mode kernel arguments
-            return FmhaKernel::MakeKargs(args.q_ptr,
-                                         args.k_ptr,
-                                         args.v_ptr,
-                                         args.bias_ptr,
-                                         args.q_descale_ptr,
-                                         args.k_descale_ptr,
-                                         args.v_descale_ptr,
-                                         args.rand_val_ptr,
-                                         args.lse_ptr,
-                                         args.o_ptr,
-                                         args.seqlen_q,
-                                         args.hdim_q,
-                                         args.hdim_v,
-                                         args.nhead_q,
-                                         args.nhead_q / args.nhead_k,
-                                         args.num_total_pages,
-                                         args.page_block_size,
-                                         page_table,
-                                         args.scale_s,
-                                         args.scale_p,
-                                         args.scale_o,
-                                         args.logits_soft_cap,
-                                         args.stride_q,
-                                         args.stride_k,
-                                         args.stride_v,
-                                         args.stride_bias,
-                                         args.stride_randval,
-                                         args.stride_o,
-                                         args.nhead_stride_q,
-                                         args.nhead_stride_k,
-                                         args.nhead_stride_v,
-                                         args.nhead_stride_bias,
-                                         args.nhead_stride_randval,
-                                         args.nhead_stride_lse,
-                                         args.nhead_stride_o,
-                                         args.batch_stride_q,
-                                         args.batch_stride_k,
-                                         args.batch_stride_v,
-                                         args.batch_stride_bias,
-                                         args.batch_stride_randval,
-                                         args.batch_stride_lse,
-                                         args.batch_stride_o,
-                                         args.window_size_left,
-                                         args.window_size_right,
-                                         args.sink_size,
-                                         args.mask_type,
-                                         args.p_drop,
-                                         args.s_randval,
-                                         args.drop_seed_offset,
-                                         args.sink_ptr,
-                                         args.nblock_stride_kv_block_descale,
-                                         args.nhead_stride_kv_block_descale);
+            return FmhaKernel::MakeKargs(
+                args.q_ptr,
+                args.k_ptr,
+                args.v_ptr,
+                args.bias_ptr,
+                args.q_descale_ptr,
+                args.k_descale_ptr,
+                args.v_descale_ptr,
+                args.rand_val_ptr,
+                args.lse_ptr,
+                args.o_ptr,
+                args.seqlen_q,
+                args.hdim_q,
+                args.hdim_v,
+                args.nhead_q,
+                (args.nhead_q > 0 && args.nhead_k > 0 && args.nhead_q % args.nhead_k == 0)
+                    ? (args.nhead_q / args.nhead_k)
+                    : 0,
+                args.num_total_pages,
+                args.page_block_size,
+                page_table,
+                args.scale_s,
+                args.scale_p,
+                args.scale_o,
+                args.logits_soft_cap,
+                args.stride_q,
+                args.stride_k,
+                args.stride_v,
+                args.stride_bias,
+                args.stride_randval,
+                args.stride_o,
+                args.nhead_stride_q,
+                args.nhead_stride_k,
+                args.nhead_stride_v,
+                args.nhead_stride_bias,
+                args.nhead_stride_randval,
+                args.nhead_stride_lse,
+                args.nhead_stride_o,
+                args.batch_stride_q,
+                args.batch_stride_k,
+                args.batch_stride_v,
+                args.batch_stride_bias,
+                args.batch_stride_randval,
+                args.batch_stride_lse,
+                args.batch_stride_o,
+                args.window_size_left,
+                args.window_size_right,
+                args.sink_size,
+                args.mask_type,
+                args.p_drop,
+                args.s_randval,
+                args.drop_seed_offset,
+                args.sink_ptr,
+                args.nblock_stride_kv_block_descale,
+                args.nhead_stride_kv_block_descale);
         }
     }();
 
-    dim3 grids = FmhaKernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v);
+    if(args.q_prescaled && args.guarded_max)
+    {
+        throw std::invalid_argument(
+            "fmha_batch_prefill: q_prescaled and guarded_max are mutually exclusive");
+    }
+
+    if(args.q_prescaled)
+    {
+        constexpr bool kHasSink_ = []() constexpr {
+            if constexpr(requires { FmhaKernel::FmhaPipeline::kHasSink; })
+                return FmhaKernel::FmhaPipeline::kHasSink;
+            else
+                return false;
+        }();
+        constexpr bool kUnsupportedQPrescaled =
+            FmhaKernel::FmhaPipeline::kHasLogitsSoftCap ||
+            (FmhaKernel::FmhaPipeline::BiasEnum != ck_tile::BlockAttentionBiasEnum::NO_BIAS) ||
+            kHasSink_ ||
+            (FmhaKernel::FmhaPipeline::Problem::QScaleEnum !=
+             ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE);
+        if constexpr(kUnsupportedQPrescaled)
+        {
+            throw std::invalid_argument(
+                "fmha_batch_prefill: q_prescaled is not supported with logits_soft_cap, bias, "
+                "sink, or quantization descales");
+        }
+        else
+        {
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+            kargs.scale_s = 1.0f;
+#else
+            kargs.scale_s = ck_tile::log2e_rcp_v<float>;
+#endif
+        }
+    }
+
+    dim3 grids = [&]() {
+        if constexpr(requires {
+                         FmhaKernel::GridSize(args.batch,
+                                              args.nhead_q,
+                                              args.max_seqlen_q,
+                                              args.hdim_v,
+                                              args.seqlen_k,
+                                              kargs,
+                                              stream);
+                     })
+        {
+            return FmhaKernel::GridSize(args.batch,
+                                        args.nhead_q,
+                                        args.max_seqlen_q,
+                                        args.hdim_v,
+                                        args.seqlen_k,
+                                        kargs,
+                                        stream);
+        }
+        if constexpr(requires {
+                         FmhaKernel::GridSize(args.batch,
+                                              args.nhead_q,
+                                              args.max_seqlen_q,
+                                              args.hdim_v,
+                                              args.seqlen_k,
+                                              kargs);
+                     })
+        {
+            return FmhaKernel::GridSize(
+                args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k, kargs);
+        }
+        else
+        {
+            return FmhaKernel::GridSize(args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v);
+        }
+    }();
     return ck_tile::make_tuple(kargs, grids);
+}
+
+// Kernel arguments of a KV-split partial kernel (kKvSplits 2): the output and the LSE go to the
+// caller's workspace (o_acc_ptr, lse_acc_ptr and their strides).
+template <typename FmhaKernel>
+auto fmha_batch_prefill_create_split_kargs_and_grids(fmha_batch_prefill_args args)
+{
+    static_assert(FmhaKernel::kKvSplits == 2 && FmhaKernel::kIsGroupMode);
+    args.o_ptr                = args.o_acc_ptr;
+    args.lse_ptr              = args.lse_acc_ptr;
+    args.stride_o             = args.stride_o_acc;
+    args.nhead_stride_o       = args.nhead_stride_o_acc;
+    args.nhead_stride_lse     = args.nhead_stride_lse_acc;
+    const auto [kargs, grids] = fmha_batch_prefill_create_kargs_and_grids<FmhaKernel>(args);
+    return ck_tile::make_tuple(
+        FmhaKernel::MakeSplitKargs(kargs, args.split_stride_o_acc, args.split_stride_lse_acc),
+        grids);
+}
+
+// Merge kernel arguments of a KV split: the caller's workspace into o_ptr.
+template <typename MergeKernel>
+auto fmha_batch_prefill_create_merge_kargs(const fmha_batch_prefill_args& args)
+{
+    return MergeKernel::MakeKargs(args.o_acc_ptr,
+                                  args.lse_acc_ptr,
+                                  args.o_ptr,
+                                  args.seqstart_q_ptr,
+                                  args.nhead_q,
+                                  args.stride_o_acc,
+                                  args.nhead_stride_o_acc,
+                                  args.split_stride_o_acc,
+                                  args.nhead_stride_lse_acc,
+                                  args.split_stride_lse_acc,
+                                  args.stride_o,
+                                  args.nhead_stride_o);
+}
+
+// Launches a KV-split instance: the partial kernel (kKvSplits 2) on the workspace planes, then the
+// merge kernel (FmhaBatchPrefillSplitMergeKernel) into o_ptr; launch_kernel times both.
+template <typename SplitKernel, typename MergeKernel>
+float fmha_batch_prefill_split_launch(const ck_tile::stream_config& s,
+                                      const fmha_batch_prefill_args& args)
+{
+    if(args.batch <= 0 || args.max_seqlen_q <= 0 || args.seqlen_k < 0 || args.nhead_q <= 0 ||
+       args.nhead_k <= 0 || args.nhead_q % args.nhead_k != 0)
+        return -1;
+    // A launch-contract violation (CheckLaunch) is reported as unsupported arguments are: -1.
+    try
+    {
+        auto [kargs, grids]    = fmha_batch_prefill_create_split_kargs_and_grids<SplitKernel>(args);
+        const auto merge_kargs = fmha_batch_prefill_create_merge_kargs<MergeKernel>(args);
+        return ck_tile::launch_kernel(
+            s,
+            SplitKernel::MakeCheckedKernel(kargs, grids, s.stream_id_),
+            MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+    }
+    catch(const std::invalid_argument& e)
+    {
+        ck_tile::CK_TILE_ERROR(e.what());
+        return -1;
+    }
+}
+
+// Launches a query-tail instance (one sequence): the main kernel on the full R-row query tiles of
+// max_seqlen_q, then the query-tail split kernel (kQueryTailRows R, KV split) on the rows past
+// them and its merge; launch_kernel times the three. With several sequences the result stays
+// correct: a sequence's partial tile inside the main grid is computed twice, the merge writes last.
+template <typename MainKernel, typename TailKernel, typename MergeKernel>
+float fmha_batch_prefill_tail_launch(const ck_tile::stream_config& s,
+                                     const fmha_batch_prefill_args& args)
+{
+    constexpr ck_tile::index_t rows = TailKernel::kQueryTailRows;
+    static_assert(rows > 0 && MergeKernel::kQueryTailRows == rows && MainKernel::kKvSplits == 1 &&
+                  MainKernel::FmhaPipeline::kM0 == rows);
+    if(args.batch <= 0 || args.max_seqlen_q <= 0 || args.seqlen_k < 0 || args.nhead_q <= 0 ||
+       args.nhead_k <= 0 || args.nhead_q % args.nhead_k != 0)
+        return -1;
+    // A launch-contract violation (CheckLaunch) is reported as unsupported arguments are: -1.
+    try
+    {
+        auto [main_kargs, main_grids] = fmha_batch_prefill_create_kargs_and_grids<MainKernel>(args);
+        (void)main_grids;
+        const ck_tile::index_t full_rows = args.max_seqlen_q / rows * rows;
+        MainKernel::CheckLaunch(
+            main_kargs, MainKernel::GetLaunchDynamicSmemSize(), main_kargs.num_head_q, s.stream_id_);
+        auto [tail_kargs, tail_grids] =
+            fmha_batch_prefill_create_split_kargs_and_grids<TailKernel>(args);
+        const auto merge_kargs = fmha_batch_prefill_create_merge_kargs<MergeKernel>(args);
+        if(full_rows > 0)
+        {
+            main_grids =
+                MainKernel::GridSize(args.batch, args.nhead_q, full_rows, args.hdim_v, main_kargs);
+            return ck_tile::launch_kernel(
+                s,
+                MainKernel::MakeCheckedKernel(main_kargs, main_grids, s.stream_id_),
+                TailKernel::MakeCheckedKernel(tail_kargs, tail_grids, s.stream_id_),
+                MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+        }
+        // No full tile (max_seqlen_q < R): the tail kernel covers every row.
+        return ck_tile::launch_kernel(
+            s,
+            TailKernel::MakeCheckedKernel(tail_kargs, tail_grids, s.stream_id_),
+            MergeKernel::MakeCheckedKernel(merge_kargs, args.batch, args.max_seqlen_q));
+    }
+    catch(const std::invalid_argument& e)
+    {
+        ck_tile::CK_TILE_ERROR(e.what());
+        return -1;
+    }
 }
 
 // this is used to pattern-match internl kernel implementation, not to instantiate kernel
@@ -1863,6 +2101,10 @@ float fmha_fwd_appendkv_(const ck_tile::stream_config&, fmha_fwd_appendkv_args);
 template <typename Traits_, typename Arch = void>
 float fmha_batch_prefill_(const ck_tile::stream_config&, fmha_batch_prefill_args);
 
+template <typename Traits_, typename Arch = void>
+std::size_t fmha_batch_prefill_ws_bytes_(const fmha_batch_prefill_args&,
+                                         const ck_tile::stream_config& = {});
+
 // This is the public API, will be generated by script
 struct fmha_fwd_traits
 {
@@ -2000,3 +2242,14 @@ struct fmha_batch_prefill_traits : public fmha_fwd_traits
 float fmha_batch_prefill(fmha_batch_prefill_traits,
                          fmha_batch_prefill_args,
                          const ck_tile::stream_config&);
+
+// Returns the exact byte size of the optional caller-owned workspace buffer (`args.o_acc_ptr`)
+// used by the generated gfx1250 runtime KV-split / 2D tail-split batch-prefill path, or 0 when no
+// runtime split triggers. Routed through the generated dispatch tree in fmha_batch_prefill_api.cpp
+// to Kernel::GetRuntimeSplitWorkspaceBytes so workspace sizing and execution share a single owner.
+std::size_t fmha_batch_prefill_get_workspace_size(fmha_batch_prefill_traits,
+                                                  fmha_batch_prefill_args);
+
+std::size_t fmha_batch_prefill_get_workspace_size(fmha_batch_prefill_traits,
+                                                  fmha_batch_prefill_args,
+                                                  const ck_tile::stream_config&);

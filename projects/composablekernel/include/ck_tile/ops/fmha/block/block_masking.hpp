@@ -133,76 +133,77 @@ struct GenericAttentionMask
     // to get the loop length along X axis, return index:[start, end), end-start=length
     // use this if need loop over X axis tile by tile (like k-seqlen loopover)
     // TODO: x_end still could be negative, so end-start could be negative(need check)
-    template <index_t YTile, index_t XTile>
+    template <index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
-    GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
+    GetTileRangeAlongX(index_t i_y, index_t y_tile, number<XTile>) const
     {
         if constexpr(!IsMasking)
-        {
             return ck_tile::make_tuple(0, x_total);
-        }
-        else
-        {
-            // get the tile start/end range assum we loop over along X tile by tile
-            index_t x_start = [&]() {
-                if constexpr(IsLocal)
-                {
-                    index_t tmp = max(-y + i_y + 1, 0);
-                    return (tmp / XTile) * XTile; // round to tile aligned
-                }
-                else
-                {
-                    return 0;
-                }
-            }();
-
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t x_end = [&]() {
-                index_t tmp = min(i_y + YTile - 1 + x, x_total);
-                return ((tmp + XTile - 1) / XTile) * XTile;
-            }();
-
-            return ck_tile::make_tuple(x_start, x_end);
-        }
+        constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+        index_t x_start                = [&]() {
+            if constexpr(IsLocal)
+            {
+                const long_index_t raw_start =
+                    max(static_cast<long_index_t>(i_y) - y + 1, long_index_t{0});
+                return static_cast<index_t>(min((raw_start / XTile) * XTile, kMaxIdx));
+            }
+            else
+                return 0;
+        }();
+        const long_index_t raw_end = min(static_cast<long_index_t>(i_y) + y_tile - 1 + x,
+                                         static_cast<long_index_t>(x_total));
+        const index_t x_end =
+            raw_end <= 0
+                ? index_t{0}
+                : static_cast<index_t>(min(((raw_end + XTile - 1) / XTile) * XTile, kMaxIdx));
+        return ck_tile::make_tuple(x_start, x_end);
     }
 
     template <index_t YTile, index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
-    GetSinkTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
+    GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile> x_tile) const
+    {
+        return GetTileRangeAlongX(i_y, index_t{YTile}, x_tile);
+    }
+
+    template <index_t XTile>
+    CK_TILE_HOST_DEVICE constexpr auto
+    GetSinkTileRangeAlongX(index_t i_y, index_t y_tile, number<XTile>) const
     {
         if constexpr(!IsMasking)
-        {
             return ck_tile::make_tuple(0, 0, x_total);
-        }
-        else
-        {
-            // get the tile start/end range assum we loop over along X tile by tile
-            index_t x_start = [&]() {
-                if constexpr(IsLocal)
-                {
-                    index_t tmp = max(-y + i_y + 1, 0);
-                    return (tmp / XTile) * XTile; // round to tile aligned
-                }
-                else
-                {
-                    return 0;
-                }
-            }();
-
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t x_end = [&]() {
-                index_t tmp = min(i_y + YTile - 1 + x, x_total);
-                return ((tmp + XTile - 1) / XTile) * XTile;
-            }();
-
-            index_t sink_seq_end = sink > 0 ? ((sink + XTile - 1) / XTile) * XTile : 0;
-            if(x_start <= sink_seq_end && sink > 0)
-                return ck_tile::make_tuple(0, 0, x_end);
+        constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+        index_t x_start                = [&]() {
+            if constexpr(IsLocal)
+            {
+                const long_index_t raw_start =
+                    max(static_cast<long_index_t>(i_y) - y + 1, long_index_t{0});
+                return static_cast<index_t>(min((raw_start / XTile) * XTile, kMaxIdx));
+            }
             else
-                return ck_tile::make_tuple(sink_seq_end, x_start, x_end);
-        }
+                return 0;
+        }();
+        const long_index_t raw_end = min(static_cast<long_index_t>(i_y) + y_tile - 1 + x,
+                                         static_cast<long_index_t>(x_total));
+        const index_t x_end =
+            raw_end <= 0
+                ? index_t{0}
+                : static_cast<index_t>(min(((raw_end + XTile - 1) / XTile) * XTile, kMaxIdx));
+        const index_t sink_seq_end =
+            sink > 0
+                ? static_cast<index_t>(
+                      min(((static_cast<long_index_t>(sink) + XTile - 1) / XTile) * XTile, kMaxIdx))
+                : 0;
+        if(x_start <= sink_seq_end && sink > 0)
+            return ck_tile::make_tuple(0, 0, x_end);
+        return ck_tile::make_tuple(sink_seq_end, x_start, x_end);
+    }
+
+    template <index_t YTile, index_t XTile>
+    CK_TILE_HOST_DEVICE constexpr auto
+    GetSinkTileRangeAlongX(index_t i_y, number<YTile>, number<XTile> x_tile) const
+    {
+        return GetSinkTileRangeAlongX(i_y, index_t{YTile}, x_tile);
     }
 
     // to get the loop length along Y axis, return index:[start, end), end-start=length
@@ -218,19 +219,22 @@ struct GenericAttentionMask
         }
         else
         {
-            // get the tile start/end range assum we loop over along Y tile by tile
-            index_t y_start = [&]() {
-                index_t tmp = max(-x + i_x + 1, 0);
-                return (tmp / YTile) * YTile; // round to tile aligned
-            }();
-
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t y_end = [&]() {
-                index_t tmp = min(i_x + XTile - 1 + y, y_total);
-                return ((tmp + YTile - 1) / YTile) * YTile;
-            }();
-
+            constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+            constexpr long_index_t y_tile  = YTile;
+            constexpr long_index_t x_tile  = XTile;
+            const long_index_t raw_start =
+                -static_cast<long_index_t>(x) + static_cast<long_index_t>(i_x) + 1;
+            const long_index_t raw_end =
+                static_cast<long_index_t>(i_x) + x_tile - 1 + static_cast<long_index_t>(y);
+            const long_index_t clamped_end =
+                IsLocal ? ck_tile::min(raw_end, static_cast<long_index_t>(y_total))
+                        : static_cast<long_index_t>(y_total);
+            if(clamped_end <= 0 || raw_start >= clamped_end)
+                return ck_tile::make_tuple(index_t{0}, index_t{0});
+            const index_t y_start = static_cast<index_t>(ck_tile::min(
+                (ck_tile::max(raw_start, long_index_t{0}) / y_tile) * y_tile, kMaxIdx));
+            const index_t y_end   = static_cast<index_t>(
+                ck_tile::min(((clamped_end + y_tile - 1) / y_tile) * y_tile, kMaxIdx));
             return ck_tile::make_tuple(y_start, y_end);
         }
     }
@@ -245,8 +249,14 @@ struct GenericAttentionMask
         else
         {
             // no need to do min/max here, since i_x will never be < 0 or >= x_total
-            index_t x_start = -y + i_y + 1;
-            index_t x_end   = min(i_y + x, x_total);
+#if defined(__HIP_DEVICE_COMPILE__)
+            const index_t x_start = (index_t{1} - y) + i_y;
+            const index_t x_end   = min(i_y + min(x, x_total), x_total);
+#else
+            const long_index_t x_start = static_cast<long_index_t>(i_y) - y + 1;
+            const long_index_t x_end =
+                min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
+#endif
 
             if constexpr(IsLocal)
             {
@@ -263,17 +273,23 @@ struct GenericAttentionMask
     {
         if constexpr(!IsMasking)
             return i_x >= x_total;
-        // no need to do min/max here, since i_x will never be < 0 or >= x_total
-        index_t x_start = -y + i_y + 1;
-        index_t x_end   = min(i_y + x, x_total);
+            // no need to do min/max here, since i_x will never be < 0 or >= x_total
+#if defined(__HIP_DEVICE_COMPILE__)
+        const index_t x_start = (index_t{1} - y) + i_y;
+        const index_t x_end   = min(i_y + min(x, x_total), x_total);
+#else
+        const long_index_t x_start = static_cast<long_index_t>(i_y) - y + 1;
+        const long_index_t x_end =
+            min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
+#endif
 
         // Sink un-mask predicate, clause by clause:
         //   i_x < sink       : the column lives inside the StreamLLM sink prefix.
-        //   i_x < i_y + x    : the column is not in the masked-out future of the
-        //                      window (= < x_end modulo the min with x_total);
-        //                      without this, queries <= sink-1 would be allowed
-        //                      to look at later sink columns/positions than they
-        //                      should under causality / right-window.
+        //   i_x < x_end      : the column is within the valid key range and not in
+        //                      the masked-out future of the window (min(i_y + x, x_total));
+        //                      without this, queries <= sink-1 would be allowed to look at
+        //                      later sink positions under causality / right-window, or at
+        //                      padded columns >= x_total when sink > x_total.
         //   y < y_total      : the local window doesn't already span everything
         //                      (otherwise sink un-mask is meaningless).
         //   i_y < x_total    : the query row is in-range vs. the key sequence
@@ -283,7 +299,7 @@ struct GenericAttentionMask
         // save/branch/restore each. gfx1250 only -- on wave64 the extra live masks
         // are SGPR pairs and overflow the file. bool locals keep the deduced return
         // type bool, since bool & bool yields int.
-        const bool in_sink = (i_x < sink) & (i_x < i_y + x) & (y < y_total) & (i_y < x_total);
+        const bool in_sink = (i_x < sink) & (i_x < x_end) & (y < y_total) & (i_y < x_total);
         if constexpr(IsLocal)
         {
             const bool out = (!in_sink) & ((i_x < x_start) | (i_x >= x_end));
@@ -295,7 +311,7 @@ struct GenericAttentionMask
             return out;
         }
 #else
-        if((i_x < sink) && (i_x < i_y + x) && (y < y_total) && i_y < x_total)
+        if((i_x < sink) && (i_x < x_end) && (y < y_total) && i_y < x_total)
             return false;
         else if constexpr(IsLocal)
             return i_x < x_start || i_x >= x_end;
@@ -315,19 +331,23 @@ struct GenericAttentionMask
         if constexpr(!IsMasking)
         {
             // TODO: no need to check begin
-            return (i_tile_left + TileWidth) > x_total;
+            return (static_cast<long_index_t>(i_tile_left) + TileWidth) > x_total;
         }
         else
         {
             if constexpr(IsLocal)
             {
                 // check top-right corner > x or left-borrom corner < x
-                index_t i_tile_right  = i_tile_left + TileWidth;
-                index_t i_tile_bottom = i_tile_top + TileHeight;
-                index_t x_end         = min(i_tile_top + x, x_total);
+                const long_index_t i_tile_right =
+                    static_cast<long_index_t>(i_tile_left) + TileWidth;
+                const long_index_t i_tile_bottom =
+                    static_cast<long_index_t>(i_tile_top) + TileHeight;
+                const long_index_t top_plus_x = static_cast<long_index_t>(i_tile_top) + x;
+                const long_index_t x_end      = min(top_plus_x, static_cast<long_index_t>(x_total));
 
-                bool top_right_edge   = i_tile_right > (i_tile_top + x);
-                bool bottom_left_edge = i_tile_bottom > (i_tile_left + y);
+                bool top_right_edge = i_tile_right > top_plus_x;
+                bool bottom_left_edge =
+                    i_tile_bottom > (static_cast<long_index_t>(i_tile_left) + y);
                 bool is_partial_out_of_bound =
                     i_tile_right > x_end; // only consider right-pad for now
 
@@ -336,12 +356,40 @@ struct GenericAttentionMask
             else
             {
                 // only need to check top-right corner > x
-                index_t i_tile_right = i_tile_left + TileWidth;
-                index_t x_end        = min(i_tile_top + x, x_total);
+                const long_index_t i_tile_right =
+                    static_cast<long_index_t>(i_tile_left) + TileWidth;
+                const long_index_t x_end = min(static_cast<long_index_t>(i_tile_top) + x,
+                                               static_cast<long_index_t>(x_total));
 
                 bool top_right_edge = i_tile_right > x_end;
                 return top_right_edge;
             }
+        }
+    }
+
+    // Same contract as SimplifiedGenericAttentionMask::IsEdgeTileForValidRows. This mask keeps the
+    // conservative IsEdgeTile answer: without a local window it never tests the bottom edge, and
+    // the local-window form is not narrowed to the valid rows.
+    template <index_t TileWidth>
+    CK_TILE_HOST_DEVICE constexpr auto IsEdgeTileForValidRows(index_t i_tile_top,
+                                                              index_t i_tile_left,
+                                                              index_t tile_height,
+                                                              number<TileWidth>) const
+    {
+        if constexpr(!IsMasking)
+            return (static_cast<long_index_t>(i_tile_left) + TileWidth) > x_total;
+        const long_index_t i_tile_right = static_cast<long_index_t>(i_tile_left) + TileWidth;
+        const long_index_t x_end =
+            min(static_cast<long_index_t>(i_tile_top) + x, static_cast<long_index_t>(x_total));
+        if constexpr(IsLocal)
+        {
+            const long_index_t i_tile_bottom = static_cast<long_index_t>(i_tile_top) + tile_height;
+            return (i_tile_right > x_end) ||
+                   (i_tile_bottom > (static_cast<long_index_t>(i_tile_left) + y));
+        }
+        else
+        {
+            return i_tile_right > x_end;
         }
     }
 
@@ -350,10 +398,10 @@ struct GenericAttentionMask
     CK_TILE_HOST_DEVICE constexpr auto GetRowRangeUnsigned(index_t i_y) const
     {
         static_assert(IsMasking);
-        const index_t x_end = min(i_y + x, x_total);
+        const index_t x_end = min(i_y + min(x, x_total), x_total);
         if constexpr(IsLocal)
         {
-            const index_t x_start = -y + i_y + 1;
+            const index_t x_start = (index_t{1} - y) + i_y;
             const uint32_t width  = x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : 0u;
             return ck_tile::make_tuple(x_start, width);
         }
@@ -364,9 +412,6 @@ struct GenericAttentionMask
         }
     }
 
-    // Same contract as SimplifiedGenericAttentionMask::IsEdgeTileForValidRows. This mask keeps the
-    // conservative IsEdgeTile answer: without a local window it never tests the bottom edge, and
-    // the local-window form is not narrowed to the valid rows.
     template <index_t TileHeight, index_t TileWidth>
     CK_TILE_HOST_DEVICE constexpr auto IsEdgeTileForValidRows(index_t i_tile_top,
                                                               index_t i_tile_left,
@@ -432,63 +477,61 @@ struct SimplifiedGenericAttentionMask
     // to get the loop length along X axis, return index:[start, end), end-start=length
     // use this if need loop over X axis tile by tile (like k-seqlen loopover)
     // TODO: x_end still could be negative, so end-start could be negative(need check)
-    template <index_t YTile, index_t XTile>
+    template <index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
-    GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
+    GetTileRangeAlongX(index_t i_y, index_t y_tile, number<XTile>) const
     {
         if constexpr(!IsMasking)
-        {
             return ck_tile::make_tuple(0, x_total);
-        }
-        else
-        {
-            // get the tile start/end range assum we loop over along X tile by tile
-            index_t x_start = [&]() {
-                index_t tmp = max(-y + i_y + 1, 0);
-                return (tmp / XTile) * XTile; // round to tile aligned
-            }();
-
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t x_end = [&]() {
-                index_t tmp = min(i_y + YTile - 1 + x, x_total);
-                return ((tmp + XTile - 1) / XTile) * XTile;
-            }();
-
-            return ck_tile::make_tuple(x_start, x_end);
-        }
+        constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+        const long_index_t raw_start = max(static_cast<long_index_t>(i_y) - y + 1, long_index_t{0});
+        const long_index_t raw_end   = min(static_cast<long_index_t>(i_y) + y_tile - 1 + x,
+                                         static_cast<long_index_t>(x_total));
+        const index_t x_start = static_cast<index_t>(min((raw_start / XTile) * XTile, kMaxIdx));
+        const index_t x_end =
+            raw_end <= 0
+                ? index_t{0}
+                : static_cast<index_t>(min(((raw_end + XTile - 1) / XTile) * XTile, kMaxIdx));
+        return ck_tile::make_tuple(x_start, x_end);
     }
 
     template <index_t YTile, index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
-    GetSinkTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
+    GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile> x_tile) const
+    {
+        return GetTileRangeAlongX(i_y, index_t{YTile}, x_tile);
+    }
+
+    template <index_t XTile>
+    CK_TILE_HOST_DEVICE constexpr auto
+    GetSinkTileRangeAlongX(index_t i_y, index_t y_tile, number<XTile>) const
     {
         if constexpr(!IsMasking)
-        {
             return ck_tile::make_tuple(0, 0, x_total);
-        }
-        else
-        {
-            // get the tile start/end range assum we loop over along X tile by tile
-            index_t x_start = [&]() {
-                index_t tmp = max(-y + i_y + 1, 0);
-                return (tmp / XTile) * XTile; // round to tile aligned
-            }();
+        constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+        const long_index_t raw_start = max(static_cast<long_index_t>(i_y) - y + 1, long_index_t{0});
+        const long_index_t raw_end   = min(static_cast<long_index_t>(i_y) + y_tile - 1 + x,
+                                         static_cast<long_index_t>(x_total));
+        const index_t x_start = static_cast<index_t>(min((raw_start / XTile) * XTile, kMaxIdx));
+        const index_t x_end =
+            raw_end <= 0
+                ? index_t{0}
+                : static_cast<index_t>(min(((raw_end + XTile - 1) / XTile) * XTile, kMaxIdx));
+        const index_t sink_seq_end =
+            sink > 0
+                ? static_cast<index_t>(
+                      min(((static_cast<long_index_t>(sink) + XTile - 1) / XTile) * XTile, kMaxIdx))
+                : 0;
+        if(x_start <= sink_seq_end && sink > 0)
+            return ck_tile::make_tuple(0, 0, x_end);
+        return ck_tile::make_tuple(sink_seq_end, x_start, x_end);
+    }
 
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t x_end = [&]() {
-                index_t tmp = min(i_y + YTile - 1 + x, x_total);
-                return ((tmp + XTile - 1) / XTile) * XTile;
-            }();
-
-            index_t sink_seq_end = sink > 0 ? ((sink + XTile - 1) / XTile) * XTile : 0;
-
-            if(x_start <= sink_seq_end && sink > 0)
-                return ck_tile::make_tuple(0, 0, x_end);
-            else
-                return ck_tile::make_tuple(sink_seq_end, x_start, x_end);
-        }
+    template <index_t YTile, index_t XTile>
+    CK_TILE_HOST_DEVICE constexpr auto
+    GetSinkTileRangeAlongX(index_t i_y, number<YTile>, number<XTile> x_tile) const
+    {
+        return GetSinkTileRangeAlongX(i_y, index_t{YTile}, x_tile);
     }
 
     template <index_t TileHeight, index_t TileWidth>
@@ -500,9 +543,15 @@ struct SimplifiedGenericAttentionMask
     {
         auto [origin_start, origin_end] = GetTileRangeAlongX(i_y, height, width);
 
-        const index_t x_per_split = ck_tile::max(1, integer_divide_ceil(x_total, num_splits));
-        const index_t split_start = x_per_split * i_split;
-        const index_t split_end   = ck_tile::min(x_total, split_start + x_per_split);
+        const long_index_t x_per_split =
+            ck_tile::max(long_index_t{1},
+                         integer_divide_ceil(static_cast<long_index_t>(x_total),
+                                             static_cast<long_index_t>(num_splits)));
+        const long_index_t split_start_64 = x_per_split * static_cast<long_index_t>(i_split);
+        const index_t split_start =
+            static_cast<index_t>(ck_tile::min(static_cast<long_index_t>(x_total), split_start_64));
+        const index_t split_end = static_cast<index_t>(
+            ck_tile::min(static_cast<long_index_t>(x_total), split_start_64 + x_per_split));
 
         return ck_tile::make_tuple(ck_tile::max(origin_start, split_start),
                                    ck_tile::min(origin_end, split_end));
@@ -541,13 +590,24 @@ struct SimplifiedGenericAttentionMask
                                                               index_t num_splits,
                                                               index_t i_split) const
     {
+        constexpr long_index_t kMaxIdx  = static_cast<long_index_t>(numeric<index_t>::max());
+        constexpr long_index_t w        = TileWidth;
         auto [origin_start, origin_end] = GetTileRangeAlongX(i_y, height, width);
-        const index_t x_per_split       = ck_tile::max(1, integer_divide_ceil(x_total, num_splits));
-        const index_t split_start       = x_per_split * i_split;                            // 128
-        const index_t split_end         = ck_tile::min(x_total, split_start + x_per_split); // 256
-        const index_t sink_seq_end      = sink > 0 ? ((sink + width - 1) / width) * width : 0;
-        const index_t start             = ck_tile::max(origin_start, split_start);
-        const index_t end               = ck_tile::min(origin_end, split_end);
+        const long_index_t x_per_split =
+            ck_tile::max(long_index_t{1},
+                         integer_divide_ceil(static_cast<long_index_t>(x_total),
+                                             static_cast<long_index_t>(num_splits)));
+        const long_index_t split_start_64 = x_per_split * static_cast<long_index_t>(i_split);
+        const index_t split_start =
+            static_cast<index_t>(ck_tile::min(static_cast<long_index_t>(x_total), split_start_64));
+        const index_t split_end = static_cast<index_t>(
+            ck_tile::min(static_cast<long_index_t>(x_total), split_start_64 + x_per_split));
+        const index_t sink_seq_end =
+            sink > 0 ? static_cast<index_t>(ck_tile::min(
+                           ((static_cast<long_index_t>(sink) + w - 1) / w) * w, kMaxIdx))
+                     : 0;
+        const index_t start = ck_tile::max(origin_start, split_start);
+        const index_t end   = ck_tile::min(origin_end, split_end);
         const bool is_first_intersecting_split =
             (split_start <= origin_start && split_end >= origin_start);
         const bool sink_in_range = (sink_seq_end <= start);
@@ -570,19 +630,21 @@ struct SimplifiedGenericAttentionMask
         }
         else
         {
-            // get the tile start/end range assum we loop over along Y tile by tile
-            index_t y_start = [&]() {
-                index_t tmp = max(-x + i_x + 1, 0);
-                return (tmp / YTile) * YTile; // round to tile aligned
-            }();
-
-            // TODO: end could be negative, we ignore clamp here, and let caller to check
-            //      ... in which case end-start is negative
-            index_t y_end = [&]() {
-                index_t tmp = min(i_x + XTile - 1 + y, y_total);
-                return ((tmp + YTile - 1) / YTile) * YTile;
-            }();
-
+            constexpr long_index_t kMaxIdx = static_cast<long_index_t>(numeric<index_t>::max());
+            constexpr long_index_t y_tile  = YTile;
+            constexpr long_index_t x_tile  = XTile;
+            const long_index_t raw_start =
+                -static_cast<long_index_t>(x) + static_cast<long_index_t>(i_x) + 1;
+            const long_index_t raw_end =
+                static_cast<long_index_t>(i_x) + x_tile - 1 + static_cast<long_index_t>(y);
+            const long_index_t clamped_end =
+                ck_tile::min(raw_end, static_cast<long_index_t>(y_total));
+            if(clamped_end <= 0 || raw_start >= clamped_end)
+                return ck_tile::make_tuple(index_t{0}, index_t{0});
+            const index_t y_start = static_cast<index_t>(ck_tile::min(
+                (ck_tile::max(raw_start, long_index_t{0}) / y_tile) * y_tile, kMaxIdx));
+            const index_t y_end   = static_cast<index_t>(
+                ck_tile::min(((clamped_end + y_tile - 1) / y_tile) * y_tile, kMaxIdx));
             return ck_tile::make_tuple(y_start, y_end);
         }
     }
@@ -598,8 +660,9 @@ struct SimplifiedGenericAttentionMask
         }
         else
         {
-            index_t x_start = -y + i_y + 1;          // this could be negative, but it's fine
-            index_t x_end   = min(i_y + x, x_total); // need min in case x is padded
+            const long_index_t x_start = static_cast<long_index_t>(i_y) - y + 1;
+            const long_index_t x_end =
+                min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
             return i_x < x_start || i_x >= x_end || i_y >= y_total;
         }
     }
@@ -613,8 +676,8 @@ struct SimplifiedGenericAttentionMask
         }
         else
         {
-            const index_t x_start = -y + i_y + 1;
-            const index_t x_end   = min(i_y + x, x_total);
+            const index_t x_start = (index_t{1} - y) + i_y;
+            const index_t x_end   = min(i_y + min(x, x_total), x_total);
             uint32_t width =
                 i_y < y_total && x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : 0u;
             // Blocks folding `d >= (c ? w : 0)` into `!c | (d >= w)`, a per-element SALU OR.
@@ -630,26 +693,68 @@ struct SimplifiedGenericAttentionMask
     CK_TILE_HOST_DEVICE constexpr auto GetRowRangeUnsigned(index_t i_y) const
     {
         static_assert(IsMasking);
-        const index_t x_start = -y + i_y + 1;
-        const index_t x_end   = min(i_y + x, x_total);
+        const index_t x_start = (index_t{1} - y) + i_y;
+        const index_t x_end   = min(i_y + min(x, x_total), x_total);
         const uint32_t width =
             i_y < y_total && x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : 0u;
         return ck_tile::make_tuple(x_start, width);
+    }
+
+    // IsOutOfBoundUnsigned for rows that are written out (i_y < y_total); for rows at or past
+    // y_total the answer is unspecified. Without the row test the width is plain arithmetic, so
+    // per element only the subtract, the unsigned compare and the select remain, all in VALU,
+    // instead of lane masks ORed in SALU (each OR waits on the VALU compare it reads).
+    CK_TILE_HOST_DEVICE constexpr bool IsOutOfBoundUnsignedStoredRow(index_t i_y, index_t i_x) const
+    {
+        if constexpr(!IsMasking)
+        {
+            return IsOutOfBound(i_y, i_x);
+        }
+        else
+        {
+            // Keep (1 - y) and min(x, x_total) wave-uniform in SGPRs while preventing signed
+            // 32-bit overflow when right_size / x approaches INT32_MAX on stored rows (i_y >= 0).
+            const index_t x_start = (index_t{1} - y) + i_y;
+            const index_t x_end   = min(i_y + min(x, x_total), x_total);
+            const uint32_t width =
+                x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : uint32_t{0};
+            return uint32_t(i_x) - uint32_t(x_start) >= width;
+        }
+    }
+
+    // Variant of IsOutOfBoundUnsignedStoredRow for non-negative key columns (i_x >= 0, satisfied
+    // by every FMHA tile loop) on stored rows (0 <= i_y < y_total). Clamping x_start >= 0 bounds
+    // x_end - x_start within [-INT32_MAX, INT32_MAX] (zero signed 32-bit overflow) while avoiding
+    // a per-element ternary select so D64 M128/M256 masked page tiles stay <= 336 VGPRs (Occ=3).
+    CK_TILE_HOST_DEVICE constexpr bool IsOutOfBoundUnsignedStoredRowNonNegKey(index_t i_y,
+                                                                              index_t i_x) const
+    {
+        if constexpr(!IsMasking)
+        {
+            return IsOutOfBound(i_y, i_x);
+        }
+        else
+        {
+            const index_t x_start = max(-y + i_y + 1, index_t{0});
+            const index_t x_end   = min(i_y + min(x, x_total), x_total);
+            const uint32_t width  = uint32_t(max(x_end - x_start, index_t{0}));
+            return uint32_t(i_x) - uint32_t(x_start) >= width;
+        }
     }
 
     CK_TILE_HOST_DEVICE constexpr auto IsOutOfSinkBound(index_t i_y, index_t i_x) const
     {
         if constexpr(!IsMasking)
             return i_x >= x_total;
-        index_t x_start = -y + i_y + 1;          // this could be negative, but it's fine
-        index_t x_end   = min(i_y + x, x_total); // need min in case x is padded
+        const index_t x_start = (index_t{1} - y) + i_y;
+        const index_t x_end   = min(i_y + min(x, x_total), x_total);
         // See the local-mask IsOutOfSinkBound for the clauses and the gate.
 #if defined(__gfx1250__)
-        const bool in_sink = (i_x < sink) & (i_x < i_y + x) & (y < y_total) & (i_y < x_total);
+        const bool in_sink = (i_x < sink) & (i_x < x_end) & (y < y_total) & (i_y < x_total);
         const bool out     = (!in_sink) & ((i_x < x_start) | (i_x >= x_end) | (i_y >= y_total));
         return out;
 #else
-        if((i_x < sink) && (i_x < i_y + x) && (y < y_total) && i_y < x_total)
+        if((i_x < sink) && (i_x < x_end) && (y < y_total) && i_y < x_total)
             return false;
         else
             return i_x < x_start || i_x >= x_end || i_y >= y_total;
@@ -671,17 +776,19 @@ struct SimplifiedGenericAttentionMask
             // return (i_x < x_total) && ((i_x + TileWidth) > x_total);
 
             // TODO: no need to check begin
-            return (i_x + TileWidth) > x_total;
+            return (static_cast<long_index_t>(i_x) + TileWidth) > x_total;
         }
         else
         {
             // check top-right corner > x or left-borrom corner < x
-            index_t i_x_end = i_x + TileWidth;
-            index_t i_y_end = i_y + TileHeight;
+            const long_index_t i_x_end = static_cast<long_index_t>(i_x) + TileWidth;
+            const long_index_t i_y_end = static_cast<long_index_t>(i_y) + TileHeight;
             // index_t x_end    = min(i_y + x, x_total);
 
-            bool top_right_edge   = i_x_end > min(i_y + x, x_total); // consider right pad
-            bool bottom_left_edge = i_y_end > min(i_x + y, y_total); // consider bottom pad
+            bool top_right_edge   = i_x_end > min(static_cast<long_index_t>(i_y) + x,
+                                                static_cast<long_index_t>(x_total));
+            bool bottom_left_edge = i_y_end > min(static_cast<long_index_t>(i_x) + y,
+                                                  static_cast<long_index_t>(y_total));
             // bool is_partial_out_of_bound = i_x_end > x_end; // only consider right-pad for now
 
             return top_right_edge || bottom_left_edge;
@@ -691,26 +798,50 @@ struct SimplifiedGenericAttentionMask
     // IsEdgeTile, but rows at or past y_total are ignored when deciding whether the tile needs
     // the per-pixel mask. The caller must never store those rows. Without masking this is
     // IsEdgeTile: the scheduled TDM pipelines also call it for padded key lengths.
+    template <index_t TileWidth>
+    CK_TILE_HOST_DEVICE constexpr auto
+    IsEdgeTileForValidRows(index_t i_y, index_t i_x, index_t tile_height, number<TileWidth>) const
+    {
+        if constexpr(!IsMasking)
+            return (static_cast<long_index_t>(i_x) + TileWidth) > x_total;
+        const long_index_t i_x_end = static_cast<long_index_t>(i_x) + TileWidth;
+        const long_index_t i_y_end =
+            min(static_cast<long_index_t>(i_y) + tile_height, static_cast<long_index_t>(y_total));
+        const long_index_t x_bound =
+            min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
+        const long_index_t y_bound = static_cast<long_index_t>(i_x) + y;
+        return (i_x_end > x_bound) || (i_y_end > y_bound);
+    }
+
     template <index_t TileHeight, index_t TileWidth>
     CK_TILE_HOST_DEVICE constexpr auto IsEdgeTileForValidRows(index_t i_y,
                                                               index_t i_x,
-                                                              number<TileHeight> h,
-                                                              number<TileWidth> w) const
+                                                              number<TileHeight>,
+                                                              number<TileWidth> tile_width) const
     {
-        if constexpr(!IsMasking)
-        {
-            return IsEdgeTile(i_y, i_x, h, w);
-        }
-        else
-        {
-            index_t i_x_end = i_x + TileWidth;
-            index_t i_y_end = min(i_y + TileHeight, y_total);
+        return IsEdgeTileForValidRows(i_y, i_x, index_t{TileHeight}, tile_width);
+    }
 
-            bool top_right_edge   = i_x_end > min(i_y + x, x_total);
-            bool bottom_left_edge = i_y_end > i_x + y;
+    template <index_t TileWidth>
+    CK_TILE_HOST_DEVICE constexpr auto
+    GetInteriorTileRangeForValidRows(index_t i_y, index_t tile_height, number<TileWidth>) const
+    {
+        static_assert(IsMasking, "without a mask only the key tail makes an edge tile");
+        const long_index_t i_y_end =
+            min(static_cast<long_index_t>(i_y) + tile_height, static_cast<long_index_t>(y_total));
+        const long_index_t x_end =
+            min(static_cast<long_index_t>(i_y) + x, static_cast<long_index_t>(x_total));
+        const long_index_t first = clamp<long_index_t>(i_y_end - y, 0, x_total);
+        const long_index_t last  = x_end - TileWidth;
+        const index_t width = last >= first ? static_cast<index_t>(last - first + 1) : index_t{0};
+        return ck_tile::make_tuple(static_cast<index_t>(first), width);
+    }
 
-            return top_right_edge || bottom_left_edge;
-        }
+    template <index_t TileHeight, index_t TileWidth>
+    CK_TILE_HOST_DEVICE constexpr auto GetInteriorTileRangeForValidRows(
+        index_t i_y, number<TileHeight>, number<TileWidth> tile_width) const
+    {
+        return GetInteriorTileRangeForValidRows(i_y, index_t{TileHeight}, tile_width);
     }
 
     // the key sequence length, i.e. one past the last valid X index
@@ -730,11 +861,20 @@ struct SimplifiedGenericAttentionMask
                                                       const NumSplits& num_splits,
                                                       index_t i_split) const
     {
-        const index_t num_tiles = integer_divide_ceil(ck_tile::max(end - start, 0), TileWidth);
-        const index_t split_size =
-            ck_tile::max(1, detail::split_divide_ceil(num_tiles, num_splits)) * TileWidth;
-        const index_t split_start = start + split_size * i_split;
-        const index_t split_end   = ck_tile::min(end, split_start + split_size);
+        constexpr long_index_t w = TileWidth;
+        const long_index_t span  = ck_tile::max(
+            static_cast<long_index_t>(end) - static_cast<long_index_t>(start), long_index_t{0});
+        const index_t num_tiles = static_cast<index_t>(integer_divide_ceil(span, w));
+        const long_index_t split_size =
+            static_cast<long_index_t>(
+                ck_tile::max(index_t{1}, detail::split_divide_ceil(num_tiles, num_splits))) *
+            w;
+        const long_index_t split_start_64 =
+            static_cast<long_index_t>(start) + split_size * static_cast<long_index_t>(i_split);
+        const index_t split_start =
+            static_cast<index_t>(ck_tile::min(static_cast<long_index_t>(end), split_start_64));
+        const index_t split_end = static_cast<index_t>(
+            ck_tile::min(static_cast<long_index_t>(end), split_start_64 + split_size));
 
         return ck_tile::make_tuple(split_start, ck_tile::min(x_total, split_end));
     }
@@ -763,8 +903,6 @@ struct SplitKVAttentionMask
     {
     }
 
-    // A non-empty split starts on a multiple of XTile (SplitTileRange), which the vectorized paged
-    // KV pipeline takes for the page of its first tile.
     template <index_t YTile, index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
     GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const

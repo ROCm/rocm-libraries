@@ -746,7 +746,7 @@ endforeach()
             )
             if "-mllvm" in match.group(1)
         ]
-        self.assertEqual(len(blocks), 3)
+        self.assertEqual(len(blocks), 6)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             lines = [
@@ -774,15 +774,20 @@ endforeach()
                 )
             }
         self.assertEqual(len(commands), len(blocks))
-        for idx, cmd in enumerate(commands.values()):
+        skip_unif_blocks = 0
+        for idx, opts in enumerate(blocks):
+            cmd = commands[f"target_{idx}.cpp"]
             tokens = shlex.split(cmd)
             with self.subTest(block_index=idx, command=cmd):
                 self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
-                self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
+                if "-structurizecfg-skip-uniform-regions" in opts:
+                    skip_unif_blocks += 1
+                    self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
                 for pos, tok in enumerate(tokens):
                     if tok.startswith(("-amdgpu-", "-structurizecfg-")):
                         self.assertGreater(pos, 0)
                         self.assertEqual(tokens[pos - 1], "-mllvm")
+        self.assertEqual(skip_unif_blocks, 3)
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_fp8_sched_rule_scope(self):

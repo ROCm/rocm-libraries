@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "gtest/gtest.h"
@@ -24,8 +26,14 @@ TEST(FmhaMask, EdgeTileForValidRows)
     std::size_t narrowed = 0;
     for(index_t y_total = 1; y_total <= 40; y_total += 3)
         for(index_t x_total = 1; x_total <= 48; x_total += 5)
-            for(index_t left : {-1, 0, 3, 17})
-                for(index_t right : {-1, 0, 5})
+            for(index_t left : {-1,
+                                0,
+                                3,
+                                17,
+                                1 << 29,
+                                std::numeric_limits<index_t>::max() / 2,
+                                std::numeric_limits<index_t>::max() - 64})
+                for(index_t right : {-1, 0, 5, 1 << 29})
                     for(bool top_left : {true, false})
                     {
                         const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
@@ -65,16 +73,17 @@ template <typename Mask>
 void CheckGenericMaskEdgeTileForValidRows()
 {
     using ck_tile::index_t;
-    constexpr index_t kH = 8;
-    constexpr index_t kW = 8;
+    constexpr index_t kH   = 8;
+    constexpr index_t kW   = 8;
+    constexpr index_t kMax = std::numeric_limits<index_t>::max();
     for(index_t y_total = 1; y_total <= 40; y_total += 3)
         for(index_t x_total = 1; x_total <= 48; x_total += 5)
-            for(index_t left : {-1, 0, 3, 17})
-                for(index_t right : {-1, 0, 5})
+            for(index_t left : {-1, 0, 3, 17, kMax - 64, kMax})
+                for(index_t right : {-1, 0, 5, kMax - 64, kMax})
                     for(bool top_left : {true, false})
                     {
                         const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
-                            left, right, 0, y_total, x_total, top_left);
+                            left, right, 4, y_total, x_total, top_left);
                         for(index_t i_y = 0; i_y < y_total; i_y += kH)
                         {
                             const auto [x_start, x_end] = mask.GetTileRangeAlongX(
@@ -85,8 +94,73 @@ void CheckGenericMaskEdgeTileForValidRows()
                                         i_y, i_x, ck_tile::number<kH>{}, ck_tile::number<kW>{}),
                                     mask.IsEdgeTile(
                                         i_y, i_x, ck_tile::number<kH>{}, ck_tile::number<kW>{}));
+                            if constexpr(Mask::IsMasking)
+                            {
+                                for(index_t c = 0; c < x_total; ++c)
+                                    if(!mask.IsOutOfBound(i_y, c))
+                                    {
+                                        ASSERT_GE(c, x_start);
+                                        ASSERT_LT(c, x_end);
+                                        ASSERT_FALSE(mask.IsOutOfSinkBound(i_y, c));
+                                    }
+                            }
                         }
+                        for(index_t i_x = 0; i_x < x_total; i_x += kW)
+                        {
+                            const auto [y_start, y_end] = mask.GetTileRangeAlongY(
+                                i_x, ck_tile::number<kH>{}, ck_tile::number<kW>{});
+                            ASSERT_GE(y_start, 0);
+                            ASSERT_GE(y_end, 0);
+                            bool block_any_valid = false;
+                            const index_t c_lim  = std::min(x_total, i_x + kW);
+                            for(index_t r = 0; r < y_total; ++r)
+                            {
+                                bool any_valid = false;
+                                for(index_t c = i_x; c < c_lim; ++c)
+                                    any_valid = any_valid || !mask.IsOutOfBound(r, c);
+                                if(any_valid)
+                                {
+                                    block_any_valid = true;
+                                    ASSERT_GE(r, y_start);
+                                    ASSERT_LT(r, y_end);
+                                }
+                            }
+                            if constexpr(Mask::IsMasking)
+                            {
+                                if(!block_any_valid)
+                                {
+                                    ASSERT_GE(y_start, y_end)
+                                        << "y_total=" << y_total << " x_total=" << x_total
+                                        << " left=" << left << " right=" << right
+                                        << " top_left=" << top_left << " i_x=" << i_x;
+                                }
+                            }
+                        }
+                        const auto [y_oob_start, y_oob_end] = mask.GetTileRangeAlongY(
+                            x_total, ck_tile::number<kH>{}, ck_tile::number<kW>{});
+                        ASSERT_GE(y_oob_start, 0);
+                        ASSERT_GE(y_oob_end, 0);
                     }
+
+    // Unmasked IsEdgeTile near INT32_MAX must stay 64-bit, and sink > x_total must never unmask
+    // padded key columns i_x >= x_total on host or device.
+    if constexpr(!Mask::IsMasking)
+    {
+        const Mask huge_unmasked{0, 0, 0, kMax, kMax};
+        EXPECT_TRUE(
+            huge_unmasked.IsEdgeTile(0, kMax - 4, ck_tile::number<kH>{}, ck_tile::number<kW>{}));
+        EXPECT_EQ(
+            huge_unmasked.IsEdgeTile(0, kMax - 4, ck_tile::number<kH>{}, ck_tile::number<kW>{}),
+            huge_unmasked.IsEdgeTileForValidRows(
+                0, kMax - 4, ck_tile::number<kH>{}, ck_tile::number<kW>{}));
+    }
+    else
+    {
+        const auto wide_sink =
+            ck_tile::make_generic_attention_mask_from_lr_window<Mask>(2, 8, 16, 12, 8, true);
+        EXPECT_TRUE(wide_sink.IsOutOfSinkBound(4, 8));
+        EXPECT_TRUE(wide_sink.IsOutOfSinkBound(4, 10));
+    }
 }
 
 template <typename Mask>
@@ -149,6 +223,164 @@ TEST(FmhaMask, GenericMaskEdgeTileForValidRows)
     CheckGenericMaskEdgeTileForValidRows<ck_tile::GenericAttentionMask<false>>();
     CheckGenericMaskEdgeTileForValidRows<ck_tile::GenericAttentionMask<true, false>>();
     CheckGenericMaskEdgeTileForValidRows<ck_tile::GenericAttentionMask<true, true>>();
+}
+
+// IsOutOfBoundUnsignedStoredRow must equal IsOutOfBound on every row that is written out
+// (row < y_total; other rows are unspecified). The columns extend past both ends of the key
+// range: the unsigned compare also has to reject the columns left of the window.
+TEST(FmhaMask, OutOfBoundUnsignedStoredRow)
+{
+    using Mask = ck_tile::SimplifiedGenericAttentionMask<true>;
+    using ck_tile::index_t;
+    constexpr index_t kMax = std::numeric_limits<index_t>::max();
+    for(index_t y_total = 1; y_total <= 40; y_total += 3)
+        for(index_t x_total = 1; x_total <= 48; x_total += 5)
+            for(index_t left : {-1, 0, 3, 17, kMax - 64, kMax})
+                for(index_t right : {-1, 0, 5, kMax - 64, kMax})
+                    for(bool top_left : {true, false})
+                    {
+                        const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
+                            left, right, 0, y_total, x_total, top_left);
+                        for(index_t r = 0; r < y_total; ++r)
+                            for(index_t c = -8; c < x_total + 8; ++c)
+                            {
+                                ASSERT_EQ(mask.IsOutOfBoundUnsignedStoredRow(r, c),
+                                          mask.IsOutOfBound(r, c))
+                                    << "y_total=" << y_total << " x_total=" << x_total
+                                    << " left=" << left << " right=" << right << " r=" << r
+                                    << " c=" << c;
+                                if(c >= 0)
+                                    ASSERT_EQ(mask.IsOutOfBoundUnsignedStoredRowNonNegKey(r, c),
+                                              mask.IsOutOfBound(r, c))
+                                        << "y_total=" << y_total << " x_total=" << x_total
+                                        << " left=" << left << " right=" << right << " r=" << r
+                                        << " c=" << c;
+                            }
+                    }
+}
+
+// GetInteriorTileRangeForValidRows must match !IsEdgeTileForValidRows on every visited key tile
+// using the pipeline's unsigned range check, and must not overflow signed 32-bit arithmetic on
+// large finite window_size_left / window_size_right values.
+TEST(FmhaMask, InteriorTileRangeForValidRows)
+{
+    using Mask = ck_tile::SimplifiedGenericAttentionMask<true>;
+    using ck_tile::index_t;
+    constexpr index_t kH      = 8;
+    constexpr index_t kW      = 8;
+    constexpr index_t kMax    = std::numeric_limits<index_t>::max();
+    std::size_t interior_hits = 0;
+    for(index_t y_total : {1, 13, 40, 128})
+        for(index_t x_total : {1, 16, 46, 128})
+            for(index_t left : {-1, 0, 3, 17, kMax / 2, kMax - 64, kMax})
+                for(index_t right : {-1, 0, 5, 1 << 29, kMax - 64, kMax})
+                    for(bool top_left : {true, false})
+                    {
+                        const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
+                            left, right, 0, y_total, x_total, top_left);
+                        for(index_t i_y = 0; i_y < y_total; i_y += kH)
+                        {
+                            const auto interior = mask.GetInteriorTileRangeForValidRows(
+                                i_y, ck_tile::number<kH>{}, ck_tile::number<kW>{});
+                            const index_t first = interior.at(ck_tile::number<0>{});
+                            const index_t width = interior.at(ck_tile::number<1>{});
+                            ASSERT_GE(first, 0);
+                            ASSERT_GE(width, 0);
+                            const auto [x_start, x_end] = mask.GetTileRangeAlongX(
+                                i_y, ck_tile::number<kH>{}, ck_tile::number<kW>{});
+                            for(index_t i_x = x_start; i_x < x_end; i_x += kW)
+                            {
+                                const bool fast_edge = (static_cast<std::uint32_t>(i_x) -
+                                                        static_cast<std::uint32_t>(first)) >=
+                                                       static_cast<std::uint32_t>(width);
+                                const bool ref_edge = mask.IsEdgeTileForValidRows(
+                                    i_y, i_x, ck_tile::number<kH>{}, ck_tile::number<kW>{});
+                                ASSERT_EQ(fast_edge, ref_edge)
+                                    << "y_total=" << y_total << " x_total=" << x_total
+                                    << " left=" << left << " right=" << right
+                                    << " top_left=" << top_left << " i_y=" << i_y << " i_x=" << i_x
+                                    << " first=" << first << " width=" << width;
+                                interior_hits += !fast_edge;
+                            }
+                        }
+                    }
+    EXPECT_GT(interior_hits, 0u);
+}
+
+TEST(FmhaMask, TileRangeAlongYAndSplitSinkNearInt32Max)
+{
+    using Mask = ck_tile::SimplifiedGenericAttentionMask<true>;
+    using ck_tile::index_t;
+    constexpr index_t kYTile = 16;
+    constexpr index_t kXTile = 128;
+    constexpr index_t kMax   = std::numeric_limits<index_t>::max();
+    for(index_t y_total : {1, 19, 64})
+        for(index_t x_total : {1, 33, 256})
+            for(index_t left : {-1, 0, 17, kMax - 64, kMax})
+                for(index_t right : {-1, 0, 17, kMax - 64, kMax})
+                    for(bool top_left : {true, false})
+                    {
+                        const auto mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
+                            left, right, 0, y_total, x_total, top_left);
+                        for(index_t i_x = 0; i_x < x_total; i_x += kXTile)
+                        {
+                            const auto [y_start, y_end] = mask.GetTileRangeAlongY(
+                                i_x, ck_tile::number<kYTile>{}, ck_tile::number<kXTile>{});
+                            ASSERT_GE(y_start, 0);
+                            ASSERT_GE(y_end, 0);
+                            bool block_any_valid = false;
+                            for(index_t r = 0; r < y_total; ++r)
+                            {
+                                bool any_valid      = false;
+                                const index_t c_lim = std::min(x_total, i_x + kXTile);
+                                for(index_t c = i_x; c < c_lim; ++c)
+                                    any_valid = any_valid || !mask.IsOutOfBound(r, c);
+                                if(any_valid)
+                                {
+                                    block_any_valid = true;
+                                    EXPECT_GE(r, y_start);
+                                    EXPECT_LT(r, y_end);
+                                }
+                            }
+                            if(!block_any_valid)
+                            {
+                                EXPECT_GE(y_start, y_end)
+                                    << "y_total=" << y_total << " x_total=" << x_total
+                                    << " left=" << left << " right=" << right
+                                    << " top_left=" << top_left << " i_x=" << i_x;
+                            }
+                        }
+                    }
+
+    // Direct extreme negative window y: x_start in GetTileRangeAlongX and 3-arg
+    // GetSinkTileRangeAlongX must clamp to INT32_MAX rather than wrapping negative.
+    const Mask neg_y_mask{-(1 << 30), kMax, 16, kMax, kMax};
+    const auto [xs_clamp, xe_clamp] =
+        neg_y_mask.GetTileRangeAlongX(kMax - 16, ck_tile::number<16>{}, ck_tile::number<128>{});
+    EXPECT_EQ(xs_clamp, kMax);
+    EXPECT_EQ(xe_clamp, kMax);
+    const auto [sink_c, s_clamp, e_clamp] =
+        neg_y_mask.GetSinkTileRangeAlongX(kMax - 16, ck_tile::number<16>{}, ck_tile::number<128>{});
+    EXPECT_EQ(sink_c, 128);
+    EXPECT_EQ(s_clamp, kMax);
+    EXPECT_EQ(e_clamp, kMax);
+
+    // 5-arg GetSinkTileRangeAlongX must not overflow 32-bit signed arithmetic on large
+    // sink/x_total.
+    const auto sink_mask = ck_tile::make_generic_attention_mask_from_lr_window<Mask>(
+        0, 100, 2147483600, 2147483632, kMax, true);
+    const auto [sink_off, s0, e0] = sink_mask.GetSinkTileRangeAlongX(
+        2147483616, ck_tile::number<16>{}, ck_tile::number<100>{}, 4, 3);
+    EXPECT_EQ(sink_off, 2147483600);
+    EXPECT_EQ(s0, 2147483600);
+    EXPECT_EQ(e0, kMax);
+
+    const ck_tile::SimplifiedGenericAttentionMask<false> huge_unmasked{kMax, kMax};
+    EXPECT_TRUE(
+        huge_unmasked.IsEdgeTile(0, kMax - 4, ck_tile::number<16>{}, ck_tile::number<128>{}));
+    EXPECT_EQ(huge_unmasked.IsEdgeTile(0, kMax - 4, ck_tile::number<16>{}, ck_tile::number<128>{}),
+              huge_unmasked.IsEdgeTileForValidRows(
+                  0, kMax - 4, ck_tile::number<16>{}, ck_tile::number<128>{}));
 }
 
 } // namespace

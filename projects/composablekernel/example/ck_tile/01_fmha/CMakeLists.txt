@@ -17,16 +17,17 @@ if(NOT WIN32 AND COMMAND check_cxx_compiler_flag)
 endif()
 
 # validate user-specified fmha_fwd API list
-set(FMHA_FWD_KNOWN_APIS "fwd;fwd_splitkv;fwd_appendkv;pagedkv_prefill")
+set(FMHA_FWD_DEFAULT_ALL_APIS "fwd;fwd_splitkv;fwd_appendkv;pagedkv_prefill")
+set(FMHA_FWD_KNOWN_APIS "${FMHA_FWD_DEFAULT_ALL_APIS};batch_prefill")
 set(FMHA_FWD_ENABLE_APIS "fwd" CACHE STRING
-  "semicolon-separated list of APIs to generate (${FMHA_FWD_KNOWN_APIS}) & link, or \"all\".")
-if(BUILD_TESTING)
-  # Build instances of all APIs for tests
-  message(DEBUG "Enabling all FWD APIs of CK Tile FMHA for because testing is enabled")
+  "semicolon-separated list of APIs to generate (${FMHA_FWD_KNOWN_APIS}) & link, or \"all\" (${FMHA_FWD_DEFAULT_ALL_APIS}; opt in to batch_prefill explicitly).")
+if(BUILD_TESTING AND FMHA_FWD_ENABLE_APIS STREQUAL "fwd")
+  # Build instances of default FWD APIs for tests unless caller specified an explicit API list
+  message(DEBUG "Enabling default FWD APIs of CK Tile FMHA because testing is enabled")
   set(FMHA_FWD_ENABLE_APIS "all")
 endif()
 if(FMHA_FWD_ENABLE_APIS STREQUAL "all")
-  set(FMHA_FWD_ENABLE_APIS ${FMHA_FWD_KNOWN_APIS})
+  set(FMHA_FWD_ENABLE_APIS ${FMHA_FWD_DEFAULT_ALL_APIS})
 endif()
 
 foreach(api ${FMHA_FWD_ENABLE_APIS})
@@ -137,7 +138,7 @@ if(NOT FMHA_FWD_INSTANCE_FILTER STREQUAL "")
   list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter ${FMHA_FWD_INSTANCE_FILTER})
   message(STATUS "CK Tile FMHA FWD instance filter: ${FMHA_FWD_INSTANCE_FILTER}")
 elseif(BUILD_TESTING)
-  # Filters are in the order of FMHA_FWD_KNOWN_APIS: fwd,fwd_splitkv_combine@fwd_splitkv,fwd_appendkv,pagedkv_prefill
+  # Assemble one filter entry per enabled API in FMHA_FWD_ENABLE_APIS so generate.py's zip(api_list, filter_list) never misaligns.
   # The split-KV entry says *logits* rather than *_nlogits* so that the soft-cap
   # instances are built too: SplitKvSinkSoftCap needs a soft cap and a sink on the
   # same split, and without these instances it would report success while
@@ -151,7 +152,20 @@ elseif(BUILD_TESTING)
       "*_fp8*_nlogits*_nbias*_nskip*"
       "*_mxfp8*_nlogits*_nbias*_nskip*")
   endif()
-  list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter "${FMHA_FWD_DEFAULT_FILTER},*@*logits*_nbias*,*,*_nlogits*_nskip*_pagedkv*")
+  set(_per_api_filters)
+  foreach(api IN LISTS FMHA_FWD_ENABLE_APIS)
+    if(api STREQUAL "fwd")
+      list(APPEND _per_api_filters "${FMHA_FWD_DEFAULT_FILTER}")
+    elseif(api STREQUAL "fwd_splitkv")
+      list(APPEND _per_api_filters "*@*logits*_nbias*")
+    elseif(api STREQUAL "pagedkv_prefill")
+      list(APPEND _per_api_filters "*_nlogits*_nskip*_pagedkv*")
+    else()
+      list(APPEND _per_api_filters "*")
+    endif()
+  endforeach()
+  string(JOIN "," _joined_filters ${_per_api_filters})
+  list(APPEND FMHA_FWD_CODE_GEN_COMMON_ARGS --filter "${_joined_filters}")
 endif()
 
 # generate a list of kernels, but not actually emit files at config sta

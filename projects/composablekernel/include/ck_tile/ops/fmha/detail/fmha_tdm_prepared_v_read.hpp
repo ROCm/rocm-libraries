@@ -14,6 +14,20 @@ struct FmhaTdmPreparedVRead
                                     const TileWindow& window,
                                     const FmhaTdmPreparedKRead::Address& address)
     {
+        // Token-contiguous (vectorized KV) V tile: a plain b128 load at the prepared address.
+        if constexpr(detail::fmha_tdm_is_token_contiguous_lds<TileWindow>())
+            FmhaTdmVecVRead::LoadAt<IAccess>(
+                dst, window, FmhaTdmVecVRead::RawAddress{address.byte_address, address.valid});
+        else
+            LoadRowMajor<IAccess>(dst, window, address);
+    }
+
+    private:
+    template <index_t IAccess, typename DistributedTensor, typename TileWindow>
+    CK_TILE_DEVICE static void LoadRowMajor(DistributedTensor& dst,
+                                            const TileWindow& window,
+                                            const FmhaTdmPreparedKRead::Address& address)
+    {
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         using Base            = typename TileWindow::Base;
         using Traits          = typename Base::Traits;
