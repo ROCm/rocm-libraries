@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -40,7 +41,8 @@ fwd_result run_case(mode_enum mode,
                     const std::vector<int>& seqlen_ks,
                     int hdim,
                     bool lse,
-                    const std::string& mask_str)
+                    const std::string& mask_str,
+                    std::string* kernel_name)
 {
     return fmha_fwd_run<DataTypeConfig>(mode,
                                         batch,
@@ -78,7 +80,20 @@ fwd_result run_case(mode_enum mode,
                                         1,        // do_validation
                                         0,        // init_sink_value
                                         0,        // pack_gqa
-                                        kStreamConfig);
+                                        kStreamConfig,
+                                        std::nullopt, // json
+                                        kernel_name);
+}
+
+// Set by CMake to the head dims that have qr_gfx115_sched instances in this build.
+bool has_sched_instance(int hdim)
+{
+    for(const int built_hdim : {0, CK_TILE_TEST_FMHA_GFX115_SCHED_HDIMS})
+    {
+        if(built_hdim == hdim)
+            return true;
+    }
+    return false;
 }
 
 using CaseParam = std::tuple<std::string, // dtype
@@ -98,18 +113,23 @@ TEST_P(FmhaFwdGfx115Sched, CpuValidated)
         GTEST_SKIP() << "gfx115-only qr_gfx115_sched regression";
 
     const auto [dtype, hdim, mode, lse, mask_str] = GetParam();
-    const int batch                               = (mode == mode_enum::group) ? 2 : 2;
+    if(!has_sched_instance(hdim))
+        GTEST_SKIP() << "No qr_gfx115_sched instance for hdim=" << hdim << " in this build";
+
+    const int batch = 2;
     const std::vector<int> seqlen_qs =
         (mode == mode_enum::group) ? std::vector<int>{137, 259} : std::vector<int>{259};
     const std::vector<int> seqlen_ks =
         (mode == mode_enum::group) ? std::vector<int>{193, 129} : std::vector<int>{193};
 
+    std::string kernel_name;
+    const auto run = (dtype == "bf16") ? run_case<FmhaFwdBf16> : run_case<FmhaFwdFp16>;
     const auto result =
-        (dtype == "bf16")
-            ? run_case<FmhaFwdBf16>(mode, batch, 8, 2, seqlen_qs, seqlen_ks, hdim, lse, mask_str)
-            : run_case<FmhaFwdFp16>(mode, batch, 8, 2, seqlen_qs, seqlen_ks, hdim, lse, mask_str);
+        run(mode, batch, 8, 2, seqlen_qs, seqlen_ks, hdim, lse, mask_str, &kernel_name);
 
     ASSERT_EQ(result, fwd_result::success);
+    // The generic qr entries follow in the dispatcher and would also pass the numerics.
+    EXPECT_NE(kernel_name.find("qr_gfx115_sched"), std::string::npos) << kernel_name;
 }
 
 INSTANTIATE_TEST_SUITE_P(D256AndD512Matrix,

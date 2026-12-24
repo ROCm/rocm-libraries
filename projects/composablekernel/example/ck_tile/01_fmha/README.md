@@ -64,6 +64,10 @@ The generated `gfx115` dispatcher tries `qr_gfx115_sched` first when inputs are 
 quantization scale, or attention sinks (`sink_ptr == nullptr` and `sink_size == 0`), falling back
 to the generic `qr` / `qr_hpad` instances for `D256` otherwise.
 
+The default `FMHA_FWD_OPTDIM` for `gfx115` builds `D256` but not `D512`; configure with
+`-DFMHA_FWD_OPTDIM=256,512` (or add `512` to your list) to generate the `D512` kernels. A
+`gfx11-generic` build generates no `qr_gfx115_sched` kernels.
+
 ### Basic TDM forward feature coverage
 
 On gfx125, FP16/BF16 `qr_tdm` supports logits soft cap, dropout, group-mode
