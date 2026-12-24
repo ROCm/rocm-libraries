@@ -78,10 +78,7 @@ def getgfx(devicenum, cuda):
         if not success:
             return "N/A"
         # Add 1 to devicenum since rocm-agent-enum always prints gfx000 first
-        lines = cout.splitlines()
-        if devicenum + 1 >= len(lines):
-            return "N/A"
-        return lines[devicenum+1]
+        return cout.splitlines()[devicenum+1]
 
 # Get the hostname
 def gethostname():
