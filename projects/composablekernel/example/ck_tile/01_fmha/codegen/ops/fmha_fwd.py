@@ -2228,8 +2228,9 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
 )
 
 # D128 BF16/FP16 scheduled occ=1 M128xN256 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
-# uses 4 wave32 waves (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 316 KiB LDS ring +
-# disjoint Q + bridge) with strict Exact Online Softmax once per N=256 and StreamOrder.
+# uses 4 wave32 waves (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 316 KiB total LDS =
+# 280 KiB ring + 2 KiB bridge + 34 KiB disjoint Q) with strict Exact Online Softmax once per N=256
+# and StreamOrder.
 # Crossovers calibrated on gfx1250 96-CU and 256-CU BF16/FP16 B=1, H=128, D=128, BSHD (-init=uf,
 # 3 interleaved rounds on 1K-32K and 2 rounds on 64K-128K; ROCm 10.3 / clang 24, 2026-12-19..21;
 # group-mode, BHSD, and B>1 paths are GPU-correctness-verified while paired perf sweep is B=1 BSHD).
@@ -2297,8 +2298,8 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
 )
 
 # D128 BF16/FP16 scheduled occ=2 M128xN128 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
-# uses 4 wave32 waves (2 WG/CU, 512 VGPRs across 2 banks, 145,408 B LDS double-buffered ring +
-# bridge) with exact online softmax. Takes all remaining no-mask and top-left/bottom-right
+# uses 4 wave32 waves (2 WG/CU, 512 VGPRs across 2 banks, 145,408 B / 142 KiB total LDS =
+# 140 KiB double-buffered ring + 2 KiB bridge) with exact online softmax. Takes all remaining no-mask and top-left/bottom-right
 # window_size_right == 0 launches (including finite left windows up to 8191 and group-mode
 # launches previously routed to C++ occ=1 persistent dual-Q) without K-length pointers below
 # the M128xN256 crossover; C++ b128x128_o1 remains the fallback for K-length pointers, generic
@@ -2310,9 +2311,13 @@ GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
     " && a.window_size_right == 0))"
 )
 
-# Head-cluster M128xN128 (hc4/hc2) excludes batch-mode masked launches that need hc1's
-# workgroup mappers: 512-WG square unrestricted causal (GroupWgpL2 complementary pairing),
-# BHSD multi-Q-tile launches with BH > 512 (Path::BhsdXcd), and masked R=2 launches (hc1 wins).
+# Head-cluster M128xN128 (hc4/hc2) excludes masked launches where hc1 wins:
+# - batch-mode 512-WG square unrestricted causal (GroupWgpL2 complementary pairing);
+# - batch-mode BHSD multi-Q-tile launches with BH > FmhaFwdGlobalCausalConfig::kMaxBh (Path::BhsdXcd);
+# - masked R=2 launches (hc1 beats 2-head cluster barriers);
+# - multi-batch group-mode masked launches with BH <= num_cus (varlen grid padding creates empty
+#   early-exit clusters; measured on 256-CU gfx1250: hc1 beats hc4 by +6.5%..+19.2% on B=2..8
+#   while B=1 and saturated B=16 [BH=512 > num_cus] win with hc4 at 1.009x..1.137x).
 GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT
     & CppConstraint(
@@ -2330,7 +2335,9 @@ GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
         " && a.seqlen_q == a.seqlen_k && num_cus >= 256"
         f" && {_LL}(get_num_blocks(128)) == {_LL}(2) * num_cus)"
         " || (a.stride_q == a.hdim_q && a.nhead_stride_q > a.hdim_q"
-        f" && a.seqlen_q > 128 && {_LL}(a.batch) * a.nhead_q > 512)))"
+        f" && a.seqlen_q > 128 && {_LL}(a.batch) * a.nhead_q > {_LL}(ck_tile::FmhaFwdGlobalCausalConfig::kMaxBh))))"
+        " && !(t.is_group_mode && t.mask_type != mask_enum::no_mask"
+        f" && a.batch > 1 && {_LL}(a.batch) * a.nhead_q <= {_LL}(num_cus))"
     )
 )
 

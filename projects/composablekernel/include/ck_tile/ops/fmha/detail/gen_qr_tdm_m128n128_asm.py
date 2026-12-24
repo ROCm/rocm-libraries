@@ -4,7 +4,7 @@
 """
 Deterministic Python inline-ASM generator for gfx1250 qr_tdm_asm FMHA Forward:
   M=128, N=128, D=128, BF16, 4 waves/WG (occ=2, 512 VGPRs across Banks 0-1,
-  142 KiB LDS double-buffered ring + 2 KiB bridge = 145,408 B <= 160 KiB),
+  142 KiB total LDS = 140 KiB double-buffered ring + 2 KiB bridge = 145,408 B <= 160 KiB),
   Exact Online Softmax (1x per N=128), hc4 TDM Multicast (workgroup_mask=0xF).
 
 Key architecture features:
@@ -2250,13 +2250,20 @@ def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
         return []
     # Strip trailing instruction modifiers (e.g. "v18 offset:9408", "v[20:21] op_sel_hi:[0,1,1]").
     base = raw.split()[0]
-    # Strip leading sign / abs wrappers (e.g. "-v126", "|v126|", "-|v126|").
-    if base.startswith("-"):
-        base = base[1:]
-    if base.startswith("|") and base.endswith("|"):
-        base = base[1:-1]
-    if base.startswith("-"):
-        base = base[1:]
+    # Strip leading sign / abs / neg wrappers (e.g. "-v126", "|v126|", "-|v126|", "abs(v3)", "neg(v3)").
+    changed = True
+    while changed:
+        changed = False
+        if base.startswith("-"):
+            base = base[1:]
+            changed = True
+        if base.startswith("|") and base.endswith("|"):
+            base = base[1:-1]
+            changed = True
+        for fn in ("abs(", "neg("):
+            if base.startswith(fn) and base.endswith(")"):
+                base = base[len(fn):-1]
+                changed = True
     m = re.match(r"^v\[(\d+):(\d+)\]$", base)
     if m:
         lo, hi = int(m.group(1)), int(m.group(2))
@@ -2482,7 +2489,7 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
         "WAR:VALU->VALU": 1,
         "WAR:VALU->TRANS": 1,
         "WAR:VALU->WMMA": 1,
-        "WAR:TRANS->VALU": 4,
+        "WAR:TRANS->VALU": 8,
         "WAR:TRANS->WMMA": 8,
         "WAR:DS->VALU": 1,
         "WAR:DS->WMMA": 1,

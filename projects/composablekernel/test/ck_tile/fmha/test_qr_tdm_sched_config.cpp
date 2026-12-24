@@ -1642,8 +1642,31 @@ TEST(QrTdmAsmContract, PolicyValidationAndGroupKvHeadSwizzleTraits)
     using Policy128            = FmhaTdmAsmPolicyFor<GroupMask128Prob, 1>;
     using Policy256            = FmhaTdmAsmPolicyFor<GroupMask256Prob, 1>;
 
-    // F4: IsSupportedProblem<P>() must reject column-major V and mismatched Problem types.
+    // F4: IsSupportedProblem<P>() must reject column-major V (with its own matching policy so
+    // type-identity passes and kRowMajorV itself is exercised), non-float accumulators (with its
+    // own matching policy so kAccFloat is exercised), and mismatched Problem types.
+    using Policy128ColV          = FmhaTdmAsmPolicyFor<GroupMask128ColVProb, 1>;
+    using GroupMask128BadAccProb = BlockFmhaPipelineProblem<bf16_t,
+                                                            bf16_t,
+                                                            bf16_t,
+                                                            half_t,
+                                                            float,
+                                                            bf16_t,
+                                                            uint8_t,
+                                                            float,
+                                                            bf16_t,
+                                                            float,
+                                                            bf16_t,
+                                                            Shape128,
+                                                            true,
+                                                            ComposedAttention<0, true>,
+                                                            SimplifiedGenericAttentionMask<true>,
+                                                            false,
+                                                            TraitsO2>;
+    using Policy128BadAcc        = FmhaTdmAsmPolicyFor<GroupMask128BadAccProb, 1>;
     static_assert(Policy128::template IsSupportedProblem<GroupMask128Prob>());
+    static_assert(!Policy128ColV::template IsSupportedProblem<GroupMask128ColVProb>());
+    static_assert(!Policy128BadAcc::template IsSupportedProblem<GroupMask128BadAccProb>());
     static_assert(!Policy128::template IsSupportedProblem<GroupMask128ColVProb>());
     static_assert(!Policy128::template IsSupportedProblem<GroupMask256Prob>());
 

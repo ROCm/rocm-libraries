@@ -1729,8 +1729,12 @@ std::string ExpectedKernel(const ForwardCase& c,
           seqlen_q > 0 && seqlen_k > 0 && max_cluster >= 4 && ((seqlen_q + 127) / 128) % 4 == 0)) &&
         !(!group && c.mask != mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
           ((c.window_size_left < 0 && c.window_size_right == 0 && seqlen_q == seqlen_k &&
-            cus >= 256 && static_cast<long long>(m128_blocks) == 2LL * cus) ||
-           (c.bhsd && seqlen_q > 128 && static_cast<long long>(batch) * c.query_heads > 512)));
+            cus >= 256 && static_cast<long long>(m128_blocks) == 2LL * static_cast<long long>(cus)) ||
+           (c.bhsd && seqlen_q > 128 &&
+            static_cast<long long>(batch) * c.query_heads >
+                static_cast<long long>(ck_tile::FmhaFwdGlobalCausalConfig::kMaxBh)))) &&
+        !(group && c.mask != mask_enum::no_mask && batch > 1 &&
+          static_cast<long long>(batch) * c.query_heads <= static_cast<long long>(cus));
     const int m      = !c.scheduled ? 64 : sched_m64 ? 64 : 128;
     const int eff_n  = sched_d128_m128_n256 ? 256 : n;
     const int warps  = 4;
@@ -2378,7 +2382,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
          {2304},
          true,
          mask_enum::window_generic},
-        {"D128Group512MultiBatchAsmHc4",
+        {"D128Group512MultiBatchAsmHc1",
          128,
          16,
          2,
@@ -2619,12 +2623,14 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                 ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
                 EXPECT_NE(selected_kernel.find(expected_tile_256cu), std::string::npos)
                     << selected_kernel;
+                const bool d128_group_hc4_256cu =
+                    ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
+                    !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <= 256LL);
                 const char* expected_occ_tag_256cu =
                     sc.dimension == 128
                         ? (sc.mask == mask_enum::window_generic
                                ? "_o1_qr_tdm_sched_"
-                               : (ck_tile::GetFmhaFwdMaxClusterSize() >= 4 ? "_o2_hc4_qr_tdm_asm_"
-                                                                           : "_o2_qr_tdm_asm_"))
+                               : (d128_group_hc4_256cu ? "_o2_hc4_qr_tdm_asm_" : "_o2_qr_tdm_asm_"))
                         : (sc.dimension == 64
                                ? (is_m64_n256 ? "_o2_qr_tdm_sched_" : "_o3_qr_tdm_sched_")
                                : "_o2_qr_tdm_sched_");
@@ -2731,12 +2737,14 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             EXPECT_NE(selected_kernel.find(expected_tile_96cu), std::string::npos)
                 << selected_kernel;
+            const bool d128_group_hc4_96cu =
+                ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
+                !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <= 96LL);
             const char* expected_occ_tag_96cu =
                 sc.dimension == 128
                     ? (sc.mask == mask_enum::window_generic
                            ? "_o1_qr_tdm_sched_"
-                           : (ck_tile::GetFmhaFwdMaxClusterSize() >= 4 ? "_o2_hc4_qr_tdm_asm_"
-                                                                       : "_o2_qr_tdm_asm_"))
+                           : (d128_group_hc4_96cu ? "_o2_hc4_qr_tdm_asm_" : "_o2_qr_tdm_asm_"))
                     : (sc.dimension == 64 ? "_o3_qr_tdm_sched_" : "_o2_qr_tdm_sched_");
             EXPECT_NE(selected_kernel.find(expected_occ_tag_96cu), std::string::npos)
                 << selected_kernel;
@@ -4576,7 +4584,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
             EXPECT_EQ(current_dev, orig_dev) << "timed=" << timed;
             EXPECT_EQ(hipGetLastError(), hipSuccess) << "timed=" << timed;
             ASSERT_EQ(hipStreamSynchronize(guard.stream_ptr), hipSuccess);
-            EXPECT_NE(selected_kernel.find("_qr_tdm_asm_"), std::string::npos) << selected_kernel;
+            EXPECT_NE(selected_kernel.find("_o2_qr_tdm_asm_"), std::string::npos)
+                << selected_kernel;
 
             std::vector<Data> o_host(layout.elements, ck_tile::type_convert<Data>(nan));
             ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
@@ -4687,6 +4696,79 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
             check_kernel(KernelBatchN128{}, false, mc, r_qk);
             check_kernel(KernelGroupN128{}, true, mc, r_qk);
         }
+    }
+
+    // F8: Dispatch-level check through public fmha_fwd() verifying generated dispatch honors
+    // ScopedFmhaFwdTestMaxClusterOverride{2} (R=4 masked M128xN128 requires max_cluster >= 4 for
+    // hc4, so overriding to 2 must route through dispatch to unclustered _o2_qr_tdm_asm_ and
+    // succeed on GPU instead of keeping _o2_hc4_qr_tdm_asm_).
+    {
+        constexpr int b = 1, hq = 8, hk = 2, sq = 256, sk = 256, d = 128;
+        const size_t q_elems = static_cast<size_t>(b) * sq * hq * d;
+        const size_t k_elems = static_cast<size_t>(b) * sk * hk * d;
+        std::vector<Data> q_h(q_elems, ck_tile::type_convert<Data>(0.25f));
+        std::vector<Data> k_h(k_elems, ck_tile::type_convert<Data>(0.25f));
+        std::vector<Data> v_h(k_elems, ck_tile::type_convert<Data>(0.5f));
+        ck_tile::DeviceMem q_d(q_elems * sizeof(Data));
+        ck_tile::DeviceMem k_d(k_elems * sizeof(Data));
+        ck_tile::DeviceMem v_d(k_elems * sizeof(Data));
+        ck_tile::DeviceMem o_d(q_elems * sizeof(Data));
+        q_d.ToDevice(q_h.data());
+        k_d.ToDevice(k_h.data());
+        v_d.ToDevice(v_h.data());
+
+        fmha_fwd_traits traits{};
+        traits.hdim_q        = d;
+        traits.hdim_v        = d;
+        traits.data_type     = kDataType;
+        traits.is_group_mode = false;
+        traits.is_v_rowmajor = true;
+        traits.mask_type     = mask_enum::mask_top_left;
+        traits.bias_type     = bias_enum::no_bias;
+        traits.has_lse       = false;
+        traits.qscale_type   = quant_scale_enum::no_scale;
+
+        std::string selected_kernel;
+        fmha_fwd_args args{};
+        args.selected_kernel_name = &selected_kernel;
+        args.q_ptr                = q_d.GetDeviceBuffer();
+        args.k_ptr                = k_d.GetDeviceBuffer();
+        args.v_ptr                = v_d.GetDeviceBuffer();
+        args.o_ptr                = o_d.GetDeviceBuffer();
+        args.batch                = b;
+        args.nhead_q              = hq;
+        args.nhead_k              = hk;
+        args.hdim_q               = d;
+        args.hdim_v               = d;
+        args.seqlen_q             = sq;
+        args.max_seqlen_q         = sq;
+        args.seqlen_k             = sk;
+        args.scale_s              = 0.0883883476f;
+        args.stride_q             = hq * d;
+        args.stride_k             = hk * d;
+        args.stride_v             = hk * d;
+        args.stride_o             = hq * d;
+        args.nhead_stride_q       = d;
+        args.nhead_stride_k       = d;
+        args.nhead_stride_v       = d;
+        args.nhead_stride_o       = d;
+        args.batch_stride_q       = sq * args.stride_q;
+        args.batch_stride_k       = sk * args.stride_k;
+        args.batch_stride_v       = sk * args.stride_v;
+        args.batch_stride_o       = sq * args.stride_o;
+        args.mask_type            = static_cast<int>(mask_enum::mask_top_left);
+        args.window_size_left     = -1;
+        args.window_size_right    = 0;
+
+        ck_tile::ScopedFmhaFwdTestMaxClusterOverride mc_guard{2};
+        ck_tile::ScopedFmhaFwdTestTopologyOverride topo_guard{256u, 8u, true};
+        ck_tile::stream_config sc{nullptr, false, 0, 0, 1};
+        const float elapsed = fmha_fwd(traits, args, sc);
+        ASSERT_GE(elapsed, 0.0f);
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_NE(selected_kernel.find("_o2_qr_tdm_asm_"), std::string::npos) << selected_kernel;
+        EXPECT_EQ(selected_kernel.find("_hc4_"), std::string::npos) << selected_kernel;
     }
 }
 

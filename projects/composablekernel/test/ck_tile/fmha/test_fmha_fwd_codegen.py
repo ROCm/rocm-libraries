@@ -170,6 +170,7 @@ inline int get_max_cluster_size() {
     return 16;
 }
 inline int GetFmhaFwdMaxClusterSize() { return get_max_cluster_size(); }
+struct FmhaFwdGlobalCausalConfig { static constexpr int kMaxBh = 512; };
 template <bool> struct SimplifiedGenericAttentionMask {};
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_ASM, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
@@ -1709,7 +1710,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         pipeline="qr_tdm_asm" if bm0 == 128 else "qr_tdm_sched",
                         bm0=bm0,
                         bn0=128,
-                        head_cluster=4 if bm0 == 128 else 1,
+                        head_cluster=4 if (bm0 == 128 and not masked) else 1,
                         mask="s_mask" if masked else "s_no",
                         lse="f",
                         sink="f",
@@ -3442,8 +3443,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         for kernel in kernels:
             if kernel.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_asm"):
                 key = (
+                    kernel.F_pipeline.tag,
                     kernel.F_dtype,
                     kernel.F_hdim,
+                    kernel.F_tile.F_bm0,
                     kernel.F_tile.F_bn0,
                     kernel.F_tile.F_bn1,
                     kernel.F_tile.F_head_cluster,
@@ -3460,7 +3463,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
         for kernel in d64_n128:
             if kernel.F_tile.F_bn0 in (128, 256):
                 candidates.setdefault(
-                    (kernel.F_dtype, 64, kernel.F_tile.F_bn0, 64, 1), kernel
+                    ("qr_tdm_sched", kernel.F_dtype, 64, kernel.F_tile.F_bm0, kernel.F_tile.F_bn0, 64, 1),
+                    kernel,
                 )
         _, d128_n256 = get_fwd_blobs(
             ["gfx1250"], "*d128_*16*_qr_tdm_asm_*", 600, [128], "simplified"
@@ -3468,29 +3472,34 @@ class TestGfx125V128Codegen(unittest.TestCase):
         for kernel in d128_n256:
             if kernel.F_tile.F_bn0 == 256:
                 candidates.setdefault(
-                    (kernel.F_dtype, 128, 256, 128, kernel.F_tile.F_head_cluster),
+                    ("qr_tdm_asm", kernel.F_dtype, 128, kernel.F_tile.F_bm0, 256, 128, kernel.F_tile.F_head_cluster),
                     kernel,
                 )
         self.assertEqual(
             set(candidates),
             {
-                (dtype, head, n, v, 1)
+                ("qr_tdm_sched", dtype, head, bm, n, v, 1)
                 for dtype in ("bf16", "fp16")
-                for head, n, v in (
-                    (64, 64, 64),
-                    (128, 128, 128),
-                    (128, 256, 128),
-                    (192, 64, 128),
-                    (192, 96, 128),
-                    (192, 128, 128),
+                for head, bm, n, v in (
+                    (64, 64, 128, 64),
+                    (64, 64, 256, 64),
+                    (64, 128, 64, 64),
+                    (64, 128, 128, 64),
+                    (128, 64, 128, 128),
+                    (128, 64, 256, 128),
+                    (128, 128, 128, 128),
+                    (192, 64, 64, 128),
+                    (192, 64, 128, 128),
+                    (192, 128, 64, 128),
+                    (192, 128, 96, 128),
+                    (192, 128, 128, 128),
                 )
             }
-            | {(dtype, 64, n, 64, 1) for dtype in ("bf16", "fp16") for n in (128, 256)}
             | {
-                ("bf16", 128, 128, 128, 4),
-                ("bf16", 128, 256, 128, 4),
-                ("fp16", 128, 128, 128, 4),
-                ("fp16", 128, 256, 128, 4),
+                ("qr_tdm_asm", dtype, 128, 128, n, 128, hc)
+                for dtype in ("bf16", "fp16")
+                for n in (128, 256)
+                for hc in (1, 4)
             },
         )
         with tempfile.TemporaryDirectory(
@@ -5012,6 +5021,81 @@ class SplitKVDecodeDispatch(unittest.TestCase):
 
 
 class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
+    def test_m128n128_wsm2_hazard_audit_fail_closed_and_mutations(self):
+        """Pure-Python WSM=2 hazard audit tests (run even without a host C++17 compiler)."""
+        asm_detail_dir = str(_FMHA_EXAMPLE_DIR.parents[2] / "include/ck_tile/ops/fmha/detail")
+        if asm_detail_dir not in sys.path:
+            sys.path.insert(0, asm_detail_dir)
+        import gen_qr_tdm_m128n128_asm as m128n128_gen
+
+        # Modifier / wrapper parsing: offset:, op_sel_hi:, unary -, |..|, abs(...), fail closed.
+        self.assertEqual(m128n128_gen._parse_vregs_for_audit("v18 offset:9408", 0), [18])
+        self.assertEqual(
+            m128n128_gen._parse_vregs_for_audit("v[20:21] op_sel_hi:[0,1,1]", 1),
+            [276, 277],
+        )
+        self.assertEqual(m128n128_gen._parse_vregs_for_audit("-v126", 0), [126])
+        self.assertEqual(m128n128_gen._parse_vregs_for_audit("abs(v3)", 0), [3])
+        with self.assertRaises(AssertionError):
+            m128n128_gen._parse_vregs_for_audit("v[bad]", 0)
+
+        # Unruled RAW:VALU->DS through offset: modifier.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_mov_b32 v18, 0",
+                    "ds_load_b128 v[240:243], v18 offset:16",
+                ]),
+                quiet=True,
+            )
+        # RAW:TRANS->VALU through negated source (-v10).
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_fma_f32 v12, -v10, v13, v14",
+                ]),
+                quiet=True,
+            )
+        # RAW:TRANS->VALU through op_sel_hi modifier on packed FMA.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v20, v11",
+                    "v_pk_fma_f32 v[44:45], s[80:81], v[44:45], v[20:21] op_sel_hi:[0,1,1]",
+                ]),
+                quiet=True,
+            )
+        # F2: WAR:TRANS->VALU back-to-back source overwrite (age 4 < 8).
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_mov_b32 v11, 0",
+                ]),
+                quiet=True,
+            )
+        # Per-MSB CFG join keying: hazard present only when entering shared block under bank 1.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "s_set_vgpr_msb 0x00",
+                    "s_cbranch_scc1 .L_bank1",
+                    "s_branch .L_join",
+                    ".L_bank1:",
+                    "s_set_vgpr_msb 0x55",
+                    "v_exp_f32 v10, v11",
+                    ".L_join:",
+                    "v_fma_f32 v12, v10, v13, v14",
+                ]),
+                quiet=True,
+            )
+
     """Regression coverage for M64 vs M128 async O-span bounds, D64 M64xN256 contracts,
     D192 64x64 mask-trait pruning, no_mask zero window_size_left, and D192 2-wave causal scope."""
 
@@ -5876,7 +5960,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         )
 
         # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with k_::ClusterSize(kargs),
-        # FmhaTdmSchedPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
+        # FmhaTdmAsmPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
         hc4_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 4]
         hc1_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 1]
         self.assertEqual(len(hc4_kernels), 8)
@@ -5969,32 +6053,32 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 timeout=30,
             )
 
-        # F3 negative mutation test: fail-closed WSM=2 hazard audit catches offset/negated hazards.
-        asm_detail_dir = str(_FMHA_EXAMPLE_DIR.parents[2] / "include/ck_tile/ops/fmha/detail")
-        if asm_detail_dir not in sys.path:
-            sys.path.insert(0, asm_detail_dir)
-        import gen_qr_tdm_m128n128_asm as m128n128_gen
-
-        with self.assertRaises(AssertionError):
-            m128n128_gen._audit_wsm2_hazards(
-                "\n".join([
-                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
-                    "v_mov_b32 v18, 0",
-                    "ds_load_b128 v[240:243], v18 offset:16",
-                ]),
-                quiet=True,
-            )
-        with self.assertRaises(AssertionError):
-            m128n128_gen._audit_wsm2_hazards(
-                "\n".join([
-                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
-                    "v_exp_f32 v10, v11",
-                    "v_fma_f32 v12, -v10, v13, v14",
-                ]),
-                quiet=True,
-            )
-        with self.assertRaises(AssertionError):
-            m128n128_gen._parse_vregs_for_audit("v[bad]", 0)
+        # F1: Multi-batch group-mode masked launches with BH <= num_cus route to hc1 (avoiding
+        # varlen empty-cluster overhead), while B=1 and saturated BH > num_cus keep hc4.
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=1, batch=1, nhead_q=64, nhead_k=8,
+                seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=1, batch=4, nhead_q=32, nhead_k=8,
+                seqlen_q=8192, max_seqlen_q=2048, seqlen_k=8192, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=1, batch=16, nhead_q=32, nhead_k=8,
+                seqlen_q=32768, max_seqlen_q=2048, seqlen_k=32768, mask=1,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_asm", 128, 128, 4),
+        )
 
         # Multi-GPU peer-stream dispatch: when the calling thread sits on GPU 0 (256 CUs or gfx942)
         # and s.stream_id_ targets GPU 1 (96 CUs on gfx1250), both GetFmhaFwdCuXccTopology and

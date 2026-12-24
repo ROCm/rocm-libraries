@@ -6871,6 +6871,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              true,
              false,
              "b128x128"},
+            // Multi-batch group-mode causal with BH <= num_cus routes to unclustered _o2 hc1.
             {"GroupCausalRaggedEmptyKvR4Lse",
              true,
              16,
@@ -6881,11 +6882,11 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              -1,
              0,
              true,
-             true,
+             false,
              false,
              "b128x128"},
-            // MHA (R=1) SWA and 4K GQA (R=2) causal fall back to unclustered _o2 b128x128;
-            // aligned R=1 Dense and 2K R=2 causal upgrade to cluster launch (_o2_hc4).
+            // MHA (R=1) SWA and GQA (R=2) causal fall back to unclustered _o2 b128x128;
+            // aligned R=1 Dense upgrades to cluster launch (_o2_hc4).
             {"FallbackMhaR1Swa2048",
              false,
              4,
@@ -6948,6 +6949,6 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
     }
     else
     {
-        GTEST_SKIP() << "D128 M128xN128 qr_tdm_sched hc4 test is bf16/fp16 only";
+        GTEST_SKIP() << "D128 M128xN128 qr_tdm_asm hc4 test is bf16/fp16 only";
     }
 }

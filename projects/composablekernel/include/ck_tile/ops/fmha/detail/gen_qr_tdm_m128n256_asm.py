@@ -662,8 +662,7 @@ def emit_split_barrier_finish(e: AsmEmitter) -> None:
     e.raw("s_barrier_wait -1")
 
 
-def emit_cluster_or_wg_barrier(e: AsmEmitter, lbl_prefix: str) -> None:
-    del lbl_prefix
+def emit_cluster_or_wg_barrier(e: AsmEmitter) -> None:
     e.raw("s_wait_dscnt 0x0")
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_barrier_signal -1")
@@ -2090,7 +2089,7 @@ def emit_unified_masked_step(e: AsmEmitter) -> None:
     e.raw("s_branch .L_sub_cold_pv_soft")
     e.label(".L_cpv_ret_0")
 
-    emit_cluster_or_wg_barrier(e, ".L_mk_bar")
+    emit_cluster_or_wg_barrier(e)
 
     e.raw(f"s_add_co_i32 s{S_TMP1}, s{S_TILE_IDX}, 1")
     e.raw(f"s_cmp_lt_i32 s{S_TMP1}, s{S_NUM_TILES}")
@@ -3646,7 +3645,7 @@ def emit_steady_exit_drain_common(
     e.label(".L_cpv_ret_1")
 
     e.raw("s_wait_tensorcnt 0x0")
-    emit_cluster_or_wg_barrier(e, ".L_ex_barA")
+    emit_cluster_or_wg_barrier(e)
     emit_tdm_issue_pair_dyn(e, False, S_SUB_STAGE, ".L_ex_vprefA")
     emit_advance_tile(e)
     e.raw("s_branch .L_enter_right_masked")
@@ -3721,7 +3720,7 @@ def build_mainloop_asm(
 ) -> str:
     e = AsmEmitter()
     pl_u0 = _plan_steady_u_step(v_stage=1, k_stage=1, lbl=".L_st_u0", is_u0=True, ring_mode=ring_mode, steady_v7=steady_v7)
-    # CK compiles qr_tdm_sched TUs with -amdgpu-expert-scheduling-mode (WSM=2 at kernel entry).
+    # CK compiles qr_tdm_asm TUs with -amdgpu-expert-scheduling-mode (WSM=2 at kernel entry).
     # Drop to hardware-tracked WSM=0 before the prologue so non-steady code has zero RAW hazards.
     emit_wsm_set(e, 0)
     e.reset_msb(0x00)
@@ -4112,7 +4111,7 @@ def build_mainloop_asm(
         emit_pre_u0_qk_softmax0(e, pl_u0, preu0_v7=(preu0_v7 or steady_v7))
 
         # Wait for K(1) + V(0) TDMs (issued in Prologue) and barrier before reading LDS_K[2..3].
-        emit_cluster_or_wg_barrier(e, ".L_fast_br_bar")
+        emit_cluster_or_wg_barrier(e)
         # Keep S_TILE_IDX == 0 so .L_steady_u0_qk issues K(2)/V(1) at slot 152 (0 < N-2 / 0 < N),
         # advances S_TILE_IDX 0 -> 1 & K_TILE += 256, and falls straight into .L_steady_u1!
         e.raw(f"s_mov_b32 s{S_TMP1}, 0")
@@ -4411,7 +4410,7 @@ def build_mainloop_asm(
     e.raw(f"s_cmp_eq_i32 s{S_NUM_TILES}, 1")
     e.raw("s_cbranch_scc1 .L_epilogue_stage0")
 
-    emit_cluster_or_wg_barrier(e, ".L_t0_endbar")
+    emit_cluster_or_wg_barrier(e)
 
     # Segment 1 & 3: Unified Single-Copy Masked Loop
     e.raw(f"s_mov_b32 s{S_PHASE_TAG}, 0")

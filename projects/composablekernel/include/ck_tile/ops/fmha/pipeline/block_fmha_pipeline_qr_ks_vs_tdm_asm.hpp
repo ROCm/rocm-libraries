@@ -103,7 +103,8 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
         kPadSeqLenK ? 1 : Policy::template GetAlignmentRandVal<Problem>();
 
     static_assert(Policy::template IsSupportedProblem<Problem>(),
-                  "qr_tdm_asm requires BF16/FP16 D128 M128xN256 or M128xN128");
+                  "qr_tdm_asm requires matching Problem, row-major V, BF16/FP16 D128 "
+                  "M128xN256/M128xN128 4-wave32 geometry, FP32 accumulators, and supported traits");
 
     static constexpr const char* name = "qr_tdm_asm";
 
@@ -345,7 +346,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
                     }
                     const QDataType* q0_ptr = q_ptr + static_cast<long_index_t>(first_q_orig) *
                                                           static_cast<long_index_t>(stride_q);
-                    // Single-use Q load: TH_LOAD_NT avoids evicting reused K/V lines from L2.
+                    // Single-use Q load: streaming NT hint (Q is read once per WG).
                     detail::fire_qr_tdm_2d_b16_load<amd_buffer_coherence_enum::NT>(
                         smem_base + asm_ns::kLdsQ,
                         reinterpret_cast<std::uintptr_t>(q0_ptr),
@@ -776,7 +777,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
             {
                 const QDataType* qw_ptr = q_tile_ptr + static_cast<long_index_t>(wave_id * 32u) *
                                                            static_cast<long_index_t>(stride_q);
-                // Single-use Q load: TH_LOAD_NT avoids evicting reused K/V lines from L2.
+                // Single-use Q load: streaming NT hint (Q is read once per WG).
                 detail::fire_qr_tdm_2d_b16_load<amd_buffer_coherence_enum::NT>(
                     smem_base + asm_ns::kLdsK0 + wave_id * 32u * asm_ns::kKStrideBytes,
                     reinterpret_cast<std::uintptr_t>(qw_ptr),
