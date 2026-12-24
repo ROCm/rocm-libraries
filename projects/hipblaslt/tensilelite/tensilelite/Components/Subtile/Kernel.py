@@ -697,13 +697,14 @@ class TileInfo:
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
     self.fp6Paired = False
+    self.fp6HalfAtoms = False
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
         self.loopDepthUGlobalBytes = int(self.loopDepthU * self.globalBpe)
-        self._initLdsImage()
+        self._initLdsImage(kernel)
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -750,7 +751,7 @@ class TileInfo:
 
   # --- Consistency validation ---
 
-  def _initLdsImage(self):
+  def _initLdsImage(self, kernel):
     """Byte layout of this operand's LDS image.
 
     Load and partition math is done in the bpe footprint (subtileSize,
@@ -765,9 +766,9 @@ class TileInfo:
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
     if self.isPreShuffledFp6:
-      self._initFp6Pairs()
+      self._initFp6Pairs(kernel)
 
-  def _initFp6Pairs(self):
+  def _initFp6Pairs(self, kernel):
     """A pre-shuffled K step is filled in whole, 1 KB-aligned chunk loads:
     tiles in pairs, each pair 3 chunks, the two tiles' images in turn.
     Chunk c goes to c KB of the K step's slot, and in round i wave w copies
@@ -788,6 +789,39 @@ class TileInfo:
     self.fp6PairedRounds = -(-self.fp6PairedChunks // self.numWaves)
     self.numGRTotal = self.fp6PairedRounds * int(self.localSubtileGrid[1])
     self.fp6PairedSlotBytes = max(self.fp6PairedChunks, self.numWaves) * loadBytes
+    # The dual-period loop reads each partition half (the wave's local tiles
+    # [0, 4) and [4, 8)) right after its own loads, so a K step is copied as
+    # two atoms, one per half, each 3 rounds of whole chunks (fp6PairedLoadChunk).
+    self.fp6HalfAtoms = bool(kernel.get("_DualPeriodMXFP8"))
+    if self.fp6HalfAtoms:
+      assert tiles == 16 and self.numWaves == 4 and int(self.localMMATileGrid[0]) == 8, \
+          "%s: fp6 half atoms need MT256 in MIWaveGroup [2, 2], MIWaveTile [8, 8]" % self.tc
+
+  def fp6PairedLoadsPerAtom(self):
+    """Buffer loads one GR atom of a paired operand issues per wave."""
+    return self.fp6PairedRounds // 2 if self.fp6HalfAtoms else self.fp6PairedRounds
+
+  def fp6PairedLoads(self, atomTile):
+    """The wave's load indices of the atom starting at local tile atomTile."""
+    if not self.fp6HalfAtoms:
+      return range(self.fp6PairedRounds)
+    n = self.fp6PairedLoadsPerAtom()
+    h = atomTile // (int(self.localMMATileGrid[0]) // 2)
+    return range(n * h, n * h + n)
+
+  def fp6PairedLoadChunk(self, i):
+    """Chunk of load i relative to the wave's base chunk.
+
+    Half atoms: WG tile t of a K step is 1536 B at t * 1536 and wave row r
+    owns tiles 8r + j, so half h is the two runs of tiles [8r + 4h, 8r + 4h + 4),
+    6 chunks each at KB 12r + 6h.  Wave w copies every other chunk of run
+    w >> 1 from its first chunk 12 (w >> 1) + (w & 1): load i = 3h + j at
+    6h + 2j past it.
+    """
+    if not self.fp6HalfAtoms:
+      return self.fp6PairedRoundStart(i)
+    n = self.fp6PairedLoadsPerAtom()
+    return 6 * (i // n) + 2 * (i % n)
 
   def fp6PairedRoundStart(self, i):
     """First chunk of a paired slot's load round i, wave w copying chunk
@@ -1590,9 +1624,9 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
   # A paired pre-shuffled fp6 operand copies a K step of every tile in one atom per wave.
   if tiA.fp6Paired:
-    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
+    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0] // (2 if tiA.fp6HalfAtoms else 1), k=1)
   if tiB.fp6Paired:
-    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
+    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0] // (2 if tiB.fp6HalfAtoms else 1), k=1)
   def _scaleLRGran(ti):
     return ReadGranularity(mn=scaleLocalReadTiles(ti.oddTileScale, ti.lrSubtileShape[0]), k=ti.lrSubtileShape[1])
   lrSAGran = _scaleLRGran(scaleTiA) if scaleTiA else None
