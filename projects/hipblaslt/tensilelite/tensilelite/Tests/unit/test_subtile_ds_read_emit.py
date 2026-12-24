@@ -29,7 +29,7 @@ def _tile(firstVgpr, numRegs):
 
 
 def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
-              subtileSize=64, gridX=2, numTiles=8, isFp6=False):
+              subtileSize=64, gridX=2, numTiles=8, isFp6=False, isPreShuffled=False):
     """A tile geometry with ``subtileShapeK`` K slices per subtile.
 
     Tile i lives at VGPR 100 + 10*i so each read's destination identifies the
@@ -40,6 +40,7 @@ def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
     return SimpleNamespace(
         tc=tc,
         isFp6=isFp6,
+        isPreShuffledFp6=isFp6 and isPreShuffled,
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         ldsSubtileOffset=lambda s0, s1: (s0 + s1 * gridX) * ldsSubtileSize,
@@ -109,6 +110,19 @@ class TestEmitSubtileDsRead:
         expected = []
         for dst, addr in ((100, 200), (110, 202)):
             expected += [('ds_read_b64', dst + 2 * i, addr, 1536 + 8 * i) for i in range(3)]
+        assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
+
+    def test_pre_shuffled_fp6_reads_both_planes(self):
+        """A pre-shuffled fp6 operand is its 16 B plane (one b128 into dwords 0-3)
+        and its 8 B plane (one b64 into dwords 4-5), each through its own address
+        register."""
+        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isFp6=True, isPreShuffled=True)
+        readRe = re.compile(r'(ds_read_b\d+) v\[(\d+):\d+\], v(\d+) offset:(\d+)')
+        got = [readRe.match(str(i)).groups()
+               for i in emitSubtileDsRead(None, {}, info, [1, 0]).flatitems()]
+        expected = []
+        for dst, addr in ((100, 200), (110, 202)):
+            expected += [('ds_read_b128', dst, addr, 1536), ('ds_read_b64', dst + 4, addr + 1, 1536)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
 
