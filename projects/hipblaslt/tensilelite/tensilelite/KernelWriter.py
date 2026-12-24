@@ -62,6 +62,7 @@ from .Components.PersistentLoop import PersistentKernelState
 from .Components.StreamK import StreamKKernelState
 from .Components.CustomSchedule import customMainLoopSchedule
 from .Components.ClusterLoad import ClusterLoadTDM
+from .Components import GL2EntryPrefetch
 from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping,
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
@@ -696,6 +697,10 @@ class StateValues:
   # (subtileTotalMOffsetSgpr is declared with the other KWA SGPR fields above)
   staggerUCode: bool                     = 0
   waveIdxReleasedAfterStagger: bool      = False
+  # PrefetchGL2Entry (Components/GL2EntryPrefetch.py): where its block goes, and whether the
+  # "Disable WMMA arb stall" s_setreg moves to ShadowInitStart behind it.
+  pglePlacement: Optional[str]           = None
+  pgleDeferArbStall: bool                = False
   # Wave-separated TDM packs loop-invariant WaveIdx bits into ArgType[8+] before
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
@@ -3367,6 +3372,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.addComment1("global read addresses: work-group") # is this comment needed?
     if not forceNoTileCode:
       module.add(self.graWorkGroup(kernel, tensorParametersA, tensorParametersB))
+      if self.states.pglePlacement == GL2EntryPrefetch.AFTER_TILE:
+        module.add(self.gl2EntryPrefetch(kernel, GL2EntryPrefetch.AFTER_TILE))
 
 
     self.dontAppendCode = forceNoTileCode
@@ -5955,6 +5962,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     moduleKernelBody.addSignature(fs)
 
     module = Module("body")
+    # Not at entry: there the block borrows the C VGPRs, which only the regular body leaves idle.
+    self.states.pglePlacement = GL2EntryPrefetch.placement(kernel, isTensorLoadNoopAtomic(kernel), entryAllowed=False)
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
     module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
@@ -6018,6 +6027,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if isTensorLoadNoopAtomic(kernel):
       module.add(tensorLoadNoopAtomic(self, kernel, "before the wave's first tensor load"))
+    if self.states.pglePlacement == GL2EntryPrefetch.AFTER_NOOP:
+      module.add(self.gl2EntryPrefetch(kernel, GL2EntryPrefetch.AFTER_NOOP))
     module.add(loopComponent.openPersistentLoop(self, kernel))
 
     atileInfo = self.states.a.tileInfo
@@ -6612,6 +6623,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if kernel["PrefetchGlobalRead"]:
       if self.states.doShadowInit:
         module.add(self.openShadowInit())
+        if self.states.pgleDeferArbStall:
+          module.add(self.disableWmmaArbStall(kernel))
         # Setup moved behind the first TDM load (deferSetupPastFirstTdm); ahead of the
         # SrdD/SrdC removal so it can still use them as temporaries, as it did before.
         # The scheduler drops block comments here, so their headers ride on instruction comments.
@@ -8018,10 +8031,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     moduleKernelBody.addSignature(fs)
 
     module = Module("body")
+    # At entry, the block needs the "Disable WMMA arb stall" s_setreg moved behind the first tensor
+    # loads, to ShadowInitStart: the s_setreg would wait for the prefetch translations (XCNT).
+    self.states.pglePlacement = GL2EntryPrefetch.placement(kernel, isTensorLoadNoopAtomic(kernel),
+      entryAllowed=bool(kernel["PrefetchGlobalRead"]) and bool(self.states.doShadowInit))
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
     module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
-    module.add(self.disableWmmaArbStall(kernel))
+    # defineAndResources may have deferred the block to the tile setup.
+    self.states.pgleDeferArbStall = self.states.pglePlacement == GL2EntryPrefetch.ENTRY
+    if not self.states.pgleDeferArbStall:
+      module.add(self.disableWmmaArbStall(kernel))
 
     # gfx1250 moves SK constants to VGPRs inside defineAndResources so the
     # freed SGPR slots can be reused before defineVariableSgprs runs.
@@ -8043,6 +8063,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if isTensorLoadNoopAtomic(kernel):
       module.add(tensorLoadNoopAtomic(self, kernel, "before the wave's first tensor load"))
+    if self.states.pglePlacement == GL2EntryPrefetch.AFTER_NOOP:
+      module.add(self.gl2EntryPrefetch(kernel, GL2EntryPrefetch.AFTER_NOOP))
     module.add(loopComponent.openPersistentLoop(self, kernel))
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 

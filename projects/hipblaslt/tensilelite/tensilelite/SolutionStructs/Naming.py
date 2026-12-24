@@ -193,6 +193,39 @@ def _nameSafe(value) -> str:
   return re.sub(r"[^A-Za-z0-9]", "", str(value).replace("-", "n").replace(".", "p"))
 
 
+def _resolvePrefetchGL2Entry(state):
+  """Resolves an input -1 of a state that holds what the auto rule reads; returns False for one that does not."""
+  from ..Components import GL2EntryPrefetch  # not at the top: Components import SolutionStructs
+  if not GL2EntryPrefetch.resolvable(state):
+    return False
+  # rocisa's GlobalPrefetchSize, 256 on every ISA: merge_library and geko run without rocisa.
+  GL2EntryPrefetch.resolve(state, (12, 5, 0), 256)
+  return True
+
+
+# The switches of gfx1250 kernels that an input -1 (auto) turns on or off per kernel, each with what resolves that -1 in
+# a state: a gfx1250 kernel name carries a switch that is on (_gfx1250Switches).
+GFX1250_SWITCHES = {"PrefetchGL2Entry": _resolvePrefetchGL2Entry}
+
+
+def _gfx1250Switches(state):
+  """{switch: 1} of the GFX1250_SWITCHES that are on in a gfx1250 state, else {}: a kernel without the code keeps its
+  name. A logic file's solution (its raw ProblemType, as merge_library and geko name it) that holds the input -1, or no
+  key (the default -1), takes the value the library build resolves it to (Solution), resolved on a copy; a Solution's
+  state is named with what it holds."""
+  if tuple(state.get("ISA", ())) != (12, 5, 0):
+    return {}
+  values = {key: state[key] for key in GFX1250_SWITCHES if key in state}
+  unresolved = [key for key in GFX1250_SWITCHES if values.get(key, -1) == -1]
+  if unresolved and not isinstance(state["ProblemType"], ProblemType):
+    view = dict(state, ProblemType=ProblemType(state["ProblemType"], printIndexAssignmentInfo=False))
+    for key in unresolved:
+      view[key] = -1
+      if GFX1250_SWITCHES[key](view):
+        values[key] = view[key]
+  return {key: value for key, value in values.items() if value == 1}
+
+
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
@@ -211,6 +244,8 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
 
+  # Ahead of the masks below, which the resolution must not see.
+  switches = _gfx1250Switches(state)
   gsuBackup = state["GlobalSplitU"]
   ggBackup = state["ProblemType"]["GroupedGemm"]
   wgmxccBackup = state["WorkGroupMappingXCC"]
@@ -388,6 +423,11 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # The GFX1250_SWITCHES are named on gfx1250 when on (1, auto mode's decision included), and left out when off like
+    # the parameters here at their default: a kernel without the code keeps its name. Other architectures never
+    # generate the code.
+    requiredParametersTemp.difference_update(GFX1250_SWITCHES)
+    requiredParametersTemp.update(switches)
     # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
     # naming it would rename every kernel.
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
@@ -445,9 +485,13 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
         requiredParametersTemp.discard(_factorParam)
 
     for key in sorted(requiredParametersTemp):
-      if key not in state or key == "CustomKernel":
+      if key in switches:
+        value = switches[key]
+      elif key not in state or key == "CustomKernel":
         continue
-      components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, state[key])}')
+      else:
+        value = state[key]
+      components.append(f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, value)}')
 
     # Tuning-only StinkyTofu overrides change the asm, so tag the name; absent when unused.
     stinkyTune = state.get("_StinkyTofuParameters")

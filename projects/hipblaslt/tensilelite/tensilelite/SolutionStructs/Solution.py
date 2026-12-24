@@ -73,7 +73,7 @@ from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHin
 from ..Components.LoopModel import Order, Registers
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
-from ..Components import TDMSplit
+from ..Components import GL2EntryPrefetch, TDMSplit
 from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, get_mxs_mt_config, \
                                                get_fp16_mt_config, get_fp32_mt_config, get_metadata_mt_config, \
                                                get_fp4_valid_blocks, get_fp8_valid_blocks, \
@@ -3339,6 +3339,21 @@ class Solution(collections.abc.Mapping):
     state["StoreVectorWidth"] = 1
 
   ########################################
+  # PrefetchGL2Entry (Components/GL2EntryPrefetch.py) is an input: -1 (auto) resolves to 1 or 0, 1 is rejected
+  # where unsupported, and so is any other value. Called once DepthU is final, and for solutions loaded with
+  # AssignedDerivedParameters=True, which skip the derivation (as assignPostLoopStoreInNll). Returns False when it
+  # rejects the solution.
+  @staticmethod
+  def assignPrefetchGL2Entry(state, isaInfoMap, printRejectionReason):
+    isa = tuple(state["ISA"])
+    state.setdefault("PrefetchGL2Entry", GL2EntryPrefetch.AUTO)
+    reason = GL2EntryPrefetch.resolve(state, isa, isaInfoMap[isa].regCaps["GlobalPrefetchSize"])
+    if reason:
+      reject(state, printRejectionReason, reason)
+      return False
+    return True
+
+  ########################################
   # Separate from assignDerivedParameters so it can run even when that returns
   # early, which it does for solutions loaded from pre-tuned logic files
   # carrying AssignedDerivedParameters=True. Those predate PLSIN and lack the
@@ -3674,6 +3689,8 @@ class Solution(collections.abc.Mapping):
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
         Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
+        # Their PrefetchGL2Entry is an input as well (the default -1 when they predate it).
+        Solution.assignPrefetchGL2Entry(state, isaInfoMap, printRejectionReason)
         return
     state["AssignedDerivedParameters"] = False
     state["_WaveTileContiguousA"] = False
@@ -5435,6 +5452,10 @@ class Solution(collections.abc.Mapping):
       del state["ValidDepthU"]
     # Layout selection may commit a separately derived ProblemType copy.
     problemType = state["ProblemType"]
+
+    # DepthU is final: resolve PrefetchGL2Entry.
+    if not Solution.assignPrefetchGL2Entry(state, isaInfoMap, printRejectionReason):
+      return
 
     if state["A2ASubRounds"] > 1 \
         and state["DepthU"] * state["ProblemType"]["DataTypeB"].numBytes() % 128 != 0:
