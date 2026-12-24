@@ -51,6 +51,13 @@ namespace rocsparse
                                         void*                     y,
                                         bool                      fallback_algorithm);
 
+    // Returns rocsparse_status_not_implemented if coomv_aos does not support the types.
+    rocsparse_status coomv_aos_check_types(rocsparse_datatype  compute_datatype,
+                                           rocsparse_indextype coo_ind_indextype,
+                                           rocsparse_datatype  coo_val_datatype,
+                                           rocsparse_datatype  x_datatype,
+                                           rocsparse_datatype  y_datatype);
+
     rocsparse_status coomv_aos(rocsparse_handle          handle,
                                rocsparse_operation       trans,
                                rocsparse_coomv_aos_alg   alg,

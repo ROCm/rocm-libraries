@@ -76,6 +76,14 @@ namespace rocsparse
                                     const void*               csc_col_ind,
                                     rocsparse_csrmv_info*     p_csrmv_info);
 
+    // Returns rocsparse_status_not_implemented if cscmv does not support the types.
+    rocsparse_status cscmv_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype csc_col_ptr_indextype,
+                                       rocsparse_indextype csc_row_ind_indextype,
+                                       rocsparse_datatype  csc_val_datatype,
+                                       rocsparse_datatype  x_datatype,
+                                       rocsparse_datatype  y_datatype);
+
     rocsparse_status cscmv(rocsparse_handle          handle,
                            rocsparse_operation       trans,
                            rocsparse::csrmv_alg      alg,

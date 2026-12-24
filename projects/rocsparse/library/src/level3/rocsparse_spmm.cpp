@@ -260,6 +260,78 @@ namespace rocsparse
         // LCOV_EXCL_STOP
     }
 
+    // Returns rocsparse_status_not_implemented if the compute stage has no kernel for the
+    // types, so that every stage rejects the same types.
+    static rocsparse_status spmm_check_types(rocsparse_const_spmat_descr mat_A,
+                                             rocsparse_const_dnmat_descr mat_B,
+                                             rocsparse_const_dnmat_descr mat_C,
+                                             rocsparse_datatype          compute_datatype)
+    {
+        ROCSPARSE_ROUTINE_TRACE;
+
+        switch(mat_A->format)
+        {
+        case rocsparse_format_csr:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrmm_check_types(compute_datatype,
+                                                                   mat_A->row_type,
+                                                                   mat_A->col_type,
+                                                                   mat_A->data_type,
+                                                                   mat_B->data_type,
+                                                                   mat_C->data_type));
+            return rocsparse_status_success;
+        }
+        case rocsparse_format_csc:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscmm_check_types(compute_datatype,
+                                                                   mat_A->col_type,
+                                                                   mat_A->row_type,
+                                                                   mat_A->data_type,
+                                                                   mat_B->data_type,
+                                                                   mat_C->data_type));
+            return rocsparse_status_success;
+        }
+        case rocsparse_format_coo:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::coomm_check_types(compute_datatype,
+                                                                   mat_A->row_type,
+                                                                   mat_A->data_type,
+                                                                   mat_B->data_type,
+                                                                   mat_C->data_type));
+            return rocsparse_status_success;
+        }
+        case rocsparse_format_bell:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::bellmm_check_types(compute_datatype,
+                                                                    mat_A->col_type,
+                                                                    mat_A->data_type,
+                                                                    mat_B->data_type,
+                                                                    mat_C->data_type));
+            return rocsparse_status_success;
+        }
+        case rocsparse_format_bsr:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::bsrmm_check_types(compute_datatype,
+                                                                   mat_A->row_type,
+                                                                   mat_A->col_type,
+                                                                   mat_A->data_type,
+                                                                   mat_B->data_type,
+                                                                   mat_C->data_type));
+            return rocsparse_status_success;
+        }
+        case rocsparse_format_coo_aos:
+        case rocsparse_format_ell:
+        case rocsparse_format_sell:
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+        }
+            // LCOV_EXCL_START
+        }
+
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+        // LCOV_EXCL_STOP
+    }
+
     rocsparse_status spmm(rocsparse_handle            handle,
                           rocsparse_operation         trans_A,
                           rocsparse_operation         trans_B,
@@ -276,6 +348,8 @@ namespace rocsparse
                           void*                       temp_buffer)
     {
         ROCSPARSE_ROUTINE_TRACE;
+
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmm_check_types(mat_A, mat_B, mat_C, alpha_type));
 
         switch(mat_A->format)
         {

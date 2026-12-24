@@ -263,8 +263,9 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat_A, \p mat_B, \p mat_C, \p beta, or
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_not_implemented \p trans_A, \p trans_B, \p compute_type, or \p alg is
-*               currently not supported, or \p mat_A is a BSR matrix and the batch count of \p mat_A,
-*               \p mat_B, or \p mat_C is not 1.
+*               currently not supported, the combination of \p compute_type and the data and index types
+*               of \p mat_A, \p mat_B, and \p mat_C is currently not supported, or \p mat_A is a BSR
+*               matrix and the batch count of \p mat_A, \p mat_B, or \p mat_C is not 1.
 *  \retval      rocsparse_status_invalid_value for a blocked ELL \p mat_A with \p trans_A ==
 *               \ref rocsparse_operation_none and otherwise valid arguments, the batch count of
 *               \p mat_A, \p mat_B, or \p mat_C is not 1. Only the \ref rocsparse_spmm_stage_compute

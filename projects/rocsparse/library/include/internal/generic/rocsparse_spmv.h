@@ -184,7 +184,8 @@ extern "C" {
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_invalid_value the value of \p trans, \p compute_type, \p alg, or \p stage is incorrect.
 *  \retval      rocsparse_status_not_implemented \p compute_type or \p alg is
-*               currently not supported.
+*               currently not supported, or the combination of \p compute_type and the data and index
+*               types of \p mat, \p x, and \p y is currently not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_spmv.cpp doc example

@@ -346,7 +346,7 @@ namespace rocsparse
                  << ", j_type: " << rocsparse::enum_utils::to_string(j_type_)
                  << ", t_type: " << rocsparse::enum_utils::to_string(t_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
@@ -408,6 +408,10 @@ try
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::dense_to_sparse_find(
             &f, mat_B->row_type, mat_B->col_type, mat_B->data_type));
     }
+
+    // The values are copied without a conversion.
+    ROCSPARSE_CHECKARG(
+        2, mat_B, (mat_B->data_type != mat_A->data_type), rocsparse_status_not_implemented);
 
     RETURN_IF_ROCSPARSE_ERROR(f(handle, mat_A, mat_B, alg, buffer_size, temp_buffer));
 
