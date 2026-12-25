@@ -68,3 +68,11 @@ inline bool fused_a2a_lacks_sdma_queues(const RocblasltContractionProblem& probl
     RocblasltFusionInfo info;
     return rocblaslt_resolve_fused_a2a(problem, info) && info.a2aSdmaQueues == nullptr;
 }
+
+inline bool fused_a2a_channel_has_pending_wait(const _rocblaslt_handle*           handle,
+                                               const RocblasltContractionProblem& problem)
+{
+    RocblasltFusionInfo info;
+    return rocblaslt_resolve_fused_a2a(problem, info)
+           && handle->pending_comm_wait[info.commChannel].has_value();
+}

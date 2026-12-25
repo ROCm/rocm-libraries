@@ -108,12 +108,14 @@ constexpr PackSymbols FLYDSL_SDPA_CDNA_DECODE_ENGINE{
     "flydsl_sdpa_cdna.k.uid",
     "flydsl_sdpa_cdna.o.uid"};
 
-/// The six FlyDSL SDPA engines, each a kernel family of its own.
+/// The eight FlyDSL SDPA forward engines, each a kernel family of its own.
 enum class ObjectKind
 {
     RDNA_PREFILL,
     RDNA_DECODE,
     AIW,
+    GFX1250,
+    GFX1250_PREFILL,
     CDNA,
     CDNA_DUALWAVE,
     CDNA_DECODE,
@@ -131,13 +133,18 @@ struct ObjectEngine
     const PackSymbols* graphEngine;
 };
 
-constexpr std::array<ObjectEngine, 6> OBJECT_ENGINES{{
+constexpr std::array<ObjectEngine, 8> OBJECT_ENGINES{{
     {ObjectKind::RDNA_PREFILL, "sdpa_rdna", &FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA},
     {ObjectKind::RDNA_DECODE,
      "sdpa_rdna_decode",
      &FLYDSL_SDPA_RDNA_DECODE,
      &FLYDSL_SDPA_RDNA_DECODE},
     {ObjectKind::AIW, "sdpa_aiw", &FLYDSL_SDPA_AIW, &FLYDSL_SDPA_AIW},
+    {ObjectKind::GFX1250, "sdpa_gfx1250", &FLYDSL_SDPA_GFX1250, &FLYDSL_SDPA_GFX1250},
+    {ObjectKind::GFX1250_PREFILL,
+     "sdpa_gfx1250_prefill",
+     &FLYDSL_SDPA_GFX1250_PREFILL,
+     &FLYDSL_SDPA_GFX1250_PREFILL},
     {ObjectKind::CDNA, "sdpa_cdna", &FLYDSL_SDPA_CDNA_GENERIC, &FLYDSL_SDPA_CDNA_GENERIC},
     {ObjectKind::CDNA_DUALWAVE,
      "sdpa_cdna_dualwave",
@@ -168,6 +175,14 @@ RdnaObjectEngine rdnaObjectEngine(ObjectKind kind)
     if(kind == ObjectKind::AIW)
     {
         return RdnaObjectEngine::AIW;
+    }
+    if(kind == ObjectKind::GFX1250)
+    {
+        return RdnaObjectEngine::GFX1250;
+    }
+    if(kind == ObjectKind::GFX1250_PREFILL)
+    {
+        return RdnaObjectEngine::GFX1250_PREFILL;
     }
     return kind == ObjectKind::RDNA_DECODE ? RdnaObjectEngine::DECODE : RdnaObjectEngine::PREFILL;
 }
@@ -205,6 +220,15 @@ struct ObjectTraits
     bool anyDiagonal = true;
     int64_t hdPair = 0;
     int64_t dvSplit = 1;
+    int64_t gqaRatio = 0;
+    int64_t blockN = 0;
+    bool fp32Wmma = false;
+    bool wideTransport = false;
+    bool qResident = false;
+    bool directOdd = false;
+    bool alignedCausal = false;
+    bool singleKvTile = false;
+    bool carryZero = false;
 };
 
 ObjectTraits traitsOf(ObjectKind kind, const KernelDefinition& kernel)
@@ -224,6 +248,15 @@ ObjectTraits traitsOf(ObjectKind kind, const KernelDefinition& kernel)
     traits.anyDiagonal = intField(kernel, "any_diagonal", 1) == 1;
     traits.hdPair = intField(kernel, "hd_pair");
     traits.dvSplit = intField(kernel, "dv_split", 1);
+    traits.gqaRatio = intField(kernel, "gqa_ratio");
+    traits.blockN = intField(kernel, "block_n");
+    traits.fp32Wmma = intField(kernel, "fp32_wmma") == 1;
+    traits.wideTransport = intField(kernel, "wide_transport") == 1;
+    traits.qResident = intField(kernel, "q_resident") == 1;
+    traits.directOdd = intField(kernel, "direct_odd") == 1;
+    traits.alignedCausal = intField(kernel, "aligned_causal") == 1;
+    traits.singleKvTile = intField(kernel, "single_kv_tile") == 1;
+    traits.carryZero = intField(kernel, "carry_zero") == 1;
     if(kind == ObjectKind::AIW)
     {
         traits.biasInQueryType = intField(kernel, "bias_f32") == 0;
@@ -250,8 +283,24 @@ bool isBucketed(ObjectKind kind, const ObjectTraits& traits)
 
 /// What changes the code an object runs beyond its head dim: one object of each is the
 /// pre-merge tier.
-using ObjectForm = std::
-    tuple<std::string, bool, bool, bool, bool, bool, bool, int64_t, bool, int64_t, int64_t, bool>;
+using ObjectForm = std::tuple<std::string,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              int64_t,
+                              bool,
+                              int64_t,
+                              int64_t,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              bool,
+                              bool>;
 
 ObjectForm formOf(ObjectKind kind, const KernelDefinition& kernel)
 {
@@ -268,7 +317,13 @@ ObjectForm formOf(ObjectKind kind, const KernelDefinition& kernel)
             traits.anyDiagonal,
             traits.hdPair,
             traits.dvSplit,
-            traits.vMask};
+            traits.vMask,
+            traits.fp32Wmma,
+            traits.wideTransport,
+            traits.directOdd,
+            traits.alignedCausal,
+            traits.singleKvTile,
+            traits.carryZero};
 }
 
 /// Whether a bf16 non-causal CDNA generic-engine form is left to the comprehensive (nightly)
@@ -292,7 +347,7 @@ bool isNightlyCdnaForm(const ObjectTraits& traits)
 bool isNightlyForm(ObjectKind kind, const KernelDefinition& kernel)
 {
     if(kind != ObjectKind::CDNA && kind != ObjectKind::RDNA_PREFILL
-       && kind != ObjectKind::RDNA_DECODE)
+       && kind != ObjectKind::RDNA_DECODE && kind != ObjectKind::GFX1250)
     {
         return false;
     }
@@ -307,8 +362,10 @@ bool isNightlyForm(ObjectKind kind, const KernelDefinition& kernel)
     }
     const bool bucketed = isBucketed(kind, traits);
     const bool mla = traits.headDimV != 0 && traits.headDimV != traits.headDim;
-    const bool splitValue = kind == ObjectKind::RDNA_PREFILL && traits.dvSplit > 1;
-    return traits.vMask || (traits.bias && (traits.sink || bucketed || mla || splitValue))
+    const bool splitValue
+        = (kind == ObjectKind::RDNA_PREFILL || kind == ObjectKind::GFX1250) && traits.dvSplit > 1;
+    const bool nightlyVMask = kind != ObjectKind::GFX1250 && traits.vMask;
+    return nightlyVMask || (traits.bias && (traits.sink || bucketed || mla || splitValue))
            || (bucketed && traits.dvSplit > 2);
 }
 
@@ -365,11 +422,19 @@ std::vector<ShapeAlternatives>
         {
             spec.valueHeadDim = traits.headDimV;
         }
-        if(traits.vMask)
+        if(traits.vMask && !traits.directOdd && !traits.wideTransport)
         {
             // A pair object serves only head dims that differ: V half as wide as Q/K at the
             // bound, and under EVERY, V at the bound over the narrower Q/K inside it.
             spec.valueHeadDim = width == bound ? std::max<int64_t>(8, bound / 2 / 8 * 8) : bound;
+        }
+        const bool wideOrQResidentD256
+            = kind == ObjectKind::GFX1250 && traits.headDim == 0
+              && (traits.wideTransport || (traits.qResident && bound == 256));
+        if(wideOrQResidentD256)
+        {
+            spec.headDim = bound;
+            spec.valueHeadDim = bound;
         }
 
         spec.withSink = traits.sink;
@@ -402,6 +467,56 @@ std::vector<ShapeAlternatives>
             spec.seqLenQ = 150;
             spec.seqLenKv = 200;
             break;
+        case ObjectKind::GFX1250:
+            spec.batch = 2;
+            spec.heads = 4;
+            spec.kvHeads = 2;
+            spec.seqLenQ = (traits.wideTransport || wideOrQResidentD256) ? 512 : 150;
+            spec.seqLenKv = (traits.wideTransport || wideOrQResidentD256) ? 512 : 200;
+            if(traits.directOdd && !traits.fp32Wmma)
+            {
+                spec.headDim = std::max<int64_t>(1, width - 5);
+                spec.scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(spec.headDim)));
+                spec.valueHeadDim.reset();
+            }
+            break;
+        case ObjectKind::GFX1250_PREFILL:
+        {
+            const int64_t ratio = std::max<int64_t>(1, traits.gqaRatio);
+            if(traits.carryZero)
+            {
+                spec.batch = 1;
+                spec.kvHeads = 1;
+                spec.heads = ratio;
+                spec.seqLenQ = 16384;
+                spec.seqLenKv = 64;
+            }
+            else if(traits.singleKvTile)
+            {
+                spec.batch = 2;
+                spec.kvHeads = 2;
+                spec.heads = 2 * ratio;
+                spec.seqLenQ = traits.blockN;
+                spec.seqLenKv = traits.blockN;
+            }
+            else if(traits.alignedCausal)
+            {
+                spec.batch = 2;
+                spec.kvHeads = 2;
+                spec.heads = 2 * ratio;
+                spec.seqLenQ = 256;
+                spec.seqLenKv = 256;
+            }
+            else
+            {
+                spec.batch = 2;
+                spec.kvHeads = 2;
+                spec.heads = 2 * ratio;
+                spec.seqLenQ = 150;
+                spec.seqLenKv = 200;
+            }
+            break;
+        }
         case ObjectKind::RDNA_DECODE:
             // A few query positions of a GQA group: 20 rows (two 16-row tiles) for a
             // row-tiled object, the 16 one tile holds for a bias object; and enough keys
@@ -411,6 +526,13 @@ std::vector<ShapeAlternatives>
             spec.kvHeads = 2;
             spec.seqLenQ = traits.bias ? 4 : 5;
             spec.seqLenKv = 2085;
+            if(kernel.arch.size() == 1 && kernel.arch.front() == "gfx1250")
+            {
+                // The concrete gfx1250 family serves dense single-query decode without Stats.
+                spec.seqLenQ = 1;
+                spec.seqLenKv = 2048;
+                spec.stats = SdpaStats::NONE;
+            }
             break;
         case ObjectKind::CDNA:
             spec.batch = 2;
@@ -540,7 +662,14 @@ std::vector<KernelDefinition>
 void expectStagedObjectsMatch(ObjectKind kind, ObjectSelection selection)
 {
     const auto& engine = objectEngine(kind);
-    const auto staged = stagedKernels(engine.engine->engineName);
+    auto staged = stagedKernels(engine.engine->engineName);
+    if(const auto* loaded = findLoadedSet(engine.engine->engineName))
+    {
+        for(auto& kernel : staged)
+        {
+            fillStagedMetadataDefaults(kernel, loaded->schema);
+        }
+    }
     if(staged.empty())
     {
         reportUnstaged(engine.op,
@@ -610,6 +739,8 @@ TEST(TestFlydslSdpaGraphSchema, EveryEngineClaimsTheReviewedSchema)
     for(const auto op : {"sdpa_rdna",
                          "sdpa_rdna_decode",
                          "sdpa_aiw",
+                         "sdpa_gfx1250",
+                         "sdpa_gfx1250_prefill",
                          "sdpa_cdna",
                          "sdpa_cdna_dualwave",
                          "sdpa_cdna_decode"})
@@ -653,7 +784,8 @@ TEST_P(TestFlydslSdpaObjectGraphs, EveryLoadedObjectAdmitsTheGraphsBuiltFromItsM
     {
         for(const auto& kernel : pack.kernels)
         {
-            const auto definition = definitionOf(pack, kernel);
+            auto definition = definitionOf(pack, kernel);
+            fillStagedMetadataDefaults(definition, staged->schema);
             for(const auto& arch : definition.arch)
             {
                 objectsPerArch[arch].push_back(definition);
@@ -693,6 +825,8 @@ INSTANTIATE_TEST_SUITE_P(,
                          ::testing::Values(ObjectKind::RDNA_PREFILL,
                                            ObjectKind::RDNA_DECODE,
                                            ObjectKind::AIW,
+                                           ObjectKind::GFX1250,
+                                           ObjectKind::GFX1250_PREFILL,
                                            ObjectKind::CDNA,
                                            ObjectKind::CDNA_DUALWAVE,
                                            ObjectKind::CDNA_DECODE),
@@ -722,6 +856,18 @@ TEST_P(TestGpuFlydslSdpaObjects, AiwObjectsMatchTheReference)
 {
     SKIP_IF_NO_DEVICES();
     expectStagedObjectsMatch(ObjectKind::AIW, GetParam());
+}
+
+TEST_P(TestGpuFlydslSdpaObjects, Gfx1250ObjectsMatchTheReference)
+{
+    SKIP_IF_NO_DEVICES();
+    expectStagedObjectsMatch(ObjectKind::GFX1250, GetParam());
+}
+
+TEST_P(TestGpuFlydslSdpaObjects, Gfx1250PrefillObjectsMatchTheReference)
+{
+    SKIP_IF_NO_DEVICES();
+    expectStagedObjectsMatch(ObjectKind::GFX1250_PREFILL, GetParam());
 }
 
 TEST_P(TestGpuFlydslSdpaObjects, CdnaObjectsMatchTheReference)

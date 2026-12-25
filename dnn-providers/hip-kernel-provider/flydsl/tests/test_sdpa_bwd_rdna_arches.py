@@ -34,7 +34,6 @@ SPLIT_GENERATORS = (gen_sdpa_bwd_prep, gen_sdpa_bwd_dkdv, gen_sdpa_bwd_dq)
 CDNA_ONLY_GENERATORS = (
     gen_sdpa_bwd_merged,
     gen_sdpa_bwd_dbias_reduce,
-    gen_sdpa_bwd_dsink_reduce,
 )
 
 
@@ -115,6 +114,14 @@ def test_only_the_split_ops_have_rows_on_gfx11_generic() -> None:
         assert instances_for(module.OP, "gfx11-generic")
     for module in CDNA_ONLY_GENERATORS:
         assert instances_for(module.OP, "gfx11-generic") == []
+
+
+def test_dsink_reduce_has_three_rows_on_every_arch() -> None:
+    from generators._sdpa_bwd_spec import ARCHES  # noqa: PLC0415
+
+    for arch in ARCHES:
+        rows = instances_for(gen_sdpa_bwd_dsink_reduce.OP, arch)
+        assert {r.dtype for r in rows} == {"bf16", "f16", "fp32"}
 
 
 def test_a_dq_policy_scheduler_reaches_the_build_hints(monkeypatch) -> None:

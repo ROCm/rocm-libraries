@@ -261,6 +261,15 @@ protected:
         : FlydslSdpaBwdDevice(bwd_device::MERGED_OPS)
     {
     }
+
+    void SetUp() override
+    {
+        FlydslSdpaBwdDevice::SetUp();
+        if(!::testing::Test::IsSkipped() && !bwd_device::flydslMergedShipsDropout())
+        {
+            GTEST_SKIP() << "this device's merged catalog ships no dropout rows";
+        }
+    }
 };
 
 class TestGpuFlydslSdpaBwdSplitRngDumpChain : public bwd_device::FlydslSdpaBwdDevice

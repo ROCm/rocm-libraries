@@ -870,6 +870,15 @@ using IntegrationGpuSdpaBwdBf16 = SdpaBackward<bfloat16>;
 
 using IntegrationGpuSdpaBwdFp16 = SdpaBackward<hipdnn_data_sdk::types::half>;
 
+/// Runs a case on the current device and then, in the same process, on a second device of
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. The provider's module caches are process-wide and
+/// every device has its own HIP context, so the second device's plan must load that
+/// device's modules rather than be handed the first device's, and bind its device itself.
+class IntegrationGpuSdpaBwdSecondDeviceBf16 : public SdpaBackward<bfloat16>
+{
+};
+
 // Backward with a sink and no dSink, pinned to the ASM SDPA engine. The inputs are small enough
 // that the sink (6.0 and up) is comparable to the logits and moves the Stats and every gradient.
 class IntegrationGpuSdpaBwdSinkBf16 : public SdpaBackward<bfloat16>
@@ -935,6 +944,33 @@ INSTANTIATE_TEST_SUITE_P(Smoke,
 INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          IntegrationGpuSdpaBwdFp16,
                          testing::ValuesIn(getSdpaBwdComprehensiveTestCases()));
+
+TEST_P(IntegrationGpuSdpaBwdSecondDeviceBf16, Correctness)
+{
+    const int peer = peerDeviceOfSameArch();
+    if(peer < 0)
+    {
+        GTEST_SKIP() << "needs a second device of the current device's architecture";
+    }
+
+    // The BF16 bounds of IntegrationGpuSdpaBwdBf16.Correctness; see the rationale there.
+    const SdpaBwdTolerance a32{0.1f, 0.1f};
+    const SdpaBwdTolerance a16{0.1f, 0.1f};
+    runGraphTest(a32, a16);
+    if(IsSkipped() || HasFailure())
+    {
+        return;
+    }
+
+    ASSERT_NO_FATAL_FAILURE(rebindToDevice(peer));
+    runGraphTest(a32, a16);
+}
+
+// One row: the second-device run checks which device's modules a plan loads and launches,
+// which every row does alike. hd128 A32 without a mask runs on gfx942 and gfx950.
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuSdpaBwdSecondDeviceBf16,
+                         testing::Values(SdpaBwdTestCase({1, 1, 256, 128}, {1, 1, 256, 128})));
 
 // dQ/dK/dV depend on the sink only through the forward Stats, which the ASM kernels read from the
 // caller's buffer, so the engine serves a sink without a dSink. The Stats and O fed to the

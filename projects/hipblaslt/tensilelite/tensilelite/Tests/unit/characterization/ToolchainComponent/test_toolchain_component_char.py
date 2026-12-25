@@ -11,7 +11,7 @@
 # exact argv each wrapper hands to the toolchain.
 ################################################################################
 import importlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -100,6 +100,9 @@ def test_get_rocm_version_rejects_info_version_only(monkeypatch, tmp_path):
     (info_dir / "version").write_text("6.4.0")
     monkeypatch.delenv("ROCM_VERSION", raising=False)
     monkeypatch.setenv("ROCM_PATH", str(tmp_path))
+    # HIP_PATH is the second root the chain tries; a real one set in the environment
+    # would answer before the chain could reach its failure.
+    monkeypatch.delenv("HIP_PATH", raising=False)
     import shutil as _shutil
     monkeypatch.setattr(_shutil, "which", lambda name: None)
     monkeypatch.setattr(C, "_DEFAULT_ROCM_ROOT", tmp_path / "nonexistent")
@@ -333,13 +336,47 @@ def test_compiler_asan_and_save_temps(fixed_version):
     assert "--save-temps" in comp.default_args
 
 
-def test_compiler_windows_branch(fixed_version, monkeypatch):
+@pytest.mark.parametrize(
+    "relative_bin, has_hip_header, bitcode_files, expected_flag",
+    [
+        pytest.param("bin", True, (), "--rocm-path", id="conventional-sdk"),
+        pytest.param(
+            "lib/llvm/bin", True, ("ocml.bc", "ockl.bc"), "--hip-path",
+            id="staged-partial-bitcode",
+        ),
+        pytest.param("lib/llvm/bin", True, (), "--hip-path", id="headers-only"),
+        pytest.param("lib/llvm/bin", False, ("ocml.bc", "ockl.bc"), None, id="bitcode-only"),
+        pytest.param("Scripts", True, (), None, id="pip-launcher"),
+    ],
+)
+def test_compiler_windows_sdk_paths(
+    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, bitcode_files,
+    expected_flag,
+):
     monkeypatch.setattr(C, "os_name", "nt")
-    monkeypatch.setenv("ROCM_PATH", "C:/rocm")
-    comp = C.Compiler(Path("/x/clang++.exe"), build_id_kind="sha1")
+    monkeypatch.setenv("ROCM_PATH", "C:/ambient")
+    root = tmp_path / "rocm"
+    if has_hip_header:
+        header = root / "include/hip/hip_runtime.h"
+        header.parent.mkdir(parents=True)
+        header.touch()
+    bitcode = root / "lib/llvm/amdgcn/bitcode"
+    if bitcode_files:
+        bitcode.mkdir(parents=True)
+        for name in bitcode_files:
+            (bitcode / name).touch()
+
+    comp = C.Compiler(str(root / relative_bin / "clang++.exe"), build_id_kind="sha1")
     assert "-fms-extensions" in comp.default_args
     assert "-fPIC" in comp.default_args
-    assert "--rocm-path=C:/rocm" in comp.default_args
+    sdk_flags = ("--rocm-path", "--hip-path", "--hip-device-lib-path")
+    paths = [
+        (flag, PureWindowsPath(value))
+        for flag, _, value in (str(arg).partition("=") for arg in comp.default_args)
+        if flag in sdk_flags
+    ]
+    expected = [(expected_flag, PureWindowsPath(root))] if expected_flag else []
+    assert paths == expected
 
 
 def test_compiler_call_builds_arch_flags(fixed_version, captured_invoke):

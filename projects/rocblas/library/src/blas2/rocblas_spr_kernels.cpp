@@ -21,6 +21,7 @@
  * ************************************************************************ */
 
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_spr.hpp"
 
 //TODO :-Add rocblas_check_numerics_sp_matrix_template for checking Matrix `A` which is a Symmetric Packed Matrix
@@ -61,10 +62,7 @@ __forceinline__ __device__ void
     int tx = (blockIdx.x * DIM_X * N_TX) + threadIdx.x;
     int ty = blockIdx.y * DIM_Y + threadIdx.y;
 
-    // ty*(ty+1) and ty*(2*n-ty+1) overflow signed int32 for the last rows
-    // (n >= 46342 upper, n >= 46341 lower). The packed length still fits in int32.
-    int64_t index = is_upper ? ((int64_t(ty) * (ty + 1)) / 2) + tx
-                             : ((int64_t(ty) * (2 * int64_t(n) - ty + 1)) / 2) + (tx - ty);
+    int64_t index = rocblas_packed_triangle_index(is_upper, n, tx, ty);
 
 #pragma unroll
     for(int i = 0; i < N_TX; i++, tx += DIM_X, index += DIM_X)

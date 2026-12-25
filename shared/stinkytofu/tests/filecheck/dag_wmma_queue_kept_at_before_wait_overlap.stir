@@ -1,4 +1,7 @@
-# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyDAGSchedulerPass --wmma-queue-cover-cycles=16 --ds-spread --print-output
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyDAGSchedulerPass --wmma-queue-cover-cycles=16 --ds-spread --no-tensor-op-vnop --print-output
+#
+# --no-tensor-op-vnop: the queue cover left at the before wait is one cycle, so the issue cycle
+# of the tensor op's v_nop would drain it and a WMMA would go first without any reset.
 #
 # An after barrier (token 0), the tensor_load it gates, and a before barrier (token 1) whose claim
 # windows overlap: the exclusive-overlap resolver places them with `gap` or `proportional` and

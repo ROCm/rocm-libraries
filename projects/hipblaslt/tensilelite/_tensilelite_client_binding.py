@@ -182,8 +182,8 @@ def default_client_candidate(
     )
 
 
-def validate_client(client: Path, installation: Installation) -> None:
-    """Verify that a client was built from the same rocm-libraries commit as this package.
+def validate_client(client: Path, installation: Installation) -> str:
+    """Verify the client's source revision and return its ``--build-rocm`` output.
 
     An installed package must match the client's ``--source-revision`` exactly,
     including any dirty suffix. An editable install compares the commit only:
@@ -235,7 +235,7 @@ def validate_client(client: Path, installation: Installation) -> None:
             ClientBindingWarning,
             stacklevel=2,
         )
-        return
+        return build_rocm
 
     if package_revision is None or client_commit is None:
         hint = _rebuild_hint(installation)
@@ -263,7 +263,7 @@ def validate_client(client: Path, installation: Installation) -> None:
                 "Client source revision mismatch: the client was not built from the "
                 "same source as this tensilelite package.\n" + details + _rebuild_hint(installation)
             )
-        return
+        return build_rocm
 
     if client_commit != package_commit:
         raise ClientBindingError(
@@ -278,6 +278,7 @@ def validate_client(client: Path, installation: Installation) -> None:
             ClientBindingWarning,
             stacklevel=2,
         )
+    return build_rocm
 
 
 def _query_client(client: Path, option: str) -> str:

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
+from kernels.common.kda_i32_span import i32_span_verdict
 from kernels.gfx942.kda_chunkwise import (
     KDA_CHUNK_SIZES,
     KDA_DTYPES,
@@ -127,6 +128,26 @@ def _scan_spec(req: OperatorRequest) -> KdaChunkScanSpec:
     )
 
 
+def _scan_validator(spec: KdaChunkScanSpec, arch: str) -> Tuple[bool, str]:
+    """A scan is selectable only if the tile builder that feeds it is too.
+
+    The scan validates the staging copies and the state partition; the tile
+    builder additionally validates the grouped cumulative sum, whose row-group
+    rules the scan has no equivalent of. ``head_k=32`` and ``96`` pass the scan
+    alone and leave the split pair unlaunchable, so admit neither half there.
+    """
+    ok, why = is_valid_scan_spec(spec, arch=arch)
+    if not ok:
+        return False, why
+    prep = KdaChunkPrepSpec(
+        head_k=spec.head_k, head_v=spec.head_v, dtype=spec.dtype, tile=spec.tile
+    )
+    ok, why = is_valid_spec(prep, arch=arch)
+    if not ok:
+        return False, f"tile builder for this scan is unbuildable: {why}"
+    return True, "ok"
+
+
 def _make_candidate(
     *,
     name: str,
@@ -155,10 +176,25 @@ def _make_candidate(
         ok, why = _selector_matches(req, candidate)
         if not ok:
             return False, why
+        # The launches index every packed tile with i32 element offsets, over every
+        # partitioned stream (BH * parts): the same span check the host builders
+        # run (kernels.common.kda_i32_span). It has no C++ mirror yet: the hipDNN
+        # dispatcher wiring must carry the same gate.
+        spec = spec_for(req)
+        ok, why = i32_span_verdict(
+            batch=req.workgroups,
+            heads=1,
+            tseq=req.seqlen,
+            head_k=req.head_k,
+            head_v=spec.head_v,
+            chunk=req.effective_chunk_size,
+        )
+        if not ok:
+            return False, why
         # Capability already cleared arch, dtype, chunk and the partition
         # relation, so the spec construction below cannot raise. Only the
         # residual, spec-computed gates run here.
-        return validator(spec_for(req), arch=req.arch)
+        return validator(spec, arch=req.arch)
 
     def select(req: OperatorRequest):
         ok, why = candidate.admits(req)
@@ -286,7 +322,7 @@ def _scan_candidate() -> KernelCandidate:
             supports_features=_STATE_FEATURES,
         ),
         spec_for=_scan_spec,
-        validator=is_valid_scan_spec,
+        validator=_scan_validator,
         builder=build_kda_chunk_scan,
         grid_for=_scan_grid,
         signature_for=kda_chunk_scan_signature,

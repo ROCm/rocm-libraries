@@ -880,17 +880,26 @@ struct device_topk_air_impl
 
         merge_histogram(p_global_storage->histogram, storage.block_local_histogram, thread_id);
         // Make sure this block has completed writing data into global histogram
+        // The barrier also orders every wave's adds before thread 0's device-scope release
+        // below, so only thread 0 fences. On gfx942 a device-scope fence is a full L2
+        // writeback, so a fence in every wave makes topk much slower.
         ::rocprim::syncthreads();
 
-        // Above this line, there are atomic writes to global memory.
-        // Below this line, there are direct loads from global memory.
-        // This fence is needed to ensure the correct visibility for subsequent loads
-        // from global memory, so that we read the correct values.
-        // Because direct loads from global memory go through the cache, this fence
-        // acts as a cache invalidation.
-        // I'm not sure why this works without the fence on other architectures, but on
-        // gfx950 this is strictly required. It may have a more strict caching strategy.
-        ::rocprim::detail::atomic_fence_acquire_order_only();
+        // Thread 0 counts this block as finished. Each add on num_finished_blocks reads the
+        // previous one, so the block whose add comes last sees the histogram adds of every
+        // block through its acquire; no other block needs the acquire.
+        auto count_finished_block = [&]()
+        {
+            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+            const auto local_num_finished_blocks
+                = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
+            const bool is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+            if(is_last_block)
+            {
+                __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+            }
+            return is_last_block;
+        };
 
         // Temporary fix for `__syncthreads_or`, which doesn't work when compiling with "-O0"
         // So we use shared memory for broadcasting
@@ -900,9 +909,7 @@ struct device_topk_air_impl
             bool is_last_block = false;
             if(thread_id == 0)
             {
-                const auto local_num_finished_blocks
-                    = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
-                is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+                is_last_block = count_finished_block();
             }
             // By using __syncthreads_or, all threads will communicate with each other
             // and do "OR" operation for all values.
@@ -910,9 +917,7 @@ struct device_topk_air_impl
 #else
             if(thread_id == 0)
             {
-                const auto local_num_finished_blocks
-                    = ::rocprim::detail::atomic_add(&p_global_storage->num_finished_blocks, 1);
-                storage.union_data.is_last_block = local_num_finished_blocks == (gridDim.x - 1);
+                storage.union_data.is_last_block = count_finished_block();
             }
             ::rocprim::syncthreads();
             const auto x = storage.union_data.is_last_block;
@@ -928,12 +933,16 @@ struct device_topk_air_impl
         // Filter
         if(syncdevice_and_is_last_block())
         {
+            // Only thread 0 has acquired the other blocks' writes. `__syncthreads_or` is not
+            // documented as a memory fence, so this barrier passes them on to the rest of the
+            // block before it reads the global histogram and adaptive_buf_outpos.
+            ::rocprim::syncthreads();
+
             // Setup the buffer size of next iteration if needed
             if constexpr(Adaptive && Iteration >= 1)
             {
                 if(thread_id == 0)
                 {
-                    // Direct load of `p_global_storage->adaptive_buf_outpos` is ensured by the fence.
                     // Direct store of `p_global_storage->adaptive_buf_size` doesn't need to be ensured
                     // by a fence since, we don't read it later in this kernel.
                     p_global_storage->adaptive_buf_size = p_global_storage->adaptive_buf_outpos;
@@ -942,8 +951,6 @@ struct device_topk_air_impl
 
             histogram_t<bins_per_thread> thread_bins;
             // Load data into register
-            // `block_load_direct_blocked` calls direct loads from the `p_global_storage->histogram`
-            // A fence is added to ensure that the cache is refreshed
             block_load_direct_blocked(thread_id,
                                       p_global_storage->histogram,
                                       thread_bins,
@@ -1329,7 +1336,8 @@ private:
              unsigned int RadixBits,
              unsigned int CandidateBufferCoefficient,
              unsigned int ThreadCounterLimit,
-             class ActualSizeIn>
+             class ActualSizeIn,
+             class ActualSizeOut>
     using simplified_type = device_topk_air_impl<BlockSize,
                                                  ItemsPerThread,
                                                  RadixBits,
@@ -1342,12 +1350,13 @@ private:
                                                  ValuesInputIterator,
                                                  ValuesOutputIterator,
                                                  ActualSizeIn,
-                                                 SizeOut,
+                                                 ActualSizeOut,
                                                  Decomposer>;
 
     // If `DecaySizeIn` is true, launch topk with a decayed SizeIn according
     // to the actual runtime input size. Otherwise, launch topk with the original
     // SizeIn type.
+    // At this point, k is guaranteed to be <= size, so we also decay k if applicable.
     template<unsigned int BlockSize,
              unsigned int ItemsPerThread,
              unsigned int RadixBits,
@@ -1366,6 +1375,7 @@ private:
                                                   RadixBits,
                                                   CandidateBufferCoefficient,
                                                   ThreadCounterLimit,
+                                                  std::uint32_t,
                                                   std::uint32_t>{},
                                   args);
             }
@@ -1376,6 +1386,7 @@ private:
                                                   RadixBits,
                                                   CandidateBufferCoefficient,
                                                   ThreadCounterLimit,
+                                                  std::uint64_t,
                                                   std::uint64_t>{},
                                   args);
             }
@@ -1387,7 +1398,8 @@ private:
                                               RadixBits,
                                               CandidateBufferCoefficient,
                                               ThreadCounterLimit,
-                                              SizeIn>{},
+                                              SizeIn,
+                                              SizeOut>{},
                               args);
         }
     }

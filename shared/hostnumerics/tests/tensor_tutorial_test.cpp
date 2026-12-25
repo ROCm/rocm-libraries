@@ -43,8 +43,16 @@ TEST(TensorTutorial, ViewsShareExternalStorage) {
     const Tensor reversed = matrix.shareStorageWithLayout(Layout(Shape{2, 3}, {4, -1}, 3));
     EXPECT_EQ(reversed.loadAs<float>({0, 0}, conversion), 3.0f);
 
+    // Transpose the matrix and select its first row, [3, 7]. Neither
+    // operation copies values, even with the gaps and negative stride.
+    const Tensor transposed = reversed.permute(Permutation{1, 0});
+    const Tensor row = transposed.select(0, 0);
+    EXPECT_EQ(row.layout(), Layout(Shape{2}, {4}, 3));
+    EXPECT_EQ(row.loadAs<float>({0}, conversion), 3.0f);
+
     // Writes through any view reach the shared storage.
-    reversed.storeFrom({1, 0}, 70.0f, conversion);
+    row.storeFrom({1}, 70.0f, conversion);
+    EXPECT_EQ(reversed.loadAs<float>({1, 0}, conversion), 70.0f);
     EXPECT_EQ((*buffer)[7], 70.0f);
     EXPECT_EQ(matrix.loadAs<float>({1, 2}, conversion), 70.0f);
 

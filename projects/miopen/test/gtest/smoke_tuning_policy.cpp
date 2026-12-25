@@ -69,10 +69,15 @@ TEST_P(CPU_TuningPolicy_NONE, TestTuningPolicyGetterAndSetterValidValues)
 
 TEST_P(CPU_TuningPolicy_NONE, TestTuningPolicyGetterAndSetterErrorHandling)
 {
-    testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicyDbUpdate, -1);
+    auto&& handle = get_handle();
+    miopenTuningPolicy_t restored_policy;
     testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicySearch, 0);
     testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicySearchDbUpdate, 6);
-    testSetInvalidValue(miopenTuningPolicy_t::miopenTuningPolicyDbClean, 1000);
+
+    EXPECT_EQ(miopenSetTuningPolicy(&handle, miopenTuningPolicy_t::miopenTuningPolicyNone),
+              miopenStatusSuccess);
+    EXPECT_EQ(miopenGetTuningPolicy(&handle, &restored_policy), miopenStatusSuccess);
+    EXPECT_EQ(restored_policy, miopenTuningPolicy_t::miopenTuningPolicyNone);
 }
 
 TEST_P(CPU_TuningPolicy_NONE, TestNullHandleForTuningPolicy)

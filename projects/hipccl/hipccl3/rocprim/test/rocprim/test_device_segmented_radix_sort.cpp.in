@@ -49,7 +49,9 @@
 #elif ROCPRIM_TEST_SUITE_SLICE == 2
     TYPED_TEST_P(SUITE, SortKeysLargeSegments   ) { sort_keys_large_segments<TestFixture>(); }
     TYPED_TEST_P(SUITE, SortKeysLargeNumSegments   ) { sort_keys_large_num_segments<TestFixture>(); }
-    REGISTER_TYPED_TEST_SUITE_P(SUITE, SortKeysLargeSegments, SortKeysLargeNumSegments);
+    TYPED_TEST_P(SUITE, SortKeysLargeOffsets    ) { sort_keys_large_offsets<TestFixture>(); }
+    TYPED_TEST_P(SUITE, SortKeysLargeDigitCounts) { sort_keys_large_digit_counts<TestFixture>(); }
+    REGISTER_TYPED_TEST_SUITE_P(SUITE, SortKeysLargeSegments, SortKeysLargeNumSegments, SortKeysLargeOffsets, SortKeysLargeDigitCounts);
 #endif
 
 #if ROCPRIM_TEST_TYPE_SLICE == 0
@@ -91,5 +93,8 @@
         INSTANTIATE(params<unsigned short,      int,                                    true,   4, 10,  0,      10000, true>)
         INSTANTIATE(params<unsigned long long,  char,                                   false,  8, 20,  0,      1000>)
         INSTANTIATE(params<unsigned short,      common::custom_type<double, double, true>,   false,  8, 11,  50,     200>)
+        // end_bit equal to the key width with start_bit > 0
+        INSTANTIATE(params<unsigned int,        short,                                  false,  8, 32,  0,      1000>)
+        INSTANTIATE(params<unsigned long long,  int,                                    true,   32, 64,  0,      100>)
     #endif
 #endif

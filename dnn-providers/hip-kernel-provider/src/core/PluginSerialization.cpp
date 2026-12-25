@@ -15,7 +15,6 @@
 #include "Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPlanCapture.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
-#include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 
 // Saves only the plans that an ingestor engine built. A context without a plan gets the
 // non-ingestor refusal.
@@ -43,8 +42,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginSerializeExecutionContext(
         }
 
         // The destroy hook frees this buffer with delete[].
-        auto encoded = kie::serialization::encodeIngestorPlanToBuffer(
-            kie::captureIngestorPlan(typedContext.plan(), typedHandle));
+        auto encoded = kie::saveIngestorPlan(typedContext.plan(), typedHandle);
 
         LOG_API_SUCCESS(apiName, "serializedContext->size=" << encoded.size);
 

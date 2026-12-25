@@ -78,6 +78,7 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - GlobalSplitU: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -313,7 +314,10 @@ BenchmarkProblems:
   ########################################
   # MacroTile1 48 and 80 over 32 waves (MIWaveGroup [8, 1] with LocalSplitU 4): the columns of the
   # last waves reach past the tile, wholly at 48 and with one wave straddling its end at 80, so every
-  # TDM block bounds the columns and each wave tests its skip.
+  # TDM block bounds the columns and each wave tests its skip. A 32-wave workgroup (1024 threads)
+  # gets 128 VGPRs per thread (two 1024-VGPR SIMDs per CU, two CUs per WGP), so
+  # NumElementsPerBatchStore 16 caps the epilogue batch: left to the default, the store batch grows
+  # the pool past the budget and codegen rejects the workgroup (Occupancy limit).
   ########################################
   -
     - *problem_type_bf16
@@ -333,6 +337,7 @@ BenchmarkProblems:
         - WorkGroup: [[16, 16, 4]]
         - DepthU: [128]
         - TDMStoreInst: [true]
+        - NumElementsPerBatchStore: [16]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -562,6 +567,7 @@ BenchmarkProblems:
         - StreamKForceDPOnly: [1]
         - ReuseAcrossPersistent: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -611,6 +617,7 @@ BenchmarkProblems:
             - StreamK: [0]
               GlobalSplitU: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:

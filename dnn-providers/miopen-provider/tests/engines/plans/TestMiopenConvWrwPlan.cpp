@@ -348,6 +348,18 @@ TEST_F(TestGpuConvWrwPlan, PlanUsesKnobLimitOverDefault)
     EXPECT_EQ(plan.getWorkspaceSize(*_handle), knobLimit);
 }
 
+TEST_F(TestGpuConvWrwPlan, WorkspaceSizeUnchangedAfterExecute)
+{
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvWrwGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    auto* attrs = graph.getNode(0).attributes_as_ConvolutionWrwAttributes();
+    ASSERT_NE(attrs, nullptr);
+    test_conv_common::expectWorkspaceSizeUnchangedAfterExecute<ConvWrwParams, ConvWrwPlan>(
+        *_handle, graph, *attrs);
+}
+
 TEST_F(TestGpuConvWrwPlan, ThrowsOnInvalidDims)
 {
     // Create a convolution graph with invalid conv dims

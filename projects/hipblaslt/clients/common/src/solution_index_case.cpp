@@ -682,3 +682,17 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     arg.raise_to_packed_layout(true);
     return arg;
 }
+
+bool hipblaslt_client::supportsGroupedDeviceUserArgs(
+    TensileLite::ContractionSolution const& solution)
+{
+    auto const& p                    = solution.problemType;
+    auto const& mapping              = solution.sizeMapping;
+    bool const multiBufferConversion = mapping.globalAccumulation && mapping.globalAccumulation != 3
+                                       && mapping.globalSplitU != 1;
+    return p.groupedGemm && p.supportDeviceUserArguments && !p.mxBlockA && !p.mxBlockB
+           && p.computeType == rocisa::DataType::Float
+           && p.activationComputeDataType == rocisa::DataType::Float
+           && (p.useScaleAlphaVec & 3) != 3 && p.useBias != 3 && !mapping.isPersistent()
+           && !multiBufferConversion;
+}

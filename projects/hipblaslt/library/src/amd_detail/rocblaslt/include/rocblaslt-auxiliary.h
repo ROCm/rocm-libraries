@@ -124,6 +124,14 @@ rocblaslt_status rocblaslt_get_sm_count_target(rocblaslt_handle handle,
 size_t rocblaslt_device_comm_flag_block_bytes(void);
 
 /*! \ingroup aux_module
+ *  \brief Enqueue the pending deferred-completion wait of a communicator channel on a stream.
+ *  See hipblasLtExperimentalDeviceCommWait.
+ */
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream);
+
+/*! \ingroup aux_module
  *  \brief Set the handle-level uniform-summation-order request.
  *  See hipblasLtSetUniformSummationOrder.
  */
@@ -443,6 +451,11 @@ rocblaslt_status rocblaslt_matmul_get_all_algos_cpp(
 rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     rocblaslt_handle                                handle,
     std::vector<int>&                               solutionIndex,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
+
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
     std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults);
 
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,

@@ -119,6 +119,14 @@ getAlgosFromIndex()
 ------------------------------------------
 .. doxygenfunction:: getAlgosFromIndex
 
+getUidFromAlgo()
+------------------------------------------
+.. doxygenfunction:: getUidFromAlgo
+
+getAlgosFromUid()
+------------------------------------------
+.. doxygenfunction:: getAlgosFromUid
+
 matmulIsAlgoSupported()
 ------------------------------------------
 .. doxygenfunction:: matmulIsAlgoSupported

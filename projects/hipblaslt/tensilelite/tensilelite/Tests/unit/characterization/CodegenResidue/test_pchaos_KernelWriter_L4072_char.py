@@ -89,8 +89,10 @@ def test_half_plra_full_truth_table():
 
 def test_halfplra_derivation_site_is_bitwise_and():
     """
-    Pin that tensilelite/SolutionStructs/Solution.py:2279 still derives HalfPLRA
-    as bool(HalfPLR & 0x01) via AST inspection.
+    Pin that Solution.py still derives HalfPLRA as a bitwise AND of bit 0 via AST
+    inspection.  The operand it reads moved: under UseLoopModel a HalfPLR request is
+    spent on the dials, so the derivation now takes `state["_HalfPLR"]` -- which is 0
+    there -- rather than the requested `halfPLR`.  Both spellings are accepted.
 
     If the derivation changes, this test will fail and the char classification
     for KernelWriter.py:4072 must be re-evaluated.
@@ -137,17 +139,24 @@ def test_halfplra_derivation_site_is_bitwise_and():
         if not (
             isinstance(binop, ast.BinOp)
             and isinstance(binop.op, ast.BitAnd)
-            and isinstance(binop.left, ast.Name)
-            and binop.left.id == "halfPLR"
             and isinstance(binop.right, ast.Constant)
             and binop.right.value == 1
+        ):
+            continue
+        left = binop.left
+        # The local `halfPLR`, or the derived `state["_HalfPLR"]` the emitter branches on.
+        if not (
+            (isinstance(left, ast.Name) and left.id == "halfPLR")
+            or (isinstance(left, ast.Subscript)
+                and isinstance(left.value, ast.Name) and left.value.id == "state"
+                and isinstance(left.slice, ast.Constant) and left.slice.value == "_HalfPLR")
         ):
             continue
         found_derivation = True
         break
 
     assert found_derivation, (
-        "Solution.py no longer derives state['HalfPLRA'] = bool(halfPLR & 0x01); "
+        "Solution.py no longer derives state['HalfPLRA'] as a bitwise AND of bit 0; "
         "re-evaluate the fully-static classification for KernelWriter.py:4072 "
         "(branch_id 3a433f9e15d67650bc2250f006f451f96af7633f)."
     )

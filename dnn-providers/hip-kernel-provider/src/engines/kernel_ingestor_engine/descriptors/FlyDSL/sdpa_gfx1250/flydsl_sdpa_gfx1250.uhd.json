@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "902d9ab3-3fd3-59f4-9c25-522ccb5ee631",
+  "name": "flydsl sdpa_gfx1250 selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_gfx1250.score"
+  }
+}

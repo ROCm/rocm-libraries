@@ -59,15 +59,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 #Set Clang C++ flags.
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -O2") # clang++ crashes without -O2
 set(CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -O2 -DNDEBUG") # clang++ failed to build the project with the default -Os
-# Parallel offload compilation is spelled --offload-jobs= from LLVM 21 on and -parallel-jobs= before it.
-include(CheckCXXCompilerFlag)
-check_cxx_compiler_flag("--offload-jobs=4" CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
-if(CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
-  set(ROCWMMA_OFFLOAD_JOBS_FLAG "--offload-jobs=4")
-else()
-  check_cxx_compiler_flag("-parallel-jobs=4" CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
-  if(CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
-    set(ROCWMMA_OFFLOAD_JOBS_FLAG "-parallel-jobs=4")
+
+set( ROCWMMA_OFFLOAD_JOBS 4 CACHE STRING "Number of threads to use for device offloading tasks during compilation (0 disables the flag)" )
+if(ROCWMMA_OFFLOAD_JOBS)
+  # Parallel offload compilation is spelled --offload-jobs= from LLVM 21 on and -parallel-jobs= before it.
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("--offload-jobs=${ROCWMMA_OFFLOAD_JOBS}" CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
+  if(CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
+    set(ROCWMMA_OFFLOAD_JOBS_FLAG "--offload-jobs=${ROCWMMA_OFFLOAD_JOBS}")
+  else()
+    check_cxx_compiler_flag("-parallel-jobs=${ROCWMMA_OFFLOAD_JOBS}" CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
+    if(CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
+      set(ROCWMMA_OFFLOAD_JOBS_FLAG "-parallel-jobs=${ROCWMMA_OFFLOAD_JOBS}")
+    endif()
   endif()
 endif()
 
@@ -106,7 +110,7 @@ include(ROCMCheckTargetIds)
 include(ROCMClients)
 
 # Versioning via rocm-cmake
-set ( VERSION_STRING "2.2.2" )
+set ( VERSION_STRING "3.0.0" )
 rocm_setup_version( VERSION ${VERSION_STRING} )
 
 # configure a header file to pass the CMake version settings to the source

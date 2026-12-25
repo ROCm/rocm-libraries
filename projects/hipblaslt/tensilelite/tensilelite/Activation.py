@@ -293,11 +293,14 @@ class actCacheInfo:
     module: Module
     vgprCounter: int
     sgprCounter: int
+    # (isa, wavefrontSize) the module was generated for. The cached module bakes in
+    # arch caps (e.g. TransOpWait nops), so an entry must not be reused for another target.
+    target: tuple = None
 
-    def isSame(self, usePK, saturateI8, enableGuard, isAlt, prefix):
+    def isSame(self, usePK, saturateI8, enableGuard, isAlt, prefix, target=None):
         return (self.usePK == usePK) and (self.saturateI8 == saturateI8) and \
             (self.enableGuard == enableGuard) and (self.prefix == prefix) and \
-            (self.isAlt == isAlt)
+            (self.isAlt == isAlt) and (self.target == target)
 
 ActivationMagicNumbers = {"FloatGeluK0": 0x3f4c422a, \
                           "FloatGeluK1": 0x3d372713, \
@@ -314,6 +317,15 @@ ActivationMagicNumbers = {"FloatGeluK0": 0x3f4c422a, \
 # float32 union
 class floatUnion(ctypes.Union):
     _fields_ = [('u', ctypes.c_uint), ('f', ctypes.c_float)]
+
+def _cacheTarget():
+    """The (isa, wavefrontSize) rocisa is generating for, used to key the activation cache.
+
+    KernelWriter shares one ActivationModule across every kernel in the process, so the
+    cache sees kernels for different targets when one process emits for several archs."""
+    kernel = rocIsa.getInstance().getKernel()
+    isa = getattr(kernel, "isa", None)
+    return (tuple(isa) if isa is not None else None, getattr(kernel, "wavefrontSize", None))
 
 class ActivationModule:
     ################################################################################
@@ -990,13 +1002,14 @@ class ActivationModule:
         vgprIdxList = createVgprIdxList(copied, [vgprIn, vgprOut], regName)
         actInfo = actCacheInfo(usePK=self.usePK, saturateI8=self.saturateI8, enableGuard=self.enableGuard, \
                 isAlt=self.isAlt, prefix=self.vgprPrefixFormat, vgprIdxList=vgprIdxList, module=copied, \
-                vgprCounter=self.vgprCounter, sgprCounter=self.sgprCounter)
+                vgprCounter=self.vgprCounter, sgprCounter=self.sgprCounter, target=_cacheTarget())
         if typeChar in actDict:
             actDict[typeChar].append(actInfo)
         else:
             actDict[typeChar] = [actInfo]
 
     def getCache(self, cDataType: DataType, activationType: str, vgprIn, vgprOut) -> Union[Module, None]:
+        target = _cacheTarget()
         if activationType in self.cacheDict:
             actDict = self.cacheDict[activationType]
             typeChar = cDataType.toChar()
@@ -1004,7 +1017,8 @@ class ActivationModule:
                 actInfoList = actDict[typeChar]
                 for actInfo in actInfoList:
                     if actInfo.isSame(usePK=self.usePK, saturateI8=self.saturateI8, isAlt=self.isAlt, \
-                                      enableGuard=self.enableGuard, prefix=self.vgprPrefixFormat):
+                                      enableGuard=self.enableGuard, prefix=self.vgprPrefixFormat, \
+                                      target=target):
                         if self.vgprPrefixFormat:
                             for vgpr in actInfo.vgprIdxList[0]:
                                 vgpr.regName.setOffset(0, vgprIn)

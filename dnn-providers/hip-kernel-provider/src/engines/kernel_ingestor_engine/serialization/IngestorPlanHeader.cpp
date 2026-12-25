@@ -110,12 +110,21 @@ IngestorPlanHeader decodeIngestorPlanHeader(const uint8_t* data, size_t size)
 
     const uint16_t kind = readU16(data, KIND_OFFSET);
     if(kind != static_cast<uint16_t>(IngestorPlanKind::SINGLE_KERNEL_PLAN)
-       && kind != static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN))
+       && kind != static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN)
+       && kind != static_cast<uint16_t>(IngestorPlanKind::SLOT_PROGRAM))
     {
         refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
                            "unknown ingestor plan kind " + std::to_string(kind));
     }
     header.kind = static_cast<IngestorPlanKind>(kind);
+    if(header.kind == IngestorPlanKind::SLOT_PROGRAM
+       && header.formatMinor < INGESTOR_PLAN_SLOT_PROGRAM_MINOR)
+    {
+        refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                           "ingestor plan kind " + std::to_string(kind)
+                               + " is not supported by payload format "
+                               + formatVersion(header.formatMajor, header.formatMinor));
+    }
 
     header.headerSize = readU16(data, HEADER_SIZE_OFFSET);
     if(header.headerSize < INGESTOR_PLAN_HEADER_SIZE

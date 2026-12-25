@@ -1,0 +1,32 @@
+# gfx1170 OOM exceptions not covered by the sequence-product low-VRAM guard.
+
+modules/flash/tests/test_backward.py::test_gqa[Split-False-l1-dtype2-0.5-CausalOff-2048-2048-hdim512-N_HEADS0-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_gqa[Split-False-l1-dtype2-0.5-CausalOn-2048-2048-hdim512-N_HEADS0-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_gqa[Split-False-l2-dtype2-0.5-CausalOff-2048-2048-hdim512-N_HEADS0-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_gqa[Split-False-l2-dtype2-0.5-CausalOn-2048-2048-hdim512-N_HEADS0-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_irregulars[Split-BiasOff-False-l1-dtype2-0.5-CausalOn-13-4919-hdim408-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_irregulars[Split-BiasOff-False-l2-dtype2-0.5-CausalOn-13-4919-hdim408-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_irregulars[Split-BiasOff-True-l1-dtype2-0.5-CausalOn-13-4919-hdim256-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_irregulars[Split-BiasOff-True-l2-dtype2-0.5-CausalOn-13-4919-hdim256-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l1-dtype0-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l1-dtype1-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l1-dtype2-0.0-CausalOff-8-8192-hdim408-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l1-dtype2-0.5-CausalOff-8192-8-hdim216-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l1-dtype2-0.5-CausalOn-8192-8-hdim248-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l2-dtype0-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l2-dtype1-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l2-dtype2-0.0-CausalOff-8-8192-hdim408-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l2-dtype2-0.5-CausalOff-8192-8-hdim216-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-False-l2-dtype2-0.5-CausalOn-8192-8-hdim248-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype0-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype1-0.0-CausalOff-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype1-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype2-0.0-CausalOff-8-4096-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype2-0.5-CausalOff-8192-8-hdim216-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l1-dtype2-0.5-CausalOn-8192-8-hdim216-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype0-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype1-0.0-CausalOff-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype1-0.5-CausalOn-8-8192-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype2-0.0-CausalOff-8-4096-hdim512-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype2-0.5-CausalOff-8192-8-hdim216-5-3] (call)	OOM
+modules/flash/tests/test_backward.py::test_regular_bwd[Split-True-l2-dtype2-0.5-CausalOn-8192-8-hdim216-5-3] (call)	OOM

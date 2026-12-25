@@ -62,6 +62,7 @@ __all__ = [
     "VARLEN_POSITION_ARRAY",
     "VARLEN_DENSE",
     "VARLEN_COMPACT_SIDE",
+    "VARLEN_SINK_F32",
     "CAUSAL_SENTINEL",
     "varlen_bits",
     "varlen_compact",
@@ -108,6 +109,7 @@ VARLEN_LENGTH_INDIVIDUAL = 2 << 1
 VARLEN_POSITION_IMPLIED = 0 << 3
 VARLEN_POSITION_REUSE = 1 << 3
 VARLEN_POSITION_ARRAY = 2 << 3
+VARLEN_SINK_F32 = 1 << 19  # bit 19: sink / dSink are fp32 alongside 16-bit Q/K/V
 
 
 def varlen_bits(q_side=0, k_side=0):

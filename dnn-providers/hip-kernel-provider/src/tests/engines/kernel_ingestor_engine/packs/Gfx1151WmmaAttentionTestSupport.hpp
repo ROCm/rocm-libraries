@@ -35,6 +35,7 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionCatalog.hpp"
 #include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
@@ -63,8 +64,8 @@ using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using hipdnn_plugin_sdk::ingestor::MatchContext;
 
 /// The engine names that head each engine's decline lines.
-inline constexpr std::string_view PREFILL_ENGINE = "hipkernel:Gfx1151WmmaAttention";
-inline constexpr std::string_view DECODE_ENGINE = "hipkernel:Gfx1151WmmaAttentionDecode";
+inline constexpr std::string_view PREFILL_ENGINE = GFX1151_WMMA_ATTENTION_ENGINE_NAME;
+inline constexpr std::string_view DECODE_ENGINE = GFX1151_WMMA_ATTENTION_DECODE_ENGINE_NAME;
 
 /// The native symbols one engine registers (hipkernel:Gfx1151WmmaAttention is the
 /// prefill, hipkernel:Gfx1151WmmaAttentionDecode the decode); the SDPA graph matchers

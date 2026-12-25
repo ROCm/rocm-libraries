@@ -27,6 +27,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -46,6 +48,7 @@
 #include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/EnumStrings.hpp>
 #include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
@@ -208,18 +211,29 @@ namespace TensileLite
     };
 
     // None selects ordinary GEMM; DataParallel and StreamK use persistent workgroups.
-    enum class TileProcessingStrategy { None, DataParallel, StreamK };
-
-    inline char const* toString(TileProcessingStrategy strategy)
+    enum class TileProcessingStrategy
     {
-        switch(strategy)
-        {
-        case TileProcessingStrategy::None: return "None";
-        case TileProcessingStrategy::DataParallel: return "DataParallel";
-        case TileProcessingStrategy::StreamK: return "StreamK";
-        }
-        throw std::runtime_error("Invalid TileProcessingStrategy");
-    }
+        None,
+        DataParallel,
+        StreamK,
+        Count,
+    };
+
+    template <>
+    struct EnumStringTraits<TileProcessingStrategy>
+    {
+        static constexpr std::string_view typeName = "TileProcessingStrategy";
+        static constexpr auto entries = std::to_array<EnumStringEntry<TileProcessingStrategy>>(
+            {
+                {TileProcessingStrategy::None, "None"},
+                {TileProcessingStrategy::DataParallel, "DataParallel"},
+                {TileProcessingStrategy::StreamK, "StreamK"},
+            });
+    };
+
+    static_assert(EnumStrings<TileProcessingStrategy>::size()
+                  == static_cast<std::size_t>(TileProcessingStrategy::Count));
+
     inline char const* toString(StreamK::WorkAssignment assignment)
     {
         switch(assignment)
@@ -229,16 +243,6 @@ namespace TensileLite
         case StreamK::WorkAssignment::Hybrid: return "Hybrid";
         }
         throw std::runtime_error("Invalid WorkAssignment");
-    }
-
-    inline TileProcessingStrategy parseTileProcessingStrategy(std::string const& name)
-    {
-        for(auto strategy : {TileProcessingStrategy::None,
-                             TileProcessingStrategy::DataParallel,
-                             TileProcessingStrategy::StreamK})
-            if(name == toString(strategy))
-                return strategy;
-        throw std::runtime_error("Invalid TileProcessingStrategy");
     }
 
     inline StreamK::WorkAssignment parseWorkAssignment(std::string const& name)
@@ -1039,6 +1043,9 @@ namespace TensileLite
         KernelInvocation generateReductionCall(Problem const&           problem,
                                                ContractionInputs const& inputs) const;
 
+        KernelInvocation generateCommWaitCall(Problem const&           problem,
+                                              ContractionInputs const& inputs) const;
+
         std::string outputReductionKernelName(Problem const&           problem,
                                               ContractionInputs const& inputs,
                                               size_t                   mt0,
@@ -1072,6 +1079,8 @@ namespace TensileLite
             bool occupancyProbe     = false;
             // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
             bool pureGemmArgBit     = false;
+            // Grouped kernel can read the native argument block instead of packed records.
+            bool groupedNativeArgs  = false;
             bool useUniversalArgs   = true;
             bool useSFC             = false;
         };

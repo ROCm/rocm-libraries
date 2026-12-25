@@ -348,6 +348,22 @@ bool NodeFactory::NonPow2LengthSupported(const function_pool& pool,
     return false;
 }
 
+size_t NodeFactory::MaxNonPow2LengthSupported(const function_pool& pool, rocfft_precision precision)
+{
+    // assume half precision behaves the same as single
+    if(precision == rocfft_precision_half)
+        precision = rocfft_precision_single;
+
+    // must cover every length that NonPow2LengthSupported looks up
+    const auto& map1DLength
+        = precision == rocfft_precision_single ? map1DLengthSingle : map1DLengthDouble;
+    size_t maxLength = map1DLength.rbegin()->first;
+    for(auto length : pool.get_lengths(precision, CS_KERNEL_STOCKHAM))
+        maxLength = std::max(maxLength, length);
+
+    return maxLength;
+}
+
 size_t NodeFactory::GetBluesteinLength(const function_pool& pool,
                                        rocfft_precision     precision,
                                        size_t               len)

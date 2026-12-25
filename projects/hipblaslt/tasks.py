@@ -100,7 +100,9 @@ def _setup_msvc_env():
         return
     result = subprocess.run(
         f'"{vcvarsall}" amd64 && set',
-        capture_output=True, text=True, encoding="mbcs", errors="replace", shell=True,
+        # The shell is needed to run the batch file and then `set`; the command is built
+        # only from the vcvarsall.bat path found above, not from user input.
+        capture_output=True, text=True, encoding="mbcs", errors="replace", shell=True,  # nosec B602
     )
     original_lib = os.environ.get("LIB", "")
     for line in result.stdout.splitlines():
@@ -170,7 +172,8 @@ def _setup_clang_shims(build_subdir: Path):
 def _rmtree(path: Path):
     """Remove a directory tree, handling read-only files on Windows."""
     def _on_error(func, path, _exc):
-        os.chmod(path, 0o666)
+        # Clears the read-only bit so the file can be deleted on the next line.
+        os.chmod(path, 0o600)  # nosec B103
         func(path)
     shutil.rmtree(path, onexc=_on_error)
 
@@ -604,7 +607,6 @@ def build(
     cmake_opts = [
         f'"-DGPU_TARGETS={architecture}"',
         f"-DCMAKE_BUILD_TYPE={build_type}",
-        f"-DCMAKE_PREFIX_PATH={deps_prefix.as_posix()}",
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DMSGPACK_USE_BOOST=OFF",
     ]
@@ -725,6 +727,8 @@ def build(
         prefix_path = Path(cmake_prefix).as_posix()
     else:
         prefix_path = f"{rocm_s};{rocm_s}/hcc;{rocm_s}/hip"
+    # Search deps built by --install-deps (e.g. googletest) before ROCm/system paths.
+    prefix_path = f"{deps_prefix.as_posix()};{prefix_path}"
     module_path = f"{rocm_s}/hip/cmake"
 
     if relocatable:

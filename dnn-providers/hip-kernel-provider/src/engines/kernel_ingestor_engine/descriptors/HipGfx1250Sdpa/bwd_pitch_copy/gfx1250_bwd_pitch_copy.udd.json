@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "5d76bcfe-94b1-5601-ab41-afc46d120790",
+  "name": "gfx1250 bwd pitch copy dispatch",
+  "dispatch_symbol": "hipkernel.gfx1250_bwd_pitch_copy.dispatch"
+}

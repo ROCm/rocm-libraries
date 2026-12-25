@@ -29,13 +29,19 @@ _HANG_SECONDS = 30
 
 
 def _running(pid):
-    """Whether pid is a live process; a zombie counts as dead."""
+    """Whether pid is a live process; a zombie, or a process being reaped, counts as dead.
+
+    A killed client passes through Z (zombie) and then X (being reaped) before its
+    /proc entry disappears, and reading /proc/<pid>/stat while it is being reaped can
+    raise ProcessLookupError. Treating only Z as dead made a successfully killed client
+    look alive again right after the wait loop saw it as a zombie.
+    """
     try:
         with open(f"/proc/{pid}/stat") as stat:
             state = stat.read().rsplit(")", 1)[1].split()[0]
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
-    return state != "Z"
+    return state not in ("Z", "X", "x")
 
 
 def _setParameters(monkeypatch, timeout, lockPath=None):

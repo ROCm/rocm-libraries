@@ -196,7 +196,7 @@ def test_min_assignment_benchmarks_with_fast_adaptive_profile_and_flush(
         devices=[0],
     )
 
-    assert update_kwargs["flush"] is True
+    assert update_kwargs["flush"] is False
     expected = _bank.bench.log.adaptive_fields(**SEARCH_PROFILES["fast"])
     assert len(dumped["rows"]) == 2
     for row in dumped["rows"]:

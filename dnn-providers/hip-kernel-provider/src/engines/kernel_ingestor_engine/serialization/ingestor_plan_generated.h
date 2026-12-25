@@ -60,6 +60,18 @@ struct ExecutionPlan;
 struct ExecutionPlanBuilder;
 struct ExecutionPlanT;
 
+struct SlotLaunch;
+struct SlotLaunchBuilder;
+struct SlotLaunchT;
+
+struct SlotStage;
+struct SlotStageBuilder;
+struct SlotStageT;
+
+struct SlotProgram;
+struct SlotProgramBuilder;
+struct SlotProgramT;
+
 struct CodeObject;
 struct CodeObjectBuilder;
 struct CodeObjectT;
@@ -98,6 +110,12 @@ bool operator==(const KernelImageT &lhs, const KernelImageT &rhs);
 bool operator!=(const KernelImageT &lhs, const KernelImageT &rhs);
 bool operator==(const ExecutionPlanT &lhs, const ExecutionPlanT &rhs);
 bool operator!=(const ExecutionPlanT &lhs, const ExecutionPlanT &rhs);
+bool operator==(const SlotLaunchT &lhs, const SlotLaunchT &rhs);
+bool operator!=(const SlotLaunchT &lhs, const SlotLaunchT &rhs);
+bool operator==(const SlotStageT &lhs, const SlotStageT &rhs);
+bool operator!=(const SlotStageT &lhs, const SlotStageT &rhs);
+bool operator==(const SlotProgramT &lhs, const SlotProgramT &rhs);
+bool operator!=(const SlotProgramT &lhs, const SlotProgramT &rhs);
 bool operator==(const CodeObjectT &lhs, const CodeObjectT &rhs);
 bool operator!=(const CodeObjectT &lhs, const CodeObjectT &rhs);
 bool operator==(const StageKernelT &lhs, const StageKernelT &rhs);
@@ -1334,6 +1352,377 @@ inline ::flatbuffers::Offset<ExecutionPlan> CreateExecutionPlanDirect(
 
 ::flatbuffers::Offset<ExecutionPlan> CreateExecutionPlan(::flatbuffers::FlatBufferBuilder &_fbb, const ExecutionPlanT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
+struct SlotLaunchT : public ::flatbuffers::NativeTable {
+  typedef SlotLaunch TableType;
+  std::string name{};
+  std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImageT> image{};
+  SlotLaunchT() = default;
+  SlotLaunchT(const SlotLaunchT &o);
+  SlotLaunchT(SlotLaunchT&&) FLATBUFFERS_NOEXCEPT = default;
+  SlotLaunchT &operator=(SlotLaunchT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct SlotLaunch FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef SlotLaunchT NativeTableType;
+  typedef SlotLaunchBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_NAME = 4,
+    VT_IMAGE = 6
+  };
+  const ::flatbuffers::String *name() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_NAME);
+  }
+  ::flatbuffers::String *mutable_name() {
+    return GetPointer<::flatbuffers::String *>(VT_NAME);
+  }
+  const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage *image() const {
+    return GetPointer<const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage *>(VT_IMAGE);
+  }
+  hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage *mutable_image() {
+    return GetPointer<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage *>(VT_IMAGE);
+  }
+  bool Verify(::flatbuffers::Verifier &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffsetRequired(verifier, VT_NAME) &&
+           verifier.VerifyString(name()) &&
+           VerifyOffsetRequired(verifier, VT_IMAGE) &&
+           verifier.VerifyTable(image()) &&
+           verifier.EndTable();
+  }
+  SlotLaunchT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(SlotLaunchT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<SlotLaunch> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotLaunchT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct SlotLaunchBuilder {
+  typedef SlotLaunch Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_name(::flatbuffers::Offset<::flatbuffers::String> name) {
+    fbb_.AddOffset(SlotLaunch::VT_NAME, name);
+  }
+  void add_image(::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage> image) {
+    fbb_.AddOffset(SlotLaunch::VT_IMAGE, image);
+  }
+  explicit SlotLaunchBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<SlotLaunch> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<SlotLaunch>(end);
+    fbb_.Required(o, SlotLaunch::VT_NAME);
+    fbb_.Required(o, SlotLaunch::VT_IMAGE);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<SlotLaunch> CreateSlotLaunch(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::String> name = 0,
+    ::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage> image = 0) {
+  SlotLaunchBuilder builder_(_fbb);
+  builder_.add_image(image);
+  builder_.add_name(name);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<SlotLaunch> CreateSlotLaunchDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const char *name = nullptr,
+    ::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImage> image = 0) {
+  auto name__ = name ? _fbb.CreateString(name) : 0;
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotLaunch(
+      _fbb,
+      name__,
+      image);
+}
+
+::flatbuffers::Offset<SlotLaunch> CreateSlotLaunch(::flatbuffers::FlatBufferBuilder &_fbb, const SlotLaunchT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct SlotStageT : public ::flatbuffers::NativeTable {
+  typedef SlotStage TableType;
+  std::string name{};
+  std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid> kernel_descriptor_id{};
+  std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchDataT> dispatch_data{};
+  ::flatbuffers::Optional<uint64_t> scratch_bytes = ::flatbuffers::nullopt;
+  std::vector<std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunchT>> launches{};
+  SlotStageT() = default;
+  SlotStageT(const SlotStageT &o);
+  SlotStageT(SlotStageT&&) FLATBUFFERS_NOEXCEPT = default;
+  SlotStageT &operator=(SlotStageT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct SlotStage FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef SlotStageT NativeTableType;
+  typedef SlotStageBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_NAME = 4,
+    VT_KERNEL_DESCRIPTOR_ID = 6,
+    VT_DISPATCH_DATA = 8,
+    VT_SCRATCH_BYTES = 10,
+    VT_LAUNCHES = 12
+  };
+  const ::flatbuffers::String *name() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_NAME);
+  }
+  ::flatbuffers::String *mutable_name() {
+    return GetPointer<::flatbuffers::String *>(VT_NAME);
+  }
+  const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *kernel_descriptor_id() const {
+    return GetStruct<const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *>(VT_KERNEL_DESCRIPTOR_ID);
+  }
+  hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *mutable_kernel_descriptor_id() {
+    return GetStruct<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *>(VT_KERNEL_DESCRIPTOR_ID);
+  }
+  const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData *dispatch_data() const {
+    return GetPointer<const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData *>(VT_DISPATCH_DATA);
+  }
+  hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData *mutable_dispatch_data() {
+    return GetPointer<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData *>(VT_DISPATCH_DATA);
+  }
+  ::flatbuffers::Optional<uint64_t> scratch_bytes() const {
+    return GetOptional<uint64_t, uint64_t>(VT_SCRATCH_BYTES);
+  }
+  bool mutate_scratch_bytes(uint64_t _scratch_bytes) {
+    return SetField<uint64_t>(VT_SCRATCH_BYTES, _scratch_bytes);
+  }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> *launches() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> *>(VT_LAUNCHES);
+  }
+  ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> *mutable_launches() {
+    return GetPointer<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> *>(VT_LAUNCHES);
+  }
+  bool Verify(::flatbuffers::Verifier &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffsetRequired(verifier, VT_NAME) &&
+           verifier.VerifyString(name()) &&
+           VerifyFieldRequired<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid>(verifier, VT_KERNEL_DESCRIPTOR_ID, 1) &&
+           VerifyOffsetRequired(verifier, VT_DISPATCH_DATA) &&
+           verifier.VerifyTable(dispatch_data()) &&
+           VerifyField<uint64_t>(verifier, VT_SCRATCH_BYTES, 8) &&
+           VerifyOffsetRequired(verifier, VT_LAUNCHES) &&
+           verifier.VerifyVector(launches()) &&
+           verifier.VerifyVectorOfTables(launches()) &&
+           verifier.EndTable();
+  }
+  SlotStageT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(SlotStageT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<SlotStage> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotStageT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct SlotStageBuilder {
+  typedef SlotStage Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_name(::flatbuffers::Offset<::flatbuffers::String> name) {
+    fbb_.AddOffset(SlotStage::VT_NAME, name);
+  }
+  void add_kernel_descriptor_id(const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *kernel_descriptor_id) {
+    fbb_.AddStruct(SlotStage::VT_KERNEL_DESCRIPTOR_ID, kernel_descriptor_id);
+  }
+  void add_dispatch_data(::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData> dispatch_data) {
+    fbb_.AddOffset(SlotStage::VT_DISPATCH_DATA, dispatch_data);
+  }
+  void add_scratch_bytes(uint64_t scratch_bytes) {
+    fbb_.AddElement<uint64_t>(SlotStage::VT_SCRATCH_BYTES, scratch_bytes);
+  }
+  void add_launches(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>>> launches) {
+    fbb_.AddOffset(SlotStage::VT_LAUNCHES, launches);
+  }
+  explicit SlotStageBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<SlotStage> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<SlotStage>(end);
+    fbb_.Required(o, SlotStage::VT_NAME);
+    fbb_.Required(o, SlotStage::VT_KERNEL_DESCRIPTOR_ID);
+    fbb_.Required(o, SlotStage::VT_DISPATCH_DATA);
+    fbb_.Required(o, SlotStage::VT_LAUNCHES);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<SlotStage> CreateSlotStage(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::String> name = 0,
+    const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *kernel_descriptor_id = nullptr,
+    ::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData> dispatch_data = 0,
+    ::flatbuffers::Optional<uint64_t> scratch_bytes = ::flatbuffers::nullopt,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>>> launches = 0) {
+  SlotStageBuilder builder_(_fbb);
+  if(scratch_bytes) { builder_.add_scratch_bytes(*scratch_bytes); }
+  builder_.add_launches(launches);
+  builder_.add_dispatch_data(dispatch_data);
+  builder_.add_kernel_descriptor_id(kernel_descriptor_id);
+  builder_.add_name(name);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<SlotStage> CreateSlotStageDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const char *name = nullptr,
+    const hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid *kernel_descriptor_id = nullptr,
+    ::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchData> dispatch_data = 0,
+    ::flatbuffers::Optional<uint64_t> scratch_bytes = ::flatbuffers::nullopt,
+    const std::vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> *launches = nullptr) {
+  auto name__ = name ? _fbb.CreateString(name) : 0;
+  auto launches__ = launches ? _fbb.CreateVector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>>(*launches) : 0;
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotStage(
+      _fbb,
+      name__,
+      kernel_descriptor_id,
+      dispatch_data,
+      scratch_bytes,
+      launches__);
+}
+
+::flatbuffers::Offset<SlotStage> CreateSlotStage(::flatbuffers::FlatBufferBuilder &_fbb, const SlotStageT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct SlotProgramT : public ::flatbuffers::NativeTable {
+  typedef SlotProgram TableType;
+  std::vector<uint8_t> graph{};
+  ::flatbuffers::Optional<uint64_t> aligned_shared_bytes = ::flatbuffers::nullopt;
+  ::flatbuffers::Optional<uint64_t> workspace_bytes = ::flatbuffers::nullopt;
+  std::vector<std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStageT>> stages{};
+  std::string provider_version{};
+  SlotProgramT() = default;
+  SlotProgramT(const SlotProgramT &o);
+  SlotProgramT(SlotProgramT&&) FLATBUFFERS_NOEXCEPT = default;
+  SlotProgramT &operator=(SlotProgramT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct SlotProgram FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef SlotProgramT NativeTableType;
+  typedef SlotProgramBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_GRAPH = 4,
+    VT_ALIGNED_SHARED_BYTES = 6,
+    VT_WORKSPACE_BYTES = 8,
+    VT_STAGES = 10,
+    VT_PROVIDER_VERSION = 12
+  };
+  const ::flatbuffers::Vector<uint8_t> *graph() const {
+    return GetPointer<const ::flatbuffers::Vector<uint8_t> *>(VT_GRAPH);
+  }
+  ::flatbuffers::Vector<uint8_t> *mutable_graph() {
+    return GetPointer<::flatbuffers::Vector<uint8_t> *>(VT_GRAPH);
+  }
+  ::flatbuffers::Optional<uint64_t> aligned_shared_bytes() const {
+    return GetOptional<uint64_t, uint64_t>(VT_ALIGNED_SHARED_BYTES);
+  }
+  bool mutate_aligned_shared_bytes(uint64_t _aligned_shared_bytes) {
+    return SetField<uint64_t>(VT_ALIGNED_SHARED_BYTES, _aligned_shared_bytes);
+  }
+  ::flatbuffers::Optional<uint64_t> workspace_bytes() const {
+    return GetOptional<uint64_t, uint64_t>(VT_WORKSPACE_BYTES);
+  }
+  bool mutate_workspace_bytes(uint64_t _workspace_bytes) {
+    return SetField<uint64_t>(VT_WORKSPACE_BYTES, _workspace_bytes);
+  }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> *stages() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> *>(VT_STAGES);
+  }
+  ::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> *mutable_stages() {
+    return GetPointer<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> *>(VT_STAGES);
+  }
+  const ::flatbuffers::String *provider_version() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_PROVIDER_VERSION);
+  }
+  ::flatbuffers::String *mutable_provider_version() {
+    return GetPointer<::flatbuffers::String *>(VT_PROVIDER_VERSION);
+  }
+  bool Verify(::flatbuffers::Verifier &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffsetRequired(verifier, VT_GRAPH) &&
+           verifier.VerifyVector(graph()) &&
+           VerifyField<uint64_t>(verifier, VT_ALIGNED_SHARED_BYTES, 8) &&
+           VerifyField<uint64_t>(verifier, VT_WORKSPACE_BYTES, 8) &&
+           VerifyOffsetRequired(verifier, VT_STAGES) &&
+           verifier.VerifyVector(stages()) &&
+           verifier.VerifyVectorOfTables(stages()) &&
+           VerifyOffsetRequired(verifier, VT_PROVIDER_VERSION) &&
+           verifier.VerifyString(provider_version()) &&
+           verifier.EndTable();
+  }
+  SlotProgramT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(SlotProgramT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<SlotProgram> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotProgramT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct SlotProgramBuilder {
+  typedef SlotProgram Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_graph(::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> graph) {
+    fbb_.AddOffset(SlotProgram::VT_GRAPH, graph);
+  }
+  void add_aligned_shared_bytes(uint64_t aligned_shared_bytes) {
+    fbb_.AddElement<uint64_t>(SlotProgram::VT_ALIGNED_SHARED_BYTES, aligned_shared_bytes);
+  }
+  void add_workspace_bytes(uint64_t workspace_bytes) {
+    fbb_.AddElement<uint64_t>(SlotProgram::VT_WORKSPACE_BYTES, workspace_bytes);
+  }
+  void add_stages(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>>> stages) {
+    fbb_.AddOffset(SlotProgram::VT_STAGES, stages);
+  }
+  void add_provider_version(::flatbuffers::Offset<::flatbuffers::String> provider_version) {
+    fbb_.AddOffset(SlotProgram::VT_PROVIDER_VERSION, provider_version);
+  }
+  explicit SlotProgramBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<SlotProgram> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<SlotProgram>(end);
+    fbb_.Required(o, SlotProgram::VT_GRAPH);
+    fbb_.Required(o, SlotProgram::VT_STAGES);
+    fbb_.Required(o, SlotProgram::VT_PROVIDER_VERSION);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<SlotProgram> CreateSlotProgram(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::Vector<uint8_t>> graph = 0,
+    ::flatbuffers::Optional<uint64_t> aligned_shared_bytes = ::flatbuffers::nullopt,
+    ::flatbuffers::Optional<uint64_t> workspace_bytes = ::flatbuffers::nullopt,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>>> stages = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> provider_version = 0) {
+  SlotProgramBuilder builder_(_fbb);
+  if(workspace_bytes) { builder_.add_workspace_bytes(*workspace_bytes); }
+  if(aligned_shared_bytes) { builder_.add_aligned_shared_bytes(*aligned_shared_bytes); }
+  builder_.add_provider_version(provider_version);
+  builder_.add_stages(stages);
+  builder_.add_graph(graph);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<SlotProgram> CreateSlotProgramDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const std::vector<uint8_t> *graph = nullptr,
+    ::flatbuffers::Optional<uint64_t> aligned_shared_bytes = ::flatbuffers::nullopt,
+    ::flatbuffers::Optional<uint64_t> workspace_bytes = ::flatbuffers::nullopt,
+    const std::vector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> *stages = nullptr,
+    const char *provider_version = nullptr) {
+  if (graph) { _fbb.ForceVectorAlignment(graph->size(), sizeof(uint8_t), 8); }
+  auto graph__ = graph ? _fbb.CreateVector<uint8_t>(*graph) : 0;
+  auto stages__ = stages ? _fbb.CreateVector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>>(*stages) : 0;
+  auto provider_version__ = provider_version ? _fbb.CreateString(provider_version) : 0;
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotProgram(
+      _fbb,
+      graph__,
+      aligned_shared_bytes,
+      workspace_bytes,
+      stages__,
+      provider_version__);
+}
+
+::flatbuffers::Offset<SlotProgram> CreateSlotProgram(::flatbuffers::FlatBufferBuilder &_fbb, const SlotProgramT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 struct CodeObjectT : public ::flatbuffers::NativeTable {
   typedef CodeObject TableType;
   hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SourceKind source_kind = hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SourceKind::UNSET;
@@ -2348,6 +2737,201 @@ inline ::flatbuffers::Offset<ExecutionPlan> CreateExecutionPlan(::flatbuffers::F
       _runtime_pass_by_value_uids,
       _dispatch_data,
       _kernel_image,
+      _provider_version);
+}
+
+
+inline bool operator==(const SlotLaunchT &lhs, const SlotLaunchT &rhs) {
+  return
+      (lhs.name == rhs.name) &&
+      ((lhs.image == rhs.image) || (lhs.image && rhs.image && *lhs.image == *rhs.image));
+}
+
+inline bool operator!=(const SlotLaunchT &lhs, const SlotLaunchT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline SlotLaunchT::SlotLaunchT(const SlotLaunchT &o)
+      : name(o.name),
+        image((o.image) ? new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImageT(*o.image) : nullptr) {
+}
+
+inline SlotLaunchT &SlotLaunchT::operator=(SlotLaunchT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(name, o.name);
+  std::swap(image, o.image);
+  return *this;
+}
+
+inline SlotLaunchT *SlotLaunch::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<SlotLaunchT>(new SlotLaunchT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void SlotLaunch::UnPackTo(SlotLaunchT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = name(); if (_e) _o->name = _e->str(); }
+  { auto _e = image(); if (_e) { if(_o->image) { _e->UnPackTo(_o->image.get(), _resolver); } else { _o->image = std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::KernelImageT>(_e->UnPack(_resolver)); } } else if (_o->image) { _o->image.reset(); } }
+}
+
+inline ::flatbuffers::Offset<SlotLaunch> SlotLaunch::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotLaunchT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return CreateSlotLaunch(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<SlotLaunch> CreateSlotLaunch(::flatbuffers::FlatBufferBuilder &_fbb, const SlotLaunchT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const SlotLaunchT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _name = _fbb.CreateString(_o->name);
+  auto _image = _o->image ? CreateKernelImage(_fbb, _o->image.get(), _rehasher) : 0;
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotLaunch(
+      _fbb,
+      _name,
+      _image);
+}
+
+
+inline bool operator==(const SlotStageT &lhs, const SlotStageT &rhs) {
+  return
+      (lhs.name == rhs.name) &&
+      ((lhs.kernel_descriptor_id == rhs.kernel_descriptor_id) || (lhs.kernel_descriptor_id && rhs.kernel_descriptor_id && *lhs.kernel_descriptor_id == *rhs.kernel_descriptor_id)) &&
+      ((lhs.dispatch_data == rhs.dispatch_data) || (lhs.dispatch_data && rhs.dispatch_data && *lhs.dispatch_data == *rhs.dispatch_data)) &&
+      (lhs.scratch_bytes == rhs.scratch_bytes) &&
+      (lhs.launches.size() == rhs.launches.size() && std::equal(lhs.launches.cbegin(), lhs.launches.cend(), rhs.launches.cbegin(), [](std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunchT> const &a, std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunchT> const &b) { return (a == b) || (a && b && *a == *b); }));
+}
+
+inline bool operator!=(const SlotStageT &lhs, const SlotStageT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline SlotStageT::SlotStageT(const SlotStageT &o)
+      : name(o.name),
+        kernel_descriptor_id((o.kernel_descriptor_id) ? new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid(*o.kernel_descriptor_id) : nullptr),
+        dispatch_data((o.dispatch_data) ? new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchDataT(*o.dispatch_data) : nullptr),
+        scratch_bytes(o.scratch_bytes) {
+  launches.reserve(o.launches.size());
+  for (const auto &launches_ : o.launches) { launches.emplace_back((launches_) ? new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunchT(*launches_) : nullptr); }
+}
+
+inline SlotStageT &SlotStageT::operator=(SlotStageT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(name, o.name);
+  std::swap(kernel_descriptor_id, o.kernel_descriptor_id);
+  std::swap(dispatch_data, o.dispatch_data);
+  std::swap(scratch_bytes, o.scratch_bytes);
+  std::swap(launches, o.launches);
+  return *this;
+}
+
+inline SlotStageT *SlotStage::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<SlotStageT>(new SlotStageT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void SlotStage::UnPackTo(SlotStageT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = name(); if (_e) _o->name = _e->str(); }
+  { auto _e = kernel_descriptor_id(); if (_e) _o->kernel_descriptor_id = std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid>(new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::Uuid(*_e)); }
+  { auto _e = dispatch_data(); if (_e) { if(_o->dispatch_data) { _e->UnPackTo(_o->dispatch_data.get(), _resolver); } else { _o->dispatch_data = std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::DispatchDataT>(_e->UnPack(_resolver)); } } else if (_o->dispatch_data) { _o->dispatch_data.reset(); } }
+  { auto _e = scratch_bytes(); _o->scratch_bytes = _e; }
+  { auto _e = launches(); if (_e) { _o->launches.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->launches[_i]) { _e->Get(_i)->UnPackTo(_o->launches[_i].get(), _resolver); } else { _o->launches[_i] = std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunchT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->launches.resize(0); } }
+}
+
+inline ::flatbuffers::Offset<SlotStage> SlotStage::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotStageT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return CreateSlotStage(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<SlotStage> CreateSlotStage(::flatbuffers::FlatBufferBuilder &_fbb, const SlotStageT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const SlotStageT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _name = _fbb.CreateString(_o->name);
+  auto _kernel_descriptor_id = _o->kernel_descriptor_id ? _o->kernel_descriptor_id.get() : nullptr;
+  auto _dispatch_data = _o->dispatch_data ? CreateDispatchData(_fbb, _o->dispatch_data.get(), _rehasher) : 0;
+  auto _scratch_bytes = _o->scratch_bytes;
+  auto _launches = _fbb.CreateVector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotLaunch>> (_o->launches.size(), [](size_t i, _VectorArgs *__va) { return CreateSlotLaunch(*__va->__fbb, __va->__o->launches[i].get(), __va->__rehasher); }, &_va );
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotStage(
+      _fbb,
+      _name,
+      _kernel_descriptor_id,
+      _dispatch_data,
+      _scratch_bytes,
+      _launches);
+}
+
+
+inline bool operator==(const SlotProgramT &lhs, const SlotProgramT &rhs) {
+  return
+      (lhs.graph == rhs.graph) &&
+      (lhs.aligned_shared_bytes == rhs.aligned_shared_bytes) &&
+      (lhs.workspace_bytes == rhs.workspace_bytes) &&
+      (lhs.stages.size() == rhs.stages.size() && std::equal(lhs.stages.cbegin(), lhs.stages.cend(), rhs.stages.cbegin(), [](std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStageT> const &a, std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStageT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
+      (lhs.provider_version == rhs.provider_version);
+}
+
+inline bool operator!=(const SlotProgramT &lhs, const SlotProgramT &rhs) {
+    return !(lhs == rhs);
+}
+
+
+inline SlotProgramT::SlotProgramT(const SlotProgramT &o)
+      : graph(o.graph),
+        aligned_shared_bytes(o.aligned_shared_bytes),
+        workspace_bytes(o.workspace_bytes),
+        provider_version(o.provider_version) {
+  stages.reserve(o.stages.size());
+  for (const auto &stages_ : o.stages) { stages.emplace_back((stages_) ? new hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStageT(*stages_) : nullptr); }
+}
+
+inline SlotProgramT &SlotProgramT::operator=(SlotProgramT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(graph, o.graph);
+  std::swap(aligned_shared_bytes, o.aligned_shared_bytes);
+  std::swap(workspace_bytes, o.workspace_bytes);
+  std::swap(stages, o.stages);
+  std::swap(provider_version, o.provider_version);
+  return *this;
+}
+
+inline SlotProgramT *SlotProgram::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<SlotProgramT>(new SlotProgramT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void SlotProgram::UnPackTo(SlotProgramT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = graph(); if (_e) { _o->graph.resize(_e->size()); std::copy(_e->begin(), _e->end(), _o->graph.begin()); } }
+  { auto _e = aligned_shared_bytes(); _o->aligned_shared_bytes = _e; }
+  { auto _e = workspace_bytes(); _o->workspace_bytes = _e; }
+  { auto _e = stages(); if (_e) { _o->stages.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->stages[_i]) { _e->Get(_i)->UnPackTo(_o->stages[_i].get(), _resolver); } else { _o->stages[_i] = std::unique_ptr<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStageT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->stages.resize(0); } }
+  { auto _e = provider_version(); if (_e) _o->provider_version = _e->str(); }
+}
+
+inline ::flatbuffers::Offset<SlotProgram> SlotProgram::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SlotProgramT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return CreateSlotProgram(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<SlotProgram> CreateSlotProgram(::flatbuffers::FlatBufferBuilder &_fbb, const SlotProgramT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const SlotProgramT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  _fbb.ForceVectorAlignment(_o->graph.size(), sizeof(uint8_t), 8);
+  auto _graph = _fbb.CreateVector(_o->graph);
+  auto _aligned_shared_bytes = _o->aligned_shared_bytes;
+  auto _workspace_bytes = _o->workspace_bytes;
+  auto _stages = _fbb.CreateVector<::flatbuffers::Offset<hip_kernel_provider::kernel_ingestor_engine::serialization::fb::SlotStage>> (_o->stages.size(), [](size_t i, _VectorArgs *__va) { return CreateSlotStage(*__va->__fbb, __va->__o->stages[i].get(), __va->__rehasher); }, &_va );
+  auto _provider_version = _fbb.CreateString(_o->provider_version);
+  return hip_kernel_provider::kernel_ingestor_engine::serialization::fb::CreateSlotProgram(
+      _fbb,
+      _graph,
+      _aligned_shared_bytes,
+      _workspace_bytes,
+      _stages,
       _provider_version);
 }
 

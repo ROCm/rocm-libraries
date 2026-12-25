@@ -344,10 +344,9 @@ inline auto parityIndices()
     return ::testing::Range(size_t{0}, parityCases().size());
 }
 
-/// The cases only a gfx12 device is held to: the head dims past 256, where the gfx12 catalog
-/// has the wide rungs (16-bit dK/dV 320, 384, 448, 512; 16-bit dQ 384, 512, with no 320 or 448
-/// row; fp32 512 for both) and the shared matcher's bound of 512, which every architecture
-/// declines above. A rung serves max(Dqk, Dv): the first rung at or above it that the slot has.
+/// Cases for the gfx12-generic catalog: 16-bit dK/dV rungs 320, 384, 448, 512 and dQ rungs
+/// 384, 512; fp32 uses 512 in both slots. The first rung at or above max(Dqk, Dv) serves the
+/// graph. The common matcher rejects either width above 512 on every architecture.
 inline const std::vector<ParityCase>& gfx12WideParityCases()
 {
     constexpr auto HALF = DataType::HALF;

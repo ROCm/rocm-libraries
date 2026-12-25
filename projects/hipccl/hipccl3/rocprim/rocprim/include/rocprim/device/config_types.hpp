@@ -171,6 +171,7 @@ enum class target_arch : unsigned int
     gfx906  = 906,
     gfx908  = 908,
     gfx90a  = 910,
+    gfx90c  = 912,
     gfx942  = 942,
     gfx950  = 950,
     gfx1010 = 1010,
@@ -250,7 +251,8 @@ constexpr gen gen_from_target_arch(target_arch i)
     {
         case target_arch::gfx803: return gen::gcn3;
         case target_arch::gfx900:
-        case target_arch::gfx906: return gen::gcn5;
+        case target_arch::gfx906: 
+        case target_arch::gfx90c: return gen::gcn5;
         case target_arch::gfx908: return gen::cdna1;
         case target_arch::gfx90a: return gen::cdna2;
         case target_arch::gfx942: return gen::cdna3;
@@ -341,6 +343,7 @@ constexpr target_arch get_target_arch_from_name(const char* const arch_name, con
     ROCPRIM_RETURN_IF_ARCH(gfx906);
     ROCPRIM_RETURN_IF_ARCH(gfx908);
     ROCPRIM_RETURN_IF_ARCH(gfx90a);
+    ROCPRIM_RETURN_IF_ARCH(gfx90c);
     ROCPRIM_RETURN_IF_ARCH(gfx942);
     ROCPRIM_RETURN_IF_ARCH(gfx950);
     ROCPRIM_RETURN_IF_ARCH(gfx1010);

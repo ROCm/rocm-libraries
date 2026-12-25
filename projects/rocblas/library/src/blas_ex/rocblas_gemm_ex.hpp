@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -39,7 +39,7 @@ rocblas_status rocblas_copy_alpha_beta_to_host_if_on_device(rocblas_handle   han
                                                             const T*&        beta,
                                                             rocblas_union_t& alpha_h,
                                                             rocblas_union_t& beta_h,
-                                                            rocblas_int      k,
+                                                            int64_t          k,
                                                             rocblas_datatype compute_type)
 {
     switch(compute_type)

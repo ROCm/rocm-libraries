@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2024 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -26,27 +26,29 @@
 
 #include <rng/distribution/uniform.hpp>
 #include <rng/generator_type.hpp>
+#include <rng/system.hpp>
 
 #include <vector>
 
 // GoogleTest-compatible HIP_CHECK macro. FAIL is called to log the Google Test trace.
 // The lambda is invoked immediately as assertions that generate a fatal failure can
 // only be used in void-returning functions.
-#define HIP_CHECK(condition)                                                                \
-    {                                                                                       \
-        hipError_t error = condition;                                                       \
-        if(error != hipSuccess)                                                             \
-        {                                                                                   \
-            [error]()                                                                       \
-                { FAIL() << "HIP error " << error << ": " << hipGetErrorString(error); }(); \
-            exit(error);                                                                    \
-        }                                                                                   \
+#define HIP_CHECK(condition)                                                                      \
+    {                                                                                             \
+        hipError_t error = condition;                                                             \
+        if(error != hipSuccess)                                                                   \
+        {                                                                                         \
+            [error]() { FAIL() << "HIP error " << error << ": " << hipGetErrorString(error); }(); \
+            exit(error);                                                                          \
+        }                                                                                         \
     }
 
 using namespace rocrand_impl::host;
 
 struct dummy_generator : generator_impl_base
 {
+    using system_type = rocrand_impl::system::device_system;
+
     dummy_generator() : generator_impl_base(ROCRAND_ORDERING_PSEUDO_DEFAULT, 0, 0) {}
 
     static constexpr rocrand_rng_type type()

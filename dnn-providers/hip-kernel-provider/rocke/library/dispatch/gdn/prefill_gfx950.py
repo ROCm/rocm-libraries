@@ -30,6 +30,7 @@ import dataclasses
 from numbers import Integral
 from typing import Tuple
 
+from kernels.common.kda_i32_span import i32_span_verdict
 from kernels.gfx950.kda_chunkwise import (
     KDA_DTYPES,
     KdaChunkPrepSpec,
@@ -284,6 +285,20 @@ def _make_candidate(
             if req.spec_id.strip().lower() != spec_id:
                 return False, _SPLIT_ONLY
         ok, why = prefill_selector_matches(req, candidate)
+        if not ok:
+            return False, why
+        # The launch's own i32 span check (kernels.common.kda_i32_span), with the
+        # request's kv group as the launch passes it. It has no C++ mirror yet: the
+        # hipDNN dispatcher wiring must carry the same gate.
+        ok, why = i32_span_verdict(
+            batch=req.batch,
+            heads=req.num_v_heads,
+            tseq=req.seqlen,
+            head_k=req.head_k_dim,
+            head_v=req.head_v_dim,
+            chunk=req.effective_chunk_size,
+            kv_group=req.kv_group,
+        )
         if not ok:
             return False, why
         # Validators take the request, not just their own spec: the scan half
