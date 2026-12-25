@@ -152,6 +152,19 @@ def test_entry_points_tag_the_lds_instructions_and_barriers_they_are_given():
     assert recorder.tdmIssue(comp, Recorder.operand("A"), [0], girTokens=(5,)) == [5]
 
 
+def test_an_access_that_holds_no_lds_instruction_is_refused():
+    """A module without one would leave the access untagged, and another instruction would take a
+    token that is not its own."""
+    recorder = Recorder.GirFrameRecorder(installed())
+    noAccess = Module("no access")
+    noAccess.add(SNop(0, ""))
+    nop = SNop(0, "")
+    for item in (Module("empty"), noAccess, nop):
+        with pytest.raises(Recorder.GirFrameCheckError, match="no LDS instruction"):
+            recorder.ldsAccess(item, Recorder.EPILOGUE_LDS, Recorder.WRITE)
+    assert nop.getMemToken() is None
+
+
 def test_the_tdm_components_tag_what_they_issue():
     """tdmIssue and tdmStore bind the tokens to the TDM component, which tags each instruction it
     issues; a staged-tile transfer issued before tdmStore is refused."""
