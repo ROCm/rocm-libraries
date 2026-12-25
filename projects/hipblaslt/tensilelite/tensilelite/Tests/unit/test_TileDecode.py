@@ -5,10 +5,12 @@
 
 A model of TileDecode.udiv32 is checked against exact division, including a
 reciprocal one ulp off either way (the v_rcp_iflag_f32 accuracy). The emitted
-code is checked by its opcode sequence and by what it must never contain.
+code is checked by its opcode sequence and by what it must never contain. The
+branch-free WGM remap of the PAP decode leaf is SALU only and writes the tile last.
 """
 
 import math
+import re
 import random
 import struct
 from contextlib import contextmanager
@@ -19,7 +21,7 @@ import pytest
 
 from rocisa.enum import RegisterType
 from rocisa.register import RegisterPool
-from tensilelite.Components.TileDecode import udiv32
+from tensilelite.Components.TileDecode import udiv32, wgmRemap, wgmSetupParts
 from tensilelite.Components.TileProcessingStrategy import DataParallel
 from tensilelite.Components.WorkGroupMappingAlgos import DefaultWGM
 
@@ -73,11 +75,15 @@ def _ops(module):
     return [line for line in lines if line and not line.endswith(":")]
 
 
+def _writes_exec(line):
+    return "exec" in line.partition(" ")[2].split(",")[0]
+
+
 def _assert_exec_free(lines):
     """No EXEC write, branch, memory access or wait."""
     for line in lines:
-        op, _, args = line.partition(" ")
-        assert "exec" not in args.split(",")[0], line
+        op = line.partition(" ")[0]
+        assert not _writes_exec(line), line
         assert not op.startswith(("s_cbranch", "s_branch", "s_setpc", "s_load", "buffer_",
                                   "global_", "ds_", "s_wait")), line
 
@@ -86,7 +92,7 @@ def test_udiv32_emits_the_modelled_sequence():
     lines = _ops(udiv32("WorkGroup2", 12, 10, 11, 40, 13))
     assert [line.split()[0] for line in lines] == [
         "v_cvt_f32_u32", "v_rcp_iflag_f32", "v_mov_b32", "v_mul_f32", "v_cvt_u32_f32",
-        "s_sub_u32", "v_readfirstlane_b32", "s_mul_i32", "s_mul_hi_u32", "s_add_u32",
+        "s_mul_i32", "v_readfirstlane_b32", "s_mul_i32", "s_mul_hi_u32", "s_add_u32",
         "s_mul_hi_u32", "s_mul_i32", "s_sub_u32"] + ["s_sub_u32", "s_cselect_b32", "s_subb_u32"] * 2
     _assert_exec_free(lines)
     assert lines[2] == "v_mov_b32 v41, 0x4f7ffffe"
@@ -113,7 +119,7 @@ class _Writer:
 
 def _kernel(persistent=True):
     return {"TileProcessingStrategy": "DataParallel" if persistent else "None",
-            "WorkAssignment": "StaticGrid", "WorkGroupMappingXCC": -1, "ClusterDim": [1, 1],
+            "WorkAssignment": "StaticGrid", "WorkGroupMappingXCC": -1, "ClusterDim": [1, 1], "ClusterAIDMapping": 0,
             "WavefrontSize": 32, "SpaceFillingAlgo": [], "PrefetchAcrossPersistent": 0}
 
 
@@ -133,3 +139,47 @@ def test_persistent_default_wgm_is_exec_free():
 
 def test_nonpersistent_default_wgm_keeps_the_rocisa_divide():
     assert any("exec" in line for line in _ops(DefaultWGM(_Writer(), _kernel(False), "WGM")))
+
+
+def test_branch_free_wgm_is_salu_and_writes_the_tile_last():
+    regs = (70, 71, 72, 73, 74, 75, 76)
+    setup = sum((_ops(part) for part in wgmSetupParts({"WorkGroupMappingXCC": -1}, "WGM", regs, 40)), [])
+    remap = _ops(wgmRemap({"WorkGroupMappingXCC": -1}, "WGM", "PapNextWorkGroup0", "PapNextWorkGroup1",
+                          regs[:6], (80, 81, 82, 83, 84)))
+    _assert_exec_free(setup + remap)
+    # Both reciprocals are tile-invariant setup; the remap is SALU only.
+    assert sum(line.startswith("v_rcp_iflag_f32") for line in setup) == 2
+    assert not [line for line in remap if line.startswith("v_")]
+    assert all(line == "s_bitcmp1_b32 s[sgprWGM], 9" for line in setup + remap if line.startswith("s_bitcmp1"))
+    # wg0/wg1 are written once each, last, under |WGM| > 1: |WGM| <= 1 keeps them.
+    writes = [i for i, line in enumerate(remap) if re.match(r"\S+ s\[sgprPapNextWorkGroup[01]\],", line)]
+    assert writes == [len(remap) - 2, len(remap) - 1] and remap[-3] == "s_cmp_gt_u32 s70, 1"
+
+
+class _ClusterWriter(_Writer):
+    @contextmanager
+    def allocTmpSgpr(self, num, alignment=None, tag=""):
+        with self.allocTmpSgprList([num], tag=tag) as (tmp,):
+            yield tmp
+
+
+@pytest.mark.parametrize("dst, execFree", [
+    (("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"), False),
+    (("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile"), True),
+    (("WorkGroup0", "WorkGroup1", "WorkGroup2", "PersistentPhantomTile"), True),
+    (("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile"), False),
+], ids=["head", "record", "in-place-exec-free", "record-rocisa"])
+def test_cluster_decode_divide_is_chosen_by_the_caller_not_the_destination(dst, execFree):
+    """The record decode asks for udiv32; the head and StreamK keep the rocisa divide."""
+    from tensilelite.Components.ClusterTileMapping import ClusterTileMapping
+    kernel = dict(_kernel(), ClusterDim=[2, 2], ProblemType={"NumIndicesC": 2, "NumIndicesFree": 2})
+    lines = _ops(ClusterTileMapping.materialize(_ClusterWriter(), kernel, 40, dst=dst, execFree=execFree))
+    assert any(_writes_exec(line) for line in lines) != execFree
+    assert any(line.startswith("s_subb_u32") for line in lines) == execFree
+
+
+def test_cluster_record_decode_is_exec_free():
+    """DataParallel.decodeTileInto, the cluster record decode, is the leaf-safe one."""
+    kernel = dict(_kernel(), ClusterDim=[2, 2], ProblemType={"NumIndicesC": 2, "NumIndicesFree": 2})
+    dst = ("PapNextWorkGroup0", "PapNextWorkGroup1", "PapNextWorkGroup2", "PapNextPersistentPhantomTile")
+    _assert_exec_free(_ops(DataParallel().decodeTileInto(_ClusterWriter(), kernel, 40, dst)))
