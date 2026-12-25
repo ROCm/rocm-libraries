@@ -37,12 +37,10 @@ __device__ inline int dgrad_group(int g, int row, int groups = 8)
 template <class T>
 class OperandReader
 {
-    using arch         = bunnies::arch_cdna4;
-    using rt_in        = typename T::rt_in;
-    using rt_wgt       = typename T::rt_wgt;
-    using rt_in_chunk  = typename T::rt_in_chunk;
-    using rt_wgt_chunk = typename T::rt_wgt_chunk;
-    using tr_read      = arch::ds_read_b64_tr_b16;
+    using arch    = bunnies::arch_cdna4;
+    using rt_in   = typename T::rt_in;
+    using rt_wgt  = typename T::rt_wgt;
+    using tr_read = arch::ds_read_b64_tr_b16;
 
     static constexpr Config cfg      = T::cfg;
     static constexpr int K_STEPS     = Config::k_steps();
@@ -86,32 +84,8 @@ public:
         }
     }
 
-    // C(32) step CS of an operand: element CS of an rt_in or rt_wgt array, or a slice of an
-    // rt_in_chunk or rt_wgt_chunk tile.
-    template <int CS>
-    static __device__ __forceinline__ auto& in_step(rt_in (&dst)[K_STEPS])
-    {
-        return dst[CS];
-    }
-    template <int CS>
-    static __device__ __forceinline__ auto in_step(rt_in_chunk& dst)
-    {
-        return dst.template sub<1, T::BLOCK_X16>(CS, 0);
-    }
-    template <int CS>
-    static __device__ __forceinline__ auto& wgt_step(rt_wgt (&dst)[K_STEPS])
-    {
-        return dst[CS];
-    }
-    template <int CS>
-    static __device__ __forceinline__ auto wgt_step(rt_wgt_chunk& dst)
-    {
-        return dst.template sub<T::BLOCK_K16, 1>(0, CS);
-    }
-
     // A volatile row band avoids a VGPR per buffer.
-    template <class Dst>
-    __device__ __forceinline__ void read_in(const char* buf, Dst& dst) const
+    __device__ __forceinline__ void read_in(const char* buf, rt_in (&dst)[K_STEPS]) const
     {
         if constexpr(T::CSPLIT)
         {
@@ -121,16 +95,14 @@ public:
         }
         const int band = bunnies::pin_sgpr(xi_ * cfg.wave_x() * ROW_BYTES);
         static_for<K_STEPS>([&]<int CS>() {
-            auto&& step = in_step<CS>(dst);
             bunnies::load_tile<arch::ds_load_b128>(
-                step, buf + band + lane_off_[CS], [](int, int xb, int, int) {
+                dst[CS], buf + band + lane_off_[CS], [](int, int xb, int, int) {
                 return xb * BLOCK_BYTES;
             });
         });
     }
 
-    template <class Dst>
-    __device__ __forceinline__ void read_wgt(const char* buf, Dst& dst) const
+    __device__ __forceinline__ void read_wgt(const char* buf, rt_wgt (&dst)[K_STEPS]) const
     {
         if constexpr(T::DGRAD)
         {
@@ -144,11 +116,10 @@ public:
                 else
                     p += wgt_lane_ ^ bunnies::pin_sgpr((ki_ * T::BLOCK_K16 + kb) * DG_GROUP);
                 static_for<K_READ>([&]<int CS>() {
-                    auto&& step = wgt_step<CS>(dst);
 #pragma unroll
                     for(int rnd = 0; rnd < 2; ++rnd)
                         tr_read::load(const_cast<char*>(p + (CS * MFMA_K + 4 * rnd) * DG_ROW_BYTES),
-                                      reinterpret_cast<tr_read::type*>(&step.block(kb, 0).data) +
+                                      reinterpret_cast<tr_read::type*>(&dst[CS].block(kb, 0).data) +
                                           rnd);
                 });
             }
@@ -162,9 +133,8 @@ public:
         }
         const int band = bunnies::pin_sgpr(ki_ * cfg.wave_k() * ROW_BYTES);
         static_for<K_STEPS>([&]<int CS>() {
-            auto&& step = wgt_step<CS>(dst);
             bunnies::load_tile<arch::ds_load_b128>(
-                step, buf + band + lane_off_[CS], [](int kb, int, int, int) {
+                dst[CS], buf + band + lane_off_[CS], [](int kb, int, int, int) {
                 return kb * BLOCK_BYTES;
             });
         });

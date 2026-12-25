@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bunnies.hpp"
-#include "bunnies_mi400_info.hpp"
 #include "detail.h"
 
 #include <bit>
@@ -21,43 +20,9 @@ concept has_num_items = requires(T t)
 
 struct arch_mi400
 {
-    static constexpr int wave_size         = mi400_info::wave_size;
-    static constexpr std::size_t lds_bytes = mi400_info::lds_bytes;
+    static constexpr int wave_size         = 32;
+    static constexpr std::size_t lds_bytes = 320 * 1024;
     using buffer_t                         = __amdgpu_buffer_rsrc_t;
-
-    // Cache policy operand of the memory instructions: scope in bits [4:3], temporal hint in
-    // bits [2:0]. Declared ahead of the load/store wrappers because their default template
-    // arguments name default_cache_policy.
-    enum class scope : int
-    {
-        WGP = 0,
-        SE  = 1,
-        DEV = 2,
-        SYS = 3
-    };
-    // Value 3 encodes WB (write-back) in a store and LU (last use) in a load. A store with WB or
-    // NT_WB leaves its lines dirty in L2 without writing them back to memory.
-    enum class th : int
-    {
-        RT    = 0,
-        NT    = 1,
-        HT    = 2,
-        LU    = 3,
-        WB    = 3,
-        NT_RT = 4,
-        RT_NT = 5,
-        NT_HT = 6,
-        NT_WB = 7,
-    };
-    template <scope S, th T>
-    __device__ constexpr static auto make_cache_flags() -> int
-    {
-        return (static_cast<int>(S) << 3) | static_cast<int>(T);
-    }
-    __device__ constexpr static auto default_cache_policy() -> int
-    {
-        return make_cache_flags<scope::WGP, th::RT>();
-    }
 
     template <fpfmt Fmt, int Rows, int Cols, use Use>
     struct layout_config;
@@ -130,38 +95,6 @@ struct arch_mi400
             return {x[1] / 16 * 32 ^ x[0] / 16 * 16 ^ x[1] % 16, x[0] % 16};
         }
     };
-    template <>
-    struct layout_config<fpfmt::e8m23, 16, 4, use::A>
-    {
-        __device__ static constexpr auto map(std::array<int, 2> const& x) -> std::array<int, 2>
-        {
-            return {x[0] % 16, x[0] / 16 * 2 ^ x[1]};
-        }
-    };
-    template <>
-    struct layout_config<fpfmt::e8m23, 4, 16, use::B>
-    {
-        __device__ static constexpr auto map(std::array<int, 2> const& x) -> std::array<int, 2>
-        {
-            return {x[0] / 16 * 2 ^ x[1], x[0] % 16};
-        }
-    };
-    template <>
-    struct layout_config<fpfmt::e8m23, 16, 8, use::A>
-    {
-        __device__ static constexpr auto map(std::array<int, 2> const& x) -> std::array<int, 2>
-        {
-            return {x[0] % 16, x[0] / 16 * 4 ^ x[1]};
-        }
-    };
-    template <>
-    struct layout_config<fpfmt::e8m23, 8, 16, use::B>
-    {
-        __device__ static constexpr auto map(std::array<int, 2> const& x) -> std::array<int, 2>
-        {
-            return {x[0] / 16 * 4 ^ x[1], x[0] % 16};
-        }
-    };
     template <fpfmt Fmt>
     requires(is_16bit<Fmt> || Fmt == fpfmt::e8m10 ||
              Fmt == fpfmt::e8m23) struct layout_config<Fmt, 16, 16, use::Acc>
@@ -218,13 +151,9 @@ struct arch_mi400
         static constexpr use use_      = Use;
         static constexpr int num_items = Rows * Cols / wave_size;
 
-        // The two bf16 planes, x ~ big + small, each a regular e8m7 matrix of this shape: the
-        // views bunnies::plane<0> / plane<1> hand out, and what load_tile / the WMMAs consume.
-        static constexpr int num_planes = 2;
-        using plane_matrix              = matrix<fpfmt::e8m7, Rows, Cols, Use>;
-        using storage_t                 = typename plane_matrix::storage_t;
-        static_assert(plane_matrix::num_items == num_items);
-        std::array<plane_matrix, num_planes> planes;
+        using storage_t = storage_type_t<fpfmt::e8m7, num_items>;
+        storage_t big;
+        storage_t small;
     };
 
     // A structured-sparse operand: compressed values plus the swmmac Src2 index. As on CDNA4, the
@@ -313,13 +242,9 @@ struct arch_mi400
         static constexpr use use_            = Use;
         static constexpr int num_items       = Rows * compressed_cols / wave_size;
 
-        // The two bf16 planes of the compressed values, each a regular dense e8m7 matrix; the
-        // index stays here, shared by both.
-        static constexpr int num_planes = 2;
-        using plane_matrix              = matrix<fpfmt::e8m7, Rows, compressed_cols, Use>;
-        using storage_t                 = typename plane_matrix::storage_t;
-        static_assert(plane_matrix::num_items == num_items);
-        std::array<plane_matrix, num_planes> planes;
+        using storage_t = storage_type_t<fpfmt::e8m7, num_items>;
+        storage_t big;
+        storage_t small;
         uint32_t idx;
     };
 
@@ -341,31 +266,33 @@ struct arch_mi400
     }
 
     // A 2:4 fp32 operand to its split form; the pattern is untouched, so the index carries over.
-    template <int Rows, int Cols, use Use, bf16_split_mode Mode = bf16_split_mode::readback>
+    template <int Rows, int Cols, use Use>
     inline __device__ static void
     matrix_cast(sparse_matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use, sparsity::n2of4>& dest,
-                sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n2of4> const& src,
-                bf16_split_tag<Mode> = {})
+                sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n2of4> const& src)
     {
-        using src_t         = sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n2of4>;
-        const auto pair     = fp32xN_to_bf16_pair<src_t::num_items, Mode>(src.data);
-        plane<0>(dest).data = pair.big;
-        plane<1>(dest).data = pair.small;
-        dest.idx            = src.idx;
+        dest.big   = packed_convert<bf16_t>(src.data);
+        dest.small = packed_convert<bf16_t>(src.data - packed_convert<fp32_t>(dest.big));
+        dest.idx   = src.idx;
     }
 
     // The tf32 form of the spread above, straight to the split the MMA takes so the intermediate
-    // fp32 2:4 operand never occupies registers. The live value takes the high half of each dword,
-    // which is the layout fp32xN_to_bf16_pair_hi produces.
+    // fp32 2:4 operand never occupies registers.
     template <int Rows, int Cols, use Use>
     inline __device__ static void
     matrix_cast(sparse_matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use, sparsity::n2of4>& dest,
                 sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n1of4> const& src)
     {
-        const auto pair     = fp32xN_to_bf16_pair_hi(src.data);
-        plane<0>(dest).data = pair.big;
-        plane<1>(dest).data = pair.small;
-        dest.idx            = src.idx << 2;
+        using src_t = sparse_matrix<fpfmt::e8m10, Rows, Cols, Use, sparsity::n1of4>;
+        static_for<src_t::num_items>([&]<int item>() {
+            const fp32_t v           = src.data[item];
+            const bf16_t big         = static_cast<bf16_t>(v);
+            dest.big[2 * item]       = bf16_t(0);
+            dest.big[2 * item + 1]   = big;
+            dest.small[2 * item]     = bf16_t(0);
+            dest.small[2 * item + 1] = static_cast<bf16_t>(v - static_cast<fp32_t>(big));
+        });
+        dest.idx = src.idx << 2;
     }
 
     // scales
@@ -443,16 +370,13 @@ struct arch_mi400
 
 
     // Shape-agnostic, so 16x32 A, 32x16 B and swmmac's 64x16 B share one definition.
-    template <int Rows, int Cols, use Use, bf16_split_mode Mode = bf16_split_mode::readback>
+    template <int Rows, int Cols, use Use>
     inline __device__ static void
     matrix_cast(matrix<fpfmt::e8m10_e8m7x2split, Rows, Cols, Use>& dest,
-                matrix<fpfmt::e8m10, Rows, Cols, Use> const& src,
-                bf16_split_tag<Mode> = {})
+                matrix<fpfmt::e8m10, Rows, Cols, Use> const& src)
     {
-        using src_t         = matrix<fpfmt::e8m10, Rows, Cols, Use>;
-        const auto pair     = fp32xN_to_bf16_pair<src_t::num_items, Mode>(src.data);
-        plane<0>(dest).data = pair.big;
-        plane<1>(dest).data = pair.small;
+        dest.big   = packed_convert<bf16_t>(src.data);
+        dest.small = packed_convert<bf16_t>(src.data - packed_convert<fp32_t>(dest.big));
     }
 
     template <uint32_t flags = 0>
@@ -461,32 +385,6 @@ struct arch_mi400
         static constexpr bool A_reuse = test(flags, wmma_flag::A_reuse);
         static constexpr bool B_reuse = test(flags, wmma_flag::B_reuse);
 
-        __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
-                                    matrix<fpfmt::e8m23, 16, 4, use::A>& a,
-                                    matrix<fpfmt::e8m23, 4, 16, use::B>& b,
-                                    matrix<fpfmt::e8m23, 16, 16, use::Acc>& c)
-        {
-            d.data = __builtin_amdgcn_wmma_f32_16x16x4_f32(
-                false, a.data, false, b.data, 0, c.data, A_reuse, B_reuse);
-        }
-        __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
-                                    matrix<fpfmt::e8m23, 16, 8, use::A>& a,
-                                    matrix<fpfmt::e8m23, 8, 16, use::B>& b,
-                                    matrix<fpfmt::e8m23, 16, 16, use::Acc>& c)
-        {
-            auto asub = reinterpret_cast<floatx2*>(&a.data);
-            auto bsub = reinterpret_cast<floatx2*>(&b.data);
-            // A/B reuse is ignored; we don't know anything about the order imposed from the
-            // outside, and the outside doesn't know we have 2 wmmas inside.
-            // The second wmma accumulates onto d, not c: d and c may be distinct, as when
-            // bunnies::mma(c, a, b) passes a zero matrix as c for the first k-block.
-            d.data = __builtin_amdgcn_wmma_f32_16x16x4_f32(
-                false, asub[0], false, bsub[0], 0, c.data, 0, 0);
-            d.data = __builtin_amdgcn_wmma_f32_16x16x4_f32(
-                false, asub[1], false, bsub[1], 0, d.data, 0, 0);
-            // Keep in order, C-reuse is good
-            __builtin_amdgcn_sched_group_barrier(0x8, 2, 0);
-        }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e5m10, 16, 32, use::A>& a,
                                     matrix<fpfmt::e5m10, 32, 16, use::B>& b,
@@ -503,11 +401,9 @@ struct arch_mi400
             d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
                 false, a.data, false, b.data, 0, c.data, A_reuse, B_reuse);
         }
-        // bf16 in, f32 accumulate, bf16 output (mixed CD type), rounded toward zero on MI455.
-        //
-        // The CDNA5 ISA guide (section 7.12) says WMMA rounds only to nearest even, as
-        // v_cvt_pk_bf16_f32 does. Measurements on MI455 A0 and B0 show truncation
-        // (docs/hardware/mma-rounding-error.md).
+        // bf16 in, f32 accumulate, bf16 output (mixed CD type). Folds the
+        // f32->bf16 rounding into the MMA so an epilogue convert can be skipped;
+        // round_to_bf16(a*b + c) is identical to converting the f32 result.
         __device__ static void wmma(matrix<fpfmt::e8m7, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e8m7, 16, 32, use::A>& a,
                                     matrix<fpfmt::e8m7, 32, 16, use::B>& b,
@@ -515,22 +411,21 @@ struct arch_mi400
         {
             d.data = __builtin_amdgcn_wmma_bf16f32_16x16x32_bf16(
                 false, a.data, false, b.data, 0, c.data, A_reuse, B_reuse);
-            // Works around a WMMA C-operand hazard; clang models it from ROCm 10.3.0a20261112 on.
-            //
+            // workaround for the hazard. TODO: remove this once the hazard is fixed.
             // Unlike the f32-output WMMAs, this one writes a D narrower than C instead of
-            // accumulating in place, so C dies at the MMA and the scheduler fills the MMA's shadow
-            // with VALU writes to C's registers. The hardware is still reading C's tail there, and
-            // clang without llvm-project commit 125bbdb70d (PR #226503) does not model that hazard:
-            // the write lands on the dword holding accumulator element 6, which then reads as zero.
-            // The barrier keeps the shadow empty. The clang of ROCm 10.3.0a20261024 and ROCm 10.1
-            // lacks that commit.
+            // accumulating in place, so C dies at the MMA and the scheduler fills the MMA's
+            // shadow with VALU writes to C's registers. The hardware is still reading C's
+            // tail there, and clang 23.0.0git does not model that hazard: the write lands on
+            // the dword holding accumulator element 6, which then reads as zero. The barrier
+            // keeps the shadow empty.
             __builtin_amdgcn_sched_barrier(0);
         }
         // f16 in, f32 accumulate, f16 output. No hardware mixed-CD f16 WMMA
         // exists, so this is the regular f32 WMMA plus an explicit f32->f16
         // convert. It exists purely to give the f16 path the same half-output
         // wmma signature as bf16's wmma_bf16f32, so callers need no per-dtype
-        // branch. The convert rounds to nearest even; the bf16 overload truncates.
+        // branch (the convert that bf16 fuses into the MMA is just emitted
+        // separately here).
         __device__ static void wmma(matrix<fpfmt::e5m10, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e5m10, 16, 32, use::A>& a,
                                     matrix<fpfmt::e5m10, 32, 16, use::B>& b,
@@ -547,23 +442,11 @@ struct arch_mi400
                                     matrix<fpfmt::e8m23, 16, 16, use::Acc>& c)
         {
             d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
-                false, plane<1>(a).data, false, plane<0>(b).data, 0, c.data, 0, 0);
+                false, a.small, false, b.big, 0, c.data, 0, 0);
             d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
-                false, plane<0>(a).data, false, plane<0>(b).data, 0, d.data, 0, 1);
+                false, a.big, false, b.big, 0, d.data, 0, 1);
             d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
-                false, plane<0>(a).data, false, plane<1>(b).data, 0, d.data, 1, 0);
-        }
-        // A's big plane against a split B: the two terms of the split product with A.big, for
-        // kernels that hold one plane of A at a time. A.small x B.big is a plain bf16 wmma.
-        __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
-                                    matrix<fpfmt::e8m7, 16, 32, use::A>& a,
-                                    matrix<fpfmt::e8m10_e8m7x2split, 32, 16, use::B>& b,
-                                    matrix<fpfmt::e8m23, 16, 16, use::Acc>& c)
-        {
-            d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
-                false, a.data, false, plane<0>(b).data, 0, c.data, 0, 0);
-            d.data = __builtin_amdgcn_wmma_f32_16x16x32_bf16(
-                false, a.data, false, plane<1>(b).data, 0, d.data, 1, 0);
+                false, a.big, false, b.small, 0, d.data, 1, 0);
         }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     matrix<fpfmt::e8m10, 16, 32, use::A>& a,
@@ -690,11 +573,11 @@ struct arch_mi400
             const int idx = static_cast<int>(a.idx);
 
             d.data = __builtin_amdgcn_swmmac_f32_16x16x64_bf16(
-                false, plane<1>(a).data, false, plane<0>(b).data, c.data, idx, 0, 0);
+                false, a.small, false, b.big, c.data, idx, 0, 0);
             d.data = __builtin_amdgcn_swmmac_f32_16x16x64_bf16(
-                false, plane<0>(a).data, false, plane<0>(b).data, d.data, idx, 0, 1);
+                false, a.big, false, b.big, d.data, idx, 0, 1);
             d.data = __builtin_amdgcn_swmmac_f32_16x16x64_bf16(
-                false, plane<0>(a).data, false, plane<1>(b).data, d.data, idx, 1, 0);
+                false, a.big, false, b.small, d.data, idx, 1, 0);
         }
         __device__ static void wmma(matrix<fpfmt::e8m23, 16, 16, use::Acc>& d,
                                     sparse_matrix<fpfmt::e8m10, 16, 64, use::A, sparsity::n2of4>& a,
@@ -709,7 +592,7 @@ struct arch_mi400
         }
     };
 
-    template <int BytesPerLane, int CachePolicy = default_cache_policy()>
+    template <int BytesPerLane>
     struct global_load_async_to_lds
     {
         __device__ static void load(void* global_ptr, void* lds_ptr)
@@ -717,34 +600,26 @@ struct arch_mi400
             if constexpr(BytesPerLane == 16)
             {
                 using type = __attribute__((ext_vector_type(4))) int32_t;
-                __builtin_amdgcn_global_load_async_to_lds_b128(reinterpret_cast<type*>(global_ptr),
-                                                               reinterpret_cast<type*>(lds_ptr),
-                                                               0,
-                                                               CachePolicy);
+                __builtin_amdgcn_global_load_async_to_lds_b128(
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 using type = __attribute__((ext_vector_type(2))) int32_t;
-                __builtin_amdgcn_global_load_async_to_lds_b64(reinterpret_cast<type*>(global_ptr),
-                                                              reinterpret_cast<type*>(lds_ptr),
-                                                              0,
-                                                              CachePolicy);
+                __builtin_amdgcn_global_load_async_to_lds_b64(
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 using type = int32_t;
-                __builtin_amdgcn_global_load_async_to_lds_b32(reinterpret_cast<type*>(global_ptr),
-                                                              reinterpret_cast<type*>(lds_ptr),
-                                                              0,
-                                                              CachePolicy);
+                __builtin_amdgcn_global_load_async_to_lds_b32(
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 1)
             {
                 using type = char;
-                __builtin_amdgcn_global_load_async_to_lds_b8(reinterpret_cast<type*>(global_ptr),
-                                                             reinterpret_cast<type*>(lds_ptr),
-                                                             0,
-                                                             CachePolicy);
+                __builtin_amdgcn_global_load_async_to_lds_b8(
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else
             {
@@ -755,7 +630,7 @@ struct arch_mi400
         }
     };
 
-    template <int BytesPerLane, int CachePolicy = default_cache_policy()>
+    template <int BytesPerLane>
     struct global_store_async_from_lds
     {
         __device__ static void store(void* global_ptr, void* lds_ptr)
@@ -764,36 +639,25 @@ struct arch_mi400
             {
                 using type = __attribute__((ext_vector_type(4))) int32_t;
                 __builtin_amdgcn_global_store_async_from_lds_b128(
-                    reinterpret_cast<type*>(global_ptr),
-                    reinterpret_cast<type*>(lds_ptr),
-                    0,
-                    CachePolicy);
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 using type = __attribute__((ext_vector_type(2))) int32_t;
                 __builtin_amdgcn_global_store_async_from_lds_b64(
-                    reinterpret_cast<type*>(global_ptr),
-                    reinterpret_cast<type*>(lds_ptr),
-                    0,
-                    CachePolicy);
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 using type = int32_t;
                 __builtin_amdgcn_global_store_async_from_lds_b32(
-                    reinterpret_cast<type*>(global_ptr),
-                    reinterpret_cast<type*>(lds_ptr),
-                    0,
-                    CachePolicy);
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else if constexpr(BytesPerLane == 1)
             {
                 using type = char;
-                __builtin_amdgcn_global_store_async_from_lds_b8(reinterpret_cast<type*>(global_ptr),
-                                                                reinterpret_cast<type*>(lds_ptr),
-                                                                0,
-                                                                CachePolicy);
+                __builtin_amdgcn_global_store_async_from_lds_b8(
+                    reinterpret_cast<type*>(global_ptr), reinterpret_cast<type*>(lds_ptr), 0, 0);
             }
             else
             {
@@ -811,47 +675,40 @@ struct arch_mi400
             const_cast<std::remove_const_t<T>*>(global_ptr), 0, global_size * sizeof(T), 0);
     }
 
-    // The buffer instructions treat both offsets as unsigned 32-bit values, and a buffer spans up
-    // to 4 GiB, so the offsets are unsigned here and every caller computes them modulo 2^32. The
-    // builtins take an int: since C++20 the conversion is defined modulo 2^32, so the cast below
-    // hands the hardware the same bits under a different name.
-    template <int BytesPerLane, int CachePolicy = default_cache_policy()>
+    template <int BytesPerLane>
     struct buffer_store
     {
-        __device__ static void
-        store(buffer_t buffer, void* src, uint32_t v_offset, uint32_t s_offset)
+        __device__ static void store(buffer_t buffer, void* src, int v_offset, int s_offset)
         {
-            const int v = static_cast<int>(v_offset);
-            const int s = static_cast<int>(s_offset);
             if constexpr(BytesPerLane == 16)
             {
                 __builtin_amdgcn_raw_buffer_store_b128(
-                    *static_cast<uint32x4*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint32x4*>(src), buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 12)
             {
                 __builtin_amdgcn_raw_buffer_store_b96(
-                    *static_cast<uint32x3*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint32x3*>(src), buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 __builtin_amdgcn_raw_buffer_store_b64(
-                    *static_cast<uint32x2*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint32x2*>(src), buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 __builtin_amdgcn_raw_buffer_store_b32(
-                    *static_cast<uint32_t*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint32_t*>(src), buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 2)
             {
                 __builtin_amdgcn_raw_buffer_store_b16(
-                    *static_cast<uint16_t*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint16_t*>(src), buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 1)
             {
                 __builtin_amdgcn_raw_buffer_store_b8(
-                    *static_cast<uint8_t*>(src), buffer, v, s, CachePolicy);
+                    *static_cast<uint8_t*>(src), buffer, v_offset, s_offset, 0);
             }
             else
             {
@@ -866,45 +723,40 @@ struct arch_mi400
     // per-lane byte width to the matching raw_buffer_load_bXXX builtin and writes
     // the result into `dest`. Buffer addressing gives free hardware bounds
     // checking (OOB lanes read 0) vs a flat global_load.
-    //
-    // Unsigned offsets, as in buffer_store.
-    template <int BytesPerLane, int CachePolicy = default_cache_policy()>
+    template <int BytesPerLane>
     struct buffer_load
     {
-        __device__ static void
-        load(buffer_t buffer, void* dest, uint32_t v_offset, uint32_t s_offset)
+        __device__ static void load(buffer_t buffer, void* dest, int v_offset, int s_offset)
         {
-            const int v = static_cast<int>(v_offset);
-            const int s = static_cast<int>(s_offset);
             if constexpr(BytesPerLane == 16)
             {
                 *static_cast<uint32x4*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b128(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b128(buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 12)
             {
                 *static_cast<uint32x3*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b96(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b96(buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 8)
             {
                 *static_cast<uint32x2*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b64(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b64(buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 4)
             {
                 *static_cast<uint32_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b32(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b32(buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 2)
             {
                 *static_cast<uint16_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b16(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b16(buffer, v_offset, s_offset, 0);
             }
             else if constexpr(BytesPerLane == 1)
             {
                 *static_cast<uint8_t*>(dest) =
-                    __builtin_amdgcn_raw_buffer_load_b8(buffer, v, s, CachePolicy);
+                    __builtin_amdgcn_raw_buffer_load_b8(buffer, v_offset, s_offset, 0);
             }
             else
             {
@@ -939,18 +791,6 @@ struct arch_mi400
     using ds_load_b64  = ds_load<8>;
     using ds_load_b96  = ds_load<12>;
     using ds_load_b128 = ds_load<16>;
-    // A ds_load_b32 that LLVM's SILoadStoreOptimizer does not merge with its neighbours into
-    // ds_load_2addr_b32. A gather whose register pairs do not match the merged pairs would pay
-    // register copies, and base-address adds for offsets past 255 dwords. A sched_barrier that
-    // lets every instruction cross still ends the optimizer's merge list.
-    struct ds_load_b32_unpaired : ds_load_b32
-    {
-        __device__ __forceinline__ static void load(void* ptr, void* dest)
-        {
-            __builtin_amdgcn_sched_barrier(0xfff);
-            ds_load_b32::load(ptr, dest);
-        }
-    };
     template <int BytesPerLane>
     using global_load      = global_or_ds_load<BytesPerLane>;
     using global_load_b32  = global_load<4>;
@@ -1351,95 +1191,57 @@ struct arch_mi400
         uint32x8 data = 0;
     };
 
-    // The TDM builtins declare their D# groups as GNU vectors in some toolchains
-    // and as ext vectors of mixed signedness in others. A GNU int vector converts
-    // implicitly to every one of those, so pass the groups as that.
-    template <class T>
-    __device__ static auto tdm_operand(T const& group)
+    enum class scope : int
     {
-        using gnu_t = int32_t __attribute__((vector_size(sizeof(T))));
-        return std::bit_cast<gnu_t>(group);
-    }
-
-    // Flushes LDS before a TDM operation unless the compiler does; see docs/hardware/lds-flush.md.
-    // HIPCONV_COMPILER_FLUSHES_LDS comes from hipconv/cmake/LdsFlush.cmake.
-    __device__ static void flush_lds_before_tdm([[maybe_unused]] tdm_group0 const& d0)
+        WGP = 0,
+        SE  = 1,
+        DEV = 2,
+        SYS = 3
+    };
+    enum class th : int
     {
-#ifndef HIPCONV_COMPILER_FLUSHES_LDS
-        publish_lds_to_tdm(d0.lds_addr);
-#endif
+        RT    = 0,
+        NT    = 1,
+        HT    = 2,
+        LU    = 3,
+        NT_RT = 4,
+        RT_NT = 5,
+        NT_HT = 6,
+    };
+    template <scope S, th T>
+    __device__ constexpr static auto make_cache_flags() -> int
+    {
+        return (static_cast<int>(S) << 3) | static_cast<int>(T);
     }
 
     // Use make_cache_flags for setting CachePolicy
-    template <int CachePolicy = default_cache_policy()>
+    template <int CachePolicy = make_cache_flags<scope::WGP, th::RT>()>
     __device__ static void tensor_load_to_lds(tdm_group0 const& d0,
                                               tdm_group1 const& d1,
                                               tdm_group2 const& d2,
                                               tdm_group3 const& d3,
                                               tdm_group4 const& d4)
     {
-        flush_lds_before_tdm(d0);
-        __builtin_amdgcn_tensor_load_to_lds(tdm_operand(d0.data),
-                                            tdm_operand(d1.data),
-                                            tdm_operand(d2.data),
-                                            tdm_operand(d3.data),
-                                            tdm_operand(d4.data),
+        __builtin_amdgcn_tensor_load_to_lds(d0.data,
+                                            std::bit_cast<uint32x8>(d1.data),
+                                            std::bit_cast<uint32x4>(d2.data),
+                                            std::bit_cast<uint32x4>(d3.data),
+                                            std::bit_cast<uint32x8>(d4.data),
                                             CachePolicy);
     }
-    // Flush = false skips the flush where no LDS write to the source bytes followed the last one,
-    // as for a tile written and flushed once and then stored from repeatedly.
-    template <int CachePolicy = default_cache_policy(), bool Flush = true>
+    template <int CachePolicy = make_cache_flags<scope::WGP, th::RT>()>
     __device__ static void tensor_store_from_lds(tdm_group0 const& d0,
                                                  tdm_group1 const& d1,
                                                  tdm_group2 const& d2,
                                                  tdm_group3 const& d3,
                                                  tdm_group4 const& d4)
     {
-        if constexpr(Flush)
-            flush_lds_before_tdm(d0);
-        __builtin_amdgcn_tensor_store_from_lds(tdm_operand(d0.data),
-                                               tdm_operand(d1.data),
-                                               tdm_operand(d2.data),
-                                               tdm_operand(d3.data),
-                                               tdm_operand(d4.data),
+        __builtin_amdgcn_tensor_store_from_lds(d0.data,
+                                               std::bit_cast<uint32x8>(d1.data),
+                                               std::bit_cast<uint32x4>(d2.data),
+                                               std::bit_cast<uint32x4>(d3.data),
+                                               std::bit_cast<uint32x8>(d4.data),
                                                CachePolicy);
-    }
-
-    // Orders this wave's LDS stores before a later TDM load into, or store from, the same bytes.
-    //
-    // On gfx1250, after `s_wait_dscnt 0` alone a TDM store can read stale bytes; see
-    // docs/hardware/lds-flush.md. Lanes 0 to 5 OR 0 into the dword holding the first active
-    // lane's `lds_byte_addr`, which leaves the dword's value unchanged. The address is rounded
-    // down to a dword because a misaligned ds_or_b32 faults. A TDM tile of 2-byte elements can
-    // start at an odd element.
-    __device__ static void publish_lds_to_tdm(unsigned lds_byte_addr)
-    {
-        unsigned saved_exec, addr, zero;
-        asm volatile("s_mov_b32 %0, exec_lo\n\t"
-                     "s_mov_b32 exec_lo, 0x3f\n\t"
-                     "v_mov_b32 %1, %3\n\t"
-                     "v_mov_b32 %2, 0\n\t"
-                     "ds_or_b32 %1, %2\n\t"
-                     "s_mov_b32 exec_lo, %0\n\t"
-                     "s_wait_dscnt 0x0"
-                     : "=&s"(saved_exec), "=&v"(addr), "=&v"(zero)
-                     : "s"(__builtin_amdgcn_readfirstlane(lds_byte_addr) & ~3u)
-                     : "memory");
-    }
-
-    // Waits until at most n TDM ops of this wave are outstanding, n being wave-uniform.
-    // s_wait_tensorcnt takes an immediate, so this branches over 0 to MaxN; a count above MaxN
-    // waits for MaxN, which only waits more.
-    template <int MaxN>
-    __device__ __forceinline__ static void s_wait_tensorcnt_at_most(int n)
-    {
-        static_assert(MaxN >= 0);
-        if constexpr(MaxN == 0)
-            __builtin_amdgcn_s_wait_tensorcnt(0);
-        else if(n >= MaxN)
-            __builtin_amdgcn_s_wait_tensorcnt(MaxN);
-        else
-            s_wait_tensorcnt_at_most<MaxN - 1>(n);
     }
 
     template <scope S, th T, bool Speculative>
@@ -1549,5 +1351,3 @@ __device__ __forceinline__ void cascade_atomic_add_f32(float* addr, float val)
 } // namespace bunnies
 
 extern "C" __device__ void llvm_amdgcn_s_wait_dscnt(uint16_t count) asm("llvm.amdgcn.s.wait.dscnt");
-extern "C" __device__ void
-llvm_amdgcn_s_wait_loadcnt(uint16_t count) asm("llvm.amdgcn.s.wait.loadcnt");

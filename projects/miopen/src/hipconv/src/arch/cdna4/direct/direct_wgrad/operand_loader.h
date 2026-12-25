@@ -18,11 +18,32 @@
 namespace hipconv::cdna4::direct_wgrad
 {
 
+// The type one LDS element holds: the operand's own, or the bf16 plane tf32 splits into.
+//
+// A tf32 operand reaches LDS as a (big, small) bf16 pair because ds_read_b64_tr_b16 is the only
+// transposing read cdna4 has and it is 16-bit. See the row loader.
+template <hipconv::DataType DT>
+using LdsType = ToSplitType<DT>;
+
+// Whether this operand is held as a split pair rather than one value.
+template <hipconv::DataType DT>
+constexpr bool is_split = DT == hipconv::DataType::tf32;
+
 template <hipconv::DataType DT>
 constexpr bunnies::fpfmt operand_fmt =
     DT == hipconv::DataType::tf32   ? bunnies::fpfmt::e8m10_e8m7x2split
     : DT == hipconv::DataType::bf16 ? bunnies::fpfmt::e8m7
                                     : bunnies::fpfmt::e5m10;
+
+// The 16-bit format one plane of an operand is read at.
+//
+// A split operand's two planes are each read exactly as a bf16 operand would be -- same lane
+// map, same round count, same storage vector -- so the plane borrows bf16's matrix wholesale
+// and the split format never reaches the load side at all. On the 16-bit path a plane is the
+// whole operand and this is operand_fmt.
+template <hipconv::DataType DT>
+constexpr bunnies::fpfmt plane_fmt =
+    DT == hipconv::DataType::fp16 ? bunnies::fpfmt::e5m10 : bunnies::fpfmt::e8m7;
 
 // S contributes the A operand, C × Q; delta the B operand, Q × K.
 template <hipconv::DataType DT>
@@ -31,12 +52,11 @@ template <hipconv::DataType DT>
 using mat_delta = arch::matrix<operand_fmt<DT>, MFMA_K, MFMA_N, bunnies::use::B>;
 using mat_wgrad = arch::matrix<bunnies::fpfmt::e8m23, MFMA_M, MFMA_N, bunnies::use::Acc>;
 
-// The type one LDS element holds: the operand's own, or the bf16 plane tf32 splits into.
-//
-// A tf32 operand reaches LDS as a (big, small) bf16 pair because ds_read_b64_tr_b16 is the only
-// transposing read cdna4 has and it is 16-bit. See the row loader.
+// The same two operands, one plane at a time.
 template <hipconv::DataType DT>
-using LdsType = typename bunnies::plane_t<0, mat_s<DT>>::base_storage_t;
+using plane_s = arch::matrix<plane_fmt<DT>, MFMA_M, MFMA_K, bunnies::use::A>;
+template <hipconv::DataType DT>
+using plane_delta = arch::matrix<plane_fmt<DT>, MFMA_K, MFMA_N, bunnies::use::B>;
 
 // One wave's operand and accumulator tiles.
 template <Config cfg, hipconv::DataType DT>
@@ -45,6 +65,18 @@ template <Config cfg, hipconv::DataType DT>
 using rt_delta = bunnies::reg_tile<mat_delta<DT>, 1, cfg.wave_k16>;
 template <Config cfg>
 using rt_wgrad = bunnies::reg_tile<mat_wgrad, cfg.wave_c16, cfg.wave_k16>;
+
+// Assigns a value-initialized matrix, so nothing writes the tile's storage vector through a
+// narrower type than the one it was declared with.
+template <typename RegTile>
+__device__ void zero_tile(RegTile& tile)
+{
+#pragma unroll
+    for(int mb = 0; mb < RegTile::row_blocks; ++mb)
+#pragma unroll
+        for(int nb = 0; nb < RegTile::col_blocks; ++nb)
+            tile.block(mb, nb) = typename RegTile::matrix{};
+}
 
 // Load this wave's C × Q(32) slice of the S row held in `row_lds`.
 //
@@ -60,22 +92,26 @@ using rt_wgrad = bunnies::reg_tile<mat_wgrad, cfg.wave_c16, cfg.wave_k16>;
 // A split operand reads both planes, which is the same read twice at a constant distance: the
 // two planes share one layout and one swizzle, so the small plane's address is the big one's
 // plus plane_stride, and that rides in the ds_read's own offset field.
-//
-// Tile is rt_s, or a tile of another MFMA shape whose column blocks tile a step's Q(32).
-template <Config cfg, hipconv::DataType DT, typename Layout, typename Tile>
-__device__ void load_s(Tile& tile, LdsType<DT>* row_lds, int q_shift, int c_base)
+template <Config cfg, hipconv::DataType DT, typename Layout>
+__device__ void load_s(rt_s<cfg, DT>& tile, LdsType<DT>* row_lds, int q_shift, int c_base)
 {
-    using mat = typename Tile::matrix;
-    // row is the lane's channel within the row block, 4-aligned so the group divide is exact;
-    // col is the Q index within the column block.
-    const auto offset = [=](int mb, int nb, int row, int col) {
-        return Layout::elem_offset_shifted(
-            nb * mat::cols + col, q_shift, (c_base + mb * mat::rows + row) / 4);
+    // row is the lane's channel within the 16-row block, 4-aligned so the group divide is
+    // exact; col is the Q index.
+    const auto offset = [=](int mb, int /*nb*/, int row, int col) {
+        return Layout::elem_offset_shifted(col, q_shift, (c_base + mb * MFMA_M + row) / 4);
     };
 
-    static_assert(Layout::planes == bunnies::num_planes<rt_s<cfg, DT>>,
-                  "the row stages the planes the operand reads");
-    bunnies::load_tile<arch::ds_read_b64_tr_b16>(tile, row_lds, offset, Layout::plane_stride);
+    if constexpr(is_split<DT>)
+    {
+        using Inst = arch::ds_read_b64_tr_b16;
+        bunnies::load_tile<Inst, plane_s<DT>, /*Small=*/false>(tile, row_lds, offset);
+        bunnies::load_tile<Inst, plane_s<DT>, /*Small=*/true>(
+            tile, row_lds + Layout::plane_stride, offset);
+    }
+    else
+    {
+        bunnies::load_tile<arch::ds_read_b64_tr_b16>(tile, row_lds, offset);
+    }
 }
 
 // Load the kw shifted S tiles at once, as one ladder over the row.
@@ -100,22 +136,16 @@ __device__ void load_s(Tile& tile, LdsType<DT>* row_lds, int q_shift, int c_base
 // issuing a block's whole ladder before moving to the next block measured 1.27× slower on a config
 // with nothing to gain from the fold in the first place.
 //
-// A split operand runs the whole ladder once per plane, each plane's base plane_stride past the
-// previous one's. The fold is a property of the swizzle, which all planes share, so every pass
-// folds exactly as the first does.
+// A split operand runs the whole ladder twice, once per plane, the small plane's base being the
+// big one's plus plane_stride. The fold is a property of the swizzle, which both planes share,
+// so the second pass folds exactly as the first does.
 template <Config cfg, hipconv::DataType DT, typename Layout>
 __device__ void load_s_ladder(rt_s<cfg, DT> (&tiles)[cfg.kw], LdsType<DT>* row_lds, int c_base)
 {
-    using Inst = arch::ds_read_b64_tr_b16;
-    using Tile = rt_s<cfg, DT>;
-    // One plane at a time: plane 0's matrix, which every plane of a split operand shares; on the
-    // 16-bit path it is the whole operand. A split plane is read exactly as a bf16 operand would
-    // be -- same lane map, same round count, same storage vector -- so the split format never
-    // reaches the load side.
-    using Plane = bunnies::plane_t<0, mat_s<DT>>;
+    using Inst  = arch::ds_read_b64_tr_b16;
+    using Tile  = rt_s<cfg, DT>;
+    using Plane = plane_s<DT>;
     using ld_t  = typename Inst::type;
-    static_assert(Layout::planes == bunnies::num_planes<Tile>,
-                  "the row stages the planes the operand reads");
 
     constexpr int bpi        = bunnies::bits_per_item(Plane::fmt);
     constexpr int per_round  = Inst::bits_per_load / bpi;
@@ -125,7 +155,7 @@ __device__ void load_s_ladder(rt_s<cfg, DT> (&tiles)[cfg.kw], LdsType<DT>* row_l
     // lane's channel within the 16-row block and col the Q index, as in load_s.
     const auto coord0 = Plane::map(Inst::map(bunnies::lane_id(), 0, bpi));
 
-    const auto ladder = [&]<int P>(LdsType<DT>* base) {
+    const auto ladder = [&]<bool Small>(LdsType<DT>* base) {
         bunnies::static_unroll<cfg.kw>([&](auto shift) {
             constexpr int s = decltype(shift)::value;
 #pragma unroll
@@ -141,38 +171,42 @@ __device__ void load_s_ladder(rt_s<cfg, DT> (&tiles)[cfg.kw], LdsType<DT>* row_l
                         offset = Layout::elem_offset_shifted(coord0[1], 0, c4) + fixed;
                     else
                         offset = Layout::elem_offset_shifted(coord0[1], d, c4);
-                    Inst::load(
-                        base + offset,
-                        reinterpret_cast<ld_t*>(&bunnies::plane<P>(tiles[s].block(mb, 0)).data) +
-                            r);
+                    Inst::load(base + offset,
+                               reinterpret_cast<ld_t*>(
+                                   bunnies::block_storage<Small>(tiles[s].block(mb, 0))) +
+                                   r);
                 });
         });
     };
 
-    bunnies::static_unroll<bunnies::num_planes<Tile>>([&](auto p) {
-        constexpr int P = decltype(p)::value;
-        ladder.template operator()<P>(row_lds + P * Layout::plane_stride);
-    });
+    ladder.template operator()<false>(row_lds);
+    if constexpr(is_split<DT>)
+        ladder.template operator()<true>(row_lds + Layout::plane_stride);
 }
 
 // Load this wave's Q(32) × K slice of the delta row held in `row_lds`.
 //
 // Delta is read at a single column offset, so there is no shift argument. k_base is the wave's
 // channel origin within the workgroup's K block.
-//
-// Tile is rt_delta, or a tile of another MFMA shape whose row blocks tile a step's Q(32).
-template <Config cfg, hipconv::DataType DT, typename Layout, typename Tile>
-__device__ void load_delta(Tile& tile, LdsType<DT>* row_lds, int k_base)
+template <Config cfg, hipconv::DataType DT, typename Layout>
+__device__ void load_delta(rt_delta<cfg, DT>& tile, LdsType<DT>* row_lds, int k_base)
 {
-    using mat = typename Tile::matrix;
     // Mirror of load_s: row is the Q index and col the 4-aligned channel.
-    const auto offset = [=](int mb, int nb, int row, int col) {
-        return Layout::elem_offset(mb * mat::rows + row, (k_base + nb * mat::cols + col) / 4);
+    const auto offset = [=](int /*mb*/, int nb, int row, int col) {
+        return Layout::elem_offset(row, (k_base + nb * MFMA_N + col) / 4);
     };
 
-    static_assert(Layout::planes == bunnies::num_planes<rt_delta<cfg, DT>>,
-                  "the row stages the planes the operand reads");
-    bunnies::load_tile<arch::ds_read_b64_tr_b16>(tile, row_lds, offset, Layout::plane_stride);
+    if constexpr(is_split<DT>)
+    {
+        using Inst = arch::ds_read_b64_tr_b16;
+        bunnies::load_tile<Inst, plane_delta<DT>, /*Small=*/false>(tile, row_lds, offset);
+        bunnies::load_tile<Inst, plane_delta<DT>, /*Small=*/true>(
+            tile, row_lds + Layout::plane_stride, offset);
+    }
+    else
+    {
+        bunnies::load_tile<arch::ds_read_b64_tr_b16>(tile, row_lds, offset);
+    }
 }
 
 } // namespace hipconv::cdna4::direct_wgrad

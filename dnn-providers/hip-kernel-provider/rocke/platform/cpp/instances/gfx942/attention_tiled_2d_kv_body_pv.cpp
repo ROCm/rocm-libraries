@@ -129,18 +129,7 @@ static rocke_value_t* mfma_32x32x8(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                    rocke_value_t* bv,
                                    rocke_value_t* c)
 {
-    if(dtype_is(DT, "f16"))
-    {
-        return rocke_b_mfma_f32_32x32x8_f16(B, a, bv, c);
-    }
-    if(dtype_is(DT, "bf16"))
-    {
-        /* gfx942-legal wide-K bf16 K=8 atom (the `.1k` intrinsic). Mirrors
-         * helpers/attention.py:mfma_32x32x8_for_dtype. */
-        return rocke_b_mfma_f32_32x32x8_bf16(B, a, bv, c);
-    }
-    /* Python: raise ValueError("...32x32x8 dtype ... (fp16/bf16 only)") */
-    return NULL;
+    return rocke_mfma_32x32x8_for_dtype(B, DT, a, bv, c);
 }
 
 static rocke_value_t* mfma_32x32x16(rocke_gfx942_attn2d_build_ctx_t* ctx,

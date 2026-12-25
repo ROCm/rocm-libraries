@@ -147,7 +147,7 @@ graph-level form is true fusion, and it is not wired in yet.
   (`core/lower_llvm.py`) and the C++ engine (`platform/cpp/`) must emit
   byte-identical LLVM-IR. Any op / atom / epilogue / fusion / attribute change
   lands in both engines in the same change. Nuance: some `library/kernels/` paths
-  (e.g. `attention_dense`) have no C++ builder mirror and take Python lowering as
+  (e.g. `mla_prefill_gfx942`) have no C++ builder mirror and take Python lowering as
   ground truth, but that is per-kernel and settled at port time — in general the
   serialized IR is still lowered by the C++ backend, so a new IR op needs matching
   C++ lowerer support or an explicit `BackendCoverageGap`. The golden still gates

@@ -2113,8 +2113,11 @@ def cases():
             build_attention_dense("gfx950", **_over),
         )
 
-    # Dense flash-attn prefill on gfx942: the block orders of both grids (the
-    # library's gfx942 dense golden pins more variants, but outside this gate).
+    # Dense flash-attn prefill on gfx942: representative block orders and bias/paged
+    # shapes for rocke_golden_static. The C++ builder is gated elsewhere: the lever sweep
+    # (chunked-prefill kv-split rows included) in attention_dense_gfx942_emit.{py,c}, and
+    # every case of the library golden (dispatch-derived ones too) in
+    # test_attention_ir_cpp_parity.py::test_gfx942_dense_cpp_builder_matches_python.
     _persist942 = {"persistent": True, "num_persistent": 304}
     for _variant, _over in (
         ("causal_sq512", {}),
