@@ -133,7 +133,7 @@ void testing_geqrf_strided_batched_bad_arg(const Arguments& arg)
     expectedInfo = -4;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
-    // lda=0 is invalid when m=0: lda < max(1, m) = max(1, 0) = 1
+    // lda=0 is invalid when m=0: lda < max(1, m)
     EXPECT_HIPBLAS_STATUS(
         hipblasGeqrfStridedBatchedFn(
             handle, 0, N, nullptr, 0, strideA, nullptr, strideP, &info, batch_count),

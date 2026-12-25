@@ -118,7 +118,7 @@ void testing_geqrf_batched_bad_arg(const Arguments& arg)
     expectedInfo = -4;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
-    // lda=0 is invalid when m=0: lda < max(1, m) = max(1, 0) = 1
+    // lda=0 is invalid when m=0: lda < max(1, m)
     EXPECT_HIPBLAS_STATUS(
         hipblasGeqrfBatchedFn(handle, 0, N, nullptr, 0, nullptr, &info, batch_count),
         HIPBLAS_STATUS_INVALID_VALUE);
