@@ -6,9 +6,9 @@
 //
 // WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; tracks mode-0
 // producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
-// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/s_wait_dscnt
-// granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
-//   RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->WMMA>=8c, VALU->DS>=8c, DS->WMMA>=16c, DS->VALU>=1c
+// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/scalar-wait
+// and FIFO s_wait_dscnt N granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
+//   RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->WMMA>=8c, VALU->DS>=8c, DS->WMMA>=16c, DS->VALU>=16c
 //   RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
 //   WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=16c, WMMA->WMMA>=16c, VALU->VALU>=1c, VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c, TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
 //   WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c, VALU->WMMA>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->DS>=8c, DS->DS>=1c
@@ -58,6 +58,7 @@ inline constexpr std::uint32_t kBrRightMaskOff = 172u;
 inline constexpr std::uint32_t kBrScaleLog2e   = 176u;
 inline constexpr std::uint32_t kBrSmemBase     = 180u;
 inline constexpr std::uint32_t kBrCsyncMask    = 184u;
+inline constexpr std::uint32_t kBrFlushScratch = 188u;
 inline constexpr std::uint32_t kBridgeOTdm     = 192u;
 inline constexpr std::uint32_t kBridgeMlOut    = 256u;
 
@@ -3602,7 +3603,8 @@ inline constexpr std::uint32_t kBridgeMlOut    = 256u;
     "s_cmp_eq_u32 s85, 0\n\t" \
     "s_cbranch_scc0 .L_asm_exit_%=\n\t" \
     "s_set_vgpr_msb 0x00\n\t" \
-    "v_mov_b32 v12, s84\n\t" \
+    "s_add_co_u32 s95, s86, 188\n\t" \
+    "v_mov_b32 v12, s95\n\t" \
     "v_mov_b32 v13, 0\n\t" \
     "s_wait_alu depctr_va_vdst(0)\n\t" \
     "s_mov_b32 s95, exec_lo\n\t" \

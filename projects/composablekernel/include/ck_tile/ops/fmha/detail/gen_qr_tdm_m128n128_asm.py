@@ -26,6 +26,7 @@ import argparse
 from pathlib import Path
 import re
 import sys
+from typing import Dict, Tuple
 
 K_STRIDE_BYTES = 272
 V_STRIDE_BYTES = 288
@@ -57,8 +58,11 @@ BR_RIGHT_MASK_OFF = 172
 BR_SCALE_LOG2E    = 176
 BR_SMEM_BASE      = 180
 BR_CSYNC_MASK     = 184
-# Bytes 188..191: reserved padding so BR_O_TDM_G0 is 16-byte aligned at 192.
+# Bytes 188..191: dedicated non-TDM scratch dword for ds_or_b32 LDS write-queue flush
+# (also keeps BR_O_TDM_G0 16-byte aligned at 192).
+BR_FLUSH_SCRATCH  = 188
 BR_O_TDM_G0       = 192
+assert BR_CSYNC_MASK + 4 <= BR_FLUSH_SCRATCH and BR_FLUSH_SCRATCH + 4 <= BR_O_TDM_G0
 BR_O_TDM_G1       = 208
 BR_ML_OUT         = 256
 
@@ -2167,8 +2171,11 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
     e.raw("s_cbranch_scc0 .L_asm_exit")
     # Flush queued LDSI stores from all waves in the WG before TXA tensor_store_from_lds (arch.hpp lds_flush).
+    # Target the dedicated non-TDM bridge scratch dword (LDS_BRIDGE + BR_FLUSH_SCRATCH) so ds_or_b32
+    # never touches any TDM load/store buffer.
     e.set_msb_bank(0)
-    e.raw(f"v_mov_b32 v{V_RTMP(0, 0)}, s{S_SMEM_BASE}")
+    e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_BR_ADDR}, {BR_FLUSH_SCRATCH}")
+    e.raw(f"v_mov_b32 v{V_RTMP(0, 0)}, s{S_TMP0}")
     e.raw(f"v_mov_b32 v{V_RTMP(0, 1)}, 0")
     e.raw("s_wait_alu depctr_va_vdst(0)")
     e.raw(f"s_mov_b32 s{S_TMP0}, exec_lo")
@@ -2334,7 +2341,7 @@ WSM2_MIN_RULES: dict[str, int] = {
     "RAW:VALU->WMMA": 8,
     "RAW:VALU->DS": 8,
     "RAW:DS->WMMA": 16,
-    "RAW:DS->VALU": 1,
+    "RAW:DS->VALU": 16,
     "RAW_ACC:VALU->WMMA": 16,
     "RAW_ACC:WMMA->WMMA": 16,
     "RAW_ACC:TRANS->WMMA": 16,
@@ -2393,8 +2400,10 @@ def _audit_wsm2_hazards(
     - Models wait granularity:
         * s_wait_alu depctr_va_vdst(0) clears WMMA/VALU/TRANS write ages only (not DS reads).
         * s_wait_alu depctr_vm_vsrc(0) clears DS/VMEM read ages.
-        * s_wait_dscnt 0x0 clears DS write and read ages.
-        * generic s_wait_alu clears all tracked ages.
+        * s_wait_alu scalar waits (e.g. depctr_va_sdst(0)) do NOT clear VGPR ages.
+        * s_wait_dscnt N retires only DS writes/reads with at least N newer DS ops behind them
+          in the per-wave FIFO (partial waits keep the newest N DS ops in flight).
+        * unrecognized s_wait_alu / s_wait_dscnt forms fail closed.
         * s_barrier_wait does NOT clear ALU dependency ages.
     - Fails closed on any observed WSM=2 RAW/RAW_ACC/WAR/WAW dependency kind missing from
       WSM2_MIN_RULES.
@@ -2502,9 +2511,11 @@ def _audit_wsm2_hazards(
     # State is keyed by (block_label, wsm, msb) so shared subroutines entered under different
     # s_set_vgpr_msb banks are audited independently in EVERY reachable bank.
     HORIZON = 256
-    AgeMap = dict[int, dict[str, tuple[int, int]]]
-    in_state: dict[tuple[str, int, int], tuple[AgeMap, AgeMap]] = {
-        ("__entry__", 0, 0): ({}, {})
+    DS_HORIZON = 64
+    AgeMap = Dict[int, Dict[str, Tuple[int, int]]]
+    DsPosMap = Dict[int, int]
+    in_state: dict[tuple[str, int, int], tuple[AgeMap, AgeMap, DsPosMap, DsPosMap]] = {
+        ("__entry__", 0, 0): ({}, {}, {}, {})
     }
     work: list[tuple[str, int, int]] = [("__entry__", 0, 0)]
     in_work: set[tuple[str, int, int]] = {("__entry__", 0, 0)}
@@ -2543,9 +2554,11 @@ def _audit_wsm2_hazards(
     while work:
         b, wsm, msb = work.pop(0)
         in_work.discard((b, wsm, msb))
-        w_in, r_in = in_state[(b, wsm, msb)]
+        w_in, r_in, dsw_in, dsr_in = in_state[(b, wsm, msb)]
         w_ages = clone_map(w_in)
         r_ages = clone_map(r_in)
+        ds_w_pos = dict(dsw_in)
+        ds_r_pos = dict(dsr_in)
         for l in blocks[b]:
             m = re.match(r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", l)
             if m:
@@ -2556,17 +2569,47 @@ def _audit_wsm2_hazards(
                 msb = int(m.group(1), 0)
                 continue
             if l.startswith("s_wait_alu"):
+                handled = False
                 if "depctr_va_vdst(0)" in l:
                     w_ages = filter_kinds(w_ages, ("WMMA", "VALU", "TRANS"))
-                elif "depctr_vm_vsrc(0)" in l:
+                    handled = True
+                if "depctr_vm_vsrc(0)" in l:
                     r_ages = filter_kinds(r_ages, ("DS", "VMEM"))
-                else:
-                    w_ages.clear()
-                    r_ages.clear()
+                    ds_r_pos.clear()
+                    handled = True
+                if any(
+                    tok in l
+                    for tok in (
+                        "depctr_va_sdst(0)",
+                        "depctr_sa_sdst(0)",
+                        "depctr_va_scc(0)",
+                        "depctr_va_vcc(0)",
+                        "depctr_va_exec(0)",
+                    )
+                ):
+                    handled = True
+                if not handled:
+                    raise AssertionError(f"{name} WSM=2 audit unrecognized s_wait_alu: {l!r}")
                 continue
-            if l.startswith("s_wait_dscnt 0x0") or l == "s_wait_dscnt 0":
-                w_ages = filter_kinds(w_ages, ("DS",))
-                r_ages = filter_kinds(r_ages, ("DS",))
+            if l.startswith("s_wait_dscnt"):
+                m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", l)
+                if not m:
+                    raise AssertionError(f"{name} WSM=2 audit unparseable s_wait_dscnt: {l!r}")
+                wait_n = int(m.group(1), 0)
+                for vr in [v for v, pos in ds_w_pos.items() if pos >= wait_n]:
+                    del ds_w_pos[vr]
+                    km = w_ages.get(vr)
+                    if km and "DS" in km:
+                        del km["DS"]
+                        if not km:
+                            del w_ages[vr]
+                for vr in [v for v, pos in ds_r_pos.items() if pos >= wait_n]:
+                    del ds_r_pos[vr]
+                    km = r_ages.get(vr)
+                    if km and "DS" in km:
+                        del km["DS"]
+                        if not km:
+                            del r_ages[vr]
                 continue
             info = decode_inst(l, msb)
             if info is None:
@@ -2595,6 +2638,21 @@ def _audit_wsm2_hazards(
             # Advance all ages (pruning beyond HORIZON) and record current op in BOTH WSM=0 and WSM=2.
             w_ages = advance_map(w_ages, wcost, ocost)
             r_ages = advance_map(r_ages, wcost, ocost)
+            if kind == "DS":
+                ds_w_pos = {
+                    vr: (pos + 1 if pos + 1 < DS_HORIZON else DS_HORIZON)
+                    for vr, pos in ds_w_pos.items()
+                    if "DS" in w_ages.get(vr, ())
+                }
+                ds_r_pos = {
+                    vr: (pos + 1 if pos + 1 < DS_HORIZON else DS_HORIZON)
+                    for vr, pos in ds_r_pos.items()
+                    if "DS" in r_ages.get(vr, ())
+                }
+                for vr in w:
+                    ds_w_pos[vr] = 0
+                for vr in r:
+                    ds_r_pos[vr] = 0
             for vr in w:
                 w_ages.setdefault(vr, {})[kind] = (wcost, ocost)
             for vr in r + r_acc:
@@ -2603,11 +2661,16 @@ def _audit_wsm2_hazards(
         for s in succs[b]:
             sk = (s, wsm, msb)
             if sk not in in_state:
-                in_state[sk] = (clone_map(w_ages), clone_map(r_ages))
+                in_state[sk] = (
+                    clone_map(w_ages),
+                    clone_map(r_ages),
+                    dict(ds_w_pos),
+                    dict(ds_r_pos),
+                )
                 work.append(sk)
                 in_work.add(sk)
             else:
-                sw, sr = in_state[sk]
+                sw, sr, sdsw, sdsr = in_state[sk]
                 changed = False
                 for src_m, dst_m in ((w_ages, sw), (r_ages, sr)):
                     for vr, km in src_m.items():
@@ -2627,6 +2690,12 @@ def _audit_wsm2_hazards(
                                     if nwc != cur_v[0] or noc != cur_v[1]:
                                         dkm[k] = (nwc, noc)
                                         changed = True
+                for src_p, dst_p in ((ds_w_pos, sdsw), (ds_r_pos, sdsr)):
+                    for vr, pos in src_p.items():
+                        cur_p = dst_p.get(vr)
+                        if cur_p is None or pos < cur_p:
+                            dst_p[vr] = pos
+                            changed = True
                 if changed and sk not in in_work:
                     work.append(sk)
                     in_work.add(sk)
@@ -2653,6 +2722,156 @@ def _audit_wsm2_hazards(
         )
         print(f"  {name} WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}")
     return mins
+
+def _audit_lds_flush_safety(
+    asm_body: str,
+    smem_base_sreg: int,
+    lds_bridge: int,
+    bridge_size: int,
+    tdm_ranges: tuple[tuple[str, int, int], ...],
+    br_base_sreg: int | None = None,
+    name: str = "M128xN128",
+) -> list[int]:
+    """Audit every tensor_store_from_lds for a preceding non-TDM ds_or_b32 flush + s_wait_dscnt 0.
+
+    Symbolically tracks LDS byte offsets from the preceding workgroup barrier (s_barrier_wait -1)
+    to each tensor_store_from_lds so a ds_or_b32 write-queue flush can never land on any TDM load
+    or staging buffer (LDS_K / LDS_V / LDS_Q) that could overlap an in-flight tensor_load_to_lds.
+    """
+    lines = [
+        raw.strip()
+        for raw in asm_body.splitlines()
+        if raw.strip() and not raw.strip().startswith("//") and not raw.strip().startswith("@")
+    ]
+    store_indices = [i for i, l in enumerate(lines) if l.startswith("tensor_store_from_lds")]
+    if not store_indices:
+        raise AssertionError(f"{name} LDS flush audit found no tensor_store_from_lds")
+
+    flush_offsets: list[int] = []
+    for st_idx in store_indices:
+        start_idx = st_idx - 1
+        while start_idx >= 0:
+            if lines[start_idx] == "s_barrier_wait -1":
+                break
+            start_idx -= 1
+        if start_idx < 0:
+            raise AssertionError(
+                f"{name} LDS flush audit: tensor_store_from_lds at line {st_idx} has no preceding s_barrier_wait -1"
+            )
+
+        s_off: dict[str, int] = {f"s{smem_base_sreg}": 0}
+        if br_base_sreg is not None:
+            s_off[f"s{br_base_sreg}"] = lds_bridge
+        v_off: dict[str, int] = {}
+        v_imm: dict[str, int] = {}
+        saw_flush = False
+        saw_wait = False
+
+        for l in lines[start_idx + 1 : st_idx]:
+            if l.endswith(":"):
+                if saw_flush:
+                    raise AssertionError(
+                        f"{name} LDS flush audit: label {l!r} between ds_or_b32 and tensor_store_from_lds"
+                    )
+                continue
+            m = re.match(r"^s_add(?:_co)?_u32\s+(s\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", l)
+            if m:
+                dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
+                if src in s_off:
+                    s_off[dst] = s_off[src] + imm
+                else:
+                    s_off.pop(dst, None)
+                continue
+            m = re.match(r"^s_mov_b32\s+(s\d+),\s*(s\d+)$", l)
+            if m:
+                dst, src = m.group(1), m.group(2)
+                if src in s_off:
+                    s_off[dst] = s_off[src]
+                else:
+                    s_off.pop(dst, None)
+                continue
+            m = re.match(r"^v_mov_b32\s+(v\d+),\s*(s\d+|0x[0-9a-fA-F]+|\d+)$", l)
+            if m:
+                dst, src = m.group(1), m.group(2)
+                if src in s_off:
+                    v_off[dst] = s_off[src]
+                    v_imm.pop(dst, None)
+                elif src.startswith("s"):
+                    v_off.pop(dst, None)
+                    v_imm.pop(dst, None)
+                else:
+                    v_imm[dst] = int(src, 0)
+                    v_off.pop(dst, None)
+                continue
+            m = re.match(r"^v_add_nc_u32\s+(v\d+),\s*(0x[0-9a-fA-F]+|\d+),\s*(s\d+)$", l)
+            if m:
+                dst, imm, src = m.group(1), int(m.group(2), 0), m.group(3)
+                if src in s_off:
+                    v_off[dst] = s_off[src] + imm
+                else:
+                    v_off.pop(dst, None)
+                v_imm.pop(dst, None)
+                continue
+            m = re.match(r"^v_add_nc_u32\s+(v\d+),\s*(s\d+),\s*(0x[0-9a-fA-F]+|\d+)$", l)
+            if m:
+                dst, src, imm = m.group(1), m.group(2), int(m.group(3), 0)
+                if src in s_off:
+                    v_off[dst] = s_off[src] + imm
+                else:
+                    v_off.pop(dst, None)
+                v_imm.pop(dst, None)
+                continue
+            m = re.match(r"^ds_or_b32\s+(v\d+),\s*(v\d+)(?:\s+offset:(0x[0-9a-fA-F]+|\d+))?$", l)
+            if m:
+                vaddr, vzero = m.group(1), m.group(2)
+                imm_off = int(m.group(3), 0) if m.group(3) else 0
+                if v_imm.get(vzero) != 0:
+                    raise AssertionError(
+                        f"{name} LDS flush audit: ds_or_b32 zero operand {vzero} not proven 0 in {l!r}"
+                    )
+                if vaddr not in v_off:
+                    raise AssertionError(
+                        f"{name} LDS flush audit: ds_or_b32 address {vaddr} not statically resolved in {l!r}"
+                    )
+                flush_off = v_off[vaddr] + imm_off
+                if (flush_off & 3) != 0:
+                    raise AssertionError(
+                        f"{name} LDS flush audit: unaligned flush offset {flush_off}"
+                    )
+                for rname, rlo, rhi in tdm_ranges:
+                    if not (flush_off + 4 <= rlo or flush_off >= rhi):
+                        raise AssertionError(
+                            f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
+                            f"overlaps TDM region {rname} [{rlo}, {rhi})"
+                        )
+                if not (lds_bridge <= flush_off and flush_off + 4 <= lds_bridge + bridge_size):
+                    raise AssertionError(
+                        f"{name} LDS flush audit: ds_or_b32 flush address [{flush_off}, {flush_off + 4}) "
+                        f"outside non-TDM bridge [{lds_bridge}, {lds_bridge + bridge_size})"
+                    )
+                flush_offsets.append(flush_off)
+                saw_flush = True
+                saw_wait = False
+                continue
+            m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", l)
+            if m and saw_flush and int(m.group(1), 0) == 0:
+                saw_wait = True
+                continue
+            m = re.match(r"^(?:s_|v_readfirstlane)\S+\s+(s\d+),", l)
+            if m:
+                s_off.pop(m.group(1), None)
+            m = re.match(r"^(?:v_|ds_load)\S+\s+(v\d+),", l)
+            if m:
+                v_off.pop(m.group(1), None)
+                v_imm.pop(m.group(1), None)
+
+        if not saw_flush or not saw_wait:
+            raise AssertionError(
+                f"{name} LDS flush audit: tensor_store_from_lds missing ds_or_b32 + s_wait_dscnt 0x0 "
+                f"(saw_flush={saw_flush}, saw_wait={saw_wait})"
+            )
+    return flush_offsets
+
 
 def _uniquify_labels(asm_body: str) -> str:
     out = re.sub(r"(\.L_[A-Za-z0-9_]+)", r"\1_%=", asm_body)
@@ -2760,6 +2979,20 @@ def render_header(
     asm_body = build_mainloop_asm(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp)
     _audit_steady(asm_body, ds_mode=ds_mode, quiet=quiet)
     _audit_wsm2_hazards(asm_body, quiet=quiet)
+    _audit_lds_flush_safety(
+        asm_body,
+        smem_base_sreg=S_SMEM_BASE,
+        br_base_sreg=S_BR_ADDR,
+        lds_bridge=LDS_BRIDGE,
+        bridge_size=LDS_TOTAL - LDS_BRIDGE,
+        tdm_ranges=(
+            ("LDS_K[0]", LDS_K0, LDS_K1),
+            ("LDS_K[1]", LDS_K1, LDS_V0),
+            ("LDS_V[0]", LDS_V0, LDS_V1),
+            ("LDS_V[1]", LDS_V1, LDS_BRIDGE),
+        ),
+        name="M128xN128",
+    )
     asm_body = _uniquify_labels(asm_body)
     macro_lines = _format_macro_body(asm_body)
     vgpr_clob = [f'"v{i}"' for i in range(12, 256)]
@@ -2775,8 +3008,8 @@ def render_header(
 //
 // WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; tracks mode-0
 // producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
-// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/s_wait_dscnt
-// granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
+// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/scalar-wait
+// and FIFO s_wait_dscnt N granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
 {format_wsm2_hazard_contract()}
 
 #pragma once
@@ -2824,6 +3057,7 @@ inline constexpr std::uint32_t kBrRightMaskOff = {BR_RIGHT_MASK_OFF}u;
 inline constexpr std::uint32_t kBrScaleLog2e   = {BR_SCALE_LOG2E}u;
 inline constexpr std::uint32_t kBrSmemBase     = {BR_SMEM_BASE}u;
 inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
+inline constexpr std::uint32_t kBrFlushScratch = {BR_FLUSH_SCRATCH}u;
 inline constexpr std::uint32_t kBridgeOTdm     = {BR_O_TDM_G0}u;
 inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
 

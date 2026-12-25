@@ -3,6 +3,7 @@
 
 """FMHA codegen and real rendered-dispatch regression tests (CPU only)."""
 
+import ast
 import itertools
 import json
 import os
@@ -236,42 +237,25 @@ inline bool fmha_fwd_can_use_asm_head_cluster(const fmha_fwd_traits& t,
                                               const ck_tile::stream_config& s,
                                               unsigned num_cus,
                                               bool is_m128n256_asm) {
-    if(a.nhead_k <= 0 || a.nhead_q <= 0 || a.nhead_q % a.nhead_k != 0)
-        return false;
-    const ck_tile::index_t ratio  = a.nhead_q / a.nhead_k;
-    const ck_tile::index_t eff_sq = (a.max_seqlen_q > 0) ? a.max_seqlen_q : a.seqlen_q;
-    const bool has_mask           = (t.mask_type != mask_enum::no_mask);
-    const bool dq =
-        is_m128n256_asm &&
-        ck_tile::CanUseFmhaFwdAsmDoubleQ(/*is_gfx125=*/true,
-                                         a.batch,
-                                         a.nhead_q,
-                                         eff_sq,
-                                         a.hdim_v,
-                                         128,
-                                         128,
-                                         a.seqlen_k_ptr != nullptr,
-                                         num_cus);
-    const int max_cluster = ck_tile::GetFmhaFwdMaxClusterSize(s.stream_id_);
-    return ck_tile::SelectFmhaFwdAsmClusterShape(4,
-                                                 is_m128n256_asm,
-                                                 !is_m128n256_asm,
-                                                 t.is_group_mode,
-                                                 has_mask,
-                                                 a.nhead_q,
-                                                 ratio,
-                                                 eff_sq,
-                                                 a.seqlen_k,
-                                                 128,
-                                                 dq,
-                                                 a.cu_seqlen_q_ptr != nullptr,
-                                                 a.cu_seqlen_k_ptr != nullptr,
-                                                 a.window_size_left,
-                                                 a.window_size_right,
-                                                 t.mask_type == mask_enum::mask_top_left,
-                                                 t.mask_type == mask_enum::mask_bottom_right,
-                                                 max_cluster)
-        .valid();
+    return ck_tile::CanUseFmhaFwdAsmHeadCluster(is_m128n256_asm,
+                                                t.is_group_mode,
+                                                t.mask_type != mask_enum::no_mask,
+                                                t.mask_type == mask_enum::mask_top_left,
+                                                t.mask_type == mask_enum::mask_bottom_right,
+                                                a.batch,
+                                                a.nhead_q,
+                                                a.nhead_k,
+                                                a.max_seqlen_q,
+                                                a.seqlen_q,
+                                                a.seqlen_k,
+                                                a.hdim_v,
+                                                a.cu_seqlen_q_ptr != nullptr,
+                                                a.cu_seqlen_k_ptr != nullptr,
+                                                a.seqlen_k_ptr != nullptr,
+                                                a.window_size_left,
+                                                a.window_size_right,
+                                                num_cus,
+                                                ck_tile::GetFmhaFwdMaxClusterSize(s.stream_id_));
 }
 template <typename Trait, typename Arch> struct dispatch_id;
 template <typename Trait, typename Arch>
@@ -5276,6 +5260,129 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
+        # FIFO s_wait_dscnt granularity: partial waits (0x08 / 0x10) must NOT retire a single
+        # recent ds_load; only loads with >= N newer DS ops behind them retire.
+        for partial_wait in ("s_wait_dscnt 0x08", "s_wait_dscnt 0x10"):
+            with self.assertRaises(AssertionError, msg=partial_wait):
+                m128n128_gen._audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "ds_load_b128 v[24:27], v18 offset:16",
+                        partial_wait,
+                        "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+                    ]),
+                    quiet=True,
+                )
+        # FIFO positive vs negative boundary: 1 load + 8 newer loads -> s_wait_dscnt 0x08 retires
+        # the oldest load (pos=8 >= 8) cleanly, whereas 7 newer loads (pos=7 < 8) still fails.
+        m128n128_gen._audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "ds_load_b128 v[24:27], v18 offset:0",
+                *[f"ds_load_b128 v[{40 + 4 * i}:{43 + 4 * i}], v18 offset:{16 * (i + 1)}" for i in range(8)],
+                "s_wait_dscnt 0x08",
+                "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+            ]),
+            quiet=True,
+        )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "ds_load_b128 v[24:27], v18 offset:0",
+                    *[f"ds_load_b128 v[{40 + 4 * i}:{43 + 4 * i}], v18 offset:{16 * (i + 1)}" for i in range(7)],
+                    "s_wait_dscnt 0x08",
+                    "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+                ]),
+                quiet=True,
+            )
+        # Scalar wait depctr_va_sdst(0) must NOT clear VGPR producer ages (v_exp -> VALU still fails).
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "s_wait_alu depctr_va_sdst(0)",
+                    "v_fma_f32 v12, v10, v13, v14",
+                ]),
+                quiet=True,
+            )
+        # Unwaited RAW:DS->VALU must fail closed (age 1 < 16).
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "ds_load_b32 v20, v18 offset:16",
+                    "v_add_f32 v21, v20, v22",
+                ]),
+                quiet=True,
+            )
+        # Unrecognized s_wait_alu forms fail closed.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "s_wait_alu 0x0",
+                quiet=True,
+            )
+        # LDS flush safety audit: ds_or_b32 targeting TDM destination LDS_K[0] (s71+0) or missing
+        # s_wait_dscnt 0x0 before tensor_store_from_lds must fail closed.
+        m256_tdm_ranges = (
+            ("LDS_K[0]", m128n256_gen.LDS_K[0], m128n256_gen.LDS_K[1]),
+            ("LDS_V[0]", m128n256_gen.LDS_V[0], m128n256_gen.LDS_BRIDGE),
+            ("LDS_Q", m128n256_gen.LDS_Q, m128n256_gen.LDS_TOTAL),
+        )
+        m128n128_gen._audit_lds_flush_safety(
+            "\n".join([
+                "s_barrier_wait -1",
+                f"s_add_co_u32 s78, s{m128n256_gen.S_SMEM_BASE}, {m128n256_gen.LDS_BRIDGE}",
+                f"s_add_co_u32 s81, s78, {m128n256_gen.BR_FLUSH_SCRATCH}",
+                "v_mov_b32 v44, s81",
+                "v_mov_b32 v45, 0",
+                "s_mov_b32 s81, exec_lo",
+                "s_mov_b32 exec_lo, 0x3f",
+                "ds_or_b32 v44, v45",
+                "s_mov_b32 exec_lo, s81",
+                "s_wait_dscnt 0x0",
+                "tensor_store_from_lds s[56:59], s[48:55] th:TH_STORE_NT",
+            ]),
+            smem_base_sreg=m128n256_gen.S_SMEM_BASE,
+            lds_bridge=m128n256_gen.LDS_BRIDGE,
+            bridge_size=m128n256_gen.LDS_Q - m128n256_gen.LDS_BRIDGE,
+            tdm_ranges=m256_tdm_ranges,
+            name="M128xN256-pos",
+        )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_lds_flush_safety(
+                "\n".join([
+                    "s_barrier_wait -1",
+                    f"v_mov_b32 v44, s{m128n256_gen.S_SMEM_BASE}",
+                    "v_mov_b32 v45, 0",
+                    "ds_or_b32 v44, v45",
+                    "s_wait_dscnt 0x0",
+                    "tensor_store_from_lds s[56:59], s[48:55] th:TH_STORE_NT",
+                ]),
+                smem_base_sreg=m128n256_gen.S_SMEM_BASE,
+                lds_bridge=m128n256_gen.LDS_BRIDGE,
+                bridge_size=m128n256_gen.LDS_Q - m128n256_gen.LDS_BRIDGE,
+                tdm_ranges=m256_tdm_ranges,
+                name="M128xN256-overlap-k0",
+            )
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_lds_flush_safety(
+                "\n".join([
+                    "s_barrier_wait -1",
+                    f"s_add_co_u32 s78, s{m128n256_gen.S_SMEM_BASE}, {m128n256_gen.LDS_BRIDGE}",
+                    f"s_add_co_u32 s81, s78, {m128n256_gen.BR_FLUSH_SCRATCH}",
+                    "v_mov_b32 v44, s81",
+                    "v_mov_b32 v45, 0",
+                    "ds_or_b32 v44, v45",
+                    "tensor_store_from_lds s[56:59], s[48:55] th:TH_STORE_NT",
+                ]),
+                smem_base_sreg=m128n256_gen.S_SMEM_BASE,
+                lds_bridge=m128n256_gen.LDS_BRIDGE,
+                bridge_size=m128n256_gen.LDS_Q - m128n256_gen.LDS_BRIDGE,
+                tdm_ranges=m256_tdm_ranges,
+                name="M128xN256-missing-wait",
+            )
 
     def test_asm_headers_fresh_and_cli_guards(self):
         """Pure-Python header freshness (--check) and CLI guard checks (no C++ compiler needed)."""
@@ -5299,6 +5406,27 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             self.assertIn(contract_text, hdr_text, hdr_name)
             self.assertIn("ds_or_b32", hdr_text, hdr_name)
             self.assertIn("defined(__gfx1250__) || defined(__gfx1250_strict__)", hdr_text, hdr_name)
+            # Python 3.8 compatibility: ensure no runtime PEP 585 generic subscripts outside annotations.
+            tree = ast.parse(asm_gen.read_text(encoding="utf-8"), filename=gen_name)
+            ann_nodes = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    if node.returns:
+                        ann_nodes.update(id(s) for s in ast.walk(node.returns))
+                    for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                        if arg.annotation:
+                            ann_nodes.update(id(s) for s in ast.walk(arg.annotation))
+                elif isinstance(node, ast.AnnAssign):
+                    ann_nodes.update(id(s) for s in ast.walk(node.annotation))
+            runtime_pep585 = [
+                (node.lineno, node.value.id)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Subscript)
+                and id(node) not in ann_nodes
+                and isinstance(node.value, ast.Name)
+                and node.value.id in ("dict", "list", "tuple", "set", "frozenset", "type")
+            ]
+            self.assertEqual(runtime_pep585, [], f"{gen_name} runtime PEP 585 breaks Python 3.8")
 
         # Non-default M128xN256 CLI combinations must fail closed instead of silently writing a
         # broken header or overwriting the checked-in default header.
@@ -6474,7 +6602,10 @@ struct fmha_kernel {{
     static constexpr int kHeadCluster = {sample_hc};
     static dim3 BlockSize() {{ return {{}}; }}
     static dim3 ClusterSize(Kargs) {{ return dim3({sample_hc}, 1, 1); }}
-    static bool IsSupportedArgument(Kargs, dim3) {{ return true; }}
+    static bool IsSupportedArgument(Kargs kargs, dim3, hipStream_t stream = nullptr) {{
+        return kargs.saw_peer ==
+               (stream == reinterpret_cast<hipStream_t>(std::uintptr_t{{0x200}}));
+    }}
     static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {{
         return Kargs{{stream == reinterpret_cast<hipStream_t>(std::uintptr_t{{0x200}})}};
     }}

@@ -168,7 +168,7 @@ class FmhaBuildExtension(BuildExtension):
         llvm_readelf = Path(ROCM_HOME) / "llvm/bin/llvm-readelf"
         cmake_extra = os.environ.get("CK_TILE_FMHA_CMAKE_ARGS", "")
         if (
-            "gfx1250" in targets
+            any(t.startswith("gfx1250") for t in targets)
             and "FMHA_FWD_INSTANCE_FILTER" not in cmake_extra
             and resource_check.is_file()
             and llvm_objdump.is_file()

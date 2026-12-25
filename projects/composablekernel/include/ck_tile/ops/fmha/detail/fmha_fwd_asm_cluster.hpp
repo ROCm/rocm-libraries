@@ -128,4 +128,60 @@ SelectFmhaFwdAsmClusterShape(std::int32_t max_head_cluster,
     return out;
 }
 
+// Single host/device helper shared by generated fmha_fwd dispatch (fmha_fwd.hpp) and host codegen
+// tests so ratio/eff_seqlen_q/dual-Q/cluster-shape eligibility never drifts.
+CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdAsmHeadCluster(bool is_m128n256_asm,
+                                                               bool is_group_mode,
+                                                               bool has_mask,
+                                                               bool is_top_left_mask,
+                                                               bool is_bottom_right_mask,
+                                                               std::int32_t batch,
+                                                               std::int32_t nhead_q,
+                                                               std::int32_t nhead_k,
+                                                               std::int32_t max_seqlen_q,
+                                                               std::int32_t seqlen_q,
+                                                               std::int32_t seqlen_k,
+                                                               std::int32_t hdim_v,
+                                                               bool has_cu_seqlen_q_ptr,
+                                                               bool has_cu_seqlen_k_ptr,
+                                                               bool has_seqlen_k_ptr,
+                                                               std::int32_t window_size_left,
+                                                               std::int32_t window_size_right,
+                                                               std::uint32_t num_cus,
+                                                               int max_cluster)
+{
+    if(nhead_k <= 0 || nhead_q <= 0 || nhead_q % nhead_k != 0)
+        return false;
+    const std::int32_t ratio  = nhead_q / nhead_k;
+    const std::int32_t eff_sq = (max_seqlen_q > 0) ? max_seqlen_q : seqlen_q;
+    const bool dq             = is_m128n256_asm && CanUseFmhaFwdAsmDoubleQ(/*is_gfx125=*/true,
+                                                               batch,
+                                                               nhead_q,
+                                                               eff_sq,
+                                                               hdim_v,
+                                                               128,
+                                                               128,
+                                                               has_seqlen_k_ptr,
+                                                               num_cus);
+    return SelectFmhaFwdAsmClusterShape(4,
+                                        is_m128n256_asm,
+                                        !is_m128n256_asm,
+                                        is_group_mode,
+                                        has_mask,
+                                        nhead_q,
+                                        ratio,
+                                        eff_sq,
+                                        seqlen_k,
+                                        128,
+                                        dq,
+                                        has_cu_seqlen_q_ptr,
+                                        has_cu_seqlen_k_ptr,
+                                        window_size_left,
+                                        window_size_right,
+                                        is_top_left_mask,
+                                        is_bottom_right_mask,
+                                        max_cluster)
+        .valid();
+}
+
 } // namespace ck_tile
