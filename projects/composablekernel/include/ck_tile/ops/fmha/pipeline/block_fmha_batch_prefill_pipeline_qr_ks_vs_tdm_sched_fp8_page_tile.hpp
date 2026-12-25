@@ -113,12 +113,15 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedFp8PageTile
     static_assert(!kHasSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kHasLogitsSoftCap &&
                       !kStoreLSE && !kHasDropout,
                   "the FP8 page tile has no sink, bias, logits soft cap, LSE or dropout");
-    // Unmasked M128xN128 pins 3 workgroups/CU so the compiler stays within <= 336 VGPRs (Occ=3,
-    // 0 scratch); masked M128xN128 and M64xN128 keep min_blocks_per_cu = 1.
-    static_assert(Policy::kBlockPerCu == ((!FmhaMask::IsMasking && kM0 == 128) ? 3 : 1) &&
-                      (Problem::kBlockPerCu == -1 || Problem::kBlockPerCu == 1 ||
-                       Problem::kBlockPerCu == Policy::kBlockPerCu),
-                  "the FP8 page tile expects kBlockPerCu == 3 for unmasked M128 and 1 otherwise");
+    // Unmasked M128xN128 with vectorized KV pins 3 workgroups/CU so the compiler stays within
+    // <= 336 VGPRs (Occ=3, 0 scratch); linear KV, masked M128xN128, and M64xN128 keep
+    // min_blocks_per_cu = 1 (0 scratch).
+    static_assert(
+        Policy::kBlockPerCu ==
+                ((!FmhaMask::IsMasking && kM0 == 128 && Policy::kVectorizedKV) ? 3 : 1) &&
+            (Problem::kBlockPerCu == -1 || Problem::kBlockPerCu == 1 ||
+             Problem::kBlockPerCu == Policy::kBlockPerCu),
+        "the FP8 page tile expects kBlockPerCu == 3 for unmasked vectorized M128 and 1 otherwise");
     // K and V reach LDS by asynchronous (TDM) copies only.
     static_assert(Policy::AsyncCopy);
     // The loop below is the lean D64 loop with the page-id batch, the lean TDM issue and the

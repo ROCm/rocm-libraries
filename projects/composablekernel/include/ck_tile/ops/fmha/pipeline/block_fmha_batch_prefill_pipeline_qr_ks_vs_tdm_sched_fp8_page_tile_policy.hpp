@@ -715,11 +715,13 @@ struct BlockFmhaBatchPrefillPipelineQRKSVSTdmSchedFp8PageTilePolicy
     // reader here, and a set one would pass silently.
     static_assert(!Options::kQkKOuter && !Options::kKReadKMajor && !Options::kRowMaxMaximum,
                   "QkKOuter, KReadKMajor and RowMaxMaximum are not implemented for FP8");
-    // Unmasked M128xN128 pins 3 workgroups/CU (__launch_bounds__(128, 3), <= 336 VGPRs, 0 scratch
-    // across ROCm 10.1/10.2/10.3) so LLVM does not expand registers past Occ=3; masked M128xN128
-    // and M64xN128 keep kBlockPerCu = 1 (M64 fits Occ=4 naturally; masked M128 spills at 3).
+    // Unmasked M128xN128 with vectorized KV pins 3 workgroups/CU (__launch_bounds__(128, 3),
+    // <= 336 VGPRs, 0 scratch across ROCm 10.1/10.2/10.3) so LLVM does not expand registers past
+    // Occ=3; linear KV (which spills 36 B inside the K-loop at 3), masked M128xN128, and
+    // M64xN128 keep kBlockPerCu = 1 (M64 fits Occ=4 naturally; linear/masked M128 fit Occ=2 with
+    // 0 scratch).
     static constexpr index_t kBlockPerCu = Tuning::kBlockPerCu;
-    static_assert(kBlockPerCu == 1 || (kBlockPerCu == 3 && Geometry::kM == 128));
+    static_assert(kBlockPerCu == 1 || (kBlockPerCu == 3 && Geometry::kM == 128 && kVectorizedKV));
     // Read by the page-tile kernel for the window's TDM issue.
     static constexpr bool kDrainLdsBeforeTdmIssue = Options::kDrainLdsBeforeTdmIssue;
 
@@ -1807,7 +1809,10 @@ template <typename Problem, typename Geometry = FmhaBatchPrefillFp8PageTileGeome
 using FmhaBatchPrefillFp8PageTileTuningFor = FmhaBatchPrefillPageTileTuning<
     FmhaTdmSchedDerivedTuning<Geometry, 1>,
     FmhaBatchPrefillFp8PageTileOptionsFor<Problem, Geometry>,
-    (!Problem::FmhaMask::IsMasking && Geometry::kM == 128) ? 3 : 1>;
+    (!Problem::FmhaMask::IsMasking && Geometry::kM == 128 &&
+     detail::fmha_tdm_is_vectorized_kv<Problem>::value)
+        ? 3
+        : 1>;
 
 // Schedule: the WMMA-first rows with grouped drains, from the shared templates. M128: groups of
 // four QK m0/m1 pairs and four PV rows, QK tail reads on, and the FP8 reads evenly interleaved

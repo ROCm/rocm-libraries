@@ -133,7 +133,7 @@ static_assert(Policy::Schedule::kNumQkStages == (kM64 ? 2 : 4) &&
               Policy::Schedule::kNumPvStages == 1);
 // Options: M128 the scalar row clamp 1 without the LDS drain, M64 those of the BF16 D64 M64 tile
 // (clamp 0, the drain before every TDM issue); the guard in both.
-static_assert(Policy::kBlockPerCu == (kM64 ? 1 : 3) &&
+static_assert(Policy::kBlockPerCu == (kM64 ? 1 : 3) && LinearPolicy::kBlockPerCu == 1 &&
               Policy::Options::kScalarRowClamp == (kM64 ? 0 : 1) &&
               Policy::Options::kWmmaOperandGuard && Policy::kDrainLdsBeforeTdmIssue == kM64);
 static_assert(Policy::template MakeQLdsBlockDescriptor<Problem>().get_element_space_size() <=
