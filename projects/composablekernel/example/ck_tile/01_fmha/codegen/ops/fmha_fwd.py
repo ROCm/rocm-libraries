@@ -111,7 +111,7 @@ FMHA_FWD_KERNEL_HEADER_QR_HPAD = (
 FMHA_FWD_KERNEL_BODY_TEMPLATE = """
 #include <iostream>
 
-#if !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+#if !defined(__HIP_DEVICE_COMPILE__) || ({F_preprocessor_check})
 
 using fmha_dtype = {F_dtype};
 
@@ -195,7 +195,7 @@ float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_a
 {F_launch}
 }}
 
-#endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
+#endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_preprocessor_check})
 """
 
 FMHA_FWD_KVSCALE_ALIGN_TEMPLATE = """
@@ -806,8 +806,8 @@ class FmhaFwdApiPool:
                 for i_hdim, ((hdim, hdim_v), pool_by_hdim) in enumerate(
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
-                    # First match wins: the sched pipelines go first; stable sort keeps tile order.
-                    # Within qr_tdm_sched, tile-constrained overrides (M64, M256, D192 N128/N96)
+                    # First match wins: ASM/sched pipelines go first; stable sort keeps tile order.
+                    # Within qr_tdm_sched, tile-constrained overrides (M64, D192 N128/N96)
                     # precede unconstrained fallbacks so universal fallbacks stay reachable last.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
@@ -923,8 +923,9 @@ class FmhaFwdTileSize:
     # paged split-KV only: compile the merge of a K/V tile that straddles two
     # page blocks (a page shorter than F_bn0, or one not aligned to F_bn0)
     F_page_shorter_than_tile: bool = False
-    # Number of consecutive query-head workgroups launched as one hardware cluster along grid.x
-    # for TDM multicast (1: unclustered; 4: gfx1250 hc4).
+    # Maximum workgroups in one 2D head x Q-tile hardware cluster for K/V TDM multicast
+    # (1: unclustered; 4: active cluster dim3(c_h, c_q, 1) with c_h * c_q in {2, 4}, selected
+    # by SelectFmhaFwdAsmClusterShape).
     F_head_cluster: int = 1
 
     @property
@@ -1040,6 +1041,11 @@ class FmhaFwdKernel:
         )._KERNEL_BODY_TEMPLATE.format(
             F_kname=self.name,
             F_arch=self.F_arch,
+            F_preprocessor_check=(
+                "defined(__gfx1250__) || defined(__gfx1250_strict__)"
+                if self.F_pipeline.tag == "qr_tdm_asm"
+                else self.F_arch.preprocessor_check
+            ),
             F_kattr=kattr,
             F_hdim=self.F_hdim,
             F_dtype=FWD_DTYPE_MAP[self.F_dtype],
@@ -1099,9 +1105,7 @@ class FmhaFwdKernel:
                 if self.F_pipeline.tag == "qr_tdm_asm"
                 else (
                     (
-                        f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}>, false"
-                        if hc > 1
-                        else ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                        ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
                     )
                     if self.F_pipeline.tag == "qr_tdm_sched"
                     else (
@@ -2231,22 +2235,24 @@ GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
 # uses 4 wave32 waves (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 316 KiB total LDS =
 # 280 KiB ring + 2 KiB bridge + 34 KiB disjoint Q) with strict Exact Online Softmax once per N=256
 # and StreamOrder.
-# Crossovers calibrated on gfx1250 96-CU and 256-CU BF16/FP16 B=1, H=128, D=128, BSHD (-init=uf,
-# 3 interleaved rounds on 1K-32K and 2 rounds on 64K-128K; ROCm 10.3 / clang 24, 2026-12-19..21;
-# group-mode, BHSD, and B>1 paths are GPU-correctness-verified while paired perf sweep is B=1 BSHD).
-# Because B=1, H=128 square shapes run at 4, 8, 16, 32, and 64 waves (2K..32K on 256 CUs, higher on
-# 96 CUs), the lower wave floors (>=1, >=2, >=12 waves) are conservative extrapolations below the
-# measured H=128 grids:
-#   - unmasked Dense: K >= 16384 (>=1 wave, extrapolated), K >= 4096 (>=2 waves, extrapolated),
+# Restricted to gfx1250 / gfx1250-strict (`device_name.compare(0, 7, "gfx1250") == 0`) because
+# WAVE_SCHED_MODE=2 fixed instruction spacing is validated on gfx1250 only; gfx1251 uses C++
+# qr_tdm_sched D128.
+# Crossovers calibrated on gfx1250 96-CU and 256-CU BF16/FP16 B=1, H=128, D=128, BSHD (ROCm 10.3 /
+# clang 24; group-mode, BHSD, and B>1 paths are GPU-correctness-verified while paired perf sweep is
+# B=1 BSHD). Lower wave floors (>=1, >=2, >=12 waves) and the chunked-causal / wide-SWA extensions
+# below the B=1 H=128 square sweep are unmeasured extrapolations widened beyond the H=128 grids:
+#   - unmasked Dense: K >= 16384 (>=1 wave, unmeasured), K >= 4096 (>=2 waves, unmeasured),
 #     or K >= 2048 on >=256 CUs (>=4 waves, measured at 2K H=128);
 #   - Causal (window_left < 0) or wide SWA (window_left >= 8192) with window_right == 0:
-#     Q,K >= 32768 (>=1 wave, extrapolated), Q,K >= 16384 (>=2 waves, extrapolated), Q,K >= 8192
-#     (>=12 waves, extrapolated floor lowered from 16 waves and num_cus >= 256 after Wave-4
-#     contiguous-hot M128xN256 beat M128xN128 on 96-CU 8K Causal), or chunked Causal
-#     (Q >= 2048, K - Q >= 6144 outside 256-CU <= 512-WG grids).
+#     Q,K >= 32768 (>=1 wave, unmeasured), Q,K >= 16384 (>=2 waves, unmeasured), Q,K >= 8192
+#     (>=12 waves, unmeasured floor lowered below 16 waves after M128xN256 beat M128xN128 on
+#     96-CU 8K Causal), or chunked Causal (Q >= 2048, K - Q >= 6144 outside 256-CU <= 512-WG
+#     grids, unmeasured extrapolation).
 # Supersedes the retired 8-wave M256xN128 specialization (whose domain is a strict subset of this gate).
 GFX125_D128_SCHED_M128_N256_CONSTRAINT = CppConstraint(
-    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    'device_name.compare(0, 7, "gfx1250") == 0'
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && a.max_seqlen_q >= 256"
     " && get_num_blocks(256) >= num_cus"
     " && ((t.mask_type == mask_enum::no_mask"
@@ -2276,24 +2282,16 @@ GFX125_D128_SCHED_M128_N256_CONSTRAINT = CppConstraint(
     " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
 )
 
+# Multi-batch group-mode causal launches that pass the M128xN256 gate intentionally keep hc4
+# (unlike M128xN128's B>1 && BH<=num_cus exclusion below): dual-Q halves the padded grid and
+# 4-head TDM multicast pays off across K>=8K. Measured on 256-CU gfx1250 (19/19 BF16/FP16
+# uniform and ragged varlen B=2..16, H=32/8 & 4/1, K=8K/16K cases including 75%-87.5% padded
+# grids, 5-round interleaved hc4 vs ScopedFmhaFwdTestMaxClusterOverride{1} hc1): hc4 wins every
+# case by 1.047x-1.841x (e.g. B=4 H=32/8 Q=2K K=8K: 1.177x; ragged B=4/8 K=16K: 1.620x-1.841x; 96-CU unmeasured).
 GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N256_CONSTRAINT
     & CppConstraint(
-        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 4)"
-        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 2)"
-        " || (!t.is_group_mode && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
-        " && a.seqlen_q > 0 && a.seqlen_k > 0"
-        " && ((t.mask_type == mask_enum::no_mask"
-        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 4"
-        " && a.seqlen_q % 1024 == 0)"
-        " || (t.mask_type != mask_enum::no_mask"
-        " && a.window_size_left < 0 && a.window_size_right == 0"
-        " && a.seqlen_q >= 512 && a.seqlen_q % 512 == 0"
-        " && (t.mask_type == mask_enum::mask_top_left"
-        " || (t.mask_type == mask_enum::mask_bottom_right"
-        " && a.seqlen_k >= a.seqlen_q && (a.seqlen_k - a.seqlen_q) % 256 == 0))"
-        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 2))))"
+        "fmha_fwd_can_use_asm_head_cluster(t, a, s, num_cus, true)"
     )
 )
 
@@ -2303,9 +2301,11 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
 # window_size_right == 0 launches (including finite left windows up to 8191 and group-mode
 # launches previously routed to C++ occ=1 persistent dual-Q) without K-length pointers below
 # the M128xN256 crossover; C++ b128x128_o1 remains the fallback for K-length pointers, generic
-# masks, or non-zero right windows (while D192 retains group-mode persistent dual-Q).
+# masks, non-zero right windows, and gfx1251+ targets (while D192 retains group-mode persistent
+# dual-Q).
 GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
-    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    'device_name.compare(0, 7, "gfx1250") == 0'
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && (t.mask_type == mask_enum::no_mask"
     " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
     " && a.window_size_right == 0))"
@@ -2314,23 +2314,17 @@ GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
 # Head-cluster M128xN128 (hc4/hc2) excludes masked launches where hc1 wins:
 # - batch-mode 512-WG square unrestricted causal (GroupWgpL2 complementary pairing);
 # - batch-mode BHSD multi-Q-tile launches with BH > FmhaFwdGlobalCausalConfig::kMaxBh (Path::BhsdXcd);
-# - masked R=2 launches (hc1 beats 2-head cluster barriers);
+# - masked R=2 launches (hc1 beats 2-head cluster barriers; enforced in SelectFmhaFwdAsmClusterShape);
 # - multi-batch group-mode masked launches with BH <= num_cus (varlen grid padding creates empty
-#   early-exit clusters; calibrated on 256-CU gfx1250 BF16 unrestricted causal only [B=1..16,
-#   H=32/8, 2K-4K]: hc1 beats hc4 by +6.5%..+19.2% on B=2..8 [BH=64..256] while B=1 and saturated
-#   B=16 [BH=512 > num_cus] win with hc4 at 1.009x..1.137x. Extending the BH <= num_cus threshold
-#   to FP16, finite sliding windows, 256 < BH < 512, and 96-CU partitions is an extrapolation).
+#   early-exit clusters; measured on 256-CU gfx1250 BF16 group causal where hc1 outperformed hc4
+#   on B=4 H=32/8 2K [+11.8% direct hc1-vs-hc4] while saturated B=16 H=32/8 [BH=512 > num_cus]
+#   and B=1 [H=64/8, 128/16] beat upstream with hc4. Extending the BH <= num_cus cutoff across
+#   B=2..8, FP16, finite sliding windows, 256 < BH < 512, and 96-CU partitions is an unmeasured
+#   extrapolation).
 GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT
     & CppConstraint(
-        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 4)"
-        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::GetFmhaFwdMaxClusterSize() >= 2"
-        " && t.mask_type == mask_enum::no_mask)"
-        " || (!t.is_group_mode && t.mask_type == mask_enum::no_mask"
-        " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
-        " && a.seqlen_q > 0 && a.seqlen_k > 0"
-        " && ck_tile::GetFmhaFwdMaxClusterSize() >= 4 && ((a.seqlen_q + 127) / 128) % 4 == 0))"
+        "fmha_fwd_can_use_asm_head_cluster(t, a, s, num_cus, false)"
         " && !(!t.is_group_mode && t.mask_type != mask_enum::no_mask"
         " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
         " && ((a.window_size_left < 0 && a.window_size_right == 0"
@@ -2553,8 +2547,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
     def supported_dtypes(cls) -> Tuple[str]:
         return cls._DT_FP16_BF16 + cls._DT_FP8_FP8BF16 + cls._DT_MXFP8
 
-
-    # Dedicated gfx125 hybrid inline-ASM tiles (qr_tdm_asm, BF16/FP16 D128).
+    # Dedicated gfx1250 hybrid inline-ASM tiles (qr_tdm_asm, BF16/FP16 D128).
     _QR_TDM_ASM_TILES = {
         (128, 128): (
             FmhaFwdTileSize(
@@ -2592,7 +2585,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 F_pipeline_tag="qr_tdm_asm",
             ),
         ),
-    }
+    }  # fmt: skip
 
     @classmethod
     def is_tile_supported_by_qr_tdm_sched(
@@ -3571,7 +3564,11 @@ class Product:
         return self.rule(problem_ctx, kernel_ctx)
 
 
-# Integrations must compile qr_tdm*_sched files with fmha_fwd_source_flags.cmake's per-file flags.
+# Integrations must:
+# 1) compile qr_tdm*_sched and qr_tdm_asm files with fmha_fwd_source_flags.cmake's per-file flags;
+# 2) define CK_USE_GFX1250 on the host compilation pass for gfx1250 targets so get_max_cluster_size()
+#    exposes hardware cluster support (otherwise hc4 dispatch silently falls back to hc1); and
+# 3) validate qr_tdm*_sched and qr_tdm_asm ELF VGPR/LDS budgets with check_qr_tdm_sched_resources.cmake.
 def get_product(receipt: int) -> Product:
     # Flash attention integration
     if receipt == 2:
@@ -3785,6 +3782,7 @@ def get_fwd_blobs(
     api_pool = FmhaFwdApiPool()
 
     factories = get_factories_for_targets(targets, get_factory)
+    emit_gfx1250_asm = any(t.startswith("gfx1250") for t in targets)
 
     for factory, dtype in ((f, t) for f in factories for t in f.supported_dtypes()):
         d = factory.get_hdim_tile_size_dict(dtype)
@@ -3820,6 +3818,8 @@ def get_fwd_blobs(
                 rules = factory.get_rules()
                 product = get_product(receipt)
 
+                if pipeline.tag == "qr_tdm_asm" and not emit_gfx1250_asm:
+                    continue
                 # Skip changes only group-mode execution. Reuse skip=f in batch
                 # dispatch instead of compiling identical skip=t instances.
                 if (

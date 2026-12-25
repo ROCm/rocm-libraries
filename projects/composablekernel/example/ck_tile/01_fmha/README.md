@@ -113,7 +113,7 @@ launches without K length pointers and average K length is at least
 when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
 query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries the dedicated `qr_tdm_asm` (`BlockFmhaPipelineQRKSVSTdmAsm`)
-4-wave `occupancy 1` 128-by-256 hybrid inline-ASM tile
+4-wave `occupancy 1` 128-by-256 hybrid inline-ASM tile on `gfx1250` / `gfx1250-strict`
 (`GFX125_D128_SCHED_M128_N256_CONSTRAINT` / `_HC4_CONSTRAINT`, 4-bank VGPR
 layout, 316 KiB total LDS (280 KiB double-buffered ring + 2 KiB bridge + 34 KiB disjoint `LDS_Q`), 2D multi-axis
 `hc4`/`hc2` TDM multicast with periodic `-3` cluster sync and `hc1` fallback,
@@ -129,7 +129,7 @@ the `qr_tdm_asm` 4-wave `occupancy 2` 128-by-128 hybrid inline-ASM tile
 (`GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT` / `_HC4_CONSTRAINT`, 2-bank
 `<= 512` VGPRs, 142 KiB total LDS = 140 KiB ring + 2 KiB bridge) for remaining no-mask and top-left/bottom-right
 `window_size_right == 0` launches without K length pointers, and finally
-falls back to the `qr_tdm_sched` C++ `occupancy 1` 128-by-128 tile (in batch mode yielding queries shorter than 640
+falls back to the `qr_tdm_sched` C++ `occupancy 1` 128-by-128 tile (also used on `gfx1251+`, and in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
 runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or
 `qr_tdm`). In group mode, D192/V128 first tries a 64-by-128 tile (`occupancy 1`)
@@ -145,8 +145,8 @@ two CU waves in batch mode or single-sequence group mode), then in group mode a
 128-by-96 tile (`occupancy 2`) on multi-wave (`get_num_blocks(128) > num_cus`)
 dense or unrestricted causal launches without K length pointers from 128 query
 rows with average `seqlen_k - seqlen_q >= 4096`, and otherwise a 128-by-64 tile
-(`occupancy 2`). All D128 and D192/V128 scheduled tiles (M64, M128, and M256)
-stage output tiles through dead `K0 + K1` LDS slots for async global stores when
+(`occupancy 2`). All generated D128 and D192/V128 scheduled tiles (M64 and M128, plus direct C++ M256)
+stage output tiles through dead `K0 + K1` LDS slots (with `lds_flush`) for async global stores when
 output alignment and `(bm0 - 1) * stride_o * 2 + 256 <= 2^32` permit, falling
 back to `qr_tdm` on unaligned output strides. When `max_seqlen_q` is below 128,
 the existing fallback candidates are used.
@@ -190,8 +190,9 @@ Larger sequences and other cases retain the existing mapping. The opt-in paired-
 including its fallback order, takes precedence over this grouping.
 
 On 256-CU / 8-XCC `gfx125` devices (`FmhaFwdKernel::MakeKargs` sets
-`enable_256cu_wgp_l2` on eligible batch and group kernels, and `double_q_tiles`
-and `group_num_xcds` on group kernels, paired with `FmhaFwdKernel::GridSize`),
+`enable_256cu_wgp_l2`, `double_q_tiles`, `cluster_size`, and `cluster_q` on eligible
+batch and group kernels — with `double_q_tiles` enabled on `128x256` ASM in both batch
+and group mode, masked or unmasked — and `group_num_xcds` on group kernels, paired with `FmhaFwdKernel::GridSize`),
 batch- and group-mode masked `qr_tdm_sched` tiles that fit two co-resident workgroups in the 320 KiB LDS
 arena (`<= 160 KiB` per workgroup, excluding short-K read-first D64 `128x64`)
 take `MapFmhaFwdGroupWgpL2Workgroup()` inside `MapFmhaFwdWorkgroup()` for
@@ -202,8 +203,9 @@ domain pinning -- requiring uniform square multi-Q-tile lengths and `>= 256 B` o
 head-major non-interleaved `O` in batch mode -- and group-mode `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
 D192 `128x64` / `128x96`), while `CanUseFmhaFwdPersistentDoubleQ()`
 compresses eligible 1024-WG high-skew causal launches on D192 `128x64` / `128x96`
-(and direct C++ `occ=1` D128 `128x128`; default D128 dispatch routes to `occ=2`
-inline-ASM) into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
+(and C++ `occ=1` D128 `128x128` reached via direct C++ use or `fmha_fwd` with
+`mask_enum::window_generic`; default D128 causal dispatch routes to `occ=1` `128x256`
+ASM above its crossover and `occ=2` `128x128` ASM below it) into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
 On multi-XCD `gfx125` topologies (`group_num_xcds > 1`, including 8-XCC, 6-XCC,
 4-XCC, and 3-XCC partitions), group-mode masked `qr_tdm_sched` fallbacks outside
 `MapFmhaFwdGroupWgpL2Workgroup()` (including `>1024`-WG, non-power-of-two,
@@ -232,10 +234,8 @@ separate batch-first and tile-first arithmetic forms because merging them
 measured slower in the early gfx1250 standalone experiment. Both share the
 corrected Q/V decoding: masking reverses the Q dimension only. Unit tests check
 the complete mapping and sweep host dual-Q eligibility against device mapping
-coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology
-overrides (with `thread_local` `ScopedFmhaFwdTestTopologyOverride` / `ScopedFmhaFwdTestStreamTopologyOverride` isolation and `stream_config::stream_id_` target-device resolution across multi-GPU launches). Eligible batch-mode `FmhaFwdBatchModeKargs` (masked `<= 160 KiB` tiles taking `GroupWgpL2` and both unmasked and masked `128x256` ASM tiles taking `M256` stream order) inherits `enable_256cu_wgp_l2`
-via `FmhaFwdBatchWgpL2Kargs` (empty base `FmhaFwdEmptyKargs` otherwise); group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`,
-`enable_256cu_wgp_l2`, and `group_num_xcds`.
+coverage; GPU tests exercise `GetTileIndex()` thresholds and FMHA topology/cluster-limit
+overrides (with `thread_local` `ScopedFmhaFwdTestTopologyOverride` / `ScopedFmhaFwdTestStreamTopologyOverride` / `ScopedFmhaFwdTestMaxClusterOverride` isolation and `stream_config::stream_id_` target-device resolution across multi-GPU launches). Eligible batch-mode `FmhaFwdBatchModeKargs` (masked `<= 160 KiB` tiles taking `GroupWgpL2` and both unmasked and masked `128x256` ASM tiles taking StreamOrder) inherits `enable_256cu_wgp_l2`, `double_q_tiles`, `cluster_size`, and `cluster_q` (via `FmhaFwdBatchWgpL2Kargs` / `FmhaFwdBatchClusterKargs`, empty base `FmhaFwdEmptyKargs` otherwise); group-mode `FmhaFwdGroupModeKargs` carries `double_q_tiles`, `enable_256cu_wgp_l2`, `group_num_xcds`, `cluster_size`, and `cluster_q`.
 
 The mapper's coordinate coverage does not expand a pipeline's supported head
 dimensions. In particular, the QR TDM paths still assume a single V tile when

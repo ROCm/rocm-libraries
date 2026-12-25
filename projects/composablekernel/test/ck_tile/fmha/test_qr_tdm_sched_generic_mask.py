@@ -133,16 +133,8 @@ _FULL_CODEGEN_BASE_FLAGS = (
     "-fgpu-flush-denormals-to-zero",
     "-fno-offload-uniform-block",
 )
-# Per-source gfx125x scheduling flags from
-# example/ck_tile/01_fmha/cmake/fmha_fwd_source_flags.cmake (:15, :33).
-_FMHA_SOURCE_MLLVM_FLAGS = (
-    "-mllvm",
-    "-amdgpu-expert-scheduling-mode",
-    "-mllvm",
-    "-structurizecfg-skip-uniform-regions",
-)
 # Top-level CK (CMakeLists.txt:580,593) and 01_fmha (CMakeLists.txt:256) tuning
-# flags. Intentionally omitted in test_m256_codegen_without_no_function_calls to
+# flags. Intentionally omitted in test_m128n256_codegen_without_no_function_calls to
 # mirror downstream builds (e.g. Meta CI) that compile generated FMHA blobs with
 # only per-source options rather than CK's top-level CMakeLists.txt.
 _CK_TOPLEVEL_TUNING_MLLVM_FLAGS = (
@@ -154,14 +146,50 @@ _CK_TOPLEVEL_TUNING_MLLVM_FLAGS = (
     "-amdgpu-kernarg-preload-count=15",
 )
 # Top-level CK forced-inlining flags (CMakeLists.txt:604-605). Intentionally
-# omitted in test_m256_codegen_without_no_function_calls so run_m256_3slot
-# compiles out-of-line across the AMDGPU device-function VGPR ABI.
+# omitted in test_m128n256_codegen_without_no_function_calls so generated
+# M128xN256 ASM blobs compile cleanly without CK's top-level forced-inlining flags.
 _CK_TOPLEVEL_INLINE_MLLVM_FLAGS = (
     "-mllvm",
     "-amdgpu-early-inline-all=true",
     "-mllvm",
     "-amdgpu-function-calls=false",
 )
+
+
+def _query_fmha_source_flags(ck_root: Path, blob_name: str) -> tuple[str, ...]:
+    """Query exact per-source flags from fmha_fwd_source_flags.cmake via CMake."""
+    source_flags_cmake = (
+        ck_root / "example" / "ck_tile" / "01_fmha" / "cmake" / "fmha_fwd_source_flags.cmake"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        script = Path(tmpdir) / "query_flags.cmake"
+        script.write_text(
+            f'include("{source_flags_cmake}")\n'
+            f'ck_tile_fmha_fwd_get_source_compile_options("{blob_name}" opts)\n'
+            'string(JOIN "\\n" out ${opts})\n'
+            'message(STATUS "FMHA_FLAGS_BEGIN")\n'
+            'message(STATUS "${out}")\n'
+            'message(STATUS "FMHA_FLAGS_END")\n',
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            ["cmake", "-P", str(script)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        lines = []
+        in_block = False
+        for line in res.stdout.splitlines():
+            cleaned = line[3:] if line.startswith("-- ") else line
+            if cleaned == "FMHA_FLAGS_BEGIN":
+                in_block = True
+                continue
+            if cleaned == "FMHA_FLAGS_END":
+                break
+            if in_block and cleaned:
+                lines.append(cleaned)
+        return tuple(lines)
 
 
 class TestQrTdmSchedGenericMask(unittest.TestCase):
@@ -389,16 +417,18 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             self.skipTest(
                 f"M128xN256 non-NDEBUG codegen check is gfx125-specific ({self.gpu_target})"
             )
+        src_path = self.selected["d128_m128n256_batch_unmasked"]
+        per_source_flags = _query_fmha_source_flags(self.ck_root, src_path.name)
         obj_out = self.blob_dir / "d128_m128n256_batch_unmasked_non_ndebug.o"
         argv = self._build_device_compile_argv(
-            self.selected["d128_m128n256_batch_unmasked"],
+            src_path,
             extra_flags=(
                 "-O3",
                 "-UNDEBUG",
                 *_FULL_CODEGEN_BASE_FLAGS,
                 *_CK_TOPLEVEL_TUNING_MLLVM_FLAGS,
                 *_CK_TOPLEVEL_INLINE_MLLVM_FLAGS,
-                *_FMHA_SOURCE_MLLVM_FLAGS,
+                *per_source_flags,
             ),
             strip_ndebug=True,
             obj_out=obj_out,
@@ -453,11 +483,10 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             simp_mask_blob.name,
         )
 
-        # Each case is verified to fail at pre-fix base without CK's top-level
-        # _CK_TOPLEVEL_INLINE_MLLVM_FLAGS / _CK_TOPLEVEL_TUNING_MLLVM_FLAGS,
-        # covering batch NoMask (-O3), group padded NoMask / 4th '+s' site /
-        # UseM256UnifiedUnroll3 (-Os, -O0), CausalMask (-O3 -UNDEBUG, -Os, -O1, -O0),
-        # and default-shipping SimplifiedGenericAttentionMask (-O1).
+        # Verify generated M128xN256 ASM blobs compile cleanly using only the exact per-source
+        # flags from fmha_fwd_source_flags.cmake (without CK's top-level inlining or tuning flags)
+        # across batch NoMask (-O3), group padded NoMask (-Os, -O0), CausalMask (-O3 -UNDEBUG,
+        # -Os, -O1, -O0), and default-shipping SimplifiedGenericAttentionMask (-O1).
         cases = (
             (
                 self.selected["d128_m128n256_batch_unmasked"],
@@ -499,12 +528,13 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
 
         def _compile_case(src_path, opt_flags, tag):
             obj_out = self.blob_dir / f"d128_m256_no_fc_{tag}.o"
+            per_source_flags = _query_fmha_source_flags(self.ck_root, src_path.name)
             argv = self._build_device_compile_argv(
                 src_path,
                 extra_flags=(
                     *opt_flags,
                     *_FULL_CODEGEN_BASE_FLAGS,
-                    *_FMHA_SOURCE_MLLVM_FLAGS,
+                    *per_source_flags,
                 ),
                 strip_ndebug=True,
                 obj_out=obj_out,

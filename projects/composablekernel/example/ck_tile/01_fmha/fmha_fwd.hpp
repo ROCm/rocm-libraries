@@ -1598,7 +1598,8 @@ struct fmha_fwd_traits_
     static constexpr int kOccupancy = kOccupancy_;
     // Query heads sharing a KV head are packed into the tile's query rows.
     static constexpr bool kPackGqa = kPackGqa_;
-    // Number of consecutive query-head workgroups launched as one hardware cluster along grid.x.
+    // Maximum workgroups in one 2D head x Q-tile hardware cluster for K/V TDM multicast
+    // (1: unclustered; 4: active cluster dim3(c_h, c_q, 1) with c_h * c_q in {2, 4}).
     static constexpr ck_tile::index_t kHeadCluster = kHeadCluster_;
 };
 
@@ -1881,6 +1882,51 @@ struct fmha_fwd_traits
     // TODO: padding check is inside this api
 };
 float fmha_fwd(fmha_fwd_traits, fmha_fwd_args, const ck_tile::stream_config&);
+
+// Single host dispatch wrapper sharing CanUseFmhaFwdAsmDoubleQ and SelectFmhaFwdAsmClusterShape
+// with FmhaFwdKernel::MakeKargsImpl so codegen HC4 selection and cluster-shape packing cannot
+// drift.
+inline bool fmha_fwd_can_use_asm_head_cluster(const fmha_fwd_traits& t,
+                                              const fmha_fwd_args& a,
+                                              const ck_tile::stream_config& s,
+                                              unsigned num_cus,
+                                              bool is_m128n256_asm)
+{
+    if(a.nhead_k <= 0 || a.nhead_q <= 0 || a.nhead_q % a.nhead_k != 0)
+        return false;
+    const ck_tile::index_t ratio  = a.nhead_q / a.nhead_k;
+    const ck_tile::index_t eff_sq = (a.max_seqlen_q > 0) ? a.max_seqlen_q : a.seqlen_q;
+    const bool has_mask           = (t.mask_type != mask_enum::no_mask);
+    const bool dq         = is_m128n256_asm && ck_tile::CanUseFmhaFwdAsmDoubleQ(/*is_gfx125=*/true,
+                                                                        a.batch,
+                                                                        a.nhead_q,
+                                                                        eff_sq,
+                                                                        a.hdim_v,
+                                                                        128,
+                                                                        128,
+                                                                        a.seqlen_k_ptr != nullptr,
+                                                                        num_cus);
+    const int max_cluster = ck_tile::GetFmhaFwdMaxClusterSize(s.stream_id_);
+    return ck_tile::SelectFmhaFwdAsmClusterShape(4,
+                                                 is_m128n256_asm,
+                                                 !is_m128n256_asm,
+                                                 t.is_group_mode,
+                                                 has_mask,
+                                                 a.nhead_q,
+                                                 ratio,
+                                                 eff_sq,
+                                                 a.seqlen_k,
+                                                 128,
+                                                 dq,
+                                                 a.cu_seqlen_q_ptr != nullptr,
+                                                 a.cu_seqlen_k_ptr != nullptr,
+                                                 a.window_size_left,
+                                                 a.window_size_right,
+                                                 t.mask_type == mask_enum::mask_top_left,
+                                                 t.mask_type == mask_enum::mask_bottom_right,
+                                                 max_cluster)
+        .valid();
+}
 
 inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 

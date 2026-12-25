@@ -1863,9 +1863,9 @@ TEST(FmhaFwdWorkgroupMapping, M256ClusterAwareStreamOrderBijectionPurityAndXccBa
             EXPECT_EQ(count, 1);
     }
 
-    // Wave 4 multi-axis 2D clusters (hc_head, hc_q), min_g=8 dual-Q StreamOrder, 4-wave/2-wave
-    // XCC packing + G_c > sub_count 1-wave guard, hc1 hotspot skip, and 2D non-StreamOrder
-    // fallback.
+    // Multi-axis 2D clusters (hc_head, hc_q), min_g=8 dual-Q StreamOrder, 4-wave/2-wave XCC
+    // packing + G_c > sub_count 1-wave guard, unclustered hc1 hotspot skip, and 2D
+    // non-StreamOrder fallback.
     {
         auto verify_2d_cluster = [](bool has_mask,
                                     bool enable_256cu,
@@ -2021,6 +2021,56 @@ TEST(FmhaFwdWorkgroupMapping, M256ClusterAwareStreamOrderBijectionPurityAndXccBa
         auto fm_2d      = fm;
         fm_2d.cluster_q = 2;
         EXPECT_TRUE((CanMapFmhaFwdM256StreamOrder<true, 4>(fm_2d, g8k, 2)));
+
+        // Unclustered HeadCluster=1 dual-Q case exercising skip_hc1_hotspot (H=128, T=16, R=1,
+        // G_c=16 <= 64): verifies bijective coverage and that 8-XCC wave packing is skipped so
+        // cluster_id stays linear (hardware 8-XCC round-robin spreads each head across 8 XCCs).
+        {
+            FmhaFwdWorkgroupFeatures f_hc1{};
+            f_hc1.enable_256cu_wgp_l2 = true;
+            f_hc1.uniform_lengths     = true;
+            f_hc1.double_q_tiles      = true;
+            f_hc1.cluster_size        = 1;
+            f_hc1.cluster_q           = 1;
+            const FmhaFwdWorkgroupGrid g_hc1{128, 16, 1, 1, false};
+            ASSERT_TRUE((CanMapFmhaFwdM256StreamOrder<false, 1>(f_hc1, g_hc1, 1)));
+            std::vector<int> seen_hc1(128u * 16u, 0);
+            for(index_t by = 0; by < 16; ++by)
+            {
+                for(index_t bx = 0; bx < 128; ++bx)
+                {
+                    const auto m =
+                        MapFmhaFwdM256StreamWorkgroup<false, true, 1>(f_hc1, g_hc1, {bx, by, 0}, 1);
+                    const std::size_t idx = static_cast<std::size_t>(m.head * 16 + m.q_tile);
+                    ASSERT_LT(idx, seen_hc1.size());
+                    ++seen_hc1[idx];
+                }
+            }
+            for(int count : seen_hc1)
+                EXPECT_EQ(count, 1);
+            // With skip_hc1_hotspot active (G_c = 16 <= 64), XCC packing is skipped so stream_c ==
+            // cluster_id: bx=1 maps to q_tile=1 and bx=8 maps to q_tile=8 (not XCC-packed
+            // q_tile=1).
+            const auto h0 =
+                MapFmhaFwdM256StreamWorkgroup<false, true, 1>(f_hc1, g_hc1, {0, 0, 0}, 1);
+            const auto h1 =
+                MapFmhaFwdM256StreamWorkgroup<false, true, 1>(f_hc1, g_hc1, {1, 0, 0}, 1);
+            const auto h8 =
+                MapFmhaFwdM256StreamWorkgroup<false, true, 1>(f_hc1, g_hc1, {8, 0, 0}, 1);
+            EXPECT_EQ(h0.head, 0);
+            EXPECT_EQ(h0.q_tile, 0);
+            EXPECT_EQ(h1.head, 0);
+            EXPECT_EQ(h1.q_tile, 1);
+            EXPECT_EQ(h8.head, 0);
+            EXPECT_EQ(h8.q_tile, 8);
+            // Contrast: once G_c > 64 (T=128), skip_hc1_hotspot turns off and XCC packing maps
+            // cluster_id=8 (second slot on XCC 0) to stream_c=1 (head=0, q_tile=1).
+            const FmhaFwdWorkgroupGrid g_hc1_packed{128, 128, 1, 1, false};
+            const auto p8 =
+                MapFmhaFwdM256StreamWorkgroup<false, true, 1>(f_hc1, g_hc1_packed, {8, 0, 0}, 1);
+            EXPECT_EQ(p8.head, 0);
+            EXPECT_EQ(p8.q_tile, 1);
+        }
     }
 }
 

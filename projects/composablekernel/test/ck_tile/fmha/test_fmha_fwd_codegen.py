@@ -135,6 +135,7 @@ _HOST_FMHA_STUB = """#pragma once
 #include <string>
 #include <utility>
 #include <hip/hip_runtime.h>
+#include "ck_tile/ops/fmha/detail/fmha_fwd_asm_cluster.hpp"
 namespace ck_tile {
 using index_t = int;
 struct stream_config { hipStream_t stream_id_ = nullptr; };
@@ -164,12 +165,18 @@ inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(hipStream
     hipGetDeviceProperties(&props, 0);
     return {props.multiProcessorCount, 8u};
 }
-inline int get_max_cluster_size() {
+inline int get_max_cluster_size(hipStream_t stream = nullptr) {
+    if(!detail::is_default_stream(stream)) {
+        if(const char* value = std::getenv("FMHA_TEST_STREAM_MAX_CLUSTER"); value != nullptr)
+            return std::atoi(value);
+    }
     if(const char* value = std::getenv("FMHA_TEST_MAX_CLUSTER"); value != nullptr)
         return std::atoi(value);
     return 16;
 }
-inline int GetFmhaFwdMaxClusterSize() { return get_max_cluster_size(); }
+inline int GetFmhaFwdMaxClusterSize(hipStream_t stream = nullptr) {
+    return get_max_cluster_size(stream);
+}
 struct FmhaFwdGlobalCausalConfig { static constexpr int kMaxBh = 512; };
 template <bool> struct SimplifiedGenericAttentionMask {};
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_ASM, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
@@ -223,6 +230,48 @@ struct fmha_fwd_args {
 };
 inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args&, int, bool, bool, bool = false) {
     return false;
+}
+inline bool fmha_fwd_can_use_asm_head_cluster(const fmha_fwd_traits& t,
+                                              const fmha_fwd_args& a,
+                                              const ck_tile::stream_config& s,
+                                              unsigned num_cus,
+                                              bool is_m128n256_asm) {
+    if(a.nhead_k <= 0 || a.nhead_q <= 0 || a.nhead_q % a.nhead_k != 0)
+        return false;
+    const ck_tile::index_t ratio  = a.nhead_q / a.nhead_k;
+    const ck_tile::index_t eff_sq = (a.max_seqlen_q > 0) ? a.max_seqlen_q : a.seqlen_q;
+    const bool has_mask           = (t.mask_type != mask_enum::no_mask);
+    const bool dq =
+        is_m128n256_asm &&
+        ck_tile::CanUseFmhaFwdAsmDoubleQ(/*is_gfx125=*/true,
+                                         a.batch,
+                                         a.nhead_q,
+                                         eff_sq,
+                                         a.hdim_v,
+                                         128,
+                                         128,
+                                         a.seqlen_k_ptr != nullptr,
+                                         num_cus);
+    const int max_cluster = ck_tile::GetFmhaFwdMaxClusterSize(s.stream_id_);
+    return ck_tile::SelectFmhaFwdAsmClusterShape(4,
+                                                 is_m128n256_asm,
+                                                 !is_m128n256_asm,
+                                                 t.is_group_mode,
+                                                 has_mask,
+                                                 a.nhead_q,
+                                                 ratio,
+                                                 eff_sq,
+                                                 a.seqlen_k,
+                                                 128,
+                                                 dq,
+                                                 a.cu_seqlen_q_ptr != nullptr,
+                                                 a.cu_seqlen_k_ptr != nullptr,
+                                                 a.window_size_left,
+                                                 a.window_size_right,
+                                                 t.mask_type == mask_enum::mask_top_left,
+                                                 t.mask_type == mask_enum::mask_bottom_right,
+                                                 max_cluster)
+        .valid();
 }
 template <typename Trait, typename Arch> struct dispatch_id;
 template <typename Trait, typename Arch>
@@ -356,6 +405,8 @@ class _CompiledDispatcher:
                 "-Werror",
                 "-I",
                 str(root),
+                "-I",
+                str(_CK_ROOT / "include"),
                 str(root / "fmha_fwd_api.cpp"),
                 "-o",
                 str(self.binary),
@@ -395,6 +446,7 @@ class _CompiledDispatcher:
         num_cus=256,
         stream_device=None,
         stream_num_cus=None,
+        stream_max_cluster=None,
         default_stream=None,
         max_cluster=16,
         **changes,
@@ -449,12 +501,18 @@ class _CompiledDispatcher:
             FMHA_TEST_NUM_CUS=str(num_cus),
             FMHA_TEST_MAX_CLUSTER=str(max_cluster),
         )
-        if stream_device is not None or stream_num_cus is not None:
+        if (
+            stream_device is not None
+            or stream_num_cus is not None
+            or stream_max_cluster is not None
+        ):
             environment["FMHA_TEST_USE_PEER_STREAM"] = "1"
             if stream_device is not None:
                 environment["FMHA_TEST_STREAM_DEVICE"] = stream_device
             if stream_num_cus is not None:
                 environment["FMHA_TEST_STREAM_NUM_CUS"] = str(stream_num_cus)
+            if stream_max_cluster is not None:
+                environment["FMHA_TEST_STREAM_MAX_CLUSTER"] = str(stream_max_cluster)
         if default_stream is not None:
             environment["FMHA_TEST_DEFAULT_STREAM"] = default_stream
         result = subprocess.run(
@@ -554,23 +612,37 @@ class TestGfx125D192Codegen(unittest.TestCase):
         mx_sched_source = fp8_sched_source.replace("_fp8bf16_", "_mxfp8_").replace(
             "_pertensor_", "_mx_"
         )
-        d128_m256_source = (
-            "fmha_fwd_d128_bf16_batch_b256x128x32x128x32x128_r8x1x1_r8x1x1_"
-            "w16x16x32_w16x16x32_o1_qr_tdm_sched_vr_psskddv_nlogits_nbias_"
-            "nmask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp"
+        _, d128_gen = get_fwd_blobs(
+            ["gfx1250"],
+            "*d128_*_qr_tdm_asm_*|*d128_bf16_*_qr_tdm_sched_*",
+            600,
+            [128],
+            "simplified",
         )
-        d128_m256_fp16_source = d128_m256_source.replace("_bf16_", "_fp16_").replace(
-            "_batch_", "_group_"
+        d128_b128x256_hc1_source = next(
+            k.filename for k in d128_gen
+            if k.F_pipeline.tag == "qr_tdm_asm" and k.F_dtype == "bf16"
+            and k.F_mode == "batch" and k.F_tile.F_bn0 == 256 and k.F_tile.F_head_cluster == 1
         )
-        d128_m256_hc4_source = d128_m256_source.replace("_o1_", "_o1_hc4_")
-        d128_m128_source = d128_m256_source.replace(
-            "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
-            "_b128x128x32x128x32x128_r4x1x1_r4x1x1_",
+        d128_b128x256_hc4_fp16_source = next(
+            k.filename for k in d128_gen
+            if k.F_pipeline.tag == "qr_tdm_asm" and k.F_dtype == "fp16"
+            and k.F_mode == "group" and k.F_tile.F_bn0 == 256 and k.F_tile.F_head_cluster == 4
         )
-        d128_m128_hc4_source = d128_m128_source.replace("_o1_qr_tdm_sched_", "_o2_hc4_qr_tdm_asm_")
-        d128_m64_source = d128_m256_source.replace("_batch_", "_group_").replace(
-            "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
-            "_b64x128x32x128x32x128_r4x1x1_r4x1x1_",
+        d128_m128_sched_source = next(
+            k.filename for k in d128_gen
+            if k.F_pipeline.tag == "qr_tdm_sched" and k.F_dtype == "bf16"
+            and k.F_mode == "batch" and k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 128
+        )
+        d128_m128_hc4_asm_source = next(
+            k.filename for k in d128_gen
+            if k.F_pipeline.tag == "qr_tdm_asm" and k.F_dtype == "bf16"
+            and k.F_mode == "batch" and k.F_tile.F_bn0 == 128 and k.F_tile.F_head_cluster == 4
+        )
+        d128_m64_source = next(
+            k.filename for k in d128_gen
+            if k.F_pipeline.tag == "qr_tdm_sched" and k.F_dtype == "bf16"
+            and k.F_mode == "group" and k.F_tile.F_bm0 == 64 and k.F_tile.F_bn0 == 128
         )
         sources = (
             _D192_BATCH_NMASK_FILENAME,
@@ -579,11 +651,10 @@ class TestGfx125D192Codegen(unittest.TestCase):
             _D192_BATCH_NMASK_FILENAME.replace("_nlse_", "_lse_"),
             _D192_BATCH_MASK_FILENAME,
             _D192_GROUP_NMASK_FILENAME,
-            d128_m256_source,
-            d128_m256_fp16_source,
-            d128_m256_hc4_source,
-            d128_m128_source,
-            d128_m128_hc4_source,
+            d128_b128x256_hc1_source,
+            d128_b128x256_hc4_fp16_source,
+            d128_m128_sched_source,
+            d128_m128_hc4_asm_source,
             d128_m64_source,
             d256_source,
             fp8_sched_source,
@@ -639,13 +710,12 @@ endforeach()
             no_expert = (d256_source,) + (
                 (mx_sched_source,) if hip_version == "23.0.0" else ()
             )
+            # b128x256 ASM uses expert scheduling mode WITHOUT -structurizecfg-skip-uniform-regions;
+            # only MX fp8_sched and D128 b128x128 qr_tdm_{sched,asm} receive skip-uniform-regions.
             skip_unif = (
                 mx_sched_source,
-                d128_m256_source,
-                d128_m256_fp16_source,
-                d128_m256_hc4_source,
-                d128_m128_source,
-                d128_m128_hc4_source,
+                d128_m128_sched_source,
+                d128_m128_hc4_asm_source,
             )
             for source in sources:
                 with self.subTest(hip_version=hip_version, source=source):
@@ -3277,7 +3347,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
             "simplified",
         )
         self.assertFalse(kernels)
-        for target in ("gfx1250", "gfx1251", "gfx1252"):
+        for target, expect_asm in (("gfx1250", True), ("gfx1250-strict", True), ("gfx1251", False), ("gfx1252", False)):
             _, kernels = get_fwd_blobs(
                 [target],
                 "*_qr_tdm_sched_*|*_qr_tdm_asm_*",
@@ -3288,8 +3358,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
             self.assertTrue(
                 any(kernel.F_pipeline.tag == "qr_tdm_sched" for kernel in kernels)
             )
-            self.assertTrue(
-                any(kernel.F_pipeline.tag == "qr_tdm_asm" for kernel in kernels)
+            self.assertEqual(
+                any(kernel.F_pipeline.tag == "qr_tdm_asm" for kernel in kernels),
+                expect_asm,
+                target,
             )
 
     def test_family_and_legacy_entries_use_the_same_arch_check(self):
@@ -3297,16 +3369,24 @@ class TestGfx125V128Codegen(unittest.TestCase):
             ["gfx1250"], "*bf16*_qr_tdm*", 100, [128, 192], "simplified"
         )
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
-        legacy = [k for k in kernels if k.F_pipeline.tag != "qr_tdm_sched"]
+        asm_ks = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_asm"]
+        legacy = [k for k in kernels if k.F_pipeline.tag not in ("qr_tdm_sched", "qr_tdm_asm")]
         self.assertEqual(
             {k.F_pipeline.tag for k in family},
             {"qr_tdm_sched"},
         )
+        self.assertTrue(asm_ks)
         self.assertTrue(legacy)
         for kernel in family + legacy:
             with self.subTest(kernel=kernel.name):
                 source = kernel.render()
                 self.assertIn("defined(__gfx125__)", source)
+                self.assertNotIn("ck_tile::get_device_name()", source)
+        for kernel in asm_ks:
+            with self.subTest(kernel=kernel.name):
+                source = kernel.render()
+                self.assertIn("defined(__gfx1250__) || defined(__gfx1250_strict__)", source)
+                self.assertNotIn("defined(__gfx125__)", source)
                 self.assertNotIn("ck_tile::get_device_name()", source)
 
     def test_family_tile_and_pipeline_compatibility_is_symmetric(self):
@@ -3392,18 +3472,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for descriptor in fields(tile):
                         value = getattr(tile, descriptor.name)
                         if isinstance(value, int):
-                            mutated = (
-                                value + 2
-                                if (
-                                    descriptor.name == "F_occupancy"
-                                    and hdim == 128
-                                    and tile.F_bm0 == 128
-                                    and tile.F_bn0 == 128
-                                    and tile.F_head_cluster == 1
-                                    and value == 1
-                                )
-                                else value + 1
-                            )
+                            mutated = value + 1
                             with self.subTest(
                                 dtype=dtype, tile=tile.name, field=descriptor.name
                             ):
@@ -4098,9 +4167,26 @@ int main() {
                             self.assertNotIn(
                                 dispatch.run(**rejected_args)[0], family_ids
                             )
+                        self.assertEqual(
+                            dispatch.run(**args, device="gfx1250-strict"), [candidate]
+                        )
+                        gfx1251_expected = (
+                            dispatch.expected_id(
+                                hdim=dim,
+                                pipeline="qr_tdm_sched",
+                                bm0=128,
+                                bn0=128,
+                                occupancy=1,
+                                head_cluster=1,
+                                **features,
+                            )
+                            if dim == 128 and not group and mask == 0
+                            else candidate
+                        )
                         for device in ("gfx1251", "gfx1252"):
                             self.assertEqual(
-                                dispatch.run(**args, device=device), [candidate]
+                                dispatch.run(**args, device=device),
+                                [gfx1251_expected],
                             )
                         for rejected in (
                             dict(logits=1),
@@ -4707,9 +4793,10 @@ class TestGfx125QrReplacement(unittest.TestCase):
 
     def test_instance_budget(self):
         # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. Includes fp8 bm0=64
-        # blockscale tiles + D128 BF16/FP16 hc1+hc4 ASM tiles (+32 net: retire 32 b256x128, add 64).
+        # blockscale tiles + D128 BF16/FP16 hc1+hc4 ASM tiles (+48 net against base: -16 retired
+        # b256x128, +64 qr_tdm_asm; recorded totals: 12228 simplified / 16804 generic).
         for mask, total, q64_count in (
-            ("simplified", 12560, 160),
+            ("simplified", 12500, 160),
             ("generic", 17300, 192),
         ):
             with self.subTest(mask=mask):
@@ -5030,6 +5117,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         if asm_detail_dir not in sys.path:
             sys.path.insert(0, asm_detail_dir)
         import gen_qr_tdm_m128n128_asm as m128n128_gen
+        import gen_qr_tdm_m128n256_asm as m128n256_gen
+
+        self.assertIs(m128n256_gen._audit_wsm2_hazards, m128n128_gen._audit_wsm2_hazards)
 
         # Modifier / wrapper parsing: offset:, op_sel_hi:, unary -, |..|, abs(...), fail closed.
         self.assertEqual(m128n128_gen._parse_vregs_for_audit("v18 offset:9408", 0), [18])
@@ -5042,13 +5132,23 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         with self.assertRaises(AssertionError):
             m128n128_gen._parse_vregs_for_audit("v[bad]", 0)
 
-        # Unruled RAW:VALU->DS through offset: modifier.
+        # Short RAW:VALU->DS through offset: modifier (age 1 < 8).
         with self.assertRaises(AssertionError):
             m128n128_gen._audit_wsm2_hazards(
                 "\n".join([
                     "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
                     "v_mov_b32 v18, 0",
                     "ds_load_b128 v[240:243], v18 offset:16",
+                ]),
+                quiet=True,
+            )
+        # Truly unruled dependency kind (RAW:DS->TRANS) fails closed.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "ds_load_b128 v[240:243], v18 offset:16",
+                    "v_exp_f32 v20, v240",
                 ]),
                 quiet=True,
             )
@@ -5072,7 +5172,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
-        # F2: WAR:TRANS->VALU back-to-back source overwrite (age 4 < 8).
+        # WAR:TRANS->VALU back-to-back source overwrite (age 1 < 8).
         with self.assertRaises(AssertionError):
             m128n128_gen._audit_wsm2_hazards(
                 "\n".join([
@@ -5082,6 +5182,69 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
+        # Mode-0 producer read after switching to WSM=2 without an intervening wait must fail.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 0",
+                    "v_mov_b32 v18, 0",
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "ds_load_b128 v[240:243], v18 offset:16",
+                ]),
+                quiet=True,
+            )
+        # Concurrent-issue lower bound: 1 WMMA (8c) + 8 unrelated VALUs (8c) + 1 WMMA (8c) has
+        # additive sum 24c, but concurrent max(wmma=16, other=8) = 16c < 24c for RAW:WMMA->VALU.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_wmma_f32_16x16x32_bf16 v[0:7], v[8:15], v[16:23], v[0:7]",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_add_f32 v30, v31, v32",
+                    "v_wmma_f32_16x16x32_bf16 v[40:47], v[8:15], v[16:23], v[40:47]",
+                    "v_add_f32 v50, v0, v51",
+                ]),
+                quiet=True,
+            )
+        # WAW:TRANS->VALU back-to-back write (age 1 < 8) must fail.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "v_exp_f32 v10, v11",
+                    "v_mov_b32 v10, 0",
+                ]),
+                quiet=True,
+            )
+        # Wait granularity: depctr_va_vdst(0) clears VALU writes, NOT DS vm_vsrc source reads;
+        # overwriting a DS address register right after depctr_va_vdst(0) must still fail WAR:DS->VALU,
+        # while depctr_vm_vsrc(0) clears it cleanly.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_wsm2_hazards(
+                "\n".join([
+                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                    "ds_store_b128 v12, v[0:3] offset:16",
+                    "s_wait_alu depctr_va_vdst(0)",
+                    "v_mov_b32 v12, 0",
+                ]),
+                quiet=True,
+            )
+        m128n128_gen._audit_wsm2_hazards(
+            "\n".join([
+                "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                "ds_store_b128 v12, v[0:3] offset:16",
+                "s_wait_alu depctr_vm_vsrc(0)",
+                "v_mov_b32 v12, 0",
+            ]),
+            quiet=True,
+        )
         # Non-raising cross-bank control: bank-0 write to physical v10 does not alias bank-1 read
         # of physical v266 (proves the audit tracks MSB rather than ignoring bank bits).
         m128n128_gen._audit_wsm2_hazards(
@@ -5113,6 +5276,45 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
+
+    def test_asm_headers_fresh_and_cli_guards(self):
+        """Pure-Python header freshness (--check) and CLI guard checks (no C++ compiler needed)."""
+        asm_detail_dir = _FMHA_EXAMPLE_DIR.parents[2] / "include/ck_tile/ops/fmha/detail"
+        if str(asm_detail_dir) not in sys.path:
+            sys.path.insert(0, str(asm_detail_dir))
+        import gen_qr_tdm_m128n128_asm as m128n128_gen
+
+        contract_text = m128n128_gen.format_wsm2_hazard_contract()
+        for gen_name, hdr_name in (
+            ("gen_qr_tdm_m128n256_asm.py", "block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp"),
+            ("gen_qr_tdm_m128n128_asm.py", "block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n128_asm.hpp"),
+        ):
+            asm_gen = asm_detail_dir / gen_name
+            subprocess.run(
+                [sys.executable, str(asm_gen), "--check", "--quiet"],
+                check=True,
+                timeout=60,
+            )
+            hdr_text = (asm_detail_dir / hdr_name).read_text(encoding="utf-8")
+            self.assertIn(contract_text, hdr_text, hdr_name)
+            self.assertIn("ds_or_b32", hdr_text, hdr_name)
+            self.assertIn("defined(__gfx1250__) || defined(__gfx1250_strict__)", hdr_text, hdr_name)
+
+        # Non-default M128xN256 CLI combinations must fail closed instead of silently writing a
+        # broken header or overwriting the checked-in default header.
+        m256_gen = asm_detail_dir / "gen_qr_tdm_m128n256_asm.py"
+        for bad_args in (
+            ["--no-cold-v7", "-o", "/dev/null"],
+            ["--no-fast-inline"],
+            ["--icache-mode=pf_w0", "-o", "/dev/null"],
+        ):
+            res = subprocess.run(
+                [sys.executable, str(m256_gen), *bad_args],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(res.returncode, 0, bad_args)
 
     def test_d192_m64_n64_emits_only_satisfiable_causal_mask_traits(self):
         for mask_impl, expected_mask in (("simplified", "s_mask"), ("generic", "causal")):
@@ -6007,7 +6209,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         self.assertNotIn("make_cluster_kernel", n128_hc1_src)
         self.assertIn("FmhaTdmAsmPolicyFor<fmha_pipeline_problem>", n128_hc1_src)
 
-        # F5 & 8c1396074 dispatch rules:
+        # Head-cluster exclusion dispatch rules:
         # - 512-WG square causal on 256-CU preserves GroupWgpL2 (hc1).
         self.assertEqual(
             selected_m256(
@@ -6051,24 +6253,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ("qr_tdm_asm", 128, 128, 1),
         )
 
-        # Verify the checked-in M128xN256 and M128xN128 inline-ASM headers match their generators.
-        for gen_name in ("gen_qr_tdm_m128n256_asm.py", "gen_qr_tdm_m128n128_asm.py"):
-            asm_gen = (
-                _FMHA_EXAMPLE_DIR.parents[2]
-                / "include"
-                / "ck_tile"
-                / "ops"
-                / "fmha"
-                / "detail"
-                / gen_name
-            )
-            subprocess.run(
-                [sys.executable, str(asm_gen), "--check", "--quiet"],
-                check=True,
-                timeout=30,
-            )
-
-        # F1: Multi-batch group-mode masked launches with BH <= num_cus route to hc1 (avoiding
+        # Multi-batch group-mode masked launches with BH <= num_cus route to hc1 (avoiding
         # varlen empty-cluster overhead), while B=1 and saturated BH > num_cus keep hc4.
         self.assertEqual(
             selected_m256(
@@ -6194,6 +6379,53 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 mask=0,
             )[0],
             peer_id_96,
+        )
+        # Peer-stream max_cluster resolution: current GPU supports hc4, peer stream GPU allows
+        # only cluster=1 -> dispatch must downgrade to hc1 on the peer stream.
+        peer_cluster1_id = dispatch.run(
+            device="gfx1250",
+            num_cus=256,
+            max_cluster=4,
+            stream_max_cluster=1,
+            hdim_q=128,
+            hdim_v=128,
+            layout=0,
+            group=0,
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=8192,
+            max_seqlen_q=8192,
+            seqlen_k=16384,
+            mask=0,
+        )[0]
+        peer_cluster1_k = by_id[peer_cluster1_id]
+        self.assertEqual(
+            (peer_cluster1_k.F_pipeline.tag, peer_cluster1_k.F_tile.F_bm0,
+             peer_cluster1_k.F_tile.F_bn0, peer_cluster1_k.F_tile.F_head_cluster),
+            ("qr_tdm_asm", 128, 256, 1),
+        )
+        # Multi-target gfx1250+gfx1251 build: gfx1251 runtime falls back to C++ qr_tdm_sched.
+        gfx1251_id = dispatch.run(
+            device="gfx1251",
+            num_cus=256,
+            hdim_q=128,
+            hdim_v=128,
+            layout=0,
+            group=0,
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=8192,
+            max_seqlen_q=8192,
+            seqlen_k=16384,
+            mask=0,
+        )[0]
+        gfx1251_k = by_id[gfx1251_id]
+        self.assertEqual(
+            (gfx1251_k.F_pipeline.tag, gfx1251_k.F_tile.F_bm0,
+             gfx1251_k.F_tile.F_bn0, gfx1251_k.F_tile.F_head_cluster),
+            ("qr_tdm_sched", 128, 128, 1),
         )
 
         # End-to-end compile+run verification of generated kernel launcher forwarding `(a, s)` into

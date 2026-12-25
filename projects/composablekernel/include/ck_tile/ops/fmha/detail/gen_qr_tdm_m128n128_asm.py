@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: MIT
 """
 Deterministic Python inline-ASM generator for gfx1250 qr_tdm_asm FMHA Forward:
-  M=128, N=128, D=128, BF16, 4 waves/WG (occ=2, 512 VGPRs across Banks 0-1,
+  M=128, N=128, D=128, BF16/FP16, 4 waves/WG (occ=2, 512 VGPRs across Banks 0-1,
   142 KiB total LDS = 140 KiB double-buffered ring + 2 KiB bridge = 145,408 B <= 160 KiB),
-  Exact Online Softmax (1x per N=128), hc4 TDM Multicast (workgroup_mask=0xF).
+  Exact Online Softmax (1x per N=128), hc4 TDM Multicast & hc1 unclustered variants.
 
 Key architecture features:
   1. Bank-Grouped 4-WMMA Steady Schedule (n_pair x kc_pair in QK, 4 d_loc in PV):
@@ -57,16 +57,37 @@ BR_RIGHT_MASK_OFF = 172
 BR_SCALE_LOG2E    = 176
 BR_SMEM_BASE      = 180
 BR_CSYNC_MASK     = 184
-BR_SEQLEN_Q       = 188
+# Bytes 188..191: reserved padding so BR_O_TDM_G0 is 16-byte aligned at 192.
 BR_O_TDM_G0       = 192
 BR_O_TDM_G1       = 208
 BR_ML_OUT         = 256
+
+_BR_LOAD_BLOCKS = (
+    BR_K_TDM_G0,
+    BR_K_TDM_G1,
+    BR_K_TDM_G1 + 16,
+    BR_V_TDM_G0,
+    BR_V_TDM_G1,
+    BR_V_TDM_G1 + 16,
+    BR_K_STEP_LO & ~15,
+    BR_K_START & ~15,
+    BR_SEQLEN_K & ~15,
+    BR_SCALE_LOG2E & ~15,
+)
+
+def _br_vslot(br_base: int, byte_off: int) -> int:
+    """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
+    assert (byte_off & 3) == 0
+    blk = byte_off & ~15
+    assert blk in _BR_LOAD_BLOCKS, f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
+    return br_base + _BR_LOAD_BLOCKS.index(blk) * 4 + ((byte_off & 15) >> 2)
 
 def _bank_base(b: int) -> int:
     assert b in (0, 1)
     return b * 256
 
-# Bank 1 local 0..2 (v256..v258) reserved untouched for LLVM SGPR-spill VGPRs!
+# Bank 1 local 0..2 (v256..v258) are unused by the ASM body; callers must still keep
+# compiler-allocated VGPRs out of Bank 1 (v256..v511, enforced by check_qr_tdm_sched_resources.cmake).
 V_LANE     = 256 + 3
 V_WAVE_ID  = 256 + 4
 V_HALF_BIT = 256 + 5
@@ -1769,35 +1790,39 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.set_msb_bank(0)
     e.raw(f"v_mov_b32 v{V_RTMP(0, 0)}, s{S_BR_ADDR}")
     br = V_S(0, 0)
-    for idx, off in enumerate([0, 16, 32, 64, 80, 96, 128, 144, 160, 176]):
+    for idx, off in enumerate(_BR_LOAD_BLOCKS):
         e.ds_load_b128(br + idx * 4, V_RTMP(0, 0), off)
     e.raw("s_wait_dscnt 0x0")
 
+    k_g0_v = _br_vslot(br, BR_K_TDM_G0)
+    k_g1_v = _br_vslot(br, BR_K_TDM_G1)
+    v_g0_v = _br_vslot(br, BR_V_TDM_G0)
+    v_g1_v = _br_vslot(br, BR_V_TDM_G1)
     for i in range(4):
-        e.raw(f"v_readfirstlane_b32 s{S_K_G0 + i}, v{br + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + i}, v{br + 4 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + 4 + i}, v{br + 8 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G0 + i}, v{br + 12 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + i}, v{br + 16 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + 4 + i}, v{br + 20 + i}")
-    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_LO}, v{br + 24}")
-    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_HI}, v{br + 25}")
-    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_LO}, v{br + 26}")
-    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_HI}, v{br + 27}")
-    e.raw(f"v_readfirstlane_b32 s{S_K_TILE},    v{br + 28}")
-    e.raw(f"v_readfirstlane_b32 s{S_NUM_TILES}, v{br + 29}")
-    e.raw(f"v_readfirstlane_b32 s{S_NUM_LEFT},  v{br + 30}")
-    e.raw(f"v_readfirstlane_b32 s{S_TMP0},      v{br + 31}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G0 + i}, v{k_g0_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + i}, v{k_g1_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + 4 + i}, v{k_g1_v + 4 + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G0 + i}, v{v_g0_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + i}, v{v_g1_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + 4 + i}, v{v_g1_v + 4 + i}")
+    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_LO}, v{_br_vslot(br, BR_K_STEP_LO)}")
+    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_HI}, v{_br_vslot(br, BR_K_STEP_HI)}")
+    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_LO}, v{_br_vslot(br, BR_V_STEP_LO)}")
+    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_HI}, v{_br_vslot(br, BR_V_STEP_HI)}")
+    e.raw(f"v_readfirstlane_b32 s{S_K_TILE},    v{_br_vslot(br, BR_K_START)}")
+    e.raw(f"v_readfirstlane_b32 s{S_NUM_TILES}, v{_br_vslot(br, BR_NUM_TILES)}")
+    e.raw(f"v_readfirstlane_b32 s{S_NUM_LEFT},  v{_br_vslot(br, BR_NUM_LEFT)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP0},      v{_br_vslot(br, BR_NUM_STEADY)}")
     e.raw(f"s_add_co_i32 s{S_STEADY_END}, s{S_NUM_LEFT}, s{S_TMP0}")
-    e.raw(f"v_readfirstlane_b32 s{S_SEQLEN_K},  v{br + 32}")
-    e.raw(f"v_readfirstlane_b32 s{S_TMP1},      v{br + 33}")
-    e.raw(f"v_readfirstlane_b32 s{S_TMP2},      v{br + 34}")
-    e.raw(f"v_readfirstlane_b32 s{S_TMP3},      v{br + 35}")
-    e.raw(f"v_readfirstlane_b32 s{S_SCALE},     v{br + 36}")
+    e.raw(f"v_readfirstlane_b32 s{S_SEQLEN_K},  v{_br_vslot(br, BR_SEQLEN_K)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP1},      v{_br_vslot(br, BR_Q_ORIGIN)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP2},      v{_br_vslot(br, BR_LEFT_MASK_OFF)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP3},      v{_br_vslot(br, BR_RIGHT_MASK_OFF)}")
+    e.raw(f"v_readfirstlane_b32 s{S_SCALE},     v{_br_vslot(br, BR_SCALE_LOG2E)}")
     e.raw(f"s_mov_b32 s{S_SCALE_HI}, s{S_SCALE}")
     e.raw(f"s_xor_b32 s{S_NEG_SCALE}, s{S_SCALE}, 0x80000000")
-    e.raw(f"v_readfirstlane_b32 s{S_SMEM_BASE}, v{br + 37}")
-    e.raw(f"v_readfirstlane_b32 s{S_CSYNC_MASK}, v{br + 38}")
+    e.raw(f"v_readfirstlane_b32 s{S_SMEM_BASE}, v{_br_vslot(br, BR_SMEM_BASE)}")
+    e.raw(f"v_readfirstlane_b32 s{S_CSYNC_MASK}, v{_br_vslot(br, BR_CSYNC_MASK)}")
 
     e.raw(f"s_sub_co_i32 s{S_TMP0}, s{S_NUM_TILES}, 1")
     e.raw(f"s_min_i32 s{S_STEADY_LIM}, s{S_STEADY_END}, s{S_TMP0}")
@@ -2116,14 +2141,16 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
 
     emit_wsm_set(e, 0)
     # Wave 0 preloads O TDM descriptor (12 dwords at LDS_BRIDGE + BR_O_TDM_G0) overlapped with O ds_store drain!
+    # Use V_RTMP(0, 1) (not V_RTMP(0, 0)) so we never overwrite the in-flight O ds_store address VGPR
+    # before s_wait_dscnt 0x0 drains pending DS reads.
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
     e.raw("s_cbranch_scc0 .L_epi_otdm_skip_ld")
     e.set_msb_bank(0)
-    e.raw(f"v_mov_b32 v{V_RTMP(0, 0)}, s{S_BR_ADDR}")
+    e.raw(f"v_mov_b32 v{V_RTMP(0, 1)}, s{S_BR_ADDR}")
     ot = V_P(0, 0)
-    e.ds_load_b128(ot + 0, V_RTMP(0, 0), BR_O_TDM_G0 + 0)
-    e.ds_load_b128(ot + 4, V_RTMP(0, 0), BR_O_TDM_G0 + 16)
-    e.ds_load_b128(ot + 8, V_RTMP(0, 0), BR_O_TDM_G0 + 32)
+    e.ds_load_b128(ot + 0, V_RTMP(0, 1), BR_O_TDM_G0 + 0)
+    e.ds_load_b128(ot + 4, V_RTMP(0, 1), BR_O_TDM_G1 + 0)
+    e.ds_load_b128(ot + 8, V_RTMP(0, 1), BR_O_TDM_G1 + 16)
     e.label(".L_epi_otdm_skip_ld")
     e.raw("s_wait_dscnt 0x0")
     e.raw("s_barrier_signal -1")
@@ -2139,6 +2166,16 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_barrier_wait -1")
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
     e.raw("s_cbranch_scc0 .L_asm_exit")
+    # Flush queued LDSI stores from all waves in the WG before TXA tensor_store_from_lds (arch.hpp lds_flush).
+    e.set_msb_bank(0)
+    e.raw(f"v_mov_b32 v{V_RTMP(0, 0)}, s{S_SMEM_BASE}")
+    e.raw(f"v_mov_b32 v{V_RTMP(0, 1)}, 0")
+    e.raw("s_wait_alu depctr_va_vdst(0)")
+    e.raw(f"s_mov_b32 s{S_TMP0}, exec_lo")
+    e.raw("s_mov_b32 exec_lo, 0x3f")
+    e.raw(f"ds_or_b32 v{V_RTMP(0, 0)}, v{V_RTMP(0, 1)}")
+    e.raw(f"s_mov_b32 exec_lo, s{S_TMP0}")
+    e.raw("s_wait_dscnt 0x0")
     e.raw(f"tensor_store_from_lds s[{S_K_G0}:{S_K_G0 + 3}], s[{S_K_G1}:{S_K_G1 + 7}] th:TH_STORE_NT")
     e.raw("s_wait_tensorcnt 0x0")
     e.raw("s_branch .L_asm_exit")
@@ -2282,17 +2319,85 @@ def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
     return []
 
 
-def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
-    """Full-CFG fixpoint RAW/WAR issue-cycle audit across all WAVE_SCHED_MODE=2 regions.
+# gfx1250 WAVE_SCHED_MODE=2 minimum spacing thresholds under the concurrent-issue lower-bound
+# model: age = max(wmma_cycles, other_cycles) with WMMA=8c (16x16x32 b16), TRANS=4c, VALU/DS=1c,
+# SALU/TDM=0c. Because a wave may co-execute VALU/TRANS under its own WMMA, taking max() prevents
+# additive over-counting of overlapping VALUs. Thresholds reflect gfx1250 pipeline latencies
+# verified empirically on gfx1250 silicon (WMMA dst/acc >= 16-24c, TRANS >= 8c, DS->WMMA >= 16c,
+# VALU->DS >= 8c, DS src-read WAR >= 8c).
+WSM2_MIN_RULES: dict[str, int] = {
+    "RAW:WMMA->VALU": 24,
+    "RAW:WMMA->TRANS": 24,
+    "RAW:TRANS->VALU": 8,
+    "RAW:VALU->TRANS": 1,
+    "RAW:VALU->VALU": 1,
+    "RAW:VALU->WMMA": 8,
+    "RAW:VALU->DS": 8,
+    "RAW:DS->WMMA": 16,
+    "RAW:DS->VALU": 1,
+    "RAW_ACC:VALU->WMMA": 16,
+    "RAW_ACC:WMMA->WMMA": 16,
+    "RAW_ACC:TRANS->WMMA": 16,
+    "WAR:WMMA->VALU": 16,
+    "WAR:WMMA->TRANS": 16,
+    "WAR:WMMA->DS": 16,
+    "WAR:WMMA->WMMA": 16,
+    "WAR:VALU->VALU": 1,
+    "WAR:VALU->TRANS": 1,
+    "WAR:VALU->WMMA": 1,
+    "WAR:VALU->DS": 1,
+    "WAR:TRANS->VALU": 8,
+    "WAR:TRANS->TRANS": 8,
+    "WAR:TRANS->WMMA": 8,
+    "WAR:DS->VALU": 8,
+    "WAR:DS->WMMA": 8,
+    "WAR:VMEM->WMMA": 16,
+    "WAW:WMMA->WMMA": 16,
+    "WAW:WMMA->VALU": 16,
+    "WAW:WMMA->TRANS": 16,
+    "WAW:TRANS->VALU": 8,
+    "WAW:TRANS->WMMA": 8,
+    "WAW:VALU->WMMA": 8,
+    "WAW:VALU->TRANS": 1,
+    "WAW:VALU->VALU": 1,
+    "WAW:VALU->DS": 8,
+    "WAW:DS->DS": 1,
+}
+
+
+def format_wsm2_hazard_contract(rules: dict[str, int] = WSM2_MIN_RULES) -> str:
+    """Render the exact WSM=2 hazard contract lines directly from WSM2_MIN_RULES."""
+    groups = ("RAW", "RAW_ACC", "WAR", "WAW")
+    lines: list[str] = []
+    for grp in groups:
+        items = [f"{k.split(':', 1)[1]}>={v}c" for k, v in rules.items() if k.startswith(grp + ":")]
+        if items:
+            lines.append(f"//   {grp}: " + ", ".join(items))
+    return "\n".join(lines)
+
+
+def _audit_wsm2_hazards(
+    asm_body: str,
+    quiet: bool = False,
+    name: str = "M128xN128",
+) -> dict[str, int]:
+    """Full-CFG fixpoint RAW/WAR/WAW audit across all WAVE_SCHED_MODE=2 regions.
 
     - Splits basic blocks both at labels and immediately after every branch instruction so
       taken mid-block branches are never credited with skipped instructions.
-    - Propagates minimum issue-cycle ages per (physical_vgpr, op_kind) across the full CFG
-      to a fixpoint (catching hazards across arbitrarily many short/empty middle blocks).
-    - Clears tracked state ONLY on s_wait_alu or WSM=0 (NOT on s_barrier_wait).
-    - Fails on any observed WSM=2 RAW/WAR dependency kind missing from min_rules.
-    - gfx1250 VALU-pipe issue-cycle model: WMMA=8 (16x16x32 b16), TRANS(exp/rcp/log)=4,
-      VALU/DS=1, SALU/TDM=0 (conservative lower bound; SALU/TDM may co-issue).
+    - Tracks producers/readers across BOTH WSM=0 and WSM=2 so mode-0 producers read after
+      switching to WSM=2 are audited rather than silently skipped.
+    - Propagates per-(physical_vgpr, op_kind) 2-tuple ages (wmma_cycles, other_cycles) to a
+      CFG fixpoint and checks age = max(wmma_cycles, other_cycles), giving a conservative
+      concurrent-issue lower bound even when VALU/TRANS co-execute under WMMA.
+    - Models wait granularity:
+        * s_wait_alu depctr_va_vdst(0) clears WMMA/VALU/TRANS write ages only (not DS reads).
+        * s_wait_alu depctr_vm_vsrc(0) clears DS/VMEM read ages.
+        * s_wait_dscnt 0x0 clears DS write and read ages.
+        * generic s_wait_alu clears all tracked ages.
+        * s_barrier_wait does NOT clear ALU dependency ages.
+    - Fails closed on any observed WSM=2 RAW/RAW_ACC/WAR/WAW dependency kind missing from
+      WSM2_MIN_RULES.
     """
     raw_items: list[tuple[str, str]] = []
     for raw in asm_body.splitlines():
@@ -2323,7 +2428,7 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
                 flush_block()
             cur_lbl = val
             if cur_lbl in blocks:
-                raise AssertionError(f"Duplicate label in M128xN128 ASM: {cur_lbl}")
+                raise AssertionError(f"Duplicate label in {name} ASM: {cur_lbl}")
         else:
             cur.append(val)
             if re.match(r"^s_(?:c)?branch", val):
@@ -2356,44 +2461,79 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
         op = parts[0]
         if len(parts) > 1:
             # Strip trailing modifiers (e.g. op_sel_hi:[0,1,1], offset:9408, clamp) before splitting operands on commas.
-            op_str = re.sub(r"\s+(?:op_sel\w*|offset|neg_\w+|mul)\s*:\S*|\s+clamp\b", "", parts[1])
+            op_str = re.sub(r"\s+(?:op_sel\w*|offset|neg_\w+|mul|th)\s*:\S*|\s+clamp\b", "", parts[1])
             ops = [x.strip() for x in op_str.split(",")]
         else:
             ops = []
         b_s0, b_s1, b_s2, b_d = (msb >> 0) & 3, (msb >> 2) & 3, (msb >> 4) & 3, (msb >> 6) & 3
         if op.startswith("v_wmma_"):
             return (
-                "WMMA", 8,
+                "WMMA", 8, 0,
                 _parse_vregs_for_audit(ops[0], b_d),
                 _parse_vregs_for_audit(ops[1], b_s0) + _parse_vregs_for_audit(ops[2], b_s1),
                 _parse_vregs_for_audit(ops[3], b_s2),
             )
-        if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32"):
-            return ("TRANS", 4, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+        if op in ("v_exp_f32", "v_rcp_f32", "v_log_f32", "v_log_f32_e32"):
+            return ("TRANS", 0, 4, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
         if op.startswith("v_"):
-            if op == "v_readfirstlane_b32":
-                return ("VALU", 1, [], _parse_vregs_for_audit(ops[1], b_s0), [])
+            if op == "v_nop":
+                return ("VALU", 0, 1, [], [], [])
+            if op in ("v_readfirstlane_b32", "v_readlane_b32"):
+                return ("VALU", 0, 1, [], _parse_vregs_for_audit(ops[1], b_s0), [])
+            if op.startswith("v_cmp"):
+                r: list[int] = []
+                for idx, tok in enumerate(ops[1:]):
+                    r.extend(_parse_vregs_for_audit(tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0))
+                return ("VALU", 0, 1, [], r, [])
             r: list[int] = []
             for idx, tok in enumerate(ops[1:]):
                 r.extend(_parse_vregs_for_audit(tok, (b_s0, b_s1, b_s2)[idx] if idx < 3 else 0))
-            return ("VALU", 1, _parse_vregs_for_audit(ops[0], b_d), r, [])
+            return ("VALU", 0, 1, _parse_vregs_for_audit(ops[0], b_d), r, [])
         if op.startswith("ds_load"):
-            return ("DS", 1, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
-        if op.startswith("ds_store"):
-            return ("DS", 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
+            return ("DS", 0, 1, _parse_vregs_for_audit(ops[0], b_d), _parse_vregs_for_audit(ops[1], b_s0), [])
+        if op.startswith("ds_store") or op.startswith("ds_or"):
+            return ("DS", 0, 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
+        if op.startswith("global_store"):
+            return ("VMEM", 0, 1, [], _parse_vregs_for_audit(ops[0], b_s0) + _parse_vregs_for_audit(ops[1], b_s1), [])
         return None
 
     # Full-CFG worklist fixpoint on minimum cycle ages (capped at HORIZON=256 cycles).
+    # Maps are indexed as vr -> {op_kind: (wmma_cycles, other_cycles)} for O(1) per-VGPR lookup.
     # State is keyed by (block_label, wsm, msb) so shared subroutines entered under different
     # s_set_vgpr_msb banks are audited independently in EVERY reachable bank.
     HORIZON = 256
-    in_state: dict[tuple[str, int, int], tuple[dict[tuple[int, str], int], dict[tuple[int, str], int]]] = {
+    AgeMap = dict[int, dict[str, tuple[int, int]]]
+    in_state: dict[tuple[str, int, int], tuple[AgeMap, AgeMap]] = {
         ("__entry__", 0, 0): ({}, {})
     }
     work: list[tuple[str, int, int]] = [("__entry__", 0, 0)]
     in_work: set[tuple[str, int, int]] = {("__entry__", 0, 0)}
     mins: dict[str, int] = {}
     worst: dict[str, tuple[str, int, str]] = {}
+
+    def clone_map(src: AgeMap) -> AgeMap:
+        return {vr: dict(km) for vr, km in src.items()}
+
+    def filter_kinds(src: AgeMap, drop_kinds: tuple[str, ...]) -> AgeMap:
+        out: AgeMap = {}
+        for vr, km in src.items():
+            nkm = {k: v for k, v in km.items() if k not in drop_kinds}
+            if nkm:
+                out[vr] = nkm
+        return out
+
+    def advance_map(src: AgeMap, dw: int, do: int) -> AgeMap:
+        out: AgeMap = {}
+        for vr, km in src.items():
+            nkm = {}
+            for k, (wc, oc) in km.items():
+                nwc = wc + dw
+                noc = oc + do
+                if (nwc if nwc >= noc else noc) < HORIZON:
+                    nkm[k] = (nwc, noc)
+            if nkm:
+                out[vr] = nkm
+        return out
 
     def record_min(key: str, dist: int, blk: str, vr: int, line: str) -> None:
         if key not in mins or dist < mins[key]:
@@ -2404,105 +2544,102 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
         b, wsm, msb = work.pop(0)
         in_work.discard((b, wsm, msb))
         w_in, r_in = in_state[(b, wsm, msb)]
-        w_ages = dict(w_in)
-        r_ages = dict(r_in)
+        w_ages = clone_map(w_in)
+        r_ages = clone_map(r_in)
         for l in blocks[b]:
             m = re.match(r"^s_setreg_imm32_b32 hwreg\(HW_REG_WAVE_SCHED_MODE, 0, 2\), (\d+)", l)
             if m:
                 wsm = int(m.group(1))
-                if wsm == 0:
-                    w_ages.clear()
-                    r_ages.clear()
                 continue
             m = re.match(r"^s_set_vgpr_msb\s+(0x[0-9a-fA-F]+|\d+)", l)
             if m:
                 msb = int(m.group(1), 0)
                 continue
             if l.startswith("s_wait_alu"):
-                w_ages.clear()
-                r_ages.clear()
+                if "depctr_va_vdst(0)" in l:
+                    w_ages = filter_kinds(w_ages, ("WMMA", "VALU", "TRANS"))
+                elif "depctr_vm_vsrc(0)" in l:
+                    r_ages = filter_kinds(r_ages, ("DS", "VMEM"))
+                else:
+                    w_ages.clear()
+                    r_ages.clear()
                 continue
-            if wsm != 2:
+            if l.startswith("s_wait_dscnt 0x0") or l == "s_wait_dscnt 0":
+                w_ages = filter_kinds(w_ages, ("DS",))
+                r_ages = filter_kinds(r_ages, ("DS",))
                 continue
             info = decode_inst(l, msb)
             if info is None:
                 continue
-            kind, cost, w, r, r_acc = info
-            for vr in r:
-                for (wvr, wk), age in w_ages.items():
-                    if wvr == vr:
-                        record_min(f"RAW:{wk}->{kind}", age, b, vr, l)
-            for vr in r_acc:
-                for (wvr, wk), age in w_ages.items():
-                    if wvr == vr:
-                        record_min(f"RAW_ACC:{wk}->{kind}", age, b, vr, l)
+            kind, wcost, ocost, w, r, r_acc = info
+            if wsm == 2:
+                for vr in r:
+                    km = w_ages.get(vr)
+                    if km:
+                        for wk, (wc, oc) in km.items():
+                            record_min(f"RAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                for vr in r_acc:
+                    km = w_ages.get(vr)
+                    if km:
+                        for wk, (wc, oc) in km.items():
+                            record_min(f"RAW_ACC:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                for vr in w:
+                    rkm = r_ages.get(vr)
+                    if rkm:
+                        for rk, (wc, oc) in rkm.items():
+                            record_min(f"WAR:{rk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                    wkm = w_ages.get(vr)
+                    if wkm:
+                        for wk, (wc, oc) in wkm.items():
+                            record_min(f"WAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+            # Advance all ages (pruning beyond HORIZON) and record current op in BOTH WSM=0 and WSM=2.
+            w_ages = advance_map(w_ages, wcost, ocost)
+            r_ages = advance_map(r_ages, wcost, ocost)
             for vr in w:
-                for (rvr, rk), age in r_ages.items():
-                    if rvr == vr:
-                        record_min(f"WAR:{rk}->{kind}", age, b, vr, l)
-            # Advance all ages by cost (pruning beyond HORIZON) and record current op at age=cost.
-            w_ages = {k: v + cost for k, v in w_ages.items() if v + cost < HORIZON}
-            r_ages = {k: v + cost for k, v in r_ages.items() if v + cost < HORIZON}
-            for vr in w:
-                w_ages[(vr, kind)] = cost
+                w_ages.setdefault(vr, {})[kind] = (wcost, ocost)
             for vr in r + r_acc:
-                r_ages[(vr, kind)] = cost
+                r_ages.setdefault(vr, {})[kind] = (wcost, ocost)
 
         for s in succs[b]:
             sk = (s, wsm, msb)
             if sk not in in_state:
-                in_state[sk] = (dict(w_ages), dict(r_ages))
+                in_state[sk] = (clone_map(w_ages), clone_map(r_ages))
                 work.append(sk)
                 in_work.add(sk)
             else:
                 sw, sr = in_state[sk]
                 changed = False
-                for k, v in w_ages.items():
-                    if k not in sw or v < sw[k]:
-                        sw[k] = v
-                        changed = True
-                for k, v in r_ages.items():
-                    if k not in sr or v < sr[k]:
-                        sr[k] = v
-                        changed = True
-                if changed:
-                    if sk not in in_work:
-                        work.append(sk)
-                        in_work.add(sk)
+                for src_m, dst_m in ((w_ages, sw), (r_ages, sr)):
+                    for vr, km in src_m.items():
+                        dkm = dst_m.get(vr)
+                        if dkm is None:
+                            dst_m[vr] = dict(km)
+                            changed = True
+                        else:
+                            for k, (wc, oc) in km.items():
+                                cur_v = dkm.get(k)
+                                if cur_v is None:
+                                    dkm[k] = (wc, oc)
+                                    changed = True
+                                else:
+                                    nwc = wc if wc < cur_v[0] else cur_v[0]
+                                    noc = oc if oc < cur_v[1] else cur_v[1]
+                                    if nwc != cur_v[0] or noc != cur_v[1]:
+                                        dkm[k] = (nwc, noc)
+                                        changed = True
+                if changed and sk not in in_work:
+                    work.append(sk)
+                    in_work.add(sk)
 
-    min_rules = {
-        "RAW:WMMA->VALU": 24,
-        "RAW:WMMA->TRANS": 24,
-        "RAW:TRANS->VALU": 8,
-        "RAW:VALU->TRANS": 1,
-        "RAW:VALU->VALU": 1,
-        "RAW:VALU->WMMA": 8,
-        "RAW:DS->WMMA": 16,
-        "RAW:DS->VALU": 1,
-        "RAW_ACC:VALU->WMMA": 16,
-        "RAW_ACC:WMMA->WMMA": 16,
-        "RAW_ACC:TRANS->WMMA": 16,
-        "WAR:WMMA->VALU": 16,
-        "WAR:WMMA->TRANS": 16,
-        "WAR:WMMA->DS": 16,
-        "WAR:WMMA->WMMA": 16,
-        "WAR:VALU->VALU": 1,
-        "WAR:VALU->TRANS": 1,
-        "WAR:VALU->WMMA": 1,
-        "WAR:TRANS->VALU": 8,
-        "WAR:TRANS->WMMA": 8,
-        "WAR:DS->VALU": 1,
-        "WAR:DS->WMMA": 1,
-    }
-    unruled = sorted(k for k in mins if k not in min_rules)
+    unruled = sorted(k for k in mins if k not in WSM2_MIN_RULES)
     if unruled:
         raise AssertionError(
-            f"M128xN128 WSM=2 unruled hazard kind(s) observed: { {k: (mins[k], worst[k]) for k in unruled} }"
+            f"{name} WSM=2 unruled hazard kind(s) observed: { {k: (mins[k], worst[k]) for k in unruled} }"
         )
-    for key, req in min_rules.items():
+    for key, req in WSM2_MIN_RULES.items():
         if key in mins and mins[key] < req:
             raise AssertionError(
-                f"M128xN128 WSM=2 hazard violation {key}: min={mins[key]} < {req} cycles at {worst[key]}"
+                f"{name} WSM=2 hazard violation {key}: min={mins[key]} < {req} cycles at {worst[key]}"
             )
     if not quiet:
         key_summary = ", ".join(
@@ -2514,7 +2651,7 @@ def _audit_wsm2_hazards(asm_body: str, quiet: bool = False) -> dict[str, int]:
             )
             if k in mins
         )
-        print(f"  WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}")
+        print(f"  {name} WSM=2 full-CFG fixpoint hazard audit ({len(blocks)} blocks): {key_summary}")
     return mins
 
 def _uniquify_labels(asm_body: str) -> str:
@@ -2636,11 +2773,11 @@ def render_header(
 // AUTO-GENERATED by gen_qr_tdm_m128n128_asm.py -- DO NOT HAND-EDIT
 // Options: --ds-mode={ds_mode} allow_cross_exp={allow_cross_exp}
 //
-// WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; blocks split at
-// labels and branches, state cleared only on s_wait_alu/WSM=0, unruled kinds fail closed):
-//   RAW: WMMA->VALU/TRANS >= 24c, TRANS->VALU >= 8c, VALU->WMMA >= 8c, ACC ->WMMA >= 16c;
-//   WAR: WMMA->VALU/TRANS/DS/WMMA >= 16c, TRANS->WMMA >= 8c
-//   (gfx1250 issue: WMMA=8, TRANS=4, VALU/DS=1).
+// WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; tracks mode-0
+// producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
+// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/s_wait_dscnt
+// granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
+{format_wsm2_hazard_contract()}
 
 #pragma once
 
@@ -2668,6 +2805,25 @@ inline constexpr std::uint32_t kLdsV1          = {LDS_V1}u;
 inline constexpr std::uint32_t kLdsBridge      = {LDS_BRIDGE}u;
 inline constexpr std::uint32_t kLdsBridgeBytes = {LDS_TOTAL - LDS_BRIDGE}u;
 inline constexpr std::uint32_t kLdsTotalBytes  = {LDS_TOTAL}u;
+inline constexpr std::uint32_t kBrKTdmG0       = {BR_K_TDM_G0}u;
+inline constexpr std::uint32_t kBrKTdmG1       = {BR_K_TDM_G1}u;
+inline constexpr std::uint32_t kBrVTdmG0       = {BR_V_TDM_G0}u;
+inline constexpr std::uint32_t kBrVTdmG1       = {BR_V_TDM_G1}u;
+inline constexpr std::uint32_t kBrKStepLo      = {BR_K_STEP_LO}u;
+inline constexpr std::uint32_t kBrKStepHi      = {BR_K_STEP_HI}u;
+inline constexpr std::uint32_t kBrVStepLo      = {BR_V_STEP_LO}u;
+inline constexpr std::uint32_t kBrVStepHi      = {BR_V_STEP_HI}u;
+inline constexpr std::uint32_t kBrKStart       = {BR_K_START}u;
+inline constexpr std::uint32_t kBrNumTiles     = {BR_NUM_TILES}u;
+inline constexpr std::uint32_t kBrNumLeft      = {BR_NUM_LEFT}u;
+inline constexpr std::uint32_t kBrNumSteady    = {BR_NUM_STEADY}u;
+inline constexpr std::uint32_t kBrSeqlenK      = {BR_SEQLEN_K}u;
+inline constexpr std::uint32_t kBrQOrigin      = {BR_Q_ORIGIN}u;
+inline constexpr std::uint32_t kBrLeftMaskOff  = {BR_LEFT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrRightMaskOff = {BR_RIGHT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrScaleLog2e   = {BR_SCALE_LOG2E}u;
+inline constexpr std::uint32_t kBrSmemBase     = {BR_SMEM_BASE}u;
+inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
 inline constexpr std::uint32_t kBridgeOTdm     = {BR_O_TDM_G0}u;
 inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
 
@@ -2688,7 +2844,7 @@ inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
 template <bool IsFp16, bool HasClusterSync>
 CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
 {{
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Woverlength-strings"
@@ -2747,7 +2903,8 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #pragma clang diagnostic pop
 #endif
 #elif defined(__HIP_DEVICE_COMPILE__)
-    static_assert(IsFp16 && !IsFp16, "run_m128n128_asm_mainloop requires a gfx125x device target");
+    static_assert(IsFp16 && !IsFp16,
+                  "run_m128n128_asm_mainloop requires a gfx1250 or gfx1250-strict device target");
 #else
     (void)bridge_lds_addr;
     (void)tid;
@@ -2767,13 +2924,15 @@ using f32x4_t = float __attribute__((ext_vector_type(4)));
 CK_TILE_DEVICE void
 reserve_512_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
 {{
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
     if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
     {{
         // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
         // stops hot post-ASM leak scanning here even if LLVM tail-merges the hot s_endpgm earlier.
         // Pin tid through the marker so LLVM does not hoist cold-block address prep before it.
         asm volatile("s_mov_b32 s82, 0x7654322e" : "+v"(tid)::"s82", "memory");
+        // 125 * 4 + 3 = 503 live float VGPRs plus address/accumulator regs land ELF .vgpr_count in
+        // [508, 512] across ROCm 10.1-10.3 (occ=2 without crossing the 512-VGPR spill cliff).
         constexpr int NV  = 125;
         const f32x4_t* p4 = reinterpret_cast<const f32x4_t*>(sink_ptr + tid * 4u);
         f32x4_t r[NV];

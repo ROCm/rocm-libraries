@@ -1679,10 +1679,11 @@ std::string ExpectedKernel(const ForwardCase& c,
     const long long group_scale = group ? batch : 1LL;
     const bool valid_gqa        = c.kv_heads > 0 && c.query_heads % c.kv_heads == 0;
     const int gqa_ratio         = valid_gqa ? (c.query_heads / c.kv_heads) : 0;
+    const bool is_gfx1250       = ck_tile::get_device_name().compare(0, 7, "gfx1250") == 0;
     // Mirror GFX125_D128_SCHED_M128_N256[_HC4]_CONSTRAINT and M128_N128_{HC4,ASM}_CONSTRAINT.
     const bool sched_d128_m128_n256 =
-        use_scheduled && !sched_m64 && c.dimension == 128 && no_k_len_ptrs && max_seqlen_q >= 256 &&
-        m256_blocks >= cus &&
+        is_gfx1250 && use_scheduled && !sched_m64 && c.dimension == 128 && no_k_len_ptrs &&
+        max_seqlen_q >= 256 && m256_blocks >= cus &&
         ((c.mask == mask_enum::no_mask &&
           (static_cast<long long>(seqlen_k) >= 16384LL * group_scale ||
            (static_cast<long long>(seqlen_k) >= 4096LL * group_scale && m256_blocks >= 2LL * cus) ||
@@ -1704,32 +1705,69 @@ std::string ExpectedKernel(const ForwardCase& c,
             static_cast<long long>(seqlen_k) - static_cast<long long>(seqlen_q) >=
                 6144LL * group_scale &&
             (cus != 256 || m256_blocks > 512)))));
+    const int eff_sq       = (max_seqlen_q > 0) ? max_seqlen_q : seqlen_q;
+    const bool m128n256_dq = sched_d128_m128_n256 &&
+                             ck_tile::CanUseFmhaFwdAsmDoubleQ(true,
+                                                              batch,
+                                                              c.query_heads,
+                                                              eff_sq,
+                                                              value_dimension,
+                                                              128,
+                                                              128,
+                                                              has_k_ptrs,
+                                                              static_cast<std::uint32_t>(num_cus));
     const bool sched_d128_m128_n256_hc4 =
         sched_d128_m128_n256 && valid_gqa &&
-        ((gqa_ratio % 4 == 0 && max_cluster >= 4) || (gqa_ratio % 2 == 0 && max_cluster >= 2) ||
-         (!group && !has_cu_q_ptr && !has_cu_k_ptr && seqlen_q > 0 && seqlen_k > 0 &&
-          ((c.mask == mask_enum::no_mask && max_cluster >= 4 && seqlen_q % 1024 == 0) ||
-           (c.mask != mask_enum::no_mask && c.window_size_left < 0 && c.window_size_right == 0 &&
-            seqlen_q >= 512 && seqlen_q % 512 == 0 &&
-            (c.mask == mask_enum::mask_top_left ||
-             (c.mask == mask_enum::mask_bottom_right && seqlen_k >= seqlen_q &&
-              (seqlen_k - seqlen_q) % 256 == 0)) &&
-            max_cluster >= 2))));
+        ck_tile::SelectFmhaFwdAsmClusterShape(4,
+                                              true,
+                                              false,
+                                              group,
+                                              c.mask != mask_enum::no_mask,
+                                              c.query_heads,
+                                              gqa_ratio,
+                                              eff_sq,
+                                              seqlen_k,
+                                              128,
+                                              m128n256_dq,
+                                              has_cu_q_ptr,
+                                              has_cu_k_ptr,
+                                              c.window_size_left,
+                                              c.window_size_right,
+                                              c.mask == mask_enum::mask_top_left,
+                                              c.mask == mask_enum::mask_bottom_right,
+                                              max_cluster)
+            .valid();
     const bool sched_d128_m128_n128_asm =
-        use_scheduled && !sched_m64 && !sched_d128_m128_n256 && c.dimension == 128 &&
+        is_gfx1250 && use_scheduled && !sched_m64 && !sched_d128_m128_n256 && c.dimension == 128 &&
         no_k_len_ptrs &&
         (c.mask == mask_enum::no_mask ||
          ((c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
           c.window_size_right == 0));
     const bool sched_d128_m128_n128_hc4 =
         sched_d128_m128_n128_asm && valid_gqa &&
-        ((gqa_ratio % 4 == 0 && max_cluster >= 4) ||
-         (gqa_ratio % 2 == 0 && max_cluster >= 2 && c.mask == mask_enum::no_mask) ||
-         (!group && c.mask == mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
-          seqlen_q > 0 && seqlen_k > 0 && max_cluster >= 4 && ((seqlen_q + 127) / 128) % 4 == 0)) &&
+        ck_tile::SelectFmhaFwdAsmClusterShape(4,
+                                              false,
+                                              true,
+                                              group,
+                                              c.mask != mask_enum::no_mask,
+                                              c.query_heads,
+                                              gqa_ratio,
+                                              eff_sq,
+                                              seqlen_k,
+                                              128,
+                                              false,
+                                              has_cu_q_ptr,
+                                              has_cu_k_ptr,
+                                              c.window_size_left,
+                                              c.window_size_right,
+                                              c.mask == mask_enum::mask_top_left,
+                                              c.mask == mask_enum::mask_bottom_right,
+                                              max_cluster)
+            .valid() &&
         !(!group && c.mask != mask_enum::no_mask && !has_cu_q_ptr && !has_cu_k_ptr &&
           ((c.window_size_left < 0 && c.window_size_right == 0 && seqlen_q == seqlen_k &&
-            cus >= 256 && static_cast<long long>(m128_blocks) == 2LL * static_cast<long long>(cus)) ||
+            cus >= 256 &&
+            static_cast<long long>(m128_blocks) == 2LL * static_cast<long long>(cus)) ||
            (c.bhsd && seqlen_q > 128 &&
             static_cast<long long>(batch) * c.query_heads >
                 static_cast<long long>(ck_tile::FmhaFwdGlobalCausalConfig::kMaxBh)))) &&
@@ -2373,7 +2411,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
         // (D192 scenarios below continue to cover C++ persistent dual-Q and GroupWgpL2).
         {"D128Group1024T1GqaAsmHc4", 128, 16, 2, b64_q, b64_k, false},
         {"D128Group512SingleBatchAsmHc4", 128, 64, 1, {2048}, {2304}, false},
-        // F12: mask_enum::window_generic with (-1, 0) window falls through ASM to C++ b128x128_o1
+        // mask_enum::window_generic with (-1, 0) window falls through ASM to C++ b128x128_o1
         // and exercises D128 C++ persistent dual-Q end-to-end numerically on GPU.
         {"D128Group512SingleBatchCppDualQ",
          128,
@@ -2574,8 +2612,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, Group512Paired1024GqaAndPersistentDualQ)
                     const long long probe_num_cus = expect_256cu ? 256LL : 96LL;
                     const bool expect_hc4_probe =
                         ck_tile::GetFmhaFwdMaxClusterSize() >= 4 &&
-                        !(batch > 1 && static_cast<long long>(batch) * sc.query_heads <=
-                                           probe_num_cus);
+                        !(batch > 1 &&
+                          static_cast<long long>(batch) * sc.query_heads <= probe_num_cus);
                     if(expect_hc4_probe)
                     {
                         auto [kargs_probe, grids_probe] =
@@ -3572,7 +3610,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, GroupHtdGqaFallbackSampledReference)
             args.seqstart_q_ptr       = q_starts_dev.GetDeviceBuffer();
             args.seqstart_k_ptr       = k_starts_dev.GetDeviceBuffer();
             // Provide per-sequence K lengths so D128 routes to C++ b128x128_o1_qr_tdm_sched_
-            // (which actually owns kSupportsGroupKvHeadSwizzle) rather than b128x128_o2_hc4 ASM.
+            // rather than b128x128_o2_hc4 ASM (both C++ qr_tdm_sched and unclustered hc1 ASM
+            // support kSupportsGroupKvHeadSwizzle; this check targets the C++ path).
             args.seqlen_k_ptr      = k_lengths_dev.GetDeviceBuffer();
             args.batch             = batch;
             args.nhead_q           = kHeadsQ;
@@ -4707,26 +4746,45 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         }
     }
 
-    // F8: Dispatch-level checks through public fmha_fwd() verifying generated dispatch honors
+    // Dispatch-level checks through public fmha_fwd() verifying generated dispatch honors
     // ScopedFmhaFwdTestMaxClusterOverride{2} with GPU output verification:
     //  (1) R=4 masked M128xN128 requires max_cluster >= 4 for hc4 -> falls back to _o2_qr_tdm_asm_.
     //  (2) R=4 no_mask M128xN128 downgrades to cluster_size=2 (hc2) inside _o2_hc4_qr_tdm_asm_
     //      and executes end-to-end on GPU (when physical get_max_cluster_size() >= 2).
-    if(ck_tile::get_max_cluster_size() >= 2)
+    if(ck_tile::get_max_cluster_size() >= 2 &&
+       ck_tile::get_device_name().compare(0, 7, "gfx1250") == 0)
     {
         constexpr int b = 1, hq = 8, hk = 2, sq = 256, sk = 256, d = 128;
         const size_t q_elems = static_cast<size_t>(b) * sq * hq * d;
         const size_t k_elems = static_cast<size_t>(b) * sk * hk * d;
-        std::vector<Data> q_h(q_elems, ck_tile::type_convert<Data>(0.25f));
-        std::vector<Data> k_h(k_elems, ck_tile::type_convert<Data>(0.25f));
-        // Distinct constant value per KV head so exact softmax output for query head h is
-        // 0.25f + 0.25f * (h / 4) for every row, catching both NaNs and cross-KV-head mixups.
+        auto make_nonconst   = [](std::uint64_t seed, float step) -> Data {
+            seed ^= seed >> 33;
+            seed *= 0xff51afd7ed558ccdULL;
+            seed ^= seed >> 33;
+            seed *= 0xc4ceb9fe1a85ec53ULL;
+            seed ^= seed >> 33;
+            const int bucket = static_cast<int>(seed & 31ULL) - 16;
+            return ck_tile::type_convert<Data>(static_cast<float>(bucket) * step);
+        };
+        std::vector<Data> q_h(q_elems);
+        std::vector<Data> k_h(k_elems);
         std::vector<Data> v_h(k_elems);
+        for(int row = 0; row < sq; ++row)
+            for(int h = 0; h < hq; ++h)
+                for(int dim = 0; dim < d; ++dim)
+                    q_h[static_cast<size_t>(row) * hq * d + static_cast<size_t>(h) * d + dim] =
+                        make_nonconst(0x100001ULL + row * 65537ULL + h * 257ULL + dim, 0.125f);
         for(int row = 0; row < sk; ++row)
             for(int kh = 0; kh < hk; ++kh)
                 for(int dim = 0; dim < d; ++dim)
-                    v_h[static_cast<size_t>(row) * hk * d + static_cast<size_t>(kh) * d + dim] =
-                        ck_tile::type_convert<Data>(0.25f + 0.25f * static_cast<float>(kh));
+                {
+                    const size_t idx =
+                        static_cast<size_t>(row) * hk * d + static_cast<size_t>(kh) * d + dim;
+                    k_h[idx] =
+                        make_nonconst(0x200002ULL + row * 65537ULL + kh * 257ULL + dim, 0.125f);
+                    v_h[idx] =
+                        make_nonconst(0x300003ULL + row * 65537ULL + kh * 257ULL + dim, 0.03125f);
+                }
         const Data nan_val = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
         std::vector<Data> o_h(q_elems, nan_val);
 
@@ -4777,21 +4835,50 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         args.batch_stride_v       = sk * args.stride_v;
         args.batch_stride_o       = sq * args.stride_o;
 
-        auto verify_output = [&](const char* label) {
+        const float tol    = std::is_same_v<Data, ck_tile::half_t> ? 3e-3f : 1.5e-2f;
+        auto verify_output = [&](const char* label, bool causal_top_left) {
             o_d.FromDevice(o_h.data());
             for(int row = 0; row < sq; ++row)
             {
+                const int k_hi = causal_top_left ? std::min(sk, row + 1) : sk;
                 for(int h = 0; h < hq; ++h)
                 {
-                    const float expected = 0.25f + 0.25f * static_cast<float>(h / (hq / hk));
+                    const int kh = h / (hq / hk);
+                    std::vector<float> scores(static_cast<size_t>(k_hi));
+                    float max_s = -std::numeric_limits<float>::infinity();
+                    for(int kc = 0; kc < k_hi; ++kc)
+                    {
+                        float acc = 0.0f;
+                        for(int dim = 0; dim < d; ++dim)
+                            acc += ck_tile::type_convert<float>(
+                                       q_h[static_cast<size_t>(row) * hq * d +
+                                           static_cast<size_t>(h) * d + dim]) *
+                                   ck_tile::type_convert<float>(
+                                       k_h[static_cast<size_t>(kc) * hk * d +
+                                           static_cast<size_t>(kh) * d + dim]);
+                        scores[static_cast<size_t>(kc)] = acc * args.scale_s;
+                        max_s = std::max(max_s, scores[static_cast<size_t>(kc)]);
+                    }
+                    std::array<float, d> ref{};
+                    float sum_p = 0.0f;
+                    for(int kc = 0; kc < k_hi; ++kc)
+                    {
+                        const float p = std::exp(scores[static_cast<size_t>(kc)] - max_s);
+                        sum_p += p;
+                        for(int dim = 0; dim < d; ++dim)
+                            ref[static_cast<size_t>(dim)] +=
+                                p * ck_tile::type_convert<float>(
+                                        v_h[static_cast<size_t>(kc) * hk * d +
+                                            static_cast<size_t>(kh) * d + dim]);
+                    }
                     for(int dim = 0; dim < d; ++dim)
                     {
-                        const float got = ck_tile::type_convert<float>(
-                            o_h[static_cast<size_t>(row) * hq * d + static_cast<size_t>(h) * d +
-                                dim]);
+                        const float got =
+                            ck_tile::type_convert<float>(o_h[static_cast<size_t>(row) * hq * d +
+                                                             static_cast<size_t>(h) * d + dim]);
                         ASSERT_TRUE(std::isfinite(got))
                             << label << " row=" << row << " h=" << h << " d=" << dim;
-                        ASSERT_NEAR(got, expected, 1e-2f)
+                        ASSERT_NEAR(got, ref[static_cast<size_t>(dim)] / sum_p, tol)
                             << label << " row=" << row << " h=" << h << " d=" << dim;
                     }
                 }
@@ -4806,33 +4893,33 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, MaxClusterDowngradeR4R8MakeKargsAndIsSupportedAr
         std::fill(o_h.begin(), o_h.end(), nan_val);
         o_d.ToDevice(o_h.data());
         selected_kernel.clear();
-        traits.mask_type       = mask_enum::mask_top_left;
-        args.mask_type         = static_cast<int>(mask_enum::mask_top_left);
-        args.window_size_left  = -1;
-        args.window_size_right = 0;
+        traits.mask_type           = mask_enum::mask_top_left;
+        args.mask_type             = static_cast<int>(mask_enum::mask_top_left);
+        args.window_size_left      = -1;
+        args.window_size_right     = 0;
         const float elapsed_masked = fmha_fwd(traits, args, sc);
         ASSERT_GE(elapsed_masked, 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("_o2_qr_tdm_asm_"), std::string::npos) << selected_kernel;
         EXPECT_EQ(selected_kernel.find("_hc4_"), std::string::npos) << selected_kernel;
-        verify_output("MaxCluster2MaskedFallbackHc1");
+        verify_output("MaxCluster2MaskedFallbackHc1", true);
 
         // (2) Unmasked R=4 -> _o2_hc4_qr_tdm_asm_ downgraded to cluster_size=2 (hc2) on GPU.
         std::fill(o_h.begin(), o_h.end(), nan_val);
         o_d.ToDevice(o_h.data());
         selected_kernel.clear();
-        traits.mask_type       = mask_enum::no_mask;
-        args.mask_type         = static_cast<int>(mask_enum::no_mask);
-        args.window_size_left  = -1;
-        args.window_size_right = -1;
+        traits.mask_type        = mask_enum::no_mask;
+        args.mask_type          = static_cast<int>(mask_enum::no_mask);
+        args.window_size_left   = -1;
+        args.window_size_right  = -1;
         const float elapsed_hc2 = fmha_fwd(traits, args, sc);
         ASSERT_GE(elapsed_hc2, 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         EXPECT_NE(selected_kernel.find("_o2_hc4_qr_tdm_asm_"), std::string::npos)
             << selected_kernel;
-        verify_output("MaxCluster2NoMaskDowngradeHc2");
+        verify_output("MaxCluster2NoMaskDowngradeHc2", false);
     }
 }
 

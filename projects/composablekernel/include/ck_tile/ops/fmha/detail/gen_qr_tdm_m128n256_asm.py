@@ -16,7 +16,7 @@ Architecture summary:
          * `W0..W7`: `2` `ds_load` + `exp` + light VALU (`cvt`/`max3`), interleaved
            in `wmma -> ds0 -> va0 -> exp0 -> ds1 -> ...` order.
          * `W8..W15`: `0` `ds_load` + heavy `v_pk_*` (`fma`/`add`/`mul`) + `exp`.
-     - Bank usage: B0=236, B1=244, B2=220, B3=244 (total 944/1024, v0..15 free).
+     - Bank usage: B0=240, B1=230, B2=240, B3=230 (total 940/1024, v0..15 free; asserted below).
   2. Non-Steady Edge Bloat Elimination:
      - `S_STEADY_LIM = S_NUM_TILES - 1` on aligned Dense & Causal (guarded per-wave
        `S_MY_TDM_LIM`, fast `.L_steady_exit_final`, and dedicated `.L_sub_cold_pv_nosoft`).
@@ -25,15 +25,22 @@ Architecture summary:
        which was measured to regress latency).
      - Scalar `S_K_TILE_LO/HI` tracking (no vector column increment in steady loop).
   3. WSM=2 Hazard Audit Scope:
-     - Unlike `gen_qr_tdm_m128n128_asm.py`, this generator does not currently run a machine
-       CFG WSM=2 hazard audit (`_audit_wsm2_hazards`); WSM=2 spacing is maintained by
-       construction in the fixed schedule tables and validated on GPU.
+     - Runs the shared full-CFG fixpoint WSM=2 hazard audit (`_audit_wsm2_hazards` from
+       `gen_qr_tdm_m128n128_asm.py`) unconditionally at generation time across all WSM=2
+       regions (tracking mode-0 producers, concurrent-issue lower bound, wait granularity,
+       and RAW/RAW_ACC/WAR/WAW hazards).
 """
 
+from __future__ import annotations
 import argparse
 import re
 import sys
 from pathlib import Path
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+from gen_qr_tdm_m128n128_asm import _audit_wsm2_hazards, format_wsm2_hazard_contract
 
 # ---------------------------------------------------------------------------
 # Physical LDS layout (bytes) -- unchanged from CK-Tile padded ring
@@ -73,19 +80,44 @@ BR_RIGHT_MASK_OFF = 172
 BR_SCALE_LOG2E    = 176
 BR_SMEM_BASE      = 180
 BR_CSYNC_MASK     = 184
-BR_SEQLEN_Q       = 188
+# Bytes 188..191: reserved padding so BR_Q_G0 is 16-byte aligned at 192.
 BR_Q_G0           = 192
 BR_Q_G1           = 208
 BR_ML_OUT         = 256
 BR_PASS1_OFFSET   = 1280
 BR_P0_O_TDM       = 1536
 BR_DQ_META          = 1600
+BR_DQ_META_LSE_LO   = 0
+BR_DQ_META_LSE_HI   = 4
+BR_DQ_META_VALID_Q  = 8
+BR_DQ_META_SCALE_NAT = 12
+BR_DQ_META_HAS_PASS1 = 16
 BR_P1_O_TDM         = 1664
 BR_STEADY_RESTORE_K = 1728  # 48 B scratch inside 2 KiB LDS_BRIDGE (free in Pass 0 & Pass 1)
 BR_STEADY_RESTORE_V = 1792  # 48 B scratch inside 2 KiB LDS_BRIDGE (free in Pass 0 & Pass 1)
 assert BR_P1_O_TDM + 48 <= BR_STEADY_RESTORE_K
 assert BR_STEADY_RESTORE_K + 48 <= BR_STEADY_RESTORE_V
 assert BR_STEADY_RESTORE_V + 48 <= (LDS_Q - LDS_BRIDGE)
+
+_BR_LOAD_BLOCKS = (
+    BR_K_G0,
+    BR_K_G1,
+    BR_K_G1 + 16,
+    BR_V_G0,
+    BR_V_G1,
+    BR_V_G1 + 16,
+    BR_K_STEP_LO & ~15,
+    BR_K_START & ~15,
+    BR_SEQLEN_K & ~15,
+    BR_SCALE_LOG2E & ~15,
+)
+
+def _br_vslot(br_base: int, byte_off: int) -> int:
+    """Map a bridge byte offset to the loaded VGPR slot in br_base + [0..39]."""
+    assert (byte_off & 3) == 0
+    blk = byte_off & ~15
+    assert blk in _BR_LOAD_BLOCKS, f"Bridge offset {byte_off} not covered by _BR_LOAD_BLOCKS"
+    return br_base + _BR_LOAD_BLOCKS.index(blk) * 4 + ((byte_off & 15) >> 2)
 
 # ---------------------------------------------------------------------------
 # Co-Located 4-Quadrant VGPR Allocation v3.5 (Banks 0..3, physical 0..1023)
@@ -206,9 +238,7 @@ V_TMP5     = 253
 V_LANE     = 254
 V_WAVE_ID  = 255
 
-# Bank 2 state & cold mask bounds (local 0..15, physical 512..527)
-V_Q_ROW0   = 512 + 0
-V_Q_ROW1   = 512 + 1
+# Bank 2 state & cold mask bounds (local 2..11, physical 514..523)
 V_K_LO0    = 512 + 2
 V_K_LO1    = 512 + 3
 V_K_HI0    = 512 + 4
@@ -253,11 +283,14 @@ def _verify_vgpr_layout() -> None:
         (V_TMP0, "T0"), (V_TMP1, "T1"), (V_TMP2, "T2"), (V_TMP3, "T3"),
         (V_LANE, "LANE"), (V_WAVE_ID, "WID"), (V_HALF_BIT, "HBIT"),
         (V_TMP4, "T4"), (V_TMP5, "T5"),
-        (V_Q_ROW0, "QR0"), (V_Q_ROW1, "QR1"),
         (V_K_LO0, "KLO0"), (V_K_LO1, "KLO1"), (V_K_HI0, "KHI0"), (V_K_HI1, "KHI1"),
         (V_B2_TMP0, "B2_TMP0"), (V_B2_TMP1, "B2_TMP1"), (V_B2_TMP2, "B2_TMP2"),
     ]:
         claim(r, 1, nm)
+    per_bank = [sum(1 for r in used if (r >> 8) == b) for b in range(4)]
+    assert per_bank == [240, 230, 240, 230] and len(used) == 940, (
+        f"Unexpected VGPR layout counts: per_bank={per_bank}, total={len(used)}"
+    )
 
 _verify_vgpr_layout()
 
@@ -642,7 +675,11 @@ def emit_restore_4wave_steady_tdm(e: AsmEmitter, lbl: str) -> None:
 
 
 def emit_cluster_sync_signal(e: AsmEmitter, lbl: str) -> None:
-    """Split cluster sync signal (compiled only when HasClusterSync; S_CSYNC_MASK is 0 or 1)."""
+    """Split cluster sync signal (compiled only when HasClusterSync).
+
+    Emitted at tile 0 and in steady u0 (even S_TILE_IDX), so S_CSYNC_MASK=0 or 1 both sync
+    every 2 N=256 tiles (pass 1u for cadence 2, or 3u for cadence 4).
+    """
     e.raw("// @CSYNC_BEGIN")
     e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_NOT_WAVE0}")
@@ -652,7 +689,7 @@ def emit_cluster_sync_signal(e: AsmEmitter, lbl: str) -> None:
     e.raw("// @CSYNC_END")
 
 def emit_cluster_sync_wait(e: AsmEmitter, lbl: str) -> None:
-    """Split cluster sync wait (compiled only when HasClusterSync; S_CSYNC_MASK is 0 or 1)."""
+    """Split cluster sync wait matching emit_cluster_sync_signal (compiled only when HasClusterSync)."""
     e.raw("// @CSYNC_BEGIN")
     e.raw(f"s_and_b32 s{S_TMP0}, s{S_TILE_IDX}, s{S_CSYNC_MASK}")
     e.raw(f"s_cbranch_scc1 {lbl}_skip")
@@ -780,7 +817,7 @@ def emit_rowsum_finalize_cold(e: AsmEmitter) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Compact Branchless Unsigned-Range Exact Mask + RowMax (~3.8 KB, 0 branches!)
+# Compact 4-Way Bank-Shared Wave-Uniform Exact Mask + WSM=2 RowMax (~1.5 KB)
 # ---------------------------------------------------------------------------
 
 def emit_apply_mask_and_rowmax(e: AsmEmitter, causal_v7: bool = False) -> None:
@@ -988,8 +1025,7 @@ def emit_apply_mask_and_rowmax(e: AsmEmitter, causal_v7: bool = False) -> None:
     for b in range(3):
         e.raw(f"s_cmp_eq_u32 s{s_b}, {b}")
         e.raw(f"s_cbranch_scc1 .L_msk_b{b}")
-    e.raw(f"s_cmp_eq_u32 s{s_b}, 3")
-    e.raw("s_cbranch_scc1 .L_msk_b3")
+    e.raw("s_branch .L_msk_b3")
     e.label(".L_sub_rowmax_all")
     # Unmasked tail RowMax: .L_sub_cold_qk already overlapped RowMax(g=0..6) inside its 128 WMMAs,
     # so only g=7 (n=14..15 for m=0,1 in Banks 1 & 3) remains! (Preserves S_SUB_STAGE & S_MASK_RET.)
@@ -1595,7 +1631,7 @@ def emit_pv_with_softmax_cold_dyn(
 
         assert bank_g_seen == [32, 32, 32, 32]
         # Drain final g=3 (pk=3 for h=0, pk=7 for h=1): ZERO EXPs left!
-        # Bank order (3, 0, 1, 2) guarantees >=48 VALUs before touching Bank 2's slot-127 EXPs!
+        # Bank order (3, 0, 1, 2) guarantees >=36 VALUs (3 banks * 12) before touching Bank 2's slot-127 EXPs!
         for b in (3, 0, 1, 2):
             e.set_msb_quad(b)
             sm, sh = b // 2, b & 1
@@ -2267,9 +2303,9 @@ def _emit_v3_slot_ops(
                 _emit_one(ex_l[1]); ei = 2
                 raw_l = [o for o in raw_l if o not in raw_used]
             elif steady_v7 and len(ex_l) == 1:
-                # Proven gfx1250 pairing law (micro_issue2.hip):
-                #   D-V-V-E   = 10.871 vs D-V-E-V   = 11.216 (-0.345 cyc/slot!)
-                #   D-V-V-V-E = 11.246 vs D-V-E-V-V = 11.372 (-0.126 cyc/slot!)
+                # Empirically measured gfx1250 VALU/EXP issue pairing preference:
+                #   D-V-V-E   = 10.871 vs D-V-E-V   = 11.216 (-0.345 cyc/slot)
+                #   D-V-V-V-E = 11.246 vs D-V-E-V-V = 11.372 (-0.126 cyc/slot)
                 # Emit ds -> [va0..va_{n-2}] -> [salu] -> va_{n-1} -> exp0 so exp0 is ALWAYS paired at end!
                 while di < len(ds_l): _emit_one(ds_l[di]); di += 1
                 if len(va_l) >= 2:
@@ -2477,9 +2513,10 @@ class StrictSlotPlanner:
             pen += 20
         return pen
 
-    def add_mul_movable(self, slot: int, b: int, op: tuple) -> None:
+    def add_mul_movable(self, slot: int, b: int, op: tuple, min_slot: int = 128) -> None:
+        assert slot >= min_slot, f"O_rescale placed at slot {slot} < min_slot {min_slot}"
         self.add_fixed(slot, op)
-        self.mul_recs.append({"b": b, "lo": 128, "hi": 255, "slot": slot, "op": op})
+        self.mul_recs.append({"b": b, "lo": min_slot, "slot": slot, "op": op})
 
     def repair_schedule(self) -> None:
         """Deterministic constraint-preserving local search guaranteeing
@@ -2557,7 +2594,7 @@ class StrictSlotPlanner:
                 src_bad = src in bad_set
                 best_gain, best_dst = 0, -1
                 for dst in by_bank_slots[mrec["b"]]:
-                    if dst < 128 or dst == src or (not src_bad and dst not in bad_set):
+                    if dst < mrec["lo"] or dst == src or (not src_bad and dst not in bad_set):
                         continue
                     before = self._slot_penalty(src) + self._slot_penalty(dst)
                     _move_mul(mrec, dst)
@@ -2649,7 +2686,7 @@ class StrictSlotPlanner:
                     continue
                 best_gain, best_dst = 0, -1
                 for dst in by_bank_slots[mrec["b"]]:
-                    if dst < 128 or dst == src or self.tot_valu(dst) >= 4:
+                    if dst < mrec["lo"] or dst == src or self.tot_valu(dst) >= 4:
                         continue
                     before = self._slot_penalty(src) + self._slot_penalty(dst)
                     _move_mul(mrec, dst)
@@ -2701,7 +2738,7 @@ class StrictSlotPlanner:
                                 _move_sm(obj2, k2, dst)
                                 _move_sm(rec, k, src)
                             else:
-                                if src < 128:
+                                if src < obj2["lo"]:
                                     continue
                                 before = p_src + self._slot_penalty(dst)
                                 _move_sm(rec, k, dst)
@@ -2732,6 +2769,9 @@ class StrictSlotPlanner:
             assert max(w_add, w_cvt) <= rec["s_over"] - 4
             assert max(w_add, w_cvt) <= rec["hard_hi"]
             assert _lsum_ok(rec, w_add), f"lsum gap violated at {w_add}"
+        # Re-verify EVERY O_rescale WMMA->VALU spacing invariant after repair!
+        for mrec in self.mul_recs:
+            assert mrec["slot"] >= mrec["lo"], f"O_rescale WMMA->VALU gap violated: {mrec['slot']} < {mrec['lo']}"
 
     def add_fixed(self, slot: int, op: tuple) -> None:
         assert 0 <= slot < self.n, f"Slot {slot} out of range"
@@ -2962,23 +3002,6 @@ class StrictSlotPlanner:
             assert max(w_add, w_cvt) <= s_overwrite_slot - 4, "S WAR violation"
             last_used = max(last_used, w_add, w_cvt)
         return last_used
-
-    def schedule_rowmax_tile(self, m: int, n: int, first: bool, w_a: int, w_b: int, strict_bank: bool = True, low_tmps_only: bool = False) -> None:
-        assert w_b >= w_a + 1
-        h = n // 8
-        b = m * 2 + h
-        s = V_S(m, n)
-        rm = V_RM_B(b)
-        t0, t1 = (V_RTMP(b, 0), V_RTMP(b, 1)) if (low_tmps_only or ((n & 1) == 0)) else (V_RTMP(b, 3), V_RTMP(b, 4))
-        add_fn = self.add_fixed if strict_bank else self.add_raw
-        add_fn(w_a, (b, "lval", "max3", (t0, s + 0, s + 1, s + 2)))
-        add_fn(w_a, (b, "lval", "max3", (t1, s + 3, s + 4, s + 5)))
-        if first:
-            add_fn(w_a, (b, "lval", "max2", (rm, s + 6, s + 7)))
-            add_fn(w_b, (b, "lval", "max3", (rm, rm, t0, t1)))
-        else:
-            add_fn(w_a, (b, "lval", "max3", (rm, s + 6, s + 7, rm)))
-            add_fn(w_b, (b, "lval", "max3", (rm, rm, t0, t1)))
 
     def schedule_rowmax_pair(self, m: int, n0: int, first_h: bool, w0: int | tuple[int, int, int, int], strict_bank: bool = True) -> None:
         """Interleave pn0 (w0, w0+2) & pn1 (w0+1, w0+3) using disjoint temps t0..t4 -> 0 tight RAW/WAW!"""
@@ -3485,8 +3508,12 @@ def _plan_steady_u_step(
     for b in range(4):
         rm_m, rm_h = b // 2, b & 1
         rsc = V_RSC_B(b)
-        b_qk = [s for s in range(128, 256) if owner[s] == b]
         for d_loc in range(4):
+            # Last PV WMMA writing O(rm_m, rm_h*4 + d_loc) is in st=7 at slot:
+            #   112 + rm_h*8 + rm_m*4 + d_loc; require >= 4 WMMA slots (>= 32c > 24c RAW:WMMA->VALU).
+            last_pv_slot = 7 * 16 + rm_h * 8 + rm_m * 4 + d_loc
+            min_slot = max(128, last_pv_slot + 4)
+            b_qk = [s for s in range(min_slot, 256) if owner[s] == b]
             base = V_O(rm_m, rm_h * 4 + d_loc)
             for p in range(0, 8, 2):
                 w = min(
@@ -3502,19 +3529,17 @@ def _plan_steady_u_step(
                         -s,
                     ),
                 )
-                pl.add_mul_movable(w, b, (b, "hval", "mul", (base + p, rsc)))
+                pl.add_mul_movable(w, b, (b, "hval", "mul", (base + p, rsc)), min_slot=min_slot)
 
     pl.repair_schedule()
 
-    # Audit planner caps
+    # Audit planner caps for BOTH u0 and u1 (fail closed if any slot overflows).
     over4 = [(s, pl.tot_valu(s), pl.exp_cnt[s], pl.ds_cnt[s]) for s in range(256) if pl.tot_valu(s) > 4]
     ds_eq4 = [s for s in range(256) if pl.ds_cnt[s] > 0 and pl.tot_valu(s) == 4]
     exp_gt1 = [(s, pl.exp_cnt[s], pl.tot_valu(s), pl.ds_cnt[s]) for s in range(256) if pl.exp_cnt[s] > 1]
     exp_gt2 = [(s, pl.exp_cnt[s], pl.tot_valu(s)) for s in range(256) if pl.exp_cnt[s] > 2]
-    if over4:
-        print(f"WARNING ({lbl}): {len(over4)} slots > 4 VALU: {over4[:10]}")
-    if exp_gt2:
-        print(f"WARNING ({lbl}): {len(exp_gt2)} slots > 2 EXP: {exp_gt2[:10]}")
+    assert not over4, f"Planner ({lbl}): {len(over4)} slots exceeded 4 VALU: {over4[:10]}"
+    assert not exp_gt2, f"Planner ({lbl}): {len(exp_gt2)} slots exceeded 2 EXP: {exp_gt2[:10]}"
     print(f"  Planner ({lbl}): over4={len(over4)}, ds_eq4={len(ds_eq4)}/128, exp_gt1={len(exp_gt1)}")
     return pl
 
@@ -3537,7 +3562,8 @@ def emit_steady_u_step(
     Unified 256-WMMA v3.9 Continuous 1-DS/slot Ring Steady Unroll Step (PV[0..127] + QK[128..255]):
       - EXACT 1 DS/slot across ALL 256/256 slots (0 2-DS bursts, 0 empty DS slots, 0 s_wait_dscnt 0x0)!
       - EXACT 64/64/64/64 bank symmetry: even st = [3]*8+[0]*8, odd st = [1]*8+[2]*8!
-      - ZERO QK barrier (v_next_stage already barriered at PV st=5/6); 16-WMMA & 24/32-WMMA PV barriers!
+      - Split WG barrier signaled at PV st=7 and waited at QK st=1 i=0 (plus optional cluster sync
+        wait in u0); PV st=5/6 drains tensorcnt and synchronizes v_next_stage.
       - ALL WMMA->v_max3 RAW distances >= 8 WMMAs (0 WMMA latency stalls)!
       - Balanced PV+QK Softmax/EXP spread (over4=0, exp->exp=0)!
     """
@@ -3584,7 +3610,7 @@ def emit_steady_u_step(
             e.wmma(V_O(m, d), V_VBUF(cur_buf, d), V_P(m, pk), V_O(m, d))
             _emit_v3_slot_ops(e, pl.ops[st * 16 + i], steady_v7=steady_v7, fix_2exp=fix_2exp, early_1exp=early_1exp)
 
-    # --- Emit QK (slots 128..255): Continuous 1-DS/slot ring, ZERO QK barrier, ZERO s_wait_dscnt 0x0! ---
+    # --- Emit QK (slots 128..255): Continuous 1-DS/slot ring, split barrier wait at st=1 i=0, ZERO s_wait_dscnt 0x0! ---
     if is_u0:
         # Direct entry from t=0 fast-path bridge (zero instructions added to steady u0!).
         e.label(".L_steady_u0_qk")
@@ -3621,7 +3647,7 @@ def emit_steady_exit_drain_common(
     """
     Unified dynamic-stage steady exit drain (Input: S_SUB_STAGE = curr_stage = S_TILE_IDX & 1):
       - Fast path (S_TILE_IDX == S_NUM_TILES - 1; 100% aligned Dense & aligned Causal):
-        skips emit_restore_4wave_steady_tdm, .L_ex_barA, and .L_masked_loop entirely!
+        skips emit_restore_4wave_steady_tdm and .L_masked_loop entirely!
         Finishes S(N-1) RowMax/Mask -> SoftmaxState -> PV(N-2)+Soft(N-1) -> waits Wave 2/3 V(N-1) -> .L_sub_cold_pv_nosoft!
       - Fallback path (unaligned Sk or SWA with >=2 right-masked tiles): restores uniform 4-wave
         descriptors, finishes PV(t-1)+Soft(t), issues V(t+1), and enters right-masked loop.
@@ -3709,19 +3735,26 @@ def emit_steady_exit_drain_common(
 # ---------------------------------------------------------------------------
 
 def build_mainloop_asm(
-    wait_mode: str = "w16",
-    ring_mode: str = "2ds",
+    wait_mode: str = "w32",
+    ring_mode: str = "1ds",
     steady_v7: bool = False,
-    cold_v7: bool = False,
-    causal_v7: bool = False,
+    cold_v7: bool = True,
+    causal_v7: bool = True,
     icache_mode: str = "none",
-    preu0_v7: bool = False,
+    preu0_v7: bool = True,
     fix_2exp: bool = False,
     early_1exp: bool = False,
-    fast_exit: bool = False,
+    fast_exit: bool = True,
     dscnt16: bool = False,
-    fast_inline: bool = False,
+    fast_inline: bool = True,
 ) -> str:
+    if fast_inline and not cold_v7:
+        raise ValueError(
+            "Invalid option combination: --fast-inline requires --cold-v7 "
+            "(shared .L_sub_zero_lsum / .L_sub_rowsum_finalize return to _0 only under fast_inline)"
+        )
+    if icache_mode not in ("none", "wm24_w0", "wm24_all"):
+        raise ValueError(f"Unsupported icache_mode: {icache_mode!r}")
     e = AsmEmitter()
     pl_u0 = _plan_steady_u_step(v_stage=1, k_stage=1, lbl=".L_st_u0", is_u0=True, ring_mode=ring_mode, steady_v7=steady_v7)
     # CK compiles qr_tdm_asm TUs with -amdgpu-expert-scheduling-mode (WSM=2 at kernel entry).
@@ -3745,15 +3778,10 @@ def build_mainloop_asm(
     e.raw(f"s_cselect_b32 s{S_IS_WAVE0}, 1, 0")
     if icache_mode == "wm24_all":
         e.raw("s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 24, 1), 1")
-    elif icache_mode in ("wm24_w0", "pf_w0"):
+    elif icache_mode == "wm24_w0":
         e.raw(f"s_cmp_eq_u32 s{S_IS_WAVE0}, 0")
         e.raw("s_cbranch_scc1 .L_ic_entry_skip")
         e.raw("s_setreg_imm32_b32 hwreg(HW_REG_WAVE_MODE, 24, 1), 1")
-        if icache_mode == "pf_w0":
-            e.raw("s_mov_b32 m0, 0")
-            e.raw(f"s_get_pc_i64 s[{S_K_G0}:{S_K_G0 + 1}]")
-            for off in range(0, 0xC000, 0x1000):
-                e.raw(f"s_prefetch_inst s[{S_K_G0}:{S_K_G0 + 1}], 0x{off:x}, m0, 31")
         e.label(".L_ic_entry_skip")
 
     # Outer 2-pass Q-tile loop (tg_div=2): Pass 0 reads bridge at LDS_BRIDGE (+0);
@@ -3764,34 +3792,30 @@ def build_mainloop_asm(
 
     e.raw(f"v_mov_b32 v{V_TMP0}, s{S_BR_ADDR}")
     br_buf = V_S(0, 0)
-    e.ds_load_b128(br_buf + 0,  V_TMP0, BR_K_G0)
-    e.ds_load_b128(br_buf + 4,  V_TMP0, BR_K_G1)
-    e.ds_load_b128(br_buf + 8,  V_TMP0, BR_K_G1 + 16)
-    e.ds_load_b128(br_buf + 12, V_TMP0, BR_V_G0)
-    e.ds_load_b128(br_buf + 16, V_TMP0, BR_V_G1)
-    e.ds_load_b128(br_buf + 20, V_TMP0, BR_V_G1 + 16)
-    e.ds_load_b128(br_buf + 24, V_TMP0, 128)
-    e.ds_load_b128(br_buf + 28, V_TMP0, 144)
-    e.ds_load_b128(br_buf + 32, V_TMP0, 160)
-    e.ds_load_b128(br_buf + 36, V_TMP0, 176)
+    for idx, off in enumerate(_BR_LOAD_BLOCKS):
+        e.ds_load_b128(br_buf + idx * 4, V_TMP0, off)
     e.raw("s_wait_dscnt 0x0")
 
+    k_g0_v = _br_vslot(br_buf, BR_K_G0)
+    k_g1_v = _br_vslot(br_buf, BR_K_G1)
+    v_g0_v = _br_vslot(br_buf, BR_V_G0)
+    v_g1_v = _br_vslot(br_buf, BR_V_G1)
     for i in range(4):
-        e.raw(f"v_readfirstlane_b32 s{S_K_G0 + i}, v{br_buf + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + i}, v{br_buf + 4 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + 4 + i}, v{br_buf + 8 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G0 + i}, v{br_buf + 12 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + i}, v{br_buf + 16 + i}")
-        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + 4 + i}, v{br_buf + 20 + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G0 + i}, v{k_g0_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + i}, v{k_g1_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_K_G1 + 4 + i}, v{k_g1_v + 4 + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G0 + i}, v{v_g0_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + i}, v{v_g1_v + i}")
+        e.raw(f"v_readfirstlane_b32 s{S_V_G1 + 4 + i}, v{v_g1_v + 4 + i}")
 
-    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_LO}, v{br_buf + 24}")
-    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_HI}, v{br_buf + 25}")
-    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_LO}, v{br_buf + 26}")
-    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_HI}, v{br_buf + 27}")
+    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_LO}, v{_br_vslot(br_buf, BR_K_STEP_LO)}")
+    e.raw(f"v_readfirstlane_b32 s{S_K_STEP_HI}, v{_br_vslot(br_buf, BR_K_STEP_HI)}")
+    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_LO}, v{_br_vslot(br_buf, BR_V_STEP_LO)}")
+    e.raw(f"v_readfirstlane_b32 s{S_V_STEP_HI}, v{_br_vslot(br_buf, BR_V_STEP_HI)}")
 
-    e.raw(f"v_readfirstlane_b32 s{S_TMP0}, v{br_buf + 28}")       # k_start
-    e.raw(f"v_readfirstlane_b32 s{S_SEQLEN_K}, v{br_buf + 32}")
-    e.raw(f"v_readfirstlane_b32 s{S_SMEM_BASE}, v{br_buf + 37}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP0}, v{_br_vslot(br_buf, BR_K_START)}")       # k_start
+    e.raw(f"v_readfirstlane_b32 s{S_SEQLEN_K}, v{_br_vslot(br_buf, BR_SEQLEN_K)}")
+    e.raw(f"v_readfirstlane_b32 s{S_SMEM_BASE}, v{_br_vslot(br_buf, BR_SMEM_BASE)}")
     e.raw(f"s_sub_co_i32 s{S_K_REM}, s{S_SEQLEN_K}, s{S_TMP0}")
     e.raw(f"s_mov_b32 s{S_V_REM}, s{S_K_REM}")
     e.raw(f"s_lshr_b32 s{S_MY_STEP2_LO}, s{S_K_REM}, 8")          # full_256_tiles (before K0/V0 advance!)
@@ -3835,18 +3859,18 @@ def build_mainloop_asm(
         e.raw(f"s_sub_co_i32 s{S_V_REM}, s{S_V_REM}, 128")
     e.label(".L_prime_kv0_done")
 
-    e.raw(f"v_readfirstlane_b32 s{S_NUM_TILES}, v{br_buf + 29}")  # num_tiles
-    e.raw(f"v_readfirstlane_b32 s{S_NUM_LEFT}, v{br_buf + 30}")   # num_left
-    e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{br_buf + 31}")       # num_steady
+    e.raw(f"v_readfirstlane_b32 s{S_NUM_TILES}, v{_br_vslot(br_buf, BR_NUM_TILES)}")
+    e.raw(f"v_readfirstlane_b32 s{S_NUM_LEFT}, v{_br_vslot(br_buf, BR_NUM_LEFT_MASK)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{_br_vslot(br_buf, BR_NUM_STEADY)}")
     e.raw(f"s_add_co_i32 s{S_STEADY_END}, s{S_NUM_LEFT}, s{S_TMP1}")
 
-    e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{br_buf + 33}")       # q_origin
-    e.raw(f"v_readfirstlane_b32 s{S_TMP2}, v{br_buf + 34}")       # left_mask_off
-    e.raw(f"v_readfirstlane_b32 s{S_TMP3}, v{br_buf + 35}")       # right_mask_off
+    e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{_br_vslot(br_buf, BR_Q_ORIGIN)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP2}, v{_br_vslot(br_buf, BR_LEFT_MASK_OFF)}")
+    e.raw(f"v_readfirstlane_b32 s{S_TMP3}, v{_br_vslot(br_buf, BR_RIGHT_MASK_OFF)}")
 
-    e.raw(f"v_readfirstlane_b32 s{S_SCALE}, v{br_buf + 36}")
+    e.raw(f"v_readfirstlane_b32 s{S_SCALE}, v{_br_vslot(br_buf, BR_SCALE_LOG2E)}")
     e.raw(f"s_mov_b32 s{S_SCALE_HI}, s{S_SCALE}")
-    e.raw(f"v_readfirstlane_b32 s{S_CSYNC_MASK}, v{br_buf + 38}")
+    e.raw(f"v_readfirstlane_b32 s{S_CSYNC_MASK}, v{_br_vslot(br_buf, BR_CSYNC_MASK)}")
     e.raw(f"s_xor_b32 s{S_NEG_SCALE}, s{S_SCALE}, 0x80000000")
 
     # Default fallback S_STEADY_LIM = min(S_STEADY_END - 1, min(S_NUM_TILES, full_256_tiles) - 2).
@@ -3870,8 +3894,6 @@ def build_mainloop_asm(
     e.raw(f"v_add_nc_u32 v{V_TMP2}, v{V_TMP2}, v{V_TMP0}")     # wave*32 + row
     e.raw(f"v_add_nc_u32 v{V_TMP3}, s{S_TMP1}, v{V_TMP2}")     # q_row_0
     e.raw(f"v_add_nc_u32 v{V_TMP4}, 16, v{V_TMP3}")            # q_row_1
-    e.v_mov_v(V_Q_ROW0, V_TMP3)
-    e.v_mov_v(V_Q_ROW1, V_TMP4)
 
     e.set_msb_quad(0)
     e.raw(f"v_add_nc_u32 v{V_TMP5}, s{S_TMP2}, v{V_TMP3}")
@@ -4122,7 +4144,7 @@ def build_mainloop_asm(
         e.raw("s_branch .L_sub_setup_4w")
         e.label(".L_fbr_4w_ret")
     # Signal WG barrier (-1) and split cluster barrier (-3 on Wave 0 for hc4; skipped for hc1)
-    # matched by .L_steady_u0_qk st=1 i=0 (slot 144), 16 WMMAs before slot 152 overwrites LDS_K[0..1]!
+    # matched by .L_steady_u0_qk st=1 i=0 (slot 144), 8 WMMAs before slot 152 overwrites LDS_K[0..1]!
     emit_cluster_sync_signal(e, ".L_fbr_csig")
     e.raw("s_barrier_signal -1")
     # Issue the exact 24 prime ds_load_b128 expected by .L_steady_u0_qk (K(1, g=4) + K(1, g=0).H0).
@@ -4201,8 +4223,15 @@ def build_mainloop_asm(
     e.raw(f"s_cmp_eq_u32 s{S_BR_ADDR}, s{S_TMP0}")
     e.raw("s_cbranch_scc0 .L_epi_p0_done")
     e.raw(f"v_mov_b32 v{V_TMP0}, s{S_TMP0}")
-    e.ds_load_b128(36, V_TMP0, BR_DQ_META)
-    e.raw(f"ds_load_b64 v[40:41], v{V_TMP0} offset:{BR_DQ_META + 16}")
+    assert (
+        BR_DQ_META_LSE_LO == 0
+        and BR_DQ_META_LSE_HI == 4
+        and BR_DQ_META_VALID_Q == 8
+        and BR_DQ_META_SCALE_NAT == 12
+        and BR_DQ_META_HAS_PASS1 == 16
+    )
+    e.ds_load_b128(36, V_TMP0, BR_DQ_META + BR_DQ_META_LSE_LO)
+    e.raw(f"ds_load_b32 v40, v{V_TMP0} offset:{BR_DQ_META + BR_DQ_META_HAS_PASS1}")
     e.raw("s_wait_dscnt 0x0")
     e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v40")  # has_pass1
     e.raw(f"s_cmp_eq_u32 s{S_TMP1}, 0")
@@ -4317,6 +4346,7 @@ def build_mainloop_asm(
             pt = V_P(m, 4 + d_loc)
             for j in range(4):
                 e.v_cvt_pk_bf16(pt + j, ob + 2 * j, ob + 2 * j + 1)
+    e.raw("s_wait_alu depctr_va_vdst(0)")
     for b in (1, 3):
         e.set_msb_quad(b)
         m = b // 2
@@ -4339,7 +4369,7 @@ def build_mainloop_asm(
     #     then exits to C++ Epilogue (LSE + cluster_barrier_wait + s_wait_tensorcnt<0>).
     #   - Pass 0 (S_LOOP_END != 0): Wave 2 fires non-blocking O0 from LDS_V[2] (BR_P0_O_TDM = 1536)
     #     so Wave 0/1 never stall on O0 at Pass 1 .L_pro_wt_qk0_done; drained by 4-wave wait in
-    #     .L_fbr_wt / .L_p1_v1_wt / .L_epilogue_stage0 before V1(1) writes LDS_V[2].
+    #     .L_t0_soft / .L_epilogue_stage0 before Pass 1 V1(1) writes LDS_V[2].
     e.set_msb_quad(0)
     e.raw(f"s_add_co_u32 s{S_TMP0}, s{S_SMEM_BASE}, {LDS_BRIDGE}")
     e.raw(f"v_readfirstlane_b32 s{S_TMP1}, v{V_WAVE_ID}")
@@ -4360,13 +4390,22 @@ def build_mainloop_asm(
         e.raw(f"v_readfirstlane_b32 s{S_V_G0 + i}, v{44 + i}")
         e.raw(f"v_readfirstlane_b32 s{S_V_G1 + i}, v{48 + i}")
         e.raw(f"v_readfirstlane_b32 s{S_V_G1 + 4 + i}, v{52 + i}")
+    # Flush queued LDSI stores from all waves in the WG before TXA tensor_store_from_lds (arch.hpp lds_flush).
+    e.raw(f"v_mov_b32 v44, s{S_SMEM_BASE}")
+    e.raw("v_mov_b32 v45, 0")
+    e.raw("s_wait_alu depctr_va_vdst(0)")
+    e.raw(f"s_mov_b32 s{S_TMP3}, exec_lo")
+    e.raw("s_mov_b32 exec_lo, 0x3f")
+    e.raw("ds_or_b32 v44, v45")
+    e.raw(f"s_mov_b32 exec_lo, s{S_TMP3}")
+    e.raw("s_wait_dscnt 0x0")
     e.raw(f"tensor_store_from_lds s[{S_V_G0}:{S_V_G0+3}], s[{S_V_G1}:{S_V_G1+7}] th:TH_STORE_NT")
     e.label(".L_p0_skip_ostore")
     e.set_msb_quad(0)
     e.raw(f"s_cmp_eq_u32 s{S_LOOP_END}, 0")
     e.raw("s_cbranch_scc1 .L_asm_exit")
 
-    # Optional Pass-0 FP32 LSE store (overlaps Wave-0 O0 TDM & cluster barrier -3).
+    # Optional Pass-0 FP32 LSE store (overlaps Wave-2 O0 TDM & cluster barrier -3).
     e.raw(f"v_readfirstlane_b32 s{S_TMP2}, v36")   # pass0_lse_ptr_lo (even SGPR 80)
     e.raw(f"v_readfirstlane_b32 s{S_TMP3}, v37")   # pass0_lse_ptr_hi (SGPR 81)
     e.raw(f"s_or_b32 s{S_TMP1}, s{S_TMP2}, s{S_TMP3}")
@@ -4385,7 +4424,8 @@ def build_mainloop_asm(
     e.raw("v_log_f32_e32 v48, v47")
     e.raw(f"v_mul_f32_e32 v49, s{S_SCALE}, v46")
     e.raw("v_fma_f32 v48, 0x3F317218, v48, v49")
-    e.raw("v_cmp_lt_f32_e32 vcc_lo, 0, v47")
+    # Write -inf only for l == 0.0f so NaN row sums propagate as NaN rather than empty-row -inf.
+    e.raw("v_cmp_neq_f32_e32 vcc_lo, 0, v47")
     e.raw(f"v_cndmask_b32_e32 v48, s{S_NEG_INF}, v48, vcc_lo")
     e.raw(f"global_store_b32 v44, v48, s[{S_TMP2}:{S_TMP3}]")
     e.label(".L_p0_lse_restore")
@@ -4435,7 +4475,7 @@ def build_mainloop_asm(
     e.raw("s_cbranch_scc0 .L_enter_right_masked")
 
     # Cold Dynamic-Stage Bridge (SWA num_left > 0 only; reuses .L_sub_cold_qk to save ~3.8 KB .text!)
-    # .L_mk_bar at the end of t = num_left - 1 already workgroup-barriered (-1) and drained K(num_left) + V(num_left-1).
+    # The WG barrier at the end of t = num_left - 1 already drained K(num_left) + V(num_left-1).
     e.raw(f"s_and_b32 s{S_SUB_STAGE}, s{S_TILE_IDX}, 1")
     e.raw(f"s_xor_b32 s{S_TMP2}, s{S_SUB_STAGE}, 1")  # nxt_stage = v_prev_stage
     emit_tdm_issue_pair_dyn(e, True,  S_TMP2,      ".L_br_k1")
@@ -4843,6 +4883,7 @@ def render_header(
         fast_inline=fast_inline,
     )
     _audit_steady_stats(asm_body, quiet=quiet)
+    _audit_wsm2_hazards(asm_body, quiet=quiet, name="M128xN256")
     asm_body = _uniquify_asm_labels(asm_body)
     macro_lines = _format_macro_body(asm_body)
 
@@ -4858,9 +4899,11 @@ def render_header(
 // SPDX-License-Identifier: MIT
 //
 // AUTO-GENERATED by gen_qr_tdm_m128n256_asm.py -- DO NOT HAND-EDIT
-// Note: WSM=2 instruction spacing is not machine-checked by a CFG hazard audit in
-// gen_qr_tdm_m128n256_asm.py (unlike gen_qr_tdm_m128n128_asm.py); spacing is maintained by
-// construction in the fixed schedule tables and verified via GPU execution tests.
+// WAVE_SCHED_MODE=2 hazard contract (full-CFG fixpoint audit at generation time; tracks mode-0
+// producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
+// with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/s_wait_dscnt
+// granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
+{format_wsm2_hazard_contract()}
 // Options: --wait-mode={wait_mode} --ring-mode={ring_mode} --icache-mode={icache_mode}
 //   steady_v7={steady_v7} cold_v7={cold_v7} causal_v7={causal_v7} preu0_v7={preu0_v7}
 //   fix_2exp={fix_2exp} early_1exp={early_1exp} fast_exit={fast_exit} dscnt16={dscnt16}
@@ -4893,10 +4936,36 @@ inline constexpr std::uint32_t kLdsBridgeBytes = {LDS_Q - LDS_BRIDGE}u;
 inline constexpr std::uint32_t kLdsQ           = {LDS_Q}u;
 inline constexpr std::uint32_t kLdsQBytes      = {K_HALF_BYTES}u;
 inline constexpr std::uint32_t kLdsTotalBytes  = {LDS_TOTAL}u;
+inline constexpr std::uint32_t kBrKG0          = {BR_K_G0}u;
+inline constexpr std::uint32_t kBrKG1          = {BR_K_G1}u;
+inline constexpr std::uint32_t kBrVG0          = {BR_V_G0}u;
+inline constexpr std::uint32_t kBrVG1          = {BR_V_G1}u;
+inline constexpr std::uint32_t kBrKStepLo      = {BR_K_STEP_LO}u;
+inline constexpr std::uint32_t kBrKStepHi      = {BR_K_STEP_HI}u;
+inline constexpr std::uint32_t kBrVStepLo      = {BR_V_STEP_LO}u;
+inline constexpr std::uint32_t kBrVStepHi      = {BR_V_STEP_HI}u;
+inline constexpr std::uint32_t kBrKStart       = {BR_K_START}u;
+inline constexpr std::uint32_t kBrNumTiles     = {BR_NUM_TILES}u;
+inline constexpr std::uint32_t kBrNumLeftMask  = {BR_NUM_LEFT_MASK}u;
+inline constexpr std::uint32_t kBrNumSteady    = {BR_NUM_STEADY}u;
+inline constexpr std::uint32_t kBrSeqlenK      = {BR_SEQLEN_K}u;
+inline constexpr std::uint32_t kBrQOrigin      = {BR_Q_ORIGIN}u;
+inline constexpr std::uint32_t kBrLeftMaskOff  = {BR_LEFT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrRightMaskOff = {BR_RIGHT_MASK_OFF}u;
+inline constexpr std::uint32_t kBrScaleLog2e   = {BR_SCALE_LOG2E}u;
+inline constexpr std::uint32_t kBrSmemBase     = {BR_SMEM_BASE}u;
+inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
+inline constexpr std::uint32_t kBrQG0          = {BR_Q_G0}u;
+inline constexpr std::uint32_t kBrQG1          = {BR_Q_G1}u;
 inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
 inline constexpr std::uint32_t kBridgePass1Off = {BR_PASS1_OFFSET}u;
 inline constexpr std::uint32_t kBridgeP0OTdm   = {BR_P0_O_TDM}u;
-inline constexpr std::uint32_t kBridgeDqMeta   = {BR_DQ_META}u;
+inline constexpr std::uint32_t kBridgeDqMeta       = {BR_DQ_META}u;
+inline constexpr std::uint32_t kBrDqMetaLseLo      = {BR_DQ_META_LSE_LO}u;
+inline constexpr std::uint32_t kBrDqMetaLseHi      = {BR_DQ_META_LSE_HI}u;
+inline constexpr std::uint32_t kBrDqMetaValidQ     = {BR_DQ_META_VALID_Q}u;
+inline constexpr std::uint32_t kBrDqMetaScaleNat   = {BR_DQ_META_SCALE_NAT}u;
+inline constexpr std::uint32_t kBrDqMetaHasPass1   = {BR_DQ_META_HAS_PASS1}u;
 inline constexpr std::uint32_t kBridgeP1OTdm   = {BR_P1_O_TDM}u;
 
 // DO NOT EDIT THIS INLINE-ASM BODY BY HAND: regenerate via gen_qr_tdm_m128n256_asm.py
@@ -4917,7 +4986,7 @@ inline constexpr std::uint32_t kBridgeP1OTdm   = {BR_P1_O_TDM}u;
 template <bool IsFp16, bool HasClusterSync>
 CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
 {{
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Woverlength-strings"
@@ -4980,7 +5049,8 @@ CK_TILE_DEVICE void run_m128n256_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #pragma clang diagnostic pop
 #endif
 #elif defined(__HIP_DEVICE_COMPILE__)
-    static_assert(IsFp16 && !IsFp16, "run_m128n256_asm_mainloop requires a gfx125x device target");
+    static_assert(IsFp16 && !IsFp16,
+                  "run_m128n256_asm_mainloop requires a gfx1250 or gfx1250-strict device target");
 #else
     (void)bridge_lds_addr;
     (void)tid;
@@ -5003,7 +5073,7 @@ using bf16x16_t = __bf16 __attribute__((ext_vector_type(16)));
 CK_TILE_DEVICE void
 reserve_1024_vgprs_cold(float* sink_ptr, std::uint32_t tid, std::uint32_t cold_flag)
 {{
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
     if(__builtin_expect(cold_flag == 0xFFFFFFFFu, 0))
     {{
         // Unique cold-entry marker surviving into disassembly so check_qr_tdm_sched_resources.cmake
@@ -5091,33 +5161,60 @@ def generate_header(
     return 0
 
 
+def _add_bool_flag(parser: argparse.ArgumentParser, name: str, default: bool) -> None:
+    """Python 3.8-compatible --foo / --no-foo boolean flag pair."""
+    dest = name.replace("-", "_")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(f"--{name}", dest=dest, action="store_true")
+    group.add_argument(f"--no-{name}", dest=dest, action="store_false")
+    parser.set_defaults(**{dest: default})
+
+
 if __name__ == "__main__":
+    _default_out = str(
+        Path(__file__).with_name("block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp")
+    )
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "-o",
         "--output",
-        default=str(
-            Path(__file__).with_name("block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp")
-        ),
+        default=None,
     )
     parser.add_argument("--wait-mode", choices=["w32", "w16"], default="w32")
     parser.add_argument("--ring-mode", choices=["1ds", "2ds"], default="1ds")
     parser.add_argument("--steady-v7", action="store_true")
-    parser.add_argument("--cold-v7", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--causal-v7", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--icache-mode", choices=["none", "wm24_w0", "wm24_all", "pf_w0"], default="none")
-    parser.add_argument("--preu0-v7", action=argparse.BooleanOptionalAction, default=True)
+    _add_bool_flag(parser, "cold-v7", True)
+    _add_bool_flag(parser, "causal-v7", True)
+    parser.add_argument("--icache-mode", choices=["none", "wm24_w0", "wm24_all"], default="none")
+    _add_bool_flag(parser, "preu0-v7", True)
     parser.add_argument("--fix-2exp", action="store_true")
     parser.add_argument("--early-1exp", action="store_true")
-    parser.add_argument("--fast-exit", action=argparse.BooleanOptionalAction, default=True)
+    _add_bool_flag(parser, "fast-exit", True)
     parser.add_argument("--dscnt16", action="store_true")
-    parser.add_argument("--fast-inline", action=argparse.BooleanOptionalAction, default=True)
+    _add_bool_flag(parser, "fast-inline", True)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
+    non_default = (
+        args.wait_mode != "w32"
+        or args.ring_mode != "1ds"
+        or args.steady_v7
+        or not args.cold_v7
+        or not args.causal_v7
+        or args.icache_mode != "none"
+        or not args.preu0_v7
+        or args.fix_2exp
+        or args.early_1exp
+        or not args.fast_exit
+        or args.dscnt16
+        or not args.fast_inline
+    )
+    if non_default and args.output is None and not args.check:
+        parser.error("Non-default generator options require an explicit -o/--output path")
+    out_path = Path(args.output if args.output is not None else _default_out)
     sys.exit(
         generate_header(
-            Path(args.output),
+            out_path,
             wait_mode=args.wait_mode,
             ring_mode=args.ring_mode,
             check=args.check,

@@ -12,11 +12,11 @@
 
 namespace ck_tile {
 
-// Policy for the dedicated gfx125 hybrid inline-ASM FMHA forward pipeline (qr_tdm_asm).
+// Policy for the dedicated gfx1250 hybrid inline-ASM FMHA forward pipeline (qr_tdm_asm).
 // Supports BF16/FP16 D128 4-wave32 tiles:
 //   - M128xN256 (occ=1, 1,024 VGPRs across 4 banks, 323,584 B LDS)
 //   - M128xN128 (occ=2,   512 VGPRs across 2 banks, 145,408 B LDS)
-// with optional hc4 TDM multicast (HeadCluster_ == 4).
+// with optional clustered TDM multicast (HeadCluster_ == 4: up to 4 WGs per cluster).
 template <typename Problem_, index_t HeadCluster_ = 1>
 struct BlockFmhaPipelineQRKSVSTdmAsmPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
 {
@@ -52,7 +52,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsmPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPo
     static constexpr index_t kBlockPerCu    = kUseAsmM128N256Mainloop ? 1 : 2;
     static constexpr index_t kNumKvLdsSlots = 2;
 
-    static constexpr index_t kGfx125PerCuLdsBytes = 327680;
+    static constexpr index_t kGfx125PerCuLdsBytes = 320 * 1024;
     static constexpr index_t kKFootprintBytes =
         kUseAsmM128N256Mainloop
             ? static_cast<index_t>(2u * detail::qr_tdm_m128n256_asm::kKHalfBytes)
@@ -86,8 +86,9 @@ struct BlockFmhaPipelineQRKSVSTdmAsmPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPo
 
     static_assert(kLdsArenaSize == kLdsOffsetV1 + kVFootprintBytes + kLdsBridgeBytes + kLdsQBytes,
                   "qr_tdm_asm LDS arena size must match sum of regions");
-    static_assert(kLdsArenaSize <= kGfx125PerCuLdsBytes,
-                  "qr_tdm_asm LDS arena exceeds gfx125 320 KiB per-CU limit");
+    static_assert(kBlockPerCu * kLdsArenaSize <= kGfx125PerCuLdsBytes,
+                  "qr_tdm_asm per-CU LDS footprint (kBlockPerCu * kLdsArenaSize) exceeds gfx125 "
+                  "320 KiB per-CU limit");
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetLdsArenaSize() { return kLdsArenaSize; }
 
@@ -113,7 +114,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsmPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPo
             std::is_same_v<typename Shape::Gemm0WarpTile, sequence<16, 16, 32>> &&
             std::is_same_v<typename Shape::Gemm1WarpTile, sequence<16, 16, 32>>;
         constexpr bool kWave32Ok =
-#if defined(__gfx125__)
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
             (Prob::kBlockSize == 128);
 #else
             (Shape::NumWarps == 4);

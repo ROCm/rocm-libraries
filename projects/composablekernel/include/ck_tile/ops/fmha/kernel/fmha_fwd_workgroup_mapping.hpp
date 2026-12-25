@@ -600,11 +600,15 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
 //   Q-tile order (codegen gates masked on Q,K >= 32768 at >= 1 wave, >= 16384 at >= 2 waves,
 //   >= 8192 at >= 12 waves, or chunked causal K - Q >= 6144 from Q >= 2048), applying 16-cluster
 //   snake reversal (`local ^= 7u`) across full 16-cluster chunks on 256-CU / 8-XCC gfx125
-//   (`enable_256cu_wgp_l2`) so each XCC pairs `x` and `15 - x` with zero 8-XCC causal skew.
-// - When HeadCluster > 1 (power-of-2 cluster size along grid.x, e.g. hc4 on gfx1250): each
-//   hardware cluster C = L / HeadCluster is scheduled as an atomic unit so all HeadCluster
-//   workgroups share the exact same (batch, kv_head, q_tile) and own HeadCluster consecutive
-//   query heads, preserving 8-XCC wave packing (!HasMask) and 16-cluster snake reversal (HasMask).
+//   (`enable_256cu_wgp_l2`) so each XCC pairs `x` and `15 - x` with zero 8-XCC causal skew —
+//   except on dual-Q unrestricted causal launches with `hc_head < 4` (`use_causal_xcc_pack`),
+//   which already balance Q-tile work via complementary low/high Q pairing and instead reuse
+//   8-XCC wave packing without snake reversal.
+// - When HeadCluster > 1 (maximum cluster size, e.g. 4 on gfx1250): each hardware cluster
+//   dim3(hc_head, hc_q, 1) (with total size hc = hc_head * hc_q in {2, 4}) is scheduled as an
+//   atomic unit so all hc workgroups share (batch, kv_head) and span hc_head consecutive query
+//   heads by hc_q consecutive Q tiles (same q_tile only when hc_q == 1), preserving 8-XCC wave
+//   packing (!HasMask or use_causal_xcc_pack) and 16-cluster snake reversal (otherwise masked).
 template <bool HasMask, index_t HeadCluster = 1>
 CK_TILE_HOST_DEVICE constexpr bool
 CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
@@ -743,9 +747,10 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         // hc_head < 4, 257 for 256-CU head-only hc4 with T <= 32, or kTargetCus otherwise). Group
         // mode packs physical workgroups across active sequences, whereas cu_seqlen_q_ptr batch
         // mode skips XCC chunk packing so padded empty high-q_ord chunks cannot imbalance XCCs.
-        // Unclustered hc1 dual-Q grids with small per-KV-head tiles (G_c <= 64, e.g. 4K/8K/16K
-        // MHA with H%4!=0) skip XCC-packing so 32 unclustered CUs per XCC do not hammer a single
-        // BSHD head's GL2C channels (hardware 8-XCC round-robin spreads each head across 8 XCCs).
+        // Unclustered hc1 dual-Q grids with small per-KV-head tile counts (G_c <= 64, e.g.
+        // unaligned Q or group-mode R=1 launches, or devices with max_cluster == 1) skip
+        // XCC-packing so 32 unclustered CUs per XCC do not hammer one head's GL2C channels
+        // (hardware 8-XCC round-robin spreads each head across 8 XCCs).
         const bool skip_hc1_hotspot = (hc == 1u) && features.double_q_tiles && (G_c <= 64u);
         const bool can_pack_xcc_waves =
             !skip_hc1_hotspot && (IsGroupMode || features.uniform_lengths);
@@ -757,6 +762,12 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
             const uint32_t lx       = Config::DecodeLogicalXcc(xcc);
             const uint32_t four_wave_c = clusters_per_wave << 2u;
             const uint32_t full_4w_end = total_c & ~(four_wave_c - 1u);
+            // Heuristic multi-wave XCC regrouping for clustered multi-axis / hc2 launches
+            // (`hc > 1 && hc_head < 4`) on moderate-Q grids (`T <= 64`, i.e. <= 16K dual-Q): when a
+            // KV stream spans > 1/4 (4-wave branch) or > 1/2 (2-wave branch) of an XCC's cluster
+            // slots (`G_c > clusters_per_xcc >> 2` / `>> 1`), keep consecutive waves of that stream
+            // on the same logical XCC to improve L2 KV reuse. (Analytical geometry heuristic; the
+            // T <= 64 and G_c fraction cutoffs have not been exhaustively swept.)
             if(hc > 1u && T <= 64u && hc_head < 4u && clusters_per_xcc >= 4u &&
                G_c > (clusters_per_xcc >> 2u) && cluster_id < full_4w_end)
             {

@@ -6108,6 +6108,9 @@ struct M256Hc4TestCase
     bool expect_hc4;
     bool is_batch_bshd                 = false;
     const char* expected_tile_override = nullptr;
+    std::uint8_t expected_cluster_size = 0;
+    std::uint8_t expected_cluster_q    = 1;
+    bool high_score_spread             = false;
 };
 
 template <typename TypeConfig>
@@ -6146,14 +6149,15 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
 
     // Distinct deterministic per-(batch, head, token, dim) values so any cross-head or
     // multicast cluster-rank misrouting produces a large numerical mismatch.
-    auto make_val = [](std::uint64_t seed) -> QDataType {
+    // Q/K use [-2.0, +1.875] (score std ~1.33) so softmax peaks sharply even at K=16K..32K.
+    auto make_val = [](std::uint64_t seed, float step) -> QDataType {
         seed ^= seed >> 33;
         seed *= 0xff51afd7ed558ccdULL;
         seed ^= seed >> 33;
         seed *= 0xc4ceb9fe1a85ec53ULL;
         seed ^= seed >> 33;
         const int bucket = static_cast<int>(seed & 31ULL) - 16;
-        return ck_tile::type_convert<QDataType>(static_cast<float>(bucket) * 0.03125f);
+        return ck_tile::type_convert<QDataType>(static_cast<float>(bucket) * step);
     };
 
     auto q_idx = [&](int b, int h, int s, int d) -> std::size_t {
@@ -6231,8 +6235,9 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
                 for(int d = 0; d < kDim; ++d)
                     q_host[q_idx(b, h, s, d)] = make_val(
                         0x100000001ULL + static_cast<std::uint64_t>(b) * 1000003ULL +
-                        static_cast<std::uint64_t>(h) * 65537ULL +
-                        static_cast<std::uint64_t>(s) * 257ULL + static_cast<std::uint64_t>(d));
+                            static_cast<std::uint64_t>(h) * 65537ULL +
+                            static_cast<std::uint64_t>(s) * 257ULL + static_cast<std::uint64_t>(d),
+                        0.125f);
         for(int hk = 0; hk < c.nhead_k; ++hk)
             for(int s = 0; s < sk; ++s)
                 for(int d = 0; d < kDim; ++d)
@@ -6241,9 +6246,88 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
                                                static_cast<std::uint64_t>(hk) * 65537ULL +
                                                static_cast<std::uint64_t>(s) * 257ULL +
                                                static_cast<std::uint64_t>(d);
-                    k_host[kv_idx(b, hk, s, d)] = make_val(0x200000002ULL + base);
-                    v_host[kv_idx(b, hk, s, d)] = make_val(0x300000003ULL + base);
+                    k_host[kv_idx(b, hk, s, d)] = make_val(0x200000002ULL + base, 0.125f);
+                    v_host[kv_idx(b, hk, s, d)] = make_val(0x300000003ULL + base, 0.03125f);
                 }
+    }
+
+    auto build_sampled_rows = [](int sq) {
+        std::vector<int> rows;
+        const std::array<int, 21> candidates{0,          63,       127,   128,   255,        256,
+                                             384,        399,      400,   511,   sq / 2 - 1, sq / 2,
+                                             sq / 2 + 1, 16383,    16384, 16511, 16512,      16639,
+                                             16640,      sq - 256, sq - 1};
+        for(int r : candidates)
+            if(0 <= r && r < sq && std::find(rows.begin(), rows.end(), r) == rows.end())
+                rows.push_back(r);
+        return rows;
+    };
+
+    // Strengthen sliding-window left-edge sensitivity (including BF16 without LSE): plant a
+    // high-score, distinct-V poison key immediately outside the left window (k_lo - 1) for a
+    // sampled row with a partial left-edge K tile so any left-mask leak moves O by ~4.0.
+    if(c.mask_type != mask_enum::no_mask && c.window_size_left >= 0)
+    {
+        for(int b = 0; b < batch; ++b)
+        {
+            const int sq        = c.seqlen_q[static_cast<std::size_t>(b)];
+            const int sk        = c.seqlen_k[static_cast<std::size_t>(b)];
+            const int alignment = (c.mask_type == mask_enum::mask_bottom_right) ? (sk - sq) : 0;
+            const auto rows     = build_sampled_rows(sq);
+            int target_row      = -1;
+            int target_k_lo     = -1;
+            for(int q_row : rows)
+            {
+                const int k_lo = std::max(0, q_row + alignment - c.window_size_left);
+                if(k_lo > 0 && k_lo < sk)
+                {
+                    if(target_row < 0 || (k_lo % 256 != 0 && target_k_lo % 256 == 0))
+                    {
+                        target_row  = q_row;
+                        target_k_lo = k_lo;
+                    }
+                }
+            }
+            if(target_row >= 0)
+            {
+                const int k_poison = target_k_lo - 1;
+                for(int hk = 0; hk < c.nhead_k; ++hk)
+                    for(int d = 0; d < kDim; ++d)
+                    {
+                        k_host[kv_idx(b, hk, k_poison, d)] = ck_tile::type_convert<QDataType>(2.0f);
+                        v_host[kv_idx(b, hk, k_poison, d)] = ck_tile::type_convert<QDataType>(4.0f);
+                    }
+                for(int h = 0; h < c.nhead_q; ++h)
+                    for(int d = 0; d < 120; ++d)
+                        q_host[q_idx(b, h, target_row, d)] = ck_tile::type_convert<QDataType>(1.0f);
+            }
+        }
+    }
+
+    // High score-spread RowMax overflow stress: plant +90.5 mid-sequence and +181.0 late-sequence
+    // score jumps so any stale RowMax overflows exp(s - old_m) to +inf/NaN while exact RowMax
+    // produces finite O = v[k_late] and LSE = +181.0.
+    if(c.high_score_spread)
+    {
+        for(int b = 0; b < batch; ++b)
+        {
+            const int sq    = c.seqlen_q[static_cast<std::size_t>(b)];
+            const int sk    = c.seqlen_k[static_cast<std::size_t>(b)];
+            const int k_mid = std::max(0, sk / 2 - 7);
+            const int k_end = std::max(0, sk - 17);
+            for(int hk = 0; hk < c.nhead_k; ++hk)
+                for(int d = 0; d < kDim; ++d)
+                {
+                    k_host[kv_idx(b, hk, k_mid, d)] = ck_tile::type_convert<QDataType>(2.0f);
+                    k_host[kv_idx(b, hk, k_end, d)] = ck_tile::type_convert<QDataType>(4.0f);
+                    v_host[kv_idx(b, hk, k_end, d)] =
+                        ck_tile::type_convert<QDataType>((d & 1) ? -0.25f : 0.75f);
+                }
+            for(int h = 0; h < c.nhead_q; ++h)
+                for(int q_row : build_sampled_rows(sq))
+                    for(int d = 0; d < kDim; ++d)
+                        q_host[q_idx(b, h, q_row, d)] = ck_tile::type_convert<QDataType>(4.0f);
+        }
     }
 
     const float nan_val = std::numeric_limits<float>::quiet_NaN();
@@ -6361,6 +6445,33 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     {
         EXPECT_NE(selected_kernel.find("_hc4_qr_tdm_asm_"), std::string::npos)
             << c.label << ": " << selected_kernel;
+        const bool is_m128n256      = (std::string_view(expected_tile) == "b128x256");
+        const auto [num_cus, _xccs] = ck_tile::GetFmhaFwdCuXccTopology();
+        const bool dq =
+            is_m128n256 && ck_tile::CanUseFmhaFwdAsmDoubleQ(
+                               true, batch, c.nhead_q, max_sq, kDim, 128, 128, false, num_cus);
+        const auto shape =
+            ck_tile::SelectFmhaFwdAsmClusterShape(4,
+                                                  is_m128n256,
+                                                  !is_m128n256,
+                                                  c.is_group_mode,
+                                                  c.mask_type != mask_enum::no_mask,
+                                                  c.nhead_q,
+                                                  ratio,
+                                                  max_sq,
+                                                  c.is_group_mode ? 0 : c.seqlen_k[0],
+                                                  128,
+                                                  dq,
+                                                  c.is_group_mode,
+                                                  c.is_group_mode,
+                                                  c.window_size_left,
+                                                  c.window_size_right,
+                                                  c.mask_type == mask_enum::mask_top_left,
+                                                  c.mask_type == mask_enum::mask_bottom_right,
+                                                  ck_tile::GetFmhaFwdMaxClusterSize());
+        const std::uint8_t exp_csz = (c.expected_cluster_size > 0) ? c.expected_cluster_size : 4u;
+        EXPECT_EQ(shape.cluster_size, exp_csz) << c.label << ": " << selected_kernel;
+        EXPECT_EQ(shape.cluster_q, c.expected_cluster_q) << c.label << ": " << selected_kernel;
     }
     else
     {
@@ -6372,6 +6483,48 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     if(c.has_lse)
         lse_dev.FromDevice(lse_host.data());
 
+    // Full-tensor non-finite scan across ALL written O (and LSE) elements so any skipped
+    // workgroup or mis-mapped query tile outside the sampled rows fails immediately.
+    for(std::size_t i = 0; i < o_host.size(); ++i)
+    {
+        ASSERT_TRUE(std::isfinite(ck_tile::type_convert<float>(o_host[i])))
+            << c.label << ": non-finite O at flat index " << i;
+    }
+    if(c.has_lse)
+    {
+        for(int b = 0; b < batch; ++b)
+        {
+            const int sq        = c.seqlen_q[static_cast<std::size_t>(b)];
+            const int sk        = c.seqlen_k[static_cast<std::size_t>(b)];
+            const int alignment = (c.mask_type == mask_enum::mask_bottom_right) ? (sk - sq) : 0;
+            for(int h = 0; h < c.nhead_q; ++h)
+            {
+                for(int q_row = 0; q_row < sq; ++q_row)
+                {
+                    int k_lo = 0;
+                    int k_hi = sk;
+                    if(c.mask_type != mask_enum::no_mask)
+                    {
+                        const int center = q_row + alignment;
+                        if(c.window_size_left >= 0)
+                            k_lo = std::max(0, center - c.window_size_left);
+                        if(c.window_size_right >= 0)
+                            k_hi = std::min(sk, center + c.window_size_right + 1);
+                    }
+                    const float got_lse = lse_host[lse_idx(b, h, q_row)];
+                    if(k_lo < k_hi)
+                        ASSERT_TRUE(std::isfinite(got_lse))
+                            << c.label << ": non-finite LSE b=" << b << " h=" << h
+                            << " row=" << q_row << " got=" << got_lse;
+                    else
+                        ASSERT_TRUE(std::isinf(got_lse) && got_lse < 0.0f)
+                            << c.label << ": empty-KV LSE not -inf b=" << b << " h=" << h
+                            << " row=" << q_row << " got=" << got_lse;
+                }
+            }
+        }
+    }
+
     const auto [rtol_d, atol_d] = get_elimit<TypeConfig>("uf");
     const float rtol            = static_cast<float>(rtol_d);
     const float atol            = static_cast<float>(atol_d);
@@ -6379,21 +6532,14 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
 
     // Sampled-row exact FP32 online-softmax check across EVERY query head (all 4 cluster ranks
     // and across multiple clusters when R=8) covering tile boundaries, partial tails, and the
-    // exact SWA left-edge transition where IsLeftUnmaskedForValidRows flips.
+    // exact SWA left-edge transition computed by block_masking::compute_attention_tile_mask_range.
     for(int b = 0; b < batch; ++b)
     {
         const int sq = c.seqlen_q[static_cast<std::size_t>(b)];
         const int sk = c.seqlen_k[static_cast<std::size_t>(b)];
         if(sq <= 0)
             continue;
-        std::vector<int> rows;
-        const std::array<int, 21> candidates{0,          63,       127,   128,   255,        256,
-                                             384,        399,      400,   511,   sq / 2 - 1, sq / 2,
-                                             sq / 2 + 1, 16383,    16384, 16511, 16512,      16639,
-                                             16640,      sq - 256, sq - 1};
-        for(int r : candidates)
-            if(0 <= r && r < sq && std::find(rows.begin(), rows.end(), r) == rows.end())
-                rows.push_back(r);
+        const std::vector<int> rows = build_sampled_rows(sq);
 
         const int alignment = (c.mask_type == mask_enum::mask_bottom_right) ? (sk - sq) : 0;
         for(int h = 0; h < c.nhead_q; ++h)
@@ -6486,8 +6632,9 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
 {
     if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
-        if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "gfx1250 D128 M128xN256 qr_tdm_asm hc4 test requires gfx125x";
+        if(!ck_tile::is_gfx125_supported() ||
+           ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0)
+            GTEST_SKIP() << "gfx1250 D128 M128xN256 qr_tdm_asm hc4 test requires gfx1250";
         EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
             << "gfx1250 runtime must report cluster size >= 4 for M128xN256 hc4";
 
@@ -6514,6 +6661,40 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              -1,
              -1,
              true,
+             true},
+            // Dense MHA (R=1) with aligned Q (seqlen_q % 1024 == 0) and K % 256 == 0: exercises
+            // default-dispatched dim3(1, 4, 1) multi-axis Q-tile multicast AND Pass-1 reverse_kv.
+            {"BatchDenseMhaR1AlignedQMultiAxis",
+             false,
+             8,
+             8,
+             {8192},
+             {16384},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             true,
+             false,
+             nullptr,
+             4,
+             4},
+            // High score-spread RowMax overflow stress (+90.5 -> +181.0 score jumps).
+            {"BatchDenseHighScoreSpreadR4Lse",
+             false,
+             8,
+             2,
+             {8192},
+             {16384},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             true,
+             false,
+             nullptr,
+             4,
+             1,
              true},
             // Causal Top-Left R=4 (exercises M128xN256 ASM double-Q & cluster sync) -> _hc4.
             {"BatchCausalTopLeftR4NoLse",
@@ -6550,8 +6731,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              0,
              false,
              true},
-            // Wide SWA left-edge guard (IsLeftUnmaskedForValidRows transition at row ~16384) ->
-            // _hc4.
+            // Wide SWA left-edge guard (compute_attention_tile_mask_range steady-tile transition
+            // at row ~16384) -> _hc4.
             {"BatchSwaBottomRightLeftEdgeR4NoLse",
              false,
              4,
@@ -6575,8 +6756,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              true,
              true},
             // Unaligned SWA window (16450 % 256 == 66) exercising non-tile-aligned left
-            // boundaries on M128xN256 ASM _hc4.
-            {"BatchSwaUnalignedWindowR4NoLse",
+            // boundaries on M128xN256 ASM _hc4 with LSE stored.
+            {"BatchSwaUnalignedWindowR4Lse",
              false,
              4,
              1,
@@ -6585,7 +6766,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              mask_enum::mask_top_left,
              16450,
              0,
-             false,
+             true,
              true},
             // Group-mode varlen dense R=8 exercising num_total_loop (kN=256) =
             // 1, 1, 1, 2, 2, 3, 5, 500 inside a single _hc4 cluster launch.
@@ -6723,7 +6904,11 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              -1,
              0,
              true,
-             true},
+             true,
+             false,
+             nullptr,
+             2,
+             2},
             {"GqaR2CausalHc2Upgrade",
              false,
              4,
@@ -6734,7 +6919,11 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N256HeadClusterAndCausal)
              -1,
              0,
              true,
-             true},
+             true,
+             false,
+             nullptr,
+             2,
+             1},
         };
 
         for(const auto& c : cases)
@@ -6753,8 +6942,9 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
 {
     if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
-        if(!ck_tile::is_gfx125_supported())
-            GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_asm hc4 test requires gfx125x";
+        if(!ck_tile::is_gfx125_supported() ||
+           ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0)
+            GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_asm hc4 test requires gfx1250";
         EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
             << "gfx1250 runtime must report cluster size >= 4 for M128xN128 hc4";
 
@@ -6954,7 +7144,9 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              false,
              true,
              true,
-             "b128x128"},
+             "b128x128",
+             4,
+             4},
         };
 
         for(const auto& c : cases)

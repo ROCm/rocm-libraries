@@ -99,8 +99,9 @@ struct uses_tdm_o_store<Pipeline, std::void_t<decltype(Pipeline::kTdmOStore)>>
 template <typename Pipeline>
 inline constexpr bool uses_tdm_o_store_v = uses_tdm_o_store<Pipeline>::value;
 
-// kHeadCluster: number of consecutive query-head workgroups launched as one hardware cluster along
-// grid.x sharing the same (batch, kv_head, q_tile) for TDM multicast (1: unclustered).
+// kHeadCluster: maximum number of workgroups in one 2D hardware cluster dim3(c_h, c_q, 1) sharing
+// the same (batch, kv_head) for K/V TDM multicast (1: unclustered; 4: up to 4 WGs in shapes
+// (4,1), (2,2), (1,4), (1,2), or (2,1)).
 template <typename Pipeline, typename = void>
 struct head_cluster_size : std::integral_constant<index_t, 1>
 {

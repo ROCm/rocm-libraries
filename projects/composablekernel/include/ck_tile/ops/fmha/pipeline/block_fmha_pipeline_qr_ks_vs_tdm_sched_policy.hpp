@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "ck_tile/core/arch/cluster_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_load.hpp"
@@ -43,21 +42,16 @@ struct FmhaTdmPreparedLdsReadContext<true>
 
 template <typename Geometry_,
           typename Tuning_,
-          typename TileSchedule_ = FmhaTdmSchedDefaultScheduleFor<Geometry_>,
-          index_t HeadCluster_   = 1>
+          typename TileSchedule_ = FmhaTdmSchedDefaultScheduleFor<Geometry_>>
 struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
 {
-    using BasePolicy                      = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
-    using Geometry                        = Geometry_;
-    using Tuning                          = Tuning_;
-    using Schedule                        = TileSchedule_;
-    static constexpr index_t kHeadCluster = HeadCluster_;
-    static_assert(kHeadCluster == 1 || (kHeadCluster == 4 && Geometry::kM == 256),
-                  "qr_tdm_sched supports kHeadCluster == 1, or kHeadCluster == 4 on M256 "
-                  "(gfx1250 TDM multicast hardware ceiling)");
-    using Layout = FmhaTdmSchedLayout<Geometry>;
-    using KLoad  = FmhaTdmSchedLoad<Geometry::kKSuLoadCount>;
-    using VLoad  = FmhaTdmSchedTransposeLoad<Geometry::kVStageLoadCount>;
+    using BasePolicy = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
+    using Geometry   = Geometry_;
+    using Tuning     = Tuning_;
+    using Schedule   = TileSchedule_;
+    using Layout     = FmhaTdmSchedLayout<Geometry>;
+    using KLoad      = FmhaTdmSchedLoad<Geometry::kKSuLoadCount>;
+    using VLoad      = FmhaTdmSchedTransposeLoad<Geometry::kVStageLoadCount>;
     static_assert(Schedule::kNumQkStages == Geometry::kQkStages &&
                   Schedule::kNumPvStages == Geometry::kPvStages &&
                   Schedule::kQkWmmasPerStage == Geometry::kQkWmmasPerStage &&
@@ -174,10 +168,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseM256UnifiedUnroll3()
     {
-        // Unified phase-barrier + 3-step constant-slot unrolling on M256xN128 (both unmasked and
-        // masked, with mask.IsLeftUnmaskedForValidRows guarding left-edge SWA tiles); FP16 with
+        // Unified phase-barrier + 3-step constant-slot unrolling on unmasked M256xN128; FP16 with
         // LSE stored retains the split LO/HI loop so ROCm 10.3 stays at zero Lo256 VGPR spills.
-        return Geometry::kM == 256 &&
+        return Geometry::kM == 256 && !Problem::FmhaMask::IsMasking &&
                !(Problem::kStoreLSE && std::is_same_v<typename Problem::QDataType, fp16_t>);
     }
 
@@ -238,7 +231,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         return warp_id.value_ >= Geometry::kWaves / 2;
     }
 
-    template <bool High, index_t TensorCnt = 0, index_t DsCnt = 0, bool ClusterSync = false>
+    template <bool High, index_t TensorCnt = 0, index_t DsCnt = 0>
     CK_TILE_DEVICE static void PhaseBarrier(UniformWarpId warp_id)
     {
         static_assert(Geometry::kWaves == 8 && Geometry::kWaves % 2 == 0,
@@ -258,36 +251,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                  :                                                                  \
                  : "s"(warp_id.value_), "n"(kHalfWaves), "n"(TensorCnt), "n"(DsCnt) \
                  : "scc", "memory")
-#define CK_TILE_FMHA_M256_PHASE_BARRIER_CLUSTER_ASM(CMP_OP)                         \
-    asm volatile(CMP_OP " %0, %1\n"                                                 \
-                        "s_cbranch_scc0 1f\n"                                       \
-                        "s_wait_tensorcnt %2\n"                                     \
-                        "s_wait_dscnt %3\n"                                         \
-                        "s_barrier_signal_isfirst -1\n"                             \
-                        "s_barrier_wait -1\n"                                       \
-                        "s_cbranch_scc0 2f\n"                                       \
-                        "s_barrier_signal -3\n"                                     \
-                        "2:\n"                                                      \
-                        "s_barrier_wait -3\n"                                       \
-                        "1:\n"                                                      \
-                 :                                                                  \
-                 : "s"(warp_id.value_), "n"(kHalfWaves), "n"(TensorCnt), "n"(DsCnt) \
-                 : "scc", "memory")
-        if constexpr(ClusterSync)
-        {
-            if constexpr(High)
-                CK_TILE_FMHA_M256_PHASE_BARRIER_CLUSTER_ASM("s_cmp_ge_i32");
-            else
-                CK_TILE_FMHA_M256_PHASE_BARRIER_CLUSTER_ASM("s_cmp_lt_i32");
-        }
+        if constexpr(High)
+            CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_ge_i32");
         else
-        {
-            if constexpr(High)
-                CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_ge_i32");
-            else
-                CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_lt_i32");
-        }
-#undef CK_TILE_FMHA_M256_PHASE_BARRIER_CLUSTER_ASM
+            CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_lt_i32");
 #undef CK_TILE_FMHA_M256_PHASE_BARRIER_ASM
 #else
         (void)warp_id;
@@ -296,24 +263,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         block_sync_lds<DsCnt>();
 #endif
         __builtin_amdgcn_sched_barrier(0);
-    }
-
-    template <index_t DsCnt = 0, bool EnableClusterSync = false>
-    CK_TILE_DEVICE static void SplitLoopBarrier(bool cluster_sync)
-    {
-        if constexpr(EnableClusterSync)
-        {
-            if(cluster_sync)
-            {
-                __builtin_amdgcn_sched_barrier(0);
-                s_wait_dscnt<DsCnt>();
-                cluster_barrier();
-                __builtin_amdgcn_sched_barrier(0);
-                return;
-            }
-        }
-        (void)cluster_sync;
-        block_sync_lds<DsCnt>();
     }
 
     CK_TILE_DEVICE static void ExitMainloopWavePriority() { SetPhaseWavePriority<0>(); }
@@ -403,13 +352,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         if constexpr(UseEarlyLdsBases<Problem>())
         {
             ctx.v0 = FmhaTdmPreparedKRead::Prepare<0>(v_prev_window);
-            // Keep v0 unconstrained on 8-wave M256 masked/clustered kernels (512-VGPR budget) for
-            // the same reason as pv_k0 below: inline-asm "+v" pins the operand to Lo256 (v0..v255)
-            // and spills the 3 unrolled V-slot bases while Hi256 (v256..v511) has free registers.
-            // Unmasked hc1 M256 stays unchanged to preserve baseline instruction scheduling.
-            if constexpr(Geometry::kM != 256 ||
-                         (!Problem::FmhaMask::IsMasking && kHeadCluster == 1))
-                asm volatile("" : "+v"(ctx.v0.byte_address));
+            asm volatile("" : "+v"(ctx.v0.byte_address));
             if constexpr(kNeedsMidTileVBase)
             {
                 ctx.v_hi = ctx.v0;
@@ -1720,18 +1663,16 @@ struct FmhaTdmSchedTuningSelector
     static constexpr index_t kBlockPerCu =
         Geometry::kHeadDimQK == 64
             ? (Geometry::kN == 256 ? 2 : 3)
-            : ((Geometry::kHeadDimQK == 192 && (Geometry::kN == 64 || Geometry::kN == 96)) ? 2 : 1);
+            : (Geometry::kHeadDimQK == 192 && (Geometry::kN == 64 || Geometry::kN == 96) ? 2 : 1);
     using type = FmhaTdmSchedDerivedTuning<Geometry, kBlockPerCu>;
 };
 
 template <typename Geometry>
 using FmhaTdmSchedDefaultTuning = typename FmhaTdmSchedTuningSelector<Geometry>::type;
 
-template <typename Problem, index_t HeadCluster = 1>
+template <typename Problem>
 using FmhaTdmSchedPolicyFor = BlockFmhaPipelineQRKSVSTdmSchedPolicy<
     FmhaTdmSchedGeometryFor<Problem>,
-    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>>,
-    FmhaTdmSchedDefaultScheduleFor<FmhaTdmSchedGeometryFor<Problem>>,
-    HeadCluster>;
+    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>>>;
 
 } // namespace ck_tile
