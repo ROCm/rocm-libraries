@@ -23657,7 +23657,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgelsStridedBatched(hipblasHandle_t     ha
               factor R. The elements below the diagonal are the last m - i elements
               of Householder vector v_i.
     @param[in]
-    lda       int. lda >= m.
+    lda       int. lda >= max(1, m).
               Specifies the leading dimension of A.
     @param[out]
     ipiv      pointer to type. Array on the GPU of dimension min(m,n).
@@ -23751,7 +23751,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgeqrf(hipblasHandle_t   handle,
               factor R_i. The elements below the diagonal are the last m - j elements
               of Householder vector v_(i_j).
     @param[in]
-    lda       int. lda >= m.
+    lda       int. lda >= max(1, m).
               Specifies the leading dimension of matrices A_i.
     @param[out]
     ipiv      array of pointers to type. Each pointer points to an array on the GPU
@@ -23852,7 +23852,7 @@ HIPBLAS_EXPORT hipblasStatus_t hipblasZgeqrfBatched(hipblasHandle_t         hand
               factor R_i. The elements below the diagonal are the last m - j elements
               of Householder vector v_(i_j).
     @param[in]
-    lda       int. lda >= m.
+    lda       int. lda >= max(1, m).
               Specifies the leading dimension of matrices A_i.
     @param[in]
     strideA   hipblasStride.
