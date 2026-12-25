@@ -243,10 +243,16 @@ class ORIGAMI_EXPORT hardware_t {
    * @brief Whether matrix results land in separate accumulation registers that the
    *        epilogue has to copy out (CDNA's AccVGPRs).
    *
-   * gfx1250 keeps them in its unified VGPR file, so it has no such copy.
+   * CDNA2/3/4 (gfx90a/942/950) accumulate MFMA results in AccVGPRs. RDNA3/3.5/4 and
+   * gfx125x keep WMMA results in the unified VGPR file, so they have no such copy.
    */
   static constexpr bool get_has_accumulation_registers(architecture_t arch) noexcept {
-    return arch != architecture_t::gfx1250;
+    switch (arch) {
+      case architecture_t::gfx90a:
+      case architecture_t::gfx942:
+      case architecture_t::gfx950: return true;
+      default: return false;
+    }
   }
 
   /**
