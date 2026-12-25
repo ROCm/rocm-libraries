@@ -605,6 +605,11 @@ BenchmarkProblems:
           - Exact: [576, 208, 1, 736] # DU256: 2 iterations + tail
           - Exact: [576, 208, 1, 512] # DU256: 2 iterations
           - Exact: [720, 432, 1, 96]  # K < DepthU
+          # LDD 768 (1536 B, a multiple of 256): the work-groups leave 256 B lines of D open (PrefetchGL2Write, auto on
+          # without the loop model)
+          - Exact: [720, 432, 1, 352, 768, 768, 352, 352]
+          - Exact: [720, 432, 1, 96, 768, 768, 96, 96] # at entry
+          - Exact: [721, 433, 3, 256, 768, 768, 256, 256]
         - ActivationArgs:
           - [Enum: none]
   -
@@ -668,6 +673,8 @@ BenchmarkProblems:
           - Exact: [1032, 517, 1, 129]    # r = 1
           - Exact: [1032, 517, 1, 256]    # r = 0
           - Exact: [1032, 517, 1, 65537]  # K > 65535 (K dim high half), r = 1
+          - Exact: [1032, 517, 1, 96, 1152, 1152, 96, 96]     # LDD a multiple of 256 B: the last tile along M leaves
+          - Exact: [1032, 517, 1, 129, 1152, 1152, 129, 129]  # 256 B lines of D open (PrefetchGL2Write, auto on: 2x2)
         - ActivationArgs:
           - [Enum: none]
   # PrefetchGL2Entry forced on (1) where auto leaves it off: F16 NN, NT and TT, MXF8 and MXF4 TN, one kernel each
@@ -807,5 +814,85 @@ BenchmarkProblems:
       - ProblemSizes:
         - Exact: [256, 256, 1, 1024]
         - Exact: [194, 226, 2, 288]
+      - ActivationArgs:
+        - [Enum: none]
+  # PrefetchGL2Write forced on (1) where auto leaves it off: F16, MXF8 and MXF4 TN, one kernel each (clusters 2x2). LDD
+  # 256 (512 or 1024 B, a multiple of 256) with M 200: the last tile along M leaves 256 B lines of D open; K <= DepthU
+  # touches at entry. Auto turns it on in BF16 TN cluster kernels: segment_interleave_gfx1250.yaml and the groups above.
+  - - {OperationType: GEMM, DataType: h, DestDataType: h, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true, UseBias: 0}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - MatrixInstruction:
+        - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+      - DepthU: [64]
+      - TDMInst: [3]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [1]
+      - WavefrontSize: [32]
+      - ExpandPointerSwap: [false]
+      - ClusterDim:
+        - [2, 2]
+      - PrefetchGL2Write: [1]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [200, 136, 1, 100, 256, 256, 100, 100]
+        - Exact: [200, 136, 2, 48, 256, 256, 48, 48]
+      - ActivationArgs:
+        - [Enum: none]
+  - - {OperationType: GEMM, DataType: F8, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true, UseBias: 0, MXBlockA: 32, MXBlockB: 32, DataTypeMXSA: e8, DataTypeMXSB: e8}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [256]
+      - TDMInst: [3]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [1]
+      - WavefrontSize: [32]
+      - ExpandPointerSwap: [false]
+      - ClusterDim:
+        - [2, 2]
+      - PrefetchGL2Write: [1]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [200, 136, 1, 608, 256, 256, 608, 608]
+        - Exact: [200, 136, 2, 256, 256, 256, 256, 256]
+      - ActivationArgs:
+        - [Enum: none]
+  - - {OperationType: GEMM, DataType: F4, DestDataType: s, ComputeDataType: s, HighPrecisionAccumulate: true, TransposeA: true, TransposeB: false, UseBeta: true, Batched: true, Activation: false, SupportUserArgs: true, UseBias: 0, MXBlockA: 32, MXBlockB: 32, DataTypeMXSA: E8, DataTypeMXSB: E8}
+    - InitialSolutionParameters: null
+      BenchmarkCommonParameters:
+      - KernelLanguage: [Assembly]
+      ForkParameters:
+      - MatrixInstruction:
+        - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - DepthU: [256]
+      - TDMInst: [3]
+      - ScheduleIterAlg: [4]
+      - PrefetchLocalRead: [1]
+      - PrefetchGlobalRead: [2]
+      - GlobalSplitU: [1]
+      - LocalReadVectorWidth: [32]
+      - GlobalReadVectorWidthA: [32]
+      - GlobalReadVectorWidthB: [32]
+      - VectorWidthA: [1]
+      - TransposeLDS: [1]
+      - SourceSwap: [true]
+      - WavefrontSize: [32]
+      - ClusterDim:
+        - [2, 2]
+      - PrefetchGL2Write: [1]
+      BenchmarkFinalParameters:
+      - ProblemSizes:
+        - Exact: [200, 136, 1, 1024, 256, 256, 1024, 1024]
+        - Exact: [200, 136, 2, 288, 256, 256, 288, 288]
       - ActivationArgs:
         - [Enum: none]

@@ -203,9 +203,24 @@ def _resolvePrefetchGL2Entry(state):
   return True
 
 
+def _resolvePrefetchGL2Write(state):
+  """As _resolvePrefetchGL2Entry. The library build knows the target's MTypeNC (auto is off where it holds); a logic
+  file's solution has its file's ArchitectureName (gfx1250 and gfx1250-strict share an ISA), when the caller adds it."""
+  from ..Common.Capabilities import archCapOverrides
+  from ..Components import GL2WritePrefetch
+  if not GL2WritePrefetch.resolvable(state):
+    return False
+  # A cache hint key without a tensor is every tensor's, D's too (Solution.assignDerivedParameters).
+  state.update({key + "D": state[key] for key in ("TemporalHint", "NonTemporal") if state.get(key, -1) != -1})
+  # False is rocisa's MTypeNC on this ISA, which only an architecture's override changes.
+  caps = archCapOverrides(state.get("ArchitectureName") or "gfx1250").get("archCaps", {})
+  GL2WritePrefetch.resolve(state, (12, 5, 0), caps.get("MTypeNC", False))
+  return True
+
+
 # The switches of gfx1250 kernels that an input -1 (auto) turns on or off per kernel, each with what resolves that -1 in
 # a state: a gfx1250 kernel name carries a switch that is on (_gfx1250Switches).
-GFX1250_SWITCHES = {"PrefetchGL2Entry": _resolvePrefetchGL2Entry}
+GFX1250_SWITCHES = {"PrefetchGL2Entry": _resolvePrefetchGL2Entry, "PrefetchGL2Write": _resolvePrefetchGL2Write}
 
 
 def _gfx1250Switches(state):

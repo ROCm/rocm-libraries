@@ -62,7 +62,7 @@ from .Components.PersistentLoop import PersistentKernelState
 from .Components.StreamK import StreamKKernelState
 from .Components.CustomSchedule import customMainLoopSchedule
 from .Components.ClusterLoad import ClusterLoadTDM
-from .Components import GL2EntryPrefetch
+from .Components import GL2EntryPrefetch, GL2WritePrefetch
 from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping,
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
@@ -701,6 +701,11 @@ class StateValues:
   # "Disable WMMA arb stall" s_setreg moves to ShadowInitStart behind it.
   pglePlacement: Optional[str]           = None
   pgleDeferArbStall: bool                = False
+  # PrefetchGL2Write (Components/GL2WritePrefetch.py): the SGPRs that carry its decision to the loop
+  # hooks, whether an ENTRY block may be emitted and whether it was (it touches for K <= DepthU).
+  pglwState: Optional[object]            = None
+  pglwEntryAllowed: bool                 = False
+  pglwEntry: bool                        = False
   # Wave-separated TDM packs loop-invariant WaveIdx bits into ArgType[8+] before
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
@@ -5964,6 +5969,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module = Module("body")
     # Not at entry: there the block borrows the C VGPRs, which only the regular body leaves idle.
     self.states.pglePlacement = GL2EntryPrefetch.placement(kernel, isTensorLoadNoopAtomic(kernel), entryAllowed=False)
+    self.states.pglwState, self.states.pglwEntryAllowed, self.states.pglwEntry = None, False, False
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
     module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
@@ -6718,6 +6724,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.ldsWriteTokenIdx = \
           self._nextLdsToken(self.states.ldsWriteTokenIdx)
 
+      if self.pglwOn(kernel):
+        # Which D lines the work-group touches, and when (Components/GL2WritePrefetch.py): decided right
+        # behind the prologue's last tensor load, where the wait for the first K-tile hides it.
+        self.states.pglwState = GL2WritePrefetch.LoopState(self, kernel)
+        if kernel["PrefetchGlobalRead"] == 2:
+          module.add(GL2WritePrefetch.init(self, kernel, self.states.pglwState))
+
       # prefetch global read for PGR>=2
       if kernel["PrefetchGlobalRead"] >= 2:
         for idxPgr in range(1, kernel["PrefetchGlobalRead"]):
@@ -6816,10 +6829,22 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # generate exit code.  Under the loop model the guard belongs at GIR's branch point, in the
         # prologue fork below; emitting the labels here would put the peel past both of them.
         if not kernel.get("UseLoopModel", False):
+          pglw = self.states.pglwState if kernel["PrefetchGlobalRead"] == 2 else None
           for idxPgr in range(0, kernel["PrefetchGlobalRead"] + 1):
+            # PrefetchGL2Write: n >= 2 decides on the path that loads the second K-tile, n = 1 (if it touches
+            # in the prologue) on its own path; the joins below, where the waits for the K-tiles go, stay.
+            if pglw is not None and idxPgr == 0:
+              module.add(GL2WritePrefetch.decide(self, kernel, pglw, GL2WritePrefetch.DECIDE_PGR2))
             module.add(self.closePrefetchGlobalRead2orMore(kernel, tensorParametersA, tensorParametersB, idxPgr))
+            if pglw is not None and idxPgr == 1 and GL2WritePrefetch.oneTileTouch(self, kernel):
+              module.add(GL2WritePrefetch.decide(self, kernel, pglw, GL2WritePrefetch.DECIDE_ONE_TILE))
 
       self.states.subTileIdx = 0
+
+      if self.pglwOn(kernel) and kernel["PrefetchGlobalRead"] == 1 \
+          and not GL2WritePrefetch.pgr1LoopDecide(self, kernel):
+        # Behind the K-tile of PrefetchGlobalRead 1, ahead of its wait (else in openLoop: pgr1LoopDecide).
+        module.add(GL2WritePrefetch.decide(self, kernel, self.states.pglwState, GL2WritePrefetch.DECIDE_PGR1))
 
       # Init for 3LDSBlk. LRAddr related initialization
       if self.states.IncLdsBufSwitch:
@@ -6986,6 +7011,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             module.add(packCodeA[pi])
           for pi in range(len(packCodeB) // 2):
             module.add(packCodeB[pi])
+
+      if self.pglwOn(kernel) and kernel["SuppressNoLoadLoop"]:
+        # The touch blocks of the hooks in the copies of the unroll loop: ahead of it, behind the prologue's waits.
+        module.add(GL2WritePrefetch.blocks(self, kernel, self.states.pglwState))
 
       module.add(self.closeSumAtLeastUnroll(kernel, tensorParametersA, tensorParametersB, prefetch=True, isOptNLL=False, isNGLL=False))
 
@@ -8035,11 +8064,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # loads, to ShadowInitStart: the s_setreg would wait for the prefetch translations (XCNT).
     self.states.pglePlacement = GL2EntryPrefetch.placement(kernel, isTensorLoadNoopAtomic(kernel),
       entryAllowed=bool(kernel["PrefetchGlobalRead"]) and bool(self.states.doShadowInit))
+    # PrefetchGL2Write's ENTRY block moves the s_setreg as well: it would wait for the touch's translation.
+    self.states.pglwState, self.states.pglwEntryAllowed, self.states.pglwEntry = \
+      None, bool(kernel["PrefetchGlobalRead"]) and bool(self.states.doShadowInit), False
     module.add(Label("ASM_Start", "Main body of the asm kernel"))
     module.add(self.scalarPrefetchEnable(kernel))
     module.add(self.defineAndResources(kernel, tensorParametersA, tensorParametersB, tPM))
     # defineAndResources may have deferred the block to the tile setup.
-    self.states.pgleDeferArbStall = self.states.pglePlacement == GL2EntryPrefetch.ENTRY
+    self.states.pgleDeferArbStall = self.states.pglePlacement == GL2EntryPrefetch.ENTRY or self.states.pglwEntry
     if not self.states.pgleDeferArbStall:
       module.add(self.disableWmmaArbStall(kernel))
 
@@ -12854,6 +12886,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return 0
     # TODO: ask whether the backend's capabilities include the allocation passes
     return parseStinkyTofuRegisterAllocation(kernel.get("StinkyTofuRegisterAllocation", 0))[1]
+
+  def pglwOn(self, kernel) -> bool:
+    """PrefetchGL2Write's touches go into the kernel."""
+    return kernel.get("PrefetchGL2Write", 0) == 1
 
   def deferRegisterOverflowForAllocation(self, kernel) -> None:
     """Override in KernelWriterAssembly to defer a budget verdict to allocation."""
