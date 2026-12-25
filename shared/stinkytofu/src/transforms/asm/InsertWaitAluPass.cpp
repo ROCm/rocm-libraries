@@ -457,6 +457,108 @@ struct Blocker {
 };
 using Blockers = std::vector<Blocker>;
 
+// Append-only packed map from RegKey to VgprStamp with an open-addressed index table.
+// Keeps per-BB copies to two contiguous vector copies instead of hundreds of heap nodes,
+// preserves arbitrary RegKey values (including RegHalf::NONE == -1), and keeps iteration linear.
+class ScoreTable {
+   public:
+    struct Entry {
+        RegKey key;
+        VgprStamp stamp;
+    };
+
+    static constexpr uint32_t kEmpty = ~uint32_t{0};
+
+    size_t size() const {
+        return entries_.size();
+    }
+    bool empty() const {
+        return entries_.empty();
+    }
+    std::vector<Entry>::iterator begin() {
+        return entries_.begin();
+    }
+    std::vector<Entry>::iterator end() {
+        return entries_.end();
+    }
+    std::vector<Entry>::const_iterator begin() const {
+        return entries_.begin();
+    }
+    std::vector<Entry>::const_iterator end() const {
+        return entries_.end();
+    }
+    Entry& atIndex(uint32_t id) {
+        return entries_[id];
+    }
+    const Entry& atIndex(uint32_t id) const {
+        return entries_[id];
+    }
+
+    uint32_t findIndex(const RegKey& k) const {
+        if (buckets_.empty()) return kEmpty;
+        const size_t mask = buckets_.size() - 1;
+        size_t pos = hashKey(k) & mask;
+        while (true) {
+            const uint32_t id = buckets_[pos];
+            if (id == kEmpty) return kEmpty;
+            if (entries_[id].key == k) return id;
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    const VgprStamp* find(const RegKey& k) const {
+        const uint32_t id = findIndex(k);
+        return id == kEmpty ? nullptr : &entries_[id].stamp;
+    }
+
+    std::pair<uint32_t, bool> findOrEmplace(const RegKey& k) {
+        if (buckets_.empty() || (entries_.size() + 1) * 10 >= buckets_.size() * 7) {
+            rehash(std::max<size_t>(64, buckets_.size() * 2));
+        }
+        const size_t mask = buckets_.size() - 1;
+        size_t pos = hashKey(k) & mask;
+        while (true) {
+            const uint32_t id = buckets_[pos];
+            if (id == kEmpty) {
+                const uint32_t newId = static_cast<uint32_t>(entries_.size());
+                entries_.push_back(Entry{k, VgprStamp{}});
+                buckets_[pos] = newId;
+                return {newId, true};
+            }
+            if (entries_[id].key == k) return {id, false};
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    VgprStamp& operator[](const RegKey& k) {
+        return entries_[findOrEmplace(k).first].stamp;
+    }
+
+   private:
+    static size_t hashKey(const RegKey& k) {
+        uint64_t x = (static_cast<uint64_t>(k.idx) << 16) ^
+                     (static_cast<uint64_t>(static_cast<uint8_t>(k.type)) << 8) ^
+                     static_cast<uint64_t>(static_cast<uint8_t>(k.half));
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        return static_cast<size_t>(x);
+    }
+
+    void rehash(size_t newCap) {
+        buckets_.assign(newCap, kEmpty);
+        const size_t mask = newCap - 1;
+        for (uint32_t i = 0; i < entries_.size(); ++i) {
+            size_t pos = hashKey(entries_[i].key) & mask;
+            while (buckets_[pos] != kEmpty) pos = (pos + 1) & mask;
+            buckets_[pos] = i;
+        }
+    }
+
+    std::vector<Entry> entries_;
+    std::vector<uint32_t> buckets_;
+};
+
 class WaitcntBrackets {
    public:
     explicit WaitcntBrackets(const WaitAluContext& ctx) : ctx(&ctx) {}
@@ -785,15 +887,17 @@ class WaitcntBrackets {
         }
         if (!isAnchorPipe(pipe)) return;
         // vaUB counts this op, so vaUB - inc is the ticket before it. First anchor wins.
-        for (auto& [k, s] : scores)
-            for (RoleStamp& rs : s.role)
+        for (auto& entry : scores)
+            for (RoleStamp& rs : entry.stamp.role)
                 if (rs.nextAnchorShared == 0) rs.nextAnchorShared = vaUB - inc;
     }
 
     // An op holding a ticket in both classes anchors every older producer. First anchor wins.
     void noteVmAnchor(unsigned ordLds, unsigned ordTex) {
         if (ordLds == 0 || ordTex == 0) return;
-        for (auto& [k, s] : scores) {
+        for (auto& entry : scores) {
+            [[maybe_unused]] const RegKey& k = entry.key;
+            VgprStamp& s = entry.stamp;
             if (s.anchorLds != 0) continue;
             const bool olderLds = s.vmOrdLds != 0 && s.vmOrdLds < ordLds;
             const bool olderTex = s.vmOrdTex != 0 && s.vmOrdTex < ordTex;
@@ -888,26 +992,30 @@ class WaitcntBrackets {
 
     // Probe each VGPR operand for hazards and accumulate the wait.
     void onConsumer(const StinkyInstruction& inst, const VGPRHalfKeyer& keyer, Wait& wait,
-                    Blockers* blockers = nullptr) const {
-        // TEMP HACK: drop the src RAW va_vdst for valu->global_load and valu->global_prefetch
-        // (prefetch lacks IF_GLOBALLoad, so classify it separately). Safe: the DAG already
-        // spaces the vaddr producer >=32 cycles (CDNA5 isVmemAddrHazardConsumer covers it).
-        const bool suppressSrcVaVdst = g_enableESM2SuppressValuToGlobalVaVdst &&
-                                       (isGLOBALLoad(inst) || isGlobalPrefetch(inst));
+                    Blockers* blockers = nullptr, bool skipVaProbes = false) const {
+        if (!skipVaProbes) {
+            // TEMP HACK: drop the src RAW va_vdst for valu->global_load and valu->global_prefetch
+            // (prefetch lacks IF_GLOBALLoad, so classify it separately). Safe: the DAG already
+            // spaces the vaddr producer >=32 cycles (CDNA5 isVmemAddrHazardConsumer covers it).
+            const bool suppressSrcVaVdst = g_enableESM2SuppressValuToGlobalVaVdst &&
+                                           (isGLOBALLoad(inst) || isGlobalPrefetch(inst));
 
-        if (!suppressSrcVaVdst) {
-            forEachVgprHalf(inst, OperandSide::Src, [&](unsigned idx, HighBitSel half) {
-                keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
-                    determineVaWait(k, ROLE_DST, wait, "src(RAW)", blockers);
+            if (!suppressSrcVaVdst) {
+                forEachVgprHalf(inst, OperandSide::Src, [&](unsigned idx, HighBitSel half) {
+                    keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
+                        determineVaWait(k, ROLE_DST, wait, "src(RAW)", blockers);
+                    });
                 });
-            });
+            }
         }
 
         forEachVgprHalf(inst, OperandSide::Dst, [&](unsigned idx, HighBitSel half) {
-            keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
-                determineVaWait(k, ROLE_DST, wait, "dst(WAW)", blockers);
-                determineVaWait(k, ROLE_SRC, wait, "dst(WAR)", blockers);
-            });
+            if (!skipVaProbes) {
+                keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
+                    determineVaWait(k, ROLE_DST, wait, "dst(WAW)", blockers);
+                    determineVaWait(k, ROLE_SRC, wait, "dst(WAR)", blockers);
+                });
+            }
             // WAR on VM_VSRC: writer-vs-in-flight-VMEM-read uses full DWORD.
             RegKey full{RegType::V, idx, RegHalf::NONE};
             determineVmWait(full, wait, "dst(WAR)");
@@ -1061,13 +1169,13 @@ class WaitcntBrackets {
     // Accumulate the va_vdst wait for the hazard on VGPR `k` against its `r`-role producer.
     void determineVaWait(const RegKey& k, Role r, Wait& wait, const char* role,
                          Blockers* blockers) const {
-        auto it = scores.find(k);
-        if (it == scores.end()) {
+        const VgprStamp* stamp = scores.find(k);
+        if (stamp == nullptr) {
             PASS_DEBUG(std::cerr << "[InsertWaitAlu]     no-wait va_vdst on v" << k.idx << "("
                                  << halfName(k.half) << "," << role << ") [no stamp]\n");
             return;
         }
-        const RoleStamp& rs = it->second.role[r];
+        const RoleStamp& rs = stamp->role[r];
         if (!rs.hasProducer()) {
             PASS_DEBUG(std::cerr << "[InsertWaitAlu]     no-wait va_vdst on v" << k.idx << "("
                                  << halfName(k.half) << "," << role << ") [no " << roleName(r)
@@ -1093,13 +1201,13 @@ class WaitcntBrackets {
 
     // Accumulate the vm_vsrc wait for the hazard on VGPR `k`.
     void determineVmWait(const RegKey& k, Wait& wait, const char* role) const {
-        auto it = scores.find(k);
-        if (it == scores.end()) {
+        const VgprStamp* stamp = scores.find(k);
+        if (stamp == nullptr) {
             PASS_DEBUG(std::cerr << "[InsertWaitAlu]     no-wait vm_vsrc on v" << k.idx << "("
                                  << halfName(k.half) << "," << role << ") [no stamp]\n");
             return;
         }
-        const VgprStamp& s = it->second;
+        const VgprStamp& s = *stamp;
 
         // Wait for live FIFO producers.
         bool liveLds = s.vmOrdLds && s.vmOrdLds > vmFifoLB[FIFO_LDS];
@@ -1209,11 +1317,11 @@ class WaitcntBrackets {
             vmFifoUB[g] = newUB;
         }
 
-        for (const auto& [k, _] : other.scores) scores.try_emplace(k);
+        for (const auto& entry : other.scores) scores.findOrEmplace(entry.key);
 
-        for (auto& [k, s] : scores) {
-            auto it = other.scores.find(k);
-            const VgprStamp* o = (it != other.scores.end()) ? &it->second : nullptr;
+        for (auto& entry : scores) {
+            VgprStamp& s = entry.stamp;
+            const VgprStamp* o = other.scores.find(entry.key);
             // Each role joins on its own; a dst stamp never meets a src stamp.
             for (int r = 0; r < NUM_ROLES; ++r) {
                 RoleStamp& rs = s.role[r];
@@ -1412,7 +1520,7 @@ class WaitcntBrackets {
     // VM_VSRC per-FIFO UB/LB.
     std::array<unsigned, NUM_VM_FIFOS> vmFifoUB = {};
     std::array<unsigned, NUM_VM_FIFOS> vmFifoLB = {};
-    std::unordered_map<RegKey, VgprStamp, RegKeyHash> scores;
+    ScoreTable scores;
     // Owned by the pass instance, which outlives every bracket it builds.
     const WaitAluContext* ctx;
 };
@@ -1448,11 +1556,17 @@ Wait computeWaitForInst(const StinkyInstruction& inst, const WaitcntBrackets& sb
                         const VGPRHalfKeyer& keyer, Blockers* blockers = nullptr) {
     Wait wait;
 
+    const bool suppressVaVdst =
+        isVectorALU(inst) || isTranscendental(inst) || isMatrixInstruction(inst);
+
     // Step 1: scoreboard probes on every VGPR operand of `inst`.
-    sb.onConsumer(inst, keyer, wait, blockers);
+    // When VA_VDST is unconditionally suppressed below and no caller asked for VA blocker
+    // attribution, skip VA_VDST probes and check only Dst VM_VSRC WAR hazards.
+    sb.onConsumer(inst, keyer, wait, blockers,
+                  /*skipVaProbes=*/suppressVaVdst && blockers == nullptr);
 
     // Step 2: skip VA_VDST for VALU consumers
-    if (isVectorALU(inst) || isTranscendental(inst) || isMatrixInstruction(inst)) {
+    if (suppressVaVdst) {
         if (!isNoWait(wait, CT_VA_VDST))
             PASS_DEBUG(std::cerr << "[InsertWaitAlu]     suppress va_vdst (VALU consumer, was "
                                  << int(wait.get(CT_VA_VDST)) << ")\n");

@@ -25,8 +25,9 @@
 #include "enum.hpp"
 #include "instruction/common.hpp"
 
+#include <array>
+#include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace rocisa
@@ -75,56 +76,44 @@ namespace rocisa
         return DelayALUType::OTHER;
     }
 
-    auto _getDstSrcRegs(const std::shared_ptr<Instruction>& inst)
+    // Call fn on each destination register of inst.
+    template <typename Fn>
+    static void _forEachDstReg(const std::shared_ptr<Instruction>& inst, Fn&& fn)
     {
-        std::unordered_set<std::shared_ptr<RegisterContainer>, _Hash, _Equal> dsts;
-        std::unordered_set<std::shared_ptr<RegisterContainer>, _Hash, _Equal> srcs;
-        const std::vector<InstructionInput>*                                  instInputs = nullptr;
-
-        auto commonInst = std::dynamic_pointer_cast<CommonInstruction>(inst);
-        if(commonInst)
+        if(auto commonInst = std::dynamic_pointer_cast<CommonInstruction>(inst))
         {
             if(auto dst = std::dynamic_pointer_cast<RegisterContainer>(commonInst->dst))
-            {
-                dsts.insert(dst);
-            }
-
+                fn(dst);
             if(auto dst1 = std::dynamic_pointer_cast<RegisterContainer>(commonInst->dst1))
-            {
-                dsts.insert(dst1);
-            }
-
-            instInputs = &commonInst->srcs;
+                fn(dst1);
         }
-
-        auto compositeInst = std::dynamic_pointer_cast<CompositeInstruction>(inst);
-        if(compositeInst)
+        else if(auto compositeInst = std::dynamic_pointer_cast<CompositeInstruction>(inst))
         {
             if(auto dst = std::dynamic_pointer_cast<RegisterContainer>(compositeInst->dst))
-            {
-                dsts.insert(dst);
-            }
+                fn(dst);
+        }
+    }
 
+    // Call fn on each source register of inst.
+    template <typename Fn>
+    static void _forEachSrcReg(const std::shared_ptr<Instruction>& inst, Fn&& fn)
+    {
+        const std::vector<InstructionInput>* instInputs = nullptr;
+        if(auto commonInst = dynamic_cast<const CommonInstruction*>(inst.get()))
+            instInputs = &commonInst->srcs;
+        else if(auto compositeInst = dynamic_cast<const CompositeInstruction*>(inst.get()))
             instInputs = &compositeInst->srcs;
-        }
-
         if(!instInputs)
-        {
-            return std::make_pair(dsts, srcs);
-        }
+            return;
 
         for(const auto& src : *instInputs)
         {
             if(auto ptr = std::get_if<std::shared_ptr<Container>>(&src))
             {
                 if(auto reg = std::dynamic_pointer_cast<RegisterContainer>(*ptr))
-                {
-                    srcs.insert(reg);
-                }
+                    fn(reg);
             }
         }
-
-        return std::make_pair(dsts, srcs);
     }
 
     static void _insertDelayAlu(std::shared_ptr<Module> module)
@@ -146,11 +135,10 @@ namespace rocisa
 
         std::unordered_map<std::shared_ptr<RegisterContainer>, size_t, _Hash, _Equal>
                                                      last_dst_inst_idx;
-        std::unordered_map<size_t, DelayInfo>        inst_idx_delay_info;
-        std::unordered_map<DelayALUType, DelayInfo>  delay_info;
+        std::vector<DelayInfo>                       inst_idx_delay_info(items.size());
+        std::array<DelayInfo, 4>                     delay_info{};
         std::map<size_t, std::shared_ptr<SDelayAlu>> dep_idxs;
         unsigned                                     total_count = 0;
-        inst_idx_delay_info.reserve(items.size());
         for(size_t i = 0; i < items.size(); ++i)
         {
             auto& item = items[i];
@@ -161,39 +149,36 @@ namespace rocisa
                 continue;
             }
 
-            DelayALUType alu_type = _getDelayAluType(inst);
-            ++delay_info[alu_type].type_count;
+            DelayALUType alu_type   = _getDelayAluType(inst);
+            auto&        type_count = delay_info[static_cast<int>(alu_type)].type_count;
+            ++type_count;
             ++total_count;
-            inst_idx_delay_info[i]
-                = DelayInfo{alu_type, delay_info[alu_type].type_count, total_count};
-
-            auto [dsts, srcs] = _getDstSrcRegs(inst);
+            inst_idx_delay_info[i] = DelayInfo{alu_type, type_count, total_count};
 
             // TODO: confirm this is best strategy
-            // Prefer registers present in last_dst_inst_idx; if both are present, select the one with the higher index.
-            auto src_it = std::max_element(
-                srcs.begin(), srcs.end(), [&last_dst_inst_idx](const auto& a, const auto& b) {
-                    return last_dst_inst_idx.find(a) != last_dst_inst_idx.end()
-                           && (last_dst_inst_idx.find(b) == last_dst_inst_idx.end()
-                               || last_dst_inst_idx[a] < last_dst_inst_idx[b]);
-                });
+            // Depend on the source written last. If any source has no earlier writer in this
+            // module, do not insert a delay.
+            bool   hasSrc       = false;
+            bool   hasUnwritten = false;
+            size_t last_idx     = 0;
+            _forEachSrcReg(inst, [&](const std::shared_ptr<RegisterContainer>& src) {
+                auto it = last_dst_inst_idx.find(src);
+                if(it == last_dst_inst_idx.end())
+                    hasUnwritten = true;
+                else if(!hasSrc || it->second > last_idx)
+                    last_idx = it->second;
+                hasSrc = true;
+            });
 
             do
             {
-                if(src_it == srcs.end())
+                if(!hasSrc || hasUnwritten)
                 {
                     break;
                 }
 
-                auto src = *src_it;
-                if(last_dst_inst_idx.find(src) == last_dst_inst_idx.end())
-                {
-                    break;
-                }
-
-                size_t last_idx     = last_dst_inst_idx[src];
-                auto   dep_alu_type = inst_idx_delay_info[last_idx].type;
-                auto   inst_cnt     = delay_info[dep_alu_type].type_count
+                auto dep_alu_type = inst_idx_delay_info[last_idx].type;
+                auto inst_cnt     = delay_info[static_cast<int>(dep_alu_type)].type_count
                                 - inst_idx_delay_info[last_idx].type_count;
                 if(inst_cnt > aluDepMax.at(dep_alu_type))
                 {
@@ -218,13 +203,9 @@ namespace rocisa
                 // dep_idxs.rbegin()->second->setInstID1(skip_cnt, dep_alu_type, inst_cnt);
             } while(false);
 
-            if(!dsts.empty())
-            {
-                for(const auto& dst : dsts)
-                {
-                    last_dst_inst_idx[dst] = i;
-                }
-            }
+            _forEachDstReg(inst, [&](const std::shared_ptr<RegisterContainer>& dst) {
+                last_dst_inst_idx[dst] = i;
+            });
         }
 
         for(auto it = dep_idxs.rbegin(); it != dep_idxs.rend(); ++it)

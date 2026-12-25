@@ -243,7 +243,7 @@ struct STINKYTOFU_EXPORT StinkyRegister {
         return literalDouble;
     }
 
-    std::string getLiteralString() const {
+    const std::string& getLiteralString() const {
         assert(dataType == Type::LiteralString);
         return literalValue;
     }

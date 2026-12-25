@@ -440,6 +440,7 @@ namespace rocisa
         std::vector<InstructionInput> getParams() const override
         {
             std::vector<InstructionInput> plist;
+            plist.reserve(1 + srcs.size());
             if(dst)
             {
                 plist.push_back(dst);
@@ -569,6 +570,7 @@ namespace rocisa
         std::vector<InstructionInput> getParams() const override
         {
             std::vector<InstructionInput> l;
+            l.reserve(2 + srcs.size());
             if(dst)
             {
                 l.push_back(dst);

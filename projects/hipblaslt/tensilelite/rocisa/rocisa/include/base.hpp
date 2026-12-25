@@ -214,6 +214,18 @@ namespace rocisa
             return m_vgpridx[std::this_thread::get_id()];
         }
 
+        // Index of one vgpr symbol for this thread, or 0 if it is not set. Same
+        // result as getVgprIdx()[name], without copying the whole map.
+        int lookupVgprIdx(const std::string& name)
+        {
+            std::lock_guard<std::mutex> guard(m_mutex);
+            auto                        threadIt = m_vgpridx.find(std::this_thread::get_id());
+            if(threadIt == m_vgpridx.end())
+                return 0;
+            auto it = threadIt->second.find(name);
+            return it != threadIt->second.end() ? it->second : 0;
+        }
+
         int getVgprMsb()
         {
             return m_vgprmsb[std::this_thread::get_id()];

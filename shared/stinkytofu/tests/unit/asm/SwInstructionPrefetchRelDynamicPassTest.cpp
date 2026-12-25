@@ -215,6 +215,19 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, Phase1Accum_LayoutGlobalPerInstr
         EXPECT_EQ(found->second, expectedOffset);
         expectedOffset += getEffectiveBaseSizeInBytes(inst);
     }
+
+    SwPrefetchRelPhase1Accum phase1NoMap;
+    computeSwPrefetchRelPhase1Accum(*func, nullptr, phase1NoMap, nullptr,
+                                    "SwInstructionPrefetchRelDynamicPass", false,
+                                    /*recordLayoutGlobal=*/false);
+    EXPECT_TRUE(phase1NoMap.layoutGlobal.empty());
+    EXPECT_EQ(phase1NoMap.totalLayoutBytes, phase1.totalLayoutBytes);
+    EXPECT_EQ(phase1NoMap.layoutStart[bb], phase1.layoutStart[bb]);
+    EXPECT_EQ(phase1NoMap.blockLocalBytes[bb], phase1.blockLocalBytes[bb]);
+    EXPECT_EQ(phase1NoMap.blockLocalBytesPostCp[bb], phase1.blockLocalBytesPostCp[bb]);
+    EXPECT_EQ(phase1NoMap.firstPostCpLayoutByte[bb], phase1.firstPostCpLayoutByte[bb]);
+    EXPECT_EQ(phase1NoMap.accumByte[bb], phase1.accumByte[bb]);
+    EXPECT_EQ(phase1NoMap.accumExit[bb], phase1.accumExit[bb]);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, ExactP0End_NoPrefetchInserted) {
@@ -575,6 +588,36 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest,
     EXPECT_EQ(insts[4].first, "s_prefetch_inst_pc_rel");
     EXPECT_EQ(insts[5].first, "v_add_f32");
     EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
+}
+
+TEST_F(SwInstructionPrefetchRelDynamicPassTest,
+       EntryWindow_PrefixAlignInEarlierBlock_ComputesExactHintPcs) {
+    const HwReg::SubField en = HwReg::modeScalarPrefetchEn(arch);
+    // Entry block has a leading .align directive (no real insts); body block has leading insts
+    // plus MODE.scalarPrefetchEn so hints are placed mid-body with non-zero prior-block offset.
+    appendAlignDirective(bb, 64);
+    BasicBlock* body = func->createBasicBlock("body");
+    createVAddInBlock(body, arch, 0, 1, 2);
+    createSetregInBlock(body, arch, HwReg::ID_MODE, en.offset, en.size, 1);
+    createVAddInBlock(body, arch, 3, 4, 5);
+    appendAlignDirective(body, 12000);
+
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
+
+    SwPrefetchRelPhase1Accum fullLayout;
+    computeSwPrefetchRelPhase1Accum(*func, nullptr, fullLayout);
+    int hintIdx = 0;
+    for (auto it = body->begin(); it != body->end(); ++it) {
+        if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+        StinkyInstruction& inst = *cast<StinkyInstruction>(it.getNodePtr());
+        if (inst.getUnifiedOpcode() != GFX::s_prefetch_inst_pc_rel) continue;
+        const int64_t expectedPc = fullLayout.layoutGlobal.at(&inst);
+        const int64_t expectedOffset = int64_t(hintIdx) * kSwPrefetchSpacingBytes -
+                                       (expectedPc + getEffectiveBaseSizeInBytes(inst));
+        EXPECT_EQ(inst.getSrcReg(0).literalInt, expectedOffset) << "hint " << hintIdx;
+        ++hintIdx;
+    }
+    EXPECT_EQ(hintIdx, 2);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_SmallKernel_IsClampedToTheKernel) {

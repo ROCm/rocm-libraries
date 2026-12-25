@@ -57,12 +57,20 @@ bool genLogicalToAsmMappingsImpl(GpuArchManager& manager, const std::string& out
        << "// Used by ToStinkyAsmPass for correct lowering (e.g. ds_read vs ds_load).\n"
        << "// DO NOT EDIT MANUALLY!\n"
        << "//===----------------------------------------------------------------------===//\n\n"
-       << "#include <cstring>\n\n"
+       << "#include <string_view>\n"
+       << "#include <unordered_map>\n\n"
        << "namespace stinkytofu {\n"
+       << "// Every lowered instruction looks up its mnemonic, so each arch gets a hash\n"
+       << "// table built on first use rather than a chain of string compares.\n"
        << "static inline const char* getMnemonicForLogicalOnArch(const char* logicalName, "
           "GfxArchID "
           "arch)\n"
        << "{\n"
+       << "    using Table = std::unordered_map<std::string_view, const char*>;\n"
+       << "    auto lookup = [logicalName](const Table& table) -> const char* {\n"
+       << "        const auto it = table.find(logicalName);\n"
+       << "        return it == table.end() ? nullptr : it->second;\n"
+       << "    };\n"
        << "    switch(arch)\n"
        << "    {\n";
 
@@ -70,12 +78,15 @@ bool genLogicalToAsmMappingsImpl(GpuArchManager& manager, const std::string& out
         const GpuArch* arch = manager.getArch(archName);
         const auto& map = arch->getLogicalToArchMap();
 
-        os << "        case GfxArchID::" << archName << ":\n";
+        os << "        case GfxArchID::" << archName << ":\n"
+           << "        {\n"
+           << "            static const Table table = {\n";
         for (const auto& [logicalName, mnemonic] : map) {
-            os << "            if(std::strcmp(logicalName, \"" << logicalName
-               << "\") == 0) return \"" << mnemonic << "\";\n";
+            os << "                {\"" << logicalName << "\", \"" << mnemonic << "\"},\n";
         }
-        os << "            break;\n";
+        os << "            };\n"
+           << "            return lookup(table);\n"
+           << "        }\n";
     }
 
     os << "        default:\n"

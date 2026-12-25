@@ -14,6 +14,8 @@ These tests exercise ``insertClusterBarrier`` directly with a mock writer so
 they stay fast and hardware-free.
 """
 
+import gc
+import weakref
 from unittest.mock import MagicMock
 
 import pytest
@@ -299,6 +301,30 @@ def _waveParityGuardedBarriers(module):
 
 def _barriers(module):
     return [leaf for leaf in _flatten(module) if isinstance(leaf, SBarrier)]
+
+
+def test_barrier_planning_does_not_keep_the_kernel_tree_alive():
+    class TrackedModule(Module):
+        """A module whose Python wrapper supports weak references."""
+
+    root = TrackedModule("kernelBody")
+    root.add(_read())
+    nested = Module("refill")
+    nested.add(_fill())
+    root.add(nested)
+    rootRef = weakref.ref(root)
+
+    # The caller must be able to free the tree even between cyclic GC runs.
+    gcWasEnabled = gc.isenabled()
+    gc.disable()
+    try:
+        _runPass(_waveParityKernel(), root)
+        del root
+        released = rootRef() is None
+    finally:
+        if gcWasEnabled:
+            gc.enable()
+    assert released, "the planner retains the kernel tree after its caller drops it"
 
 
 def test_no_barrier_is_reachable_only_under_a_wave_parity_guard():

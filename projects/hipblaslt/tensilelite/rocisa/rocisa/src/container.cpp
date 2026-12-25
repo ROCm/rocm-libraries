@@ -108,9 +108,8 @@ namespace rocisa
                                                  bool               isAbs   = false,
                                                  bool               isOff   = false)
     {
-        RegName regname = generateRegName(name);
         return std::make_shared<RegisterContainer>(
-            gprType, regname, isAbs, isMacro, isOff, -1, regNum);
+            gprType, generateRegName(name), isAbs, isMacro, isOff, -1, regNum);
     }
 
     // Overloaded functions to create specific GPR containers with default regNum = 1.f
@@ -665,7 +664,7 @@ void init_containers(nb::module_ m)
              [](const rocisa::RegName& self) { return std::make_tuple(self.name, self.offsets); })
         .def("__setstate__",
              [](rocisa::RegName& self, std::tuple<std::string, std::vector<int>> t) {
-                 new(&self) rocisa::RegName(std::get<0>(t), std::get<1>(t));
+                 new(&self) rocisa::RegName(std::move(std::get<0>(t)), std::move(std::get<1>(t)));
              });
 
     nb::class_<rocisa::RegisterContainer, rocisa::Container>(m_con, "RegisterContainer")
@@ -717,8 +716,10 @@ void init_containers(nb::module_ m)
         .def("__setstate__",
              [](rocisa::RegisterContainer&                                        self,
                 std::tuple<std::string, std::optional<rocisa::RegName>, int, int> t) {
-                 new(&self) rocisa::RegisterContainer(
-                     std::get<0>(t), std::get<1>(t), std::get<2>(t), (float)std::get<3>(t));
+                 new(&self) rocisa::RegisterContainer(std::get<0>(t),
+                                                      std::move(std::get<1>(t)),
+                                                      std::get<2>(t),
+                                                      (float)std::get<3>(t));
              });
 
     nb::class_<rocisa::HolderContainer, rocisa::RegisterContainer>(m_con, "HolderContainer")

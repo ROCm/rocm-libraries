@@ -39,6 +39,7 @@
 
 // For ArchHelper access
 using namespace stinkytofu;
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -135,52 +136,104 @@ const char* mfmaNegAccError(const MFMAData& data, GfxArchID arch) {
     return nullptr;
 }
 
+struct CachedLogicalDescriptor {
+    const char* logicalName = nullptr;
+    const HwInstDesc* desc = nullptr;
+};
+
+using LogicalDescriptorCache = std::array<CachedLogicalDescriptor, logical::NUM_OPCODES>;
+
+const HwInstDesc* getDescriptorForMnemonic(const std::string& mnemonic, GfxArchID arch) {
+    const IsaOpcode isaOpcode = getMnemonicToIsaOpcode(mnemonic, arch);
+    if (isaOpcode == GFX::INVALID) {
+        // getMCIDByIsaOp indexes the table directly. An INVALID opcode would
+        // read out of bounds, so report it before accessing the table.
+        STINKY_UNREACHABLE(
+            ("ToStinkyAsmPass: No ISA opcode for mnemonic '" + mnemonic +
+             "' on this architecture (missing hardware .def entry or wrong mnemonic).")
+                .c_str());
+        return nullptr;
+    }
+    const HwInstDesc* desc = getMCIDByIsaOp(isaOpcode, arch);
+    if (!desc) {
+        STINKY_UNREACHABLE(
+            ("ToStinkyAsmPass: Instruction not supported on architecture: " + mnemonic).c_str());
+    }
+    return desc;
+}
+
+const HwInstDesc* getRegularDescriptor(const LogicalInstruction& inst, GfxArchID arch,
+                                       LogicalDescriptorCache& cache) {
+    const auto opcode = inst.getOpcode();
+    const char* logicalName = inst.getLogicalName();
+    auto* entry = opcode < cache.size() ? &cache[opcode] : nullptr;
+    if (entry && entry->desc && entry->logicalName == logicalName) return entry->desc;
+
+    const char* archMnemonic = getMnemonicForLogicalOnArch(logicalName, arch);
+    if (!archMnemonic) {
+        STINKY_UNREACHABLE(("ToStinkyAsmPass: No mapping for logical instruction '" +
+                            std::string(logicalName) +
+                            "' on this architecture; add to per-arch LogicalToArchMap (Gfx*.cpp).")
+                               .c_str());
+        return nullptr;
+    }
+    const HwInstDesc* desc = getDescriptorForMnemonic(archMnemonic, arch);
+    // Only keep canonical, static names. A virtual name override can select a
+    // different mnemonic for the same opcode and can return transient storage.
+    if (desc && entry && logicalName == logical::getOpcodeName(opcode)) {
+        *entry = {logicalName, desc};
+    }
+    return desc;
+}
+
 // Helper to create assembly instruction from IR
-StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
-    const char* logicalName = irInst->getLogicalName();
-
-    // Get the architecture-specific mnemonic
-    uint16_t isaOpcode = 0;
-    std::string mnemonic;
-
+StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch,
+                                   LogicalDescriptorCache& descriptors) {
+    const auto opcode = irInst->getOpcode();
+    const HwInstDesc* desc = nullptr;
     // ====================================================================
     // Special Instructions: MFMA, SMFMA, MXMFMA
     // ====================================================================
     // Generate mnemonics dynamically from instruction metadata
-    if (irInst->getOpcode() == logical::MFMA) {
+    if (opcode == logical::MFMA) {
         const MFMAData* data = irInst->asMFMA();
         if (!data) {
             STINKY_UNREACHABLE("MFMA instruction has no MFMAData");
             return nullptr;
         }
-        mnemonic = generateMFMAMnemonic(data->accType, data->m, data->n, data->k, data->blocks,
-                                        data->instType, data->mfma1k, arch, data->scaled);
-    } else if (irInst->getOpcode() == logical::SMFMA) {
+        desc = getDescriptorForMnemonic(
+            generateMFMAMnemonic(data->accType, data->m, data->n, data->k, data->blocks,
+                                 data->instType, data->mfma1k, arch, data->scaled),
+            arch);
+    } else if (opcode == logical::SMFMA) {
         const SMFMAData* data = irInst->asSMFMA();
         if (!data) {
             STINKY_UNREACHABLE("SMFMA instruction has no SMFMAData");
             return nullptr;
         }
-        mnemonic = generateSMFMAMnemonic(data->accType, data->m, data->n, data->k, data->blocks,
-                                         data->instType, arch);
-    } else if (irInst->getOpcode() == logical::MXMFMA) {
+        desc =
+            getDescriptorForMnemonic(generateSMFMAMnemonic(data->accType, data->m, data->n, data->k,
+                                                           data->blocks, data->instType, arch),
+                                     arch);
+    } else if (opcode == logical::MXMFMA) {
         const MXMFMAData* data = irInst->asMXMFMA();
         if (!data) {
             STINKY_UNREACHABLE("MXMFMA instruction has no MXMFMAData");
             return nullptr;
         }
-        mnemonic = generateMXMFMAMnemonic(data->m, data->n, data->k, data->block, data->instType);
+        desc = getDescriptorForMnemonic(
+            generateMXMFMAMnemonic(data->m, data->n, data->k, data->block, data->instType), arch);
     }
     // ====================================================================
     // Special Instructions: SWaitAlu, SchedulingFence
     // ====================================================================
-    else if (irInst->getOpcode() == logical::SWaitAlu) {
+    else if (opcode == logical::SWaitAlu) {
         const SWaitAluLogicalData* data = irInst->asSWaitAlu();
         if (!data) {
             STINKY_UNREACHABLE("SWaitAlu instruction has no SWaitAluLogicalData");
             return nullptr;
         }
-        isaOpcode = getMnemonicToIsaOpcode("s_wait_alu", arch);
+        const IsaOpcode isaOpcode = getMnemonicToIsaOpcode("s_wait_alu", arch);
         const HwInstDesc* desc = getMCIDByIsaOp(isaOpcode, arch);
         if (!desc) {
             STINKY_UNREACHABLE("SWaitAlu: s_wait_alu not supported on this architecture");
@@ -194,7 +247,7 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
             asmInst->addModifier(CommentData(irInst->comment));
         }
         return asmInst;
-    } else if (irInst->getOpcode() == logical::SchedulingFence) {
+    } else if (opcode == logical::SchedulingFence) {
         static const HwInstDesc fenceMCID{
             GFX::FENCE, GFX::FENCE, 0, 0, 0, 0, "FENCE", makeFlagSet({InstFlag::IF_HasSideEffect})};
         StinkyInstruction* asmInst = IRBase::createIR<StinkyInstruction>(&fenceMCID);
@@ -213,37 +266,10 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
     // Every lowering for each arch must be in the map; no fallback.
     // ====================================================================
     else {
-        const char* archMnemonic = getMnemonicForLogicalOnArch(logicalName, arch);
-        if (!archMnemonic) {
-            STINKY_UNREACHABLE(
-                ("ToStinkyAsmPass: No mapping for logical instruction '" +
-                 std::string(logicalName) +
-                 "' on this architecture; add to per-arch LogicalToArchMap (Gfx*.cpp).")
-                    .c_str());
-            return nullptr;
-        }
-        mnemonic = archMnemonic;
+        desc = getRegularDescriptor(*irInst, arch, descriptors);
     }
 
-    // Get the ISA opcode for this mnemonic on the target architecture
-    isaOpcode = getMnemonicToIsaOpcode(mnemonic, arch);
-    if (isaOpcode == GFX::INVALID) {
-        // getMCIDByIsaOp indexes the MCID table directly, so an INVALID opcode
-        // would read out of bounds and yield a non-null bogus pointer that the
-        // !desc check below cannot catch (this used to segfault). Fail cleanly.
-        STINKY_UNREACHABLE(
-            ("ToStinkyAsmPass: No ISA opcode for mnemonic '" + mnemonic +
-             "' on this architecture (missing hardware .def entry or wrong mnemonic).")
-                .c_str());
-        return nullptr;
-    }
-    const HwInstDesc* desc = getMCIDByIsaOp(isaOpcode, arch);
-
-    if (!desc) {
-        STINKY_UNREACHABLE(
-            ("ToStinkyAsmPass: Instruction not supported on architecture: " + mnemonic).c_str());
-        return nullptr;
-    }
+    if (!desc) return nullptr;
 
     // Create the assembly instruction
     StinkyInstruction* asmInst = IRBase::createIR<StinkyInstruction>(desc);
@@ -591,19 +617,22 @@ class ToStinkyAsmPassImpl : public Pass {
         // selects the matching per-arch cost table, mirroring toStinkyTofuModule.
         const GemmTileConfig& tileConfig = passCtx.getGemmTileConfig();
         GfxArchID arch = resolveArchId(tileConfig.arch, tileConfig.archName);
+        // One target per function. This keeps cached pointers local to the
+        // lowering run, with no state shared between architectures or threads.
+        LogicalDescriptorCache descriptors{};
 
         // Process all basic blocks
         for (BasicBlock& bb : func) {
             // Skip filtered basic blocks
             if (!passCtx.shouldProcessBasicBlock(bb)) continue;
 
-            lowerToAsm(bb, arch);
+            lowerToAsm(bb, arch, descriptors);
         }
         return PreservedAnalyses::none();
     }
 
    private:
-    void lowerToAsm(BasicBlock& bb, GfxArchID arch) {
+    void lowerToAsm(BasicBlock& bb, GfxArchID arch, LogicalDescriptorCache& descriptors) {
         // Builder used to legalize instructions that have no direct hardware
         // encoding on the target arch (e.g. ds_*_b192 on gfx1250).
         AsmIRBuilder irBuilder(bb, arch);
@@ -620,7 +649,7 @@ class ToStinkyAsmPassImpl : public Pass {
                     barrierData = *data;
 
                 // Lower to assembly
-                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch);
+                StinkyInstruction* asmInst = createAsmFromIR(logicalInst, arch, descriptors);
 
                 if (asmInst) {
                     // Insert assembly instruction before the logical instruction

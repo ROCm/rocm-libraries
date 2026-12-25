@@ -120,7 +120,8 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
 
         computeSwPrefetchRelPhase1Accum(func, &m_asmSetSymbols, m_phase1,
                                         m_debug ? m_debugStream : nullptr, getName(),
-                                        m_usePerBbAnchorPrefetchGrid);
+                                        m_usePerBbAnchorPrefetchGrid,
+                                        /*recordLayoutGlobal=*/false);
 
         if (m_phase1.totalLayoutBytes <= kSwPrefetchFirstGlobalByte) {
             if (m_debug) {

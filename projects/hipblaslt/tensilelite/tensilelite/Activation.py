@@ -43,7 +43,7 @@ from rocisa.instruction import Instruction, SMovB32, SNop, SSetMask, VAddF16, VA
 from .Common.DataType import DataType
 from .Common.Utilities import printExit, printWarning
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ################################################################################
 # How to add an activation
@@ -302,6 +302,16 @@ class actCacheInfo:
             (self.enableGuard == enableGuard) and (self.prefix == prefix) and \
             (self.isAlt == isAlt) and (self.target == target)
 
+
+@dataclass
+class InPlaceActivationTemplate:
+    module: Module
+    valueRegisters: List[RegisterContainer]
+    vgprCounter: int
+    sgprCounter: int
+    bound: dict[tuple[int, int], tuple[Module, List[RegisterContainer]]] = field(default_factory=dict)
+
+
 ActivationMagicNumbers = {"FloatGeluK0": 0x3f4c422a, \
                           "FloatGeluK1": 0x3d372713, \
                           "Float16GeluK1": 0x29b9, \
@@ -349,6 +359,7 @@ class ActivationModule:
         self.needCombine = False
         # Cache
         self.cacheDict = {}
+        self.inPlaceCache = {}
         self.useCache = False
         self.labelCounter = 0
 
@@ -359,9 +370,10 @@ class ActivationModule:
         return (ActivationModule, ())
 
     # Public function
-    def getModule(self, cDataType, activationType, vgprIn, vgprOut):
+    def getModule(self, cDataType, activationType, vgprIn, vgprOut, *, scratch=None):
+        """Emit an activation, binding scratch VGPR/SGPR bases if supplied."""
         if self.useCache:
-            module = self.getCache(cDataType, activationType, vgprIn, vgprOut)
+            module = self.getCache(cDataType, activationType, vgprIn, vgprOut, scratch=scratch)
             if module:
                 return module
         module = ""
@@ -401,9 +413,14 @@ class ActivationModule:
             return Module("%s not implemented"%activationType)
 
         module = self.postProcess(cDataType, module)
-        # Only create cache when In != Out else will cause an error
-        if self.useCache and (vgprIn != vgprOut):
-            self.createCache(cDataType, activationType, vgprIn, vgprOut, module)
+        if self.useCache:
+            template = self.createCache(cDataType, activationType, vgprIn, vgprOut, module)
+            if template is not None and scratch is not None:
+                if not (template.vgprCounter or template.sgprCounter):
+                    return module
+                return self._cacheScratchBinding(template, module, vgprIn, scratch)
+        if scratch is not None:
+            return self.assignGpr(module, *scratch)
         return module
 
     def getAllGprUsage(self, cDataType, actType, exportType: ActivationType.Export=ActivationType.Export.NORMAL) -> dict:
@@ -991,7 +1008,61 @@ class ActivationModule:
     ################################################################################
     ################################################################################
 
+    def _inPlaceCacheKey(self, cDataType: DataType, vgprIdx):
+        # FP32 activations use one value VGPR. Wider types can also refer to
+        # adjacent registers and need a different rebinding rule.
+        if not cDataType.isSingle() or not isinstance(vgprIdx, int):
+            return None
+        if self.vgprPrefixFormat and not self.vgprPrefixFormat.endswith("+%u"):
+            return None
+        return (_cacheTarget(), self.usePK, self.saturateI8, self.enableGuard,
+                self.isAlt, self.vgprPrefixFormat)
+
+    def _findInPlaceValueRegisters(self, module, vgprIdx):
+        valueRegisters = []
+        prefix = self.vgprPrefixFormat[:-3]
+        for item in module.flatitems():
+            if not isinstance(item, Instruction):
+                continue
+            for reg in item.getParams():
+                if not isinstance(reg, RegisterContainer) or isinstance(reg, HolderContainer):
+                    continue
+                if reg.regType != "v":
+                    continue
+                name = reg.regName
+                if prefix:
+                    if name and name.name == prefix and name.getOffsets() == [vgprIdx]:
+                        valueRegisters.append(reg)
+                elif name is None and reg.regIdx == vgprIdx:
+                    valueRegisters.append(reg)
+        return valueRegisters
+
+    def _createInPlaceCache(self, cDataType: DataType, activationType: str, vgprIdx, module: Module):
+        # Reuse the work of combining compound activations. Short sequences
+        # such as ReLU are cheaper to build directly than to copy and rebind.
+        if not self.needCombine:
+            return None
+        key = self._inPlaceCacheKey(cDataType, vgprIdx)
+        if key is None:
+            return None
+        copied = deepcopy(module)
+        template = InPlaceActivationTemplate(
+            copied, self._findInPlaceValueRegisters(copied, vgprIdx),
+            self.vgprCounter, self.sgprCounter)
+        self.inPlaceCache.setdefault(activationType, {})[key] = template
+        return template
+
+    def _cacheScratchBinding(self, template, module, vgprIdx, scratch):
+        # Discover value operands before the scratch holders become ordinary
+        # registers: a scratch VGPR may have the same index as the value.
+        valueRegisters = self._findInPlaceValueRegisters(module, vgprIdx)
+        boundModule = self.assignGpr(module, *scratch)
+        template.bound[scratch] = (boundModule, valueRegisters)
+        return deepcopy(boundModule)
+
     def createCache(self, cDataType: DataType, activationType: str, vgprIn, vgprOut, module: Module):
+        if vgprIn == vgprOut:
+            return self._createInPlaceCache(cDataType, activationType, vgprIn, module)
         typeChar = cDataType.toChar()
         if activationType not in self.cacheDict:
             self.cacheDict[activationType] = {}
@@ -1008,9 +1079,9 @@ class ActivationModule:
         else:
             actDict[typeChar] = [actInfo]
 
-    def getCache(self, cDataType: DataType, activationType: str, vgprIn, vgprOut) -> Union[Module, None]:
-        target = _cacheTarget()
+    def getCache(self, cDataType: DataType, activationType: str, vgprIn, vgprOut, *, scratch=None) -> Union[Module, None]:
         if activationType in self.cacheDict:
+            target = _cacheTarget()
             actDict = self.cacheDict[activationType]
             typeChar = cDataType.toChar()
             if typeChar in actDict:
@@ -1031,7 +1102,35 @@ class ActivationModule:
                                 vgpr.regIdx = vgprOut
                         self.vgprCounter = actInfo.vgprCounter
                         self.sgprCounter = actInfo.sgprCounter
-                        return deepcopy(actInfo.module)
+                        module = deepcopy(actInfo.module)
+                        return module if scratch is None else self.assignGpr(module, *scratch)
+        # Keep the existing two-register cache's lookup behavior for its callers.
+        inPlaceTemplates = self.inPlaceCache.get(activationType)
+        if inPlaceTemplates is not None and vgprIn == vgprOut:
+            key = self._inPlaceCacheKey(cDataType, vgprIn)
+            template = inPlaceTemplates.get(key)
+            if template is not None:
+                if not (template.vgprCounter or template.sgprCounter):
+                    scratch = None
+                bound = template.bound.get(scratch) if scratch is not None else None
+                module, valueRegisters = bound if bound is not None else (
+                    template.module, template.valueRegisters)
+                if self.vgprPrefixFormat:
+                    for reg in valueRegisters:
+                        reg.regName.setOffset(0, vgprIn)
+                else:
+                    for reg in valueRegisters:
+                        reg.regIdx = vgprIn
+                self.vgprCounter = template.vgprCounter
+                self.sgprCounter = template.sgprCounter
+                module = deepcopy(module)
+                if scratch is None or bound is not None:
+                    return module
+                # Unusual scratch assignments still work without growing the
+                # number of retained modules beyond four per base template.
+                if len(template.bound) < 4:
+                    return self._cacheScratchBinding(template, module, vgprIn, scratch)
+                return self.assignGpr(module, *scratch)
         return None
 
 ################################################################################

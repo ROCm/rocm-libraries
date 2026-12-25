@@ -124,7 +124,7 @@ STINKYTOFU_EXPORT void computeSwPrefetchRelPhase1Accum(
     Function& func, const std::unordered_map<std::string, int64_t>* asmSetSymbols,
     SwPrefetchRelPhase1Accum& out, std::ostream* dbgOut = nullptr,
     const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass",
-    bool phase2UsesPerBbAnchorGrid = false);
+    bool phase2UsesPerBbAnchorGrid = false, bool recordLayoutGlobal = true);
 
 /// Walk the fixed prefetch grid `P(k) = 32640 + k*4096` across this BB and emit
 /// `s_prefetch_inst_pc_rel` at a grid point only when two conditions both hold: (1) the point is
