@@ -391,6 +391,9 @@ class StateValues:
   numVgprBufferMXSA: int                 = 0
   numVgprBufferMXSB: int                 = 0
   numVgprBufferMetadata: int             = 0
+  # How many metadata pair buffers widerLDSTrMetadata rotates through; feeds
+  # numVgprBufferMetadata below.
+  metadataPairBuffers: int               = 0
 
   # ReuseAcrossPersistent: which resident k-tile the section being emitted owns.
   # Lives in states (not on the writer) so it is covered by the emitter-state
@@ -851,6 +854,24 @@ _PLANNER_KEPT_BARRIERS = ("SDMA handshake sync",
 ################################################################################
 # Kernel Writer
 ################################################################################
+
+def unrollLoopCopiesBase(kernel, expand=None):
+  """Copies of the unrolled loop the kernel starts from, before any adjustment.
+
+  _persistentComputeSection raises this for the loop model and for the paths that
+  need two buffers, then publishes the result as states.unrollLoopCopies -- read
+  that whenever it is already set. This base is for callers that run earlier, such
+  as the metadata pair-buffer sizing in VGPR allocation.
+
+  ``expand`` is the pointer-swap flag the caller already has in hand; a caller that
+  carries one down an argument chain should pass it rather than let this re-read the
+  dial, so the two cannot drift apart. It falls back to the dial for callers that
+  have no such value. ``_HalfPLR`` is read derived, not as the dial.
+  """
+  if expand is None:
+    expand = kernel["ExpandPointerSwap"]
+  return 3 if kernel["_HalfPLR"] else 2 if expand else 1
+
 
 class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCMeta):
   #__metaclass__=abc.ABCMeta
@@ -1913,8 +1934,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           elif kernel["MIInputPerThreadMetadata"] == 8:
             instPerPackM = 6
         elif kernel["MIInputPerThreadMetadata"] == 4:
-          instPerPackM = 3
-        elif kernel["MIInputPerThreadMetadata"] == 8:
+          # ds_load_tr_b64_b8 delivers the metadata already transposed, so there is no
+          # software pack to schedule, and widerLDSTrMetadata emits none either: the odd
+          # iteration's MFMA reads the even iteration's high VGPR in place.
+          if not kernel["enableLDSTrMetadata"]:
+            instPerPackM = 3
+          elif kernel.get("widerLDSTrMetadata", 0):
+            instPerPackM = 0
+        elif kernel["MIInputPerThreadMetadata"] == 8 and not kernel["enableLDSTrMetadata"]:
           instPerPackM = 6
       packItems = []
       packItemsA = []
@@ -4596,7 +4623,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           pack[packStoreIdx*self.states.numIterPerCoalescedReadMXSA].add(packCodeMXSA)
         if doReadM:
           localReadsM.addComment1("local read metadata")
-          localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, plrIdx*self.states.numIterPerCoalescedReadMetadata, iui*self.states.numReadsIterCoalescedMetadata, 0, tPM)
+          localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, self.metadataBufferIdx(kernel, u+pflr), iui*self.states.numReadsIterCoalescedMetadata, 0, tPM, iterIdx=(u+pflr))
           if needNextBufLR:
             localReadsM.add(localReadCodeM)
           pack[plrIdx*self.states.numIterPerCoalescedReadMetadata].add(packCodeM)
@@ -5245,7 +5272,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
             if iui*self.states.numReadsIterCoalescedMetadata < kernel["InnerUnroll"]: # no local read code if DirectToVgpr is enabled
               module.addComment1("prefetch local metadata")
-              localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, plrIdx*self.states.numIterPerCoalescedReadMetadata, iui*self.states.numReadsIterCoalescedMetadata, 0, tPM)
+              localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, self.metadataBufferIdx(kernel, plrIdx, lc), iui*self.states.numReadsIterCoalescedMetadata, 0, tPM, iterIdx=plrIdx)
               module.add(localReadCodeM)
               pack[plrIdx].add(packPreM) # no packPre scheduling for PGR0
               pack[plrIdx].add(packCodeM)
@@ -5544,8 +5571,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             PackCodeAAllIters[uIdx].add(packCodeMXSB)
         if doReadM:
           emittedReadsM.addComment1("local read metadata")
-          plrIdxM = plrIdx*self.states.numIterPerCoalescedReadMetadata
-          localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, plrIdxM, iui*self.states.numReadsIterCoalescedMetadata, 0, tPM)
+          plrIdxM = self.metadataBufferIdx(kernel, u+pflr, lc)
+          localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, plrIdxM, iui*self.states.numReadsIterCoalescedMetadata, 0, tPM, iterIdx=(u+pflr))
           emittedReadsM.add(localReadCodeM)
           localReadsM.add(localReadCodeM)
           pack[plrIdxM].add(packPreM)
@@ -6601,6 +6628,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if self.do["executeToPrefetchEnd"]:
       module.add(self.functionEnd(kernel, addLabel=False))
     self.states.numPackBuffer = 4 if kernel["ForceUnrollSubIter"] else self.states.numVgprBuffer # 2 buffers for ForceUnrollSubIter
+    # The metadata pair rotation can run wider than numVgprBuffer (metadataPairBuffers), and
+    # localReadDo indexes pack/packPre with the same buffer index it uses for the VALU block.
+    # widerLDSTrMetadata emits no metadata pack code, but the slot still has to exist.
+    self.states.numPackBuffer = max(self.states.numPackBuffer, self.states.metadataPairBuffers)
     pack = [ Module() for i in range (self.states.numPackBuffer ) ]
     packPre = [ Module() for i in range (self.states.numPackBuffer ) ]
     self.preLoopLocalWriteCode = None
@@ -6886,7 +6917,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 if iui*self.states.numReadsIterCoalescedMetadata < kernel["InnerUnroll"]:
                   # Keep metadata after MXSB on the B side.
                   prefetchReadsB.addComment1("local read prefetch metadata")
-                  localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, plrIdx*self.states.numIterPerCoalescedReadMetadata, iui*self.states.numReadsIterCoalescedMetadata, espi, tPM)
+                  localReadCodeM, packCodeM, packPreM = self.localReadDo(kernel, self.metadataBufferIdx(kernel, plrIdx), iui*self.states.numReadsIterCoalescedMetadata, espi, tPM, iterIdx=plrIdx)
                   prefetchReadsB.add(localReadCodeM)
                   # no packPre scheduling support for M
                   pack[plrIdx].add(packPreM)
@@ -7013,7 +7044,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
         module.add(skipGL2Label)
 
-    loopCopies = 3 if kernel["_HalfPLR"] else 2 if expand else 1
+    loopCopies = unrollLoopCopiesBase(kernel, expand)
     if kernel.get("UseLoopModel", False):
       # GIR's chain IS the unroll: a ring the trip does not close keeps turning, and emitting
       # fewer copies than it built leaves blocks whose frame edges name instructions nobody wrote.
@@ -9409,6 +9440,23 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.loopModelValuVgprs = loopModelValuRegs(self, kernel)
     self.states.loopModelRegisterLayout = loopModelRegisterLayout(self, kernel)
 
+    # widerLDSTrMetadata: the metadata pair->buffer rotation must close over the emitted loop
+    # copies. Pass k runs copy (k % loopCopies) and needs buffer (k*pairsPerPass) % P, so one
+    # static mapping per copy exists only when (loopCopies*pairsPerPass) % P == 0. A/B keep
+    # numVgprBuffer; metadata gets its own count so HalfPLR's three copies (a period of 2
+    # never closes over 3) rotate through three buffers instead of forcing lcm(3,2)=6 copies
+    # of the unrolled loop body.
+    self.states.metadataPairBuffers = self.states.numVgprBuffer
+    if kernel.get("widerLDSTrMetadata", 0):
+      # Same base count Solution's gate uses: one buffer per pair when ClusterLocalRead
+      # hoists the whole pass, at most two otherwise.
+      base = (max(1, self.states.numVgprBuffer // 2) if kernel["ClusterLocalRead"]
+              else min(self.states.numVgprBuffer, 2))
+      loopCopies = unrollLoopCopiesBase(kernel)
+      pairsPerPass = max(1, kernel["LoopIters"] // 2)
+      # P = loopCopies closes the rotation by construction when the natural count does not.
+      self.states.metadataPairBuffers = base if (loopCopies * pairsPerPass) % base == 0 else loopCopies
+
     if kernel["ClusterLocalRead"]:
       self.states.numVgprBufferPackA = kernel["LoopIters"]
       self.states.numVgprBufferPackB = kernel["LoopIters"]
@@ -10110,6 +10158,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.states.numVgprBufferMXSA = self.states.numVgprBuffer
       self.states.numVgprBufferMXSB = self.states.numVgprBuffer
       self.states.numVgprBufferMetadata = self.states.numVgprBuffer
+      if kernel.get("widerLDSTrMetadata", 0):
+        # The metadata ring rotates once per iteration PAIR and has to close over the
+        # emitted loop copies, which can need more buffers than the scaffold depth A and B
+        # use. metadataPairBuffers is that count; routing it through this field is what
+        # makes the macro emission and the loop model agree with mfmaIter's buffer index.
+        self.states.numVgprBufferMetadata = self.states.metadataPairBuffers
 
       if kernel["EnableMatrixInstruction"]:
         #jgolds bpeCinternal because we are allocating accumulation registers here
@@ -10284,7 +10338,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if kernel["enableLDSTrMetadata"]:
             multiplyBy = 1 if kernel["MIInputPerThreadMetadata"] // self.states.bpr == 2 else 2
             self.states.m.numVgprValuPerBlock *= multiplyBy
-          self.states.m.numVgprValu = self.states.m.numVgprValuPerBlock * valuBlocks
+          metaBlocks = valuBlocks
+          if kernel.get("widerLDSTrMetadata", 0) and self.states.numVgprBuffer:
+            metaBlocks = valuBlocks // self.states.numVgprBuffer * self.states.metadataPairBuffers
+          self.states.m.numVgprValu = self.states.m.numVgprValuPerBlock * metaBlocks
           if self.states.lrvwTileMetadata > 1 and tensorParametersM["bpe"] < 4:
             self.states.m.numVgprValu = self.states.m.numVgprValuPerBlock * kernel["InnerUnroll"]
 
@@ -13419,8 +13476,34 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # Local Read: Do It A/B
   ##############################################################################
   @abc.abstractmethod
-  def localReadDo(self, kernel, bufferIdx, innerUnrollIndex, epsi, tP):
+  def localReadDo(self, kernel, bufferIdx, innerUnrollIndex, epsi, tP, iterIdx=0):
     return ""
+
+  ##############################################################################
+  # Metadata VALU buffer index for one unroll iteration.
+  #
+  # widerLDSTrMetadata loads iterations in pairs: one ds_load_tr8_b64 issued on iteration
+  # 2*p covers both 2*p (low VGPR) and 2*p+1 (high VGPR), and mfmaIter reads the high VGPR
+  # in place instead of copying it out. The buffer therefore has to advance once per PAIR,
+  # not once per iteration -- with the per-iteration index the prefetch read for pair p+1
+  # lands on the very buffer whose high VGPR iteration 2*p+1 has not consumed yet, and
+  # overwrites it before use. Must stay in step with mfmaIter (KernelWriterAssembly).
+  ##############################################################################
+  def metadataBufferIdx(self, kernel, iterIdx, loopCopyIdx=0):
+    if kernel["widerLDSTrMetadata"]:
+      return (self.metadataPairBuffer(kernel, iterIdx, loopCopyIdx)) * self.states.numIterPerCoalescedReadMetadata
+    return (iterIdx % self.states.numVgprBuffer) * self.states.numIterPerCoalescedReadMetadata
+
+  ##############################################################################
+  # Pair index -> metadata VALU buffer, shared by the reader (metadataBufferIdx)
+  # and the consumer (mfmaIter in KernelWriterAssembly). loopCopyIdx is the emitted
+  # loop copy (lc in the unrolled loop, NLLindex in the NGLL/NLL); the buffer walks
+  # with it so each copy carries its own slice of the rotation. metadataPairBuffers
+  # is sized to make that rotation close over the copies -- see the gate in Solution.
+  ##############################################################################
+  def metadataPairBuffer(self, kernel, iterIdx, loopCopyIdx=0):
+    pairsPerPass = max(1, kernel["LoopIters"] // 2)
+    return ((iterIdx // 2) + loopCopyIdx * pairsPerPass) % self.states.metadataPairBuffers
 
   ##############################################################################
   # Shift Vector Components d0/1
