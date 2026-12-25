@@ -1424,3 +1424,164 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::ValuesIn({HIPBLASLT_ORDER_ROW, HIPBLASLT_ORDER_COL}),
                        ::testing::ValuesIn({HIPBLASLT_ORDER_ROW, HIPBLASLT_ORDER_COL}),
                        ::testing::ValuesIn({HIPBLASLT_ORDER_ROW, HIPBLASLT_ORDER_COL})));
+
+namespace
+{
+    struct TransformDescGuard
+    {
+        hipblasLtMatrixTransformDesc_t desc{};
+
+        explicit TransformDescGuard(hipDataType scaleType = HIP_R_32F)
+        {
+            EXPECT_EQ(hipblasLtMatrixTransformDescCreate(&desc, scaleType),
+                      HIPBLAS_STATUS_SUCCESS);
+        }
+
+        ~TransformDescGuard()
+        {
+            if(desc)
+            {
+                (void)hipblasLtMatrixTransformDescDestroy(desc);
+            }
+        }
+    };
+
+    const hipblasLtMatrixTransformDescAttributes_t transformDescAttributes[]
+        = {HIPBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE,
+           HIPBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE,
+           HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA,
+           HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSB};
+}
+
+TEST(MatrixTransformDescTest, CreateNullOutput)
+{
+    EXPECT_EQ(hipblasLtMatrixTransformDescCreate(nullptr, HIP_R_32F),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, SetAttributeNullDesc)
+{
+    int32_t value = HIPBLAS_OP_T;
+    EXPECT_EQ(hipblasLtMatrixTransformDescSetAttribute(
+                  nullptr, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA, &value, sizeof(value)),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, GetAttributeNullDesc)
+{
+    int32_t value       = 0;
+    size_t  sizeWritten = 0;
+    EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(nullptr,
+                                                       HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA,
+                                                       &value,
+                                                       sizeof(value),
+                                                       &sizeWritten),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, GetAttributeNullBuffer)
+{
+    TransformDescGuard guard;
+    size_t             sizeWritten = 0;
+    EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(guard.desc,
+                                                       HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA,
+                                                       nullptr,
+                                                       sizeof(int32_t),
+                                                       &sizeWritten),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, GetAttributeSizeQuery)
+{
+    TransformDescGuard guard;
+    for(auto attr : transformDescAttributes)
+    {
+        size_t sizeWritten = 0;
+        EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(
+                      guard.desc, attr, nullptr, 0, &sizeWritten),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(sizeWritten, sizeof(int32_t));
+    }
+}
+
+TEST(MatrixTransformDescTest, GetAttributeSizeQueryWithoutSizeWritten)
+{
+    TransformDescGuard guard;
+    EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(
+                  guard.desc, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA, nullptr, 0, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, GetAttributeWrongSize)
+{
+    TransformDescGuard guard;
+    int64_t            value       = 0;
+    size_t             sizeWritten = 0;
+    EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(guard.desc,
+                                                       HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA,
+                                                       &value,
+                                                       sizeof(value),
+                                                       &sizeWritten),
+              HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformDescTest, SetGetRoundTrip)
+{
+    TransformDescGuard guard(HIP_R_16F);
+
+    int32_t opA = HIPBLAS_OP_T;
+    int32_t opB = HIPBLAS_OP_N;
+    int32_t pm  = HIPBLASLT_POINTER_MODE_DEVICE;
+    ASSERT_EQ(hipblasLtMatrixTransformDescSetAttribute(
+                  guard.desc, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA, &opA, sizeof(opA)),
+              HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipblasLtMatrixTransformDescSetAttribute(
+                  guard.desc, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSB, &opB, sizeof(opB)),
+              HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipblasLtMatrixTransformDescSetAttribute(
+                  guard.desc, HIPBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE, &pm, sizeof(pm)),
+              HIPBLAS_STATUS_SUCCESS);
+
+    auto get = [&](hipblasLtMatrixTransformDescAttributes_t attr) {
+        int32_t value       = -1;
+        size_t  sizeWritten = 0;
+        EXPECT_EQ(hipblasLtMatrixTransformDescGetAttribute(
+                      guard.desc, attr, &value, sizeof(value), &sizeWritten),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(sizeWritten, sizeof(int32_t));
+        return value;
+    };
+    EXPECT_EQ(get(HIPBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE), static_cast<int32_t>(HIP_R_16F));
+    EXPECT_EQ(get(HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA), opA);
+    EXPECT_EQ(get(HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSB), opB);
+    EXPECT_EQ(get(HIPBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE), pm);
+}
+
+TEST(MatrixTransformDescTest, TransformNullDesc)
+{
+    constexpr int64_t n     = 16;
+    const size_t      bytes = n * n * sizeof(float);
+
+    void* dA = nullptr;
+    void* dC = nullptr;
+    ASSERT_EQ(hipMalloc(&dA, bytes), hipSuccess);
+    ASSERT_EQ(hipMalloc(&dC, bytes), hipSuccess);
+    ASSERT_EQ(hipMemset(dC, 0x7F, bytes), hipSuccess);
+
+    hipblasLtHandle_t handle{};
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    hipblasLtMatrixLayout_t layoutA{}, layoutC{};
+    ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutA, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutC, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+
+    float alpha = 1;
+    EXPECT_EQ(hipblasLtMatrixTransform(
+                  handle, nullptr, &alpha, dA, layoutA, nullptr, nullptr, nullptr, dC, layoutC, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+
+    EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layoutA), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layoutC), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(hipFree(dA), hipSuccess);
+    EXPECT_EQ(hipFree(dC), hipSuccess);
+}
