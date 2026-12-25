@@ -600,7 +600,7 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
 //   Q-tile order (codegen gates masked on Q,K >= 32768 at >= 1 wave, >= 16384 at >= 2 waves,
 //   >= 8192 at >= 12 waves, or chunked causal K - Q >= 6144 from Q >= 2048), applying 16-cluster
 //   snake reversal (`local ^= 7u`) across full 16-cluster chunks on 256-CU / 8-XCC gfx125
-//   (`enable_256cu_wgp_l2`) so each XCC pairs `x` and `15 - x` with zero 8-XCC causal skew —
+//   (`enable_256cu_wgp_l2`) so each XCC pairs `x` and `15 - x` with zero 8-XCC causal skew --
 //   except on dual-Q unrestricted causal launches with `hc_head < 4` (`use_causal_xcc_pack`),
 //   which already balance Q-tile work via complementary low/high Q pairing and instead reuse
 //   8-XCC wave packing without snake reversal.

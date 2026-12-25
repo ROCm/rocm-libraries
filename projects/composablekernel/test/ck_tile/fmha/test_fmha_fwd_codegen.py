@@ -5307,16 +5307,40 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 ]),
                 quiet=True,
             )
-        # Unwaited RAW:DS->VALU must fail closed (age 1 < 16).
-        with self.assertRaises(AssertionError):
-            m128n128_gen._audit_wsm2_hazards(
-                "\n".join([
-                    "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
-                    "ds_load_b32 v20, v18 offset:16",
-                    "v_add_f32 v21, v20, v22",
-                ]),
-                quiet=True,
-            )
+        # Unwaited RAW:DS->VALU / RAW:DS->WMMA / RAW_ACC:DS->WMMA must fail closed at ANY
+        # issue distance (age 1c, age 21c > 16c, and age 40c > HORIZON=32c).
+        for filler_n in (0, 20, 40):
+            fillers = ["v_add_f32 v30, v31, v32"] * filler_n
+            with self.assertRaises(AssertionError, msg=f'RAW:DS->VALU filler={filler_n}'):
+                m128n128_gen._audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "ds_load_b32 v20, v18 offset:16",
+                        *fillers,
+                        "v_add_f32 v21, v20, v22",
+                    ]),
+                    quiet=True,
+                )
+            with self.assertRaises(AssertionError, msg=f'RAW:DS->WMMA filler={filler_n}'):
+                m128n128_gen._audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "ds_load_b128 v[24:27], v18 offset:16",
+                        *fillers,
+                        "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+                    ]),
+                    quiet=True,
+                )
+            with self.assertRaises(AssertionError, msg=f'RAW_ACC:DS->WMMA filler={filler_n}'):
+                m128n128_gen._audit_wsm2_hazards(
+                    "\n".join([
+                        "s_setreg_imm32_b32 hwreg(HW_REG_WAVE_SCHED_MODE, 0, 2), 2",
+                        "ds_load_b128 v[0:3], v18 offset:16",
+                        *fillers,
+                        "v_wmma_f32_16x16x32_bf16 v[0:7], v[24:31], v[8:15], v[0:7]",
+                    ]),
+                    quiet=True,
+                )
         # Unrecognized s_wait_alu forms fail closed.
         with self.assertRaises(AssertionError):
             m128n128_gen._audit_wsm2_hazards(
@@ -5382,6 +5406,27 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 bridge_size=m128n256_gen.LDS_Q - m128n256_gen.LDS_BRIDGE,
                 tdm_ranges=m256_tdm_ranges,
                 name="M128xN256-missing-wait",
+            )
+        # A ds_store emitted between s_wait_dscnt 0x0 and tensor_store_from_lds invalidates
+        # the prior flush and must fail closed.
+        with self.assertRaises(AssertionError):
+            m128n128_gen._audit_lds_flush_safety(
+                "\n".join([
+                    "s_barrier_wait -1",
+                    f"s_add_co_u32 s78, s{m128n256_gen.S_SMEM_BASE}, {m128n256_gen.LDS_BRIDGE}",
+                    f"s_add_co_u32 s81, s78, {m128n256_gen.BR_FLUSH_SCRATCH}",
+                    "v_mov_b32 v44, s81",
+                    "v_mov_b32 v45, 0",
+                    "ds_or_b32 v44, v45",
+                    "s_wait_dscnt 0x0",
+                    "ds_store_b32 v44, v45",
+                    "tensor_store_from_lds s[56:59], s[48:55] th:TH_STORE_NT",
+                ]),
+                smem_base_sreg=m128n256_gen.S_SMEM_BASE,
+                lds_bridge=m128n256_gen.LDS_BRIDGE,
+                bridge_size=m128n256_gen.LDS_Q - m128n256_gen.LDS_BRIDGE,
+                tdm_ranges=m256_tdm_ranges,
+                name="M128xN256-store-after-flush",
             )
 
     def test_asm_headers_fresh_and_cli_guards(self):

@@ -65,6 +65,10 @@ BR_O_TDM_G0       = 192
 assert BR_CSYNC_MASK + 4 <= BR_FLUSH_SCRATCH and BR_FLUSH_SCRATCH + 4 <= BR_O_TDM_G0
 BR_O_TDM_G1       = 208
 BR_ML_OUT         = 256
+BR_ML_M0_OFF      = 0
+BR_ML_M1_OFF      = 64
+BR_ML_L0_OFF      = 512
+BR_ML_L1_OFF      = 576
 
 _BR_LOAD_BLOCKS = (
     BR_K_TDM_G0,
@@ -2118,8 +2122,8 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_wait_alu depctr_va_vdst(0)")
     for d in range(8):
         e.ds_store_b128(V_RTMP(1, 0), V_S(1, d), d * 32)
-    e.ds_store_b32(V_RTMP(1, 2), V_M_STATE(1), 64)
-    e.ds_store_b32(V_RTMP(1, 2), V_L_STATE(1), 576)
+    e.ds_store_b32(V_RTMP(1, 2), V_M_STATE(1), BR_ML_M1_OFF)
+    e.ds_store_b32(V_RTMP(1, 2), V_L_STATE(1), BR_ML_L1_OFF)
 
     # Bank 0: O(0, 0..3) already normalized at st=7 i=4..7; cvt(0..3) hides O(0, 4..7) WMMA drain!
     e.set_msb_bank(0)
@@ -2140,8 +2144,8 @@ def build_mainloop_asm(ds_mode: str = "1ds8", allow_cross_exp: bool = True) -> s
     e.raw("s_wait_alu depctr_va_vdst(0)")
     for d in range(8):
         e.ds_store_b128(V_RTMP(0, 0), V_S(0, d), d * 32)
-    e.ds_store_b32(V_RTMP(0, 2), V_M_STATE(0), 0)
-    e.ds_store_b32(V_RTMP(0, 2), V_L_STATE(0), 512)
+    e.ds_store_b32(V_RTMP(0, 2), V_M_STATE(0), BR_ML_M0_OFF)
+    e.ds_store_b32(V_RTMP(0, 2), V_L_STATE(0), BR_ML_L0_OFF)
 
     emit_wsm_set(e, 0)
     # Wave 0 preloads O TDM descriptor (12 dwords at LDS_BRIDGE + BR_O_TDM_G0) overlapped with O ds_store drain!
@@ -2329,9 +2333,10 @@ def _parse_vregs_for_audit(tok: str, bank: int) -> list[int]:
 # gfx1250 WAVE_SCHED_MODE=2 minimum spacing thresholds under the concurrent-issue lower-bound
 # model: age = max(wmma_cycles, other_cycles) with WMMA=8c (16x16x32 b16), TRANS=4c, VALU/DS=1c,
 # SALU/TDM=0c. Because a wave may co-execute VALU/TRANS under its own WMMA, taking max() prevents
-# additive over-counting of overlapping VALUs. Thresholds reflect gfx1250 pipeline latencies
-# verified empirically on gfx1250 silicon (WMMA dst/acc >= 16-24c, TRANS >= 8c, DS->WMMA >= 16c,
-# VALU->DS >= 8c, DS src-read WAR >= 8c).
+# additive over-counting of overlapping VALUs. Thresholds are conservative schedule audit bounds
+# for gfx1250 WSM=2 spacing (WMMA dst/acc >= 16-24c, TRANS >= 8c, VALU->DS >= 8c, DS src-read
+# WAR >= 8c); DS-load RAW/RAW_ACC dependencies are never waived by issue distance and must be
+# explicitly retired by FIFO s_wait_dscnt.
 WSM2_MIN_RULES: dict[str, int] = {
     "RAW:WMMA->VALU": 24,
     "RAW:WMMA->TRANS": 24,
@@ -2340,8 +2345,6 @@ WSM2_MIN_RULES: dict[str, int] = {
     "RAW:VALU->VALU": 1,
     "RAW:VALU->WMMA": 8,
     "RAW:VALU->DS": 8,
-    "RAW:DS->WMMA": 16,
-    "RAW:DS->VALU": 16,
     "RAW_ACC:VALU->WMMA": 16,
     "RAW_ACC:WMMA->WMMA": 16,
     "RAW_ACC:TRANS->WMMA": 16,
@@ -2380,6 +2383,9 @@ def format_wsm2_hazard_contract(rules: dict[str, int] = WSM2_MIN_RULES) -> str:
         items = [f"{k.split(':', 1)[1]}>={v}c" for k, v in rules.items() if k.startswith(grp + ":")]
         if items:
             lines.append(f"//   {grp}: " + ", ".join(items))
+    lines.append(
+        "//   DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance (requires FIFO s_wait_dscnt)"
+    )
     return "\n".join(lines)
 
 
@@ -2533,14 +2539,21 @@ def _audit_wsm2_hazards(
                 out[vr] = nkm
         return out
 
-    def advance_map(src: AgeMap, dw: int, do: int) -> AgeMap:
+    def advance_map(
+        src: AgeMap, dw: int, do: int, keep_kinds: tuple[str, ...] = ()
+    ) -> AgeMap:
         out: AgeMap = {}
         for vr, km in src.items():
             nkm = {}
             for k, (wc, oc) in km.items():
                 nwc = wc + dw
                 noc = oc + do
-                if (nwc if nwc >= noc else noc) < HORIZON:
+                if k in keep_kinds:
+                    nkm[k] = (
+                        nwc if nwc < HORIZON else HORIZON,
+                        noc if noc < HORIZON else HORIZON,
+                    )
+                elif (nwc if nwc >= noc else noc) < HORIZON:
                     nkm[k] = (nwc, noc)
             if nkm:
                 out[vr] = nkm
@@ -2620,12 +2633,24 @@ def _audit_wsm2_hazards(
                     km = w_ages.get(vr)
                     if km:
                         for wk, (wc, oc) in km.items():
-                            record_min(f"RAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                            dist = wc if wc >= oc else oc
+                            if wk == "DS":
+                                raise AssertionError(
+                                    f"{name} WSM=2 unwaited DS load RAW:DS->{kind} on v{vr} "
+                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {l}"
+                                )
+                            record_min(f"RAW:{wk}->{kind}", dist, b, vr, l)
                 for vr in r_acc:
                     km = w_ages.get(vr)
                     if km:
                         for wk, (wc, oc) in km.items():
-                            record_min(f"RAW_ACC:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
+                            dist = wc if wc >= oc else oc
+                            if wk == "DS":
+                                raise AssertionError(
+                                    f"{name} WSM=2 unwaited DS load RAW_ACC:DS->{kind} on v{vr} "
+                                    f"(age={dist}c, dscnt_pos={ds_w_pos.get(vr)}) in {b}: {l}"
+                                )
+                            record_min(f"RAW_ACC:{wk}->{kind}", dist, b, vr, l)
                 for vr in w:
                     rkm = r_ages.get(vr)
                     if rkm:
@@ -2635,8 +2660,9 @@ def _audit_wsm2_hazards(
                     if wkm:
                         for wk, (wc, oc) in wkm.items():
                             record_min(f"WAW:{wk}->{kind}", wc if wc >= oc else oc, b, vr, l)
-            # Advance all ages (pruning beyond HORIZON) and record current op in BOTH WSM=0 and WSM=2.
-            w_ages = advance_map(w_ages, wcost, ocost)
+            # Advance all ages (pruning non-DS beyond HORIZON; DS writes persist until retired by
+            # FIFO s_wait_dscnt) and record current op in BOTH WSM=0 and WSM=2.
+            w_ages = advance_map(w_ages, wcost, ocost, keep_kinds=("DS",))
             r_ages = advance_map(r_ages, wcost, ocost)
             if kind == "DS":
                 ds_w_pos = {
@@ -2853,6 +2879,11 @@ def _audit_lds_flush_safety(
                 saw_flush = True
                 saw_wait = False
                 continue
+            if l.startswith("ds_store"):
+                # Any LDS store emitted after ds_or_b32/s_wait_dscnt invalidates the prior flush.
+                saw_flush = False
+                saw_wait = False
+                continue
             m = re.match(r"^s_wait_dscnt\s+(0x[0-9a-fA-F]+|\d+)$", l)
             if m and saw_flush and int(m.group(1), 0) == 0:
                 saw_wait = True
@@ -3059,7 +3090,8 @@ inline constexpr std::uint32_t kBrSmemBase     = {BR_SMEM_BASE}u;
 inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
 inline constexpr std::uint32_t kBrFlushScratch = {BR_FLUSH_SCRATCH}u;
 inline constexpr std::uint32_t kBridgeOTdm     = {BR_O_TDM_G0}u;
-inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
+inline constexpr std::uint32_t kBridgeMlOut     = {BR_ML_OUT}u;
+inline constexpr std::uint32_t kBridgeMlLOffset = {BR_ML_L0_OFF}u;
 
 // DO NOT EDIT THIS INLINE-ASM BODY BY HAND: regenerate via gen_qr_tdm_m128n128_asm.py
 // (verified in CI by --check in test_fmha_fwd_codegen.py).

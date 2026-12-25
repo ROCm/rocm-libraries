@@ -8,10 +8,11 @@
 // producers into WSM=2, uses concurrent-issue lower bound age = max(wmma_cycles, other_cycles)
 // with WMMA=8c, TRANS=4c, VALU/DS=1c, models depctr_va_vdst/depctr_vm_vsrc/scalar-wait
 // and FIFO s_wait_dscnt N granularity, and fails closed on unruled RAW/RAW_ACC/WAR/WAW kinds):
-//   RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->WMMA>=8c, VALU->DS>=8c, DS->WMMA>=16c, DS->VALU>=16c
+//   RAW: WMMA->VALU>=24c, WMMA->TRANS>=24c, TRANS->VALU>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->WMMA>=8c, VALU->DS>=8c
 //   RAW_ACC: VALU->WMMA>=16c, WMMA->WMMA>=16c, TRANS->WMMA>=16c
 //   WAR: WMMA->VALU>=16c, WMMA->TRANS>=16c, WMMA->DS>=16c, WMMA->WMMA>=16c, VALU->VALU>=1c, VALU->TRANS>=1c, VALU->WMMA>=1c, VALU->DS>=1c, TRANS->VALU>=8c, TRANS->TRANS>=8c, TRANS->WMMA>=8c, DS->VALU>=8c, DS->WMMA>=8c, VMEM->WMMA>=16c
 //   WAW: WMMA->WMMA>=16c, WMMA->VALU>=16c, WMMA->TRANS>=16c, TRANS->VALU>=8c, TRANS->WMMA>=8c, VALU->WMMA>=8c, VALU->TRANS>=1c, VALU->VALU>=1c, VALU->DS>=8c, DS->DS>=1c
+//   DS_LOAD_RAW: any unwaited RAW/RAW_ACC from DS load fails closed regardless of issue distance (requires FIFO s_wait_dscnt)
 
 #pragma once
 
@@ -60,7 +61,8 @@ inline constexpr std::uint32_t kBrSmemBase     = 180u;
 inline constexpr std::uint32_t kBrCsyncMask    = 184u;
 inline constexpr std::uint32_t kBrFlushScratch = 188u;
 inline constexpr std::uint32_t kBridgeOTdm     = 192u;
-inline constexpr std::uint32_t kBridgeMlOut    = 256u;
+inline constexpr std::uint32_t kBridgeMlOut     = 256u;
+inline constexpr std::uint32_t kBridgeMlLOffset = 512u;
 
 // DO NOT EDIT THIS INLINE-ASM BODY BY HAND: regenerate via gen_qr_tdm_m128n128_asm.py
 // (verified in CI by --check in test_fmha_fwd_codegen.py).

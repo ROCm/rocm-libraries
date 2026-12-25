@@ -1033,9 +1033,7 @@ class FmhaFwdKernel:
                 "#endif"
             )
         else:
-            launch_stmt = (
-                f"    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {kattr}>(k_{{}}, grids, blocks, 0, kargs));"
-            )
+            launch_stmt = f"    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {kattr}>(k_{{}}, grids, blocks, 0, kargs));"
         body = type(self)._get_kernel_header(self.F_pipeline.tag) + type(
             self
         )._KERNEL_BODY_TEMPLATE.format(
@@ -1104,9 +1102,7 @@ class FmhaFwdKernel:
                 )
                 if self.F_pipeline.tag == "qr_tdm_asm"
                 else (
-                    (
-                        ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
-                    )
+                    ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
                     if self.F_pipeline.tag == "qr_tdm_sched"
                     else (
                         ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
@@ -2284,15 +2280,14 @@ GFX125_D128_SCHED_M128_N256_CONSTRAINT = CppConstraint(
 
 # Multi-batch group-mode causal launches that pass the M128xN256 gate intentionally keep hc4
 # (unlike M128xN128's B>1 && BH<=num_cus exclusion below): dual-Q halves the padded grid and
-# 4-head TDM multicast pays off across K>=8K. Measured on 256-CU gfx1250 (19/19 BF16/FP16
-# uniform and ragged varlen B=2..16, H=32/8 & 4/1, K=8K/16K cases including 75%-87.5% padded
-# grids, 5-round interleaved hc4 vs ScopedFmhaFwdTestMaxClusterOverride{1} hc1): hc4 wins every
-# case by 1.047x-1.841x (e.g. B=4 H=32/8 Q=2K K=8K: 1.177x; ragged B=4/8 K=16K: 1.620x-1.841x; 96-CU unmeasured).
+# 4-head TDM multicast pays off across K>=8K. Measured on 256-CU gfx1250 (18/18 M128xN256
+# BF16/FP16 uniform and ragged varlen B=2..16, H=32/8 & 4/1, K=8K/16K cases including
+# 75%-87.5% padded grids, plus 1 M128xN128 B=16 ragged K=8K row at 1.068x; 5-round interleaved
+# hc4 vs ScopedFmhaFwdTestMaxClusterOverride{1} hc1): hc4 wins every M128xN256 case by
+# 1.047x-1.841x (e.g. B=4 H=32/8 Q=2K K=8K: 1.177x; ragged B=4/8 K=16K: 1.620x-1.841x; 96-CU unmeasured).
 GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
     GFX125_D128_SCHED_M128_N256_CONSTRAINT
-    & CppConstraint(
-        "fmha_fwd_can_use_asm_head_cluster(t, a, s, num_cus, true)"
-    )
+    & CppConstraint("fmha_fwd_can_use_asm_head_cluster(t, a, s, num_cus, true)")
 )
 
 # D128 BF16/FP16 scheduled occ=2 M128xN128 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
@@ -2864,7 +2859,6 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # D192 N96/N128 and D128 M64xN256 runtime constraints exclude finite
                 # windows, so generic-window specializations cannot be selected.
                 return False
-
 
             # Group lengths live in device memory, so dispatch cannot prove all
             # Q/K lengths are tile aligned. Batch D128 keeps its measured padded

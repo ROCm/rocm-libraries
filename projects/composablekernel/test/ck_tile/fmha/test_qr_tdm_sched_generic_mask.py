@@ -18,6 +18,7 @@ operands through register allocation. No GPU work is launched.
 """
 
 import argparse
+from typing import Tuple
 import concurrent.futures
 import re
 import shlex
@@ -156,7 +157,7 @@ _CK_TOPLEVEL_INLINE_MLLVM_FLAGS = (
 )
 
 
-def _query_fmha_source_flags(ck_root: Path, blob_name: str) -> tuple[str, ...]:
+def _query_fmha_source_flags(ck_root: Path, blob_name: str) -> Tuple[str, ...]:
     """Query exact per-source flags from fmha_fwd_source_flags.cmake via CMake."""
     source_flags_cmake = (
         ck_root / "example" / "ck_tile" / "01_fmha" / "cmake" / "fmha_fwd_source_flags.cmake"

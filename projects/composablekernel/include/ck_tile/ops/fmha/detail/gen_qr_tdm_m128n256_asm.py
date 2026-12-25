@@ -91,6 +91,10 @@ BR_Q_G0           = 192
 assert BR_CSYNC_MASK + 4 <= BR_FLUSH_SCRATCH and BR_FLUSH_SCRATCH + 4 <= BR_Q_G0
 BR_Q_G1           = 208
 BR_ML_OUT         = 256
+BR_ML_M0_OFF      = 0
+BR_ML_M1_OFF      = 64
+BR_ML_L0_OFF      = 512
+BR_ML_L1_OFF      = 576
 BR_PASS1_OFFSET   = 1280
 BR_P0_O_TDM       = 1536
 BR_DQ_META          = 1600
@@ -4279,6 +4283,9 @@ def build_mainloop_asm(
     e.ds_load_b128(44, V_TMP0, BR_K_G0)
     e.ds_load_b128(48, V_TMP0, BR_K_G1)
     e.ds_load_b128(52, V_TMP0, BR_K_G1 + 16)
+    assert BR_K_STEP_HI == BR_K_STEP_LO + 4, (
+        "hc1 pass-0 K1.h1 hoist reads BR_K_STEP_HI at v57 immediately after BR_K_STEP_LO"
+    )
     e.ds_load_b128(56, V_TMP0, BR_K_STEP_LO)
     e.raw(f"ds_load_b32 v60, v{V_TMP0} offset:{BR_K_START}")
     e.raw(f"ds_load_b32 v61, v{V_TMP0} offset:{BR_SEQLEN_K}")
@@ -4361,10 +4368,10 @@ def build_mainloop_asm(
             e.ds_store_b128(V_RTMP(b, 0), V_P(m, 4 + d_loc), d_loc * 32)
 
     e.set_msb_quad(0)
-    e.ds_store_b32(V_TMP0, V_M0, 0)
-    e.ds_store_b32(V_TMP0, V_M1, 64)
-    e.ds_store_b32(V_TMP0, V_L0, 512)
-    e.ds_store_b32(V_TMP0, V_L1, 576)
+    e.ds_store_b32(V_TMP0, V_M0, BR_ML_M0_OFF)
+    e.ds_store_b32(V_TMP0, V_M1, BR_ML_M1_OFF)
+    e.ds_store_b32(V_TMP0, V_L0, BR_ML_L0_OFF)
+    e.ds_store_b32(V_TMP0, V_L1, BR_ML_L1_OFF)
     emit_wsm_set(e, 0)
 
     e.raw("s_wait_dscnt 0x0")
@@ -4986,7 +4993,8 @@ inline constexpr std::uint32_t kBrCsyncMask    = {BR_CSYNC_MASK}u;
 inline constexpr std::uint32_t kBrFlushScratch = {BR_FLUSH_SCRATCH}u;
 inline constexpr std::uint32_t kBrQG0          = {BR_Q_G0}u;
 inline constexpr std::uint32_t kBrQG1          = {BR_Q_G1}u;
-inline constexpr std::uint32_t kBridgeMlOut    = {BR_ML_OUT}u;
+inline constexpr std::uint32_t kBridgeMlOut     = {BR_ML_OUT}u;
+inline constexpr std::uint32_t kBridgeMlLOffset = {BR_ML_L0_OFF}u;
 inline constexpr std::uint32_t kBridgePass1Off = {BR_PASS1_OFFSET}u;
 inline constexpr std::uint32_t kBridgeP0OTdm   = {BR_P0_O_TDM}u;
 inline constexpr std::uint32_t kBridgeDqMeta       = {BR_DQ_META}u;

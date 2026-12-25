@@ -177,7 +177,8 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
         static_assert(
             asm_ns::kBrKG0 == 0u && asm_ns::kBrKG1 == asm_ns::kBrKG0 + 16u &&
                 asm_ns::kBrVG1 == asm_ns::kBrVG0 + 16u && asm_ns::kBrQG1 == asm_ns::kBrQG0 + 16u &&
-                (asm_ns::kBrKStepLo & 3u) == 0u && (asm_ns::kBrKStepHi & 3u) == 0u &&
+                (asm_ns::kBrKStepLo & 3u) == 0u &&
+                asm_ns::kBrKStepHi == asm_ns::kBrKStepLo + 4u &&
                 (asm_ns::kBrVStepLo & 3u) == 0u && (asm_ns::kBrVStepHi & 3u) == 0u &&
                 (asm_ns::kBrKStart & 3u) == 0u && (asm_ns::kBrNumTiles & 3u) == 0u &&
                 (asm_ns::kBrNumLeftMask & 3u) == 0u && (asm_ns::kBrNumSteady & 3u) == 0u &&
@@ -186,6 +187,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
                 (asm_ns::kBrScaleLog2e & 3u) == 0u && (asm_ns::kBrSmemBase & 3u) == 0u &&
                 (asm_ns::kBrCsyncMask & 3u) == 0u && asm_ns::kBrCsyncMask + 4u <= asm_ns::kBrQG0 &&
                 asm_ns::kBrQG0 + 48u <= asm_ns::kBridgeMlOut &&
+                asm_ns::kBridgeMlLOffset == 128u * sizeof(float) &&
                 (asm_ns::kBrDqMetaLseLo & 3u) == 0u && (asm_ns::kBrDqMetaLseHi & 3u) == 0u &&
                 (asm_ns::kBrDqMetaValidQ & 3u) == 0u && (asm_ns::kBrDqMetaScaleNat & 3u) == 0u &&
                 (asm_ns::kBrDqMetaHasPass1 & 3u) == 0u &&
@@ -506,7 +508,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
             {
                 const float* m_arr = reinterpret_cast<const float*>(smem + asm_ns::kLdsBridge +
                                                                     asm_ns::kBridgeMlOut);
-                const float* l_arr = m_arr + 128;
+                const float* l_arr = m_arr + (asm_ns::kBridgeMlLOffset / sizeof(float));
                 const float m_val  = m_arr[tid];
                 const float l_val  = l_arr[tid];
                 // Emit -inf only for empty rows (l_val == 0.0f) so NaN row sums stay NaN rather
@@ -623,6 +625,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
                 (asm_ns::kBrSmemBase & 3u) == 0u && (asm_ns::kBrCsyncMask & 3u) == 0u &&
                 asm_ns::kBrCsyncMask + 4u <= asm_ns::kBridgeOTdm &&
                 asm_ns::kBridgeOTdm + 48u <= asm_ns::kBridgeMlOut &&
+                asm_ns::kBridgeMlLOffset == 128u * sizeof(float) &&
                 asm_ns::kBridgeMlOut + 1024u <= asm_ns::kLdsBridgeBytes,
             "M128xN128 LDS bridge descriptor and scalar offsets must match ASM contract");
 #if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1250__) || defined(__gfx1250_strict__))
@@ -840,7 +843,7 @@ struct BlockFmhaPipelineQRKSVSTdmAsm
             {
                 const float* m_arr = reinterpret_cast<const float*>(
                     &smem_u32[(asm_ns::kLdsBridge + asm_ns::kBridgeMlOut) >> 2]);
-                const float* l_arr = m_arr + 128;
+                const float* l_arr = m_arr + (asm_ns::kBridgeMlLOffset / sizeof(float));
                 const float m_val  = m_arr[tid_ep];
                 const float l_val  = l_arr[tid_ep];
                 // Emit -inf only for empty rows (l_val == 0.0f) so NaN row sums stay NaN rather

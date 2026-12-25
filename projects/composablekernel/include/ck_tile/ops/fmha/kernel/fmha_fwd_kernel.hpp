@@ -1874,7 +1874,7 @@ struct FmhaFwdKernel
     CK_TILE_HOST static bool
     IsSupportedArgument([[maybe_unused]] const Kargs& kargs,
                         [[maybe_unused]] std::optional<dim3> grids = std::nullopt,
-                        [[maybe_unused]] hipStream_t stream        = nullptr)
+                        [[maybe_unused]] LaunchStream stream       = nullptr)
     {
         // Non-local CausalMask (IsLocal == false, emitted for mask_top_left / mask_bottom_right
         // under -m generic) hardcodes x_start = 0 and cannot enforce a finite lower-left window.
