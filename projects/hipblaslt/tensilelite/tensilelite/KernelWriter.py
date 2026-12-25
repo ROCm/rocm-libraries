@@ -13884,9 +13884,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     )
 
     # List unconditional branches explicitly; unknown branch types are treated
-    # as conditional (safe to hoist once, unsafe to ignore).
+    # as conditional (safe to hoist once, unsafe to ignore). A long branch jumps
+    # with s_setpc_b64, which always jumps; a conditional one tests its
+    # condition with a short branch around it.
     unconditionalBranchClassNames = (
       "SBranch", "SLongBranch", "SLongBranchPositive", "SLongBranchNegative",
+      "SSetPCB64",
     )
 
     def _isConditionalBranch(leaf):
@@ -14072,7 +14075,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if not isinstance(item, Instruction):
         continue
 
-      branchLabelName = getattr(item, "labelName", None)
+      # A long branch names its target on its s_setpc_b64.
+      branchLabelName = getattr(item, "labelName", None) or \
+                        getattr(item, "longBranchLabel", None)
       if isinstance(item, BranchInstruction) and branchLabelName is not None and \
          labelDefIndex.get(branchLabelName, -1) > idx:
         if branchLabelName not in forwardBranchStates:
