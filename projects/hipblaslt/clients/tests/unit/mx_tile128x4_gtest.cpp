@@ -1,9 +1,9 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Host-only tests of the HIPBLASLT_ORDER_COL256_R128_EXT data tiling and the
-// HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT scale shuffle the clients
-// generate.
+// Host-only tests of the HIPBLASLT_ORDER_COL256_R128_EXT and HIPBLASLT_ORDER_COL16_R128_EXT
+// data tilings and the HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT scale shuffle the
+// clients generate.
 
 #include "hipblaslt_datatype2string.hpp"
 #include "mx_tile128x4.hpp"
@@ -30,6 +30,16 @@ namespace
     {
         size_t const o = 64 * ((r % 256) / 16) + 16 * ((k % 128) / 32) + r % 16;
         return ((r / 256) * (K / 128) + k / 128) * 24576 + 16384 + 8 * o;
+    }
+
+    // HIPBLASLT_ORDER_COL16_R128_EXT, as its enum documents it: one 16-row panel's 128-K tiles
+    // in turn, each a 1024-byte plane of 16-byte low parts and a 512-byte plane of 8-byte high
+    // parts, both in MFMA lane order.
+    size_t expectedCol16Offset(size_t r, size_t k, size_t K, bool high)
+    {
+        size_t const o    = 16 * ((k % 128) / 32) + r % 16;
+        size_t const tile = ((r / 16) * (K / 128) + k / 128) * 1536;
+        return high ? tile + 1024 + 8 * o : tile + 16 * o;
     }
 
     size_t expectedScaleOffset(size_t r, size_t kb, size_t R)
@@ -61,37 +71,66 @@ TEST(HostUnitMXTile128x4, smoke_DataGroupsLandWhereTheKernelReadsThem)
     }
 }
 
-// Every source byte lands on exactly one destination byte, in its group's planes.
-TEST(HostUnitMXTile128x4, smoke_DataTilingIsAPermutationOfTheRows)
+TEST(HostUnitMXTile128x4, smoke_Col16DataGroupsLandWhereTheKernelReadsThem)
 {
-    size_t const         R = 512, K = 256, rowBytes = K * 6 / 8;
-    std::vector<uint8_t> src(R * rowBytes), dst(src.size(), 0);
-    std::vector<int>     hits(src.size(), 0);
-    for(size_t i = 0; i < src.size(); ++i)
-        src[i] = static_cast<uint8_t>(i * 131 + 7);
-    mx_tile128x4::tileFp6Data(dst.data(), src.data(), R, K);
-
-    for(size_t r = 0; r < R; ++r)
+    for(size_t const R : {16, 48, 4096})
     {
-        for(size_t g = 0; g < K / 32; ++g)
+        for(size_t const K : {128, 384, 65536})
         {
-            size_t const   low   = expectedLowOffset(r, g * 32, K);
-            size_t const   high  = expectedHighOffset(r, g * 32, K);
-            uint8_t const* group = src.data() + r * rowBytes + g * 24;
-            for(size_t j = 0; j < 16; ++j)
+            for(size_t r = 0; r < R; r += (R > 512 ? 37 : 1))
             {
-                ASSERT_EQ(dst[low + j], group[j]) << "r=" << r << " g=" << g << " j=" << j;
-                ++hits[low + j];
-            }
-            for(size_t j = 0; j < 8; ++j)
-            {
-                ASSERT_EQ(dst[high + j], group[16 + j]) << "r=" << r << " g=" << g << " j=" << j;
-                ++hits[high + j];
+                for(size_t k = 0; k < K; k += (K > 512 ? 4096 + 32 : 32))
+                {
+                    EXPECT_EQ(mx_tile128x4::tiledGroupLowOffset(r, k / 32, K, 16),
+                              expectedCol16Offset(r, k, K, false))
+                        << "R=" << R << " K=" << K << " r=" << r << " k=" << k;
+                    EXPECT_EQ(mx_tile128x4::tiledGroupHighOffset(r, k / 32, K, 16),
+                              expectedCol16Offset(r, k, K, true))
+                        << "R=" << R << " K=" << K << " r=" << r << " k=" << k;
+                }
             }
         }
     }
-    for(size_t i = 0; i < hits.size(); ++i)
-        ASSERT_EQ(hits[i], 1) << "destination byte " << i;
+}
+
+// Every source byte lands on exactly one destination byte, in its group's planes.
+TEST(HostUnitMXTile128x4, smoke_DataTilingIsAPermutationOfTheRows)
+{
+    for(size_t const tileRows : {256, 16})
+    {
+        size_t const         R = 512, K = 256, rowBytes = K * 6 / 8;
+        std::vector<uint8_t> src(R * rowBytes), dst(src.size(), 0);
+        std::vector<int>     hits(src.size(), 0);
+        for(size_t i = 0; i < src.size(); ++i)
+            src[i] = static_cast<uint8_t>(i * 131 + 7);
+        mx_tile128x4::tileFp6Data(dst.data(), src.data(), R, K, tileRows);
+
+        for(size_t r = 0; r < R; ++r)
+        {
+            for(size_t g = 0; g < K / 32; ++g)
+            {
+                bool const     col16 = tileRows == 16;
+                size_t const   low   = col16 ? expectedCol16Offset(r, g * 32, K, false)
+                                             : expectedLowOffset(r, g * 32, K);
+                size_t const   high  = col16 ? expectedCol16Offset(r, g * 32, K, true)
+                                             : expectedHighOffset(r, g * 32, K);
+                uint8_t const* group = src.data() + r * rowBytes + g * 24;
+                for(size_t j = 0; j < 16; ++j)
+                {
+                    ASSERT_EQ(dst[low + j], group[j]) << "r=" << r << " g=" << g << " j=" << j;
+                    ++hits[low + j];
+                }
+                for(size_t j = 0; j < 8; ++j)
+                {
+                    ASSERT_EQ(dst[high + j], group[16 + j])
+                        << "r=" << r << " g=" << g << " j=" << j;
+                    ++hits[high + j];
+                }
+            }
+        }
+        for(size_t i = 0; i < hits.size(); ++i)
+            ASSERT_EQ(hits[i], 1) << "tileRows=" << tileRows << " destination byte " << i;
+    }
 }
 
 TEST(HostUnitMXTile128x4, smoke_ScaleShuffleMatchesTheKernelLayout)
@@ -140,6 +179,13 @@ TEST(HostUnitMXTile128x4, smoke_PartialTilesAreRejected)
     EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 128, 128),
                  std::invalid_argument);
     EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 256, 64), std::invalid_argument);
+    EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 40, 128, 16),
+                 std::invalid_argument);
+    EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 16, 64, 16),
+                 std::invalid_argument);
+    EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 64, 128, 32),
+                 std::invalid_argument);
+    EXPECT_NO_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data() + 16 * 96, 16, 128, 16));
     EXPECT_THROW(mx_tile128x4::shuffleScales(std::vector<uint8_t>(64 * 4), 64, 4),
                  std::invalid_argument);
     EXPECT_THROW(mx_tile128x4::shuffleScales(std::vector<uint8_t>(128 * 2), 128, 2),

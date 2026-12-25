@@ -4502,6 +4502,29 @@ Tests:
   require_solution_chip_ids: [0x75a0, 0x75a3]
   gpu_arch: '950'
 
+# The gfx950 MXFP6 E2M3 TensileLite subtile kernels, with 32x8 pre-swizzled scales: A
+# canonical, and A pre-shuffled by the client to HIPBLASLT_ORDER_COL16_R128_EXT (M a multiple
+# of 16, K of 128). K = 4224 is a K tail of the DepthU 512 kernels. Where no such solution
+# is registered the cases pass without running.
+- name: matmul_mx_fp6_subtile
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f6_r, b_type: f6_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: false }
+    - { a_type: f6_r, b_type: f6_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true }
+  M: [48, 640]
+  N: [40, 384]
+  K: [256, 4224]
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  initialization: trig_float
+  unit_check: 0
+  norm_check: 1
+  allow_no_solution: 1
+  gpu_arch: '950'
+
 - name: matmul_mx_fp6_tile128x4_k131584
   category: nightly
   function:
