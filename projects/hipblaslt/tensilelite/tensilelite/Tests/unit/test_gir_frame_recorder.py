@@ -184,6 +184,28 @@ def test_the_tdm_components_tag_what_they_issue():
         TensorDataMoverStore().issueStore("g0", "g1")
 
 
+def test_a_tdm_load_is_named_once_per_issue():
+    """A load issued after the cursor moved must not carry the tokens of the load before it."""
+    import tensilelite.Component  # noqa: F401  the package imports the TDM components this way
+    from tensilelite.Components.TensorDataMover import TensorDataMoverLoad
+    states = installed()
+    recorder = Recorder.GirFrameRecorder(states)
+    load = TensorDataMoverLoad()
+
+    def issue():
+        (inst,) = load.issueLoad("tdmAGroup0", "tdmAGroup1", None, None).flatitems()
+        return list(inst.getMemToken().tokens)
+
+    recorder.tdmIssue(load, Recorder.operand("A"), [0])
+    assert issue() == [0]
+    assert load.mem_token == [0]
+    recorder.cursor.swapTensor()
+    with pytest.raises(AssertionError, match="tdmIssue"):
+        issue()
+    recorder.tdmIssue(load, Recorder.operand("A"), [1])
+    assert issue() == [1]
+
+
 def test_a_storage_whose_cursors_leave_no_choice_takes_its_one_token():
     states = installed(_SeparateEpilogueLds=True)
     recorder = Recorder.GirFrameRecorder(states)
