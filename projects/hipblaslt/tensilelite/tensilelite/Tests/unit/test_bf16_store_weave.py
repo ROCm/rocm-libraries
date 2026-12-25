@@ -87,6 +87,41 @@ def test_a_target_that_counts_stores_with_loads_keeps_one_store_after_the_other(
     assert _stores(_writer(asmCaps={"SeparateVscnt": False, "SeparateVMcnt": True})) == 4
 
 
+# ---- which batches store a single bf16 from the high half of its register (_bf16StoreHigh) ----
+
+def _high(w, is16bitSubtile=False, tdmStore=False):
+    w.storeBiasD = getattr(w, "storeBiasD", 0)
+    return GlobalWriteBatchWriter._bf16StoreHigh(w, is16bitSubtile, tdmStore)
+
+
+def test_a_plain_buffer_store_of_one_element_takes_the_high_half():
+    assert _high(_writer()) is True
+    assert _high(_writer(edge=True)) is True
+
+
+@pytest.mark.parametrize("over", [
+    dict(gwvw=2), dict(gwvw=4),                                  # two or more elements are packed to a register
+    dict(arch="gfx950"), dict(dest="H"),                         # one conversion instruction: the value is in the low half
+    dict(needsAccumToDestConversion=False),
+    dict(atomic=True), dict(storeRemap=4), dict(storeBiasD=1),   # the register is read again after the conversion
+    dict(kernel={"BufferStore": False}),
+    dict(kernel={"_GlobalAccumulation": "MultipleBuffer"}), dict(kernel={"_GlobalAccumulation": "MultipleBufferSingleKernel"}),
+])
+def test_other_batches_store_the_low_half(over):
+    assert _high(_writer(**over)) is False
+
+
+def test_subtile_and_tdm_stores_take_the_low_half():
+    assert _high(_writer(), is16bitSubtile=True) is False
+    assert _high(_writer(), tdmStore=True) is False
+
+
+def test_expert_scheduling_mode_and_grouped_load_store_still_take_the_high_half():
+    # the high half changes the store instruction, not the order of the stores
+    assert _high(_writer(kernel={"ExpertSchedulingMode": 2})) is True
+    assert _high(_writer(kernel={"GroupLoadStore": True})) is True
+
+
 # ---- the registers are borrowed while a conversion is emitted (_bf16BorrowTemps) ----
 
 def _borrower(freeVgprs, freeSgprs=4, arch="gfx1151", dest="B"):
