@@ -8,7 +8,7 @@ from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers
 from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
-from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
+from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsNoopAtomic, stinkyTofuSchedules, \
     tensorLoadNoopAtomic
 from ..Component import Component
 from .GirFrame.Recorder import EPILOGUE_LDS, MAILBOX_LDS, READ, WRITE, recorderOf
@@ -100,8 +100,8 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
             "the no-op atomic of the mailbox saves exec_lo in the one work item SGPR"
         noop = ldsNoopAtomic(vWaveWorkItemIdx, vWaveWorkItemIdx, sWorkItemIdx, noopAtomicKernel["WavefrontSize"], 0,
                              "before the tile's tensor loads", stinkyTofuSchedules(noopAtomicKernel))
-        tokens = sorted(ldsMemTokens(writer.states) | {writer.states.ldsTokens.buffer0})
-        module.add(recorderOf(writer).ldsAccess(noop, None, WRITE, tokens))
+        recorder = recorderOf(writer)
+        module.add(recorder.ldsAccess(noop, None, WRITE, sorted(recorder.storages.allTokens())))
         module.add(SWaitCnt(dscnt=0, comment="mailbox store and the no-op atomic done"))
     module.add(SBarrier(comment="mailbox publish: wave 0 store visible"))
     loadInst = DSLoadB32(dst=vgpr(vWaveWorkItemIdx), src=vgpr(vLocalAddress),

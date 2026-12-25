@@ -195,10 +195,15 @@ class LdsStorageMap:
             t.epilogue = max(usedTokens) + 1
 
     def allTokens(self):
-        """Every token the tables name."""
-        from ...AsmMemoryHelpers import ldsMemTokens
+        """Every token the tables name, for the storage check and for a no-op atomic whose following
+        tensor loads can write any LDS buffer. `buffer0` and `buffer1` are always among them: the
+        first is in the buffer range, the second there or in `split`."""
         t = self.states.ldsTokens
-        return ldsMemTokens(self.states) | {t.buffer0, t.buffer1}
+        tokens = set(range(self.states.numLDSBlk)) | {t.bufferMeta, t.epilogue}
+        tokens.update(token for row in t.split for token in row)
+        if t.dcpTokenGate:
+            tokens.update(token for row in t.dcp.values() for token in row)
+        return tokens
 
     def candidates(self, storage, role):
         """The token lists `storage` can carry in `role` at the current cursors."""

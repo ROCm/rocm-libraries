@@ -26,6 +26,8 @@ from rocisa.instruction import \
     DSStoreB8, DSStoreB16, DSStoreB32, DSStoreB64, DSStoreB128, \
     DSLoadU16, DSLoadB32, DSLoadB64, DSLoadB128, DSOrB32, SMovB32, SMovB64, SSchedulingFence, SWaitCnt, VMovB32
 
+from .Components.GirFrame.Recorder import WRITE, recorderOf
+
 _BPS_TO_DS_STORE = {1: DSStoreB8, 2: DSStoreB16, 4: DSStoreB32, 8: DSStoreB64, 16: DSStoreB128}
 _BPL_TO_DS_LOAD  = {2: DSLoadU16, 4: DSLoadB32, 8: DSLoadB64, 16: DSLoadB128}
 # The byte widths dsStore takes: one DS store each, and 32 as two 16-byte stores.
@@ -146,15 +148,6 @@ def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, comment,
     fence("nothing ahead of the exec restore")
     return module
 
-def ldsMemTokens(states):
-    """Every LDS memory token of the kernel, for a no-op atomic whose following tensor loads can write any LDS buffer."""
-    t = states.ldsTokens
-    tokens = set(range(states.numLDSBlk)) | {t.bufferMeta, t.epilogue}
-    tokens.update(token for row in t.split for token in row)
-    if t.dcpTokenGate:
-        tokens.update(token for row in t.dcp.values() for token in row)
-    return tokens
-
 def isLdsNoopAtomicIsa(kernel):
     """Whether the kernel's ISA takes the LDS no-op atomic (ldsNoopAtomic): ISA 12.5, the gfx125x targets. Every
     placement of the no-op atomic checks it: the TDM store and the TDM load of C of a TDMStoreInst kernel, and the
@@ -175,12 +168,12 @@ def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):
     on every path, including a tile that ends without a TDM store. The OR goes to LDS dword 0 and names every LDS memory
     token of the kernel, since the tensor loads that follow can write any LDS buffer. s_wait_dscnt 0 completes it: its
     own, or with wait=False the caller's next one."""
-    from .Components.GirFrame.Recorder import WRITE, recorderOf
     module = Module("TensorLoadNoopAtomic")
+    recorder = recorderOf(writer)
     addr = writer.vgprPool.checkOut(1, "TensorLoadNoopAtomic")
     with writer.allocTmpSgpr(kernel["WavefrontSize"] // 32, tag="TensorLoadNoopAtomic exec") as saveExec:
         noop = ldsNoopAtomic(addr, addr, saveExec.idx, kernel["WavefrontSize"], 0, comment, stinkyTofuSchedules(kernel))
-        module.add(recorderOf(writer).ldsAccess(noop, None, WRITE, sorted(ldsMemTokens(writer.states))))
+        module.add(recorder.ldsAccess(noop, None, WRITE, sorted(recorder.storages.allTokens())))
     writer.vgprPool.checkIn(addr)
     if wait:
         module.add(SWaitCnt(dscnt=0, comment="no-op atomic done before tensor loads write LDS"))
