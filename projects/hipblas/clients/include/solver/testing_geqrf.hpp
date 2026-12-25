@@ -115,6 +115,12 @@ void testing_geqrf_bad_arg(const Arguments& arg)
     expectedInfo = -4;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
+    // lda=0 is invalid when m=0: lda < max(1, m)
+    EXPECT_HIPBLAS_STATUS(hipblasGeqrfFn(handle, 0, N, nullptr, 0, nullptr, &info),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    expectedInfo = -4;
+    unit_check_general(1, 1, 1, &expectedInfo, &info);
+
     EXPECT_HIPBLAS_STATUS(hipblasGeqrfFn(handle, M, N, dA, lda, nullptr, &info),
                           HIPBLAS_STATUS_INVALID_VALUE);
     expectedInfo = -5;

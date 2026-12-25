@@ -292,6 +292,44 @@ void testing_getrs_strided_batched_bad_arg(const Arguments& arg)
     expectedInfo = -10;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
+    // lda=0 is invalid when n=0: lda < max(1, n)
+    EXPECT_HIPBLAS_STATUS(hipblasGetrsStridedBatchedFn(handle,
+                                                       op,
+                                                       0,
+                                                       nrhs,
+                                                       nullptr,
+                                                       0,
+                                                       strideA,
+                                                       nullptr,
+                                                       strideP,
+                                                       nullptr,
+                                                       ldb,
+                                                       strideB,
+                                                       &info,
+                                                       batch_count),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    expectedInfo = -5;
+    unit_check_general(1, 1, 1, &expectedInfo, &info);
+
+    // ldb=0 is invalid when n=0: ldb < max(1, n)
+    EXPECT_HIPBLAS_STATUS(hipblasGetrsStridedBatchedFn(handle,
+                                                       op,
+                                                       0,
+                                                       nrhs,
+                                                       nullptr,
+                                                       1,
+                                                       strideA,
+                                                       nullptr,
+                                                       strideP,
+                                                       nullptr,
+                                                       0,
+                                                       strideB,
+                                                       &info,
+                                                       batch_count),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    expectedInfo = -10;
+    unit_check_general(1, 1, 1, &expectedInfo, &info);
+
     EXPECT_HIPBLAS_STATUS(
         hipblasGetrsStridedBatchedFn(
             handle, op, N, nrhs, dA, lda, strideA, dIpiv, strideP, dB, ldb, strideB, &info, -1),
