@@ -156,7 +156,7 @@ void testing_getrs_batched_bad_arg(const Arguments& arg)
     expectedInfo = -8;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
-    // lda=0 is invalid when n=0: lda < max(1, n) = max(1, 0) = 1
+    // lda=0 is invalid when n=0: lda < max(1, n)
     EXPECT_HIPBLAS_STATUS(
         hipblasGetrsBatchedFn(
             handle, op, 0, nrhs, nullptr, 0, nullptr, nullptr, ldb, &info, batch_count),
@@ -164,7 +164,7 @@ void testing_getrs_batched_bad_arg(const Arguments& arg)
     expectedInfo = -5;
     unit_check_general(1, 1, 1, &expectedInfo, &info);
 
-    // ldb=0 is invalid when n=0: ldb < max(1, n) = max(1, 0) = 1
+    // ldb=0 is invalid when n=0: ldb < max(1, n)
     EXPECT_HIPBLAS_STATUS(
         hipblasGetrsBatchedFn(
             handle, op, 0, nrhs, nullptr, 1, nullptr, nullptr, 0, &info, batch_count),
