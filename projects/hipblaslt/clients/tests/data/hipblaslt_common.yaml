@@ -711,6 +711,7 @@ Arguments:
   - use_e: c_bool
   - gradient: c_bool
   - norm_check_assert: c_bool
+  - xf32_bias_check: c_bool
   - swizzle_a: c_bool
   - swizzle_b: c_bool
   - dump_matrix: c_bool
@@ -861,6 +862,7 @@ Defaults:
   amaxD: false
   grouped_gemm: 0
   norm_check_assert: true
+  xf32_bias_check: false
   swizzle_a: false
   swizzle_b: false
   dump_matrix: false

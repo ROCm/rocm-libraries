@@ -234,6 +234,7 @@ struct Arguments
     bool                     use_e;
     bool                     gradient;
     bool                     norm_check_assert;
+    bool                     xf32_bias_check;
     bool                     swizzle_a;
     bool                     swizzle_b;
     bool                     dump_matrix;
@@ -389,6 +390,7 @@ struct Arguments
     OPER(use_e) SEP                  \
     OPER(gradient) SEP               \
     OPER(norm_check_assert) SEP      \
+    OPER(xf32_bias_check) SEP        \
     OPER(swizzle_a) SEP              \
     OPER(swizzle_b) SEP              \
     OPER(dump_matrix) SEP            \
