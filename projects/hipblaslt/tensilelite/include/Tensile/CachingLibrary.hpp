@@ -282,7 +282,11 @@ namespace TensileLite
             m_lru.emplace_front();
             auto lruIter = m_lru.begin();
             auto iter    = map.emplace(key, CacheEntry{value, lruIter}).first;
-            return [&map, iter]() { map.erase(iter); };
+            // Store a pointer to the key rather than the iterator: rehashing
+            // invalidates unordered_map iterators, whereas pointers/references
+            // to elements stay valid. find() completes before erase() destroys
+            // the node, avoiding key-aliasing issues.
+            return [&map, k = &iter->first]() { map.erase(map.find(*k)); };
         }
 
         template <typename SubMap, typename K, typename... Ks>
@@ -290,10 +294,10 @@ namespace TensileLite
         {
             auto iter       = map.try_emplace(key).first;
             auto childErase = add_new_impl(iter->second, value, ks...);
-            return [&map, iter, childErase = std::move(childErase)]() {
+            return [&map, node = &*iter, childErase = std::move(childErase)]() {
                 childErase();
-                if(iter->second.empty())
-                    map.erase(iter);
+                if(node->second.empty())
+                    map.erase(map.find(node->first));
             };
         }
 

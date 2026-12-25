@@ -682,6 +682,23 @@ TEST(CacheMapLruTest, AddIfPreferredEnforcesLimitAndLru)
     EXPECT_EQ(cache.find("C", 1), 30);
 }
 
+TEST(CacheMapLruTest, EvictionAcrossRehash)
+{
+    constexpr size_t                kCap = 4096;
+    CacheMap<int, int, std::string> cache(-1, kCap);
+
+    // Insert well past the cap to force multiple unordered_map rehashes before
+    // and during eviction (catches iterator invalidation under _GLIBCXX_DEBUG).
+    for(int i = 0; i < 10000; ++i)
+    {
+        cache.add(i, "k_" + std::to_string(i), 1);
+    }
+
+    EXPECT_EQ(cache.size(), kCap);
+    EXPECT_EQ(cache.find("k_0", 1), -1);
+    EXPECT_EQ(cache.find("k_9999", 1), 9999);
+}
+
 TEST(CacheMapLruTest, ConcurrentReadsAndWritesStayBounded)
 {
     constexpr size_t                kCap = 16;
