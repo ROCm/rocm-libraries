@@ -25,6 +25,10 @@ from its call site: the entry point takes the one it can carry. With the storage
 cursors, and raises `GirFrameCheckError` for any other. The storages and roles named here are what
 the accesses will be described with once the recorder states GIR frame facts instead of tokens.
 
+The check reads the same `LdsCursor` the tokens come from. It catches a call site that names the
+wrong token or the wrong storage, not a cursor that is itself wrong: a swap that is missing or
+emitted twice moves the token and the candidates together, and the check passes.
+
 Some legacy tokens name the buffer the DCP token gate collapses to rather than their storage's
 phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
 cursor, which the gate pins to buffer 0, while the reads of those operands carry the per-side
@@ -263,7 +267,12 @@ class LdsCursor:
         return t.buffer1 if idx == t.buffer0 else t.buffer0
 
     def swapRead(self):
-        """Advance the read cursor, and under the DCP gate each side's, unless `lockRead` froze it."""
+        """Advance the read cursor, and under the DCP gate each side's, unless `lockRead` froze it.
+
+        The lock holds for every caller. The two swaps `_kernelBody` emits between loop bodies when
+        `numItersPLR` is 0 (RAP's k-tiles, and the plain loop copies) never meet it: only an OptNLL
+        body locks, those follow the loop, and AdaptiveGemmNTAB restores `states` before it emits
+        the next loop."""
         t = self.states.ldsTokens
         if not t.lockReadSwap:
             t.readIdx = self.next(t.readIdx)
@@ -383,6 +392,8 @@ class GirFrameRecorder:
         self.cursor = LdsCursor(states)
 
     def _check(self, storage, role, tokens):
+        """Refuse `tokens` unless `storage` can carry them in `role` at the current cursors. The
+        cursors themselves are taken as right; see the module docstring."""
         if not checking():
             return
         tokens = [int(token) for token in tokens]
