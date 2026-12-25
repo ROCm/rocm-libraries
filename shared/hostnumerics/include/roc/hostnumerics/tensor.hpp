@@ -26,6 +26,50 @@
 
 namespace roc::hostnumerics {
 namespace detail {
+// Conversion policies of operations whose results are rounded to an output type:
+// elementwise arithmetic, matrix operand materialization and recipe generation
+// without explicit options. They truncate and wrap as a native C++ conversion
+// does, except that Int4 and UInt4 saturate.
+// Floating results use the defaults. Native numbers supplied as operands round
+// directly to the operand type. Element access and explicit conversions take
+// ScalarConversionOptions from the caller.
+inline constexpr ScalarConversionOptions operationLoadOptions() {
+    return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+}
+
+inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destination) {
+    const IntegerOverflow overflow =
+        destination == ScalarType::Int4 || destination == ScalarType::UInt4
+            ? IntegerOverflow::Saturate
+            : IntegerOverflow::ModuloWrap;
+    return {IntegerRounding::TowardZero,     overflow,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+}
+
+// encodeScalar requires a value that is not negative for the unsigned E4M3, E5M3 and E8M0
+// formats. Tensor operations and generation throw std::runtime_error for such a value instead.
+template <NativeScalar Source>
+void requireEncodableValue(ScalarType type, const Source& value) {
+    if (type != ScalarType::E4M3 && type != ScalarType::E5M3 && type != ScalarType::E8M0) return;
+    double real;
+    if constexpr (isComplexScalar<Source>)
+        real = static_cast<double>(value.real());
+    else
+        real = static_cast<double>(value);
+    if (real < 0) throw std::runtime_error("Unsigned scale formats cannot encode negative values.");
+}
+
+template <typename Tag, NativeScalar Source>
+ScalarCode<Tag> encodeCheckedScalarCode(Source value, const ScalarConversionOptions& options) {
+    if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
+                  Tag::type == ScalarType::E8M0)
+        requireEncodableValue(Tag::type, value);
+    return encodeScalarCode<Tag>(value, options);
+}
+
 inline void requireFloat32Range(double value) {
     if (std::isfinite(value) && std::abs(value) > std::numeric_limits<float>::max())
         throw std::runtime_error("Finite value exceeds the Float32 range.");
@@ -45,12 +89,10 @@ ScalarCode<Tag> encodeTensorScalarCode(Source value, const ScalarConversionOptio
             value, Tag::storageBits, category == ScalarCategory::SignedInteger,
             options.integerRounding, options.integerOverflow));
     } else {
-        if constexpr (Tag::type == ScalarType::Float32 && std::is_same_v<Source, double>)
-            requireFloat32Range(value);
-        if constexpr (Tag::type == ScalarType::ComplexFloat32 &&
-                      std::is_same_v<Source, std::complex<double>>) {
-            requireFloat32Range(value.real());
-            requireFloat32Range(value.imag());
+        if constexpr (scalarComponentType(Tag::type) == ScalarType::Float32 &&
+                      scalarComponentType(nativeScalarType<Source>) == ScalarType::Float64) {
+            requireFloat32Range(std::real(value));
+            if constexpr (isComplexScalar<Source>) requireFloat32Range(value.imag());
         }
         if constexpr (Tag::type == ScalarType::E4M3 || Tag::type == ScalarType::E5M3 ||
                       Tag::type == ScalarType::E8M0) {

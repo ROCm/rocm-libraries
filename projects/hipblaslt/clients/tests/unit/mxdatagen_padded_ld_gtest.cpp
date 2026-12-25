@@ -1,244 +1,103 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// Host-only unit tests for generateMXInput (mxDataGen.cpp) with a padded leading dimension. A
-// matrix of rows x cols stored with its columns ld elements apart occupies ld * (cols - 1) + rows
-// elements, and its scales are one per (MN element, K block) whatever ld is. Every MX data type and
-// several init methods are checked in both orientations against the same matrix generated dense.
-// See README.md in this directory for the HostUnit/smoke_ naming.
-
-#if HIPBLASLT_ENABLE_MXDATAGENERATOR
-
-#include "mxDataGen.hpp"
-
 #include <gtest/gtest.h>
-
-#include <cstddef>
-#include <cstdint>
-#include <string>
-#include <vector>
+#include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 
 namespace
 {
-    constexpr uint8_t kUnwritten = 0xA5;
-    constexpr size_t  kSlack     = 64;
-    constexpr int     kBlock     = 32;
+    namespace hn     = roc::hostnumerics;
+    namespace client = hipblaslt::hostnumerics;
+    using Init       = hipblaslt_initialization;
 
-    size_t elementBits(hipDataType type)
+    TEST(HostUnitMXDataGenPaddedLd, smoke_PaddedColumnsMatchTheDenseMatrix)
     {
-        if(type == HIP_R_6F_E2M3 || type == HIP_R_6F_E3M2)
-            return 6;
-        if(type == static_cast<hipDataType>(HIP_R_4F_E2M1))
-            return 4;
-        return 8;
+        constexpr size_t    rows = 33, cols = 17, ld = 40;
+        constexpr std::byte sentinel{0xa5};
+        for(hipDataType type : {HIP_R_8F_E4M3,
+                                HIP_R_8F_E5M2,
+                                HIP_R_6F_E2M3,
+                                HIP_R_6F_E3M2,
+                                static_cast<hipDataType>(HIP_R_4F_E2M1)})
+            for(auto mode : {Init::hpl, Init::maf1_0, Init::maf2_0, Init::maf2_0_unit_scale})
+                for(size_t axis : {0u, 1u})
+                {
+                    if(mode == Init::maf2_0_unit_scale
+                       && (type == HIP_R_6F_E2M3 || type == HIP_R_6F_E3M2))
+                        continue;
+                    SCOPED_TRACE(::testing::Message()
+                                 << int(type) << " init " << int(mode) << " axis " << axis);
+                    const auto generate = [&](size_t stride) {
+                        return client::generateMxData(type,
+                                                      HIP_R_8F_UE8M0,
+                                                      {rows, cols},
+                                                      stride,
+                                                      axis,
+                                                      32,
+                                                      mode,
+                                                      client::mxDefaultSeed,
+                                                      client::MatrixRole::A);
+                    };
+                    const auto   dense = generate(rows), padded = generate(ld);
+                    const size_t scaleCount
+                        = axis == 0 ? cols * ((rows + 31) / 32) : rows * ((cols + 31) / 32);
+                    const auto scales = padded.scales.rawEncodedBackingStorage();
+                    ASSERT_EQ(scales.size(), scaleCount);
+                    EXPECT_TRUE(
+                        std::ranges::equal(scales, dense.scales.rawEncodedBackingStorage()));
+                    if(mode == Init::maf1_0)
+                        EXPECT_TRUE(std::ranges::all_of(
+                            scales, [](std::byte b) { return b == std::byte{0x7e}; }));
+
+                    // Match testing_matmul's copy into client-owned data. No trailing LD padding
+                    // is allocated. A packed tail shares its last byte with unwritten bits.
+                    const hn::Layout layout({rows, cols}, {1, ld}, 0);
+                    const auto       bytes = hn::storageBytesForLayout(padded.data.type(), layout);
+                    const size_t     bits
+                        = type == HIP_R_4F_E2M1
+                              ? 4
+                              : (type == HIP_R_6F_E2M3 || type == HIP_R_6F_E3M2 ? 6 : 8);
+                    ASSERT_EQ(bytes, ((ld * (cols - 1) + rows) * bits + 7) / 8);
+                    auto  owner   = std::make_shared<std::vector<std::byte>>(bytes + 1, sentinel);
+                    auto& storage = *owner;
+                    auto  buffer  = hn::Tensor::shareExternalMutableBackingStorage(
+                        padded.data.type(), layout, owner, std::span(storage).first(bytes));
+                    buffer.copyLogicalElementsFrom(padded.data);
+                    EXPECT_EQ(storage.back(), sentinel);
+                    const auto reference = dense.data.rawEncodedBackingStorage();
+                    for(size_t column = 0; column < cols; ++column)
+                        for(size_t row = 0; row < (column + 1 == cols ? rows : ld); ++row)
+                            for(size_t bit = 0; bit < bits; ++bit)
+                            {
+                                const size_t dst = (column * ld + row) * bits + bit;
+                                const size_t src = (column * rows + row) * bits + bit;
+                                const auto   expected
+                                    = row < rows ? (std::to_integer<unsigned>(reference[src / 8])
+                                                    >> (src % 8))
+                                                       & 1
+                                                 : (0xa5u >> (dst % 8)) & 1;
+                                ASSERT_EQ((std::to_integer<unsigned>(storage[dst / 8]) >> (dst % 8))
+                                              & 1,
+                                          expected);
+                            }
+                    for(size_t bit = (ld * (cols - 1) + rows) * bits; bit < bytes * 8; ++bit)
+                        EXPECT_EQ((std::to_integer<unsigned>(storage[bit / 8]) >> (bit % 8)) & 1,
+                                  (0xa5u >> (bit % 8)) & 1);
+                }
     }
 
-    size_t packedBytes(size_t elements, size_t bits)
+    TEST(HostUnitMXDataGenPaddedLd, smoke_LeadingDimensionBelowTheRowsIsRefused)
     {
-        return (elements * bits + 7) / 8;
-    }
-
-    uint8_t codeAt(std::vector<uint8_t> const& packed, size_t idx, size_t bits)
-    {
-        size_t const bit  = idx * bits;
-        uint16_t     word = packed[bit / 8];
-        if(bit / 8 + 1 < packed.size())
-            word |= uint16_t(packed[bit / 8 + 1]) << 8;
-        return uint8_t((word >> (bit % 8)) & ((1u << bits) - 1));
-    }
-
-    struct Generated
-    {
-        std::vector<uint8_t> data;
-        std::vector<uint8_t> scale;
-        std::vector<float>   ref;
-    };
-
-    // Matrix A, K along the stored rows when transposed, along the columns otherwise. Both
-    // buffers get kSlack bytes of kUnwritten past what the call may write.
-    Generated generate(hipDataType type,
-                       char const* method,
-                       uint64_t    rows,
-                       uint64_t    cols,
-                       uint64_t    ld,
-                       bool        isTranspose)
-    {
-        size_t const bits = elementBits(type);
-        Generated    g;
-        g.data.assign(packedBytes(ld * (cols - 1) + rows, bits) + kSlack, kUnwritten);
-        // One scale per MN element and K block; K runs along the rows when transposed.
-        size_t const scales = isTranspose ? cols * ((rows + kBlock - 1) / kBlock)
-                                          : rows * ((cols + kBlock - 1) / kBlock);
-        g.scale.assign(scales + kSlack, kUnwritten);
-        g.ref = generateMXInput(type,
-                                HIP_R_8U,
-                                g.data.data(),
-                                g.scale.data(),
-                                rows,
-                                cols,
-                                ld,
-                                isTranspose,
-                                kBlock,
-                                1,
-                                /*isMatrixA=*/true,
-                                MXScaleLayout::None,
-                                method,
-                                -1.0f,
-                                1.0f,
-                                "",
-                                /*seedIndex=*/0);
-        return g;
-    }
-
-    size_t unwrittenFrom(std::vector<uint8_t> const& bytes, size_t from)
-    {
-        size_t written = 0;
-        for(size_t i = from; i < bytes.size(); i++)
-            written += bytes[i] != kUnwritten;
-        return written;
+        for(size_t axis : {0u, 1u})
+            EXPECT_THROW(client::generateMxData(HIP_R_8F_E4M3,
+                                                HIP_R_8F_UE8M0,
+                                                {64, 2},
+                                                32,
+                                                axis,
+                                                32,
+                                                Init::hpl,
+                                                client::mxDefaultSeed,
+                                                client::MatrixRole::A),
+                         std::invalid_argument);
     }
 }
-
-// The client allocates exactly ld * (cols - 1) + rows elements for a padded operand; a generator
-// buffer of ld * cols spilled past it. Each column must hold the dense matrix's column, the
-// padding zeros, the scales the dense scales, and the reference the dense reference at the padded
-// offsets.
-TEST(HostUnitMXDataGenPaddedLd, smoke_PaddedColumnsMatchTheDenseMatrix)
-{
-    struct Shape
-    {
-        uint64_t rows, cols, ld;
-        bool     isTranspose;
-    };
-    // K may end in a partial block in either orientation.
-    Shape const       shapes[] = {{32, 2, 64, true},
-                                  {64, 3, 96, true},
-                                  {33, 4, 40, true},
-                                  {64, 32, 96, false},
-                                  {33, 64, 40, false},
-                                  {64, 33, 128, false},
-                                  {16, 17, 24, false}};
-    hipDataType const types[]  = {HIP_R_8F_E4M3,
-                                  HIP_R_8F_E5M2,
-                                  HIP_R_6F_E2M3,
-                                  HIP_R_6F_E3M2,
-                                  static_cast<hipDataType>(HIP_R_4F_E2M1)};
-    for(hipDataType type : types)
-        for(char const* method : {"hpl", "maf1_0", "maf2_0", "maf2_0_unit_scale"})
-            for(Shape s : shapes)
-            {
-                size_t const bits = elementBits(type);
-                if(bits == 6 && std::string(method) == "maf2_0_unit_scale")
-                    continue; // unit scale has no FP6 row
-                SCOPED_TRACE(std::string(method) + " type " + std::to_string(int(type)) + " rows "
-                             + std::to_string(s.rows) + " cols " + std::to_string(s.cols) + " ld "
-                             + std::to_string(s.ld) + (s.isTranspose ? " K rows" : " K cols"));
-                Generated const dense
-                    = generate(type, method, s.rows, s.cols, s.rows, s.isTranspose);
-                Generated const padded
-                    = generate(type, method, s.rows, s.cols, s.ld, s.isTranspose);
-                size_t const extent = s.ld * (s.cols - 1) + s.rows;
-                // One scale per MN element and K block, a partial trailing block included.
-                size_t const scales = s.isTranspose ? s.cols * ((s.rows + kBlock - 1) / kBlock)
-                                                    : s.rows * ((s.cols + kBlock - 1) / kBlock);
-
-                EXPECT_EQ(unwrittenFrom(padded.data, packedBytes(extent, bits)), 0u)
-                    << "data written past the " << extent << "-element matrix";
-                EXPECT_EQ(unwrittenFrom(padded.scale, scales), 0u)
-                    << "scales written past the " << scales << " the matrix has";
-                EXPECT_EQ(unwrittenFrom(dense.scale, scales), 0u);
-                for(size_t i = 0; i < scales; i++)
-                    ASSERT_EQ(padded.scale[i], dense.scale[i]) << "scale " << i;
-
-                ASSERT_EQ(dense.ref.size(), s.rows * s.cols);
-                ASSERT_EQ(padded.ref.size(), s.ld * s.cols);
-                for(size_t j = 0; j < s.cols; j++)
-                    for(size_t i = 0; i < s.ld && j * s.ld + i < extent; i++)
-                    {
-                        size_t const at = j * s.ld + i;
-                        if(i < s.rows)
-                        {
-                            ASSERT_EQ(codeAt(padded.data, at, bits),
-                                      codeAt(dense.data, j * s.rows + i, bits))
-                                << "element (" << i << ", " << j << ")";
-                            ASSERT_EQ(padded.ref[at], dense.ref[j * s.rows + i])
-                                << "reference (" << i << ", " << j << ")";
-                        }
-                        else
-                        {
-                            ASSERT_EQ(codeAt(padded.data, at, bits), 0u)
-                                << "padding (" << i << ", " << j << ")";
-                            ASSERT_EQ(padded.ref[at], 0.0f) << "padding (" << i << ", " << j << ")";
-                        }
-                    }
-            }
-}
-
-// A leading dimension below the row count overlaps the columns; it throws before writing.
-TEST(HostUnitMXDataGenPaddedLd, smoke_LeadingDimensionBelowTheRowsIsRefused)
-{
-    std::vector<uint8_t> data(64 * 2, kUnwritten), scale(64, kUnwritten);
-    EXPECT_THROW(generateMXInput(HIP_R_8F_E4M3,
-                                 HIP_R_8U,
-                                 data.data(),
-                                 scale.data(),
-                                 64,
-                                 2,
-                                 32,
-                                 /*isTranspose=*/true,
-                                 kBlock,
-                                 1,
-                                 /*isMatrixA=*/true,
-                                 MXScaleLayout::None,
-                                 "hpl"),
-                 std::invalid_argument);
-    EXPECT_EQ(unwrittenFrom(data, 0), 0u);
-    EXPECT_EQ(unwrittenFrom(scale, 0), 0u);
-}
-
-// maf1_0 with K along the columns and a partial trailing K block: rows * ceil(K / block) scales,
-// every one 0.5, and nothing past them. 64 rows with K = 33 at ld 128 used to emit only
-// ceil(64 / 32) * 33 = 66 of the 128 scales the clients allocate.
-TEST(HostUnitMXDataGenPaddedLd, smoke_Maf1_0ScalesCoverEveryKBlockAlongTheColumns)
-{
-    uint64_t const    rows = 64, k = 33, ld = 128;
-    size_t const      scales  = rows * ((k + kBlock - 1) / kBlock);
-    hipDataType const types[] = {HIP_R_8F_E4M3,
-                                 HIP_R_8F_E5M2,
-                                 HIP_R_6F_E2M3,
-                                 HIP_R_6F_E3M2,
-                                 static_cast<hipDataType>(HIP_R_4F_E2M1)};
-    for(hipDataType type : types)
-        for(bool isMatrixA : {true, false})
-        {
-            SCOPED_TRACE("type " + std::to_string(int(type))
-                         + (isMatrixA ? " non-transposed A" : " transposed B"));
-            size_t const         bits = elementBits(type);
-            std::vector<uint8_t> data(packedBytes(ld * (k - 1) + rows, bits) + kSlack, kUnwritten);
-            std::vector<uint8_t> scale(scales + kSlack, kUnwritten);
-            std::vector<float>   ref = generateMXInput(type,
-                                                     HIP_R_8U,
-                                                     data.data(),
-                                                     scale.data(),
-                                                     rows,
-                                                     k,
-                                                     ld,
-                                                     /*isTranspose=*/!isMatrixA,
-                                                     isMatrixA ? kBlock : 1,
-                                                     isMatrixA ? 1 : kBlock,
-                                                     isMatrixA,
-                                                     MXScaleLayout::None,
-                                                     "maf1_0",
-                                                     -1.0f,
-                                                     1.0f,
-                                                     "",
-                                                     /*seedIndex=*/isMatrixA ? 0 : 1);
-            EXPECT_EQ(ref.size(), ld * k);
-            for(size_t i = 0; i < scales; i++)
-                ASSERT_EQ(scale[i], 0x7E) << "scale " << i << " is not 0.5";
-            EXPECT_EQ(unwrittenFrom(scale, scales), 0u);
-            EXPECT_EQ(unwrittenFrom(data, packedBytes(ld * (k - 1) + rows, bits)), 0u);
-        }
-}
-
-#endif // HIPBLASLT_ENABLE_MXDATAGENERATOR

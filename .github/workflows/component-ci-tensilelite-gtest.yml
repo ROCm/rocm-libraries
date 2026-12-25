@@ -33,7 +33,8 @@ jobs:
     # runner for GitHub's 360-minute default.
     timeout-minutes: 30
     container:
-      image: ${{ inputs.docker_image }}
+      # component-ci.yml passes the digest-pinned docker-image from .github/actions/ci-env.
+      image: ${{ inputs.docker_image }} # zizmor: ignore[unpinned-images]
     # The same mirror, versions and pins as TheRock's third-party/msgpack-cxx and
     # third-party/googletest, which build tensilelite-tests in TheRock's CI.
     env:
@@ -53,7 +54,7 @@ jobs:
             projects/hipblaslt
             shared/origami
             shared/rocroller
-            shared/mxdatagenerator
+            shared/hostnumerics
             shared/stinkytofu
             cmake
           sparse-checkout-cone-mode: true

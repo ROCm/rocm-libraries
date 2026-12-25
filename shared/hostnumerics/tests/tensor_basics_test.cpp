@@ -5,7 +5,6 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -14,11 +13,9 @@
 
 #include "test_support.hpp"
 
-using roc::hostnumerics::test::truncateAndWrap;
-
-namespace {
 using roc::hostnumerics::test::require;
 using roc::hostnumerics::test::requireError;
+using roc::hostnumerics::test::truncateAndWrap;
 
 TEST(TensorCore, TensorBasicsAndBroadcasting) {
     using namespace roc::hostnumerics;
@@ -110,4 +107,3 @@ TEST(TensorCore, TensorBasicsAndBroadcasting) {
     requireError([&] { (void)Tensor::allocateUninitialized(ScalarType::Int4, Shape{2}); },
                  "Uninitialized Tensor allocation accepted a packed scalar type.");
 }
-}  // namespace

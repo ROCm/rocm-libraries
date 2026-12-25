@@ -3,9 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include <Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -61,7 +61,7 @@ namespace
                                     std::tuple{size_t(33), size_t(35), size_t(3)}})
         {
             auto problem = makeAmaxProblem<Input, Output, Accum>(M, N, batches);
-            ASSERT_TRUE(isFastPathEligible(problem));
+
             std::vector<Input>  a(M * batches), b(N * batches);
             std::vector<Output> c(M * N * batches, Output(0));
             for(size_t batch = 0; batch < batches; ++batch)
@@ -79,7 +79,11 @@ namespace
                 ContractionInputs   inputs(
                     a.data(), b.data(), c.data(), d.data(), Accum(1), Accum(0));
                 inputs.amaxD = &amax;
-                SolveGemmCPU(problem, inputs, -1, fast);
+                executeReferenceGemm(problem,
+                                     inputs,
+                                     ReferenceElements::all(),
+                                     fast ? roc::hostnumerics::GemmBackend::Blocked
+                                          : roc::hostnumerics::GemmBackend::Automatic);
                 for(size_t batch = 0; batch < batches; ++batch)
                     for(size_t n = 0; n < N; ++n)
                         for(size_t m = 0; m < M; ++m)
@@ -100,9 +104,8 @@ namespace
     {
         auto problem = makeAmaxProblem<Input, Input, Scalar>(1, 1, 1);
         problem.setAmaxD(rocisa::DataType::Float, true);
-        EXPECT_TRUE(isFastPathEligible(problem));
+
         problem.setHighPrecisionAccumulate(false);
-        EXPECT_FALSE(isFastPathEligible(problem));
 
         // (1 + 2^-7)^2 = 1 + 2^-6 + 2^-14. The final term survives
         // in float but is lost in both the Half and BFloat16 epilogues.
@@ -114,7 +117,11 @@ namespace
             float             amax = -1.0f;
             ContractionInputs inputs(&a, &b, &c, &d, Scalar(1), Scalar(0));
             inputs.amaxD = &amax;
-            SolveGemmCPU(problem, inputs, -1, fast);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 fast ? roc::hostnumerics::GemmBackend::Blocked
+                                      : roc::hostnumerics::GemmBackend::Automatic);
             EXPECT_EQ(float(d), 1.015625f);
             EXPECT_EQ(amax, 1.015625f);
         }
@@ -164,13 +171,17 @@ TEST(ReferenceAmaxD, ActivationPrecedesAmaxAndGateFollowsIt)
     // Gate then maps these to {10,70,50}; AMAX must be 6, not 8 or 70.
     for(bool fast : {false, true})
     {
-        ASSERT_TRUE(isFastPathEligible(problem));
+
         std::vector<float> d(3, -1);
         float              amax = -1;
         ContractionInputs  inputs(a.data(), b.data(), c.data(), d.data(), 2.0f, 1.0f);
         inputs.gateResidual = gate.data();
         inputs.amaxD        = &amax;
-        SolveGemmCPU(problem, inputs, -1, fast);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(d, (std::vector<float>{10, 70, 50}));
         EXPECT_EQ(amax, 6.0f);
     }
@@ -187,13 +198,17 @@ TEST(ReferenceAmaxD, GradientPrecedesAmax)
     const std::vector<float> a = {-4, 2, 3}, b = {1}, c(3, 0), e = {-1, 3, 2};
     for(bool fast : {false, true})
     {
-        ASSERT_TRUE(isFastPathEligible(problem));
+
         std::vector<float> d(3, -1);
         float              amax = -1;
         ContractionInputs  inputs(a.data(), b.data(), c.data(), d.data(), 1.0f, 0.0f);
         inputs.e     = const_cast<float*>(e.data());
         inputs.amaxD = &amax;
-        SolveGemmCPU(problem, inputs, -1, fast);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(d, (std::vector<float>{0, 6, 6}));
         EXPECT_EQ(amax, 6.0f);
     }
@@ -205,12 +220,16 @@ TEST(ReferenceAmaxD, MaximumPrecedesOutputNarrowing)
     Float8_fnuz a(1.25f), b(1.375f), c(0.0f);
     for(bool fast : {false, true})
     {
-        ASSERT_TRUE(isFastPathEligible(problem));
+
         Float8_fnuz       d(-1.0f);
         float             amax = -1;
         ContractionInputs inputs(&a, &b, &c, &d, 1.0f, 0.0f);
         inputs.amaxD = &amax;
-        SolveGemmCPU(problem, inputs, -1, fast);
+        executeReferenceGemm(problem,
+                             inputs,
+                             ReferenceElements::all(),
+                             fast ? roc::hostnumerics::GemmBackend::Blocked
+                                  : roc::hostnumerics::GemmBackend::Automatic);
         EXPECT_EQ(float(d), 1.75f);
         EXPECT_EQ(amax, 1.71875f);
     }
@@ -235,25 +254,19 @@ TEST(ReferenceAmaxD, ZeroAndNaNComparisonSemantics)
     for(float alpha : {0.0f, std::numeric_limits<float>::quiet_NaN()})
         for(bool fast : {false, true})
         {
-            ASSERT_TRUE(isFastPathEligible(problem));
+
             float             d = -1, amax = -1;
             ContractionInputs inputs(&a, &b, &c, &d, alpha, 0.0f);
             inputs.amaxD = &amax;
-            SolveGemmCPU(problem, inputs, -1, fast);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 fast ? roc::hostnumerics::GemmBackend::Blocked
+                                      : roc::hostnumerics::GemmBackend::Automatic);
             if(std::isnan(alpha))
                 EXPECT_TRUE(std::isnan(d));
             else
                 EXPECT_EQ(d, 0.0f);
             EXPECT_EQ(amax, 0.0f);
         }
-}
-
-TEST(ReferenceAmaxD, ComplexAndScaleCDRemainIneligible)
-{
-    auto complex
-        = makeAmaxProblem<std::complex<float>, std::complex<float>, std::complex<float>>(1, 1, 1);
-    EXPECT_FALSE(isFastPathEligible(complex));
-    auto scaled = makeAmaxProblem<float, float, float>(1, 1, 1);
-    scaled.setUseScaleCD(true);
-    EXPECT_FALSE(isFastPathEligible(scaled));
 }

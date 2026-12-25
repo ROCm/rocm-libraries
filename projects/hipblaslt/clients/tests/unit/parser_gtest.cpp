@@ -8,6 +8,7 @@
 
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 
 #include <gtest/gtest.h>
 
@@ -272,6 +273,23 @@ TEST(HostUnitInitParser, smoke_UnknownStringReturnsNullopt)
 {
     EXPECT_FALSE(string2hipblaslt_initialization("not_a_real_init_mode").has_value());
     EXPECT_FALSE(string2hipblaslt_initialization("").has_value());
+}
+
+TEST(HostUnitInitParser, smoke_IntegerExactPatternNames)
+{
+    using hipblaslt::hostnumerics::IntegerExactPattern;
+    using hipblaslt::hostnumerics::parseIntegerExactPattern;
+
+    auto pattern = IntegerExactPattern::Ternary;
+    EXPECT_TRUE(parseIntegerExactPattern("", pattern));
+    EXPECT_EQ(pattern, IntegerExactPattern::Standard);
+    EXPECT_TRUE(parseIntegerExactPattern("ternary", pattern));
+    EXPECT_EQ(pattern, IntegerExactPattern::Ternary);
+    EXPECT_TRUE(parseIntegerExactPattern("standard", pattern));
+    EXPECT_EQ(pattern, IntegerExactPattern::Standard);
+    EXPECT_TRUE(parseIntegerExactPattern("sparse_k", pattern));
+    EXPECT_EQ(pattern, IntegerExactPattern::SparseK);
+    EXPECT_FALSE(parseIntegerExactPattern("sparse", pattern));
 }
 
 TEST(HostUnitActivationParser, smoke_KnownStringsMapAndRoundTrip)
