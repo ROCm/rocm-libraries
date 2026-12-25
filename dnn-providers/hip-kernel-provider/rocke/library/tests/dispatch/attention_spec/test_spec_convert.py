@@ -533,6 +533,90 @@ def test_prefill2d_variants_pin_registered_configurations(arch):
         assert served, (arch, variant)
 
 
+_COMBO_BODY = {
+    "schema_version": 1, "dtype": "bf16", "batch": 1, "heads": {"q": 64, "kv": 8},
+    "seq_len": {"q": 512}, "head_dim": 64, "mask": "causal",
+    "kv_cache": {"paged": True, "page_size": 16}, "sinks": True, "fwd": {},
+}  # fmt: skip
+
+
+class TestPrefill2dComboPins:
+    """The combo variants pin the scripts' combo knobs, not just the geometry:
+    the geometry alone runs the transposed QK without the scalar softmax
+    state, which is a different kernel from the one the scripts measured."""
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    def test_combo_adds_the_script_knobs_over_the_default_tuning(self, arch):
+        body = dict(_COMBO_BODY, dtype="fp16" if arch == "gfx942" else "bf16")
+        pin = C.prefill2d_variant_pin(arch, "combo", body)
+        geometry = C.prefill2d_variant_pins(arch)["combo"]
+        assert {k: pin[k] for k in geometry} == geometry
+        assert C.PREFILL2D_COMBO_KNOBS[arch].items() <= pin["knobs"].items()
+        assert pin["knobs"]["use_transposed_mask_once"] is True
+        assert pin["knobs"]["use_transposed_mask_limit"] is True
+        assert "use_fast_paged_kv_desc" not in pin["knobs"]  # page 16
+
+    def test_a_sliding_window_leaves_the_mask_knobs_off(self):
+        body = dict(_COMBO_BODY, mask={"type": "sliding_window", "left": 128})
+        knobs = C.prefill2d_variant_pin("gfx950", "combo", body)["knobs"]
+        assert "use_transposed_mask_once" not in knobs
+        assert "use_transposed_mask_limit" not in knobs
+        assert knobs["use_transposed_scalar_state"] is True
+
+    def test_fast_paged_kv_only_on_the_shape_the_kernels_admit(self):
+        body = dict(_COMBO_BODY, kv_cache={"paged": True, "page_size": 32})
+        pin = C.prefill2d_variant_pin
+        assert pin("gfx950", "combo", body)["knobs"]["use_fast_paged_kv_desc"]
+        assert "use_fast_paged_kv_desc" not in pin("gfx950", "combo_nw2", body)["knobs"]
+        fp16 = dict(body, dtype="fp16")
+        assert "use_fast_paged_kv_desc" not in pin("gfx950", "combo", fp16)["knobs"]
+
+    def test_the_default_tuning_knobs_are_kept(self):
+        """combo_t4's default tuning single-buffers K to fit LDS; the pin
+        keeps that under the combo knobs."""
+        body = dict(_COMBO_BODY, head_dim=128, heads={"q": 32, "kv": 8})
+        body["kv_cache"] = {"paged": True, "page_size": 64}
+        knobs = C.prefill2d_variant_pin("gfx950", "combo_t4", body)["knobs"]
+        assert knobs["use_k_single_buffer"] is True
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    def test_other_variants_keep_the_geometry_pin(self, arch):
+        pins = C.prefill2d_variant_pins(arch)
+        for variant in ("prod", "fallback"):
+            assert C.prefill2d_variant_pin(arch, variant, _COMBO_BODY) == pins[variant]
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    def test_every_committed_spec_takes_the_knobs_where_the_geometry_runs(self, arch):
+        """Wherever the geometry pin is served, the knobbed pin is too, and
+        it builds the scalar softmax state."""
+        import dataclasses
+
+        from dispatch.attention import dispatch_attention
+        from dispatch.attention_spec.spec import Expert
+        from dispatch.attention_spec.tailor import tailor
+
+        raw = json.loads((C.SPECS_DIR / f"ua_prefill_{arch}.json").read_text())
+        pins = C.prefill2d_variant_pins(arch)
+
+        def selected(body, pin):
+            spec = dataclasses.replace(load_spec(body), expert=Expert(**pin))
+            fwd = tailor(spec, arch=arch)["fwd"]
+            if fwd.declines:
+                return None
+            try:
+                return dispatch_attention(fwd.request).spec.kernel_spec
+            except ValueError:
+                return None
+
+        for variant in (v for v in pins if v.startswith("combo")):
+            for body in raw["specs"]:
+                if selected(body, pins[variant]) is None:
+                    continue
+                kernel = selected(body, C.prefill2d_variant_pin(arch, variant, body))
+                assert kernel is not None, (variant, body["id"])
+                assert kernel.use_transposed_scalar_state, (variant, body["id"])
+
+
 # ----------------------------------------------------- the committed lists
 
 

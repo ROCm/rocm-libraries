@@ -227,9 +227,9 @@ def decode_main(
 
 
 def _variant_doc(doc: dict[str, Any], variants: Sequence[str], arch: str) -> dict:
-    """One spec per (spec, variant): each variant's ``expert`` pin, its name in
-    the ``variant`` label and, with several variants, in the id."""
-    pins = C.prefill2d_variant_pins(arch)
+    """One spec per (spec, variant): each variant's ``expert`` pin
+    (:func:`.attention_spec_convert.prefill2d_variant_pin`), its name in the
+    ``variant`` label and, with several variants, in the id."""
     specs = []
     for spec in doc["specs"]:
         for variant in variants:
@@ -237,8 +237,9 @@ def _variant_doc(doc: dict[str, Any], variants: Sequence[str], arch: str) -> dic
             if len(variants) > 1:
                 one["id"] = f"{spec['id']}/{variant}"
             one["labels"] = {**spec.get("labels", {}), "variant": variant}
-            if pins[variant] is not None:
-                one["expert"] = dict(pins[variant])
+            pin = C.prefill2d_variant_pin(arch, variant, spec)
+            if pin is not None:
+                one["expert"] = pin
             specs.append(one)
     return {**doc, "specs": specs}
 

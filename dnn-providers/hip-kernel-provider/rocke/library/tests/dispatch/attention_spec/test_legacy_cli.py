@@ -159,9 +159,14 @@ def test_prefill2d_variants_are_pinned_copies_of_each_spec():
     assert [s["id"] for s in doc["specs"]] == [
         f"{b['id']}/{v}" for b in base for v in ("prod", "combo", "fallback")
     ]
+    by_id = {b["id"]: b for b in base}
     for spec in doc["specs"]:
         variant = spec["labels"]["variant"]
-        assert spec.get("expert") == pins[variant]
+        source = by_id[spec["id"].rsplit("/", 1)[0]]
+        assert spec.get("expert") == C.prefill2d_variant_pin("gfx950", variant, source)
+        if pins[variant] is not None:
+            assert {k: spec["expert"][k] for k in pins[variant]} == pins[variant]
+    assert doc["specs"][1]["expert"]["knobs"]["use_transposed_scalar_state"]
     assert _option(argv, "--baseline") == [L.AITER_UA_2D, L.TORCH_SDPA]
     assert _option(argv, "--num-cus") == ["256"]
 

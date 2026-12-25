@@ -45,6 +45,7 @@ CLI::
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
@@ -1130,9 +1131,10 @@ def _dense_pins() -> dict[str, dict[str, dict[str, str]]]:
 
 
 # The ``--variants`` of the prefill2d scripts as ``expert`` pins: each hand-built
-# variant's flag set is one registered unified-2D configuration (the variant's
-# MFMA shape, transposition, warps, rows per warp and tile multiple). ``prod`` is
-# the production selection (no pin) and ``sweep`` is ``--mode sweep``.
+# variant's geometry (MFMA shape, transposition, warps, rows per warp and tile
+# multiple) is one registered unified-2D configuration, and the ``combo``
+# variants also pin the scripts' combo knobs (:func:`prefill2d_variant_pin`).
+# ``prod`` is the production selection (no pin) and ``sweep`` is ``--mode sweep``.
 _PREFILL2D_VARIANT_SPEC_IDS = {
     "gfx950": {
         "combo": "gfx950_u2d_transposed32_nw4_mw32_t2xb_llvm",
@@ -1157,9 +1159,49 @@ PREFILL2D_DROPPED_VARIANTS = {
 }
 
 
+# The scripts' ``combo`` flag set beyond the geometry, as expert knobs laid over
+# the configuration's default tuning for the problem (which keeps, for example,
+# the single-buffered K a large tile needs to fit LDS). Without them a combo
+# pin runs that default tuning alone (the transposed QK only), which is not
+# what the scripts measured. gfx942's transposed-x8 configurations refuse
+# use_transposed_half_local_pv and use_mfma32_skip_legacy_qreg, so its combo
+# leaves them out.
+PREFILL2D_COMBO_KNOBS: dict[str, dict[str, Any]] = {
+    "gfx950": {
+        "use_transposed_scalar_state": True,
+        "use_transposed_half_local_pv": True,
+        "use_mfma32_skip_legacy_qreg": True,
+        "waves_per_eu": 4,
+    },
+    "gfx942": {"use_transposed_scalar_state": True, "waves_per_eu": 4},
+}
+# On only without a sliding window, as in the scripts.
+_COMBO_UNBANDED_KNOBS = {
+    "use_transposed_mask_once": True,
+    "use_transposed_mask_limit": True,
+}
+
+
+def _fast_paged_kv_shape(spec: Any, variant: str) -> bool:
+    """Whether the kernels admit ``use_fast_paged_kv_desc`` for ``spec`` under
+    ``variant``: bf16 K / V, h64kv8, head dim 64, page 32, a 64-key tile (page
+    32 at the default tile multiple of 2) and 4 warps. The scripts set it on
+    every combo; the kernels refuse it elsewhere."""
+    return (
+        variant == "combo"
+        and spec.dtype == "bf16"
+        and spec.fp8 is None
+        and (spec.head_dim.qk, spec.head_dim.v) == (64, 64)
+        and (spec.heads.q, spec.heads.kv) == (64, 8)
+        and spec.kv_cache is not None
+        and spec.kv_cache.page_size == 32
+    )
+
+
 def prefill2d_variant_pins(arch: str) -> dict[str, dict[str, str] | None]:
-    """``{variant: expert pin}`` for ``arch``'s prefill2d ``--variants``
-    (``prod``: ``None``, the production selection)."""
+    """``{variant: geometry pin}`` for ``arch``'s prefill2d ``--variants``
+    (``prod``: ``None``, the production selection). The pin a spec runs with
+    is :func:`prefill2d_variant_pin`'s."""
     from dispatch.attention import ATTENTION_EXECUTION_REGISTRY
 
     algorithms = {
@@ -1169,6 +1211,48 @@ def prefill2d_variant_pins(arch: str) -> dict[str, dict[str, str] | None]:
     for variant, spec_id in _PREFILL2D_VARIANT_SPEC_IDS[arch].items():
         out[variant] = {"algorithm": algorithms[spec_id], "spec_id": spec_id}
     return out
+
+
+def _default_knobs(arch: str, pin: Mapping[str, str], spec: Any) -> dict | None:
+    """The knobs of the default tuning the geometry ``pin`` selects for
+    ``spec`` on ``arch``; ``None`` when the pin is declined or refused."""
+    from dispatch.attention import dispatch_attention
+    from dispatch.attention_spec.spec import Expert
+    from dispatch.attention_spec.tailor import tailor
+
+    tailored = tailor(dataclasses.replace(spec, expert=Expert(**pin)), arch=arch)
+    fwd = tailored.get("fwd")
+    if fwd is None or fwd.declines:
+        return None
+    try:
+        return dict(dispatch_attention(fwd.request).spec.knobs)
+    except ValueError:  # PinRefused included
+        return None
+
+
+def prefill2d_variant_pin(
+    arch: str, variant: str, spec: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The ``expert`` pin (JSON form) of prefill2d ``variant`` for one spec
+    (JSON form): the geometry pin, plus for a ``combo`` variant the scripts'
+    combo knobs (:data:`PREFILL2D_COMBO_KNOBS`) laid over the knobs of the
+    default tuning the geometry selects for the spec. As in the scripts, the
+    mask-once and mask-limit knobs are on only without a sliding window, and
+    ``use_fast_paged_kv_desc`` is on only where the kernels admit it."""
+    pin = prefill2d_variant_pins(arch)[variant]
+    if pin is None or not variant.startswith("combo"):
+        return pin
+    parsed = load_spec(spec)
+    default = _default_knobs(arch, pin, parsed)
+    if default is None:  # the geometry itself is refused: run reports why
+        return pin
+    knobs = {**default, **PREFILL2D_COMBO_KNOBS[arch]}
+    windowed = parsed.mask.type == "sliding_window" and parsed.mask.left is not None
+    if not windowed:
+        knobs.update(_COMBO_UNBANDED_KNOBS)
+    if _fast_paged_kv_shape(parsed, variant):
+        knobs["use_fast_paged_kv_desc"] = True
+    return {**pin, "knobs": knobs}
 
 
 # The dense-prefill modes each committed list covers: gfx942's ``all`` leaves
