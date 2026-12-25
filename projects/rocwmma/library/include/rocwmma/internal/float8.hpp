@@ -127,6 +127,10 @@ namespace std
 #include "utility/numeric_limits.hpp"
 #include <hip/hip_fp8.h>
 
+#if !defined(__HIPCC_RTC__)
+#include <ostream>
+#endif // !defined(__HIPCC_RTC__)
+
 // From HIP, device visibility of fp8/bf8 is limited to certain devices.
 // Host has visibility of all fp8/bf8 types
 #if defined(HIP_FP8_TYPE_FNUZ) && HIP_FP8_TYPE_FNUZ
@@ -169,7 +173,7 @@ namespace std
 #define ROCWMMA_ENABLE_FNUZ_HIPRTC 0
 #endif
 
-#if ROCWMMA_FP8_OCP
+#if ROCWMMA_FP8
 #define ROCWMMA_ENABLE_OCP_HIPRTC 1
 #else
 #define ROCWMMA_ENABLE_OCP_HIPRTC 0
@@ -346,7 +350,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e4m3 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a * float(b));
 }
@@ -371,7 +375,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator*(hip_fp8_e5m2 a, float b)
     return (float(a) * b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator*(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator*(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a * float(b));
 }
@@ -408,7 +412,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e4m3 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e4m3 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e4m3 b)
 {
     return ((float)a / float(b));
 }
@@ -433,7 +437,7 @@ ROCWMMA_FP8_VISIBILITY inline float operator/(hip_fp8_e5m2 a, float b)
     return (float(a) / b);
 }
 
-ROCWMMA_FP8_VISIBILITY inline float operator/(int32_t a, hip_fp8_e5m2 b)
+ROCWMMA_FP8_VISIBILITY inline float operator/(signed int a, hip_fp8_e5m2 b)
 {
     return ((float)a / float(b));
 }
