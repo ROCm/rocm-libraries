@@ -199,16 +199,10 @@ def test_localread_mem_token_divergent_without_dcp_state_keeps_shared_token():
 
 
 def test_localread_emit_lds_read():
+    from rocisa.container import DSModifiers, vgpr
+    from rocisa.instruction import DSLoadB64
     added = []
-
-    class _Inst:
-        def __init__(self, **kw):
-            self.kw = kw
-            self.tok = None
-
-        def setMemToken(self, t):
-            self.tok = t
-
+    read = (DSLoadB64, vgpr(0, 2), vgpr(2), DSModifiers(offset=0))
     module = types.SimpleNamespace(add=added.append)
     fake_self = types.SimpleNamespace(
         _getLdsReadMemToken=lambda w, k, t, u, v: ([1, 6], 1)
@@ -220,14 +214,12 @@ def test_localread_emit_lds_read():
         ldsTokens=LdsTokenState(readIdx=1, split=[[0, 2], [1, 6]], dcpTokenGate=False)))
     tP = {"tensorChar": "A"}
     # comment set -> the "%s sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds",
-                           module, comment="cmt")
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, *read, module, comment="cmt")
     # comment empty -> the "sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds", module)
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, *read, module)
     assert len(added) == 2
-    assert list(added[0].tok.tokens) == [1, 6]
-    assert added[0].kw["comment"] == "cmt sync LDS1, sync LDS6"
-    assert added[1].kw["comment"] == "sync LDS1, sync LDS6"
+    assert [list(inst.getMemToken().tokens) for inst in added] == [[1, 6], [1, 6]]
+    assert [inst.comment for inst in added] == ["cmt sync LDS1, sync LDS6", "sync LDS1, sync LDS6"]
 
 
 # ===========================================================================

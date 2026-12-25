@@ -94,8 +94,10 @@ class LdsTokenState:
                                                    "tensor": {"A": 0, "B": 0}})
     lockReadSwap: bool = False
 
+
 class GirFrameCheckError(RuntimeError):
-    """A token that the storage its call site names cannot carry."""
+    """A token that the storage its call site names cannot carry, or an access that is none."""
+
 
 
 def checking():
@@ -400,13 +402,19 @@ class GirFrameRecorder:
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
         a `role` access of `storage`. Without `tokens`, the one list the storage can carry
         (`LdsStorageMap.only`). `gir` says GIR chose the tokens, in its own numbering, so the
-        storage check does not apply. Returns `item`."""
+        storage check does not apply. An `item` with no LDS instruction is refused: its access would
+        go out without a token. Returns `item`."""
         from rocisa.instruction import DSLoadInstruction, DSStoreInstruction
+        kinds = (DSLoadInstruction, DSStoreInstruction)
+        accesses = [inst for inst in _instructions(item, kinds) if isinstance(inst, kinds)]
+        if not accesses:
+            raise GirFrameCheckError("a %s of %s was given a %s with no LDS instruction to tag"
+                                     % (role, storage, type(item).__name__))
         if tokens is None:
             tokens = self.storages.only(storage, role)
         elif not gir:
             self._check(storage, role, tokens)
-        for inst in _instructions(item, (DSLoadInstruction, DSStoreInstruction)):
+        for inst in accesses:
             _attachTokens(inst, tokens)
         return item
 
