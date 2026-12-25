@@ -8,67 +8,20 @@
 #include <type_traits>
 #include <variant>
 
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceWithVarianceSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormTrainSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleDequantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleQuantizeSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionWrwSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormBpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormFpropSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MatmulSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PointwiseSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ReductionSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaFwdSignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/OperationSignatureKey.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
 
 /*
- * For each new op we add to our Plan registry we need to update this variant key to support it.
- * This way, we can have a single registry for all operations which simplifies the graph executor.
- * Each key must have a
+ * The registry key. Every plan reads its tensor data types at run time, so one key type (the
+ * operation, plus a plan variant) covers every operation. A key type must have
  *  - hashSelf() method
  *  - equality operator
  *  - hash operator
- *  - Constructor to build the key from a data_object::Node && tensorMap
  *  - A static method getPlanBuilders() which returns a map of keys to plan builders for that key
- *
-*/
-using PlanRegistrySignatureKey = std::variant<BatchnormFwdInferenceSignatureKey,
-                                              BatchnormFwdInferenceWithVarianceSignatureKey,
-                                              BatchnormBwdSignatureKey,
-                                              BatchnormTrainSignatureKey,
-                                              BlockScaleQuantizeSignatureKey,
-                                              BlockScaleDequantizeSignatureKey,
-                                              ConvolutionFwdSignatureKey,
-                                              ConvolutionBwdSignatureKey,
-                                              ConvolutionWrwSignatureKey,
-                                              LayernormFpropSignatureKey,
-                                              LayernormBpropSignatureKey,
-                                              MatmulSignatureKey,
-                                              MoeGroupedMatmulSignatureKey,
-                                              MoeGroupedMatmulBwdSignatureKey,
-                                              PointwiseSignatureKey,
-                                              RMSNormFwdSignatureKey,
-                                              RMSNormBwdSignatureKey,
-                                              ResampleFwdSignatureKey,
-                                              ResampleBwdSignatureKey,
-                                              SdpaBwdSignatureKey,
-                                              SdpaFwdSignatureKey,
-                                              SdpaRaggedFwdSignatureKey,
-                                              ReductionSignatureKey>;
+ */
+using PlanRegistrySignatureKey = std::variant<OperationSignatureKey>;
 
 struct PlanRegistrySignatureKeyHash
 {

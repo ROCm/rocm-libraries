@@ -222,6 +222,7 @@ namespace
         add("sizeMapping.HalfPLR", jsonNumber(size.HalfPLR));
         add("sizeMapping.PrefetchGL2", jsonNumber(size.PrefetchGL2));
         add("sizeMapping.TDMInst", jsonNumber(size.TDMInst));
+        add("sizeMapping.TDMFuse", jsonNumber(size.TDMFuse));
         add("sizeMapping.Multicast", jsonNumber(size.Multicast));
 
         auto const& args = solution.internalArgsSupport;
@@ -235,6 +236,13 @@ namespace
         // InternalArgsSupport.state() names the probe only when it is set.
         if(args.occupancyProbe)
             add("internalArgsSupport.occupancyProbe", jsonBool(args.occupancyProbe));
+        // Likewise the StreamK arrival fixup and dynamic parallel reduction.
+        if(args.arrivalFixup)
+            add("internalArgsSupport.arrivalFixup", jsonBool(args.arrivalFixup));
+        if(args.dynamicUnevenParts)
+            add("internalArgsSupport.dynamicUnevenParts", jsonBool(args.dynamicUnevenParts));
+        if(args.dynamicParallel)
+            add("internalArgsSupport.dynamicParallel", jsonBool(args.dynamicParallel));
         add("internalArgsSupport.useUniversalArgs", jsonBool(args.useUniversalArgs));
         add("internalArgsSupport.useSFC", jsonBool(args.useSFC));
 
@@ -292,6 +300,7 @@ namespace
         add("debugKernel", jsonBool(solution.debugKernel));
         add("libraryLogicIndex", jsonNumber(solution.libraryLogicIndex));
         add("index", jsonNumber(solution.index));
+        add("solutionUid", jsonNumber(solution.solutionUid));
         if(solution.ideals.empty())
             add("ideals", "{}");
         for(auto const& [size, ideal] : solution.ideals)
@@ -310,7 +319,8 @@ namespace
            && kernel.workspaceSizePerElemC == none.workspaceSizePerElemC
            && kernel.workspaceSizePerElemBias == none.workspaceSizePerElemBias
            && kernel.generated == none.generated
-           && kernel.uniformSummationOrder == none.uniformSummationOrder)
+           && kernel.uniformSummationOrder == none.uniformSummationOrder
+           && kernel.unroll == none.unroll)
         {
             add("customKernel", "{}");
             return lines;
@@ -325,6 +335,10 @@ namespace
         add("customKernel.workspaceSizePerElemBias", jsonNumber(kernel.workspaceSizePerElemBias));
         add("customKernel.generated", jsonBool(kernel.generated));
         add("customKernel.uniformSummationOrder", jsonBool(kernel.uniformSummationOrder));
+        // 0 means not declared. The Python builder omits it too, so the
+        // checked-in records stay byte-identical.
+        if(kernel.unroll != 0)
+            add("customKernel.unroll", jsonNumber(kernel.unroll));
         return lines;
     }
 

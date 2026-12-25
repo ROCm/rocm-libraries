@@ -364,6 +364,9 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
     mfmaCode = removeComments(mfmaCode)
 
     _, opt1 = hasCustomSchedule(kernel)
+    if not writer.states.staggerUCode:
+        for key in ('GRIncA', 'GRIncB'):
+            opt1.optSchedule[key] = [path[cmsv.NUM_STAGGER_GRINC_INSTS:] for path in opt1.optSchedule[key]]
     numCodePath = opt1.numCodePaths
     assert opt1.numMfma == len(mfmaCode)
 
@@ -398,7 +401,7 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
     idMap['SYNC'] = opt1.syncCode
     idMap['SNOP'] = opt1.snopCode
 
-    status, message = cmsv.isValid(opt1, {'kernel' : kernel, "idMap": idMap})
+    status, message = cmsv.isValid(opt1, {'kernel' : kernel, "idMap": idMap, "staggerUCode": writer.states.staggerUCode})
     # create the case str (TN, NT, TT, or NN)
     if isTN(kernel):
         case_str = "TN"

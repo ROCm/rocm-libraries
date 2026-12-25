@@ -75,22 +75,25 @@ constexpr const char* ARCH_WILDCARD = "*";
 constexpr std::array<const char*, 1> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_attention_dense",
 };
-constexpr std::array<const char*, 52> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 60> ARCH0_KERNEL_NAMES = {
     "attention_dense.bf16_d128_c0_bm128_bn128.gfx950",
     "attention_dense.bf16_d128_c0_bm128_bn32.gfx950",
     "attention_dense.bf16_d128_c0_bm128_bn64.gfx950",
+    "attention_dense.bf16_d128_c0_bm128_bn64_addb.gfx950",
     "attention_dense.bf16_d128_c0_bm256_bn128.gfx950",
     "attention_dense.bf16_d128_c0_bm256_bn32.gfx950",
     "attention_dense.bf16_d128_c0_bm256_bn64.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn128.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn32.gfx950",
     "attention_dense.bf16_d128_c1_bm128_bn64.gfx950",
+    "attention_dense.bf16_d128_c1_bm128_bn64_addb.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn128.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn32.gfx950",
     "attention_dense.bf16_d128_c1_bm256_bn64.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn128.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn32.gfx950",
     "attention_dense.bf16_d64_c0_bm128_bn64.gfx950",
+    "attention_dense.bf16_d64_c0_bm128_bn64_addb.gfx950",
     "attention_dense.bf16_d64_c0_bm256_bn128.gfx950",
     "attention_dense.bf16_d64_c0_bm256_bn256.gfx950",
     "attention_dense.bf16_d64_c0_bm256_bn32.gfx950",
@@ -98,6 +101,7 @@ constexpr std::array<const char*, 52> ARCH0_KERNEL_NAMES = {
     "attention_dense.bf16_d64_c1_bm128_bn128.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn32.gfx950",
     "attention_dense.bf16_d64_c1_bm128_bn64.gfx950",
+    "attention_dense.bf16_d64_c1_bm128_bn64_addb.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn128.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn256.gfx950",
     "attention_dense.bf16_d64_c1_bm256_bn32.gfx950",
@@ -105,18 +109,21 @@ constexpr std::array<const char*, 52> ARCH0_KERNEL_NAMES = {
     "attention_dense.fp16_d128_c0_bm128_bn128.gfx950",
     "attention_dense.fp16_d128_c0_bm128_bn32.gfx950",
     "attention_dense.fp16_d128_c0_bm128_bn64.gfx950",
+    "attention_dense.fp16_d128_c0_bm128_bn64_addb.gfx950",
     "attention_dense.fp16_d128_c0_bm256_bn128.gfx950",
     "attention_dense.fp16_d128_c0_bm256_bn32.gfx950",
     "attention_dense.fp16_d128_c0_bm256_bn64.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn128.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn32.gfx950",
     "attention_dense.fp16_d128_c1_bm128_bn64.gfx950",
+    "attention_dense.fp16_d128_c1_bm128_bn64_addb.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn128.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn32.gfx950",
     "attention_dense.fp16_d128_c1_bm256_bn64.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn128.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn32.gfx950",
     "attention_dense.fp16_d64_c0_bm128_bn64.gfx950",
+    "attention_dense.fp16_d64_c0_bm128_bn64_addb.gfx950",
     "attention_dense.fp16_d64_c0_bm256_bn128.gfx950",
     "attention_dense.fp16_d64_c0_bm256_bn256.gfx950",
     "attention_dense.fp16_d64_c0_bm256_bn32.gfx950",
@@ -124,6 +131,7 @@ constexpr std::array<const char*, 52> ARCH0_KERNEL_NAMES = {
     "attention_dense.fp16_d64_c1_bm128_bn128.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn32.gfx950",
     "attention_dense.fp16_d64_c1_bm128_bn64.gfx950",
+    "attention_dense.fp16_d64_c1_bm128_bn64_addb.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn128.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn256.gfx950",
     "attention_dense.fp16_d64_c1_bm256_bn32.gfx950",
@@ -300,6 +308,12 @@ TEST_F(TestGfx950AttentionDensePacks, DeclaresItsConfiguredBehaviorNotes)
                         notes.end(),
                         static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE)),
               notes.end());
+}
+
+TEST_F(TestGfx950AttentionDensePacks, DeclaresItsNumericalNotes)
+{
+    ASSERT_TRUE(_set->engine.numericalNotes.has_value());
+    EXPECT_TRUE(_set->engine.numericalNotes->empty());
 }
 
 } // namespace

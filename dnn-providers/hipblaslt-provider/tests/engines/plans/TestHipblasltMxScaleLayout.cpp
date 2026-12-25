@@ -16,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "HipblasltUtils.hpp"
+#include "compilation/Program.hpp"
 #include "engines/plans/HipblasltMxScaleLayout.hpp"
 #include "engines/plans/MxTestUtils.hpp"
 
@@ -28,6 +29,25 @@ using hipblaslt_plugin_test::upload;
 
 namespace
 {
+
+void expectPrepWorkspaceBytesStatus(hipdnnPluginStatus_t expectedStatus,
+                                    MxOrder sourceOrder,
+                                    MxOrder operandOrder,
+                                    MxScaleFormat format,
+                                    int64_t mn,
+                                    int64_t kBlocks)
+{
+    try
+    {
+        static_cast<void>(
+            mxScalePrepWorkspaceBytes(sourceOrder, operandOrder, format, mn, kBlocks));
+        ADD_FAILURE() << "expected status " << expectedStatus;
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), expectedStatus);
+    }
+}
 
 // Host references, written from the index formulas of mxDataGenerator's
 // PreSwizzle.hpp. Input is the natural K-contiguous scale [mn][kb].
@@ -100,7 +120,7 @@ TEST(TestMxScaleLayout, NaturalMatchingOrderIsPassThrough)
 {
     for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
     {
-        MxScalePrep const prep(order, order, MxScaleFormat::NATURAL, 64, 8);
+        const MxScalePrep prep(order, order, MxScaleFormat::NATURAL, 64, 8);
         EXPECT_TRUE(prep.isPassThrough());
         EXPECT_EQ(prep.workspaceSize(), 0u);
         EXPECT_EQ(prep.describe(), "pass-through");
@@ -114,7 +134,7 @@ TEST(TestMxScaleLayout, NaturalMismatchedOrderTransposes)
     {
         const auto operandOrder
             = order == MxOrder::K_CONTIGUOUS ? MxOrder::MN_CONTIGUOUS : MxOrder::K_CONTIGUOUS;
-        MxScalePrep const prep(order, operandOrder, MxScaleFormat::NATURAL, 48, 4);
+        const MxScalePrep prep(order, operandOrder, MxScaleFormat::NATURAL, 48, 4);
         EXPECT_EQ(prep.method(), MxScalePrep::Method::TRANSPOSE) << toString(order);
         EXPECT_EQ(prep.describe(), "transpose");
         EXPECT_GE(prep.workspaceSize(), 48u * 4u);
@@ -125,7 +145,7 @@ TEST(TestMxScaleLayout, NaturalMismatchedOrderTransposes)
 // rounded up to hipMalloc's alignment: a 16 x 8 scale (128 bytes) takes 256.
 TEST(TestMxScaleLayout, WorkspaceSizeIsRoundedToTheWorkspaceAlignment)
 {
-    MxScalePrep const prep(
+    const MxScalePrep prep(
         MxOrder::MN_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 16, 8);
     EXPECT_EQ(prep.workspaceSize(), hipblaslt_utils::WORKSPACE_ALIGNMENT);
 }
@@ -133,9 +153,127 @@ TEST(TestMxScaleLayout, WorkspaceSizeIsRoundedToTheWorkspaceAlignment)
 // A vector scale (one row or one column) reads the same in either order.
 TEST(TestMxScaleLayout, NaturalVectorScaleIsPassThrough)
 {
-    MxScalePrep const prep(
+    const MxScalePrep prep(
         MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS, MxScaleFormat::NATURAL, 64, 1);
     EXPECT_TRUE(prep.isPassThrough());
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesNaturalPassThrough)
+{
+    for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
+    {
+        const MxScalePrep prep(order, order, MxScaleFormat::NATURAL, 64, 8);
+        EXPECT_EQ(mxScalePrepWorkspaceBytes(order, order, MxScaleFormat::NATURAL, 64, 8), 0u);
+        EXPECT_EQ(mxScalePrepWorkspaceBytes(order, order, MxScaleFormat::NATURAL, 64, 8),
+                  prep.workspaceSize());
+
+        const auto operandOrder
+            = order == MxOrder::K_CONTIGUOUS ? MxOrder::MN_CONTIGUOUS : MxOrder::K_CONTIGUOUS;
+        const std::array<std::array<int64_t, 2>, 2> vectorCases{{{1, 8}, {64, 1}}};
+        for(const auto [mn, kBlocks] : vectorCases)
+        {
+            const MxScalePrep vecPrep(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks);
+            EXPECT_EQ(
+                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
+                0u);
+            EXPECT_EQ(
+                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
+                vecPrep.workspaceSize());
+        }
+    }
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesSwizzledMatchesScaleBytes)
+{
+    const auto initialCompileCount = compilation::compileCount();
+    const auto initialModuleLoadCount = compilation::moduleLoadCount();
+
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        for(const auto sourceOrder : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
+        {
+            const size_t bytes48x5
+                = mxScalePrepWorkspaceBytes(sourceOrder, MxOrder::K_CONTIGUOUS, format, 48, 5);
+            EXPECT_EQ(bytes48x5,
+                      alignUp(mxScaleBytes(format, 48, 5), hipblaslt_utils::WORKSPACE_ALIGNMENT))
+                << toString(format);
+            EXPECT_EQ(bytes48x5, 512u) << toString(format);
+
+            const size_t bytes64x16
+                = mxScalePrepWorkspaceBytes(sourceOrder, MxOrder::K_CONTIGUOUS, format, 64, 16);
+            EXPECT_EQ(bytes64x16,
+                      alignUp(mxScaleBytes(format, 64, 16), hipblaslt_utils::WORKSPACE_ALIGNMENT))
+                << toString(format);
+            EXPECT_EQ(bytes64x16, 1024u) << toString(format);
+        }
+    }
+
+    EXPECT_EQ(compilation::compileCount(), initialCompileCount);
+    EXPECT_EQ(compilation::moduleLoadCount(), initialModuleLoadCount);
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesRejectsInvalidInputs)
+{
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxScaleFormat::NATURAL,
+                                   0,
+                                   8);
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxScaleFormat::NATURAL,
+                                   64,
+                                   0);
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxScaleFormat::NATURAL,
+                                   -1,
+                                   8);
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                       MxOrder::K_CONTIGUOUS,
+                                       MxOrder::MN_CONTIGUOUS,
+                                       format,
+                                       64,
+                                       8);
+    }
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   static_cast<MxScaleFormat>(99),
+                                   64,
+                                   8);
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesRejectsOverflow)
+{
+    constexpr int64_t LARGE_DIM = int64_t{1} << 40;
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                   MxOrder::MN_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxScaleFormat::NATURAL,
+                                   LARGE_DIM,
+                                   LARGE_DIM);
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                       MxOrder::K_CONTIGUOUS,
+                                       MxOrder::K_CONTIGUOUS,
+                                       format,
+                                       LARGE_DIM,
+                                       LARGE_DIM);
+    }
+    // Product (2^64 - 4) fits in size_t but overflows alignUp(..., WORKSPACE_ALIGNMENT).
+    expectPrepWorkspaceBytesStatus(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                   MxOrder::MN_CONTIGUOUS,
+                                   MxOrder::K_CONTIGUOUS,
+                                   MxScaleFormat::NATURAL,
+                                   (int64_t{1} << 62) - 1,
+                                   4);
 }
 
 // The swizzled formats are Tensile's, and Tensile only has K-contiguous (TN) MX
@@ -155,6 +293,38 @@ TEST(TestMxScaleLayout, RejectsEmptyScale)
     EXPECT_THROW(
         MxScalePrep(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 0, 4),
         hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+// HIP rejects a launch of 2^32 or more threads, and the two scales' relayouts run as one
+// grid of 256-thread workgroups, so at most 16,777,215 workgroups fit. With N = 16 and
+// K = 128, B's scale needs one workgroup and A's needs ceil(M / 64).
+TEST(TestMxScaleLayout, RelayoutLaunchStaysWithinTheHipThreadLimit)
+{
+    constexpr int64_t K_BLOCKS = 4;
+    constexpr int64_t N = 16;
+    constexpr int64_t LAST_FITTING_M = int64_t{64} * 16'777'214;
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        EXPECT_NO_THROW(checkMxRelayoutLaunch(format, LAST_FITTING_M, K_BLOCKS, N, K_BLOCKS))
+            << toString(format);
+        EXPECT_THROW(checkMxRelayoutLaunch(format, LAST_FITTING_M + 1, K_BLOCKS, N, K_BLOCKS),
+                     hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+        // An extent past 2^32 must not wrap into a small grid.
+        EXPECT_THROW(checkMxRelayoutLaunch(format, int64_t{1} << 40, K_BLOCKS, N, K_BLOCKS),
+                     hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+        // The constructor is public, so it enforces the bound itself, before it compiles
+        // anything, instead of wrapping its 32-bit extents.
+        EXPECT_THROW(
+            MxScalePrep(
+                MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, int64_t{1} << 40, K_BLOCKS),
+            hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+    }
+    // Natural scales launch no kernel.
+    EXPECT_NO_THROW(
+        checkMxRelayoutLaunch(MxScaleFormat::NATURAL, int64_t{1} << 40, K_BLOCKS, N, K_BLOCKS));
 }
 
 // ===========================================================================
@@ -189,17 +359,19 @@ class TestGpuMxScaleKernel : public MxScaleLayoutGpuFixture<::testing::Test>
 };
 
 // hipBLASLt has no function for the swizzled layouts, so the provider's relayout
-// kernel writes them, one launch per scale, padding included.
+// kernel writes them, one launch per scale, padding included. A 48 x 5 scale takes 512
+// bytes in both formats: gfx950 pads it to 64 x 8, gfx1250 to 48 x 8 (384 bytes),
+// rounded up to WORKSPACE_ALIGNMENT.
 TEST_F(TestGpuMxScaleKernel, SwizzledFormatsUseTheRelayoutKernel)
 {
     for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
     {
         for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
         {
-            MxScalePrep const prep(order, MxOrder::K_CONTIGUOUS, format, 48, 5);
+            const MxScalePrep prep(order, MxOrder::K_CONTIGUOUS, format, 48, 5);
             EXPECT_EQ(prep.method(), MxScalePrep::Method::RELAYOUT_KERNEL) << toString(format);
             EXPECT_EQ(prep.describe(), "relayout kernel");
-            EXPECT_GE(prep.workspaceSize(), mxScaleBytes(format, 48, 5)) << toString(format);
+            EXPECT_EQ(prep.workspaceSize(), 512u) << toString(format);
         }
     }
 }
@@ -221,8 +393,8 @@ TEST_F(TestGpuMxScaleKernel, SwizzlesIntoAnUnalignedWorkspace)
         const auto expected = format == MxScaleFormat::SWIZZLED_GFX950
                                   ? swizzleGfx950Host(natural, MN, KB)
                                   : swizzleGfx1250Host(natural, MN, KB);
-        MxScalePrep const prep(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, MN, KB);
-        auto workspace = deviceAlloc(prep.workspaceSize() + 4);
+        const MxScalePrep prep(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, MN, KB);
+        const auto workspace = deviceAlloc(prep.workspaceSize() + 4);
         ASSERT_EQ(hipMemset(workspace.get(), 0xA5, prep.workspaceSize() + 4), hipSuccess);
         void* unaligned = static_cast<char*>(workspace.get()) + 1;
 
@@ -284,11 +456,11 @@ TEST_P(TestGpuMxScaleLayout, MatchesHostReference)
         break;
     }
 
-    MxScalePrep const prep(sourceOrder, operandOrder, format, mnSigned, kbSigned);
+    const MxScalePrep prep(sourceOrder, operandOrder, format, mnSigned, kbSigned);
 
     const auto deviceSource = upload(source);
     // Fill the workspace with garbage so missing padding writes are caught.
-    auto workspace = deviceAlloc(prep.workspaceSize());
+    const auto workspace = deviceAlloc(prep.workspaceSize());
     ASSERT_EQ(
         hipMemset(workspace.get(), 0xA5, prep.workspaceSize() == 0 ? 1 : prep.workspaceSize()),
         hipSuccess);

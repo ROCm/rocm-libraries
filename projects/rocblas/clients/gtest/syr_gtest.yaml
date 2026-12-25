@@ -125,6 +125,22 @@ Tests:
   gpu_arch: ['90a','942','950']
   os_flags: LINUX
 
+# rocblas_syr_kernel and rocblas_syr_kernel_inc1 map the linear triangle index back to
+# (row, col). The original mapping computed k * (k + 1) / 2 in 32-bit int, which overflows
+# from column 46341. incx 1 and 2 cover both kernels.
+- name: syr_large_n
+  category: stress
+  function: syr
+  precision: *single_precision
+  uplo: [ U, L ]
+  matrix_size:
+    - { N: 46342, lda: 46342 }
+  incx: [ 1, 2 ]
+  pointer_mode_device: false
+  alpha_beta: *alpha_range_small
+  gpu_arch: ['90a','942','950']
+  os_flags: LINUX
+
 - name: syr_ILP64
   category: stress
   arguments:

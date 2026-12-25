@@ -89,6 +89,9 @@ struct EngineCandidatePage
     std::string deviceArch;
     nlohmann::json problemFeatures = nlohmann::json::object();
     nlohmann::json deviceFeatures = nlohmann::json::object();
+    /// The feature semantics revision the plugin computed problemFeatures at; empty when the
+    /// plugin reports none.
+    std::optional<int64_t> featureSemanticsRevision;
     uint64_t totalCount = 0;
     uint64_t offset = 0;
     std::optional<uint64_t> nextOffset;

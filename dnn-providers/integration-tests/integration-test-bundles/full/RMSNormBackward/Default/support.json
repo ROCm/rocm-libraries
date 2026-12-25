@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:RmsNormBwd": [
       {
         "cases": [
           "1_256_1_1_fp32_nchw_064e54",

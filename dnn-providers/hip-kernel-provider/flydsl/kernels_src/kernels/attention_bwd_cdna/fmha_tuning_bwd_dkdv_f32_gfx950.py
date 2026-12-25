@@ -82,8 +82,8 @@ def _row(tile, block_q, final, pw_waves, ds_waves, dq_waves):
 # (tile, block_q) -> entry. Columns: final schedule, per-wave rep waves, D-split rep waves, dQ rep waves. Comment: the schedule the occupancy rule gives | the measured pw/ds geomean time ratio (above 1: D-split is faster, and the table assigns it).
 SCHEDULE_TABLE = dict(
     [
-        _row(32, 32, "ds", 2, 2, 2),  # pw | 1.523
-        _row(32, 16, "pw", 2, 4, 4),  # ds | 0.765
+        _row(32, 32, "pw", 2, 2, 2),
+        _row(32, 16, "pw", 2, 4, 2),
         _row(
             64, 32, "pw", 4, 4, 2
         ),  # pw | 0.997 (inside the 3.04 % noise floor of the control: the occupancy rule's assignment stands)
@@ -99,7 +99,7 @@ SCHEDULE_TABLE = dict(
         _row(224, 32, "pw", 4, 4, 4),  # pw | 0.587
         _row(224, 16, "pw", 2, 4, 4),  # ds | 0.884
         _row(256, 32, "pw", 4, 4, 4),  # pw | 0.713
-        _row(256, 16, "pw", 4, 4, 4),  # ds | 0.777
+        _row(256, 16, "ds", 4, 4, 4),  # ds for starved grids; (256, 32) stays pw
         _row(512, 32, "ds", None, 4, 4),  # ds (only qualifier)
         _row(512, 16, "ds", None, 4, 4),  # ds (only qualifier)
     ]
@@ -253,13 +253,20 @@ class BwdDkDvKnobs:
         )
 
     def _with_schedule(self):
-        """Resolve geometry, schedule, waves and the derived set from the table; a pin that disagrees with the table is an error."""
+        """Resolve geometry, schedule, waves and the derived set from the table; `schedule` may pin `"pw"` or `"ds"` when the table carries waves for it."""
         bq = DEFAULT_BLOCK_Q if self.block_q is None else self.block_q
         entry = schedule_entry(self.block_dmodel, bq)
-        waves = entry.waves
+        sched = entry.final if self.schedule is None else self.schedule
+        if sched not in ("pw", "ds"):
+            raise ValueError(f"schedule must be 'pw' or 'ds', got {sched!r}")
+        waves = entry.pw_waves if sched == "pw" else entry.ds_waves
+        if waves is None:
+            raise ValueError(
+                f"schedule={sched!r} is not supported for tile {self.block_dmodel}, block_q {bq}"
+            )
         derived = dict(
             num_waves=waves,
-            block_kv=16 if entry.final == "ds" else 16 * waves,
+            block_kv=16 if sched == "ds" else 16 * waves,
             block_q=bq,
             head_dim_granule=16,
             dkv_shards=1,
@@ -267,7 +274,7 @@ class BwdDkDvKnobs:
             num_stream_buffers=1,
             waves_per_eu=0,
             tight_registers=False,
-            schedule=entry.final,
+            schedule=sched,
         )
         for name, want in derived.items():
             have = getattr(self, name)

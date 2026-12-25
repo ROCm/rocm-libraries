@@ -58,12 +58,6 @@ __device__ __host__ inline int64_t
     return j * lda + i * inca;
 }
 
-template <typename I1, typename I2>
-__device__ __host__ inline I1 ceil(const I1 n, const I2 nb)
-{
-    return ((n - 1) / nb) + 1;
-}
-
 template <typename T>
 T const* cast2constType(T* array)
 {

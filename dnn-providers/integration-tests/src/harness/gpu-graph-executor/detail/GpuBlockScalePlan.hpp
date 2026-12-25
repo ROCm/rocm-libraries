@@ -4,10 +4,10 @@
 #pragma once
 
 #include <hipdnn-gpu-ref/GpuFpReferenceBlockScale.hpp>
-#include <hipdnn-gpu-ref/ShallowGpuTensor.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/BlockScaleRules.hpp>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
@@ -22,6 +22,7 @@ struct GpuBlockScaleQuantizeParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT scale;
     int32_t blockSize;
     std::optional<int64_t> axis;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType;
 };
 
 struct GpuBlockScaleDequantizeParams
@@ -31,9 +32,11 @@ struct GpuBlockScaleDequantizeParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT y;
     std::vector<int32_t> blockSize;
     bool isNegativeScale;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType;
 };
 
-template <typename XType, typename YType, typename ScaleType, typename ComputeType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the kernel
+// for a type combination is compiled the first time it is launched.
 class GpuBlockScaleQuantizePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -44,21 +47,27 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<XType> x(
-            variantPack.at(_params.x.uid), _params.x.dims, _params.x.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<YType> y(
-            variantPack.at(_params.y.uid), _params.y.dims, _params.y.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleType> scale(
-            variantPack.at(_params.scale.uid), _params.scale.dims, _params.scale.strides);
-        hipdnn_gpu_ref::GpuFpReferenceBlockScale::quantize<XType, YType, ScaleType, ComputeType>(
-            x, y, scale, _params.blockSize, _params.axis);
+        hipdnn_gpu_ref::GpuFpReferenceBlockScale::quantize(_params.x.data_type,
+                                                           _params.y.data_type,
+                                                           _params.scale.data_type,
+                                                           _params.computeType,
+                                                           variantPack.at(_params.x.uid),
+                                                           variantPack.at(_params.y.uid),
+                                                           variantPack.at(_params.scale.uid),
+                                                           _params.x.dims,
+                                                           _params.y.dims,
+                                                           _params.scale.dims,
+                                                           _params.x.strides,
+                                                           _params.y.strides,
+                                                           _params.scale.strides,
+                                                           _params.blockSize,
+                                                           _params.axis);
     }
 
 private:
     GpuBlockScaleQuantizeParams _params;
 };
 
-template <typename XType, typename ScaleType, typename YType, typename ComputeType>
 class GpuBlockScaleDequantizePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -69,14 +78,21 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<XType> x(
-            variantPack.at(_params.x.uid), _params.x.dims, _params.x.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleType> scale(
-            variantPack.at(_params.scale.uid), _params.scale.dims, _params.scale.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<YType> y(
-            variantPack.at(_params.y.uid), _params.y.dims, _params.y.strides);
-        hipdnn_gpu_ref::GpuFpReferenceBlockScale::dequantize<XType, ScaleType, YType, ComputeType>(
-            x, scale, y, _params.blockSize, _params.isNegativeScale);
+        hipdnn_gpu_ref::GpuFpReferenceBlockScale::dequantize(_params.x.data_type,
+                                                             _params.scale.data_type,
+                                                             _params.y.data_type,
+                                                             _params.computeType,
+                                                             variantPack.at(_params.x.uid),
+                                                             variantPack.at(_params.scale.uid),
+                                                             variantPack.at(_params.y.uid),
+                                                             _params.x.dims,
+                                                             _params.scale.dims,
+                                                             _params.y.dims,
+                                                             _params.x.strides,
+                                                             _params.scale.strides,
+                                                             _params.y.strides,
+                                                             _params.blockSize,
+                                                             _params.isNegativeScale);
     }
 
 private:
@@ -91,10 +107,6 @@ inline bool
            && tensor.dims()->size() <= hipdnn_gpu_ref::GpuFpReferenceBlockScale::MAX_TENSOR_RANK;
 }
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType YEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeEnum>
 class GpuBlockScaleQuantizePlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
@@ -105,16 +117,19 @@ public:
             tensorMap) const override
     {
         const auto* attributes = node.attributes_as_BlockScaleQuantizeAttributes();
-        if(attributes == nullptr || node.compute_data_type() != ComputeEnum)
+        if(attributes == nullptr)
         {
             return false;
         }
         CHECK_TENSOR_EXISTS(tensorMap, attributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, attributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, attributes->scale_tensor_uid());
-        CHECK_TENSOR_TYPE(tensorMap, attributes->x_tensor_uid(), XEnum);
-        CHECK_TENSOR_TYPE(tensorMap, attributes->y_tensor_uid(), YEnum);
-        CHECK_TENSOR_TYPE(tensorMap, attributes->scale_tensor_uid(), ScaleEnum);
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsBlockScaleQuantize(
+               hipdnn_test_sdk::utilities::reference_rules::blockScaleQuantizeDataTypes(node,
+                                                                                        tensorMap)))
+        {
+            return false;
+        }
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
         const auto& x = *tensorMap.at(attributes->x_tensor_uid());
@@ -127,8 +142,7 @@ public:
         const std::vector<int64_t> xDims(x.dims()->begin(), x.dims()->end());
         const std::vector<int64_t> yDims(y.dims()->begin(), y.dims()->end());
         const std::vector<int64_t> scaleDims(scale.dims()->begin(), scale.dims()->end());
-        const auto axis
-            = attributes->axis() ? std::make_optional(attributes->axis().value()) : std::nullopt;
+        const auto axis = attributes->axis();
         return !hipdnn_gpu_ref::GpuFpReferenceBlockScale::checkQuantize(
                    xDims, yDims, scaleDims, attributes->block_size(), axis)
                && !anyOperandIsRuntimePassByValue(tensorMap,
@@ -147,28 +161,19 @@ public:
             throw std::runtime_error("Node attributes are not BlockScaleQuantizeAttributes");
         }
         const auto& tensors = graph.getTensorMap();
-        GpuBlockScaleQuantizeParams params{
-            hipdnn_test_sdk::detail::unpackTensorAttributes(
-                *tensors.at(attributes->x_tensor_uid())),
-            hipdnn_test_sdk::detail::unpackTensorAttributes(
-                *tensors.at(attributes->y_tensor_uid())),
-            hipdnn_test_sdk::detail::unpackTensorAttributes(
-                *tensors.at(attributes->scale_tensor_uid())),
-            attributes->block_size(),
-            attributes->axis() ? std::make_optional(attributes->axis().value()) : std::nullopt};
-        using XType = hipdnn_test_sdk::utilities::DataTypeToNative<XEnum>;
-        using YType = hipdnn_test_sdk::utilities::DataTypeToNative<YEnum>;
-        using ScaleType = hipdnn_test_sdk::utilities::DataTypeToNative<ScaleEnum>;
-        using ComputeType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeEnum>;
-        return std::make_unique<GpuBlockScaleQuantizePlan<XType, YType, ScaleType, ComputeType>>(
-            std::move(params));
+        GpuBlockScaleQuantizeParams params{hipdnn_test_sdk::detail::unpackTensorAttributes(
+                                               *tensors.at(attributes->x_tensor_uid())),
+                                           hipdnn_test_sdk::detail::unpackTensorAttributes(
+                                               *tensors.at(attributes->y_tensor_uid())),
+                                           hipdnn_test_sdk::detail::unpackTensorAttributes(
+                                               *tensors.at(attributes->scale_tensor_uid())),
+                                           attributes->block_size(),
+                                           attributes->axis(),
+                                           node.compute_data_type()};
+        return std::make_unique<GpuBlockScaleQuantizePlan>(std::move(params));
     }
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType YEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeEnum>
 class GpuBlockScaleDequantizePlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
@@ -179,17 +184,19 @@ public:
             tensorMap) const override
     {
         const auto* attributes = node.attributes_as_BlockScaleDequantizeAttributes();
-        if(attributes == nullptr || node.compute_data_type() != ComputeEnum
-           || attributes->block_size() == nullptr)
+        if(attributes == nullptr || attributes->block_size() == nullptr)
         {
             return false;
         }
         CHECK_TENSOR_EXISTS(tensorMap, attributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, attributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, attributes->scale_tensor_uid());
-        CHECK_TENSOR_TYPE(tensorMap, attributes->x_tensor_uid(), XEnum);
-        CHECK_TENSOR_TYPE(tensorMap, attributes->y_tensor_uid(), YEnum);
-        CHECK_TENSOR_TYPE(tensorMap, attributes->scale_tensor_uid(), ScaleEnum);
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsBlockScaleDequantize(
+               hipdnn_test_sdk::utilities::reference_rules::blockScaleDequantizeDataTypes(
+                   node, tensorMap)))
+        {
+            return false;
+        }
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
         const auto& x = *tensorMap.at(attributes->x_tensor_uid());
@@ -231,13 +238,9 @@ public:
                                              hipdnn_test_sdk::detail::unpackTensorAttributes(
                                                  *tensors.at(attributes->y_tensor_uid())),
                                              std::move(blockSize),
-                                             attributes->is_negative_scale()};
-        using XType = hipdnn_test_sdk::utilities::DataTypeToNative<XEnum>;
-        using ScaleType = hipdnn_test_sdk::utilities::DataTypeToNative<ScaleEnum>;
-        using YType = hipdnn_test_sdk::utilities::DataTypeToNative<YEnum>;
-        using ComputeType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeEnum>;
-        return std::make_unique<GpuBlockScaleDequantizePlan<XType, ScaleType, YType, ComputeType>>(
-            std::move(params));
+                                             attributes->is_negative_scale(),
+                                             node.compute_data_type()};
+        return std::make_unique<GpuBlockScaleDequantizePlan>(std::move(params));
     }
 };
 

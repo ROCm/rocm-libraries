@@ -34,6 +34,7 @@
 #include <unordered_set>
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -152,8 +153,11 @@ namespace TensileLite
 #endif
 
             // codeObjectFile, when given, names the code object the kernel is
-            // in, so the lookup can start in that module.
-            hipError_t initKernel(std::string const& name, std::string const& codeObjectFile = {});
+            // in, so the lookup can start in that module. A helper kernel's
+            // lookup starts in the helper code object instead.
+            hipError_t initKernel(std::string const& name,
+                                  std::string const& codeObjectFile = {},
+                                  bool               helperKernel   = false);
 
             hipError_t initKernels(std::vector<std::string> const& kernelNames);
 
@@ -179,21 +183,50 @@ namespace TensileLite
             // (1 = original only, 2 = +1 extra copy, etc.).
             int numRotationModules();
 
+            // Automatic code object rotation, for benchmarks that must start every kernel with
+            // a cold instruction cache. With extraCopies > 0, every code object file loaded
+            // afterwards is also loaded extraCopies more times at other device addresses, and
+            // each kernel launch uses the next copy in turn, so no launch finds its code in the
+            // instruction cache. Must be called before the first code object is loaded:
+            // hipErrorNotSupported otherwise, and hipErrorInvalidValue for a negative count. 0
+            // (the default) disables it. Code objects loaded from memory are not rotated.
+            hipError_t setCodeObjectRotation(int extraCopies);
+            // The extra copy count set by setCodeObjectRotation; 0 once a failed
+            // copy load or an out-of-memory retry has turned rotation off.
+            int codeObjectRotation() const;
+
         private:
             // startSwallowed carries the first kernel's start record to the last
-            // kernel's stop.
+            // kernel's stop. copyIdx is the rotation copy the kernel runs from; every
+            // kernel of one launchKernels call gets the same one.
             hipError_t launchKernelMeasured(KernelInvocation const& kernel,
                                             hipStream_t             stream,
                                             hipEvent_t              startEvent,
                                             hipEvent_t              stopEvent,
                                             bool                    isKernelLoaded,
                                             EventRecording          recording,
-                                            bool&                   startSwallowed);
+                                            bool&                   startSwallowed,
+                                            int                     copyIdx);
 
             hipError_t loadCodeObjectFileOnce(std::string const& path);
             hipError_t getKernel(hipFunction_t&     rv,
                                  std::string const& name,
-                                 std::string const& codeObjectFile = {});
+                                 std::string const& codeObjectFile = {},
+                                 bool               helperKernel   = false);
+            // getKernel from rotation copy copyIdx (0 = the original modules).
+            hipError_t getKernelFromCopy(hipFunction_t&     rv,
+                                         std::string const& name,
+                                         std::string const& codeObjectFile,
+                                         bool               helperKernel,
+                                         int                copyIdx);
+            // The copy the next launch call (one kernel, or all the kernels of one
+            // launchKernels call) runs from: the next one in turn under automatic
+            // rotation, so a call that always launches the same kernels rotates each of
+            // them through every copy; else the one selectRotationCopy chose.
+            int nextLaunchCopy();
+            // Loads the automatic rotation copies of a code object file that was
+            // just loaded. A failure turns automatic rotation off.
+            void loadAutomaticRotationCopies(std::string const& path);
             // Cached function for `name`, or null. Takes no lock.
             hipFunction_t cachedKernel(std::string const& name) const;
 
@@ -243,12 +276,33 @@ namespace TensileLite
             std::vector<std::vector<hipModule_t>>                       m_extraModuleCopies;
             std::vector<std::unordered_map<std::string, hipFunction_t>> m_extraKernels;
             std::atomic<int>                                            m_currentRotationCopy{0};
+            // m_moduleByCodeObject for the copies: the module that copy k (k > 0)
+            // of a code object file was loaded into, keyed by {k, the file's key},
+            // so a lookup from copy k also tries the kernel's own code object
+            // first. A map rather than another array parallel to
+            // m_extraModuleCopies, so it adds no size invariant. Guarded by m_access.
+            std::map<std::pair<int, std::string>, hipModule_t> m_copyModuleByCodeObject;
+            // Automatic rotation (setCodeObjectRotation): the extra copies loaded
+            // for each code object file, and the launch calls made so far, whose count
+            // picks each call's copy. The copy is passed to getKernelFromCopy
+            // rather than stored in m_currentRotationCopy, so a launch from another
+            // thread cannot change it.
+            std::atomic<int>      m_autoRotationCopies{0};
+            std::atomic<uint64_t> m_autoRotationLaunches{0};
+            // Incremented by the out-of-memory reload, which empties m_extraModuleCopies.
+            // loadCodeObjectFileExtraCopies loads a copy without m_access and records it
+            // only if this is unchanged, so a copy never lands in a slot the reload
+            // removed. Guarded by m_access.
+            uint64_t m_moduleGeneration = 0;
 
             // Record for module reload
             std::string m_lazyLoadArchitecture;
             // Actual path of the loaded helper bundle; m_loadedCOFiles keys have
             // the xnack suffix stripped, so the on-disk name cannot be derived.
             std::string m_helperKernelPath;
+            // The helper bundle's key in m_moduleByCodeObject, where getKernel
+            // looks a helper kernel up first. Guarded by m_access.
+            std::string m_helperCodeObject;
 
             // One mutex per code object serializes its load, so two threads
             // cannot both load it: keyed by absolute path for a local code

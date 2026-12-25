@@ -83,8 +83,8 @@ void testing_spmm_bell(const Arguments& arg)
     rocsparse_spmm_alg   alg             = arg.spmm_alg;
     rocsparse_order      order_B         = arg.orderB;
     rocsparse_order      order_C         = arg.orderC;
-    int64_t              ld_multiplier_B = 1; //arg.ld_multiplier_B;
-    int64_t              ld_multiplier_C = 1; //arg.ld_multiplier_C;
+    int64_t              ld_multiplier_B = arg.ld_multiplier_B;
+    int64_t              ld_multiplier_C = arg.ld_multiplier_C;
 
     I Mb = (M + block_dim - 1) / block_dim;
     I Kb = (K + block_dim - 1) / block_dim;

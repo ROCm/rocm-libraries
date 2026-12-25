@@ -17,7 +17,7 @@ from math import ceil, floor
 from types import SimpleNamespace
 from typing import Optional
 
-from ..Common.MxScaleLayout import mxFreeTile, mxReadVectorWidth
+from ..Common.MxScaleLayout import mxFreeTile
 
 # (blockWidth, numOffsets, numAddresses) of the LocalRead MemoryInstruction table in
 # KernelWriter.initKernel, in selection order. KernelWriter asserts that its own table matches.
@@ -78,10 +78,7 @@ def extraVgprMatters(state, isaInfo, bpr: int = 4) -> Optional[bool]:
 
     # Local-read width of an MX scale (one byte per element), as initLocalReadMemoryInstruction.
     if state["UnrollMajorLDS" + mxs]:
-      vectorWidth = state["VectorWidthB"]
-      if tc == "A":
-        vectorWidth = mxReadVectorWidth(state, mxs) if state.get("WaveTileContiguousA") else state["VectorWidthA"]
-      width = state["LocalReadVectorWidthMXS"] * vectorWidth / bpr
+      width = state["LocalReadVectorWidthMXS"] * state["VectorWidth" + tc] / bpr
     else:
       width = lrvwTile[tc] / bpr
     blockWidth = _selectBlockWidth(width)

@@ -83,6 +83,7 @@ import re
 from functools import cache
 
 import pytest
+from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as lower
 
 from kernels.common._attention_bwd_body import (
@@ -106,7 +107,7 @@ from ._attention_bwd_test_utils import distinct_configs, kernel_signature
 from .sdpa.bwd_kernel_cases import config_knobs
 
 ARCHS = ("gfx942", "gfx950", "gfx1151", "gfx1201")
-FLAVORS = ("llvm20", "llvm22", "llvm23")
+FLAVORS = LLVM_FLAVORS
 DTYPES = ("fp16", "bf16")
 HEADS = (32, 64, 128)
 INPUTS = {"Q", "K", "V", "dO", "WS_LSE2", "WS_DSUM", "SEQ_Q", "SEQ_KV", "OFF_Q",
@@ -1376,31 +1377,13 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(arch, var):
         pytest.skip("the 16x16x32 G1 / G3 atom is gfx950-only")
     pytest.importorskip("rocke.runtime.comgr")
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    # torch's bundled comgr, the production one, pinned by path (torch is not
-    # imported); unpinned, a node's system comgr loads (the gate refuses it)
-    pin_production_comgr()
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    # A verdict counts on the production flavor and comgr only (the predicate
-    # of ResourceGateResult.valid): decided before compiling, so another
-    # toolchain does not compile and disassemble every instance only to skip
-    # (a disassembler time-out under load failed that discarded work).
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)  # before any kernel is built
     facts = attn_bwd_arch_facts(arch)
     failures = []
     if var.startswith("+"):  # a staging knob over the variants it is tested on
@@ -1422,15 +1405,9 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(arch, var):
             spec=r,
             ir_text=art.llvm_text,
         )
-        if not res.valid:
-            pytest.skip(
-                f"resource gate is valid on llvm22 with the production comgr only "
-                f"(flavor {res.flavor}, comgr {res.comgr})"
-            )
-        if res.failures:
-            failures.append((row, res.failures))
-        if res.warnings:
-            failures.append((row, res.warnings, res.resources.sgpr))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad))
         plan_bytes = lds_plan(r, arch).total_bytes
         if res.resources.lds_bytes > plan_bytes:
             failures.append((row, f"LDS {res.resources.lds_bytes} > plan {plan_bytes}"))
@@ -2096,24 +2073,12 @@ def test_new_levers_pass_the_resource_gate(arch, spec):
     from rocke.helpers.compile import compile_kernel
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     r = validate_attn_bwd_spec(spec, arch)
     art = compile_kernel(
         build_attn_bwd_main(spec, arch=arch), arch=arch, capture_ir_text=False,
@@ -2123,10 +2088,8 @@ def test_new_levers_pass_the_resource_gate(arch, spec):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=r
     )
-    assert res.valid
     print(f"[gate-new] {arch} {r.kernel_name()} {res.record()}")
-    assert not res.failures, res.record()
-    assert not res.warnings, res.record()
+    assert not gate_findings(res, __file__), res.record()
     assert res.resources.lds_bytes <= lds_plan(r, arch).total_bytes
     if r.s_in_agpr:
         geom = BwdTileGeometry.from_spec(r, arch)

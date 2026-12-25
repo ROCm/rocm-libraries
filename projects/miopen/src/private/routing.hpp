@@ -16,12 +16,16 @@
 // Compiled only into the public wrapper library; never installed.
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace miopen {
 namespace wrapper {
@@ -120,24 +124,31 @@ bool IsInForwardingSet(const char* entryPoint, ForwardingSet set);
 bool IsInForwardingSet(const char* entryPoint);
 
 // Entry points the user has taken back off the hipDNN path via
-// MIOPEN_DISABLE_HIPDNN_FOR. Owns its storage because the names come from the
-// environment rather than a compile-time table.
+// MIOPEN_DISABLE_HIPDNN_FOR. Trivially destructible so a static destructor
+// running at process exit can still query GetDisabledSet() safely.
 class DisabledSet
 {
 public:
+    static constexpr std::size_t kMaxEntries = 128;
+
     DisabledSet() = default;
     explicit DisabledSet(bool disableAll) : disableAll_(disableAll) {}
+    explicit DisabledSet(ForwardingSet set) : set_(set) {}
 
     bool Contains(const char* entryPoint) const;
     bool DisablesEverything() const { return disableAll_; }
 
-    void Add(std::string name) { names_.push_back(std::move(name)); }
+    void DisableAt(std::size_t index);
     void SetDisableAll() { disableAll_ = true; }
 
 private:
-    std::vector<std::string> names_;
+    ForwardingSet set_{nullptr, 0};
+    std::array<std::uint64_t, 2> mask_{0, 0};
     bool disableAll_ = false;
 };
+
+static_assert(std::is_trivially_destructible_v<DisabledSet>,
+              "DisabledSet must stay trivially destructible for process-exit safety");
 
 // Parses a raw MIOPEN_DISABLE_HIPDNN_FOR value; null or empty disables nothing.
 // "*" anywhere in the list disables every entry point. A name that is not in the
@@ -157,6 +168,9 @@ DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream&
 // honest: a list that could change mid-process would silently stop having any
 // effect after each entry point's first call.
 const DisabledSet& GetDisabledSet();
+
+// ASCII lower case, for the case-insensitive environment values.
+std::string ToLower(std::string_view value);
 
 // Parses MIOPEN_LOG_LEVEL as MIOpen does (strtoull, base 0, trailing text
 // ignored) so both agree on what a value means. Unset or unparsable is 0,
@@ -223,8 +237,14 @@ Route Dispatch(const char* entryPoint);
 bool EntryPointNameMatches(const char* entryPoint, const char* enclosingFunction);
 
 // Dispatch() plus a debug-build assertion that entryPoint is the enclosing
-// function's own name.
+// function's own name. When the resolved route is Route::Hipdnn, tracing is
+// deferred to ReportHipdnnRouteTrace() so cold stream-capture guards run before
+// any hipDNN backend probe.
 Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
+
+// Emits the one-time route trace line for a Route::Hipdnn entry point using the
+// cached backend availability without triggering backend initialization.
+void ReportHipdnnRouteTrace(const char* entryPoint);
 
 } // namespace wrapper
 } // namespace miopen
@@ -265,35 +285,42 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
 //
 // Requires hipdnn_graph.hpp, for ClearForwardedFailure and
 // RecordCurrentException.
-#define MIOPEN_WRAPPER_FORWARD(fn, expr)                                        \
-    do                                                                          \
-    {                                                                           \
-        try                                                                     \
-        {                                                                       \
-            static const ::miopen::wrapper::Route miopen_wrapper_route_ =       \
-                ::miopen::wrapper::DispatchFromStub(#fn, __func__);             \
-            if(miopen_wrapper_route_ == ::miopen::wrapper::Route::Hipdnn)       \
-            {                                                                   \
-                if(::miopen::wrapper::hipdnn::InHipdnnCall())                   \
-                    return ::miopen::wrapper::hipdnn::RejectReentrantCall(#fn); \
-                ::miopen::wrapper::hipdnn::ClearForwardedFailure();             \
-                ::miopen::wrapper::LogForwardedCall(#fn);                       \
-                return (expr);                                                  \
-            }                                                                   \
-        }                                                                       \
-        catch(...)                                                              \
-        {                                                                       \
-            return ::miopen::wrapper::hipdnn::RecordCurrentException();         \
-        }                                                                       \
-        ::miopen::wrapper::hipdnn::ClearForwardedFailure();                     \
+#define MIOPEN_WRAPPER_FORWARD(fn, expr)                                                \
+    do                                                                                  \
+    {                                                                                   \
+        try                                                                             \
+        {                                                                               \
+            static const ::miopen::wrapper::Route miopen_wrapper_route_ =               \
+                ::miopen::wrapper::DispatchFromStub(#fn, __func__);                     \
+            if(miopen_wrapper_route_ == ::miopen::wrapper::Route::Hipdnn)               \
+            {                                                                           \
+                if(::miopen::wrapper::hipdnn::InHipdnnCall())                           \
+                    return ::miopen::wrapper::hipdnn::RejectReentrantCall(#fn);         \
+                ::miopen::wrapper::hipdnn::ClearForwardedFailure();                     \
+                ::miopen::wrapper::LogForwardedCall(#fn);                               \
+                const auto miopen_wrapper_status_ = (expr);                             \
+                static ::std::atomic<bool> miopen_wrapper_traced_{false};               \
+                if(!miopen_wrapper_traced_.load(::std::memory_order_acquire) &&         \
+                   ::miopen::wrapper::hipdnn::CachedAvailability().has_value() &&       \
+                   !miopen_wrapper_traced_.exchange(true, ::std::memory_order_acq_rel)) \
+                    ::miopen::wrapper::ReportHipdnnRouteTrace(#fn);                     \
+                return miopen_wrapper_status_;                                          \
+            }                                                                           \
+        }                                                                               \
+        catch(...)                                                                      \
+        {                                                                               \
+            return ::miopen::wrapper::hipdnn::RecordCurrentException();                 \
+        }                                                                               \
+        ::miopen::wrapper::hipdnn::ClearForwardedFailure();                             \
     } while(false)
 
 // The same seam for the stubs with nowhere to forward to yet:
 //
-//     extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
+//     extern "C" miopenStatus_t miopenSetStream(miopenHandle_t handle,
+//                                               miopenAcceleratorQueue_t streamID)
 //     {
-//         MIOPEN_WRAPPER_DISPATCH(miopenCreate);
-//         return miopenCreate_impl(handle);
+//         MIOPEN_WRAPPER_DISPATCH(miopenSetStream);
+//         return miopenSetStream_impl(handle, streamID);
 //     }
 //
 // The hipDNN route is hipdnn::ForwardingNotImplemented until an operation has

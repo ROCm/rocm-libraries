@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <atomic>
 #include <string_view>
 #include <utility>
 
@@ -17,6 +18,10 @@ namespace hipblaslt_plugin::compilation
 {
 namespace
 {
+
+std::atomic<uint64_t> compileCounter{0};
+std::atomic<uint64_t> moduleLoadCounter{0};
+thread_local bool forceCompileFailure = false;
 
 void throwOnHiprtcFailure(hiprtcResult result, const char* call, const std::string& programName)
 {
@@ -84,8 +89,11 @@ std::vector<char> compileKernelSource(const std::string& sourceName,
     {
         optionPtrs.push_back(option.c_str());
     }
-    const auto result
-        = hiprtcCompileProgram(program, static_cast<int>(optionPtrs.size()), optionPtrs.data());
+    compileCounter.fetch_add(1, std::memory_order_relaxed);
+    const auto result = forceCompileFailure
+                            ? HIPRTC_ERROR_COMPILATION
+                            : hiprtcCompileProgram(
+                                  program, static_cast<int>(optionPtrs.size()), optionPtrs.data());
     if(result != HIPRTC_SUCCESS)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -105,6 +113,7 @@ Program::Program(std::string sourceName, const std::vector<std::string>& options
     : _programName(std::move(sourceName))
     , _binary(compileKernelSource(_programName, options))
 {
+    moduleLoadCounter.fetch_add(1, std::memory_order_relaxed);
     THROW_ON_HIP_FAILURE(hipModuleLoadData(&_module, _binary.data()));
 }
 
@@ -133,6 +142,26 @@ hipFunction_t Program::getKernel(const std::string& kernelName) const
                                                            + hipGetErrorName(result));
     }
     return kernel;
+}
+
+uint64_t compileCount() noexcept
+{
+    return compileCounter.load(std::memory_order_relaxed);
+}
+
+uint64_t moduleLoadCount() noexcept
+{
+    return moduleLoadCounter.load(std::memory_order_relaxed);
+}
+
+ScopedCompileFailureForTesting::ScopedCompileFailureForTesting() noexcept
+    : _previous(std::exchange(forceCompileFailure, true))
+{
+}
+
+ScopedCompileFailureForTesting::~ScopedCompileFailureForTesting() noexcept
+{
+    forceCompileFailure = _previous;
 }
 
 } // namespace hipblaslt_plugin::compilation

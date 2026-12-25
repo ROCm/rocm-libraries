@@ -12,9 +12,14 @@ Two tiers of test run here:
     auto-skipped unless :func:`hipdnn_torch.provider_ready` returns True (which is
     the case only when ``HIPDNN_TORCH_PROVIDER_SO`` etc. are wired and a GPU is
     visible; see ``../README.md`` / ``../LOCAL_DEV.md``).
+
+``HIPDNN_TORCH_TEST_FLYDSL`` is validated once per session: it must be unset or
+``on`` / ``off`` (any case), so every test module that reads it sees only
+``None``, ``"on"`` or ``"off"`` after lowercasing.
 """
 
 import functools
+import os
 import warnings
 
 import pytest
@@ -35,6 +40,12 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "gpu: test requires a wired hipDNN provider + ROCm-capable GPU"
     )
+    flydsl = os.environ.get("HIPDNN_TORCH_TEST_FLYDSL")
+    if flydsl and flydsl.lower() not in ("on", "off"):
+        raise pytest.UsageError(
+            f"HIPDNN_TORCH_TEST_FLYDSL={flydsl!r}: expected unset, 'on' or 'off' "
+            "(case-insensitive)"
+        )
 
 
 def pytest_collection_modifyitems(config, items):

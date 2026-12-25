@@ -160,6 +160,9 @@ struct GirAccessOccurrence {
     size_t accessIndex = 0;
     GirFrame frame;
     int storage = 0;
+    /// Stable construction order within the function. Pointer values are identity only and must
+    /// never decide hazard or fence order.
+    size_t occurrenceOrder = 0;
 };
 
 struct GirFrameAnalysis {
@@ -177,6 +180,10 @@ struct GirFrameAnalysis {
         /// Lowering may split one GIR block across several asm blocks -- a conditionally-issued
         /// movement branches over itself -- and those seams are not frame-graph distance.
         std::unordered_map<const BasicBlock*, uint64_t> girBlockOf;
+        /// The ring each storage id belongs to: `GirAccessSpec::operand`, the first half of the
+        /// `(operand, generation)` key that named the slot. Two storages share a ring iff they are
+        /// slots of one operand's LDS buffer set.
+        std::unordered_map<int, int> storageRing;
 
         bool empty() const {
             return !contract.loaded;
@@ -184,6 +191,18 @@ struct GirFrameAnalysis {
         bool isBackEdge(const BasicBlock* from, const BasicBlock* to) const;
         /// Whether \p from -> \p to stays within one GIR block, so a hazard must not age over it.
         bool insideOneGirBlock(const BasicBlock* from, const BasicBlock* to) const;
+        /// Same question asked of NODES. `girBlockOf` only answers for a block that carries an
+        /// action, and `CFGBuilderPass` splits one GIR block at every branch, so the action-less
+        /// pieces have no entry of their own. A node does: `advanceNode` carries `incomingAction`
+        /// through them unchanged, so it names the GIR block the path is still inside -- and at a
+        /// JOIN the same block is simply two nodes, which a per-block label can never express.
+        bool insideOneGirBlock(const GirFrameNode& from, const GirFrameNode& to) const;
+        /// The GIR block this node is in, or empty when no action has named one yet.
+        std::optional<uint64_t> girBlockOfNode(const GirFrameNode& node) const;
+        /// The block whose branch skips \p block from inside the same GIR block, or null when
+        /// every agent that enters that GIR block runs \p block. A conditionally-issued movement
+        /// branches over itself, so its seam is a place only some agents reach.
+        BasicBlock* girSkipSource(const BasicBlock* block) const;
         const std::vector<GirFrame>& frames(const BasicBlock* block) const;
     };
 
@@ -212,6 +231,23 @@ struct GirFrameHazard {
     uint64_t consumerAction = 0;
     // The concrete LDS slot both ends touch (`GirAccessOccurrence::storage`).
     int storage = -1;
+    size_t producerOrder = 0;
+    size_t consumerOrder = 0;
+};
+
+struct GirFrameHazardLess {
+    bool operator()(const GirFrameHazard& lhs, const GirFrameHazard& rhs) const {
+        return std::tie(lhs.producerAction, lhs.consumerAction, lhs.kind, lhs.producerFrame,
+                        lhs.consumerFrame, lhs.producerIndex, lhs.consumerIndex, lhs.gap,
+                        lhs.storage, lhs.crossAgent, lhs.producerOrder, lhs.consumerOrder) <
+               std::tie(rhs.producerAction, rhs.consumerAction, rhs.kind, rhs.producerFrame,
+                        rhs.consumerFrame, rhs.producerIndex, rhs.consumerIndex, rhs.gap,
+                        rhs.storage, rhs.crossAgent, rhs.producerOrder, rhs.consumerOrder);
+    }
+
+    bool operator()(const GirFrameHazard* lhs, const GirFrameHazard* rhs) const {
+        return operator()(*lhs, *rhs);
+    }
 };
 
 struct GirHazardFenceOwner {
@@ -230,7 +266,7 @@ struct GirHazardFenceCover {
 
 inline constexpr const char* kGirFenceCoverageKey = "gir.fence_coverage";
 
-using GirFrameHazards = std::set<const GirFrameHazard*>;
+using GirFrameHazards = std::set<const GirFrameHazard*, GirFrameHazardLess>;
 
 /// A fence distinguishes hazards by kind and slot, so one covered hazard answers for its class.
 inline bool coversHazard(const GirFrameHazards& coverage, const GirFrameHazard& hazard) {
@@ -299,5 +335,23 @@ struct STINKYTOFU_EXPORT GirPlanFenceCoverage {
 STINKYTOFU_EXPORT GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {});
+
+/// One logical WAR path's local realizations around a split fence. Classification belongs to GIR
+/// analysis; the Asm DAG only filters these lists to its current region and applies the edges.
+struct GirFenceWindowPath {
+    std::vector<StinkyInstruction*> precedingExactReads;
+    std::vector<StinkyInstruction*> readsBeforeSignal;
+    std::vector<StinkyInstruction*> readsAfterWait;
+};
+
+/// Alternate-frame WAR paths that a split fence must not cross, keyed by the signal that owns the
+/// pair. Built on incoming program order alongside GirPlanFenceCoverage.
+struct STINKYTOFU_EXPORT GirFenceWindowConstraints {
+    std::map<StinkyInstruction*, std::vector<GirFenceWindowPath>> byAnchor;
+};
+
+STINKYTOFU_EXPORT GirFenceWindowConstraints buildGirFenceWindowConstraints(
+    const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
+    const GirPlanFenceCoverage& coverage);
 
 }  // namespace stinkytofu

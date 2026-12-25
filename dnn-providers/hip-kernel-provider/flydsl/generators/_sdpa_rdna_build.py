@@ -16,17 +16,10 @@ from ._codeobject import GeneratorError
 # Every RDNA SDPA kernel's waves are 32 lanes wide.
 WAVE_SIZE = 32
 
-# LLVM codegen options per target, added to the kernel's own (its launcher
-# carries `compile_hints["llvm_options"]`) for every instance built for it; the
-# effective set is recorded in each manifest row. gfx11-generic has no gfx115x SALU float ops, so
-# the scalar softmax arithmetic moves to VALU and d128 tips past the 256-VGPR
-# ceiling by a few registers under the default scheduler's pressure tracking.
-# The AMDGPU trackers' tighter accounting fits every generic instance with no
-# spill (and was measured faster on gfx1151 than the default). Per target, not
-# global: on native gfx1151 the same option makes f16 d128 spill.
-LLVM_OPTIONS = {
-    "gfx11-generic": {"amdgpu-use-amdgpu-trackers": True},
-}
+# Target-wide LLVM codegen options added to the kernel's own for every instance built
+# for a target. Per-instance options (such as gfx11-generic d128 scheduling or
+# dmax512 tracker selection) live in `gen_sdpa_rdna` and `gen_sdpa_rdna_decode`.
+LLVM_OPTIONS: dict[str, dict[str, object]] = {}
 
 
 def verify_layout(described, expected, segment, where, what) -> None:

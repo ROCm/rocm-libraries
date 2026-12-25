@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "ConvolutionTestUtils.hpp"
 #include "DescriptorTestUtils.hpp"
 #include "HipdnnException.hpp"
 #include "HipdnnOperationType.h"
@@ -12,6 +13,7 @@
 #include "hipdnn_backend.h"
 
 #include <gtest/gtest.h>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_fwd_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_test_sdk/constants/ConvFpropConstants.hpp>
@@ -19,6 +21,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -38,7 +41,7 @@ public:
 
     void setTensors() const
     {
-        auto desc = getDescriptor();
+        const auto desc = getDescriptor();
         desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                            HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                            1,
@@ -55,7 +58,7 @@ public:
 
     void setConvParams() const
     {
-        auto desc = getDescriptor();
+        const auto desc = getDescriptor();
         auto prePadding = toVec(K_FPROP_CONV_PADDING);
         auto postPadding = toVec(K_FPROP_CONV_PADDING);
         auto stride = toVec(K_FPROP_CONV_STRIDE);
@@ -118,13 +121,56 @@ protected:
     }
 };
 
+namespace
+{
+
+// Finalizes a fprop descriptor built from packed tensors with the given dims, zero padding,
+// unit dilation and the given stride.
+void finalizeFpropWithShape(const std::vector<int64_t>& xDims,
+                            const std::vector<int64_t>& wDims,
+                            const std::vector<int64_t>& yDims,
+                            const std::vector<int64_t>& stride)
+{
+    using hipdnn_data_sdk::utilities::generateStrides;
+
+    const auto xTensor = createFinalizedTensor(K_FPROP_TENSOR_X_UID, xDims, generateStrides(xDims));
+    const auto wTensor = createFinalizedTensor(K_FPROP_TENSOR_W_UID, wDims, generateStrides(wDims));
+    const auto yTensor = createFinalizedTensor(K_FPROP_TENSOR_Y_UID, yDims, generateStrides(yDims));
+    HipdnnBackendDescriptor* xPtr = xTensor.get();
+    HipdnnBackendDescriptor* wPtr = wTensor.get();
+    HipdnnBackendDescriptor* yPtr = yTensor.get();
+
+    const auto wrapper = createDescriptor<ConvolutionFwdOperationDescriptor>();
+    const auto desc = wrapper->asDescriptor<ConvolutionFwdOperationDescriptor>();
+    desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
+                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                       1,
+                       static_cast<const void*>(&xPtr));
+    desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W,
+                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                       1,
+                       static_cast<const void*>(&wPtr));
+    desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y,
+                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                       1,
+                       static_cast<const void*>(&yPtr));
+
+    const std::vector<int64_t> padding(stride.size(), 0);
+    const std::vector<int64_t> dilation(stride.size(), 1);
+    setConvolutionParameters(*desc, padding, padding, stride, dilation);
+
+    desc->finalize();
+}
+
+} // namespace
+
 // =============================================================================
 // Lifecycle Tests
 // =============================================================================
 
 TEST_F(TestConvolutionFwdOperationDescriptor, CreateDescriptor)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NE(desc, nullptr);
     ASSERT_FALSE(desc->isFinalized());
     ASSERT_EQ(desc->getType(), HIPDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR);
@@ -139,7 +185,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeWithRequiredAttributes)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutXTensor)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_wDesc);
     desc->setAttribute(
@@ -151,7 +197,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutXTensor)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutWTensor)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_xDesc);
     desc->setAttribute(
@@ -163,7 +209,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutWTensor)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutYTensor)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_xDesc);
     desc->setAttribute(
@@ -175,7 +221,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutYTensor)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutPrePadding)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setTensors();
     auto postPadding = toVec(K_FPROP_CONV_PADDING);
     auto stride = toVec(K_FPROP_CONV_STRIDE);
@@ -191,7 +237,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutPrePadding)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutPostPadding)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setTensors();
     auto prePadding = toVec(K_FPROP_CONV_PADDING);
     auto stride = toVec(K_FPROP_CONV_STRIDE);
@@ -207,7 +253,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutPostPadding)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutStride)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setTensors();
     auto prePadding = toVec(K_FPROP_CONV_PADDING);
     auto postPadding = toVec(K_FPROP_CONV_PADDING);
@@ -224,7 +270,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutStride)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutDilation)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setTensors();
     auto prePadding = toVec(K_FPROP_CONV_PADDING);
     auto postPadding = toVec(K_FPROP_CONV_PADDING);
@@ -260,12 +306,30 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithoutConvMode)
 }
 
 // =============================================================================
+// Finalize Tests - Spatial Shape Consistency
+// =============================================================================
+
+TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeFailsWithHugeStrideInconsistentWithDims)
+{
+    // The output width must be (4 - 1) / stride + 1 = 1 for any stride > 3, not 4.
+    ASSERT_THROW_HIPDNN_STATUS(
+        finalizeFpropWithShape({4, 4, 4, 4}, {4, 4, 1, 1}, {4, 4, 4, 4}, {1, 100000}),
+        HIPDNN_STATUS_BAD_PARAM);
+}
+
+TEST_F(TestConvolutionFwdOperationDescriptor, FinalizeAcceptsStrideThatFloorsTheOutput)
+{
+    // (5 - 1) / 2 + 1 = 3.
+    ASSERT_NO_THROW(finalizeFpropWithShape({1, 1, 5, 5}, {1, 1, 1, 1}, {1, 1, 3, 3}, {2, 2}));
+}
+
+// =============================================================================
 // SetAttribute Tests - Tensor Descriptors
 // =============================================================================
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorX)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_xDesc));
 
@@ -276,7 +340,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorX)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorW)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_wDesc));
 
@@ -286,7 +350,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorW)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorY)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_NO_THROW(desc->setAttribute(
         HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_yDesc));
 
@@ -296,7 +360,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorDescriptorY)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsNotFinalized)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   1,
@@ -306,7 +370,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsNotFinalized)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsWrongType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(
         desc->setAttribute(
             HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, HIPDNN_TYPE_INT64, 1, &_xDesc),
@@ -315,7 +379,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsWrongType)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   2,
@@ -325,7 +389,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsWrongElementCount)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsNullPointer)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
                                                   1,
@@ -339,7 +403,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetTensorFailsNullPointer)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionPrePadding)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     std::vector<int64_t> prePadding = {2, 3};
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -353,7 +417,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionPrePadding)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionPostPadding)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     std::vector<int64_t> postPadding = {4, 5};
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -367,7 +431,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionPostPadding)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionStride)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     std::vector<int64_t> stride = {2, 2};
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -381,7 +445,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionStride)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionDilation)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     std::vector<int64_t> dilation = {3, 3};
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -395,7 +459,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvolutionDilation)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvMode)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnConvolutionMode_t convMode = HIPDNN_CROSS_CORRELATION;
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -406,7 +470,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvMode)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeConvolution)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnConvolutionMode_t convMode = HIPDNN_CONVOLUTION;
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -417,7 +481,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeConvolution)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     hipdnnConvolutionMode_t convMode = HIPDNN_CROSS_CORRELATION;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -428,7 +492,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeWrongElementCount)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeWrongTypeInt64ReturnsError)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t convMode = 2; // Using int64_t with old HIPDNN_TYPE_INT64 should fail
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -438,7 +502,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvModeWrongTypeInt64ReturnsEr
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetComputeDataType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_FLOAT;
 
     ASSERT_NO_THROW(desc->setAttribute(
@@ -449,7 +513,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetComputeDataType)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetComputeDataTypeWrongElementCount)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_FLOAT;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -460,7 +524,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetComputeDataTypeWrongElementCoun
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetConvParamsWrongType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto padding = toVec(K_FPROP_CONV_PADDING);
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -476,7 +540,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetConvParamsWrongType)
 TEST_F(TestConvolutionFwdOperationDescriptor, SetAttributeFailsAfterFinalize)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(desc->setAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -487,7 +551,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetAttributeFailsAfterFinalize)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, SetAttributeUnsupported)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t dummy = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -502,7 +566,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, SetAttributeUnsupported)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorDescriptor)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     HipdnnBackendDescriptor* rawX = nullptr;
     int64_t elementCount = 0;
@@ -524,7 +588,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorDescriptor)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvParams)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     std::vector<int64_t> prePadding(2);
     int64_t elementCount = 0;
@@ -578,7 +642,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvParams)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeComputeType)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setRequiredAttributes();
     auto computeType = HIPDNN_DATA_HALF;
     desc->setAttribute(HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
@@ -599,7 +663,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeComputeType)
 
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeFailsBeforeFinalize)
 {
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     setRequiredAttributes();
 
     HipdnnBackendDescriptor* dummy = nullptr;
@@ -614,7 +678,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeFailsBeforeFinalize)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeFailsNullPointer)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -627,7 +691,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeFailsNullPointer)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeUnsupported)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     int64_t dummy = 0;
 
     ASSERT_THROW_HIPDNN_STATUS(
@@ -642,7 +706,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeUnsupported)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorXQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
@@ -656,7 +720,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorXQueryReturnsOne
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorWQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W,
@@ -670,7 +734,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorWQueryReturnsOne
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorYQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y,
@@ -684,7 +748,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorYQueryReturnsOne
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvModeQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(HIPDNN_ATTR_CONVOLUTION_CONV_MODE,
@@ -698,7 +762,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvModeQueryReturnsOn
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributePrePaddingQueryReturnsSize)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -709,7 +773,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributePrePaddingQueryReturns
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeComputeTypeQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -720,7 +784,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeComputeTypeQueryReturn
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributePrePaddingQueryThenRetrieve)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     // Query: get the element count
     int64_t elementCount = 0;
@@ -743,7 +807,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributePrePaddingQueryThenRet
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorQueryFailsNullElementCount)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(desc->getAttribute(HIPDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X,
                                                   HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -756,7 +820,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeTensorQueryFailsNullEl
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeOperationTypeReturnsConvForward)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     hipdnnOperationType_ext_t opType = HIPDNN_OPERATION_TYPE_NOT_SET_EXT;
     int64_t elementCount = 0;
@@ -769,7 +833,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeOperationTypeReturnsCo
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeOperationTypeQueryReturnsOne)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     int64_t elementCount = 0;
     ASSERT_NO_THROW(desc->getAttribute(
@@ -780,7 +844,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeOperationTypeQueryRetu
 TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvModeQueryFailsNullElementCount)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     ASSERT_THROW_HIPDNN_STATUS(
         desc->getAttribute(
@@ -795,7 +859,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, GetAttributeConvModeQueryFailsNull
 TEST_F(TestConvolutionFwdOperationDescriptor, FinalizePreservesTensorReferences)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     // Verify the tensor descriptors are preserved
     ASSERT_NE(desc->getXDesc(), nullptr);
@@ -815,7 +879,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, FinalizePreservesTensorReferences)
 TEST_F(TestConvolutionFwdOperationDescriptor, ToStringContainsExpectedInfo)
 {
     setRequiredAttributes();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     const std::string str = desc->toString();
     ASSERT_NE(str.find("ConvolutionFwdOperationDescriptor"), std::string::npos);
@@ -832,7 +896,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, ToStringContainsExpectedInfo)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetTensorDescriptorsReturnsAllTensors)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
@@ -845,12 +909,12 @@ TEST_F(TestConvolutionFwdOperationDescriptor, BuildNodeProducesCorrectNodeT)
 {
     setRequiredAttributes();
 
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_FLOAT;
     desc->setAttribute(HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
     desc->finalize();
 
-    auto node = desc->buildNode();
+    const auto node = desc->buildNode();
     ASSERT_NE(node, nullptr);
     ASSERT_EQ(node->compute_data_type, DataType::FLOAT);
     ASSERT_EQ(node->attributes.type, NodeAttributes::ConvolutionFwdAttributes);
@@ -869,12 +933,12 @@ TEST_F(TestConvolutionFwdOperationDescriptor, BuildNodeWithHalfComputeType)
 {
     setRequiredAttributes();
 
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
     auto computeType = HIPDNN_DATA_HALF;
     desc->setAttribute(HIPDNN_ATTR_CONVOLUTION_COMP_TYPE, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
     desc->finalize();
 
-    auto node = desc->buildNode();
+    const auto node = desc->buildNode();
     ASSERT_NE(node, nullptr);
     ASSERT_EQ(node->compute_data_type, DataType::HALF);
 }
@@ -882,7 +946,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, BuildNodeWithHalfComputeType)
 TEST_F(TestConvolutionFwdOperationDescriptor, GetTensorDescriptorsOrderIsXWY)
 {
     makeFinalized();
-    auto desc = getDescriptor();
+    const auto desc = getDescriptor();
 
     auto tensors = desc->getTensorDescriptors();
     ASSERT_EQ(tensors.size(), 3);
@@ -896,7 +960,7 @@ TEST_F(TestConvolutionFwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 {
     makeFinalized();
 
-    auto graphOp = _wrapper->tryAsGraphOperation();
+    const auto graphOp = _wrapper->tryAsGraphOperation();
     ASSERT_NE(graphOp, nullptr);
 
     // Verify the returned interface is the same underlying object
@@ -908,6 +972,6 @@ TEST_F(TestConvolutionFwdOperationDescriptor, TryAsInterfaceReturnsValidGraphOp)
 TEST_F(TestConvolutionFwdOperationDescriptor, TryAsInterfaceReturnsNullForWrongType)
 {
     // TensorDescriptor does not implement IGraphOperation
-    auto graphOp = _xDesc->tryAsGraphOperation();
+    const auto graphOp = _xDesc->tryAsGraphOperation();
     EXPECT_EQ(graphOp, nullptr);
 }

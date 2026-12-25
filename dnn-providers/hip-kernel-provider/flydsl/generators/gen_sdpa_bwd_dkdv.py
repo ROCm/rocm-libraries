@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-"""Compile the pinned SDPA backward dK/dV objects (gfx950, gfx11-generic, gfx942, gfx90a): the dK/dV kernel.
+"""Compile the pinned SDPA backward dK/dV objects (gfx950, gfx11-generic, gfx12-generic, gfx942, gfx90a): the dK/dV kernel.
 
     python -m generators.gen_sdpa_bwd_dkdv --arch gfx950 --out-dir <content root> --reference-dir <S1 reference dir>
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 from . import _sdpa_bwd_rdna_build as _rdna
 from . import _sdpa_bwd_split_build as _split
 from ._sdpa_bwd_cdna_build import generate as _generate, run_op
+from ._sdpa_bwd_split_reduce import companion_entries as _split_reduce
 
 OP = "sdpa_bwd_dkdv"
 
@@ -26,19 +27,43 @@ OP = "sdpa_bwd_dkdv"
 # The arches the CDNA build does not own alone: the generic ones are built by ``_sdpa_bwd_rdna_build``, gfx942 and gfx90a (rows of
 # both families) by ``_sdpa_bwd_split_build``.
 _OTHER_ARCHES = {
-    **dict.fromkeys(_rdna.GENERIC_ARCHES, _rdna.generate),
-    **dict.fromkeys(_split.ARCHES, _split.generate),
+    **dict.fromkeys(
+        _rdna.GENERIC_ARCHES,
+        lambda op, arch, out_root, only, reference_dir, stored_dir=None: _rdna.generate(
+            op,
+            arch,
+            out_root,
+            only,
+            reference_dir,
+            build_tailzero=_split_reduce,
+            stored_dir=stored_dir,
+        ),
+    ),
+    **dict.fromkeys(
+        _split.ARCHES,
+        lambda op, arch, out_root, only, reference_dir, stored_dir=None: _split.generate(
+            op,
+            arch,
+            out_root,
+            only,
+            reference_dir,
+            build_tailzero=_split_reduce,
+            stored_dir=stored_dir,
+        ),
+    ),
 }
 
 
 def generate(arch, out_root, only=None, reference_dir=None):
     if arch in _OTHER_ARCHES:
         return _OTHER_ARCHES[arch](OP, arch, out_root, only, reference_dir)
-    return _generate(OP, arch, out_root, only, reference_dir)
+    return _generate(
+        OP, arch, out_root, only, reference_dir, build_tailzero=_split_reduce
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run_op(OP, __doc__.splitlines()[0], argv, _OTHER_ARCHES)
+    return run_op(OP, __doc__.splitlines()[0], argv, _OTHER_ARCHES, _split_reduce)
 
 
 if __name__ == "__main__":

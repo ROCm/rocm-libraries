@@ -14,6 +14,10 @@
 // "Constant" address space for kernel parameter
 #define CONSTANT __attribute__((address_space(4)))
 
+#if defined(CK_AMD_GPU_GFX1250) || defined(CK_AMD_GPU_GFX1251)
+#define CK_AMD_GPU_GFX125X
+#endif
+
 // GPU target
 // must enable one and only one GPU target
 #if !(defined(CK_AMD_GPU_GFX803) || defined(CK_AMD_GPU_GFX900) || defined(CK_AMD_GPU_GFX906) ||    \
@@ -23,7 +27,7 @@
       defined(CK_AMD_GPU_GFX1102) || defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) || \
       defined(CK_AMD_GPU_GFX1151) || defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || \
       defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX1200) || \
-      defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX1250))
+      defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX125X))
 #error No CK_AMD_GPU_GFX* macro defined. Exactly one target must be defined.
 #endif
 
@@ -46,8 +50,8 @@
     defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1170) ||   \
     defined(CK_AMD_GPU_GFX1171) || defined(CK_AMD_GPU_GFX1200) || defined(CK_AMD_GPU_GFX1201)
 #define CK_BUFFER_RESOURCE_3RD_DWORD 0x31014000
-#elif defined(CK_AMD_GPU_GFX1250)
-// gfx1250: word-3 must be 0 (matches CK ck.hpp); otherwise buffer_load treats
+#elif defined(CK_AMD_GPU_GFX125X)
+// gfx125x: word-3 must be 0 (matches CK ck.hpp); otherwise buffer_load treats
 // valid elements as out-of-range and returns 0.
 // TODO: gfx11 (1100-1153) and gfx120 (1200/1201) are set to 0x31014000 (gfx10's
 // value) but CK uses 0x31004000.
@@ -63,7 +67,7 @@
     defined(CK_AMD_GPU_GFX1103) || defined(CK_AMD_GPU_GFX1150) || defined(CK_AMD_GPU_GFX1151) || \
     defined(CK_AMD_GPU_GFX1152) || defined(CK_AMD_GPU_GFX1153) || defined(CK_AMD_GPU_GFX1200) || \
     defined(CK_AMD_GPU_GFX1201) || defined(CK_AMD_GPU_GFX1170) || defined(CK_AMD_GPU_GFX1171) || \
-    defined(CK_AMD_GPU_GFX1250)
+    defined(CK_AMD_GPU_GFX125X)
 #define CK_USE_AMD_V_FMAC_F32
 #define CK_USE_AMD_V_DOT2_F32_F16
 #define CK_USE_AMD_V_DOT4_I32_I8

@@ -169,6 +169,7 @@ inline std::optional<int64_t> servableRngDump(const MatchContext& context,
     for(const auto& optional :
         {attributes.attn_mask_tensor_uid(),    attributes.scale_tensor_uid(),
          attributes.seq_len_q_tensor_uid(),    attributes.seq_len_kv_tensor_uid(),
+         attributes.cu_seq_len_q_tensor_uid(), attributes.cu_seq_len_kv_tensor_uid(),
          attributes.seed_tensor_uid(),         attributes.offset_tensor_uid(),
          attributes.dropout_mask_tensor_uid(), attributes.dropout_scale_tensor_uid(),
          attributes.page_table_k_tensor_uid(), attributes.page_table_v_tensor_uid(),
@@ -196,6 +197,14 @@ inline std::optional<int64_t> servableRngDump(const MatchContext& context,
             others.push_back(*tensor->ragged_offset_tensor_uid());
         }
     }
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        const auto* stats = findTensor(context, *attributes.stats_tensor_uid());
+        if(stats != nullptr && stats->ragged_offset_tensor_uid().has_value())
+        {
+            others.push_back(*stats->ragged_offset_tensor_uid());
+        }
+    }
     if(std::find(others.begin(), others.end(), uid) != others.end())
     {
         return std::nullopt;
@@ -218,6 +227,34 @@ inline std::filesystem::path helperPackPath(const KernelDefinition& attention,
     if(origin.filename().empty())
     {
         origin = origin.parent_path();
+    }
+    // A compiler-isolated attention family may name another helper op with the
+    // same ABI. Absent metadata retains the existing artifact paths exactly.
+    std::string_view field;
+    if(op == "sdpa_head_pad")
+    {
+        field = "head_pad_op";
+    }
+    else if(op == DROPOUT_MASK_OP)
+    {
+        field = "dropout_mask_op";
+    }
+    const auto override = attention.metadata.find(std::string(field));
+    std::string overriddenPack;
+    if(!field.empty() && override != attention.metadata.end())
+    {
+        const auto* name = std::get_if<std::string>(&override->second);
+        if(name == nullptr || name->empty()
+           || !std::all_of(name->begin(), name->end(), [](unsigned char c) {
+                  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                         || c == '_';
+              }))
+        {
+            return {};
+        }
+        op = *name;
+        overriddenPack = "flydsl_" + *name + ".kdp.json";
+        packFile = overriddenPack;
     }
     return origin.parent_path().parent_path() / op / origin.filename() / packFile;
 }

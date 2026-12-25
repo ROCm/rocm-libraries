@@ -5,27 +5,8 @@
 
 #include <variant>
 
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferencePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormFwdInferenceWithVariancePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BatchnormTrainPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleDequantizePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleQuantizePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionFwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormBpropPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/LayernormFpropPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MatmulPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/MoeGroupedMatmulPlan.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanRegistrySignatureKey.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PointwisePlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/RMSNormFwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ReductionPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleBwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdPlan.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdPlan.hpp>
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <sstream>
@@ -42,20 +23,23 @@ typedef std::unordered_map<PlanRegistrySignatureKey,
 class PlanBuilderRegistry
 {
 public:
-    PlanBuilderRegistry() = default;
+    // One builder per operation, so the registry is built up front: no lazy, unsynchronized
+    // initialization on the first lookup.
+    PlanBuilderRegistry()
+    {
+        registerBuildersForVariant(PlanRegistrySignatureKey{});
+    }
 
     PlanBuilderRegistry(const PlanBuilderRegistry&) = delete;
     PlanBuilderRegistry& operator=(const PlanBuilderRegistry&) = delete;
     PlanBuilderRegistry(PlanBuilderRegistry&&) = delete;
     PlanBuilderRegistry& operator=(PlanBuilderRegistry&&) = delete;
 
-    const IGraphNodePlanBuilder& getPlanBuilder(const PlanRegistrySignatureKey& key)
+    const IGraphNodePlanBuilder& getPlanBuilder(const PlanRegistrySignatureKey& key) const
     {
-        initializeRegistry();
-
         HIPDNN_SDK_LOG_INFO("Looking up plan builder for signature key: " << key);
 
-        auto it = _registry.find(key);
+        const auto it = _registry.find(key);
         if(it != _registry.end())
         {
             return *it->second;
@@ -67,21 +51,6 @@ public:
     }
 
 private:
-    void initializeRegistry()
-    {
-        if(!_initialized)
-        {
-            _initialized = true;
-            initializePlanBuilders();
-        }
-    }
-
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    void initializePlanBuilders()
-    {
-        registerBuildersForVariant(PlanRegistrySignatureKey{});
-    }
-
     template <class T>
     void registerBuilder()
     {
@@ -98,7 +67,6 @@ private:
         (registerBuilder<Ts>(), ...);
     }
 
-    bool _initialized = false;
     PlanRegistryMap _registry;
 };
 } // namespace hipdnn_test_sdk::detail

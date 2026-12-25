@@ -36,7 +36,7 @@ from rocke.helpers.compile import (
     KernelArtifact,
     KernelModule,
     compile_kernel,
-    compile_kernel_via_hipcc,
+    compile_kernel_via_hip,
     compile_module,
 )
 from rocke.helpers.manifest import write_artifact
@@ -165,6 +165,36 @@ def test_an_applicability_check_leaves_alignment_to_the_launch():
     assert support.ok
     assert support.checked_at_launch == ("C: align 16 -- checked at launch",)
     assert contract.check(ints, at_launch=True).reasons == ("C: no value given",)
+
+
+def _sizeless_kernel():
+    """``Y[tid] = tid``, stating only an upper bound on its block, not its size."""
+    b = IRBuilder("sizeless_probe")
+    b.kernel.attrs["max_workgroup_size"] = 64
+    y = b.param("Y", PtrType(I32, "global"))
+    tid = b.thread_id_x()
+    b.global_store(y, tid, tid)
+    b.ret()
+    return b.kernel
+
+
+SIZELESS_REFUSAL = (
+    "sizeless_probe refused this launch:\n"
+    "  block: no value given -- the kernel states no workgroup_size, so pass the "
+    "block it was built for: LaunchConfig(block=(threads, 1, 1))"
+)
+
+
+def test_a_launch_of_a_kernel_with_no_stated_size_needs_its_block():
+    """Any default block would be a guess, so a launch leaving it unset is
+    refused; a passed block is accepted, and an applicability check, which
+    has no block, leaves it to the launch."""
+    contract = parameter_contract(_sizeless_kernel())
+    assert contract.workgroup_size is None
+    refused = contract.check({"Y": 0}, at_launch=True)
+    assert str(LaunchRefused.of("sizeless_probe", refused.reasons)) == SIZELESS_REFUSAL
+    assert contract.check({"Y": 0}, block=(64, 1, 1), at_launch=True).ok
+    assert contract.check({"Y": 0}).ok
 
 
 def test_a_missing_or_out_of_range_integer_is_refused():
@@ -400,6 +430,7 @@ def _check_door(launcher: KernelLauncher, stream: int) -> None:
     np.testing.assert_array_equal(untouched.read(), np.zeros(128, dtype=np.int32))
 
 
+@pytest.mark.gpu
 def test_gpu_from_artifact_checks_a_kernel_compiled_through_llvm(stream):
     arch = current_device_arch()
     _check_door(
@@ -407,20 +438,20 @@ def test_gpu_from_artifact_checks_a_kernel_compiled_through_llvm(stream):
     )
 
 
-def test_gpu_from_artifact_checks_a_kernel_compiled_through_hipcc(stream):
+@pytest.mark.gpu
+def test_gpu_from_artifact_checks_a_kernel_compiled_through_hip(stream):
     """The contract is read from the KernelDef the artifact holds, so a kernel
-    compiled through hipcc is checked exactly like one compiled through LLVM."""
+    compiled through amdclang++ is checked exactly like one compiled through LLVM."""
     arch = current_device_arch()
-    if shutil.which("hipcc") is None:
-        pytest.skip("hipcc is not on PATH")
+    if shutil.which("amdclang++") is None:
+        pytest.skip("amdclang++ is not on PATH")
     _check_door(
-        KernelLauncher.from_artifact(
-            compile_kernel_via_hipcc(_fill_kernel(), arch=arch)
-        ),
+        KernelLauncher.from_artifact(compile_kernel_via_hip(_fill_kernel(), arch=arch)),
         stream,
     )
 
 
+@pytest.mark.gpu
 def test_gpu_from_artifact_picks_a_kernel_of_a_module(stream):
     arch = current_device_arch()
     companion = IRBuilder("fill_companion")
@@ -438,6 +469,7 @@ def test_gpu_from_artifact_picks_a_kernel_of_a_module(stream):
     assert other.supports({"K": 4}).reasons[0].startswith("K = 4: needs K eq 3")
 
 
+@pytest.mark.gpu
 def test_gpu_bind_checks_once_when_it_packs(stream):
     arch = current_device_arch()
     launcher = KernelLauncher.from_artifact(compile_kernel(_fill_kernel(), arch=arch))
@@ -454,6 +486,7 @@ def test_gpu_bind_checks_once_when_it_packs(stream):
         )
 
 
+@pytest.mark.gpu
 def test_gpu_a_passed_block_must_equal_the_workgroup_size(stream):
     """make_kernel and PipelineLauncher pass their block on; each launch
     accepts one equal to the kernel's workgroup_size and refuses another."""
@@ -482,6 +515,29 @@ def test_gpu_a_passed_block_must_equal_the_workgroup_size(stream):
         )
 
 
+@pytest.mark.gpu
+def test_gpu_an_unset_block_is_refused_for_a_kernel_with_no_stated_size(stream):
+    """A call and a bind with ``block`` unset are refused before the GPU runs
+    anything; the block the kernel was built for launches it."""
+    arch = current_device_arch()
+    launcher = KernelLauncher.from_artifact(
+        compile_kernel(_sizeless_kernel(), arch=arch)
+    )
+    buf = _Buffer()
+    unset = LaunchConfig(grid=(1, 1, 1), stream=stream)
+    for door in (launcher, launcher.bind):
+        with pytest.raises(LaunchRefused) as caught:
+            door({"Y": buf.device}, config=unset)
+        assert str(caught.value) == SIZELESS_REFUSAL
+    np.testing.assert_array_equal(buf.read(), np.zeros(128, dtype=np.int32))
+    launcher(
+        {"Y": buf.device},
+        config=LaunchConfig(grid=(1, 1, 1), block=(64, 1, 1), stream=stream),
+    )
+    np.testing.assert_array_equal(buf.read(), _expected(0))
+
+
+@pytest.mark.gpu
 def test_gpu_first_supported_returns_the_first_launcher_that_accepts():
     arch = current_device_arch()
     aligned = KernelLauncher.from_artifact(compile_kernel(_fill_kernel(), arch=arch))
@@ -501,6 +557,7 @@ def test_gpu_first_supported_returns_the_first_launcher_that_accepts():
     assert "\n  fill_loose:\n    M = -1: needs M ge 0" in str(caught.value)
 
 
+@pytest.mark.gpu
 def test_gpu_a_launcher_built_from_bytes_checks_nothing(stream):
     """The raw constructor sees only code-object bytes, which carry no contract:
     it has none, cannot answer supports, and launches as it always did, as does

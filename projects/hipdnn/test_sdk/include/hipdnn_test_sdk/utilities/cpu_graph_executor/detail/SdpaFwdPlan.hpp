@@ -11,11 +11,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/SdpaRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -101,6 +102,8 @@ struct SdpaFwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> descaleVTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenQTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenKvTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenQTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenKvTensor;
     // Paged KV cache: page tables for K and/or V and the logical key extent (0 = not paged).
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableKTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableVTensor;
@@ -126,11 +129,29 @@ struct SdpaFwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> blockMaskTensor;
 };
 
-template <typename QDataType,
-          typename KDataType,
-          typename VDataType,
-          typename ODataType,
-          typename Mask = float>
+/// The fp8 format the softmax probabilities are stored in for a Q of this type; NONE for a type
+/// that is not fp8.
+inline utilities::SdpaFp8Format sdpaFp8Format(hipdnn_flatbuffers_sdk::data_objects::DataType qType)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(qType)
+    {
+    case DataType::FP8_E4M3:
+        return utilities::SdpaFp8Format::E4M3;
+    case DataType::FP8_E4M3_FNUZ:
+        return utilities::SdpaFp8Format::E4M3_FNUZ;
+    case DataType::FP8_E5M2:
+        return utilities::SdpaFp8Format::E5M2;
+    case DataType::FP8_E5M2_FNUZ:
+        return utilities::SdpaFp8Format::E5M2_FNUZ;
+    default:
+        return utilities::SdpaFp8Format::NONE;
+    }
+}
+
+// The Q/K/V/O data types are read at run time. SDPA computes in FLOAT: Q, K, V and the additive
+// mask are loaded into float copies (an operand already stored as FLOAT is used in place), the
+// reference runs on those, and O is stored back in its own type.
 class SdpaFwdPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -158,20 +179,17 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowQTensor
-            = createShallowTensor<QDataType>(_params.qTensor, variantPack.at(_params.qTensor.uid));
-        auto shallowKTensor
-            = createShallowTensor<KDataType>(_params.kTensor, variantPack.at(_params.kTensor.uid));
-        auto shallowVTensor
-            = createShallowTensor<VDataType>(_params.vTensor, variantPack.at(_params.vTensor.uid));
-        auto shallowOTensor
-            = createShallowTensor<ODataType>(_params.oTensor, variantPack.at(_params.oTensor.uid));
+        using FloatTensor = ComputeTypeTensor<float>;
+        auto q = FloatTensor::load(_params.qTensor, variantPack.at(_params.qTensor.uid));
+        auto k = FloatTensor::load(_params.kTensor, variantPack.at(_params.kTensor.uid));
+        auto v = FloatTensor::load(_params.vTensor, variantPack.at(_params.vTensor.uid));
+        auto o = FloatTensor::output(_params.oTensor, variantPack.at(_params.oTensor.uid));
 
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<Mask>> shallowAttnMaskTensor;
+        std::optional<FloatTensor> attnMask;
         if(_params.attnMaskTensor.has_value())
         {
-            shallowAttnMaskTensor = createShallowTensor<Mask>(
-                *_params.attnMaskTensor, variantPack.at(_params.attnMaskTensor->uid));
+            attnMask.emplace(FloatTensor::load(*_params.attnMaskTensor,
+                                               variantPack.at(_params.attnMaskTensor->uid)));
         }
 
         const auto bindStats = [&variantPack](const auto& stats) {
@@ -179,62 +197,67 @@ public:
                        ? createShallowTensor<float>(*stats, variantPack.at(stats->uid))
                        : std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>>{};
         };
-        auto shallowLseTensor = bindStats(_params.lseTensor);
-        auto shallowMaxTensor = bindStats(_params.maxTensor);
-        auto shallowSumExpTensor = bindStats(_params.sumExpTensor);
+        const auto shallowLseTensor = bindStats(_params.lseTensor);
+        const auto shallowMaxTensor = bindStats(_params.maxTensor);
+        const auto shallowSumExpTensor = bindStats(_params.sumExpTensor);
 
         // FP8 descale tensors (float32). Absent for non-fp8 graphs. A pass-by-value (baked or
         // runtime) descale is staged in a one-element tensor.
-        auto shallowDescaleQ
+        const auto shallowDescaleQ
             = bindOptionalHostFloatOperand(_params.descaleQTensor, variantPack, "SDPA descale");
-        auto shallowDescaleK
+        const auto shallowDescaleK
             = bindOptionalHostFloatOperand(_params.descaleKTensor, variantPack, "SDPA descale");
-        auto shallowDescaleV
+        const auto shallowDescaleV
             = bindOptionalHostFloatOperand(_params.descaleVTensor, variantPack, "SDPA descale");
 
-        // Padding lengths (INT32, one per batch). Applicability guarantees both or neither.
+        // Padding lengths (INT32, per-batch or cumulative). Applicability guarantees both sides
+        // when either is set.
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowSeqLenQ;
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowSeqLenKv;
-        if(_params.seqLenQTensor.has_value() && _params.seqLenKvTensor.has_value())
+        const auto& qLenAttr
+            = _params.cuSeqLenQTensor.has_value() ? _params.cuSeqLenQTensor : _params.seqLenQTensor;
+        const auto& kvLenAttr = _params.cuSeqLenKvTensor.has_value() ? _params.cuSeqLenKvTensor
+                                                                     : _params.seqLenKvTensor;
+        if(qLenAttr.has_value() && kvLenAttr.has_value())
         {
-            shallowSeqLenQ = createShallowTensor<int32_t>(
-                *_params.seqLenQTensor, variantPack.at(_params.seqLenQTensor->uid));
-            shallowSeqLenKv = createShallowTensor<int32_t>(
-                *_params.seqLenKvTensor, variantPack.at(_params.seqLenKvTensor->uid));
+            shallowSeqLenQ = createShallowTensor<int32_t>(*qLenAttr, variantPack.at(qLenAttr->uid));
+            shallowSeqLenKv
+                = createShallowTensor<int32_t>(*kvLenAttr, variantPack.at(kvLenAttr->uid));
         }
 
         // Paged KV cache: gather each paged container into a dense [B, H, maxSeqKv, D] tensor
         // through its page table, then run the dense padded reference on it.
-        std::optional<hipdnn_data_sdk::utilities::Tensor<KDataType>> denseK;
-        std::optional<hipdnn_data_sdk::utilities::Tensor<VDataType>> denseV;
+        std::optional<hipdnn_data_sdk::utilities::Tensor<float>> denseK;
+        std::optional<hipdnn_data_sdk::utilities::Tensor<float>> denseV;
         if(_params.pageTableKTensor.has_value())
         {
-            auto table = createShallowTensor<int32_t>(
+            const auto table = createShallowTensor<int32_t>(
                 *_params.pageTableKTensor, variantPack.at(_params.pageTableKTensor->uid));
-            denseK.emplace(utilities::CpuFpReferenceSdpa::gatherPagedKv(
-                *shallowKTensor, *table, *shallowSeqLenKv, _params.pagedMaxSeqKv));
+            denseK.emplace(utilities::CpuFpReferenceSdpa::gatherPagedKv<float>(
+                k.tensor(), *table, *shallowSeqLenKv, _params.pagedMaxSeqKv));
         }
         if(_params.pageTableVTensor.has_value())
         {
-            auto table = createShallowTensor<int32_t>(
+            const auto table = createShallowTensor<int32_t>(
                 *_params.pageTableVTensor, variantPack.at(_params.pageTableVTensor->uid));
-            denseV.emplace(utilities::CpuFpReferenceSdpa::gatherPagedKv(
-                *shallowVTensor, *table, *shallowSeqLenKv, _params.pagedMaxSeqKv));
+            denseV.emplace(utilities::CpuFpReferenceSdpa::gatherPagedKv<float>(
+                v.tensor(), *table, *shallowSeqLenKv, _params.pagedMaxSeqKv));
         }
-        const hipdnn_data_sdk::utilities::TensorBase<KDataType>& kForRef
+        const hipdnn_data_sdk::utilities::TensorBase<float>& kForRef
             = denseK.has_value()
-                  ? static_cast<const hipdnn_data_sdk::utilities::TensorBase<KDataType>&>(*denseK)
-                  : *shallowKTensor;
-        const hipdnn_data_sdk::utilities::TensorBase<VDataType>& vForRef
+                  ? static_cast<const hipdnn_data_sdk::utilities::TensorBase<float>&>(*denseK)
+                  : static_cast<const hipdnn_data_sdk::utilities::TensorBase<float>&>(k.tensor());
+        const hipdnn_data_sdk::utilities::TensorBase<float>& vForRef
             = denseV.has_value()
-                  ? static_cast<const hipdnn_data_sdk::utilities::TensorBase<VDataType>&>(*denseV)
-                  : *shallowVTensor;
+                  ? static_cast<const hipdnn_data_sdk::utilities::TensorBase<float>&>(*denseV)
+                  : static_cast<const hipdnn_data_sdk::utilities::TensorBase<float>&>(v.tensor());
 
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowSink;
+        // FLOAT or the Q dtype; the reference reads it as float.
+        std::optional<FloatTensor> sink;
         if(_params.sinkTensor.has_value())
         {
-            shallowSink = createShallowTensor<float>(*_params.sinkTensor,
-                                                     variantPack.at(_params.sinkTensor->uid));
+            sink.emplace(
+                FloatTensor::load(*_params.sinkTensor, variantPack.at(_params.sinkTensor->uid)));
         }
 
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowDropoutMask;
@@ -264,8 +287,8 @@ public:
             shallowBlockMask = createShallowTensor<uint8_t>(
                 *_params.blockMaskTensor, variantPack.at(_params.blockMaskTensor->uid));
         }
-        auto shallowAmaxS = bindStats(_params.amaxSTensor);
-        auto shallowAmaxO = bindStats(_params.amaxOTensor);
+        const auto shallowAmaxS = bindStats(_params.amaxSTensor);
+        const auto shallowAmaxO = bindStats(_params.amaxOTensor);
 
         // Runtime attention scale: resolve the folded scale operand (runtime tensor
         // or baked attn_scale_value) to a scalar; nullopt => 1.0, no scaling (cuDNN's default).
@@ -276,82 +299,77 @@ public:
                 = readHostFloatOperand(_params.scaleTensor.value(), variantPack, "SDPA scale");
         }
 
-        utilities::CpuFpReferenceSdpa::
-            forward<QDataType, KDataType, VDataType, ODataType, float, Mask>(
-                *shallowQTensor,
-                kForRef,
-                vForRef,
-                *shallowOTensor,
-                utilities::SdpaFwdOptions<Mask>{}
-                    .setScale(effectiveScale)
-                    .setMask(rawPointer(shallowAttnMaskTensor))
-                    .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
-                    .setSeqLens(rawPointer(shallowSeqLenQ), rawPointer(shallowSeqLenKv))
-                    .setSink(rawPointer(shallowSink))
-                    .setDropout(rawPointer(shallowDropoutMask), dropoutScale)
-                    .setAlibi(_params.alibi)
-                    .setBlockMask(rawPointer(shallowBlockMask))
-                    .setLse(rawPointer(shallowLseTensor))
-                    .setRowStats(rawPointer(shallowMaxTensor), rawPointer(shallowSumExpTensor))
-                    .setDescales(rawPointer(shallowDescaleQ),
-                                 rawPointer(shallowDescaleK),
-                                 rawPointer(shallowDescaleV))
-                    .setSoftmaxScales(scalar(_params.scaleSTensor, "SDPA scale_s"),
-                                      scalar(_params.descaleSTensor, "SDPA descale_s"))
-                    .setOutputScale(scalar(_params.scaleOTensor, "SDPA scale_o"))
-                    .setAmax(rawPointer(shallowAmaxS), rawPointer(shallowAmaxO)));
+        auto options
+            = utilities::SdpaFwdOptions<float>{}
+                  .setScale(effectiveScale)
+                  .setMask(attnMask.has_value() ? &attnMask->tensor() : nullptr)
+                  .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
+                  .setSeqLens(rawPointer(shallowSeqLenQ),
+                              rawPointer(shallowSeqLenKv),
+                              _params.cuSeqLenQTensor.has_value(),
+                              _params.cuSeqLenKvTensor.has_value())
+                  .setSink(sink.has_value() ? &sink->tensor() : nullptr)
+                  .setDropout(rawPointer(shallowDropoutMask), dropoutScale)
+                  .setAlibi(_params.alibi)
+                  .setBlockMask(rawPointer(shallowBlockMask))
+                  .setLse(rawPointer(shallowLseTensor))
+                  .setRowStats(rawPointer(shallowMaxTensor), rawPointer(shallowSumExpTensor))
+                  .setDescales(rawPointer(shallowDescaleQ),
+                               rawPointer(shallowDescaleK),
+                               rawPointer(shallowDescaleV))
+                  .setSoftmaxScales(scalar(_params.scaleSTensor, "SDPA scale_s"),
+                                    scalar(_params.descaleSTensor, "SDPA descale_s"))
+                  .setOutputScale(scalar(_params.scaleOTensor, "SDPA scale_o"))
+                  .setAmax(rawPointer(shallowAmaxS), rawPointer(shallowAmaxO));
+        // cuDNN sdpa_fp8 stores P in Q's fp8 format. The reference reads Q as float, so the
+        // format comes from the graph's Q type.
+        if(_params.scaleSTensor.has_value() || _params.descaleSTensor.has_value())
+        {
+            options.pFormat = sdpaFp8Format(_params.qTensor.data_type);
+        }
+
+        utilities::CpuFpReferenceSdpa::forward<float, float, float, float, float, float>(
+            q.tensor(), kForRef, vForRef, o.tensor(), options);
+
+        o.store(_params.oTensor, variantPack.at(_params.oTensor.uid));
     }
 
 private:
     SdpaFwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType QDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType KDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType VDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ODataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MaskDataTypeEnum
-          = hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET>
+// Applicability is the shared data-type rule (reference_rules::acceptsSdpaFwd) plus the shared
+// structural gate (isSupportedSdpaFwdNode), which GpuSdpaFwdPlanBuilder also uses.
 class SdpaFwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using QDataType = utilities::DataTypeToNative<QDataTypeEnum>;
-    using KDataType = utilities::DataTypeToNative<KDataTypeEnum>;
-    using VDataType = utilities::DataTypeToNative<VDataTypeEnum>;
-    using ODataType = utilities::DataTypeToNative<ODataTypeEnum>;
-    using MaskType = utilities::MaskDataTypeToNative<MaskDataTypeEnum>;
-    // fp8 inputs need the Q/K/V descales and allow the sdpa_fp8 scaling (isSupportedSdpaFwdNode).
-    static constexpr bool IS_FP8_INPUT
-        = QDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3
-          || QDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3_FNUZ
-          || QDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2
-          || QDataTypeEnum == hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2_FNUZ;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        // The dense gate is shared with the GPU reference (isSupportedSdpaFwdNode). The CPU gathers
-        // paged K/V before dequantizing, so a paged side may take a per-batch descale.
         const auto* nodeAttributes = node.attributes_as_SdpaAttributes();
         if(nodeAttributes == nullptr
-           || !isSupportedSdpaFwdNode(*nodeAttributes,
-                                      tensorMap,
-                                      MaskDataTypeEnum,
-                                      IS_FP8_INPUT,
-                                      /*requireScalarPagedDescale=*/false))
+           || !utilities::reference_rules::sdpaFwdTensorsPresent(*nodeAttributes, tensorMap))
         {
             return false;
         }
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->q_tensor_uid(), QDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->k_tensor_uid(), KDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->v_tensor_uid(), VDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->o_tensor_uid(), ODataTypeEnum);
+        const auto types = utilities::reference_rules::sdpaFwdDataTypes(node, tensorMap);
+        if(!utilities::reference_rules::acceptsSdpaFwd(types))
+        {
+            return false;
+        }
 
-        return true;
+        // fp8 inputs need the Q/K/V descales and allow the sdpa_fp8 scaling; other inputs allow
+        // neither. The CPU gathers paged K/V before dequantizing, so a paged side may take a
+        // per-batch descale.
+        return isSupportedSdpaFwdNode(*nodeAttributes,
+                                      tensorMap,
+                                      types.mask,
+                                      utilities::reference_rules::isFp8StorageType(types.q),
+                                      /*requireScalarPagedDescale=*/false);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>
@@ -428,6 +446,16 @@ public:
                                  ? tensorMap.at(nodeAttributes->sink_token_tensor_uid().value())
                                  : nullptr);
         params.alibi = nodeAttributes->alibi_mask();
+        if(nodeAttributes->cu_seq_len_q_tensor_uid().has_value())
+        {
+            params.cuSeqLenQTensor = unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_q_tensor_uid().value()));
+        }
+        if(nodeAttributes->cu_seq_len_kv_tensor_uid().has_value())
+        {
+            params.cuSeqLenKvTensor = unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_kv_tensor_uid().value()));
+        }
         for(auto [uid, bound] :
             {std::pair{nodeAttributes->scale_s_tensor_uid(), &params.scaleSTensor},
              std::pair{nodeAttributes->descale_s_tensor_uid(), &params.descaleSTensor},
@@ -466,8 +494,7 @@ public:
             params.philoxDropoutScale
                 = 1.0F / (1.0F - nodeAttributes->dropout_probability().value());
         }
-        return std::make_unique<SdpaFwdPlan<QDataType, KDataType, VDataType, ODataType, MaskType>>(
-            std::move(params));
+        return std::make_unique<SdpaFwdPlan>(std::move(params));
     }
 };
 

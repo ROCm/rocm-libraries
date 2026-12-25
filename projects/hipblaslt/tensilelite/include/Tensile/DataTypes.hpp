@@ -26,16 +26,21 @@
 
 #pragma once
 
+#include <array>
 #include <complex>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <variant>
 
 #include <Tensile/Comparison.hpp>
 #include <Tensile/DataTypes_BFloat16.hpp>
+#include <Tensile/EnumStrings.hpp>
 #include <rocisa/include/enum.hpp>
 // Using hip header for both NANOO and OCP data types
 #include <tensilelitehost/export.h>
@@ -53,6 +58,7 @@
 #include <Tensile/DataTypes_BFloat6.hpp>
 #include <Tensile/DataTypes_Float4.hpp>
 #include <Tensile/DataTypes_Int4.hpp>
+#include <Tensile/DataTypes_ComplexLowPrecision.hpp>
 #include <Tensile/DataTypes_E8.hpp>
 #include <Tensile/DataTypes_E5M3.hpp>
 
@@ -103,6 +109,7 @@ namespace TensileLite
     private:
         static void registerAllTypeInfo();
         static void registerAllTypeInfoOnce();
+        static void registerThinOcpFpTypesWhenNoExtOcp();
 
         template <typename T>
         static void registerTypeInfo();
@@ -223,6 +230,16 @@ namespace TensileLite
     template <>
     struct TypeInfo<BFloat16>
         : public BaseTypeInfo<BFloat16, rocisa::DataType::BFloat16, 1, false, false>
+    {
+    };
+    template <>
+    struct TypeInfo<ComplexHalf>
+        : public BaseTypeInfo<ComplexHalf, rocisa::DataType::ComplexHalf, 1, true, false>
+    {
+    };
+    template <>
+    struct TypeInfo<ComplexBFloat16>
+        : public BaseTypeInfo<ComplexBFloat16, rocisa::DataType::ComplexBFloat16, 1, true, false>
     {
     };
 
@@ -363,7 +380,11 @@ namespace TensileLite
 #endif // !_WIN32
                                          E8>;
 
-    // Convert variants to type T
+    // Convert variants to type T.
+    //
+    // Each overload dispatches on the alternative the variant actually holds. The
+    // variant's index does not follow the rocisa::DataType numbering (the two diverge from
+    // int64_t onwards), so the index must never be compared with a rocisa::DataType value.
     template <typename T>
     typename std::enable_if<
         std::is_same<float, T>::value || std::is_same<double, T>::value
@@ -374,31 +395,20 @@ namespace TensileLite
         T>::type
         constVariantCast(const ConstantVariant& val)
     {
-        switch(val.index())
-        {
-        case static_cast<int>(rocisa::DataType::Float):
-            return static_cast<T>(*std::get_if<float>(&val));
-        case static_cast<int>(rocisa::DataType::Double):
-            return static_cast<T>(*std::get_if<double>(&val));
-        case static_cast<int>(rocisa::DataType::Half):
-            return static_cast<T>(*std::get_if<Half>(&val));
-        case static_cast<int>(rocisa::DataType::Int32):
-            return static_cast<T>(*std::get_if<int32_t>(&val));
-        case static_cast<int>(rocisa::DataType::BFloat16):
-            return static_cast<T>(*std::get_if<BFloat16>(&val));
-        case static_cast<int>(rocisa::DataType::Int8):
-            return static_cast<T>(*std::get_if<int8_t>(&val));
-        case static_cast<int>(rocisa::DataType::Float8):
-            return static_cast<T>(*std::get_if<Float8>(&val));
-        case static_cast<int>(rocisa::DataType::BFloat8):
-            return static_cast<T>(*std::get_if<BFloat8>(&val));
-        case static_cast<int>(rocisa::DataType::Float8_fnuz):
-            return static_cast<T>(*std::get_if<Float8_fnuz>(&val));
-        case static_cast<int>(rocisa::DataType::BFloat8_fnuz):
-            return static_cast<T>(*std::get_if<BFloat8_fnuz>(&val));
-        default:
-            throw std::runtime_error("Unsupported variant cast type.");
-        }
+        return std::visit(
+            [](auto const& v) -> T {
+                using V = std::decay_t<decltype(v)>;
+                if constexpr(std::is_same_v<V, float> || std::is_same_v<V, double>
+                             || std::is_same_v<V, Half> || std::is_same_v<V, int32_t>
+                             || std::is_same_v<V, BFloat16> || std::is_same_v<V, int8_t>
+                             || std::is_same_v<V, Float8> || std::is_same_v<V, BFloat8>
+                             || std::is_same_v<V, Float8_fnuz>
+                             || std::is_same_v<V, BFloat8_fnuz>)
+                    return static_cast<T>(v);
+                else
+                    throw std::runtime_error("Unsupported variant cast type.");
+            },
+            val);
     }
 
     template <typename T>
@@ -407,71 +417,35 @@ namespace TensileLite
                             T>::type
         constVariantCast(const ConstantVariant& val)
     {
-        switch(val.index())
-        {
-        case static_cast<int>(rocisa::DataType::Float):
-            return static_cast<T>(*std::get_if<float>(&val));
-        case static_cast<int>(rocisa::DataType::Double):
-            return static_cast<T>(*std::get_if<double>(&val));
-        case static_cast<int>(rocisa::DataType::ComplexFloat):
-            return static_cast<T>(*std::get_if<std::complex<float>>(&val));
-        case static_cast<int>(rocisa::DataType::ComplexDouble):
-            return static_cast<T>(*std::get_if<std::complex<double>>(&val));
-        default:
-            throw std::runtime_error("Unsupported variant cast type.");
-        }
+        return std::visit(
+            [](auto const& v) -> T {
+                using V = std::decay_t<decltype(v)>;
+                if constexpr(std::is_same_v<V, float> || std::is_same_v<V, double>
+                             || std::is_same_v<V, std::complex<float>>
+                             || std::is_same_v<V, std::complex<double>>)
+                    return static_cast<T>(v);
+                else
+                    throw std::runtime_error("Unsupported variant cast type.");
+            },
+            val);
     }
 
+    // The packed types convert only from themselves.
     template <typename T>
-    typename std::enable_if<std::is_same<Int8x4, T>::value, T>::type
-        constVariantCast(const ConstantVariant& val)
-    {
-        return static_cast<T>(*std::get_if<Int8x4>(&val));
-    }
-
+    typename std::enable_if<std::is_same<Int8x4, T>::value
 #ifndef _WIN32
-    // Convert variants to type T
-    template <typename T>
-    typename std::enable_if<std::is_same<Float6x32, T>::value, T>::type
-        constVariantCast(const ConstantVariant& val)
-    {
-        switch(val.index())
-        {
-        case static_cast<int>(rocisa::DataType::Float6):
-            return static_cast<T>(*std::get_if<Float6x32>(&val));
-        default:
-            throw std::runtime_error("Unsupported variant cast type.");
-        }
-    }
-
-    // Convert variants to type T
-    template <typename T>
-    typename std::enable_if<std::is_same<BFloat6x32, T>::value, T>::type
-        constVariantCast(const ConstantVariant& val)
-    {
-        switch(val.index())
-        {
-        case static_cast<int>(rocisa::DataType::BFloat6):
-            return static_cast<T>(*std::get_if<BFloat6x32>(&val));
-        default:
-            throw std::runtime_error("Unsupported variant cast type.");
-        }
-    }
-
-    // Convert variants to type T
-    template <typename T>
-    typename std::enable_if<std::is_same<Float4x2, T>::value, T>::type
-        constVariantCast(const ConstantVariant& val)
-    {
-        switch(val.index())
-        {
-        case static_cast<int>(rocisa::DataType::Float4):
-            return static_cast<T>(*std::get_if<Float4x2>(&val));
-        default:
-            throw std::runtime_error("Unsupported variant cast type.");
-        }
-    }
+                                || std::is_same<Float6x32, T>::value
+                                || std::is_same<BFloat6x32, T>::value
+                                || std::is_same<Float4x2, T>::value
 #endif // !_WIN32
+                            ,
+                            T>::type
+        constVariantCast(const ConstantVariant& val)
+    {
+        if(auto const* held = std::get_if<T>(&val))
+            return *held;
+        throw std::runtime_error("Unsupported variant cast type.");
+    }
 
     TENSILELITEHOST_EXPORT std::string ToString(ConstantVariant d);
     TENSILELITEHOST_EXPORT bool        CompareValue(const ConstantVariant& d, double value);
@@ -503,10 +477,36 @@ namespace TensileLite
         CustomArgType_Count,
     };
 
-    TENSILELITEHOST_EXPORT std::string toString(CustomArgType arg);
-    TENSILELITEHOST_EXPORT CustomArgType fromStringCustomArgType(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomArgType& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomArgType& t);
+    template <>
+    struct EnumStringTraits<CustomArgType>
+    {
+        static constexpr std::string_view typeName = "CustomArgType";
+        static constexpr auto entries = std::to_array<EnumStringEntry<CustomArgType>>(
+            {
+                {CustomArgType::int8, "int8"},
+                {CustomArgType::uint8, "uint8"},
+                {CustomArgType::int16, "int16"},
+                {CustomArgType::uint16, "uint16"},
+                {CustomArgType::int32, "int32"},
+                {CustomArgType::uint32, "uint32"},
+                {CustomArgType::int64, "int64"},
+                {CustomArgType::uint64, "uint64"},
+                {CustomArgType::float4, "float4"},
+                {CustomArgType::float6, "float6"},
+                {CustomArgType::float8, "float8"},
+                {CustomArgType::bfloat8, "bfloat8"},
+                {CustomArgType::float16, "float16"},
+                {CustomArgType::bfloat16, "bfloat16"},
+                {CustomArgType::float32, "float32"},
+                {CustomArgType::tfloat32, "tfloat32"},
+                {CustomArgType::float64, "float64"},
+                {CustomArgType::boolean, "boolean"},
+                {CustomArgType::address, "address"},
+            });
+    };
+
+    static_assert(EnumStrings<CustomArgType>::size()
+                  == static_cast<std::size_t>(CustomArgType_Count));
 
     /**
  * @}

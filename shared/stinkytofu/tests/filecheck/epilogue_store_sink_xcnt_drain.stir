@@ -1,0 +1,99 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --EpilogueStoreSinkPass --InsertVgprMsbPass --CFGBuilderPass --Gfx1250XnackHazardPass --print-output
+#
+# End to end: the store sink, then the passes that decide the XCNT drains.
+# Bias/ScaleAlphaVec epilogue shape: each element scales by a bank-1 VGPR
+# (v300+), converts in bank 0, and stores. In this order InsertVgprMsb puts an
+# s_set_vgpr_msb right behind the first store, and Gfx1250XnackHazardPass
+# drains XCNT before it. The sink moves that store in front of the next one, so
+# the run needs no drain.
+
+# CHECK-LABEL: @bias_sav_interleaved_store_run
+# CHECK-NOT: s_wait_xcnt
+# CHECK: v27 = "st.v_add_f32"
+# CHECK-NEXT: "st.buffer_store_b32"(v26,
+# CHECK-NEXT: "st.buffer_store_b32"(v27,
+# CHECK-NEXT: s_add_u32
+# CHECK-NOT: s_wait_xcnt
+# CHECK: }
+
+st.func @bias_sav_interleaved_store_run() {
+^entry:
+  v20 = "st.v_add_f32"(v300, v21) { issueCycles = 1, latencyCycles = 5 }
+  v26 = "st.v_add_f32"(v20, v21) { issueCycles = 1, latencyCycles = 5 }
+  "st.buffer_store_b32"(v26, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v22 = "st.v_add_f32"(v301, v23) { issueCycles = 1, latencyCycles = 5 }
+  v27 = "st.v_add_f32"(v22, v23) { issueCycles = 1, latencyCycles = 5 }
+  "st.buffer_store_b32"(v27, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# A store whose data the next VALU overwrites cannot sink, so its drain stays:
+# the sink only moves code, it never drops a drain the hazard rule needs.
+# CHECK-LABEL: @blocked_store_keeps_drain
+# CHECK: "st.buffer_store_b32"(v20,
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_set_vgpr_msb
+# CHECK-NEXT: v20 = "st.v_add_f32"
+
+st.func @blocked_store_keeps_drain() {
+^entry:
+  "st.buffer_store_b32"(v20, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v20 = "st.v_add_f32"(v300, v21) { issueCycles = 1, latencyCycles = 5 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
+}
+
+# Served only under the unused-slots-don't-care policy: the store's word is
+# src0=1 (v310), dst=0, and the next v_mov uses only dst=0. The store lands in
+# front of it, past v20, and no setter or drain follows it.
+# CHECK-LABEL: @policy_subset
+# CHECK-NOT: s_wait_xcnt
+# CHECK: v20 = "st.v_mov_b32"
+# CHECK-NEXT: buffer_store_b32
+# CHECK-NEXT: v12 = "st.v_mov_b32"
+# CHECK-NOT: s_wait_xcnt
+# CHECK: }
+
+st.func @policy_subset() {
+^entry:
+  "st.buffer_store_b32"(v12, v310, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v20 = "st.v_mov_b32"(s5) { issueCycles = 1, latencyCycles = 5 }
+  v12 = "st.v_mov_b32"(s6) { issueCycles = 1, latencyCycles = 5 }
+}
+
+# v23's add uses src1=0, a slot the store does not set, so landing in front of
+# it is not trusted. No clean landing exists, the store stays first, and its
+# drain stays.
+# CHECK-LABEL: @mask_needed
+# CHECK: "st.buffer_store_b32"(v12,
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_set_vgpr_msb
+# CHECK-NEXT: v300 = "st.v_add_f32"
+
+st.func @mask_needed() {
+^entry:
+  "st.buffer_store_b32"(v12, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v300 = "st.v_add_f32"(v301, v302) { issueCycles = 1, latencyCycles = 5 }
+  v23 = "st.v_add_f32"(v24, v25) { issueCycles = 1, latencyCycles = 5 }
+  v12 = "st.v_add_f32"(v303, v304) { issueCycles = 1, latencyCycles = 5 }
+}
+
+# Grouping must not pull a store in front of a VALU that needs another bank.
+# The first store cannot move (v20 overwrites its data). Pulling the second
+# store (data in bank 1) up behind it would put it in front of the v_mov, which
+# needs dst bank 0: a setter and a drain. Left in place, nothing drains.
+# CHECK-LABEL: @group_keeps_clean_spot
+# CHECK-NOT: s_wait_xcnt
+# CHECK: "st.buffer_store_b32"(v20,
+# CHECK-NEXT: v20 = "st.v_mov_b32"
+# CHECK: "st.buffer_store_b32"(v312,
+# CHECK-NEXT: s_add_u32
+# CHECK-NOT: s_wait_xcnt
+# CHECK: }
+
+st.func @group_keeps_clean_spot() {
+^entry:
+  "st.buffer_store_b32"(v20, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  v20 = "st.v_mov_b32"(s5) { issueCycles = 1, latencyCycles = 5 }
+  "st.buffer_store_b32"(v312, v10, s[60:63], s46) { issueCycles = 1, latencyCycles = 1 }
+  s70 = "st.s_add_u32"(s71, s72) { issueCycles = 1, latencyCycles = 1 }
+}

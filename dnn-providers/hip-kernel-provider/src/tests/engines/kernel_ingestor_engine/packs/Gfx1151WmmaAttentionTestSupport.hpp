@@ -35,6 +35,8 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionCatalog.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 /**
@@ -62,8 +64,8 @@ using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using hipdnn_plugin_sdk::ingestor::MatchContext;
 
 /// The engine names that head each engine's decline lines.
-inline constexpr std::string_view PREFILL_ENGINE = "hipkernel:Gfx1151WmmaAttention";
-inline constexpr std::string_view DECODE_ENGINE = "hipkernel:Gfx1151WmmaAttentionDecode";
+inline constexpr std::string_view PREFILL_ENGINE = GFX1151_WMMA_ATTENTION_ENGINE_NAME;
+inline constexpr std::string_view DECODE_ENGINE = GFX1151_WMMA_ATTENTION_DECODE_ENGINE_NAME;
 
 /// The native symbols one engine registers (hipkernel:Gfx1151WmmaAttention is the
 /// prefill, hipkernel:Gfx1151WmmaAttentionDecode the decode); the SDPA graph matchers
@@ -334,9 +336,8 @@ inline KernelDefinition kpackDescriptor(const KernelSpec& spec,
     kernel.source.tocKey = "toc#0";
     kernel.source.symbol = isDecode(spec) ? "wmma_fmha_decode" : "wmma_fmha_fwd_v2";
     kernel.source.signature = recorded;
-    const auto tree = std::filesystem::temp_directory_path().string();
-    kernel.originDirectory = tree;
-    kernel.treeRoot = tree;
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     return kernel;
 }
 

@@ -11,10 +11,16 @@ example_provider_setup_version(example_provider)
 
 project(hipdnn-example-provider VERSION ${EXAMPLE_PROVIDER_VERSION} LANGUAGES CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE
+    CACHE BOOL "Add paths to linker search and installed rpath"
+)
 
 # Sanitizer support for Address Sanitizer when enabled in the enviornment.
 option(BUILD_ADDRESS_SANITIZER "Build with Address Sanitizer enabled" OFF)

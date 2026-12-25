@@ -64,6 +64,17 @@ void expect_count(const std::string& ir, const char* needle, size_t want, int li
     }
 }
 
+/* The IR text without its target datalayout line, for comparing two lanes
+ * whose declarations agree but whose datalayouts do not. */
+std::string without_datalayout(const std::string& ir)
+{
+    const size_t start = ir.find("target datalayout = ");
+    if(start == std::string::npos)
+        return ir;
+    const size_t end = ir.find('\n', start);
+    return ir.substr(0, start) + (end == std::string::npos ? "" : ir.substr(end + 1));
+}
+
 #define EXPECT_IR(ir, needle) expect_contains((ir), (needle), __LINE__)
 #define EXPECT_IR_COUNT(ir, needle, n) expect_count((ir), (needle), (n), __LINE__)
 #define EXPECT_NO_IR(ir, needle)                   \
@@ -73,12 +84,14 @@ void expect_count(const std::string& ir, const char* needle, size_t want, int li
             fail("unexpected: " needle, __LINE__); \
     } while(0)
 
-/* Build a single-intrinsic kernel and return its lowered LLVM IR text. */
+/* Build a single-intrinsic kernel and return its lowered LLVM IR text. The
+ * default flavor is explicit: a host test must not need an installed COMGR to
+ * choose one. */
 template <typename BuildFn>
 std::string lower_one(const char* name,
                       BuildFn build,
                       const char* arch = "gfx950",
-                      rocke_llvm_flavor_t flavor = ROCKE_LLVM_FLAVOR_AUTO)
+                      rocke_llvm_flavor_t flavor = ROCKE_LLVM_FLAVOR_LLVM20)
 {
     rocke_ir_builder_t b;
     if(rocke_ir_builder_init(&b, name) != ROCKE_OK)
@@ -237,8 +250,11 @@ void case_scaled_mfma_shared_profile()
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM23);
     const std::string ir24
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM24);
-    if(ir24 != ir23)
-        fail("LLVM24 scaled-MFMA output differs from its shared LLVM23 profile", __LINE__);
+    /* The two lanes share the target-op declarations; only their datalayout
+     * lines differ (LLVM 24 no longer sizes address space 12). */
+    if(without_datalayout(ir24) != without_datalayout(ir23))
+        fail("LLVM24 scaled-MFMA output differs from LLVM23's outside the datalayout line",
+             __LINE__);
     EXPECT_IR(ir24,
               "declare <4 x float> "
               "@llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4.v8i32.v8i32("
@@ -327,7 +343,7 @@ void case_quad_perm_hip()
     const std::string hip = lower_one_hip("qperm_hip", [](rocke_ir_builder_t* b) {
         rocke_b_quad_perm(b, rocke_b_const_i32(b, 1), 1, 0, 3, 2);
     });
-    EXPECT_IR(hip, "__builtin_amdgcn_update_dpp(c1, c1, 177, 15, 15, 1)");
+    EXPECT_IR(hip, "__builtin_amdgcn_update_dpp(c_1, c_1, 177, 15, 15, 1)");
 }
 
 void expect_quad_perm_rejected(const char* name, bool use_f32, int p0, int p1, int p2, int p3)
@@ -450,7 +466,7 @@ void expect_quad_perm_ctrl_rejected(int64_t ctrl)
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
         if(st != ROCKE_ERR_VALUE)
             fail("quad_perm LLVM lowering must reject out-of-range ctrl", __LINE__);
         std::free(ll);
@@ -532,12 +548,12 @@ void case_dpp_xor_hip()
         "dppx_hip_gfx9",
         [](rocke_ir_builder_t* b) { rocke_b_warp_shuffle_xor_dpp(b, rocke_b_const_i32(b, 1), 7); },
         "gfx942");
-    EXPECT_IR(gfx9, "__builtin_amdgcn_update_dpp(c1, c1, 321, 15, 15, 1)");
+    EXPECT_IR(gfx9, "__builtin_amdgcn_update_dpp(c_1, c_1, 321, 15, 15, 1)");
     const std::string rdna = lower_one_hip(
         "dppx_hip_rdna",
         [](rocke_ir_builder_t* b) { rocke_b_warp_shuffle_xor_dpp(b, rocke_b_const_i32(b, 1), 7); },
         "gfx1201");
-    EXPECT_IR(rdna, "__builtin_amdgcn_update_dpp(c1, c1, 359, 15, 15, 1)");
+    EXPECT_IR(rdna, "__builtin_amdgcn_update_dpp(c_1, c_1, 359, 15, 15, 1)");
 }
 
 /* f32 goes through i32: bitcast, one dpp_xor, bitcast back. */
@@ -591,7 +607,7 @@ void expect_dpp_xor_status(const char* arch, int mask, rocke_status_t want, int 
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, arch, &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, arch, &ll, err, sizeof(err));
         if(st != want)
         {
             snprintf(msg,
@@ -770,7 +786,7 @@ void expect_dpp_raw_rejected(rocke_opcode_t opcode,
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
         if(st != want)
         {
             snprintf(msg, sizeof(msg), "LLVM lowering: status %d, want %d", (int)st, (int)want);
@@ -824,8 +840,12 @@ void case_dpp_ops_reject_untyped_raw_op()
         char* ll = nullptr;
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
-        if(rocke_lower_kernel_to_llvm_ex(
-               rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err))
+        if(rocke_lower_kernel_to_llvm_ex(rocke_ir_builder_kernel(&b),
+                                         ROCKE_LLVM_FLAVOR_LLVM20,
+                                         "gfx950",
+                                         &ll,
+                                         err,
+                                         sizeof(err))
            != ROCKE_OK)
             fail(err, __LINE__);
         std::free(ll);
@@ -1151,7 +1171,7 @@ void expect_flag_attr_rejected(rocke_opcode_t kind, const char* key, const char*
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
     const rocke_status_t lst = rocke_lower_kernel_to_llvm_ex(
-        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
     if(lst != ROCKE_ERR_VALUE)
         fail("LLVM lowering must reject a missing/unknown flag/fence scope or ordering", __LINE__);
     char want[160];
@@ -1306,7 +1326,7 @@ void case_flag_ops_verify_and_llvm_arity()
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
     const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
     if(st != ROCKE_ERR_VALUE || !strstr(err, "memref.global_flag_store expects three operands"))
         fail("LLVM lowering must reject a two-operand flag store", __LINE__);
     std::free(ll);

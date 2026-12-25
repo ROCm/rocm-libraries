@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <new>
@@ -112,6 +113,23 @@ namespace
         unsigned                                    imagesIntactAtUnload = 0;
         hipError_t                                  failNextDataLoad     = hipSuccess;
         hipError_t                                  lastError            = hipSuccess;
+        // When 0 or more, the number of path loads to let through before one
+        // fails with hipErrorOutOfMemory. -1 lets every path load through.
+        int pathLoadsBeforeFailure = -1;
+        // Error the next path load returns instead of loading, like failNextDataLoad.
+        hipError_t failNextPathLoad = hipSuccess;
+        // Runs once, inside the path load numbered `hookAtPathLoad` (1-based), before
+        // it loads. Stands in for another thread acting while the adapter loads a
+        // module without holding its lock.
+        unsigned              hookAtPathLoad = 0;
+        std::function<void()> pathLoadHook;
+        // The file name each module was loaded from by path.
+        std::map<hipModule_t, std::string> fileOf;
+        // Kernels that only the named file holds. A lookup of one in a module
+        // loaded from another file fails with hipErrorNotFound and sets the
+        // last error, as HIP does. Every module holds every other kernel.
+        std::map<std::string, std::string> kernelFile;
+        unsigned                           failedLookups = 0;
     };
 
     FakeModules* fake = nullptr;
@@ -145,13 +163,26 @@ namespace
     {
         NoInjectedFailure noFailure;
         ++fake->pathLoads;
+        if(fake->pathLoads == fake->hookAtPathLoad && fake->pathLoadHook)
+            std::exchange(fake->pathLoadHook, nullptr)();
+        if(fake->pathLoadsBeforeFailure >= 0 && fake->pathLoadsBeforeFailure-- == 0)
+        {
+            fake->lastError = hipErrorOutOfMemory;
+            return hipErrorOutOfMemory;
+        }
+        if(fake->failNextPathLoad != hipSuccess)
+        {
+            fake->lastError = std::exchange(fake->failNextPathLoad, hipSuccess);
+            return fake->lastError;
+        }
         std::ifstream file(path, std::ios::binary);
         if(!file)
         {
             fake->lastError = hipErrorFileNotFound;
             return hipErrorFileNotFound;
         }
-        *module = newModule();
+        *module               = newModule();
+        fake->fileOf[*module] = fs::path(path).filename().string();
         return hipSuccess;
     }
 
@@ -190,6 +221,27 @@ namespace
     {
         NoInjectedFailure noFailure;
         return std::exchange(fake->lastError, hipSuccess);
+    }
+
+    // Every module holds every kernel not in kernelFile; the function handle is
+    // the module's.
+    hipError_t fakeGetFunction(hipFunction_t* function, hipModule_t module, const char* name)
+    {
+        NoInjectedFailure noFailure;
+        EXPECT_EQ(fake->live.count(module), 1u) << "a kernel was looked up in an unloaded module";
+        auto only = fake->kernelFile.find(name);
+        if(only != fake->kernelFile.end())
+        {
+            auto file = fake->fileOf.find(module);
+            if(file == fake->fileOf.end() || file->second != only->second)
+            {
+                ++fake->failedLookups;
+                fake->lastError = hipErrorNotFound;
+                return hipErrorNotFound;
+            }
+        }
+        *function = reinterpret_cast<hipFunction_t>(module);
+        return hipSuccess;
     }
 
     class SolutionAdapterModuleLoad : public ::testing::Test
@@ -243,6 +295,7 @@ namespace
             SolutionAdapter::ModuleApi api{fakeLoad, fakeUnload, fakeGetLastError, fakeLoadData};
             if(redirected)
                 api.resolvePath = redirect;
+            api.getFunction = fakeGetFunction;
             return api;
         }
 
@@ -251,8 +304,12 @@ namespace
         // failure. `prepare` runs first with every allocation let through.
         // After each run, every module the fake HIP loaded from memory must
         // have been unloaded, with its image still intact at that point.
+        // `reuse`, if given, runs on the same adapter after each attempt, with
+        // every allocation let through, as a caller that goes on using the adapter.
         template <typename Prepare, typename Load>
-        void sweepAllocationFailures(Prepare prepare, Load load)
+        void sweepAllocationFailures(Prepare                                prepare,
+                                     Load                                   load,
+                                     std::function<void(SolutionAdapter&)> reuse = nullptr)
         {
 #ifdef TENSILELITE_SANITIZED_ALLOCATOR
             GTEST_SKIP() << "the sanitizer replaces operator new";
@@ -274,6 +331,8 @@ namespace
                     {
                     }
                     failed = allocationsBeforeFailure.exchange(-1) == -1;
+                    if(reuse)
+                        reuse(adapter);
                 }
                 fake = &modules;
 
@@ -401,6 +460,231 @@ TEST_F(SolutionAdapterModuleLoad, AllocationFailureWhileRecordingARotationCopy)
             [&](SolutionAdapter& adapter) {
                 adapter.loadCodeObjectFileExtraCopies(path("library.co"), 1);
             });
+    }
+}
+
+// Automatic code object rotation (setCodeObjectRotation): every code object file
+// loaded afterwards is loaded again once per extra copy.
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationRejectsANegativeCountAndALateCall)
+{
+    auto const file = writeCodeObject("library.co");
+    SolutionAdapter adapter(api(false));
+
+    EXPECT_EQ(adapter.setCodeObjectRotation(-1), hipErrorInvalidValue);
+    EXPECT_EQ(adapter.codeObjectRotation(), 0);
+
+    ASSERT_EQ(adapter.loadCodeObjectFile(file), hipSuccess);
+    EXPECT_EQ(adapter.setCodeObjectRotation(2), hipErrorNotSupported)
+        << "the code object loaded before the call would have no copies";
+    EXPECT_EQ(adapter.codeObjectRotation(), 0);
+    EXPECT_EQ(adapter.numRotationModules(), 1);
+    EXPECT_EQ(modules.pathLoads, 1u);
+}
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationLoadsCopiesOfEveryCodeObjectFile)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(3), hipSuccess);
+        EXPECT_EQ(adapter.codeObjectRotation(), 3);
+
+        ASSERT_EQ(adapter.loadCodeObjectFile(first), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(second), hipSuccess);
+        EXPECT_EQ(adapter.numRotationModules(), 4);
+        EXPECT_EQ(modules.live.size(), 8u)
+            << "each file and each of its three copies must be a separate module";
+        EXPECT_EQ(adapter.codeObjectRotation(), 3);
+    }
+    EXPECT_EQ(modules.pathLoads, 8u);
+}
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationCopiesKeepTheirImages)
+{
+    writeCodeObject("library.co.real");
+    {
+        SolutionAdapter adapter(api(true));
+        ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(path("library.co")), hipSuccess);
+        scribble();
+    }
+    EXPECT_EQ(modules.dataLoads, 3u);
+    EXPECT_EQ(modules.imagesIntactAtUnload, 3u)
+        << "an image was released before its module was unloaded";
+}
+
+TEST_F(SolutionAdapterModuleLoad, AFailedRotationCopyTurnsAutomaticRotationOff)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(3), hipSuccess);
+
+        // The original and its first copy load; the second copy fails.
+        modules.pathLoadsBeforeFailure = 2;
+        EXPECT_EQ(adapter.loadCodeObjectFile(first), hipSuccess)
+            << "the original module was loaded, so the load must succeed";
+        EXPECT_EQ(adapter.codeObjectRotation(), 0);
+        EXPECT_EQ(fakeGetLastError(), hipSuccess)
+            << "the failed copy load was left pending for the caller";
+
+        ASSERT_EQ(adapter.loadCodeObjectFile(second), hipSuccess);
+    }
+    // first.co, its first copy, the failed second copy, then second.co alone.
+    EXPECT_EQ(modules.pathLoads, 4u);
+}
+
+// After an allocation fails at any point of loading a file and its copies, the
+// adapter must still find a kernel from every copy slot, as a later launch does:
+// the copy slots and the per-copy kernel caches are indexed together.
+TEST_F(SolutionAdapterModuleLoad, AllocationFailureWhileLoadingAutomaticRotationCopies)
+{
+    writeCodeObject("library.co.real");
+    sweepAllocationFailures(
+        [&](SolutionAdapter& adapter) { ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess); },
+        [&](SolutionAdapter& adapter) {
+            static_cast<void>(adapter.loadCodeObjectFile(path("library.co")));
+        },
+        [&](SolutionAdapter& adapter) {
+            int const copies = adapter.numRotationModules();
+            for(int copy = 0; copy < copies; ++copy)
+            {
+                adapter.selectRotationCopy(copy);
+                static_cast<void>(adapter.initKernel("kernel"));
+            }
+            adapter.selectRotationCopy(0);
+        });
+}
+
+// An out-of-memory reload on another thread can empty the copy slots while a
+// copy is loading without the adapter's lock. Here it runs inside the second
+// copy's load. The copy must then not be recorded (it is unloaded instead), and
+// rotation is off.
+TEST_F(SolutionAdapterModuleLoad, ReloadWhileARotationCopyLoadsDropsTheCopy)
+{
+    auto const first = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    writeCodeObject("Kernels.so-000-gfx942.hsaco");
+    {
+        SolutionAdapter adapter(api(false));
+        adapter.setLazyLoadingContext("gfx942", dir.string());
+        ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess);
+
+        // Path loads: first.co, its copy 1, then its copy 2, which runs the reload.
+        modules.hookAtPathLoad = 3;
+        modules.pathLoadHook   = [&] {
+            modules.failNextPathLoad = hipErrorLaunchFailure;
+            EXPECT_EQ(adapter.loadCodeObjectFile(second), hipSuccess)
+                << "the reload and retry of second.co failed";
+        };
+        EXPECT_EQ(adapter.loadCodeObjectFile(first), hipSuccess);
+        EXPECT_TRUE(modules.pathLoadHook == nullptr) << "the reload never ran";
+        EXPECT_EQ(adapter.codeObjectRotation(), 0);
+        EXPECT_EQ(adapter.numRotationModules(), 1) << "a copy was recorded after the reload";
+        // The helper and the retried second.co; first.co, its copy 1 and the
+        // dropped copy 2 are unloaded.
+        EXPECT_EQ(modules.live.size(), 2u);
+    }
+}
+
+// The helper bundle loads first, so a lookup that went through the modules in
+// load order would fail there first, and the failure would replace an error the
+// caller had pending. Every copy looks in the kernel's own code object first.
+TEST_F(SolutionAdapterModuleLoad, ACopyLooksAKernelUpInItsOwnCodeObjectFirst)
+{
+    auto const helper                   = writeCodeObject("Kernels.so-000-gfx942.hsaco");
+    auto const gemm                     = writeCodeObject("gemm.co");
+    modules.kernelFile["gemm_kernel"]   = "gemm.co";
+    modules.kernelFile["helper_kernel"] = "Kernels.so-000-gfx942.hsaco";
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(helper), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(gemm), hipSuccess);
+        ASSERT_EQ(adapter.numRotationModules(), 3);
+
+        for(int copy = 0; copy < 3; ++copy)
+        {
+            SCOPED_TRACE("copy " + std::to_string(copy));
+            adapter.selectRotationCopy(copy);
+            modules.lastError = hipErrorInvalidValue; // the caller's
+            EXPECT_EQ(adapter.initKernel("gemm_kernel", "gemm.co", false), hipSuccess);
+            // A helper kernel's invocation names the solution's code object.
+            EXPECT_EQ(adapter.initKernel("helper_kernel", "gemm.co", true), hipSuccess);
+            EXPECT_EQ(modules.failedLookups, 0u);
+            EXPECT_EQ(fakeGetLastError(), hipErrorInvalidValue)
+                << "the lookup discarded the error the caller left pending";
+        }
+    }
+}
+
+// A copy that lacks the kernel's code object, because loading its copy failed,
+// resolves the kernel from the original module, again without a failed lookup.
+TEST_F(SolutionAdapterModuleLoad, ACopyWithoutTheKernelsCodeObjectUsesTheOriginal)
+{
+    auto const helper                 = writeCodeObject("Kernels.so-000-gfx942.hsaco");
+    auto const gemm                   = writeCodeObject("gemm.co");
+    modules.kernelFile["gemm_kernel"] = "gemm.co";
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(1), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(helper), hipSuccess);
+        // gemm.co loads; its copy fails.
+        modules.pathLoadsBeforeFailure = 1;
+        ASSERT_EQ(adapter.loadCodeObjectFile(gemm), hipSuccess);
+        ASSERT_EQ(adapter.codeObjectRotation(), 0);
+        ASSERT_EQ(adapter.numRotationModules(), 2) << "the helper's copy stays loaded";
+
+        adapter.selectRotationCopy(1);
+        modules.lastError = hipErrorInvalidValue; // the caller's
+        EXPECT_EQ(adapter.initKernel("gemm_kernel", "gemm.co", false), hipSuccess);
+        EXPECT_EQ(modules.failedLookups, 0u);
+        EXPECT_EQ(fakeGetLastError(), hipErrorInvalidValue)
+            << "the lookup discarded the error the caller left pending";
+    }
+}
+
+// Copies take device memory the originals may need. A code object load that runs
+// out of it while copies are loaded frees them all and loads the file again.
+TEST_F(SolutionAdapterModuleLoad, RunningOutOfMemoryWithCopiesLoadedFreesThem)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    writeCodeObject("Kernels.so-000-gfx942.hsaco");
+    {
+        SolutionAdapter adapter(api(false));
+        adapter.setLazyLoadingContext("gfx942", dir.string());
+        ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(first), hipSuccess);
+        ASSERT_EQ(modules.live.size(), 3u);
+
+        modules.failNextPathLoad = hipErrorOutOfMemory;
+        EXPECT_EQ(adapter.loadCodeObjectFile(second), hipSuccess)
+            << "the load was not retried after the copies were freed";
+        EXPECT_EQ(adapter.codeObjectRotation(), 0);
+        EXPECT_EQ(adapter.numRotationModules(), 1);
+        // The helper the reload loads, and second.co; no copies.
+        EXPECT_EQ(modules.live.size(), 2u);
+    }
+}
+
+// Without copies, nothing frees memory, so running out of it is returned as before.
+TEST_F(SolutionAdapterModuleLoad, RunningOutOfMemoryWithoutCopiesIsReturned)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    writeCodeObject("Kernels.so-000-gfx942.hsaco");
+    {
+        SolutionAdapter adapter(api(false));
+        adapter.setLazyLoadingContext("gfx942", dir.string());
+        ASSERT_EQ(adapter.loadCodeObjectFile(first), hipSuccess);
+
+        modules.failNextPathLoad = hipErrorOutOfMemory;
+        EXPECT_EQ(adapter.loadCodeObjectFile(second), hipErrorOutOfMemory);
+        EXPECT_EQ(modules.live.size(), 1u) << "first.co was unloaded";
     }
 }
 

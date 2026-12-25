@@ -42,7 +42,7 @@ extern "C" void rocblas_shutdown()
 /* read environment variable */
 /* On windows, getenv take a copy of the environment at the beginning of the process */
 /* This behavior is not suited for the purpose of the tests */
-static const char* read_env(const char* env_var)
+const char* read_env(const char* env_var)
 {
 #ifdef WIN32
     const DWORD              nSize = _MAX_PATH;
@@ -261,6 +261,7 @@ _rocblas_handle::~_rocblas_handle()
     }
 
 #ifdef BUILD_WITH_HIPBLASLT
+    hipblaslt_plan_cache.reset(); // before the hipBLASLt handle goes
     if(hipblasLtHandle.use_count() == 1)
     {
         hipblasStatus_t hipblas_status = hipblasLtDestroy(*hipblasLtHandle);
@@ -494,6 +495,10 @@ Processor _rocblas_handle::getActiveArch()
     else if(deviceString.find("gfx1250") != std::string::npos)
     {
         return Processor::gfx1250;
+    }
+    else if(deviceString.find("gfx1251") != std::string::npos)
+    {
+        return Processor::gfx1251;
     }
     return static_cast<Processor>(0);
 }

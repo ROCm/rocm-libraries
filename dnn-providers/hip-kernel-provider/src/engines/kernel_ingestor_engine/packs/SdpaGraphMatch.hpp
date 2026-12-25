@@ -23,13 +23,14 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/PackFeatures.hpp"
+#include "engines/kernel_ingestor_engine/packs/PackGraph.hpp"
 
 /**
  * @file SdpaGraphMatch.hpp
  * @brief The graph-reading helpers every ingestor pack that serves a single dense BSHD
  *        SDPA node shares: finding the node and its operands, the operand checks made before
- *        anything indexes an axis, the problem read from Q and K, the f32 compute-type rule
- *        for the packs that apply it, the declared-alignment, checked-product and
+ *        anything indexes an axis, the problem shape read from Q and K, the f32 compute-type
+ *        rule for the packs that apply it, the declared-alignment, checked-product and
  *        overlap checks and the limits the FlyDSL SDPA families bound by, and the
  *        decline-line head.
  *
@@ -58,12 +59,7 @@ inline constexpr int64_t INT32_LIMIT = 2147483647LL;
 /// 2.4e8), so one bound here makes all of them decline alike rather than diverge.
 inline constexpr double MAX_SOFTMAX_SCALE = 1048576.0; // 2^20
 
-inline const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
+using pack_graph::findTensor;
 
 /// Whether @p tensor promises a base pointer aligned to @p bytes. The backend enforces the
 /// alignment a graph declares and no more, so a kernel that assumes a wider one must read the
@@ -93,10 +89,14 @@ inline std::optional<int64_t> checkedProduct(std::initializer_list<int64_t> fact
 /// Whether no two elements of @p tensor share an address, which an output needs: concurrent
 /// workgroups writing one location race. Its axes of more than one element, ordered by
 /// stride, must each step past everything the axes inside it span. With @p ignoreBatch the
-/// batch axis is left out (a ragged tensor's batches are placed by its offsets). Conservative:
-/// a layout interleaving two axes inside one another's gaps declines too.
+/// batch axis is left out (a ragged tensor's batches are placed by its offsets); when
+/// @p packedSequenceStepsBatches is also set on a rank-4 tensor with batch > 1 and seq == 1,
+/// the sequence axis is still checked as extent 2 because forward packed tensors step batches
+/// by its stride. Conservative: a layout interleaving two axes inside one another's gaps
+/// declines too.
 inline bool elementsDoNotOverlap(const data_objects::TensorAttributes& tensor,
-                                 bool ignoreBatch = false)
+                                 bool ignoreBatch = false,
+                                 bool packedSequenceStepsBatches = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -104,12 +104,18 @@ inline bool elementsDoNotOverlap(const data_objects::TensorAttributes& tensor,
     {
         return false;
     }
+    const bool stepSingleSeqAcrossBatches = ignoreBatch && packedSequenceStepsBatches
+                                            && dims->size() == SDPA_RANK
+                                            && dims->Get(BATCH_AXIS) > 1;
     std::vector<std::pair<int64_t, int64_t>> axes; // (stride, extent)
     for(flatbuffers::uoffset_t axis = 0; axis < dims->size(); ++axis)
     {
-        if(dims->Get(axis) > 1 && (!ignoreBatch || axis != 0))
+        const int64_t dim = dims->Get(axis);
+        const int64_t extent
+            = (stepSingleSeqAcrossBatches && axis == SEQ_AXIS && dim == 1) ? 2 : dim;
+        if(extent > 1 && (!ignoreBatch || axis != BATCH_AXIS))
         {
-            axes.emplace_back(strides->Get(axis), dims->Get(axis));
+            axes.emplace_back(strides->Get(axis), extent);
         }
     }
     std::sort(axes.begin(), axes.end());
@@ -200,7 +206,7 @@ inline bool hasBshdStrides(const data_objects::TensorAttributes& tensor)
            && axisOk(HEAD_SIZE_AXIS, 1);
 }
 
-/// The graph facts a pack's matchers and prepare() need, derived once from the tensors.
+/// The graph facts an SDPA pack's matchers, scorer and prepare() read, from Q and K.
 struct SdpaShape
 {
     int64_t batch = 0;
@@ -212,11 +218,8 @@ struct SdpaShape
     data_objects::DataType dataType = data_objects::DataType::UNSET;
 };
 
-/// The unified attention packs' name for it.
-using UnifiedAttentionProblem = SdpaShape;
-
-/// The graph's shape, read from Q and K. Callers must have checked both with
-/// isWellFormedOperand().
+/// The graph's shape, read from Q and K. Callers must have checked both operands with
+/// isWellFormedOperand(); readProblem() is the checked form.
 inline SdpaShape problemFor(const data_objects::TensorAttributes& q,
                             const data_objects::TensorAttributes& k)
 {
@@ -229,6 +232,20 @@ inline SdpaShape problemFor(const data_objects::TensorAttributes& q,
     problem.seqLenKv = k.dims()->Get(SEQ_AXIS);
     problem.dataType = q.data_type();
     return problem;
+}
+
+/// The shape of the graph whose Q and K are the tensors @p qUid and @p kUid, or nullopt when
+/// either uid names no tensor or a malformed one. Total over an UNVALIDATED graph, so a
+/// matcher or prepare() reached without graph_match never indexes a missing axis.
+inline std::optional<SdpaShape> readProblem(const MatchContext& context, int64_t qUid, int64_t kUid)
+{
+    const auto* q = findTensor(context, qUid);
+    const auto* k = findTensor(context, kUid);
+    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    {
+        return std::nullopt;
+    }
+    return problemFor(*q, *k);
 }
 
 /**

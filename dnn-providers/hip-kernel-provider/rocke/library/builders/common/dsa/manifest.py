@@ -15,7 +15,9 @@ CLI forwards); ``index_head_dim`` and ``q_pos_base`` live on the manifest.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from .launch_common import I32_MAX, resolve_shape, with_size_bytes
+
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from rocke.helpers.manifest import make_simple_op_manifest
 from rocke.runtime.host_buffers import as_u8_buffer, nbytes, require_numpy
@@ -37,23 +39,34 @@ _DEFAULT_SHAPE = (8, 64, 4)
 # head or a broken causal mask pass.
 _DEFAULT_TOL = 1e-3
 
-_I32_MAX = 2**31 - 1
+
+#: Query rows per workgroup tile. The grid ceils, so the last tile reaches
+#: ``round_up(seqlen_q, Q_TILE) - 1`` even when seqlen_q is not a multiple.
+_Q_TILE = 16
 
 
 def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
-    """Reject a causal base that makes ``pos(q) = q_pos_base + q`` wrap i32.
+    """Reject a causal base that makes the kernel's largest position wrap i32.
 
-    ``q_pos_base`` is an unchecked runtime i32. The kernel forms the position of
-    the last query row as ``q_pos_base + (seqlen_q - 1)`` in both bodies; if that
-    exceeds ``INT32_MAX`` it wraps negative and the causal compare stores the
-    sentinel for keys that are actually valid. Reject at the host boundary rather
-    than silently miscompute on device.
+    ``q_pos_base`` is an unchecked runtime i32. The bound is on the largest
+    position the *kernel* forms, not the largest real query row, and those
+    differ: the MFMA body's causal-skip test computes
+    ``q_pos_base + q_tile_base + 15`` (``lightning_indexer.py``), where
+    ``q_tile_base`` is a multiple of 16 and the grid ceils. An unaligned
+    ``seqlen_q`` therefore reaches ``round_up(seqlen_q, 16) - 1``, up to 15 past
+    the last real row.
+
+    So the ceiling is not ``I32_MAX - (seqlen_q - 1)``, which only bounds the
+    last real row: at that ceiling an unaligned seqlen_q overflows the tile's
+    add, and ``add nsw`` makes the result poison rather than merely wrong.
     """
-    hi = _I32_MAX - (max(int(seqlen_q), 1) - 1)
+    rounded = -(-max(int(seqlen_q), 1) // _Q_TILE) * _Q_TILE
+    hi = I32_MAX - (rounded - 1)
     if not 0 <= int(q_pos_base) <= hi:
         raise ValueError(
             f"q_pos_base {q_pos_base} out of range [0, {hi}] for seqlen_q "
-            f"{seqlen_q}: pos(q) = q_pos_base + q must fit i32"
+            f"{seqlen_q}: the kernel's largest position, "
+            f"q_pos_base + round_up(seqlen_q, {_Q_TILE}) - 1, must fit i32"
         )
 
 
@@ -81,21 +94,6 @@ def _validate_offsets(
         )
 
 
-def _with_size_bytes(signature: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
-    out: List[Dict[str, Any]] = []
-    for arg in signature:
-        item = dict(arg)
-        ty = str(item["type"])
-        if ty.startswith("ptr"):
-            item.setdefault("size_bytes", 8)
-        elif ty in ("i32", "f32"):
-            item.setdefault("size_bytes", 4)
-        else:
-            item.setdefault("size_bytes", 8)
-        out.append(item)
-    return out
-
-
 def make_lightning_indexer_manifest(
     *,
     artifact,
@@ -110,8 +108,11 @@ def make_lightning_indexer_manifest(
 ) -> Dict[str, Any]:
     """Emit a v1 manifest the remote ``run_manifest`` path can execute."""
     # Fail fast on a causal base that would wrap i32 before baking it into the manifest.
-    _validate_q_pos_base(q_pos_base, int(spec.seqlen_q))
+    # Both checks read default_shape, the shape that will be launched, and not
+    # the spec's: a default_shape with a larger seqlen_q than the spec must not
+    # pass the causal-base check against the smaller one.
     Q, Sk, HI = (int(x) for x in default_shape)
+    _validate_q_pos_base(q_pos_base, Q)
     note = notes or (
         "gfx942 lightning indexer. --shape is seqlen_q,seqlen_k,n_index_heads; "
         f"pack/check live in {RUNNER_MODULE}."
@@ -123,7 +124,7 @@ def make_lightning_indexer_manifest(
         dtype=str(getattr(spec, "dtype", "bf16")),
         threads_per_block=int(spec.tile.block_size),
         default_shape=(Q, Sk, HI),
-        args_signature=_with_size_bytes(args_signature),
+        args_signature=with_size_bytes(args_signature),
         warmup_iters=warmup_iters,
         timed_iters=timed_iters,
         notes=note,
@@ -141,17 +142,6 @@ def make_lightning_indexer_manifest(
     )
 
 
-def _shape(
-    manifest: dict, shape: Optional[Tuple[int, int, int]]
-) -> Tuple[int, int, int]:
-    if shape is None or shape == (0, 0, 0):
-        ds = manifest.get("default_shape", list(_DEFAULT_SHAPE))
-        if len(ds) != 3:
-            raise ValueError(f"{KIND} default_shape must be [Q, Sk, HI], got {ds!r}")
-        return int(ds[0]), int(ds[1]), int(ds[2])
-    return int(shape[0]), int(shape[1]), int(shape[2])
-
-
 def run_lightning_indexer_manifest_problem(
     manifest: dict, shape: Optional[Tuple[int, int, int]], verify: bool
 ) -> tuple:
@@ -163,7 +153,9 @@ def run_lightning_indexer_manifest_problem(
     )
 
     np = require_numpy()
-    Q, Sk, HI = _shape(manifest, shape)
+    Q, Sk, HI = resolve_shape(
+        manifest, shape, kind=KIND, dims="Q, Sk, HI", default=_DEFAULT_SHAPE
+    )
     D_I = int(manifest["index_head_dim"])
     # n_index_heads and index_head_dim are compiled into the kernel (head loop
     # bound, buffer strides, grid name), so --shape must not change them: a

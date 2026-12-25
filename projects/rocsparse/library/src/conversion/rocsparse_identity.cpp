@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -73,28 +73,48 @@ rocsparse_status rocsparse::create_identity_permutation_template(rocsparse_handl
     return rocsparse::create_identity_permutation_core(handle, n, p);
 }
 
-template <typename I>
-rocsparse_status rocsparse::create_identity_permutation_impl(rocsparse_handle handle, I n, I* p)
+namespace rocsparse
 {
-    ROCSPARSE_ROUTINE_TRACE;
+    template <typename I>
+    static rocsparse_status create_identity_permutation_impl(rocsparse_handle handle, I n, I* p)
+    {
+        ROCSPARSE_ROUTINE_TRACE;
 
-    // Logging
-    rocsparse::log_trace(handle, "rocsparse_create_identity_permutation", n, (const void*&)p);
+        // Logging
+        rocsparse::log_trace(handle, "rocsparse_create_identity_permutation", n, (const void*&)p);
 
-    ROCSPARSE_CHECKARG_HANDLE(0, handle);
-    ROCSPARSE_CHECKARG_SIZE(1, n);
-    ROCSPARSE_CHECKARG_ARRAY(2, n, p);
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::create_identity_permutation_template(handle, n, p));
-    return rocsparse_status_success;
+        ROCSPARSE_CHECKARG_HANDLE(0, handle);
+        ROCSPARSE_CHECKARG_SIZE(1, n);
+        ROCSPARSE_CHECKARG_ARRAY(2, n, p);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::create_identity_permutation_template(handle, n, p));
+        return rocsparse_status_success;
+    }
+
+    static rocsparse_status set_identity_permutation_impl(rocsparse_handle    handle,
+                                                          int64_t             n,
+                                                          void*               p,
+                                                          rocsparse_indextype indextype)
+    {
+        ROCSPARSE_ROUTINE_TRACE;
+
+        // Logging
+        rocsparse::log_trace(
+            handle, "rocsparse_set_identity_permutation", n, (const void*&)p, indextype);
+
+        ROCSPARSE_CHECKARG_HANDLE(0, handle);
+        ROCSPARSE_CHECKARG_SIZE(1, n);
+        ROCSPARSE_CHECKARG_ARRAY(2, n, p);
+        ROCSPARSE_CHECKARG_ENUM(3, indextype);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::gcreate_identity_permutation(handle, n, indextype, p));
+        return rocsparse_status_success;
+    }
 }
 
-#define INSTANTIATE(ITYPE)                                                        \
-    template rocsparse_status rocsparse::create_identity_permutation_core(        \
-        rocsparse_handle handle, ITYPE n, ITYPE* p);                              \
-    template rocsparse_status rocsparse::create_identity_permutation_template(    \
-        rocsparse_handle handle, ITYPE n, ITYPE* p);                              \
-    template rocsparse_status rocsparse::create_identity_permutation_impl<ITYPE>( \
-        rocsparse_handle handle, ITYPE n, ITYPE * p)
+#define INSTANTIATE(ITYPE)                                                     \
+    template rocsparse_status rocsparse::create_identity_permutation_core(     \
+        rocsparse_handle handle, ITYPE n, ITYPE* p);                           \
+    template rocsparse_status rocsparse::create_identity_permutation_template( \
+        rocsparse_handle handle, ITYPE n, ITYPE* p)
 
 INSTANTIATE(int32_t);
 INSTANTIATE(int64_t);
@@ -131,7 +151,7 @@ try
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::gcreate_identity_permutation(handle, n, indextype, p));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::set_identity_permutation_impl(handle, n, p, indextype));
     return rocsparse_status_success;
     // LCOV_EXCL_START
 }

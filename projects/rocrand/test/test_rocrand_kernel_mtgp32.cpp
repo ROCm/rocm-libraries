@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -42,7 +42,8 @@ void rocrand_kernel(GeneratorState* states, unsigned int* output, const size_t s
     unsigned int       index    = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride   = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     rocrand_mtgp32_block_copy(&states[state_id], &state);
 
     const size_t r               = size % blockDim.x;
@@ -69,7 +70,8 @@ void rocrand_uniform_kernel(GeneratorState* states, float* output, const size_t 
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -99,7 +101,8 @@ void rocrand_normal_kernel(GeneratorState* states, float* output, const size_t s
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -112,11 +115,11 @@ void rocrand_normal_kernel(GeneratorState* states, float* output, const size_t s
         {
             if(state_id % 2 == 0)
             {
-                output[index] = rocrand_normal_double2(&state).x;
+                output[index] = rocrand_normal2(&state).x;
             }
             else
             {
-                output[index] = rocrand_normal_double(&state);
+                output[index] = rocrand_normal(&state);
             }
         }
         // Next position
@@ -137,7 +140,8 @@ void rocrand_normal_double_kernel(GeneratorState* states, double* output, const 
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -175,7 +179,8 @@ void rocrand_log_normal_kernel(GeneratorState* states, float* output, const size
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -213,7 +218,8 @@ void rocrand_log_normal_double_kernel(GeneratorState* states, double* output, co
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -254,7 +260,8 @@ void rocrand_poisson_kernel(GeneratorState* states,
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -285,9 +292,10 @@ void rocrand_discrete_kernel(GeneratorState*               states,
     const unsigned int state_id  = blockIdx.x;
     const unsigned int thread_id = threadIdx.x;
     unsigned int       index     = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned int stride          = gridDim.x * blockDim.x;
+    unsigned int       stride    = gridDim.x * blockDim.x;
 
-    __shared__ GeneratorState state;
+    __shared__
+    GeneratorState     state;
     if(thread_id == 0)
         state = states[state_id];
     __syncthreads();
@@ -306,6 +314,61 @@ void rocrand_discrete_kernel(GeneratorState*               states,
     // Save engine with its state
     if(thread_id == 0)
         states[state_id] = state;
+}
+
+// Saves the state, generates a value, restores the state with rocrand_mtgp32_block_copy()
+// right after rocrand() returns (no barrier in between) and generates again. Each thread
+// counts how often the second value differs from the first.
+__global__ __launch_bounds__(ROCRAND_DEFAULT_MAX_BLOCK_SIZE)
+void rocrand_restore_after_call_kernel(rocrand_state_mtgp32* states,
+                                       unsigned int*         mismatches,
+                                       const unsigned int    iterations)
+{
+    __shared__
+    rocrand_state_mtgp32 state;
+    __shared__
+    rocrand_state_mtgp32 saved;
+    rocrand_mtgp32_block_copy(&states[blockIdx.x], &state);
+
+    unsigned int count = 0;
+    for(unsigned int i = 0; i < iterations; i++)
+    {
+        rocrand_mtgp32_block_copy(&state, &saved);
+        const unsigned int first = rocrand(&state);
+        rocrand_mtgp32_block_copy(&saved, &state);
+        const unsigned int second = rocrand(&state);
+        count += first != second;
+    }
+    mismatches[blockIdx.x * blockDim.x + threadIdx.x] = count;
+}
+
+// Same check, but one thread reloads the state from global memory with an assignment right
+// after rocrand() returns (no barrier in between), as the kernels above load their state.
+__global__ __launch_bounds__(ROCRAND_DEFAULT_MAX_BLOCK_SIZE)
+void rocrand_reload_after_call_kernel(rocrand_state_mtgp32* states,
+                                      unsigned int*         mismatches,
+                                      const unsigned int    iterations)
+{
+    __shared__
+    rocrand_state_mtgp32 state;
+    if(threadIdx.x == 0)
+        state = states[blockIdx.x];
+    __syncthreads();
+
+    unsigned int count = 0;
+    for(unsigned int i = 0; i < iterations; i++)
+    {
+        const unsigned int first = rocrand(&state);
+        if(threadIdx.x == 0)
+            state = states[blockIdx.x];
+        __syncthreads();
+        const unsigned int second = rocrand(&state);
+        count += first != second;
+        if(threadIdx.x == 0)
+            state = states[blockIdx.x];
+        __syncthreads();
+    }
+    mismatches[blockIdx.x * blockDim.x + threadIdx.x] = count;
 }
 
 TEST(rocrand_kernel_mtgp32, rocrand_state_mtgp32_type)
@@ -351,6 +414,53 @@ TEST(rocrand_kernel_mtgp32, rocrand)
     EXPECT_NEAR(mean, 0.5, 0.1);
 }
 
+// Testing that the state can be modified right after rocrand() returns, without an explicit
+// barrier needed. For example, another state can be loaded into the same shared buffer:
+// generating again from the restored state must give the same value.
+// This test makes a race condition likely but cannot always guarantee it.
+TEST(rocrand_kernel_mtgp32, rocrand_modify_state_after_call)
+{
+    typedef rocrand_state_mtgp32 state_type;
+
+    const unsigned int blocks     = 512; // one state per parameter set
+    const unsigned int threads    = 256;
+    const unsigned int iterations = 200;
+
+    state_type* states;
+    HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * blocks));
+    unsigned int* mismatches;
+    HIP_CHECK(hipMallocHelper(&mismatches, sizeof(unsigned int) * blocks * threads));
+    std::vector<unsigned int> mismatches_host(blocks * threads);
+
+    for(const bool use_block_copy : {true, false})
+    {
+        SCOPED_TRACE(use_block_copy ? "restore with rocrand_mtgp32_block_copy"
+                                    : "reload with an assignment by one thread");
+
+        ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, blocks, 0));
+        if(use_block_copy)
+            rocrand_restore_after_call_kernel<<<dim3(blocks), dim3(threads), 0, 0>>>(states,
+                                                                                     mismatches,
+                                                                                     iterations);
+        else
+            rocrand_reload_after_call_kernel<<<dim3(blocks), dim3(threads), 0, 0>>>(states,
+                                                                                    mismatches,
+                                                                                    iterations);
+        HIP_CHECK(hipGetLastError());
+
+        HIP_CHECK(hipMemcpy(mismatches_host.data(),
+                            mismatches,
+                            mismatches_host.size() * sizeof(unsigned int),
+                            hipMemcpyDeviceToHost));
+        const size_t total
+            = std::accumulate(mismatches_host.begin(), mismatches_host.end(), size_t(0));
+        EXPECT_EQ(total, 0u);
+    }
+
+    HIP_CHECK(hipFree(mismatches));
+    HIP_CHECK(hipFree(states));
+}
+
 TEST(rocrand_kernel_mtgp32, rocrand_uniform)
 {
     typedef rocrand_state_mtgp32 state_type;
@@ -392,7 +502,10 @@ TEST(rocrand_kernel_mtgp32, rocrand_normal)
 
     ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
 
-    const size_t output_size = 8192;
+    // 2^20 values (even blocks: rocrand_normal2, odd blocks: rocrand_normal). The standard error is
+    // ~0.001 for the mean and ~0.0014 for the variance, so the tolerances below are ~5-7 standard
+    // errors. The test is deterministic (fixed seed and parameter sets), so it cannot flake.
+    const size_t output_size = 1 << 20;
     float*       output;
     HIP_CHECK(hipMallocHelper(&output, output_size * sizeof(float)));
     HIP_CHECK(hipDeviceSynchronize());
@@ -406,16 +519,21 @@ TEST(rocrand_kernel_mtgp32, rocrand_normal)
     HIP_CHECK(hipFree(output));
     HIP_CHECK(hipFree(states));
 
-    double mean = std::accumulate(output_host.begin(), output_host.end(), 0.0) / output_size;
-    EXPECT_NEAR(mean, 0.0, 0.2);
-
-    double stddev = 0;
     for(auto v : output_host)
     {
-        stddev += std::pow(static_cast<double>(v) - mean, 2);
+        ASSERT_TRUE(std::isfinite(v));
     }
-    stddev = stddev / output_size;
-    EXPECT_NEAR(stddev, 1.0, 0.2);
+
+    double mean = std::accumulate(output_host.begin(), output_host.end(), 0.0) / output_size;
+    EXPECT_NEAR(mean, 0.0, 0.005);
+
+    double variance = 0;
+    for(auto v : output_host)
+    {
+        variance += std::pow(static_cast<double>(v) - mean, 2);
+    }
+    variance = variance / output_size;
+    EXPECT_NEAR(variance, 1.0, 0.01);
 }
 
 TEST(rocrand_kernel_mtgp32, rocrand_normal_double)

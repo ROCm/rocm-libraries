@@ -13,6 +13,8 @@
 
 // Finding 2 fix: include Utils.hpp so HIP_KERNEL_RETURN_FALSE_IF is defined
 #include "core/Utils.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 
 #include "../asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "Flash2Dispatch.hpp"
@@ -266,6 +268,10 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         throw std::runtime_error(msg);
     }
 
+    // The device the plan is built on and bound to: its module is loaded there, and
+    // execute() refuses a stream from another device.
+    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+
     Flash2FwdParams params = extractParams(handle, opGraph);
     params.archString = archId;
 
@@ -274,11 +280,13 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
     // not installed, so an engine built from an older kernels/ directory keeps
     // exactly its previous behaviour. This makes the dispatcher inert until a
     // matching variant set is shipped -- it cannot regress the current engine.
+    //
+    // The CU count is read from the handle's device, the one the arch came from, rather
+    // than whichever device happens to be current.
     int cuCount = 304; // gfx942 default; overridden from the device below
     {
         hipDeviceProp_t prop{};
-        int dev = 0;
-        if(hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess
+        if(hipGetDeviceProperties(&prop, deviceOrdinal) == hipSuccess
            && prop.multiProcessorCount > 0)
         {
             cuCount = prop.multiProcessorCount;
@@ -323,14 +331,26 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         throw std::runtime_error(msg);
     }
 
-    HIPDNN_PLUGIN_LOG_INFO("HipFlash2FwdPlanBuilder::buildPlan -- loading " << coPath
-                                                                            << " fn=" << funcName);
+    HIPDNN_PLUGIN_LOG_INFO("HipFlash2FwdPlanBuilder::buildPlan -- loading "
+                           << coPath << " fn=" << funcName << " on device " << deviceOrdinal);
 
-    auto kernelOpt = loadKernelModule(coPath, funcName);
+    // Held across the load and the geometry check below: hipFuncGetAttribute looks the
+    // function up for the current device, so it must run on the device the module was
+    // loaded on, not on whichever device the caller left current.
+    const hip_kernel_provider::device::ScopedDevice binding(deviceOrdinal);
+    if(!binding.bound())
+    {
+        const std::string msg = "HipFlash2FwdPlanBuilder::buildPlan -- cannot make device "
+                                + std::to_string(deviceOrdinal) + " current to load " + coPath;
+        HIPDNN_PLUGIN_LOG_ERROR(msg);
+        throw std::runtime_error(msg);
+    }
+
+    auto kernelOpt = loadKernelModule(coPath, funcName, deviceOrdinal);
     if(!kernelOpt)
     {
-        const std::string msg
-            = "HipFlash2FwdPlanBuilder::buildPlan -- failed to load kernel from: " + coPath;
+        const std::string msg = "HipFlash2FwdPlanBuilder::buildPlan -- failed to load kernel from: "
+                                + coPath + " on device " + std::to_string(deviceOrdinal);
         HIPDNN_PLUGIN_LOG_ERROR(msg);
         throw std::runtime_error(msg);
     }
@@ -377,8 +397,8 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         }
     }
 
-    executionContext.setPlan(
-        std::make_unique<HipFlash2FwdPlan>(std::move(*kernelOpt), std::move(params)));
+    executionContext.setPlan(std::make_unique<HipFlash2FwdPlan>(
+        std::move(*kernelOpt), deviceOrdinal, std::move(params)));
 }
 
 // ---------------------------------------------------------------------------

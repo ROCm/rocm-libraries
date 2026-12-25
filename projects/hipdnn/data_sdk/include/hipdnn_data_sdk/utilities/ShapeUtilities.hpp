@@ -7,6 +7,7 @@
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -87,7 +88,7 @@ inline std::vector<int64_t> generateStrides(const std::vector<int64_t>& dim,
     });
 
     int64_t accumulator = 1;
-    for(auto idx : indices)
+    for(const auto idx : indices)
     {
         stride[idx] = accumulator;
         accumulator *= dim[idx];
@@ -157,9 +158,9 @@ inline std::vector<int64_t> extractStrideOrder(const std::vector<int64_t>& strid
     }
 
     // Attempt to determine between N...C layouts and N...W layouts.
-    auto posFirstMax = static_cast<size_t>(
+    const auto posFirstMax = static_cast<size_t>(
         std::distance(strides.begin(), std::max_element(strides.begin(), strides.end())));
-    auto posFirstMin = static_cast<size_t>(
+    const auto posFirstMin = static_cast<size_t>(
         std::distance(strides.begin(), std::min_element(strides.begin(), strides.end())));
 
     if(posFirstMax == 0 && posFirstMin == 1)
@@ -272,8 +273,8 @@ inline std::vector<int64_t>
     // If axis is set, rotate so the axis dimension becomes most packed
     if(axis.has_value())
     {
-        auto axisVal = static_cast<size_t>(axis.value());
-        auto it = std::find(sortedIndices.begin(), sortedIndices.end(), axisVal);
+        const auto axisVal = static_cast<size_t>(axis.value());
+        const auto it = std::find(sortedIndices.begin(), sortedIndices.end(), axisVal);
         if(it != sortedIndices.end())
         {
             std::rotate(sortedIndices.begin(), it, sortedIndices.end());
@@ -304,8 +305,9 @@ inline bool hasBroadcastAxis(const std::vector<int64_t>& dims, const std::vector
     return false;
 }
 
-// Checks if the tensor defined by dims and strides is packed (contiguous in memory).
-// Assumes dims are positive. A zero stride on a dimension of size > 1 (broadcast) is never packed.
+// Returns true when the tensor fills a dense, non-overlapping block in some axis order.
+// Strides on size-one axes are ignored. All sizes and all other strides must be positive,
+// and the element count must fit in int64_t. A rank-0 tensor (empty dims) is packed.
 inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
 {
     if(dims.size() != strides.size())
@@ -313,34 +315,41 @@ inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<i
         throw std::invalid_argument("Dimensions and strides must have the same number of elements");
     }
 
-    // Handle edge case: empty tensor
-    if(dims.empty())
+    std::vector<size_t> activeAxes;
+    for(size_t i = 0; i < dims.size(); ++i)
     {
-        return true;
+        if(dims[i] <= 0)
+        {
+            return false;
+        }
+        if(dims[i] > 1)
+        {
+            if(strides[i] <= 0)
+            {
+                return false;
+            }
+            if(activeAxes.empty())
+            {
+                activeAxes.reserve(dims.size());
+            }
+            activeAxes.push_back(i);
+        }
     }
+    std::sort(activeAxes.begin(), activeAxes.end(), [&strides](size_t a, size_t b) {
+        return strides[a] < strides[b];
+    });
 
-    if(hasBroadcastAxis(dims, strides))
+    int64_t expectedStride = 1;
+    for(const auto axis : activeAxes)
     {
-        return false;
+        if(strides[axis] != expectedStride
+           || dims[axis] > std::numeric_limits<int64_t>::max() / expectedStride)
+        {
+            return false;
+        }
+        expectedStride *= dims[axis];
     }
-
-    // Calculate total element count
-    const auto count
-        = std::accumulate(dims.begin(), dims.end(), static_cast<int64_t>(1), std::multiplies<>());
-
-    // Calculate memory span: the offset from first to last element
-    // For each dimension i, the maximum offset is (dims[i] - 1) * strides[i]
-    const auto space
-        = std::inner_product(dims.begin(),
-                             dims.end(),
-                             strides.begin(),
-                             static_cast<int64_t>(0),
-                             std::plus<>(),
-                             [](int64_t len, int64_t stride) { return (len - 1) * stride; });
-
-    // A tensor is packed if all elements are contiguous:
-    // total_elements == (max_offset + 1)
-    return count == space + 1;
+    return true;
 }
 
 // Gets the derived (per channel) shape from a full Tensor shape.
@@ -371,7 +380,7 @@ void iterateAlongDimensions(const std::vector<int64_t>& dims, F&& func)
     }
 
     int64_t totalElements = 1;
-    for(auto dim : dims)
+    for(const auto dim : dims)
     {
         totalElements *= dim;
     }
@@ -395,7 +404,7 @@ void iterateAlongDimensions(const std::vector<int64_t>& dims, F&& func)
 
         for(int dim = static_cast<int>(dims.size()) - 1; dim >= 0; --dim)
         {
-            auto dimIdx = static_cast<size_t>(dim);
+            const auto dimIdx = static_cast<size_t>(dim);
             indices[dimIdx]++;
 
             if(indices[dimIdx] < dims[dimIdx])
@@ -468,8 +477,8 @@ inline int64_t calculateGroupCount(const std::vector<int64_t>& inputDims,
                                     + std::to_string(weightDims.size()));
     }
 
-    auto inChannels = inputDims[1];
-    auto wChannels = weightDims[1];
+    const auto inChannels = inputDims[1];
+    const auto wChannels = weightDims[1];
 
     if(inChannels <= 0)
     {

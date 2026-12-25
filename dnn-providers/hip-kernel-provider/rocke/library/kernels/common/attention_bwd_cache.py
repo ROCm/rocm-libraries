@@ -10,15 +10,17 @@ which re-exports this module and adds the batch compiler). An entry written by
 one layer is read by every other one: the key is the same everywhere.
 
 * :func:`toolchain_identity` names the toolchain this process compiles with:
-  the LLVM IR flavor of the lowering (``ROCKE_LLVM_FLAVOR`` or the autodetected
-  one), the ``libamd_comgr`` rocKE resolves (path, ROCm vintage and a content
-  digest of the library file) and the environment switches that change the
-  emitted IR (``ROCKE_DEBUG_LOC``). It never imports torch: it pins the
-  production comgr (``attention_bwd_comgr``) and names the one the next
-  compile in this process would load.
+  the LLVM IR flavor of the lowering (``ROCKE_LLVM_FLAVOR`` or the measured
+  flavor of the loaded compiler), the loaded compiler (its ``libamd_comgr``
+  path, the llvm-project commit it was built from and a content digest of the
+  library file) and the environment switches that change the
+  emitted IR (``ROCKE_DEBUG_LOC``): the one the next compile in this process
+  would load, as rocKE's discovery finds it. It never imports torch.
 * :func:`backward_source_hash` is a content hash of every Python source the
   backward kernels can depend on under the Python lowering backend: the whole
-  ``rocke`` package and every module under ``library/kernels``. Line endings
+  ``rocke`` package and every module under ``library/kernels``, found where
+  they are imported from (the source tree or an installed test tree) and
+  named by their source-tree paths, so both layouts hash alike. Line endings
   are normalised, so a synced copy and the working tree hash alike. Any change
   invalidates every entry.
 * :class:`CompileCache` stores one code object per (kernel stage, resolved
@@ -77,8 +79,11 @@ __all__ = [
     "patched_emission",
     "process_source_hash",
     "seed_comgr_digests",
+    "source_entries",
     "source_files",
     "spec_identity",
+    "compile_flavor",
+    "compiler_commit",
     "toolchain_identity",
 ]
 
@@ -91,6 +96,21 @@ HSACO_CACHE_ENV = "ROCKE_BWD_HSACO_CACHE"
 EMIT_ENV = ("ROCKE_DEBUG_LOC",)
 
 _ROOT = Path(__file__).resolve().parents[3]  # .../rocke
+# The hashed source roots, named by their paths in the source tree.
+_SOURCE_LABELS = ("platform/python/rocke", "library/kernels")
+
+
+def _source_roots(root: Path | None = None) -> tuple[tuple[str, Path], ...]:
+    """``(label, directory)`` of each hashed source root: under ``root`` when
+    given, else the imported ``rocke`` and ``kernels`` packages."""
+    if root is not None:
+        return tuple((s, Path(root) / s) for s in _SOURCE_LABELS)
+    import rocke
+
+    return (
+        (_SOURCE_LABELS[0], Path(rocke.__file__).resolve().parent),
+        (_SOURCE_LABELS[1], Path(__file__).resolve().parents[1]),
+    )
 
 
 # --------------------------------------------------------------------------- identity
@@ -140,97 +160,134 @@ def emission_env() -> str:
 
 @dataclass(frozen=True)
 class Toolchain:
-    """The LLVM flavor and the comgr library a process compiles with."""
+    """The LLVM flavor and the loaded compiler a process compiles with."""
 
     flavor: str
-    comgr_path: str | None
-    comgr_rocm: str | None  # ROCm vintage of the resolved library, "major.minor"
-    comgr_sha: str | None  # content digest of the resolved library file
+    comgr_path: str | None  # the loaded COMGR library (loaded_compiler_info)
+    llvm_commit: str | None  # the llvm-project commit its compiler was built from
+    comgr_sha: str | None  # content digest of the loaded library file
     emit: str = ""  # emission-changing environment (see :data:`EMIT_ENV`)
 
     @property
     def comgr(self) -> str:
-        """Compact comgr identity used in cache keys and records."""
+        """Compact compiler identity used in cache keys and records."""
         name = Path(self.comgr_path).name if self.comgr_path else "none"
-        return f"{name}@rocm{self.comgr_rocm or '?'}#{self.comgr_sha or '?'}"
+        commit = self.llvm_commit[:12] if self.llvm_commit else "?"
+        return f"{name}@{commit}#{self.comgr_sha or '?'}"
 
     def record(self) -> dict:
         return {
             "rocke_llvm_flavor": self.flavor,
             "comgr": self.comgr,
             "comgr_path": self.comgr_path,
-            "comgr_rocm": self.comgr_rocm,
+            "llvm_commit": self.llvm_commit,
             "emit": self.emit,
         }
 
 
-def toolchain_identity() -> Toolchain:
-    """Flavor, comgr and emission switches the next compile here would use.
-
-    Never imports torch. It first pins the production comgr (torch's bundled
-    library, found without importing torch; see
-    :func:`kernels.common.attention_bwd_comgr.ensure_production_comgr`), so a
-    torch-free process names the same library, vintage and digest as one that
-    imported torch. The library digest is memoised per file version.
-    """
-    from kernels.common.attention_bwd_comgr import ensure_production_comgr
-
-    ensure_production_comgr()
+def compile_flavor() -> str:
+    """The LLVM flavor the next lowering here uses: ``ROCKE_LLVM_FLAVOR`` when
+    set, else the measured flavor of the loaded compiler (``unknown`` when
+    neither is known)."""
     flavor = os.environ.get("ROCKE_LLVM_FLAVOR")
-    if not flavor:
-        try:
-            from rocke.core.lower_llvm import _detect_llvm_flavor
-
-            flavor = _detect_llvm_flavor()
-        except Exception:  # noqa: BLE001
-            flavor = "unknown"
-    path = rocm = sha = None
+    if flavor:
+        return flavor
     try:
-        from rocke.runtime.comgr import resolved_lib_path, resolved_lib_rocm_version
+        from rocke.core.llvm_profile import measured_flavor_for_llvm
+        from rocke.runtime.comgr import loaded_compiler_info
 
-        path = resolved_lib_path()
-        v = resolved_lib_rocm_version()
-        rocm = f"{v[0]}.{v[1]}" if v else None
+        info = loaded_compiler_info()
+        if info is not None and info.llvm_version is not None:
+            return measured_flavor_for_llvm(info.llvm_version[0]) or "unknown"
+    except Exception:  # noqa: BLE001 - recorded as unknown
+        pass
+    return "unknown"
+
+
+def compiler_commit() -> str:
+    """The llvm-project commit of the loaded compiler (``unknown`` when COMGR
+    does not load or records none)."""
+    try:
+        from rocke.runtime.comgr import loaded_compiler_commit
+
+        return loaded_compiler_commit() or "unknown"
+    except Exception:  # noqa: BLE001 - recorded as unknown
+        return "unknown"
+
+
+def toolchain_identity() -> Toolchain:
+    """Flavor, loaded compiler and emission switches the next compile here
+    would use.
+
+    Never imports torch. It first gives comgr's code-object cache a directory
+    of this process tree
+    (:func:`kernels.common.attention_bwd_comgr.pin_comgr_cache`), which the
+    compiles that follow inherit. The compiler is the one rocKE's discovery
+    loaded (``loaded_compiler_info().comgr_path`` and
+    ``loaded_compiler_commit()``); the library digest is memoised per file
+    version.
+    """
+    from kernels.common.attention_bwd_comgr import pin_comgr_cache
+
+    pin_comgr_cache()
+    flavor = compile_flavor()
+    path = commit = sha = None
+    try:
+        from rocke.runtime.comgr import loaded_compiler_commit, loaded_compiler_info
+
+        info = loaded_compiler_info()
+        path = info.comgr_path if info is not None else None
+        commit = loaded_compiler_commit()
         if path and os.path.exists(path):
             path = os.path.realpath(path)
             sha = _comgr_sha(path)
     except Exception:  # noqa: BLE001 - recorded as unknown
         pass
-    return Toolchain(flavor, path, rocm, sha, emission_env())
+    return Toolchain(flavor, path, commit, sha, emission_env())
+
+
+def source_entries(root: Path | None = None) -> list[tuple[str, Path]]:
+    """``(name, path)`` of every source the backward kernels can depend on
+    (see module doc), sorted by name; the name is the path in the source tree
+    (``platform/python/rocke/...``, ``library/kernels/...``)."""
+    out = []
+    for label, d in _source_roots(root):
+        if d.is_dir():
+            out.extend(
+                (f"{label}/{p.relative_to(d).as_posix()}", p)
+                for p in d.rglob("*.py")
+                if "__pycache__" not in p.parts
+            )
+    return sorted(out)
 
 
 def source_files(root: Path | None = None) -> list[Path]:
-    """Every source the backward kernels can depend on (see module doc)."""
-    base = Path(root) if root is not None else _ROOT
-    out = []
-    for sub in ("platform/python/rocke", "library/kernels"):
-        d = base / sub
-        if d.is_dir():
-            out.extend(p for p in d.rglob("*.py") if "__pycache__" not in p.parts)
-    return sorted(out, key=lambda p: p.relative_to(base).as_posix())
+    """The paths of :func:`source_entries`."""
+    return [p for _, p in source_entries(root)]
 
 
 def backward_source_hash(root: Path | None = None) -> str:
-    """Content hash of :func:`source_files` (paths and LF-normalised bytes)."""
-    base = Path(root) if root is not None else _ROOT
+    """Content hash of :func:`source_entries` (names and LF-normalised bytes)."""
     h = hashlib.sha256()
-    for p in source_files(base):
-        h.update(p.relative_to(base).as_posix().encode())
+    for name, p in source_entries(root):
+        h.update(name.encode())
         h.update(b"\0")
         h.update(p.read_bytes().replace(b"\r\n", b"\n"))
         h.update(b"\0")
     return h.hexdigest()[:16]
 
 
-_SOURCE_HASH: dict[Path, str] = {}
+_SOURCE_HASH: dict[tuple, str] = {}
 
 
 def process_source_hash() -> str:
-    """:func:`backward_source_hash` of this tree, computed once per process
-    (a process does not see source edits made after it imported the kernels)."""
-    if _ROOT not in _SOURCE_HASH:
-        _SOURCE_HASH[_ROOT] = backward_source_hash(_ROOT)
-    return _SOURCE_HASH[_ROOT]
+    """:func:`backward_source_hash` of the imported sources, computed once per
+    process (a process does not see source edits made after it imported the
+    kernels)."""
+    k = _source_roots()
+    if k not in _SOURCE_HASH:
+        _SOURCE_HASH[k] = backward_source_hash()
+    return _SOURCE_HASH[k]
 
 
 # --------------------------------------------------------------------------- live code
@@ -258,9 +315,7 @@ def _norm_dir(p) -> str:
 def _code_dirs() -> tuple[tuple[str, ...], str, tuple[str, ...]]:
     """``(hashed source roots, the rocke tree, the Python installation's
     library directories)``, normalised with a trailing separator."""
-    home = tuple(
-        _norm_dir(_ROOT / s) for s in ("platform/python/rocke", "library/kernels")
-    )
+    home = tuple(_norm_dir(d) for _, d in _source_roots())
     py = set()
     paths = sysconfig.get_paths()
     for key in ("stdlib", "platstdlib", "purelib", "platlib"):

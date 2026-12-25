@@ -9,9 +9,9 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/RMSNormRules.hpp>
 #include <optional>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
@@ -33,7 +33,9 @@ struct GpuRMSNormFwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& outputAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invRmsAttributes = nullptr,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* biasAttributes = nullptr)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* biasAttributes = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : inputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(inputAttributes))
         , scaleTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(scaleAttributes))
         , outputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(outputAttributes))
@@ -46,6 +48,7 @@ struct GpuRMSNormFwdParams
                          ? std::make_optional(
                                hipdnn_test_sdk::detail::unpackTensorAttributes(*biasAttributes))
                          : std::nullopt)
+        , computeType(computeType)
     {
     }
 
@@ -55,6 +58,8 @@ struct GpuRMSNormFwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT epsilonTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> invRmsTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> biasTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
 struct GpuRMSNormBwdParams
@@ -67,7 +72,9 @@ struct GpuRMSNormBwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& invRmsAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& gradInputAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& gradScaleAttributes,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* gradBiasAttributes = nullptr)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* gradBiasAttributes = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : gradOutputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(gradOutputAttributes))
         , inputTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(inputAttributes))
         , scaleTensor(hipdnn_test_sdk::detail::unpackTensorAttributes(scaleAttributes))
@@ -78,6 +85,7 @@ struct GpuRMSNormBwdParams
                              ? std::make_optional(hipdnn_test_sdk::detail::unpackTensorAttributes(
                                    *gradBiasAttributes))
                              : std::nullopt)
+        , computeType(computeType)
     {
     }
 
@@ -88,16 +96,12 @@ struct GpuRMSNormBwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT gradInputTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT gradScaleTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> gradBiasTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-// ===========================================================================
-// GPU RMSNorm forward and backward plans
-// ===========================================================================
-
-template <typename InputDataType,
-          typename ScaleDataType,
-          typename OutputDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time and passed to HipRTC as kernel defines; the
+// kernel for a type combination is compiled the first time it is launched.
 class GpuRMSNormFwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -108,56 +112,45 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<InputDataType> inputTensor(
-            variantPack.at(_params.inputTensor.uid),
-            _params.inputTensor.dims,
-            _params.inputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleDataType> scaleTensor(
-            variantPack.at(_params.scaleTensor.uid),
-            _params.scaleTensor.dims,
-            _params.scaleTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<OutputDataType> outputTensor(
-            variantPack.at(_params.outputTensor.uid),
-            _params.outputTensor.dims,
-            _params.outputTensor.strides);
+        using Operand = hipdnn_gpu_ref::GpuFpReferenceRMSNorm::Operand;
+
+        const auto operandOf
+            = [&](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) {
+                  return Operand{
+                      tensor.data_type, variantPack.at(tensor.uid), &tensor.dims, &tensor.strides};
+              };
+
+        const auto input = operandOf(_params.inputTensor);
+        const auto scale = operandOf(_params.scaleTensor);
+        const auto output = operandOf(_params.outputTensor);
         const auto epsilonValue
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
-        std::optional<hipdnn_gpu_ref::ShallowGpuTensor<ComputeDataType>> invRmsTensor;
+
+        std::optional<Operand> invRms;
         if(_params.invRmsTensor.has_value())
         {
-            invRmsTensor.emplace(variantPack.at(_params.invRmsTensor->uid),
-                                 _params.invRmsTensor->dims,
-                                 _params.invRmsTensor->strides);
+            invRms = operandOf(_params.invRmsTensor.value());
         }
-
-        std::optional<hipdnn_gpu_ref::ShallowGpuTensor<ScaleDataType>> biasTensor;
+        std::optional<Operand> bias;
         if(_params.biasTensor.has_value())
         {
-            biasTensor.emplace(variantPack.at(_params.biasTensor->uid),
-                               _params.biasTensor->dims,
-                               _params.biasTensor->strides);
+            bias = operandOf(_params.biasTensor.value());
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceRMSNorm::
-            fprop<InputDataType, ScaleDataType, OutputDataType, ComputeDataType>(
-                inputTensor,
-                scaleTensor,
-                outputTensor,
-                epsilonValue,
-                invRmsTensor.has_value() ? &invRmsTensor.value() : nullptr,
-                biasTensor.has_value() ? &biasTensor.value() : nullptr);
+        hipdnn_gpu_ref::GpuFpReferenceRMSNorm::fprop(input,
+                                                     scale,
+                                                     output,
+                                                     invRms.has_value() ? &invRms.value() : nullptr,
+                                                     bias.has_value() ? &bias.value() : nullptr,
+                                                     _params.computeType,
+                                                     epsilonValue);
     }
 
 private:
     GpuRMSNormFwdParams _params;
 };
 
-template <typename GradOutputDataType,
-          typename InputDataType,
-          typename ScaleDataType,
-          typename GradInputDataType,
-          typename ComputeDataType>
 class GpuRMSNormBwdPlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -168,51 +161,36 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        hipdnn_gpu_ref::ShallowGpuTensor<GradOutputDataType> gradOutputTensor(
-            variantPack.at(_params.gradOutputTensor.uid),
-            _params.gradOutputTensor.dims,
-            _params.gradOutputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<InputDataType> inputTensor(
-            variantPack.at(_params.inputTensor.uid),
-            _params.inputTensor.dims,
-            _params.inputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleDataType> scaleTensor(
-            variantPack.at(_params.scaleTensor.uid),
-            _params.scaleTensor.dims,
-            _params.scaleTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ComputeDataType> invRmsTensor(
-            variantPack.at(_params.invRmsTensor.uid),
-            _params.invRmsTensor.dims,
-            _params.invRmsTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<GradInputDataType> gradInputTensor(
-            variantPack.at(_params.gradInputTensor.uid),
-            _params.gradInputTensor.dims,
-            _params.gradInputTensor.strides);
-        hipdnn_gpu_ref::ShallowGpuTensor<ScaleDataType> gradScaleTensor(
-            variantPack.at(_params.gradScaleTensor.uid),
-            _params.gradScaleTensor.dims,
-            _params.gradScaleTensor.strides);
+        using Operand = hipdnn_gpu_ref::GpuFpReferenceRMSNorm::Operand;
 
-        std::optional<hipdnn_gpu_ref::ShallowGpuTensor<ScaleDataType>> gradBiasTensor;
+        const auto operandOf
+            = [&](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& tensor) {
+                  return Operand{
+                      tensor.data_type, variantPack.at(tensor.uid), &tensor.dims, &tensor.strides};
+              };
+
+        const auto gradOutput = operandOf(_params.gradOutputTensor);
+        const auto input = operandOf(_params.inputTensor);
+        const auto scale = operandOf(_params.scaleTensor);
+        const auto invRms = operandOf(_params.invRmsTensor);
+        const auto gradInput = operandOf(_params.gradInputTensor);
+        const auto gradScale = operandOf(_params.gradScaleTensor);
+
+        std::optional<Operand> gradBias;
         if(_params.gradBiasTensor.has_value())
         {
-            gradBiasTensor.emplace(variantPack.at(_params.gradBiasTensor->uid),
-                                   _params.gradBiasTensor->dims,
-                                   _params.gradBiasTensor->strides);
+            gradBias = operandOf(_params.gradBiasTensor.value());
         }
 
-        hipdnn_gpu_ref::GpuFpReferenceRMSNorm::bprop<GradOutputDataType,
-                                                     InputDataType,
-                                                     ScaleDataType,
-                                                     GradInputDataType,
-                                                     ComputeDataType>(
-            gradOutputTensor,
-            inputTensor,
-            scaleTensor,
-            invRmsTensor,
-            gradInputTensor,
-            gradScaleTensor,
-            gradBiasTensor.has_value() ? &gradBiasTensor.value() : nullptr);
+        hipdnn_gpu_ref::GpuFpReferenceRMSNorm::bprop(gradOutput,
+                                                     input,
+                                                     scale,
+                                                     invRms,
+                                                     gradInput,
+                                                     gradScale,
+                                                     gradBias.has_value() ? &gradBias.value()
+                                                                          : nullptr,
+                                                     _params.computeType);
     }
 
 private:
@@ -223,29 +201,15 @@ private:
 // GPU RMSNorm forward and backward plan builders
 // ==========================================================================
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType InputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuRMSNormFwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using InputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<InputDataTypeEnum>;
-    using ScaleDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ScaleDataTypeEnum>;
-    using OutputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_RMSNormAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -257,10 +221,6 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), InputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
-
         std::vector<int64_t> operandUids = {nodeAttributes->x_tensor_uid(),
                                             nodeAttributes->scale_tensor_uid(),
                                             nodeAttributes->y_tensor_uid(),
@@ -269,17 +229,21 @@ public:
         if(nodeAttributes->inv_rms_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_rms_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->inv_rms_tensor_uid().value(), ComputeDataTypeEnum);
             operandUids.push_back(nodeAttributes->inv_rms_tensor_uid().value());
         }
 
         if(nodeAttributes->bias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->bias_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->bias_tensor_uid().value(), ScaleDataTypeEnum);
             operandUids.push_back(nodeAttributes->bias_tensor_uid().value());
+        }
+
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsRMSNormFwd(
+               hipdnn_test_sdk::utilities::reference_rules::resolveRMSNormFwdDataTypes(
+                   hipdnn_test_sdk::utilities::reference_rules::rmsNormFwdDataTypes(node,
+                                                                                    tensorMap))))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -309,28 +273,16 @@ public:
                                        : nullptr,
                                    nodeAttributes->bias_tensor_uid().has_value()
                                        ? tensorMap.at(nodeAttributes->bias_tensor_uid().value())
-                                       : nullptr);
+                                       : nullptr,
+                                   node.compute_data_type());
 
-        return std::make_unique<
-            GpuRMSNormFwdPlan<InputDataType, ScaleDataType, OutputDataType, ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<GpuRMSNormFwdPlan>(std::move(params));
     }
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType GradOutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType InputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType GradInputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class GpuRMSNormBwdPlanBuilder : public IGpuGraphNodePlanBuilder
 {
 public:
-    using GradOutputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<GradOutputDataTypeEnum>;
-    using InputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<InputDataTypeEnum>;
-    using ScaleDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ScaleDataTypeEnum>;
-    using GradInputDataType = hipdnn_test_sdk::utilities::DataTypeToNative<GradInputDataTypeEnum>;
-    using ComputeDataType = hipdnn_test_sdk::utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
@@ -350,13 +302,6 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dscale_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), GradOutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), InputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->inv_rms_tensor_uid(), ComputeDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), GradInputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dscale_tensor_uid(), ScaleDataTypeEnum);
-
         std::vector<int64_t> operandUids = {nodeAttributes->dy_tensor_uid(),
                                             nodeAttributes->x_tensor_uid(),
                                             nodeAttributes->scale_tensor_uid(),
@@ -367,9 +312,15 @@ public:
         if(nodeAttributes->dbias_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dbias_tensor_uid().value());
-            CHECK_TENSOR_TYPE(
-                tensorMap, nodeAttributes->dbias_tensor_uid().value(), ScaleDataTypeEnum);
             operandUids.push_back(nodeAttributes->dbias_tensor_uid().value());
+        }
+
+        if(!hipdnn_test_sdk::utilities::reference_rules::acceptsRMSNormBwd(
+               hipdnn_test_sdk::utilities::reference_rules::resolveRMSNormBwdDataTypes(
+                   hipdnn_test_sdk::utilities::reference_rules::rmsNormBwdDataTypes(node,
+                                                                                    tensorMap))))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -398,13 +349,10 @@ public:
                                    *tensorMap.at(nodeAttributes->dscale_tensor_uid()),
                                    nodeAttributes->dbias_tensor_uid().has_value()
                                        ? tensorMap.at(nodeAttributes->dbias_tensor_uid().value())
-                                       : nullptr);
+                                       : nullptr,
+                                   node.compute_data_type());
 
-        return std::make_unique<GpuRMSNormBwdPlan<GradOutputDataType,
-                                                  InputDataType,
-                                                  ScaleDataType,
-                                                  GradInputDataType,
-                                                  ComputeDataType>>(std::move(params));
+        return std::make_unique<GpuRMSNormBwdPlan>(std::move(params));
     }
 };
 

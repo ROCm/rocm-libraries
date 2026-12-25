@@ -28,6 +28,7 @@
 #include <miopen/tensorOp/problem_description.hpp>
 #include <miopen/kernel_build_params.hpp>
 #include <miopen/datatype.hpp>
+#include <miopen/errors.hpp>
 
 #include <tuple>
 
@@ -39,11 +40,24 @@ namespace tensorOp {
 
 inline void GetCommonParams(KernelBuildParameters& build_params,
                             const miopen::tensorOp::ProblemDescription& problem,
-                            bool is64bSupported)
+                            bool is64bSupported,
+                            bool supportsBFloat16 = false)
 {
     miopenDataType_t data_type = problem.GetBTensorDesc().GetType();
 
-    build_params.Define("MIOPEN_TYPE", miopen::GetDataType(data_type));
+    if(data_type == miopenBFloat16)
+    {
+        if(!supportsBFloat16)
+            MIOPEN_THROW(miopenStatusNotImplemented,
+                         "BF16 is not supported by this tensor op solver.");
+        build_params.Define("MIOPEN_TYPE", "uint16_t");
+        build_params.Define("MIOPEN_TENSOR_BF16");
+        build_params.Define("MIOPEN_USE_RNE_BFLOAT16", MIOPEN_USE_RNE_BFLOAT16);
+    }
+    else
+    {
+        build_params.Define("MIOPEN_TYPE", miopen::GetDataType(data_type));
+    }
 
     switch(problem.GetTensorOp())
     {

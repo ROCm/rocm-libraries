@@ -35,6 +35,12 @@ std::optional<MxOrder> packedMxOrder(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& tensor,
     size_t kAxisFromEnd);
 
+// True when our A ([MN, K]) and our B ([K, MN]) are both packed K-contiguous
+// (hipBLAS TN), the only operands the swizzled scale formats serve.
+bool mxOperandsKContiguous(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xA,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xB);
+
 #if WORKAROUND_ISSUE_14286
 // The MX scale layout a Tensile kernel reads, from its name: the abbreviated
 // MXScaleFormat value after "_MXSF" ("HPS" HostPreSwizzle = gfx950 32x8, "IMS"
@@ -51,12 +57,27 @@ std::optional<MxScaleFormat>
     kernelScaleFormat(bool isRocRoller, const std::string& layoutToken, MxScaleFormat prepared);
 #endif
 
-// Scale format for the device behind the handle's stream: SWIZZLED_GFX1250 on
-// gfx1250 (Tensile only, VEC32 + implicit swizzle), NATURAL elsewhere (rocRoller
-// on gfx950). SWIZZLED_GFX950 is never selected here; createMxMatmulPlan()
-// accepts it.
-MxScaleFormat selectMxScaleFormat(const HipdnnEnginePluginHandle& handle);
-MxScaleFormat mxScaleFormatForArch(std::string_view arch);
+// Scale format for device arch `arch` and the graph's MX inputs xA (our A, [M, K])
+// and xB (our B, [K, N]):
+//  - gfx1250: SWIZZLED_GFX1250 (Tensile only, VEC32 + implicit swizzle).
+//  - gfx950: SWIZZLED_GFX950 (Tensile, BLK32_UE8M0_32_8_EXT) when A and B are both
+//    FP4_E2M1 or both FP8_E4M3, the only pairs hipBLASLt runs on its gfx950 Tensile
+//    MX kernels, and both packed K-contiguous (hipBLAS TN), the only operands the
+//    relayout kernel swizzles scales for. createMxMatmulPlan() falls back to NATURAL
+//    when no usable Tensile kernel is found (see resolveMxPlanScaleFormat()); a relayout
+//    kernel compile failure propagates. hipBLASLt runs these pre-swizzled requests on
+//    Tensile even with HIPBLASLT_USE_ROCROLLER=1 (it checks them before that
+//    variable), so the variable does not move these graphs to rocRoller.
+//  - NATURAL (rocRoller) otherwise.
+MxScaleFormat mxScaleFormatFor(
+    std::string_view arch,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xA,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xB);
+// mxScaleFormatFor() for the device behind the handle's stream.
+MxScaleFormat selectMxScaleFormat(
+    const HipdnnEnginePluginHandle& handle,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xA,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::TensorAttributesWrapper& xB);
 
 // One hipBLAS scale operand: which tensor feeds it and how it must be prepared.
 struct MxScaleOperand
@@ -139,6 +160,11 @@ public:
     const MxScalePrep& aScalePrep() const;
     const MxScalePrep& bScalePrep() const;
 
+    // Workspace offsets of the B_SCALE prep region and of the hipBLASLt matmul
+    // workspace (the A_SCALE prep region starts at 0).
+    size_t bScalePrepOffset() const;
+    size_t matmulWorkspaceOffset() const;
+
 private:
     MxMatmulParams _params;
     hipblasLtMatmulHeuristicResult_t _heuristicResult;
@@ -155,15 +181,44 @@ private:
     MxScalePrep _bScalePrep;
     size_t _bScalePrepOffset = 0;
     size_t _matmulWorkspaceOffset = 0;
-
+    size_t _totalWorkspaceSize = 0;
     static constexpr float ALPHA = 1.f;
     static constexpr float BETA = 0.f;
 };
 
-// Builds the MX plan for `scaleFormat`; the constructor runs
-// hipblasLtMatmulAlgoGetHeuristic. When SWIZZLED_GFX950 has no usable Tensile
-// kernel (no algorithm, or the kernel guard declines the one selected), the plan
-// falls back to rocRoller (NATURAL). Other formats have no fallback and throw.
+// Plan-selection result from resolveMxPlanScaleFormat(): the kernel's resolved scale
+// format (after any #14286 _MXSFNS -> NATURAL adjustment or SWIZZLED_GFX950 fallback),
+// the hipBLASLt heuristic workspace size, and both scale operands in hipBLAS's frame.
+struct MxResolvedPlanConfig
+{
+    MxScaleFormat scaleFormat = MxScaleFormat::NATURAL;
+    size_t matmulWorkspaceBytes = 0;
+    MxScaleOperand aScale;
+    MxScaleOperand bScale;
+};
+
+// Total workspace bytes for a resolved MX plan configuration (A_SCALE prep +
+// B_SCALE prep + hipBLASLt matmul workspace), with overflow checking; compiles nothing.
+size_t mxMatmulWorkspaceSize(const MxResolvedPlanConfig& config);
+
+// The plan configuration to build the plan in: `scaleFormat` when hipBLASLt has a
+// usable kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and
+// both scales can be prepared in the format that kernel reads). SWIZZLED_GFX950 without
+// one falls back to rocRoller (NATURAL); other formats have no fallback and throw.
+// Returns MxResolvedPlanConfig (resolved scale format, heuristic workspace size, and
+// scale operands); compiles nothing.
+MxResolvedPlanConfig resolveMxPlanScaleFormat(
+    const HipdnnEnginePluginHandle& handle,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,
+    const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrB,
+    const hipdnn_flatbuffers_sdk::data_objects::MatmulAttributes& matmulAttr,
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    MxScaleFormat scaleFormat);
+
+// Builds the plan in resolveMxPlanScaleFormat()'s format. A relayout kernel compile
+// failure propagates; it does not fall back.
 std::unique_ptr<MxMatmulPlan> createMxMatmulPlan(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,

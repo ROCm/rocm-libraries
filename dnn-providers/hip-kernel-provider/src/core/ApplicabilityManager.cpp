@@ -152,6 +152,9 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIds(Handle& handle
                                                                   const IGraph& opGraph)
 {
     auto ids = collectApplicableEngineIds(handle, opGraph);
+    // Establish a deterministic baseline order independent of std::unordered_map
+    // bucket layout before applying explicit provider preference rules.
+    std::sort(ids.begin(), ids.end());
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
     applyEngineOrderRules(ids);
 #endif

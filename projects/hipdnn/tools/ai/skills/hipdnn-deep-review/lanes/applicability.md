@@ -25,7 +25,11 @@ no guard: it does not run on the raw backend API, deserialized or JSON graphs, o
 
 1. List the properties (table below) that reach each changed engine, builder or matcher.
 2. For each, find the read in applicability, or a proven delegation. An external library (MIOpen, hipBLASLt) counts only when it
-   is shown to return an error before launch and a test pins that; documented-unsupported means the provider declines.
+   is shown to return an error before launch and a test pins that; documented-unsupported means the provider declines. When a
+   provider adds a workaround or size guard for an external library defect, read the delegated solver's actual launch geometry
+   and per-architecture limits in the library source (for example `miopen::GetMaxWorkgroupsYZ` in
+   `projects/miopen/src/hipoc/hipoc_kernel.cpp`) across every supported architecture family (`gfx9*`, `gfx11*`, `gfx120*`,
+   `gfx125*`), not only the ticket summary, and verify whether the guard closes the full failure envelope.
 3. Compare sibling builders, arches and forward/backward paths for divergent gates.
 4. Check every path that builds, sizes or restores a plan without the gate: `buildPlan`, `getMaxWorkspaceSize`, planless
    execution contexts, deserialized plans.
@@ -71,6 +75,9 @@ no guard: it does not run on the raw backend API, deserialized or JSON graphs, o
    - A bound the change adds that an earlier bound already implies is a note under **Checked, no finding**, not a gate and not a finding.
    - Kernel-argument extents narrowed to `int32` are the *Dims and extents* row's; this step covers values the launch itself uses (grid,
      block, work-item counts).
+   - Delegated external-library launches: when a provider workaround guards an external library solver (MIOpen, hipBLASLt), apply
+     the same grid and block derivation to the delegated solver's launch code (e.g., `ConvDirectNaiveConvFwd` grid-Y tiling on
+     `gfx120*` / `gfx125*`) and compare against every supported architecture's actual runtime and library limits.
    - An engine family that the change does not touch and that shares the changed engine's op class or generator, with the same launch
      shape, is `sibling-drift` at `FUTURE WORK`, or a `CORR` handoff when it is not an applicability question. Name the families you did
      not audit under **Coverage**. "Code the change does not touch" is per function or hunk the change edits, not per file.
@@ -145,3 +152,6 @@ non-file line, free of `|`).
 - Missing decline tests: `TESTB`. Weak decline tests (illegal graph, boundary rows missing): `TESTQ`.
 - Mutation proofs: `VER`.
 - Correctness faults that are not applicability: `CORR`.
+- Engine applicability floor findings (an engine's minimum plugin API version for a graph field) stay here. An engine or
+  heuristic API number bumped but not above the tip, with different sets (`api-version-collision`), and every other package and plugin API version-number finding belong to
+  `API` step 7 ([public-api.md](public-api.md)).

@@ -41,5 +41,7 @@ TEST_ROUTINE_WITH_CONFIG(spsm_csc,
                          arg.spsm_alg,
                          arg.orderB,
                          arg.orderC,
+                         arg.ld_multiplier_B,
+                         arg.ld_multiplier_C,
                          arg.matrix,
                          arg.graph_test);

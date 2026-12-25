@@ -72,8 +72,26 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/9a2e9bf9881013fa123734c1db7ae813661d12b545e19e187f6f57e15b92da50",
-    "feature_semantics_revision": 1
+    "selector_revision": "generic-untuned-v1/d491c85a4e948405ee63eb3d11cc135663a7080b579ee5f328166a44e8ce4137",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "feature_semantics_revision",
+        "from": 1,
+        "to": 2,
+        "proof": "forced",
+        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
+        "unproven": [
+          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        ],
+        "reads": [
+          "graph.arithmetic_intensity",
+          "graph.flops",
+          "graph.logical_bytes",
+          "graph.nodes[0].flops"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {

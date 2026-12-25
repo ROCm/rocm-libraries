@@ -162,6 +162,10 @@ using KernelTypesMxGemmCompAsyncRCR = ::testing::Types<
     std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I512,          I256,       I16,        I16, WeightPreshuffle, I32>,
     std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I256,       I16,        I16, WeightPreshuffle, I32, std::true_type>,
     std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I256,       I16,        I16, WeightPreshuffle, I32, std::true_type>,
+    // Weight preshuffle with KIterPerWarp > 2 (K tile > 2 x the 128-deep warp tile).
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I512,       I16,        I16, WeightPreshuffle, I32>,
+    std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I512,          I512,       I16,        I16, WeightPreshuffle, I32>,
+    std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I512,       I16,        I16, WeightPreshuffle, I32, std::true_type>,
     std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,       I128,        I128,          I256,       I32,        I32, CompAsync, I32>,
     std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I128,          I256,       I32,        I32, CompAsync, I32>,
     std::tuple<    Row,     Col,     Row,      BF8,       BF8,    E8M0,  E8M0,      F32,       F16,       I128,        I128,          I256,       I32,        I32, CompAsync, I32>,
@@ -170,6 +174,24 @@ using KernelTypesMxGemmCompAsyncRCR = ::testing::Types<
 
 using KernelTypesMxGemmCompAsyncRCRLargeCases = ::testing::Types<
     std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,        I64,         I64,          I256,       I16,        I16, CompAsync, I32>
+>;
+
+// FP4 with N * K past 2^31 elements of B (still under 2 GiB), on the pipelines that shift a
+// column-major B to its N tile.
+using KernelTypesMxGemmCompAsyncRCRLargeB = ::testing::Types<
+    std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,        I64,         I64,          I256,       I16,        I16, CompAsync, I32>,
+    std::tuple<    Row,     Col,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I128,       I16,        I16, CompEightWaves, I32>
+>;
+
+// FP8 on the same pipelines, for a B over 2 GiB whose N tile is not.
+using KernelTypesMxGemmCompAsyncRCRLargeBFp8 = ::testing::Types<
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,        I64,         I64,          I256,       I16,        I16, CompAsync, I32>,
+    std::tuple<    Row,     Col,     Row,       F8,        F8,    E8M0,  E8M0,      F32,       F16,       I128,        I256,          I128,       I16,        I16, CompEightWaves, I32>
+>;
+
+// FP4 with a row-major B, which is not shifted to its N tile.
+using KernelTypesMxGemmCompAsyncRRRLargeB = ::testing::Types<
+    std::tuple<    Row,     Row,     Row,       F4,        F4,    E8M0,  E8M0,      F32,       F16,       I128,        I128,          I256,       I32,        I32, CompAsync, I32>
 >;
 
 using KernelTypesMxGemmCompAsyncRRR = ::testing::Types<

@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "a03fe29e-61a4-5f70-9bc3-b43ec75b1530",
+  "id": "2a208217-b77d-53d8-a467-4970f47c4986",
   "name": "hipkernel:flydsl_sdpa_rdna",
   "sdk_version": "1.6.0",
   "graph_match": {
@@ -12,23 +12,25 @@
   "predict_engine": {
     "default": "deafb91e-7100-5f5e-8de7-bccd0bfb5bb5",
     "gfx1100": [
-      "8c5be896-58d4-4be5-acb9-1ae01f1f5e79"
+      "b2b01c54-b3eb-4831-a931-9225ff14f636"
     ],
     "gfx1101": [
-      "dd9804c1-4a4e-4af3-ac98-17550213bd0b"
+      "160706df-6ddc-4481-9ac8-6516d33c4b3c"
     ],
     "gfx1151": [
-      "64c14275-9c65-4eeb-ac5c-b298bf3f2259"
+      "e8d57ec4-42c1-4696-86c0-7261b139f3cd"
     ],
     "gfx1201": [
-      "cd452fac-f4e4-464c-b810-12855bcf8f4a"
+      "b6e87869-cd06-446f-b8c2-ea0d526f8377"
     ]
   },
   "metadata": "330ae779-3bb5-5a68-9a64-75bfdcbfd1fe",
   "knobs": [
+    "head_dim",
     "block_m",
     "block_n",
     "dv_split",
+    "head_dim_max",
     "hd_pair"
   ],
   "behavior_notes": [

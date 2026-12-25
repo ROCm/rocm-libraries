@@ -220,8 +220,8 @@ def test_codeObjectFiles_filtered_from_per_base(tmp_path, captured_call, monkeyp
         archs=["gfx942"],
     )
 
-    # codeObjectFiles is positional arg 9 (0-indexed) in writeClientConfigIni.
-    coFiles = captured_call["args"][8]
+    # codeObjectFiles is the 10th positional arg (args[9]) in writeClientConfigIni.
+    coFiles = captured_call["args"][9]
     assert all(f.endswith(".co") for f in coFiles)
     assert all("gfx942" in f for f in coFiles)
     assert len(coFiles) == 2

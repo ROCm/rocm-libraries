@@ -129,8 +129,8 @@ class TestPredicateOrdering:
         assert [p.tag for p in sorted(unordered)] == [
             "EqualityMatching",
             "RangeMatching",
-            "PredictionMatching",
             "MeshBasedMatching",
+            "PredictionMatching",
             "GridBasedMatching",
             "FreeSizeMatching",
             "TruePred",

@@ -1,11 +1,13 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+import os
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import rocjitsu_race_smoke as smoke
@@ -83,6 +85,58 @@ class SelectTargetTest(unittest.TestCase):
         self.assertEqual(smoke.select_target("gfx950-dcgpu")[0], "gfx950")
         with self.assertRaises(SystemExit):
             smoke.select_target("gfx120X-all")
+
+
+class InstalledTensileLiteTest(unittest.TestCase):
+    def test_smoke_launches_tensilelite_from_installed_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            package_root = prefix / "share/hipblaslt/tensilelite"
+            client = prefix / "libexec/hipblaslt/tensilelite/tensilelite-client"
+            for path in (
+                prefix / "bin/rocjitsu",
+                prefix / "bin/hipblaslt-bench",
+                prefix / "bin/amdclang++",
+                prefix / "lib/llvm/lib/libomp.so",
+                client,
+                package_root / "tensilelite/__main__.py",
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            config = prefix / "share/rocjitsu/configs/gfx942_cdna3_kmd.json"
+            config.parent.mkdir(parents=True)
+            config.write_text("{}")
+
+            argv = [
+                "rocjitsu_race_smoke.py",
+                "--rocm-path",
+                tmp,
+                "--amdgpu-families",
+                "gfx94X-dcgpu",
+                "--report-dir",
+                str(prefix / "reports"),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(smoke.subprocess, "run"),
+                patch.object(
+                    smoke,
+                    "run_with_timeout",
+                    return_value=(0, DISPATCH + MFMA + ",PASSED,"),
+                ) as run_workload,
+            ):
+                self.assertEqual(smoke.main(), 0)
+
+            command, _, env, _ = run_workload.call_args.args
+            python_command = command[command.index("--") + 1 :]
+            self.assertEqual(
+                python_command[:4], [sys.executable, "-m", "tensilelite", "run"]
+            )
+            self.assertEqual(
+                python_command[python_command.index("--prebuilt-client") + 1],
+                str(client),
+            )
+            self.assertEqual(env["PYTHONPATH"].split(os.pathsep)[0], str(package_root))
 
 
 if __name__ == "__main__":

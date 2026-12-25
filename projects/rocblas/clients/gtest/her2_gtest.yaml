@@ -281,6 +281,19 @@ Tests:
   stride_scale: [ 1.0 ]
   batch_count: [ 1, 3 ]
 
+- name: her2_wide_increment_ILP64
+  category: pre_checkin
+  function: her2
+  precision: *single_precision_complex
+  api: C_64
+  os_flags: [ LINUX ]
+  uplo: U
+  N: 1
+  lda: 1
+  incx: 2147483649
+  incy: -2147483649
+  alpha: 2
+
 - name: her2_ILP64
   category: stress
   arguments:

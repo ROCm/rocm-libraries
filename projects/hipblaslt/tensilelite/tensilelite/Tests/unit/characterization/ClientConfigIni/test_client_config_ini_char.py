@@ -204,7 +204,8 @@ def _set_all_gp(monkeypatch):
 
 def _write_ini(tmp_path, monkeypatch, pt, pt_dict, problem_sizes=None,
                forBenchmark=False, libraryFile="/lib/TensileLibrary.yaml",
-               codeObjectFiles=None, biasTypeArgs="", factorDimArgs=None,
+               codeObjectFiles=None, biasTypeArgs="", scaleAlphaVecTypeArgs="",
+               factorDimArgs=None,
                activationArgs="", icacheFlushArgs="", probSolMap=None,
                extra_gp=None):
     """Call writeClientConfigIni with a real ContractionsProblemType and return content."""
@@ -230,6 +231,7 @@ def _write_ini(tmp_path, monkeypatch, pt, pt_dict, problem_sizes=None,
         forBenchmark=forBenchmark,
         problemSizes=problem_sizes,
         biasTypeArgs=biasTypeArgs,
+        scaleAlphaVecTypeArgs=scaleAlphaVecTypeArgs,
         factorDimArgs=factorDimArgs,
         activationArgs=activationArgs,
         icacheFlushArgs=icacheFlushArgs,
@@ -384,6 +386,46 @@ class TestDataInitParams:
         assert result["init-mx-a"] == "Zero"
         assert result["init-mx-b"] == "Zero"
 
+    def test_scale_ab_follow_maf1_0_operands(self, monkeypatch):
+        """DataInitTypeScaleA/B=-1: Maf1_0 (scale 0.5) for a Maf1_0 operand, otherwise Two."""
+        self._set_keys(monkeypatch, DataInitTypeA=28, DataInitTypeB=3,
+                       DataInitTypeScaleA=-1, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Two"
+
+    def test_scale_ab_defaults_follow_maf1_0_operands(self, monkeypatch):
+        """A config that sets only DataInitTypeAB: 28 gets Maf1_0 scales from the real defaults."""
+        for k, v in {"DataInitTypeA": -1, "DataInitTypeB": -1, "DataInitTypeAB": 28}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_scale_ab_explicit_overrides_maf1_0(self, monkeypatch):
+        """An explicit DataInitTypeScaleA/B is kept even for a Maf1_0 operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=28,
+                       DataInitTypeScaleA=2, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Two"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_mx_scale_defaults_follow_maf_operands(self, monkeypatch):
+        """With the real defaults, an unset MX scale follows a MAF operand and is One otherwise."""
+        for k, v in {"DataInitTypeA": 29, "DataInitTypeB": 3}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Maf2_0"
+        assert result["init-mx-b"] == "One"
+
+    def test_mx_scale_explicit_overrides_maf(self, monkeypatch):
+        """An explicit DataInitTypeMXSA/B is kept even for a MAF operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=30,
+                       DataInitTypeMXSA=2, DataInitTypeMXSB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Two"
+        assert result["init-mx-b"] == "Maf2_0UnitScale"
+
 
 # ===========================================================================
 # 4. writeClientConfigIni -- plain GEMM (lines 572-731)
@@ -448,6 +490,7 @@ class TestWriteClientConfigIniPlain:
                 forBenchmark=False,
                 problemSizes=ProblemSizesMockDummy(),
                 biasTypeArgs="",
+                scaleAlphaVecTypeArgs="",
                 factorDimArgs=factor_dim,
                 activationArgs="",
                 icacheFlushArgs="",
@@ -476,6 +519,7 @@ class TestWriteClientConfigIniPlain:
             forBenchmark=False,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=factor_dim,
             activationArgs="",
             icacheFlushArgs="",
@@ -753,6 +797,7 @@ class TestWriteClientConfig:
                 solutions=None,
                 problemSizes=ProblemSizesMockDummy(),
                 biasTypeArgs="",
+                scaleAlphaVecTypeArgs="",
                 factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
                 activationArgs="",
                 icacheFlushArgs="",
@@ -779,6 +824,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -809,6 +855,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -837,6 +884,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -867,6 +915,7 @@ class TestWriteClientConfig:
             solutions=None,
             problemSizes=ProblemSizesMockDummy(),
             biasTypeArgs="",
+            scaleAlphaVecTypeArgs="",
             factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
             activationArgs="",
             icacheFlushArgs="",
@@ -1009,7 +1058,7 @@ class TestDataInitNameEnum:
     def test_all_enum_values_have_names(self):
         """All defined enum values resolve to a string name."""
         for val in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-                    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27]:
+                    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30]:
             name = CW.DataInitName(val).name
             assert isinstance(name, str) and len(name) > 0
 
@@ -1018,6 +1067,9 @@ class TestDataInitNameEnum:
         assert CW.DataInitName(0).name == "Zero"
         assert CW.DataInitName(3).name == "Random"
         assert CW.DataInitName(27).name == "UniformLowPrecision"
+        assert CW.DataInitName(28).name == "Maf1_0"
+        assert CW.DataInitName(29).name == "Maf2_0"
+        assert CW.DataInitName(30).name == "Maf2_0UnitScale"
 
 
 # ===========================================================================
@@ -1048,3 +1100,19 @@ class TestWorldFilter:
         content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
                              extra_gp={"WorldFilter": [2, 4]})
         assert "world-filter=2\nworld-filter=4\n" in content
+
+
+class TestA2AStagingKeep:
+    def test_a2a_gemm_emits_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="A2AGemm")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep=True\n" in content
+
+    def test_gemm_a2a_ignores_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="GemmA2A")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep" not in content

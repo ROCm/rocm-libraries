@@ -35,9 +35,9 @@
  * loader and holds the catalog to all four.
  *
  * TestGfx942AttentionUnified2DDecodeHandoff checks the decode boundary between the two gfx942
- * unified engines: Unified2D declines every decode graph whose GQA group Unified3d ships and
- * leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
- * with the same head_size, ratio and dtype.
+ * unified engines: Unified2D declines every decode graph whose (head size, GQA group) cell
+ * Unified3d ships and leaves it to Unified3d, so every such cell the 2D catalog ships must have
+ * a Unified3d kernel with the same head_size, ratio and dtype.
  *
  * Hand-written, not generated: it belongs to the census binary beside the generated
  * TestGfx942AttentionUnified2DPacks, and is registered with its own
@@ -138,13 +138,12 @@ TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellShipsItsHeadSizesDefault
 }
 
 /// rocKE's production stack (the mask limit and invariant hoist, with conflict-free V stores
-/// and, where rocKE uses it, the K ring) wins every fp16 cell and every bf16 D64 cell of the
-/// stage 6 sweep, so each of those cells ships it; at bf16 D128 the default geometry beat it
-/// on every graph, so that stack is left out. A catalog that dropped one would regress the
-/// ground-truth rows it serves to the slower default geometry. A stack is its flags
-/// together: the mask limit and the hoist are on or off as a pair, and the K ring needs
-/// conflict-free V stores (the spec's own validation).
-TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellRockeServesWithItsProductionStackShipsIt)
+/// and, where rocKE uses it, the K ring) ships in every cell: the native scorer ranks it first
+/// above the narrow bound, bf16 D128 included (the T64 two-warp stack). A catalog that dropped
+/// one would serve those graphs from a slower geometry. A stack is its flags together: the
+/// mask limit and the hoist are on or off as a pair, and the K ring needs conflict-free V
+/// stores (the spec's own validation).
+TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellShipsAProductionStackKernel)
 {
     using Cell = std::tuple<int64_t, int64_t, std::string>;
     std::map<Cell, bool> hasProduction;
@@ -176,12 +175,8 @@ TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellRockeServesWithItsProduc
     for(const auto& [cell, found] : hasProduction)
     {
         const auto& [headSize, ratio, dtype] = cell;
-        const bool rockeServesProduction = dtype == "FP16" || headSize == 64;
-        if(rockeServesProduction)
-        {
-            EXPECT_TRUE(found) << "the head_size " << headSize << ", ratio " << ratio << ", "
-                               << dtype << " cell ships no production-stack kernel";
-        }
+        EXPECT_TRUE(found) << "the head_size " << headSize << ", ratio " << ratio << ", " << dtype
+                           << " cell ships no production-stack kernel";
     }
 }
 
@@ -243,10 +238,11 @@ std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
 }
 
 /// The decode boundary between the two gfx942 unified engines: Unified2D declines every decode
-/// graph whose GQA group the Unified3d catalog ships (gfx942Unified3dServesGqaRatio: 1, 2, 4, 8
-/// and 16) and leaves it to Unified3d, so every such cell the 2D catalog ships must have a
-/// Unified3d kernel with the same head_size, ratio and dtype. A reduction that dropped the 3D
-/// cell would otherwise leave those decode graphs with no unified engine at all.
+/// graph whose (head size, GQA group) cell the Unified3d catalog ships
+/// (gfx942Unified3dServesHeadSizeRatio: at the 2D head sizes 64 and 128, ratios 1 to 8 and 16)
+/// and leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
+/// with the same head_size, ratio and dtype. A reduction that dropped the 3D cell would
+/// otherwise leave those decode graphs with no unified engine at all.
 TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3dHasAUnified3dKernel)
 {
     std::set<HeadCell> unified3dCells;
@@ -270,11 +266,11 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
             const auto cell = headCell(kernel);
             ASSERT_TRUE(cell.has_value())
                 << "Unified2D kernel '" << kernel.name << "' does not carry its cell";
-            // The same rule Unified2D's graph match applies before declining decode.
-            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)))
-            {
-                continue;
-            }
+            // The same rule Unified2D's graph match applies before declining decode: every
+            // cell this catalog ships must be one Unified3d serves.
+            EXPECT_TRUE(gfx942Unified3dServesHeadSizeRatio(std::get<0>(*cell), std::get<1>(*cell)))
+                << "Unified2D ships kernel '" << kernel.name
+                << "' at a cell Unified3d does not serve";
             handedOff.insert(*cell);
             const auto& [headSize, ratio, dtype] = *cell;
             EXPECT_EQ(unified3dCells.count(*cell), 1U)
@@ -283,8 +279,7 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
                 << "') and hands it to Unified3d, which ships no kernel for that cell";
         }
     }
-    // Every group the 2D catalog ships is one Unified3d serves, so every cell is handed off:
-    // none handed off means the rule or a catalog changed.
+    // Every cell the 2D catalog ships is handed off; none means the catalogs are empty.
     EXPECT_FALSE(handedOff.empty()) << "no Unified2D cell is handed to Unified3d at decode";
 }
 

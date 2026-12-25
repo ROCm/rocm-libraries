@@ -972,8 +972,12 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::GlobalStoreB32(self);
         });
 
-    nb::class_<rocisa::GlobalAtomicIncU32Saddr, rocisa::GLOBALStoreInstruction>(m_mem,
-                                                                          "GlobalAtomicIncU32Saddr")
+    nb::class_<rocisa::GLOBALAtomicSaddrInstruction, rocisa::GLOBALStoreInstruction>(
+        m_mem, "GLOBALAtomicSaddrInstruction")
+        .def("__str__", &rocisa::GLOBALAtomicSaddrInstruction::toString);
+
+    nb::class_<rocisa::GlobalAtomicIncU32Saddr, rocisa::GLOBALAtomicSaddrInstruction>(
+        m_mem, "GlobalAtomicIncU32Saddr")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,
@@ -986,9 +990,44 @@ void mem_inst(nb::module_ m_mem)
              nb::arg("saddr"),
              nb::arg("modifier") = std::nullopt,
              nb::arg("comment") = "")
-        .def("__str__", &rocisa::GlobalAtomicIncU32Saddr::toString)
         .def("__deepcopy__", [](const rocisa::GlobalAtomicIncU32Saddr& self, const nb::dict&) {
             return new rocisa::GlobalAtomicIncU32Saddr(self);
+        });
+
+    nb::class_<rocisa::GlobalAtomicCmpswapB64Saddr, rocisa::GLOBALAtomicSaddrInstruction>(
+        m_mem, "GlobalAtomicCmpswapB64Saddr")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::GLOBALModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("vaddr"),
+             nb::arg("data"),
+             nb::arg("saddr"),
+             nb::arg("modifier") = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::GlobalAtomicCmpswapB64Saddr& self, const nb::dict&) {
+            return new rocisa::GlobalAtomicCmpswapB64Saddr(self);
+        });
+
+    nb::class_<rocisa::GlobalAtomicMaxU64Saddr, rocisa::GLOBALAtomicSaddrInstruction>(
+        m_mem, "GlobalAtomicMaxU64Saddr")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::GLOBALModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("vaddr"),
+             nb::arg("data"),
+             nb::arg("saddr"),
+             nb::arg("modifier") = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::GlobalAtomicMaxU64Saddr& self, const nb::dict&) {
+            return new rocisa::GlobalAtomicMaxU64Saddr(self);
         });
 
     nb::class_<rocisa::GlobalStoreB64, rocisa::GLOBALStoreInstruction>(m_mem, "GlobalStoreB64")
@@ -1702,6 +1741,20 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::DSStoreB32(self);
         });
 
+    nb::class_<rocisa::DSOrB32, rocisa::DSStoreInstruction>(m_mem, "DSOrB32")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::DSModifiers>,
+                      const std::string&>(),
+             nb::arg("dstAddr"),
+             nb::arg("src"),
+             nb::arg("ds")      = std::nullopt,
+             nb::arg("comment") = "")
+        .def_static("issueLatency", &rocisa::DSOrB32::issueLatency)
+        .def("__deepcopy__", [](const rocisa::DSOrB32& self, const nb::dict&) {
+            return new rocisa::DSOrB32(self);
+        });
+
     nb::class_<rocisa::DSStoreB64, rocisa::DSStoreInstruction>(m_mem, "DSStoreB64")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,
@@ -2039,6 +2092,24 @@ void mem_inst(nb::module_ m_mem)
         .def_rw("tensor", &rocisa::TensorLoadToLds::tensor)
         .def("__deepcopy__", [](const rocisa::TensorLoadToLds& self, nb::dict&) {
             return new rocisa::TensorLoadToLds(self);
+        });
+
+    nb::class_<rocisa::TensorStoreFromLds, rocisa::Instruction>(m_mem, "TensorStoreFromLds")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::string&,
+                      std::optional<rocisa::TENSORModifiers>>(),
+             nb::arg("group0"),
+             nb::arg("group1"),
+             nb::arg("group2").none(),
+             nb::arg("group3").none(),
+             nb::arg("comment") = "",
+             nb::arg("tensor")  = std::nullopt)
+        .def_rw("tensor", &rocisa::TensorStoreFromLds::tensor)
+        .def("__deepcopy__", [](const rocisa::TensorStoreFromLds& self, nb::dict&) {
+            return new rocisa::TensorStoreFromLds(self);
         });
 
     nb::class_<rocisa::GlobalPrefetchB8, rocisa::Instruction>(m_mem, "GlobalPrefetchB8")

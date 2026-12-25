@@ -246,7 +246,7 @@ OutputTensors allocateSentinelOutputs(
         tensorAttributes,
     const std::vector<int64_t>& outputTensorUids,
     const TensorMap& loadedTensors,
-    const std::unordered_map<int64_t, int64_t>& lengthUids,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids,
     bool onDevice)
 {
     OutputTensors outputs;
@@ -265,8 +265,11 @@ OutputTensors allocateSentinelOutputs(
                     "ragged output " + std::to_string(uid) + " references offset tensor "
                     + std::to_string(raggedOffsetUid.value()) + ", which is not loaded");
             }
-            const auto lengths
-                = hipdnn_test_sdk::utilities::findRaggedLengths(lengthUids, loadedTensors, uid);
+            const auto maxSeq = attributes.dims() != nullptr && attributes.dims()->size() > 2
+                                    ? std::optional<int64_t>(attributes.dims()->Get(2))
+                                    : std::nullopt;
+            const auto lengths = hipdnn_test_sdk::utilities::findRaggedLengths(
+                lengthUids, loadedTensors, uid, maxSeq);
             outputs[uid] = hipdnn_test_sdk::detail::createRaggedTensorFromAttributeAndOffset(
                 attributes, offsetIt->second, lengths);
         }

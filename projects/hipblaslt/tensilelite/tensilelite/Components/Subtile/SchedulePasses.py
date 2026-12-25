@@ -1,0 +1,884 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Passes that rewrite a body or a kernel after instruction scheduling placed it."""
+
+import copy
+from rocisa.code import Label, TextBlock
+from rocisa.instruction import (
+    SWaitCnt, SBarrier, MFMAInstruction, MXMFMAInstruction, LocalReadInstruction,
+    LocalWriteInstruction, GlobalReadInstruction, CommonInstruction, SMemLoadInstruction, VXorB32,
+)
+from .InstructionPredicates import (
+    _MAX_LGKM_COUNT, _bodyLeaves, _dsReadDstAddr, _incrementsLgkm,
+    _lgkmInFlightAfter,
+    _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
+    _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
+    _isPartialLgkmWait,
+    _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount,
+    _mayReorder, _operandsVisible, _readsScc, _registerIndex, _vgprIndices,
+    _vmCount, _writesScc,
+)
+from .InstructionScheduler import (
+    _issueExcess, placeScaleShadowReads,
+)
+
+
+def scaleRefreshEntry(read, tensor, firstUse, lastUse):
+    """A C0-entry scale refresh, as placeScaleShadowReads and its callers take it.
+
+    ``read`` is the ds_read the logical schedule placed in the last
+    partition of the body ahead of C0.  ``firstUse`` and ``lastUse`` are
+    the ranks, in one body's MFMA order, of the first and last MFMA that
+    read the scale: the next C0's first consumer, and the last consumer
+    in this body of the value the read replaces.
+    """
+    return {
+        "canonicalVgpr": _registerIndex(read.dst),
+        "tensor": tensor,
+        "read": read,
+        "firstC0Mfma": firstUse,
+        "lastC1Mfma": lastUse,
+    }
+
+
+
+def placeTailScaleRefreshes(schedule, entries, finalPartitionMfmas, followerSlots):
+    """Put a body's C0-entry scale refreshes in its tail MFMA shadows.
+
+    The logical schedule places the reads in the body's last partition;
+    this picks the gap of each.  The tail is the last
+    ``finalPartitionMfmas`` MFMAs, from their last barrier on.
+    placeScaleShadowReads puts each read in the gap after its last reader
+    in this body or the first gap after it that keeps the two-read cap,
+    holds no load, barrier or VMEM wait, is not the back-edge gap and
+    leaves the next local-read wait a few MFMAs away.  Only when no such
+    gap is left does it give up the wait distance, then the load, the
+    back-edge gap, the barrier or VMEM wait, and the two-read cap, in
+    that order.
+
+    Returns ``None`` when the final partition has no barrier to hang the
+    reads on.  Otherwise returns the entries no tail gap had room
+    for; the caller spills those into the body that follows.
+    """
+    if not entries:
+        return None
+
+    prefix = []
+    mfmas = []
+    followers = []
+    for inst in schedule.flatitems():
+        if isinstance(inst, (MFMAInstruction, MXMFMAInstruction)):
+            mfmas.append(inst)
+            followers.append([])
+        elif not mfmas:
+            prefix.append(inst)
+        else:
+            followers[-1].append(inst)
+
+    if len(mfmas) < finalPartitionMfmas or finalPartitionMfmas <= 0:
+        return None
+    finalStart = len(mfmas) - finalPartitionMfmas
+    barrierShadows = [
+        index for index in range(finalStart, len(followers))
+        if any(isinstance(inst, SBarrier) for inst in followers[index])
+    ]
+    if not barrierShadows:
+        return None
+    placements, leftovers = placeScaleShadowReads(
+        entries, followers, barrierShadows[-1], backEdge=len(followers) - 1,
+        followerSlots=followerSlots)
+    lastReader = _lastScaleReaders(mfmas)
+    for target, entry in placements:
+        # Checked against the scheduled MFMA order, not the logical last use.
+        if target < lastReader.get(entry["canonicalVgpr"], -1):
+            raise RuntimeError(
+                f"scale refresh of v{entry['canonicalVgpr']} in gap {target} "
+                f"precedes its reader M{lastReader[entry['canonicalVgpr']]}")
+        read = entry["read"]
+        read.comment = (
+            f"{getattr(read, 'comment', '')}; "
+            "refresh next C0 entry scale in prior C1 shadow; "
+            f"{entry['tensor']} canonical=v{entry['canonicalVgpr']} "
+            f"last-use=M{entry['lastC1Mfma']}"
+        )
+        followers[target].append(read)
+    items = list(prefix)
+    for mfma, group in zip(mfmas, followers):
+        items.append(mfma)
+        items.extend(group)
+    schedule.setItems(items)
+    return leftovers
+
+
+def _lastScaleReaders(mfmas):
+    """Scale VGPR index -> rank of the last MFMA in ``mfmas`` that reads it."""
+    last = {}
+    for rank, mfma in enumerate(mfmas):
+        for register in (getattr(mfma, "mxsa", None), getattr(mfma, "mxsb", None)):
+            index = _registerIndex(register)
+            if index is not None:
+                last[index] = rank
+    return last
+
+
+def spillC0ScaleRefreshes(schedule, entries):
+    """Place C1-tail overflows in the next C0 prologue.
+
+    A prologue write sits before the C0 entry wait, so that wait retires
+    it ahead of the first MFMA.  Every C1 MFMA has issued by then and no
+    C0 MFMA has, so the write cannot precede a reader of the value it
+    replaces.  Returns False when the body has no entry wait, when the
+    scale-pointer swap of a read's address VGPR comes ahead of that wait,
+    or when no C0 MFMA reads the refreshed scale.
+    """
+    if not entries:
+        return True
+    items = list(schedule.flatitems())
+    first = next(
+        (index for index, inst in enumerate(items)
+         if isinstance(inst, (MFMAInstruction, MXMFMAInstruction))),
+        None)
+    if first is None:
+        return False
+
+    def drainsLocalReads(inst):
+        # ds_read retires on the LDS counter.  The C0 entry wait is a
+        # dscnt drain; older paths spell the same drain as kmcnt.
+        return isinstance(inst, SWaitCnt) and (
+            getattr(inst, "waitAll", False)
+            or getattr(inst, "dscnt", -1) == 0
+            or getattr(inst, "kmcnt", -1) == 0
+        )
+
+    waitAt = next(
+        (index for index in range(first - 1, -1, -1)
+         if drainsLocalReads(items[index])),
+        None)
+    if waitAt is None:
+        return False
+
+    reads = []
+    for entry in sorted(
+            entries,
+            key=lambda item: (item["firstC0Mfma"], item["lastC1Mfma"])):
+        # The LR swap xors the read's address VGPR to the other buffer half.
+        address = _registerIndex(_dsReadDstAddr(entry["read"])[1])
+        if address is not None and any(
+                isinstance(inst, VXorB32) and _registerIndex(inst.dst) == address
+                for inst in items[:waitAt]):
+            return False
+        scale = entry["canonicalVgpr"]
+        if not any(
+                isinstance(inst, MXMFMAInstruction)
+                and scale in (_registerIndex(inst.mxsa), _registerIndex(inst.mxsb))
+                for inst in items[first:]):
+            return False
+        # A copy: the next C0 and the NGLL behind the same tail each take one.
+        read = copy.deepcopy(entry["read"])
+        read.comment = (
+            f"{getattr(read, 'comment', '')}; "
+            "refresh next C0 entry scale in next C0 prologue; "
+            f"{entry['tensor']} canonical=v{scale} "
+            f"last-use=M{entry['lastC1Mfma']}"
+        )
+        reads.append(read)
+    schedule.setItems(items[:waitAt] + reads + items[waitAt:])
+    return True
+
+
+def dropDominatedLgkmWaits(module):
+    """Remove an lgkmcnt(0) issued with no LDS or scalar load in flight.
+
+    In flight is the bound of _lgkmInFlightAfter: zero after a full drain
+    until one of those issues again. A partial wait in between also resets
+    it: the bound would still say zero there, but no kernel has that
+    sequence, so the pass does not act on it. A wait that also carries
+    vmcnt keeps that half. Nothing is known at the start of module, at a
+    label (another path may join there) or after a branch.
+    """
+    state = {"bound": None}
+
+    def walk(container) -> None:
+        kept = []
+        for inst in list(container.items()):
+            if _isCodeModule(inst):
+                walk(inst)
+                kept.append(inst)
+                continue
+            if (_isFullLgkmDrain(inst) and not getattr(inst, "waitAll", False)
+                    and state["bound"] == 0):
+                if inst.vlcnt >= 0 or inst.vscnt >= 0:
+                    inst.dscnt = -1
+                    inst.kmcnt = -1
+                    kept.append(inst)
+                continue
+            state["bound"] = _lgkmInFlightAfter(state["bound"], inst)
+            if _isPartialLgkmWait(inst):
+                state["bound"] = None
+            kept.append(inst)
+        container.setItems(kept)
+
+    walk(module)
+    return module
+
+
+_MAX_VM_COUNT = 63
+
+
+def _writesLds(inst) -> bool:
+    return isinstance(inst, LocalWriteInstruction) or _isDirectToLdsLoad(inst)
+
+
+class _ExitSyncState:
+    """Upper bounds on the lgkm and VMEM ops in flight (None when unknown), and
+    whether the last barrier passed with no VMEM op in flight and no LDS write
+    issued since (settled)."""
+
+    __slots__ = ("lgkm", "vm", "settled")
+
+    def __init__(self, lgkm=None, vm=None, settled=False):
+        self.lgkm, self.vm, self.settled = lgkm, vm, settled
+
+    def join(self, other):
+        top = lambda a, b: None if a is None or b is None else max(a, b)
+        return _ExitSyncState(top(self.lgkm, other.lgkm), top(self.vm, other.vm),
+                              self.settled and other.settled)
+
+
+def _ldsQuietToNextBarrier(leaves, start) -> bool:
+    """Whether straight-line code after leaves[start] reaches a barrier with no LDS write."""
+    for _container, inst in leaves[start + 1:]:
+        if _isBarrier(inst):
+            return True
+        if (_isControlFlow(inst) or _writesLds(inst)
+                or (isinstance(inst, TextBlock) and not _isComment(inst))):
+            return False
+    return False
+
+
+def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
+    """Remove the waits and barriers of the exit code that retire nothing.
+
+    Edits module.items()[firstExit:], the NGLL/NLL exits after the main loop;
+    the items ahead are only read. Each counter carries an upper bound on its
+    ops in flight: a wait for N leaves at most N and each op issued adds what
+    it can. A wait for 15 lgkm or 63 VMEM ops, the counters' maximum, never
+    stalls. The half of a wait whose count reaches the bound
+    goes, and the wait with it when nothing is left. A wait for all and one
+    that counts stores (vscnt) stay.
+
+    A barrier orders every wave's LDS accesses before it against the others'
+    after it, which matters only when one side writes. One goes when the
+    previous barrier passed with no VMEM op in flight (an LDS-DMA load writes
+    when it retires) and straight-line code with no LDS write runs from there
+    to the next barrier. The last barrier before a label, a branch, raw text
+    or the end stays.
+
+    State is unknown after raw text and at a label, except a label in
+    drainedJoins: the caller vouches that each branch to it is taken with no
+    VMEM op in flight at the last barrier, and every such branch must be a
+    short branch with nothing issued between that barrier and it. Code after
+    an unconditional branch is reached only through its label.
+    """
+    leaves, firstExitLeaf = [], None
+    for index, item in enumerate(module.items()):
+        if index == firstExit:
+            firstExitLeaf = len(leaves)
+        if _isCodeModule(item):
+            leaves.extend(_bodyLeaves(item))
+        else:
+            leaves.append((module, item))
+    if firstExitLeaf is None:
+        return
+    branchesIn = {name: 0 for name in drainedJoins}
+    for _container, inst in leaves:
+        target = getattr(inst, "labelName", None)
+        if target in branchesIn:
+            branchesIn[target] += 1
+    vouched = {name: 0 for name in drainedJoins}
+
+    state = _ExitSyncState()
+    quiet = False
+    removed = []
+    for index, (container, inst) in enumerate(leaves):
+        mutable = index >= firstExitLeaf
+        if isinstance(inst, Label):
+            name = inst.getLabelName()
+            if name in vouched and 0 < branchesIn[name] == vouched[name]:
+                joined = _ExitSyncState(None, 0, True)
+                state = joined if state is None else state.join(joined)
+            else:
+                state = _ExitSyncState()
+            quiet = False
+            continue
+        if state is None:
+            state = _ExitSyncState()
+        if _isControlFlow(inst):
+            name = type(inst).__name__
+            target = getattr(inst, "labelName", None)
+            if target in vouched and name.startswith("SCBranch") and quiet:
+                vouched[target] += 1
+            if name == "SBranch" or name.startswith("SSetPC"):
+                state = None
+            elif not name.startswith("SCBranch"):
+                state = _ExitSyncState()
+            continue
+        if isinstance(inst, TextBlock):
+            if not _isComment(inst):
+                state, quiet = _ExitSyncState(), False
+            continue
+        if _isWaitCnt(inst):
+            if mutable and not getattr(inst, "waitAll", False) and inst.vscnt < 0:
+                lgkm, vm = _lgkmCount(inst), _vmCount(inst)
+                if lgkm is not None and (lgkm >= _MAX_LGKM_COUNT or (
+                        state.lgkm is not None and lgkm >= state.lgkm)):
+                    inst.dscnt = inst.kmcnt = -1
+                if vm is not None and (vm >= _MAX_VM_COUNT or (
+                        state.vm is not None and vm >= state.vm)):
+                    inst.vlcnt = -1
+                if _lgkmCount(inst) is None and _vmCount(inst) is None:
+                    removed.append((container, inst))
+                    continue
+            vm = _vmCount(inst)
+            state.lgkm = _lgkmInFlightAfter(state.lgkm, inst)
+            if vm is not None:
+                state.vm = vm if state.vm is None else min(state.vm, vm)
+            continue
+        if _isBarrier(inst):
+            if mutable and state.settled and _ldsQuietToNextBarrier(leaves, index):
+                removed.append((container, inst))
+                continue
+            state.settled = state.vm == 0
+            quiet = True
+            continue
+        vm = _issuedCounts(inst)[1]
+        state.lgkm = _lgkmInFlightAfter(state.lgkm, inst)
+        if vm:
+            quiet = False
+            if state.vm is not None:
+                state.vm += vm
+        if _writesLds(inst):
+            state.settled, quiet = False, False
+    for container, inst in removed:
+        container.removeItem(inst)
+
+
+def _isOrderFence(inst) -> bool:
+    """Nothing moves across a wait, a barrier, a branch, a label, or an
+    instruction that only spaces hazards or priorities."""
+    if isinstance(inst, TextBlock):
+        return False
+    return (_isWaitCnt(inst) or _isBarrier(inst)
+            or not isinstance(inst, (CommonInstruction, LocalReadInstruction,
+                                     GlobalReadInstruction, MFMAInstruction,
+                                     MXMFMAInstruction))
+            or type(inst).__name__.startswith(
+                ("SCBranch", "SBranch", "SNop", "SSetPrio", "SSleep")))
+
+
+def _mfmaGaps(leaves):
+    """Leaf indices of each gap after an MFMA, in body order."""
+    gaps = []
+    for index, (_container, inst) in enumerate(leaves):
+        if _isMfma(inst):
+            gaps.append([])
+        elif gaps:
+            gaps[-1].append(index)
+    return gaps
+
+
+def _code(leaves, gap):
+    return [i for i in gap if not isinstance(leaves[i][1], TextBlock)]
+
+
+def _moveLeaves(leaves, indices, anchor, before):
+    """Move leaves next to the leaf at anchor, in their current order."""
+    for index in indices:
+        container, inst = leaves[index]
+        container.removeItem(inst)
+    container, target = leaves[anchor]
+    items = list(container.items())
+    at = next(i for i, item in enumerate(items) if item is target)
+    at = at if before else at + 1
+    container.setItems(
+        items[:at] + [leaves[i][1] for i in indices] + items[at:])
+
+
+def _withComments(leaves, gap, index):
+    """index and the comment lines directly ahead of it in its gap."""
+    start = index
+    while (start - 1 in gap
+           and isinstance(leaves[start - 1][1], TextBlock)):
+        start -= 1
+    return list(range(start, index + 1))
+
+
+def _leadWithinGap(leaves, gap) -> bool:
+    """Move the gap's first independent non-VALU ahead of its VALUs.
+
+    An SCC producer takes its consumer along.
+    """
+    code = _code(leaves, gap)
+    for position, index in enumerate(code[1:], 1):
+        inst = leaves[index][1]
+        if _isOrderFence(inst):
+            return False
+        if _isVALU(inst) or _isM0Update(inst) or _isBufferLoad(inst):
+            continue
+        group = [index]
+        for follower in code[position + 1:]:
+            if not _readsScc(leaves[follower][1]):
+                break
+            group.append(follower)
+        ahead = code[:position]
+        if all(_mayReorder(leaves[k][1], leaves[g][1])
+               for k in ahead for g in group):
+            moved = [i for g in group for i in _withComments(leaves, gap, g)]
+            _moveLeaves(leaves, moved, _withComments(leaves, gap, code[0])[0],
+                        before=True)
+            return True
+    return False
+
+
+def _isDtlRequest(inst) -> bool:
+    return _isM0Update(inst) or _isBufferLoad(inst)
+
+
+def _onlyDirectToLdsVmem(leaves) -> bool:
+    """Whether every VMEM op of the body is a load into LDS.
+
+    Then a vmcnt retires nothing a VALU reads or writes.
+    """
+    return not any(
+        _isBufferStore(inst) or (_isBufferLoad(inst)
+                                 and list(inst.getParams())[0] is not None)
+        for _container, inst in leaves)
+
+
+def _isVmemOnlyWait(inst) -> bool:
+    return (_isWaitCnt(inst) and not getattr(inst, "waitAll", False)
+            and inst.vlcnt >= 0 and inst.dscnt < 0 and inst.kmcnt < 0
+            and inst.vscnt < 0)
+
+
+def _isLgkmOnlyWait(inst) -> bool:
+    return (_isWaitCnt(inst) and not getattr(inst, "waitAll", False)
+            and inst.vlcnt < 0 and inst.vscnt < 0
+            and (inst.dscnt >= 0 or inst.kmcnt >= 0))
+
+
+def _swapsCrossLocalReadWaits(leaves, run) -> bool:
+    """Whether the VALUs of run may issue ahead of a local-read wait.
+
+    A ds_read takes its address VGPR when it issues; the gfx950 wait-state
+    tables list no hazard on a DS address. So a read-pointer swap needs
+    no wait for the reads ahead of it, only that it touch nothing they
+    return. That holds for a VALU writing only ds_read address VGPRs that
+    no ds_read of the body returns into, in a body without LDS writes or
+    scalar loads, whatever copy of the loop issued the reads.
+    """
+    addresses, returned = set(), set()
+    for _container, inst in leaves:
+        if isinstance(inst, (LocalWriteInstruction, SMemLoadInstruction)):
+            return False
+        if _isDsRead(inst):
+            dst, addr = _dsReadDstAddr(inst)
+            returned.update(_vgprIndices(dst))
+            addresses.update(_vgprIndices(addr))
+    for index in run:
+        inst = leaves[index][1]
+        written = set(_vgprIndices(getattr(inst, "dst", None)))
+        if not written or not written <= addresses or _instructionVgprs(inst) & returned:
+            return False
+    return True
+
+
+def _pullBackValus(leaves, gaps, mfmaAt, gapIndex, run, maxInstructions,
+                   mayOpen=False) -> bool:
+    """Move VALUs to the end of the earlier gap where they cost least.
+
+    A target gap has room and holds no direct-to-LDS request, barrier or
+    branch. It is the gap where the VALUs add the least issue past the
+    gap budget, then one that starts with another instruction, then the
+    nearest. With mayOpen the VALUs may also open a gap the budget still
+    covers; otherwise they need a leader. A gap with a wait, where they
+    would issue only once it clears, is taken only when no other gap is
+    in reach and the move still lowers the estimated issue.
+
+    A barrier orders LDS only. A VALU crosses it, crosses a vmcnt when
+    every VMEM op of the body loads into LDS, and crosses a local-read
+    wait when _swapsCrossLocalReadWaits allows.
+    """
+    if not all(_operandsVisible(leaves[i][1]) for i in run):
+        return False
+    gap = gaps[gapIndex]
+    ldsOnly = _onlyDirectToLdsVmem(leaves)
+    swaps = _swapsCrossLocalReadWaits(leaves, run)
+    moving = [leaves[i][1] for i in run]
+
+    def crossable(index):
+        inst = leaves[index][1]
+        if _isBarrier(inst) or (ldsOnly and _isVmemOnlyWait(inst)) or (
+                swaps and _isLgkmOnlyWait(inst)):
+            return True
+        return not _isOrderFence(inst) and all(
+            _mayReorder(inst, leaves[i][1]) for i in run)
+
+    if not all(crossable(i) for i in _code(leaves, gap) if i < run[0]):
+        return False
+    source = [leaves[i][1] for i in _code(leaves, gap)]
+    saved = _issueExcess([source]) - _issueExcess(
+        [[x for x in source if not any(x is m for m in moving)]])
+    best = None
+    for target in range(gapIndex - 1, -1, -1):
+        if not crossable(mfmaAt[target + 1]):
+            break
+        earlier = _code(leaves, gaps[target])
+        insts = [leaves[i][1] for i in earlier]
+        led = bool(insts) and not _isVALU(insts[0])
+        behindWait = any(_isWaitCnt(x) for x in insts)
+        if ((led or mayOpen) and len(insts) + len(run) <= maxInstructions
+                and not any(_isDtlRequest(x) or (
+                    _isOrderFence(x) and not _isWaitCnt(x)) for x in insts)):
+            added = _issueExcess([insts + moving]) - _issueExcess([insts])
+            # Behind a wait only when nothing else is in reach and it pays.
+            if (led or added == 0) and (not behindWait or added < saved):
+                key = (behindWait, added, not led, gapIndex - target)
+                if best is None or key < best[0]:
+                    best = (key, target)
+        if not all(crossable(i) for i in earlier):
+            break
+    if best is None:
+        return False
+    target = best[1]
+    moved = [i for r in run for i in _withComments(leaves, gap, r)]
+    anchor = gaps[target][-1] if gaps[target] else mfmaAt[target]
+    _moveLeaves(leaves, moved, anchor, before=False)
+    return True
+
+
+def keepValuBehindLeader(module, maxInstructions):
+    """Keep every VALU of a half-disjoint body inside its MFMA interval:
+    behind another instruction, out of direct-to-LDS gaps, and not behind
+    a wait or a barrier unless a body too dense for anything else runs
+    faster that way.
+
+    A VALU first after an MFMA waits out the MFMA's issue, and one behind
+    a wait or barrier issues only once that clears. The cells prefer a
+    slot behind a leader, but a cell cannot see its neighbours, a path
+    placed early often finds none, a request that finds no legal interval
+    falls back to one with a VALU, and a later half's read-pointer swaps
+    follow its barrier. Once the body is complete, a later independent
+    instruction of the same gap moves ahead of a leading VALU; otherwise
+    the VALUs move back to the earlier gap where they cost least
+    (_pullBackValus), together or, when no gap takes them all, one at a
+    time. They never cross an instruction they depend on or a branch.
+    What cannot move stays.
+    """
+    unmovable = set()
+    while True:
+        leaves = _bodyLeaves(module)
+        gaps = _mfmaGaps(leaves)
+        mfmaAt = [i for i, (_c, inst) in enumerate(leaves) if _isMfma(inst)]
+        for gapIndex, gap in enumerate(gaps):
+            code = _code(leaves, gap)
+            valus = [i for i in code if _isVALU(leaves[i][1])
+                     and id(leaves[i][1]) not in unmovable]
+            if not valus:
+                continue
+            fence = next((p for p, i in enumerate(code)
+                          if _isWaitCnt(leaves[i][1]) or _isBarrier(leaves[i][1])), None)
+            behind = [i for i in valus if fence is not None and code.index(i) > fence]
+            if behind:
+                run = []
+                for index in code[code.index(behind[0]):]:
+                    if not _isVALU(leaves[index][1]) or id(leaves[index][1]) in unmovable:
+                        break
+                    run.append(index)
+            elif valus[0] == code[0] and _leadWithinGap(leaves, gap):
+                break
+            elif any(_isDtlRequest(leaves[i][1]) for i in code):
+                run = valus[:1]
+            elif valus[0] == code[0]:
+                run = []
+                for index in code:
+                    if not _isVALU(leaves[index][1]):
+                        break
+                    run.append(index)
+            else:
+                continue
+            mayOpen = bool(behind) or any(_isDtlRequest(leaves[i][1]) for i in code)
+            if any(_pullBackValus(leaves, gaps, mfmaAt, gapIndex, part, maxInstructions,
+                                  mayOpen)
+                   for part in ([run, run[:1]] if len(run) > 1 else [run])):
+                break
+            unmovable.update(id(leaves[i][1]) for i in run)
+        else:
+            return module
+
+
+def _isDirectToLdsLoad(inst) -> bool:
+    return _isBufferLoad(inst) and list(inst.getParams())[0] is None
+
+
+def _saluFirstRank(inst):
+    """Issue class in a SALU-first gap, or None for an instruction that
+    keeps its place."""
+    if _isM0Update(inst) or _isBufferLoad(inst):
+        return 1
+    if _isScalarAlu(inst):
+        return 0
+    if _isDsRead(inst):
+        return 2
+    if _isVALU(inst):
+        return 3
+    return None
+
+
+def _saluFirstSegments(leaves, start, end):
+    """Runs of leaves[start:end] in one container with no fence inside."""
+    segments, current = [], []
+    for index in range(start, end):
+        container, inst = leaves[index]
+        if current and leaves[current[-1]][0] is not container:
+            segments.append(current)
+            current = []
+        if isinstance(inst, TextBlock) or (
+                not _isOrderFence(inst) and _saluFirstRank(inst) is not None):
+            current.append(index)
+        else:
+            segments.append(current)
+            current = []
+    segments.append(current)
+    return [s for s in segments if s]
+
+
+def _joinAt(leaves, code, position, isHead, unitOf):
+    """Append code[position] to the unit of the nearest earlier code item
+    isHead accepts. A unit holds at most one load."""
+    member = code[position]
+    for back in range(position - 1, -1, -1):
+        head = code[back]
+        if not isHead(leaves[head][1]):
+            continue
+        if any(_isBufferLoad(leaves[i][1]) for i in unitOf[head]):
+            return False
+        unitOf[head].append(member)
+        unitOf[member] = unitOf[head]
+        return True
+    return False
+
+
+def _orderSaluFirst(leaves, segment, sccLiveOut, branchFollows):
+    """Units of one segment in SALU-first order, or None to keep it.
+
+    An m0 write and its buffer_load form one unit, as do an SCC producer
+    and its consumers. Units keep every order their members need, and a
+    segment whose units cannot be ordered stays as it is.
+    """
+    code = [i for i in segment if not isinstance(leaves[i][1], TextBlock)]
+    if len(code) < 2:
+        return None
+    units, unitOf = [], {}
+    sccStrict = False
+    for position, index in enumerate(code):
+        inst = leaves[index][1]
+        joined = False
+        if _readsScc(inst):
+            joined = _joinAt(leaves, code, position, _writesScc, unitOf)
+            sccStrict |= not joined
+        elif _isBufferLoad(inst):
+            joined = _joinAt(leaves, code, position, _isM0Update, unitOf)
+        if not joined:
+            unitOf[index] = [index]
+            units.append(unitOf[index])
+    order = {index: n for n, index in enumerate(code)}
+    after = {id(u): set() for u in units}
+    for a in units:
+        for b in units:
+            if a is b:
+                continue
+            if any(order[x] < order[y] and not _mayReorder(
+                       leaves[x][1], leaves[y][1], scc=sccStrict)
+                   for x in a for y in b):
+                after[id(b)].add(id(a))
+    sccUnits = [u for u in units if any(_writesScc(leaves[i][1]) for i in u)]
+    if sccLiveOut and sccUnits:
+        last = max(sccUnits, key=lambda u: max(order[i] for i in u))
+        pinned = units if (branchFollows and last is units[-1]) else sccUnits
+        for u in pinned:
+            if u is not last:
+                after[id(last)].add(id(u))
+    placed, result = set(), []
+    while len(result) < len(units):
+        ready = [u for u in units
+                 if id(u) not in placed and after[id(u)] <= placed]
+        if not ready:
+            return None
+        pick = min(ready, key=lambda u: (_saluFirstRank(leaves[u[0]][1]),
+                                         order[u[0]]))
+        placed.add(id(pick))
+        result.append(pick)
+    if result == units and all(len(u) == 1 for u in units):
+        return None
+    return result
+
+
+def issueSaluFirst(module):
+    """Order each MFMA gap of a half-disjoint body SALU first.
+
+    After the MFMA come the SALU, then each m0 write with its
+    direct-to-LDS load, then the ds_reads, then the VALU. Only the order
+    inside a gap changes. Waits, barriers, branches and labels stay in
+    place and nothing crosses them, so a wait stays before what it
+    guards and a barrier stays alone. An SCC producer keeps its consumer
+    right behind it, the last SCC write of a run stays last when a later
+    instruction reads it, and an s_cmp stays right before its branch.
+    A direct-to-LDS load and a ds_read issued between the same two
+    barriers touch different LDS buffers, so registers alone order them.
+    """
+    leaves = _bodyLeaves(module)
+    bounds = [i for i, (_c, inst) in enumerate(leaves) if _isMfma(inst)]
+    starts = [0] + [b + 1 for b in bounds]
+    ends = bounds + [len(leaves)]
+    for start, end in zip(starts, ends):
+        for segment in _saluFirstSegments(leaves, start, end):
+            following = next(
+                (inst for _c, inst in leaves[segment[-1] + 1:]
+                 if _writesScc(inst) or _readsScc(inst)), None)
+            nextCode = next(
+                (inst for _c, inst in leaves[segment[-1] + 1:]
+                 if not isinstance(inst, TextBlock)), None)
+            units = _orderSaluFirst(
+                leaves, segment,
+                sccLiveOut=following is not None and _readsScc(following),
+                branchFollows=nextCode is not None and _readsScc(nextCode))
+            if units is None:
+                continue
+            comments, pending = {}, []
+            for index in segment:
+                if isinstance(leaves[index][1], TextBlock):
+                    pending.append(index)
+                else:
+                    comments[index] = pending
+                    pending = []
+            ordered = [leaves[i][1] for u in units for m in u
+                       for i in comments[m] + [m]]
+            ordered += [leaves[i][1] for i in pending]
+            container = leaves[segment[0]][0]
+            items = list(container.items())
+            at = next(i for i, item in enumerate(items)
+                      if item is leaves[segment[0]][1])
+            if any(a is not leaves[i][1] for a, i in
+                   zip(items[at:at + len(segment)], segment)):
+                continue
+            container.setItems(items[:at] + ordered + items[at + len(segment):])
+    return module
+
+
+def readInOpeningBarrierGap(module, dataReads):
+    """Give the gap behind a body's first barrier one local read.
+
+    Every wave then issues an LDS op as the barrier releases. When the gap
+    holds no LDS op, the body's first ds_read after it moves to the end
+    of the gap, ahead of the next MFMA. It crosses no wait, barrier,
+    branch, LDS op or scalar load, so every lgkm count stays exact, and
+    no instruction it crosses and no earlier MFMA of the body touches its
+    registers. Only one read moves: a second one in the gap costs issue.
+    It must be one of dataReads, the body's A/B reads, matched by identity:
+    a scale read is floored against the other body's MFMAs across the loop
+    edge, which this check does not see. Otherwise the body stays as it is.
+    """
+    leaves = _bodyLeaves(module)
+    barrier = next((i for i, (_c, inst) in enumerate(leaves) if _isBarrier(inst)), None)
+    if barrier is None:
+        return module
+    mfma = next((i for i in range(barrier + 1, len(leaves))
+                 if _isMfma(leaves[i][1])), None)
+    if mfma is None or any(
+            isinstance(leaves[i][1], (LocalReadInstruction, LocalWriteInstruction))
+            for i in range(barrier + 1, mfma)):
+        return module
+    read = next((i for i in range(mfma + 1, len(leaves))
+                 if _incrementsLgkm(leaves[i][1]) or _isOrderFence(leaves[i][1])), None)
+    if read is None or not any(leaves[read][1] is inst for inst in dataReads):
+        return module
+    checked = [i for i in range(read) if _isMfma(leaves[i][1]) or (
+        i > mfma and not isinstance(leaves[i][1], TextBlock))]
+    if not all(_mayReorder(leaves[i][1], leaves[read][1]) for i in checked):
+        return module
+    last = max(i for i in range(read) if _isMfma(leaves[i][1]))
+    _moveLeaves(leaves, _withComments(leaves, range(last + 1, read), read), mfma,
+                before=True)
+    return module
+
+
+def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
+    """Remove a relaxed fence lgkmcnt(N) when N covers every op in flight.
+
+    In flight is the bound of _lgkmInFlightAfter, counted from a full
+    drain in the same body: at most the lgkm ops issued since, or N' after
+    a later lgkmcnt(N'). A partial wait with no full drain ahead of it is
+    not used as a bound: no kernel has that sequence. Body entry, a label,
+    a branch or raw text leaves it unbounded. A wait that also carries
+    vmcnt keeps that half. relaxedFences holds the waits the half
+    schedulers relaxed (instructionScheduleHalf).
+    """
+    marked = {id(inst) for inst in relaxedFences}
+    for body in bodies:
+        bound = None
+        for container, inst in _bodyLeaves(body):
+            if id(inst) in marked and _isWaitCnt(inst) and (
+                    bound is not None and inst.kmcnt < 0
+                    and 0 < inst.dscnt and bound <= inst.dscnt):
+                if inst.vlcnt >= 0 or inst.vscnt >= 0:
+                    inst.dscnt = -1
+                else:
+                    container.removeItem(inst)
+                continue
+            known = bound is not None or _isFullLgkmDrain(inst)
+            bound = _lgkmInFlightAfter(bound, inst) if known else None
+
+
+def relaxWaitGrForOutstandingStores(module):
+    """Stop the wait_gr waits from draining the fused epilogue's D stores.
+
+    vmcnt is a single in-order counter over every VMEM op, loads and stores
+    alike, so a count sized for the global reads also forces every store issued
+    after them to retire. A wait_gr exists to order the global reads against
+    the local reads that follow the barrier; it has no reason to wait on a
+    store, and waiting on one costs the full trip to memory.
+
+    The post-pass in instructionSchedule cannot see this. It runs per subIterK,
+    while the staged drain is woven into the partition afterwards, so at that
+    point the stores do not exist yet. Hence a second pass here, against the
+    final order.
+
+    Only the trailing stores can be spared. The counter retires in order, so a
+    store issued before the last outstanding load is drained either way and
+    nothing can be done about it; the stores after it are pure cost. Loads are
+    still fully drained, which is the whole point of the wait.
+
+    Left the split NGLL/NLL schedule alone in practice, since there the global
+    reads in flight at each seam already pushed the count past the stores --
+    protection that was accidental, and that disappeared once the four-deep
+    tail stopped issuing global reads of its own.
+    """
+    outstanding = []                      # 'l' / 's', oldest first
+    for inst in module.flatitems():
+        if _isBufferLoad(inst):
+            outstanding.append('l')
+        elif _isBufferStore(inst):
+            outstanding.append('s')
+        elif _isWaitCnt(inst) and inst.vlcnt >= 0:
+            if _isWaitGr(inst):
+                trailing = 0
+                for kind in reversed(outstanding):
+                    if kind != 's':
+                        break
+                    trailing += 1
+                inst.vlcnt += trailing
+            keep = min(inst.vlcnt, len(outstanding))
+            del outstanding[:len(outstanding) - keep]
+    return module

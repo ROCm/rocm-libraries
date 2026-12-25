@@ -130,6 +130,10 @@ constexpr const char* hip_datatype_to_string(hipDataType type)
         return "f32_c";
     case HIP_C_64F: 
         return "f64_c";    
+    case HIP_C_16F:
+        return "f16_c";
+    case HIP_C_16BF:
+        return "bf16_c";
     case HIP_R_32I:
         return "i32_r";
     case HIP_R_8F_E4M3_FNUZ:
@@ -189,10 +193,15 @@ constexpr const char* hipblas_computetype_to_string(hipblasComputeType_t type)
            : type == HIPBLAS_COMPUTE_32I           ? "i32_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16F  ? "f32_f16_r"
            : type == HIPBLAS_COMPUTE_32F_FAST_16BF ? "f32_bf16_r"
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+           : type == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT ? "f64_emulated_fixedpoint_r"
+           : type == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT ? "f32_emulated_fixedpoint_r"
+#endif
                                                    : "non-supported compute type";
 }
 
 // clang-format off
+
 HIPBLASLT_EXPORT
 constexpr hipDataType string_to_hip_datatype_assert(const std::string& value)
 {
@@ -240,7 +249,9 @@ constexpr hipblasComputeType_t string_to_hipblas_computetype_assert(const std::s
     auto computetytpe = string_to_hipblas_computetype(value);
     if(computetytpe == HIPBLASLT_COMPUTE_TYPE_INVALID)
     {
-        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r." << std::endl;
+        std::cout << "The supported types are f32_r, xf32_r, f64_r, i32_r, f32_f16_r, "
+                     "f64_emulated_fixedpoint_r, f32_emulated_fixedpoint_r."
+                  << std::endl;
         exit(1);
     }
     return computetytpe;

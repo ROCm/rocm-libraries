@@ -4,7 +4,7 @@
 """How TensileLite builds find, stamp and label the rocm-libraries commit.
 
 The build tests use a small copy of the project: the real build inputs
-(setup.py, release_metadata.py, pyproject.toml, ...) and the two package files
+(setup.py, release_metadata.py, pyproject.toml, ...) and the package files
 the build needs, committed to a throwaway git repository.
 """
 
@@ -59,7 +59,7 @@ def _copy_project(dest):
         dest / "packaging_backend" / "_tensilelite_build_backend.py",
     )
     (dest / "tensilelite").mkdir()
-    for name in ("__init__.py", "_source_revision.py"):
+    for name in ("__init__.py", "_build_rocm.py", "_source_revision.py"):
         shutil.copyfile(_PROJECT_ROOT / "tensilelite" / name, dest / "tensilelite" / name)
     return dest
 

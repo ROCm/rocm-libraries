@@ -10,8 +10,6 @@
 #include <limits>
 #include <optional>
 #include <ranges>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/permutation.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -19,7 +17,40 @@
 #include <utility>
 #include <vector>
 
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+
 namespace roc::hostnumerics {
+namespace detail {
+inline void validateShapeOrder(const Permutation& order, size_t rank) {
+    if (order.size() != rank)
+        throw std::runtime_error("Tensor index order rank " + std::to_string(order.size()) +
+                                 " does not match shape rank " + std::to_string(rank) + ".");
+}
+
+inline void validateLogicalIndex(size_t index, size_t elementCount) {
+    if (index >= elementCount)
+        throw std::runtime_error("Tensor logical index " + std::to_string(index) +
+                                 " is outside [0, " + std::to_string(elementCount) + ").");
+}
+
+inline void validateCoordinateSelection(const IndexRange& range, const Permutation& order,
+                                        size_t rank, size_t elementCount) {
+    validateShapeOrder(order, rank);
+    if (range.stop() > elementCount)
+        throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
+                                 " exceeds the element count " + std::to_string(elementCount) +
+                                 ".");
+}
+
+template <typename Indices>
+void validateCoordinateSelection(const Indices& indices, const Permutation& order, size_t rank,
+                                 size_t elementCount) {
+    validateShapeOrder(order, rank);
+    for (size_t index : indices) validateLogicalIndex(index, elementCount);
+}
+}  // namespace detail
+
 // A Shape traversal callback, taking (flat index, coordinates) or only
 // (coordinates). The two-argument form is used when both are available.
 template <typename Function>
@@ -86,6 +117,20 @@ class Shape {
         return m_elementCount;
     }
 
+    // The product of the extents, or std::nullopt if it does not fit size_t.
+    // Any zero extent gives 0, even if the other extents overflow. An empty list
+    // gives 1. Shape construction throws exactly when this returns std::nullopt.
+    static std::optional<size_t> getElementCount(std::span<const size_t> dimensions) noexcept {
+        if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
+            return 0;
+        size_t count = 1;
+        for (size_t extent : dimensions) {
+            if (count > std::numeric_limits<size_t>::max() / extent) return std::nullopt;
+            count *= extent;
+        }
+        return count;
+    }
+
     // Select dimensions in the supplied order; repetition is allowed.
     Shape fromDimensions(std::span<const size_t> axes) const {
         validateDimensions(axes);
@@ -128,7 +173,8 @@ class Shape {
     // original axis order: Shape{2, 3, 5}.coordinates(27, (1, 2, 0)) is (1, 2, 3).
     // The index must lie in [0, elementCount()).
     std::vector<size_t> coordinates(size_t index, const Permutation& order) const {
-        validateCoordinates(index, order);
+        detail::validateShapeOrder(order, rank());
+        detail::validateLogicalIndex(index, elementCount());
         std::vector<size_t> result(rank());
         computeCoordinates(index, order, result);
         return result;
@@ -155,11 +201,7 @@ class Shape {
     template <CoordinateVisitor Function>
     void forEachCoordinate(const IndexRange& range, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        if (range.stop() > elementCount())
-            throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
-                                     " exceeds the element count " +
-                                     std::to_string(elementCount()) + ".");
+        detail::validateCoordinateSelection(range, order, rank(), elementCount());
         const size_t count = range.count();
         if (count == 0) return;
         std::vector<size_t> coordinates(rank());
@@ -187,12 +229,7 @@ class Shape {
                  std::same_as<std::ranges::range_value_t<const Indices>, size_t>
     void forEachCoordinate(const Indices& indices, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        for (size_t index : indices)
-            if (index >= elementCount())
-                throw std::runtime_error("Tensor logical index " + std::to_string(index) +
-                                         " is outside [0, " + std::to_string(elementCount()) +
-                                         ").");
+        detail::validateCoordinateSelection(indices, order, rank(), elementCount());
         std::vector<size_t> coordinates(rank());
         for (size_t index : indices) {
             computeCoordinates(index, order, coordinates);
@@ -237,14 +274,8 @@ class Shape {
         for (size_t axis : axes) validateDimension(axis);
     }
 
-    void validateOrder(const Permutation& order) const {
-        if (order.size() != rank())
-            throw std::runtime_error("Tensor index order rank " + std::to_string(order.size()) +
-                                     " does not match shape rank " + std::to_string(rank()) + ".");
-    }
-
     void validateLinearIndex(std::span<const size_t> indices, const Permutation& order) const {
-        validateOrder(order);
+        detail::validateShapeOrder(order, rank());
         if (indices.size() != rank())
             throw std::runtime_error("Tensor coordinate rank " + std::to_string(indices.size()) +
                                      " does not match shape rank " + std::to_string(rank()) + ".");
@@ -254,13 +285,6 @@ class Shape {
                                          " in dimension " + std::to_string(axis) +
                                          " is outside [0, " + std::to_string(m_dimensions[axis]) +
                                          ").");
-    }
-
-    void validateCoordinates(size_t index, const Permutation& order) const {
-        validateOrder(order);
-        if (index >= elementCount())
-            throw std::runtime_error("Tensor logical index " + std::to_string(index) +
-                                     " is outside [0, " + std::to_string(elementCount()) + ").");
     }
 
     size_t computeLinearIndex(std::span<const size_t> indices,
@@ -282,19 +306,34 @@ class Shape {
         }
     }
 
-    static std::optional<size_t> getElementCount(std::span<const size_t> dimensions) noexcept {
-        if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
-            return 0;
-        size_t count = 1;
-        for (size_t extent : dimensions) {
-            if (count > std::numeric_limits<size_t>::max() / extent) return std::nullopt;
-            count *= extent;
-        }
-        return count;
-    }
-
     std::vector<size_t> m_dimensions;
     size_t m_elementCount = 1;
 };
 
+// Returns the NumPy-style broadcast shape of two inputs. Dimensions are
+// aligned from the end and must be equal or have extent one. A zero extent
+// pairs with either zero or one, and the result is zero. For example:
+//
+//   (2, 1, 3) and (1, 4, 1) give (2, 4, 3)
+//   (5, 3)    and (3)       give (5, 3)
+//   (0, 1)    and (0, 3)    give (0, 3)
+//   ()        and (2, 0)    give (2, 0)
+//   (2)       and (3)       throw
+//
+// Tensor::broadcastTo then expands each input to the result. The tutorial
+// TensorTutorial.BroadcastTwoInputsToACommonShape shows that use.
+inline Shape broadcastShapes(const Shape& left, const Shape& right) {
+    const size_t resultRank = std::max(left.rank(), right.rank());
+    std::vector<size_t> dimensions(resultRank, 1);
+    for (size_t reverseDimension = 0; reverseDimension < resultRank; ++reverseDimension) {
+        const size_t leftExtent =
+            reverseDimension < left.rank() ? left[left.rank() - reverseDimension - 1] : 1;
+        const size_t rightExtent =
+            reverseDimension < right.rank() ? right[right.rank() - reverseDimension - 1] : 1;
+        if (leftExtent != rightExtent && leftExtent != 1 && rightExtent != 1)
+            throw std::runtime_error("Tensor shapes are not broadcast-compatible.");
+        dimensions[resultRank - reverseDimension - 1] = leftExtent == 1 ? rightExtent : leftExtent;
+    }
+    return Shape(std::move(dimensions));
+}
 }  // namespace roc::hostnumerics

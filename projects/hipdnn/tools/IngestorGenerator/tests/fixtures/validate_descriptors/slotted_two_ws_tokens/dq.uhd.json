@@ -14,6 +14,7 @@
   ],
   "features_hash": "sha256:a9209f171ac63b9e",
   "trained_against": {
+    "feature_semantics_revision": 2,
     "ued": {
       "id": "c2a00000-0000-4000-8000-000000000001",
       "revision": "1.0"

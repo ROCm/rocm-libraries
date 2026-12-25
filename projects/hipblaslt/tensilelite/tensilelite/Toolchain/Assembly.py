@@ -87,7 +87,16 @@ def validateCustomKernelMetadataAtBuild(kernels, directory=None):
     return issues
 
 
-def _linkAndBundle(linker, bundler, compress, linkThreads, job):
+class AssemblyLink(NamedTuple):
+    """Sorted object inputs, intermediate link path, final code object path and bundler target."""
+
+    objects: List[str]
+    rawPath: Path
+    output: Path
+    target: str
+
+
+def linkAndBundle(linker, bundler, compress, linkThreads, job):
     """Links one code object, then bundles it or moves it into place."""
     objFiles, coFileRaw, coFile, gfx = job
     linker(objFiles, str(coFileRaw), threads=linkThreads)
@@ -97,29 +106,22 @@ def _linkAndBundle(linker, bundler, compress, linkThreads, job):
         shutil.move(coFileRaw, coFile)
 
 
-def buildAssemblyCodeObjectFiles(
+def planAssemblyLinks(
       linker: Linker,
-      bundler: Bundler,
       kernels: List[Solution],
       destRoot: Union[Path, str],
       asmDir: Union[Path, str],
-      compress: bool=True,
       archNames: Optional[Dict[IsaVersion, str]]=None,
     ):
-    """Builds code object files from assembly files.
+    """Plan one link per destination code object using the object files in asmDir.
 
-    Args:
-        toolchain: The assembly toolchain object to use for building.
-        kernels: A list of the kernel objects to build.
-        writer: The KernelWriterAssembly object to use.
-        destRoot: The library/ root directory. Per-arch outputs are written to
-            destRoot/<arch>/.
-        asmDir: The directory containing the assembly files.
-        compress: Whether to compress the code object files.
-        archNames: ISA version -> the architecture that ISA is being built as,
-            from archNamesByIsa. It names the compiler target, the code object,
-            and the output subtree; two architectures can share an ISA, so none
-            of the three can be derived from the ISA the kernels carry.
+    kernels may contain individual kernels or compile groups. Each group's aliases
+    can place its representative object in several outputs. Within an output the
+    object paths are unique and sorted to keep the link reproducible.
+
+    archNames maps an ISA to the requested architecture. Architectures can share
+    an ISA, so use that name for the compiler target, default code object name and
+    output directory under destRoot. Absent a mapping, use the ISA's gfx name.
     """
 
     def representative(entry):
@@ -140,7 +142,6 @@ def buildAssemblyCodeObjectFiles(
     for entry in kernels:
       archKernelMap[tuple(representative(entry)['ISA'])].append(entry)
 
-    coFiles = []
     jobs = []
     for arch, archEntries in archKernelMap.items():
       if len(archEntries) == 0:
@@ -167,8 +168,27 @@ def buildAssemblyCodeObjectFiles(
       for coFileRaw, objFiles in coFileMap.items():
         coFile = destDir / coFileRaw.name.replace(extCoRaw, extCo)
         # Keep link order independent of record and alias ordering.
-        jobs.append((sorted(objFiles), coFileRaw, coFile, compilerTargetOf(name, linker.path)))
-        coFiles.append(coFile)
+        jobs.append(AssemblyLink(sorted(objFiles), coFileRaw, coFile, compilerTargetOf(name, linker.path)))
+    return jobs
+
+
+def buildAssemblyCodeObjectFiles(
+    linker: Linker, bundler: Bundler, kernels: List[Solution], destRoot: Union[Path, str],
+    asmDir: Union[Path, str], compress: bool = True, archNames: Optional[Dict[IsaVersion, str]] = None,
+):
+    """Link a standalone library's kernel objects and return the final code object paths.
+
+    Read the objects for kernels from asmDir and write each output under
+    destRoot/<architecture>/. archNames maps each ISA to the architecture being
+    built, including when two architectures share an ISA. planAssemblyLinks uses
+    this mapping for the target, default output name and directory.
+
+    Independent linker invocations share the CPU budget. With compress=True the
+    bundler compresses each linked object. Otherwise the raw link output is moved
+    into place. The returned paths follow the plan's order.
+    """
+    jobs = planAssemblyLinks(linker, kernels, destRoot, asmDir, archNames)
+    coFiles = [job.output for job in jobs]
 
     # Each code object is an independent ld.lld + bundler subprocess pair, so
     # run them concurrently; threads suffice since the work is in the children.
@@ -178,11 +198,11 @@ def buildAssemblyCodeObjectFiles(
     cpus = CPUThreadCount()
     workers = max(1, min(cpus, len(jobs)))
     linkThreads = max(1, cpus // workers)
-    jobs.sort(key=lambda job: len(job[0]), reverse=True)
+    jobs.sort(key=lambda job: len(job.objects), reverse=True)
 
-    linkAndBundle = functools.partial(_linkAndBundle, linker, bundler, compress, linkThreads)
+    runLink = functools.partial(linkAndBundle, linker, bundler, compress, linkThreads)
     with ThreadPoolExecutor(max_workers=workers) as executor:
-      for _ in executor.map(linkAndBundle, jobs):
+      for _ in executor.map(runLink, jobs):
         pass
 
     return coFiles

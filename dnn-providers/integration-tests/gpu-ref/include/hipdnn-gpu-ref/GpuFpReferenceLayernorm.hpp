@@ -6,9 +6,11 @@
 #include "hipdnn-gpu-ref/detail/HipRtcTypeName.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 
 #include <stdexcept>
 #include <string>
@@ -33,7 +35,7 @@ inline void getLayernormDimensions(int64_t& outerSize,
     outerSize = 1;
     innerSize = 1;
     stride = 1;
-    auto strideOrder = extractStrideOrder(strides);
+    const auto strideOrder = extractStrideOrder(strides);
     const int64_t normalizedDim = static_cast<int64_t>(dims.size()) - normalizedDimCount;
 
     // Set stride to C if there is a stride between blocks of inner size (i.e. C not part of normalized dimensions and channel-last layout)
@@ -61,6 +63,60 @@ inline void getLayernormDimensions(int64_t& outerSize,
     }
 }
 
+/// The bytes of one compute-type element, for the backward workspace.
+inline size_t layernormComputeTypeBytes(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(type)
+    {
+    case DataType::DOUBLE:
+        return sizeof(double);
+    case DataType::FLOAT:
+        return sizeof(float);
+    case DataType::HALF:
+    case DataType::BFLOAT16:
+        return sizeof(uint16_t);
+    default:
+        throw std::invalid_argument(std::string("Layernorm cannot compute in data type ")
+                                    + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(type));
+    }
+}
+
+/// The kernel defines from HipRTC type names. dxType is the backward kernel's dx type; null for
+/// the forward kernel, which has no dx.
+inline std::vector<std::string> layernormDefines(const char* xType,
+                                                 const char* yType,
+                                                 const char* scaleBiasType,
+                                                 const char* meanRstdType,
+                                                 const char* computeType,
+                                                 const char* dxType,
+                                                 unsigned int localSize,
+                                                 const std::vector<int64_t>& dims,
+                                                 const std::vector<int64_t>& strides,
+                                                 const int64_t normalizedDimCount)
+{
+    int64_t outerSize;
+    int64_t innerSize;
+    int64_t stride;
+    getLayernormDimensions(outerSize, innerSize, stride, dims, strides, normalizedDimCount);
+
+    std::vector<std::string> defines;
+    defines.emplace_back(std::string("-DX_TYPE=") + xType);
+    defines.emplace_back(std::string("-DY_TYPE=") + yType);
+    if(dxType != nullptr)
+    {
+        defines.emplace_back(std::string("-DDX_TYPE=") + dxType);
+    }
+    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=") + scaleBiasType);
+    defines.emplace_back(std::string("-DMEAN_RSTD_TYPE=") + meanRstdType);
+    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + computeType);
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    defines.emplace_back(std::string("-DOUTER_SIZE=") + std::to_string(outerSize));
+    defines.emplace_back(std::string("-DINNER_SIZE=") + std::to_string(innerSize));
+    defines.emplace_back(std::string("-DSTRIDE=") + std::to_string(stride));
+    return defines;
+}
+
 template <typename XDataType,
           typename YDataType,
           typename ScaleBiasDataType,
@@ -71,24 +127,39 @@ inline std::vector<std::string> buildLayernormDefines(const std::vector<int64_t>
                                                       const std::vector<int64_t>& strides,
                                                       const int64_t normalizedDimCount)
 {
-    int64_t outerSize;
-    int64_t innerSize;
-    int64_t stride;
-    getLayernormDimensions(outerSize, innerSize, stride, dims, strides, normalizedDimCount);
+    return layernormDefines(HipRtcTypeName<XDataType>::VALUE,
+                            HipRtcTypeName<YDataType>::VALUE,
+                            HipRtcTypeName<ScaleBiasDataType>::VALUE,
+                            HipRtcTypeName<MeanRstdDataType>::VALUE,
+                            HipRtcTypeName<ComputeDataType>::VALUE,
+                            nullptr,
+                            LocalSize,
+                            dims,
+                            strides,
+                            normalizedDimCount);
+}
 
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DX_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DY_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=")
-                         + HipRtcTypeName<ScaleBiasDataType>::VALUE);
-    defines.emplace_back(std::string("-DMEAN_RSTD_TYPE=")
-                         + HipRtcTypeName<MeanRstdDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(LocalSize));
-    defines.emplace_back(std::string("-DOUTER_SIZE=") + std::to_string(outerSize));
-    defines.emplace_back(std::string("-DINNER_SIZE=") + std::to_string(innerSize));
-    defines.emplace_back(std::string("-DSTRIDE=") + std::to_string(stride));
-    return defines;
+// The backward kernel's defines; dx has the type of x.
+template <typename XDataType,
+          typename YDataType,
+          typename ScaleBiasDataType,
+          typename MeanRstdDataType,
+          typename ComputeDataType,
+          unsigned int LocalSize>
+inline std::vector<std::string> buildLayernormBwdDefines(const std::vector<int64_t>& dims,
+                                                         const std::vector<int64_t>& strides,
+                                                         const int64_t normalizedDimCount)
+{
+    return layernormDefines(HipRtcTypeName<XDataType>::VALUE,
+                            HipRtcTypeName<YDataType>::VALUE,
+                            HipRtcTypeName<ScaleBiasDataType>::VALUE,
+                            HipRtcTypeName<MeanRstdDataType>::VALUE,
+                            HipRtcTypeName<ComputeDataType>::VALUE,
+                            HipRtcTypeName<XDataType>::VALUE,
+                            LocalSize,
+                            dims,
+                            strides,
+                            normalizedDimCount);
 }
 
 } // namespace detail
@@ -115,7 +186,7 @@ public:
     {
         validateFwd(x, scale, bias, y, normalizedDimCount, mean, rstd);
 
-        auto defines
+        const auto defines
             = detail::buildLayernormDefines<XDataType,
                                             YDataType,
                                             ScaleBiasDataType,
@@ -166,12 +237,12 @@ public:
     {
         validateBwd(dy, x, scale, dx, dscale, dbias, mean, rstd, normalizedDimCount);
 
-        auto defines = detail::buildLayernormDefines<XDataType,
-                                                     YDataType,
-                                                     ScaleBiasDataType,
-                                                     MeanRstdDataType,
-                                                     ComputeDataType,
-                                                     LOCAL_SIZE>(
+        const auto defines = detail::buildLayernormBwdDefines<XDataType,
+                                                              YDataType,
+                                                              ScaleBiasDataType,
+                                                              MeanRstdDataType,
+                                                              ComputeDataType,
+                                                              LOCAL_SIZE>(
             dy.dims(), dy.strides(), normalizedDimCount);
 
         std::shared_ptr<Workspace<>> workspace;
@@ -208,6 +279,160 @@ public:
         dbias.markDeviceModified();
     }
 
+    /// One tensor of a launch with run-time data types: its data type, device pointer and layout.
+    struct Operand
+    {
+        hipdnn_flatbuffers_sdk::data_objects::DataType type;
+        void* data;
+        const std::vector<int64_t>* dims;
+        const std::vector<int64_t>* strides;
+    };
+
+    /// Layernorm forward propagation with the data types read at run time. The kernel is
+    /// compiled by HipRTC for this type combination the first time it is launched and cached
+    /// after that; a compile failure throws. scale and bias share one type, and mean and rstd,
+    /// when given, are of meanRstdType (the kernel needs the type even when they are absent).
+    static void fprop(const Operand& x,
+                      const Operand& scale,
+                      const Operand& bias,
+                      const Operand& y,
+                      const Operand* mean,
+                      const Operand* rstd,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType meanRstdType,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const double epsilon,
+                      const int64_t normalizedDimCount)
+    {
+        requireSameType("bias", bias, scale.type);
+        requireType("mean", mean, meanRstdType);
+        requireType("rstd", rstd, meanRstdType);
+
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("x", x.dims, x.strides);
+        ioTensorProps.emplace_back("y", y.dims, y.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("bias", bias.dims, bias.strides);
+        std::vector<TensorProps> statTensorProps;
+        if(mean != nullptr)
+        {
+            statTensorProps.emplace_back("mean", mean->dims, mean->strides);
+        }
+        if(rstd != nullptr)
+        {
+            statTensorProps.emplace_back("rstd", rstd->dims, rstd->strides);
+        }
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
+        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
+
+        const auto defines = detail::layernormDefines(detail::hipRtcTypeName(x.type),
+                                                      detail::hipRtcTypeName(y.type),
+                                                      detail::hipRtcTypeName(scale.type),
+                                                      detail::hipRtcTypeName(meanRstdType),
+                                                      detail::hipRtcTypeName(computeType),
+                                                      nullptr,
+                                                      LOCAL_SIZE,
+                                                      *x.dims,
+                                                      *x.strides,
+                                                      normalizedDimCount);
+
+        launchFprop(x.data,
+                    *x.dims,
+                    *x.strides,
+                    scale.data,
+                    bias.data,
+                    y.data,
+                    mean == nullptr ? nullptr : mean->data,
+                    rstd == nullptr ? nullptr : rstd->data,
+                    normalizedDimCount,
+                    defines,
+                    LOCAL_SIZE,
+                    epsilon);
+    }
+
+    /// Layernorm backward propagation with the data types read at run time; see fprop above.
+    /// dy, x and dx are of independent types; scale, dscale and dbias share one type.
+    static void bprop(const Operand& dy,
+                      const Operand& x,
+                      const Operand& scale,
+                      const Operand& dx,
+                      const Operand& dscale,
+                      const Operand& dbias,
+                      const Operand* mean,
+                      const Operand* rstd,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType meanRstdType,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const double epsilon,
+                      const int64_t normalizedDimCount)
+    {
+        requireSameType("dscale", dscale, scale.type);
+        requireSameType("dbias", dbias, scale.type);
+        requireType("mean", mean, meanRstdType);
+        requireType("rstd", rstd, meanRstdType);
+
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("dy", dy.dims, dy.strides);
+        ioTensorProps.emplace_back("x", x.dims, x.strides);
+        ioTensorProps.emplace_back("dx", dx.dims, dx.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("dscale", dscale.dims, dscale.strides);
+        affineTensorProps.emplace_back("dbias", dbias.dims, dbias.strides);
+        std::vector<TensorProps> statTensorProps;
+        if(mean != nullptr)
+        {
+            statTensorProps.emplace_back("mean", mean->dims, mean->strides);
+        }
+        if(rstd != nullptr)
+        {
+            statTensorProps.emplace_back("rstd", rstd->dims, rstd->strides);
+        }
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
+        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
+
+        const auto defines = detail::layernormDefines(detail::hipRtcTypeName(x.type),
+                                                      detail::hipRtcTypeName(dy.type),
+                                                      detail::hipRtcTypeName(scale.type),
+                                                      detail::hipRtcTypeName(meanRstdType),
+                                                      detail::hipRtcTypeName(computeType),
+                                                      detail::hipRtcTypeName(dx.type),
+                                                      LOCAL_SIZE,
+                                                      *dy.dims,
+                                                      *dy.strides,
+                                                      normalizedDimCount);
+
+        std::shared_ptr<Workspace<>> workspace;
+        if(mean == nullptr || rstd == nullptr)
+        {
+            int64_t outerSize;
+            int64_t innerSize;
+            int64_t stride;
+            detail::getLayernormDimensions(
+                outerSize, innerSize, stride, *dy.dims, *dy.strides, normalizedDimCount);
+            const int64_t workspaceSize = 2 * outerSize * stride;
+            workspace = std::make_shared<Workspace<>>(detail::layernormComputeTypeBytes(computeType)
+                                                      * static_cast<size_t>(workspaceSize));
+        }
+
+        launchBprop(dy.data,
+                    *dy.dims,
+                    *dy.strides,
+                    x.data,
+                    scale.data,
+                    dx.data,
+                    dscale.data,
+                    dbias.data,
+                    mean == nullptr ? nullptr : mean->data,
+                    rstd == nullptr ? nullptr : rstd->data,
+                    mean == nullptr || rstd == nullptr ? workspace->get() : nullptr,
+                    normalizedDimCount,
+                    defines,
+                    LOCAL_SIZE,
+                    epsilon);
+    }
+
 private:
     // --- Validators ---
 
@@ -224,6 +449,30 @@ private:
         {
         }
     };
+
+    // The kernels take one type for a group of tensors (scale/bias, mean/rstd), so a launch whose
+    // operands disagree would read them wrongly.
+    static void requireSameType(const char* name,
+                                const Operand& operand,
+                                const hipdnn_flatbuffers_sdk::data_objects::DataType type)
+    {
+        if(operand.type != type)
+        {
+            throw std::invalid_argument(
+                std::string("Layernorm requires ") + name + " to have the data type "
+                + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(type) + ".");
+        }
+    }
+
+    static void requireType(const char* name,
+                            const Operand* operand,
+                            const hipdnn_flatbuffers_sdk::data_objects::DataType type)
+    {
+        if(operand != nullptr)
+        {
+            requireSameType(name, *operand, type);
+        }
+    }
 
     template <class T>
     static constexpr bool IS_SUPPORTED_DATA_TYPE

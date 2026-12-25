@@ -203,6 +203,15 @@ void precompile_test_kernels(const std::string& precompile_file)
             {
                 name.erase(0, pos + 8);
 
+                // bricks carry batch indexes, so leave their batch untouched; multi-process
+                // plans can't be created here, without the workers' communicator
+                if(name.find("_brick_") != std::string::npos)
+                {
+                    if(mp_lib == fft_params::fft_mp_lib_none)
+                        tokens[lib_under_test::HIPFFT].emplace_back(std::move(name));
+                    continue;
+                }
+
                 // change batch to 1, so we don't waste time creating
                 // multiple plans that differ only by batch
                 auto idx = name.find("_batch_");
@@ -444,14 +453,14 @@ int main(int argc, char* argv[])
                 // should complete under 2 hours in the simulation environment (configuration parameters
                 // based on observations)
                 vramgb_limit   = 2;
-                emulation_prob = 0.002;
+                emulation_prob = 0.0553;
                 test_prob      = 0;
                 unittest_prob  = 0;
             }
             else if(emulationtype == emulation_smoke)
             {
                 vramgb_limit   = 2;
-                emulation_prob = 0.005;
+                emulation_prob = 0.1382;
                 test_prob      = 0;
                 unittest_prob  = 0;
             }

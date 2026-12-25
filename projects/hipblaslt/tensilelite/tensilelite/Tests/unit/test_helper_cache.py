@@ -59,6 +59,16 @@ def _write_test_files(tmp_path, cpp_content="void f(){}", h_content="#pragma onc
 
 
 class TestComputeCacheKey:
+    def test_neither_compile_mode_reuses_an_untagged_entry(self, tmp_path):
+        from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
+
+        kernel = _write_test_files(tmp_path)
+        # The old key for these exact inputs could contain either kind of object.
+        untagged = "7ae4a79020018a87e289de3415c5b456022b52b6eeee8e02692c6eba0b56680b"
+        for chunked in (False, True):
+            key = _computeCacheKey(kernel, tmp_path, ["gfx942"], MockCompiler(), chunked=chunked)
+            assert key != untagged
+
     def test_deterministic(self, tmp_path):
         from tensilelite.Toolchain.HelperKernelCache import _computeCacheKey
         kernel_path = _write_test_files(tmp_path)
@@ -158,13 +168,16 @@ class TestComputeCacheKey:
         monkeypatch.setattr(component, "_getVersion", lambda *args: version)
         monkeypatch.setattr(component.Component, "_rocm_version", version)
         monkeypatch.setattr(component, "os_name", platform)
-        monkeypatch.setenv("ROCM_PATH", "C:/ROCm")
         kernel_path = _write_test_files(tmp_path)
         monkeypatch.delenv("Tensile_CXX_COMPILER_LAUNCHER", raising=False)
-        direct = component.Compiler(Path("amdclang++"), "sha1", asan_build=True, save_temps=True)
+        launched_path = Path("/other/rocm/bin/amdclang++")
+        # On Windows the compiler's own ROCm root becomes --rocm-path, which
+        # is a real compile option, so only the launcher varies there.
+        direct_path = launched_path if platform == "nt" else Path("amdclang++")
+        direct = component.Compiler(direct_path, "sha1", asan_build=True, save_temps=True)
         monkeypatch.setenv("Tensile_CXX_COMPILER_LAUNCHER", "ccache --verbose")
         launched = component.Compiler(
-            Path("/other/rocm/bin/amdclang++"), "sha1", asan_build=True, save_temps=True
+            launched_path, "sha1", asan_build=True, save_temps=True
         )
         k1 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], direct)
         k2 = _computeCacheKey(kernel_path, tmp_path, ["gfx942"], launched)

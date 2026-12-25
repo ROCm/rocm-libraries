@@ -101,7 +101,7 @@ TEST(TestCsvOutput, TheHeaderIsTheOneTheDatasetFixtureConverts)
     hipDeviceProp_t properties{};
     std::snprintf(
         properties.gcnArchName, sizeof(properties.gcnArchName), "%s", "gfx942:sramecc+:xnack-");
-    const auto columns = deviceColumns(properties);
+    const auto columns = deviceColumns(devicePropertiesFrom(properties));
     std::vector<std::string> deviceNames;
     deviceNames.reserve(columns.size());
     for(const auto& column : columns)

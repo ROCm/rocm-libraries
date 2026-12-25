@@ -102,6 +102,7 @@ from rocke.core.ir import (
     PtrType,
     VectorType,
 )
+from rocke.helpers.spec import require_annotated_bool_fields
 
 __all__ = [
     "WmmaFmhaDecodeSpec",
@@ -207,6 +208,8 @@ class WmmaFmhaDecodeSpec:
     def __post_init__(self) -> None:
         from rocke.core.codegen_policy import normalize_scheduler_strategy
 
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         if self.head_size not in _BUCKETS:
             raise ValueError(
                 f"head_size bucket must be one of {_BUCKETS} (got {self.head_size})"

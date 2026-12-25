@@ -1,0 +1,154 @@
+################################################################################
+# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+################################################################################
+# DESIGNED Subtile + LocalSplitU config for gfx950.
+#
+# Drives tensilelite/Components/Subtile/SubtileLsu.py end to end: the three
+# address displacements (global SRD, LDS write base, LDS read base), the tail
+# loop's per-group clamp, the LDS reduction, and the split store.
+#
+# LocalSplitU is not a config parameter of its own: it is WorkGroup[2], and
+# the MatrixInstruction derivation fills in WorkGroup[0] and [1] around it.
+#
+# DepthU has to be a multiple of 2 * MatrixInstK * LocalSplitU, so with
+# MatrixInstK=128 the legal pairs are LocalSplitU=1 at DepthU 256 or 512 and
+# LocalSplitU=2 at DepthU 512.  The fork below is written so that every
+# (MatrixInstruction, DepthU, LocalSplitU) combination it generates is legal;
+# an illegal one would be rejected and silently shrink the kernel count, which
+# is what the driver's lower bound guards against.
+#
+# The MatrixInstruction shapes pick the two cases the reduction distinguishes:
+#   [16,16,128,1,1, 2,2, 1,1]  MIWaveTile[1]=2, one wave per group.  The store
+#                              split engages, so each group reduces and stores
+#                              only its own half of the tile.
+#   [16,16,128,1,1, 2,2, 2,2]  four waves per group.  The reduction slabs are
+#                              numbered by absolute wave id, so this is the
+#                              arm that catches a wave-partitioned group being
+#                              reduced against its neighbours instead of
+#                              against the same wave of the other group.
+#
+# Both MXFP8 and MXFP4 are covered, because the scale operands take the same
+# per-group displacement as the data and their tail-K limit rounds up
+# separately.
+#
+# CPU-only: the harness emits assembly and never launches a kernel.
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  SleepPercent: 0
+  NumElementsToValidate: 0
+  NumWarmups: 0
+  NumBenchmarks: 1
+  EnqueuesPerSync: 1
+  DataInitTypeBeta: 0
+  DataInitTypeAlpha: 1
+  Device: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  ########################################
+  # MXFP8 TN — UseSubtileImpl=1 with LocalSplitU 1 and 2
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+        - MaxOccupancy: [40]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]   # 1x1 wave-group, store split on
+          - [16, 16, 128, 1, 1, 2, 2, 2, 2]   # 2x2 wave-group, 4 waves a group
+        - DepthU: [512]
+        - WorkGroup:                        # [0] and [1] come from the
+          - [16, 16, 1]                     # MatrixInstruction; [2] is
+          - [16, 16, 2]                     # LocalSplitU
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - 1LDSBuffer: [-1]
+        - LocalReadVectorWidth: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - StoreVectorWidth: [-1]
+        - WorkAssignment: [StaticGrid]
+        - GlobalSplitU: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 640]     # tail K 128, so a group can run dry
+
+  ########################################
+  # MXFP4 TN — the scale operands take the same per-group displacement
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F4
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+        - MaxOccupancy: [40]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]
+        - DepthU: [512]
+        - WorkGroup:                        # [0] and [1] come from the
+          - [16, 16, 1]                     # MatrixInstruction; [2] is
+          - [16, 16, 2]                     # LocalSplitU
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [True]
+        - TransposeLDS: [1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LdsBlockSizePerPadA: [-1]
+        - LdsBlockSizePerPadB: [-1]
+        - 1LDSBuffer: [-1]
+        - LocalReadVectorWidth: [32]
+        - GlobalReadVectorWidthA: [32]
+        - GlobalReadVectorWidthB: [32]
+        - StaggerU: [0]
+        - SourceSwap: [True]
+        - StoreVectorWidth: [-1]
+        - WorkAssignment: [StaticGrid]
+        - GlobalSplitU: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]

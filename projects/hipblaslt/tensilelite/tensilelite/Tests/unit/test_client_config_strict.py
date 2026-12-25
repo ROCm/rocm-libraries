@@ -46,6 +46,7 @@ def _invoke(sourceDir, libraryFile):
         forBenchmark        = True,
         problemSizes        = None,
         biasTypeArgs        = "",
+        scaleAlphaVecTypeArgs = "",
         factorDimArgs       = "",
         activationArgs      = "",
         icacheFlushArgs     = "",

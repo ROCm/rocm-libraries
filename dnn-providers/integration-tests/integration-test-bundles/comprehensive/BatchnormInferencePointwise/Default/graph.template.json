@@ -6,7 +6,7 @@
   "name": "BatchnormFwd+ActivTest",
   "nodes": [
     {
-      "compute_data_type": "float",
+      "compute_data_type": "${case.attributes.bn_compute}",
       "inputs": {
         "bias_tensor_uid": 2,
         "inv_variance_tensor_uid": 3,
@@ -28,7 +28,7 @@
         "in_0_tensor_uid": 0,
         "in_1_tensor_uid": null,
         "in_2_tensor_uid": null,
-        "operation": "relu_fwd",
+        "operation": "${case.attributes.pointwise_op}",
         "relu_lower_clip": "${case.attributes.relu_lower_clip}",
         "relu_lower_clip_slope": "${case.attributes.relu_lower_clip_slope}",
         "relu_upper_clip": "${case.attributes.relu_upper_clip}",
@@ -49,7 +49,7 @@
       "name": "BatchnormInference_0::Y",
       "strides": "${case.strides}",
       "uid": 0,
-      "virtual": true
+      "virtual": "${case.attributes.y_virtual}"
     },
     {
       "data_type": "${case.data_type}",

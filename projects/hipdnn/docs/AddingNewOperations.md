@@ -15,6 +15,8 @@ A contributor walkthrough for landing a new op across the hipDNN stack. The code
 - [Cache-Key Annotations](#cache-key-annotations)
 - [Operand Features](#operand-features)
 - [Work Model (FLOPs)](#work-model-flops)
+- [Corpus Generation (UHD shapes)](#corpus-generation-uhd-shapes)
+- [Op-Schema Registry Annotations](#op-schema-registry-annotations)
 - [File Map (PR Diff Template)](#file-map-pr-diff-template)
 - [Layer-by-Layer Reference](#layer-by-layer-reference)
 - [Testing Requirements](#testing-requirements)
@@ -101,7 +103,9 @@ Copy-paste this into your PR description.
 - [ ] `graph.fbs` `NodeAttributes` union updated and include added
 - [ ] `hipdnn_flatbuffers_sdk` target rebuilt; generated headers committed
 - [ ] New/changed tensor-uid fields annotated `(cache_uid)` (or a documented reason they're not), plus `work_data_dependent` where the tensor's contents decide the work (with a `hipdnn_bench::declaredContents` rule for each such operand); `cachekey_generated.h` and `node_operands_generated.h` regenerated and committed (the same generator run also writes the tools-internal operand table `node_operand_table_generated.h`; an optional scalar or vector attribute also needs a row in `tools/uhd_gen/optional.py` `ATTRIBUTE_DEFAULTS`) — see [Cache-Key Annotations](#cache-key-annotations) and [Operand Features](#operand-features)
+- [ ] Attribute table annotated `(matcher_opcode: "...")`; every scalar tensor-uid field carries `matcher_input_tensor` or `matcher_output_tensor` plus `matcher_name`, and every tensor-uid vector carries one direction flag only; `op_schema_registry_generated.h` and `op_schema_registry.json` regenerated and committed — see [Op-Schema Registry Annotations](#op-schema-registry-annotations)
 - [ ] Work model: `nodeFlops` overload and `logicalFlops` case added in `EngineFeatures.hpp` with an entry in `EveryNodeTypeHasDeclaredWorkOrNoCountingConvention`, or the op listed in `NO_COUNTING_CONVENTION` with a reason — see [Work Model (FLOPs)](#work-model-flops)
+- [ ] Corpus generation: `tools/corpus_gen/operations/<op>.opmeta.json` declares the operation's parameters, regimes and graph builder, the builder is in `GraphBuilders.hpp` and registered in `GraphBuilderRegistry.hpp`, and `TestEveryGraphBuilder` has a case for it; without these no engine for the op can be measured or given a UHD model — see [Corpus Generation (UHD shapes)](#corpus-generation-uhd-shapes)
 - [ ] Backend descriptor type enum value assigned
 - [ ] Backend attribute name range assigned
 - [ ] (If new mode enum) `HipdnnBackendAttributeType.h` type tag added; `Hipdnn<Op>Mode.h` written; `hipdnn_backend.h` updated; `DataTypeConversion.{hpp,cpp}` and `DescriptorAttributeUtils.{hpp,cpp}` updated
@@ -270,20 +274,23 @@ one of two decisions in `plugin_sdk/include/hipdnn_plugin_sdk/heuristics/EngineF
   `case NodeAttributes::<Op>Attributes: return flopsOf(graph, node.attributes_as_<Op>Attributes());`.
   Count the problem's **logical** work, not the work an implementation executes
   ([RFC 0019 §6.8](./rfcs/0019_UniversalHeuristicDescriptor.md#68-the-work-model)): a
-  multiply-add is 2, elementwise work 1 per output element, a transcendental 1; tile padding,
-  recomputation and skipped blocks do not count, so every engine reports the same number.
+  multiply-add is 2 whatever the element type (an integer GEMM's count is its operations),
+  elementwise work 1 per output element, a transcendental 1; tile padding, recomputation and
+  skipped blocks do not count, so every engine reports the same number.
   Return `std::nullopt` (unknown, never 0) when the operands do not determine the count: a
   missing tensor, a non-positive dim, shapes that do not compose. The `perElement`, `windowed`,
   `convolutionFlops` and `attentionFlops` helpers cover the common shapes. Add the formula to the
-  table in RFC 0019 §6.8.
+  table in RFC 0019 §6.8. An op whose work its schema cannot express may take the count from a
+  declared attribute instead, as `CustomOpAttributes` does with `declared_flops`: its plugin
+  states the work, and an undeclared node is unknown.
 - **No counting convention.** Add the member to `NO_COUNTING_CONVENTION`, with a one-line
-  reason above it, as for `CustomOpAttributes` (opaque: the graph does not say what it
-  computes); it then needs no overload and no case. Every node of that type has unknown work,
-  so a graph containing one publishes no `graph.flops` and no `graph.arithmetic_intensity`:
+  reason above it, as for `NONE` (not an operation); it then needs no overload and no case.
+  Every node of that type has unknown work, so a graph containing one publishes no
+  `graph.flops` and no `graph.arithmetic_intensity`:
   its benchmark rows carry no `tflops` label, no `tflops` model can score it, and no feature
   derived from FLOPs can be extracted for it. Its `graph.flops_by_type.<Type>` is absent; other
   types' entries are not. Models of `time` are unaffected, since measured time needs no work
-  count. Reserve this for ops whose work the graph does not describe at all.
+  count. Reserve this for ops whose work neither the graph describes nor a plugin can declare.
 
 An operand marked `work_data_dependent` does not make the count unknown: count the problem the
 graph **declares** (padded lengths, every routed row, a paged cache's declared keys), and the
@@ -303,6 +310,141 @@ with neither decision fails the test.
 `NO_COUNTING_CONVENTION` alternative) and `work_model_test_case.txt`. Fill in their TODOs: the
 stub overload returns unknown, and the stub test entry's expected count of 0 fails until replaced.
 
+## Corpus Generation (UHD shapes)
+
+Every UHD model of an engine is trained on problems `hipdnn_corpus_gen` generates and offers to
+the engine, locally (the `hipdnn-uhd` skill) or on the UHD pipeline. It only generates the
+operations declared in `projects/hipdnn/tools/corpus_gen/operations/`, one `<op>.opmeta.json` per
+operation, so an engine for a new op type cannot be measured until the op is declared there.
+Nothing else says so: `hipdnn_corpus_gen --operation <op>` stops with
+`no declaration for operation '<op>'`, and a run without `--operation` offers the engine every
+declared operation, finds it serves none of them, and generates 0 problems.
+
+- **The declaration.** Copy the closest existing file (`rmsnorm_fwd.opmeta.json` for a norm,
+  `sdpa_fwd.opmeta.json` for attention) and keep its layout: `operation`, `parameters` (name,
+  type and values of each problem dimension, as the `--keep q.<p>=<v>` facets name them),
+  `regimes` and `constraints` (what makes a problem valid), `graph_builder` (`function`,
+  `source`, `arguments`), and the `archetypes` and `mixture` real workloads are drawn from. The
+  `hipdnn-uhd` skill's `corpus-facets.md` describes how the parameters and facets are used.
+- **The graph builder.** `graph_builder.function` names an adapter registered in
+  `corpus_gen/include/hipdnn_corpus_gen/GraphBuilderRegistry.hpp`, which builds the operation's
+  graph with the helpers in `GraphBuilders.hpp`. `TestGraphBuilderRegistry` fails when a shipped
+  declaration names a builder that is not registered, and `TestEveryGraphBuilder` when a
+  registered builder has no case.
+- **The work model.** A `tflops` model also needs the op's `nodeFlops`
+  ([Work Model (FLOPs)](#work-model-flops)); without it the generated problems train only a
+  `time` model.
+
+An engine whose match symbol is named after the operation (`<ns>.<op>.graph_match`) is matched
+to it by name; otherwise the first corpus asks the engine which declared operations it serves.
+
+---
+
+## Op-Schema Registry Annotations
+
+A Universal Engine Descriptor (UED) pattern names ops by opcode and binds their tensors by
+edge name (RFC 0020 § 4.3). The op-schema registry supplies those names. It is generated
+from annotations on each `NodeAttributes` table by `scripts/gen_op_schema_registry.py`,
+which writes two files from one schema walk:
+
+- `flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/op_schema_registry_generated.h`,
+  which the kernel ingestor compiles.
+- `flatbuffers_sdk/op_schema_registry.json`, each op's operand and result edges, which
+  `hkp_pack` validates descriptors against.
+
+### Annotating a table
+
+| Annotation | Where | Meaning |
+|---|---|---|
+| `(matcher_opcode: "matmul")` | Table | The opcode a pattern matches. Required on every `NodeAttributes` table; one opcode per table. |
+| `matcher_input_tensor` | Field | The field is an operand (input) tensor uid, or a vector of them. |
+| `matcher_output_tensor` | Field | The field is a result (output) tensor uid, or a vector of them. |
+| `matcher_name: "a"` | Field | The edge name a pattern binds a flagged scalar field by. Not allowed on a vector. |
+
+```fbs
+table MatmulAttributes (matcher_opcode: "matmul") {
+    a_tensor_uid: long (cache_uid, matcher_input_tensor, matcher_name: "a");
+    b_tensor_uid: long (cache_uid, matcher_input_tensor, matcher_name: "b");
+    c_tensor_uid: long (cache_uid, matcher_output_tensor, matcher_name: "c");
+}
+```
+
+Follow these conventions:
+
+- **Opcode:** lowercase snake case of the op. A forward op has no suffix (`convolution`,
+  `sdpa`); a backward op ends in `_bwd` (`sdpa_bwd`, or `convolution_bwd_data` and
+  `convolution_bwd_filter` for separate variants); a normalization name is one word
+  (`rmsnorm`, `rmsnorm_bwd`). Opcodes must be unique when compared case-insensitively; the
+  registry generator enforces it. A table that
+  serves several modes, such as `PointwiseAttributes`, still gets one opcode. Its mode stays
+  an enum attribute (`operation`), so a pattern matches `pointwise` and its criteria test
+  the mode.
+- **Edge name:** the field name without the `_tensor_uid` suffix (`x_tensor_uid` becomes
+  `x`).
+- **Direction:** match the frontend attribute class. A tensor set with `setInput` is an
+  input; one set with `setOutput` is an output.
+- **Optionality:** derived, not annotated. A field declared `= null` is an optional edge or
+  attribute; anything else is required.
+
+A `[long] (cache_uid)` field, such as `CustomOpAttributes.input_tensor_uids`, is an **edge
+list**: a variable-length set of tensor references. Give it exactly one direction flag and no
+`matcher_name`:
+
+```fbs
+    input_tensor_uids: [long] (cache_uid, matcher_input_tensor);
+    output_tensor_uids: [long] (cache_uid, matcher_output_tensor);
+```
+
+The registry lists it under `operandLists`/`resultLists`, named by the field. The ingestor
+counts a result list's uids as tensors the node produces, exactly like a scalar result, so a
+pattern can never treat a tensor an edge list produces as a graph input. A pattern cannot
+bind an edge list by name: an edge naming one fails to resolve like any undeclared edge.
+
+Every unflagged scalar field becomes a scalar attribute named by the field: integers as
+`ValueKind::INT`, `float`/`double` as `FLOAT`, `bool` as `BOOL`, and enum-typed fields as
+`ENUM_NAME`, the name of the enum value. The `Node` table's `compute_data_type` is added to
+every op. Other vectors, strings, and sub-tables are skipped. A `long` field that is not a
+tensor reference, such as `PointwiseAttributes.axis_tensor_uid`, stays unflagged and is an
+`INT` attribute.
+
+A new `.fbs` file must redeclare the `matcher_*` annotations it uses, as it does `cache_uid`.
+
+### Build errors
+
+When the registry cannot describe a table faithfully, the generator writes neither file and
+stops with an `ERROR:` that names the table, the field, and the broken rule (RFC 0020
+Appendix B.3).
+
+### Regenerating
+
+Like `cachekey_generated.h`, the registry does not come from the ordinary `flatc` step.
+A normal build regenerates both files: the `generate_hipdnn_op_schema_registry` target
+reruns the generator whenever a schema or the generator changes. It runs when
+`HIPDNN_GENERATE_SDK_HEADERS` is on (the default) and CMake finds Python 3.
+
+To regenerate both files by hand, run the generator from the repository root:
+
+```shell
+python3 projects/hipdnn/scripts/gen_op_schema_registry.py
+```
+
+This form needs `flatc` on `PATH`, at the exact version pinned in
+`projects/hipdnn/cmake/default_flatc_version.txt`. The generator stops with an `ERROR:` naming
+the required version if `flatc` is missing or a different version. A hipDNN build that fetches
+FlatBuffers places a pinned `flatc` in its `bin` directory, so you can pass that binary
+instead:
+
+```shell
+python3 projects/hipdnn/scripts/gen_op_schema_registry.py --flatc <build>/bin/flatc
+```
+
+The `op-schema-registry-hipdnn` pre-commit hook runs the first form on any change under
+`flatbuffers_sdk/schemas/` or to the generator, so it also needs the pinned `flatc` on
+`PATH`. The generator's own tests are
+`scripts/test_gen_op_schema_registry.py`; `flatbuffers_sdk/tests/TestOpSchemaRegistry.cpp`
+checks that the committed header covers every `NodeAttributes` member and reads real
+nodes.
+
 ---
 
 ## File Map (PR Diff Template)
@@ -315,6 +457,7 @@ The complete surface area for a single op, using **Matmul** as the canonical exa
 | FBS union entry | `flatbuffers_sdk/schemas/graph.fbs` (`NodeAttributes` union) |
 | FBS CMake list | `flatbuffers_sdk/CMakeLists.txt` (`_hipdnn_flatbuffers_sdk_schemas` variable) |
 | Cache-key annotation | `flatbuffers_sdk/schemas/matmul_attributes.fbs` (`(cache_uid)` on tensor-uid fields — see [Cache-Key Annotations](#cache-key-annotations)) |
+| Op-schema registry annotation | `flatbuffers_sdk/schemas/matmul_attributes.fbs` (`matcher_opcode` on the table, direction flag and `matcher_name` on tensor-uid fields — see [Op-Schema Registry Annotations](#op-schema-registry-annotations)) |
 | Generated schema headers | `flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/{cachekey,node_operands}_generated.h` (regenerated, committed — see [Operand Features](#operand-features)) |
 | Backend descriptor type enum | `backend/include/HipdnnBackendDescriptorType.h` |
 | Backend attribute name enum | `backend/include/HipdnnBackendAttributeName.h` |

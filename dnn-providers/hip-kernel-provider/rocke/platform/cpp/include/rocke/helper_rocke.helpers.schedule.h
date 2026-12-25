@@ -61,8 +61,10 @@ extern "C" {
 #define ROCKE_SCHED_VALU 0x002 /* vector ALU                     */
 #define ROCKE_SCHED_SALU 0x004 /* scalar ALU                     */
 #define ROCKE_SCHED_MFMA 0x008 /* matrix-fused multiply-add      */
+#define ROCKE_SCHED_VMEM 0x010 /* any VMEM instruction (reads and writes) */
 #define ROCKE_SCHED_VMEM_READ 0x020 /* global / buffer load           */
 #define ROCKE_SCHED_VMEM_WRITE 0x040
+#define ROCKE_SCHED_DS 0x080 /* any LDS instruction (reads, writes and ds_bpermute) */
 #define ROCKE_SCHED_DS_READ 0x100 /* LDS load                        */
 #define ROCKE_SCHED_DS_WRITE 0x200 /* LDS store                       */
 #define ROCKE_SCHED_TRANS 0x400 /* transcendentals                 */

@@ -35,6 +35,7 @@ from _core_test_backward import (
     core_test_large_bf16_nan_values,
     core_test_bottom_right_fully_masked_rows,
     core_test_sm_scale_magnitude,
+    core_test_head_dim_slices,
 )
 from _core_test_common_mistakes import (
     core_test_common_mistakes,
@@ -43,6 +44,7 @@ from _core_test_common_mistakes import (
 )
 from _common_test import (
     ALL_LAYOUTS,
+    BIAS_BROADCAST_SPELLINGS,
     StorageLayout,
     FA_WINDOWS,
     FA_WINDOW_IDS,
@@ -120,6 +122,34 @@ if FOR_RELEASE > 0 and BWD_IMPL != 'aiter':  # AITER ASM does not support bias A
         '''
         _scaled_dot_product_attention: Explicit attn_mask should not be set when is_causal=True
         '''
+        args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, sm_scale, dropout_p, dtype, storage_flip, bias_type)
+        core_test_op_bwd(request, args, device=gpu_id)
+
+if FOR_RELEASE >= 0:
+    # ROCm/aotriton#281: a key-padding bias broadcast over heads/queries (SDPA's
+    # (B, 1, 1, Sk) mask, stride 0 on those axes) was read as all-zero by the
+    # gfx950 flyc bias-slab bound, silently dropping the mask from the forward
+    # and dQ/dK/dV. Ungated: it guards a silent wrong answer, not a crash. Every
+    # spelling runs against the materialized reference -- the query-broadcast
+    # ones fail before the fix, the rest guard the other axes. All ',nograd': a
+    # mask is never a grad leaf (null dB), so dB is not compared. Sk >> Sq with
+    # ragged Sk is the action-expert cross-attention shape it surfaced at.
+    @pytest.mark.parametrize('BATCH', [3])
+    @pytest.mark.parametrize('N_HEADS', [5])
+    @pytest.mark.parametrize('D_HEAD', [64, 96, 128], ids=fmt_hdim)
+    @pytest.mark.parametrize('seqlen_q', [11])
+    @pytest.mark.parametrize('seqlen_k', [523])
+    @pytest.mark.parametrize('bias_type', [f'{s},nograd' for s in BIAS_BROADCAST_SPELLINGS],
+                             ids=list(BIAS_BROADCAST_SPELLINGS))
+    @pytest.mark.parametrize('dtype', DTYPES)
+    @pytest.mark.parametrize('sm_scale', ['l1'])
+    @pytest.mark.parametrize('storage_flip', [False])
+    @pytest.mark.parametrize('BWDOP', BWDOP_ids)
+    def test_bias_broadcasting(request, gpu_id, BWDOP, BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, sm_scale, dtype, storage_flip, bias_type):
+        if BWD_IMPL == 'aiter':  # AITER ASM does not support bias
+            pytest.skip("Bias is not supported in AITER ASM backend")
+        causal = False
+        dropout_p = 0.0
         args = (BATCH, N_HEADS, D_HEAD, seqlen_q, seqlen_k, causal, sm_scale, dropout_p, dtype, storage_flip, bias_type)
         core_test_op_bwd(request, args, device=gpu_id)
 
@@ -415,9 +445,10 @@ if FOR_RELEASE >= 0:
     #     measure a fold that costs it 2**-24, which is nothing.
     #   - (seqlen_q, seqlen_k, causal): the two pairs the torch UT parametrises.
     #
-    # 2 x 3 x 2 x 2 = 24 cases, 16 of them on gfx11, which has no kernel above
-    # hdim 256 and skips that rung in core_test_sm_scale_magnitude. BATCH and
-    # N_HEADS are fixed small -- neither is on the error's axis, and hdim 512
+    # 2 x 3 x 2 x 2 = 24 cases, 16 of them on RDNA 3/3.5, which has no
+    # kernel above hdim 256 and skips that rung in
+    # core_test_sm_scale_magnitude. BATCH and N_HEADS are fixed small --
+    # neither is on the error's axis, and hdim 512
     # is the expensive part of the footprint.
     #
     # The bounds are per dtype and NOT per `sm_scale`, which is the property
@@ -508,3 +539,14 @@ def main():
 if __name__ == '__main__':
     main2()
     # main_npz()
+
+if FOR_RELEASE >= 0 and BWD_IMPL != 'aiter':  # AITER ASM does not support bias
+    # The wide heads, where the forward and dQ split the head dim over waves;
+    # see core_test_head_dim_slices. Level 0: a wrong last bit here is
+    # invisible to every tolerance-based test, and six small cases cost
+    # seconds. triton_fuse stops at 256 (see attn_torch_function.py): 128 only.
+    @pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+    @pytest.mark.parametrize('D_HEAD', [128] if BWD_IMPL == 'triton_fuse' else [128, 384, 512], ids=fmt_hdim)
+    def test_head_dim_slices(gpu_id, D_HEAD, dtype):
+        with torch.cuda.device(gpu_id):
+            core_test_head_dim_slices(D_HEAD, dtype)

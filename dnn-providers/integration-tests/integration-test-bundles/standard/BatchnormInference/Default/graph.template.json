@@ -6,7 +6,7 @@
   "name": "BatchnormInferenceTest",
   "nodes": [
     {
-      "compute_data_type": "float",
+      "compute_data_type": "${case.attributes.bn_compute}",
       "inputs": {
         "bias_tensor_uid": 2,
         "inv_variance_tensor_uid": 3,

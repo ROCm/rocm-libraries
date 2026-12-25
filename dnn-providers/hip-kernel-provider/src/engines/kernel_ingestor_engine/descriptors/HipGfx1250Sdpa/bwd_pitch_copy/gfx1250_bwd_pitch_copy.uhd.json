@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "be065338-6ad9-5b2d-aeb7-9f803557ae7f",
+  "name": "gfx1250 bwd pitch copy selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx1250_bwd_pitch_copy.score"
+  }
+}

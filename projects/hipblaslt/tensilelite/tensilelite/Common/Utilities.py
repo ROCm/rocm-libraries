@@ -60,6 +60,46 @@ def isSubtileMultiDU(kernel) -> bool:
     return kernel.get("_DepthUA", du) < du or kernel.get("_DepthUB", du) < du
 
 
+def lsuStoreFromVgpr(kernel) -> bool:
+    """True when a subtile LocalSplitU reduction hands the store VGPRs.
+
+    The reduction can either write its sum back into the accumulators and let
+    the store read them out again, or keep the sum in VGPRs and point the
+    store at those instead -- which is what Components/LSU.py does, and which
+    saves the write and the read both.  Single helper so the reduction
+    (Subtile/SubtileLsu) and the two places that decide where the store takes
+    its data from (AsmStoreState, GlobalWriteBatch) cannot disagree: if they
+    did, the store would read accumulators the reduction never wrote.
+
+    Three cases keep the accumulators:
+    - no split, or not the subtile path, where there is no reduction at all;
+    - MIArchVgpr, where the accumulators already are arch VGPRs and ValuC
+      aliases the D-tile, so the sum lands in place and nothing is copied;
+    - MultipleBufferSingleKernel, which consumes the accumulators itself.
+
+    Only the reduction may ask this, because only the reduction is handed the
+    solution.  Everywhere else, ask lsuPublishedVgprs.
+    """
+    if not kernel.get("UseSubtileImpl") or int(kernel.get("LocalSplitU", 1)) <= 1:
+        return False
+    if kernel.get("MIArchVgpr"):
+        return False
+    return kernel.get("_GlobalAccumulation") != "MultipleBufferSingleKernel"
+
+
+def lsuPublishedVgprs(writer) -> bool:
+    """Whether this kernel's reduction did hand the store VGPRs.
+
+    The reduction records its answer on the writer rather than letting the
+    store re-derive it, because the store is built from several kernel
+    objects and not all of them carry _GlobalAccumulation -- a store-side
+    lsuStoreFromVgpr says yes on the arm whose kernel has it unset, and the
+    store then reads registers the reduction never wrote.  The writer is the
+    one thing both sides share, so the reduction decides and the store obeys.
+    """
+    return getattr(writer.states, "subtileLsuPublishesVgprs", False)
+
+
 def plsinDataTypes(kernel) -> bool:
     """MXF4 in, bf16 out -- the operand types the PLSIN store work was built for.
 
@@ -86,8 +126,18 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     line, so nothing can be aligned there. Those kernels are treated as off: same code
     and same name as without the parameter, instead of carrying its bookkeeping (the
     address temp, a per-store address add) for no aligned store.
+
+    Held off when an operand is fp8. The align was measured on the MXF4 store it
+    was written for; on the fp8 fused store it is a cost rather than a win, and it
+    grows as the store's share of the kernel grows -- at MT256x256 it is worth
+    about 0.4% of the kernel on average and over 2% once K is short enough that
+    the store stops being hidden behind the mainloop. The hold is on the operand
+    type rather than the tile because the parameter is not part of the fp8 kernel
+    name, so an fp8 kernel cannot express both settings.
     """
     if not kernel.get("StoreCachelineAlign", False):
+        return False
+    if plsinFp8Operand(kernel):
         return False
     miWaveTile = kernel.get("MIWaveTile")
     return miWaveTile is None or miWaveTile[0] >= 4
@@ -118,6 +168,122 @@ def isMxf4SubtilePath(kernel) -> bool:
         return False
 
 
+def plsinStoreDataTypes(kernel) -> bool:
+    """MX fp4 or MX fp8 in, bf16 out -- what the PLSIN fused store is built for.
+
+    Wider than plsinDataTypes by exactly MX fp8. The register argument that keeps
+    plsinDataTypes at fp4 is about a *bf16-input* kernel, and it does not reach
+    fp8: on gfx950 v_mfma_*_f8f6f4 covers K=128 whatever the operand width, so
+    an fp8 kernel runs the same MI shape at the same MIWaveTile as fp4 and
+    carries an identical accumulator count. Only the operand fragment grows,
+    8 VGPRs against 4, and the fused store still fits -- measured at MT256x256
+    and MT128x128, no spills, SGPR high-water lower than without it.
+
+    bf16 input stays out: there the accumulators do crowd the pack ring.
+
+    Any operand of fp8 width brings a block-scale requirement with it, and fp4
+    on its own does not. The asymmetry is about what each type can arrive as
+    rather than about the store: fp4 reaches the subtile path block-scaled, so
+    asking costs it nothing, while plain fp8 is a shipped type in its own right
+    and is not what any of the above was measured on. Without the scales the
+    store takes a different register peak -- MT128x384 (MIWaveTile [4,12])
+    reaches 276 VGPRs, which judgeRegisterBudget refuses outright rather than
+    emitting as a dropped shell. A state that does not say whether it is scaled
+    is read as unscaled, which is the answer that withholds the store, and the
+    fp4 arm is left alone so no fp4 kernel's answer moves.
+
+    A mixed pair -- fp4 on one operand, fp8 on the other -- is in scope, and the
+    block-scale requirement is read off the pair rather than off each operand:
+    one fp8 side asks for scales on both. The register argument above bounds the
+    mixed case by the fp8 one, which is the wider of the two fragments.
+
+    Answerable at any point, including on a half-built solution dict, and
+    "not in scope" is the conservative answer there -- same convention as
+    isMxf4SubtilePath, which this is asked alongside.
+    """
+    def _mxIn(dt):
+        return dt.isFloat4() or dt.isFloat8()
+
+    try:
+        pt = kernel["ProblemType"]
+        dtA, dtB = pt["DataTypeA"], pt["DataTypeB"]
+        if not (_mxIn(dtA) and _mxIn(dtB)
+                and pt["DestDataType"].isBFloat16()):
+            return False
+        if dtA.isFloat8() or dtB.isFloat8():
+            return bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB"))
+        return True
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def plsinFp8Operand(kernel) -> bool:
+    """Whether either operand is fp8 -- the test the fp8-only PLSIN holds use.
+
+    A positive test rather than "not plsinDataTypes". The holds want to know
+    that an fp8 fragment is in play, and reading that off the fp4 predicate
+    would make them depend on it staying fp4-only -- one widening edit there
+    would both carry the MXF4 subtile bundle into fp8 and silently delete the
+    holds, which are what keeps a 264-VGPR kernel out of the library build.
+
+    Tolerant of partial state like its neighbours, so a gate that asks it
+    answers rather than raises on a ProblemType that still holds raw values.
+    Unknown types read as not-fp8, which is what leaves the fp4 scope alone.
+
+    The positive form is deliberate, and it moves the obligation: a third
+    operand type admitted to plsinStoreDataTypes escapes both holds rather
+    than inheriting them, so it owes its own hold decision at the depths and
+    thread counts fp8 is held at. That obligation is enforced by
+    test_store_types_are_plsin_types_widened_by_exactly_fp8, which fails the
+    moment anything but fp8 widens the type predicate.
+    """
+    try:
+        pt = kernel["ProblemType"]
+        return bool(pt["DataTypeA"].isFloat8() or pt["DataTypeB"].isFloat8())
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def isPlsinSubtilePath(kernel) -> bool:
+    """Scope gate for the PLSIN fused store on its own.
+
+    Deliberately distinct from isMxf4SubtilePath, which stays fp4-only. That
+    gate carries a whole bundle of MXF4 subtile work -- swizzled global read,
+    deferred LRA, the StreamK paths, the staged store, and via
+    plsinBlockSchedTile the block schedule -- across some thirty call sites.
+    Widening it to reach fp8 would move all of them at once. This gate moves
+    only the fused store, so MXFP8 gets PLSIN and nothing else.
+
+    Block scheduling in particular stays fp4: plsinBlockSchedTile is built on
+    isMxf4SubtilePath, so it answers False for fp8 without needing a type test
+    of its own. That is load-bearing -- the block-scheduled tail does not model
+    dual-period scale reuse, and an MXFP8 MT256x256 DepthU-128 kernel fails to
+    schedule with it on (a scale global read at n+2 finds no local read to
+    collide with, because the scale is loaded once per two unroll iterations).
+
+    TN is parity with fp4. This gate reaches only the permlane16 paired store
+    and its helpers, which isMxf4SubtilePath keeps TN-only for fp4 and which
+    has been measured on no other layout, so non-TN fp4 keeps develop's
+    ds_bpermute path for those and still takes the fused store itself --
+    PostLoopStoreInNll carries no transpose term for fp4.
+
+    For fp8 the gate turns out not to be the operative restriction: every
+    MX-scaled fp8 solution in the shipped logic is TN, so assignPostLoopStoreInNll
+    holds the other three layouts off the fused store outright rather than
+    hand them a store path nothing has run.
+
+    Same tolerance of partial state as isMxf4SubtilePath, and for the same
+    reason: it is asked during derivation.
+    """
+    try:
+        pt = kernel["ProblemType"]
+        tn = bool(pt["TransposeA"]) and not bool(pt["TransposeB"])
+        return bool(kernel.get("UseSubtileImpl")) and tn \
+            and plsinStoreDataTypes(kernel)
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def isSubtileSwizzledTensor(kernel) -> bool:
     """Scope gate for the subtile global read of a host-swizzled A or B.
 
@@ -135,6 +301,28 @@ def isSubtileSwizzledTensor(kernel) -> bool:
     genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
     """
     return isMxf4SubtilePath(kernel)
+
+
+def plsinStoreScope(kernel) -> bool:
+    """Where the PLSIN store emitters may act.
+
+    Two disjuncts, deliberately asymmetric:
+
+    MXF4 keeps its existing unconditional scope, PLSIN on or off, so not one
+    fp4 kernel changes shape. Several of these emitters are shared with the
+    plain subtile store and fp4 has always taken them.
+
+    MXFP8 joins only where PLSIN is actually built for that kernel. A non-PLSIN
+    fp8 kernel keeps develop's store path untouched, which matters because the
+    same emitters are reached by every 16-bit subtile store: scoping on the
+    type alone would move fp8 kernels that never asked for a fused store.
+
+    Reads PostLoopStoreInNll, so unlike isPlsinSubtilePath this is only
+    answerable after assignPostLoopStoreInNll has run. Emit-time only.
+    """
+    if isMxf4SubtilePath(kernel):
+        return True
+    return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
 def plsinBlockSchedTile(kernel) -> bool:
@@ -577,6 +765,16 @@ def deriveWaveParams(mi, num_threads, macrotile, wavefront_size=64):
     wave_tile = [max(1, macrotile[0] // (mi[0] * wgM)),
                  max(1, macrotile[1] // (mi[1] * wgN))]
     return wave_group, wave_tile
+
+
+def complexWmmaSplitSupported(regsPerElementA: int, regsPerElementB: int, packed: bool) -> bool:
+    """Return whether the complex WMMA operand split and operand negation handle this element layout.
+
+    They handle two layouts of an interleaved complex element: both halves packed in one register
+    (packed, 16-bit real and imaginary halves) and one register per half. A wider element, such as one
+    whose real and imaginary halves take two registers each, has neither a split nor a negation."""
+    regsPerElement = 1 if packed else 2
+    return regsPerElementA == regsPerElement and regsPerElementB == regsPerElement
 
 
 def wmmaV3InputVgprLayout(wmma: Sequence[int], dtypeBitWidth: Optional[int] = None) -> Tuple[int]:

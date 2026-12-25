@@ -89,9 +89,9 @@ and [packed FP6 input contract](../examples/gfx1250/gemm/FP6.md).
 `universal_gemm`, `batched_gemm` and `grouped_gemm` also accept fp64 on gfx90a,
 gfx942 and gfx950 (A/B/C fp64, fp64 accumulation, warp tile 16x16x4): pipelines
 `mem`, `compv3` and `compv4`, `default` and `cshuffle` epilogues, and
-`pad_m`/`pad_n`/`pad_k`. `split_k > 1`, fused epilogues and `direct_to_lds` with
-`pad_k` are rejected for fp64, and so is `direct_to_lds` on gfx90a, which has no
-DRAM->LDS DMA. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
+`pad_m`/`pad_n`/`pad_k`. `split_k > 1` and fused epilogues are rejected for fp64,
+and so is `direct_to_lds` on gfx90a, which has no DRAM->LDS DMA. `direct_to_lds`
+with `pad_k` is rejected for every dtype: the direct-to-LDS loader has no K mask. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
 be smaller than 2 GiB.
 
 ---
@@ -158,8 +158,9 @@ be smaller than 2 GiB.
 | `unified_attention_2d` | ✅ | ✅ | ✅ | scalar (no matrix core) |
 | `unified_attention_3d` | ✅ | ✅ | ✅ | scalar |
 | `unified_attention_reduce` | ✅ | ✅ | ✅ | scalar |
-| `attention_dense` | ✅ | ✅ | ❌ | dense (non-paged) flash prefill, separate per-arch bodies; bf16/fp16 D64/D128. gfx950 grid body also takes fp8 e4m3 (OCP) K/V with per-tensor scales (aligned contiguous KV, no sinks). Lives in `library/kernels/{gfx942,gfx950}/attention_dense.py` |
+| `attention_dense` | ✅ | ✅ | ❌ | dense (non-paged) flash prefill, separate per-arch bodies; bf16/fp16 D64/D128. Both arches also take an fp8 e4m3 K/V cache with per-tensor scales, each in its target's own dialect: OCP e4m3fn on gfx950, FNUZ e4m3fnuz on gfx942. Both run fp8 on the non-persistent grid at either head size, KV-segment split included, and both are packed-only there (contiguous, aligned KV). Both arches refuse the same fp8 set, and `persistent`, `paged`, `ragged` and `varlen` are refused identically, in each spec's `__post_init__`. Sinks and the fp32 additive bias are refused too, but not from the same place on both: gfx942 returns both as `(False, reason)` from `supports()` (`_fp8_kv_refusal`), while gfx950 returns sinks from `supports()` and raises on the bias in `__post_init__`. Both also refuse a tile whose `block_n * head_size` does not divide evenly across the CTA's threads in chunks of 8, since the shared sync-dequant loader emits no tail guard (the CTA thread count is `block_m / 32 * 64` on gfx942 and `num_waves * 64` on gfx950). The only feature delta is the transposed-V path (`use_cfvst`), which exists on gfx942 only and is refused there under fp8. Lives in `library/kernels/{gfx942,gfx950}/attention_dense.py` |
 | tiled 3D `kv_layout="strided"` | ✅ | ✅ | ❌ | non-paged Sq=1, fp16/bf16 D64/128/256, aligned unit-D KV views; existing tiled segment/reduce pipeline |
+| tiled 2D/3D `use_attn_bias=True` | ❌ | ✅ | ❌ | f32 additive bias only, added as `bias * log2e` to the log2-domain score; every gfx950 tiled geometry except the non-transposed wide32 2D path (see `dispatch.attention.gfx950_unified._variant_features`) |
 | `mla_prefill_fwd` | ✅ | ❌ | ❌ | bf16 only; paged compressed KV, `W_UK` absorbed into the query and `W_UV` applied in the epilogue (the latent KV is never expanded). Takes an already projected, RoPE-rotated query. Lives in `library/kernels/mla/`, dispatched by the separate `dispatch.mla` registry (not `dispatch.attention`). gfx950 is a later phase. |
 
 ---
@@ -175,16 +176,18 @@ as described in the notes.
 | `kda_chunk_prep` | ✅ | ✅ | ❌ | bf16 only; split path phase 1, one workgroup per chunk |
 | `kda_chunk_scan` | ✅ | ✅ | ❌ | bf16 only; split path phase 2, consumes what prep wrote |
 
-## Sparse attention (DSA lightning indexer)
+## Sparse attention (DSA lightning indexer + top-k)
 
-Added with the DSA lightning-indexer family. The kernel is arch-neutral
-(`kernels/common/lightning_indexer.py`): the ✅ cells are compile- and
-golden-verified (spec, wiring, IR sha, Python/C++ byte-identity); on-GPU numeric
-parity runs on the matching device and is not implied by the ✅ here.
+Added with the DSA lightning-indexer family. Both kernels are arch-neutral
+(`kernels/common/lightning_indexer.py`, `kernels/common/dsa_topk.py`): the ✅
+cells are compile- and golden-verified (spec, wiring, IR sha, Python/C++
+byte-identity); on-GPU numeric parity runs on the matching device and is not
+implied by the ✅ here.
 
 | Instance | gfx942 | gfx950 | gfx1151 | Notes |
 |---|:--:|:--:|:--:|---|
 | `lightning_indexer` | ✅ | ✅ | ❌ | bf16; score-only DSA scorer (no softmax/value); runtime seqlen_q/seqlen_k; scalar body (sub-tile seqlen_q / single-query decode fallback, correctness oracle) + MFMA body (tail-masked for any seqlen_q/seqlen_k; index_head_dim 16-aligned); fp8 is a later phase; gfx1151 (RDNA wave32) unsupported |
+| `dsa_topk` | ✅ | ✅ | ❌ | f32 scores; DSA stage-two selection over the indexer's score matrix; counting-only radix select + order-preserving compaction (sorted-ascending output, lowest-position tie-break); runtime seqlen_q/seqlen_k/k, so one binary per tile serves every shape, bounded by `seqlen_q*seqlen_k < 2^31` because element offsets are i32 (NOT_YET_IMPLEMENTED, not a hardware limit); tiles are exactly `TOPK_BLOCK_SIZES = (64, 256, 1024)` x `TOPK_BITS_PER_PASS = (4, 8)` minus `(64, 8)`, which needs 256 bins through a 64-wide single-block scan and has no primitive, so five tiles; 128 and 512 are refused `NOT_YET_IMPLEMENTED`; `seqlen_k <= k` is admitted by the kernel validator and refused by the dispatch relation as the dense-fallback shape; `seqlen_q*k < 2^31` bounds the output offset, and `seqlen_k` and `k` each need `block_size` of headroom below i32 for the loop counters; standalone form (fusing onto the indexer is a later phase); gfx1151 (RDNA wave32) unsupported |
 
 ## Linear attention / recurrent-state decode
 
@@ -247,7 +250,7 @@ parity runs on the matching device and is not implied by the ✅ here.
   parity emitter builds unmerged configs exclusively, so merged *wgrad* specs
   carry no structural parity coverage and are verified by on-GPU numerics
   alone. That gap predates the forward port and is tracked as follow-up work.
-- **GPU-numeric verification on gfx1151** (launched on the Radeon 8060S,
+- **GPU-numeric verification on gfx1151** (launched on a 40-CU gfx1151,
   output compared against a numpy reference). **Verified PASS:**
   `elementwise`, `reduce2d`, `rmsnorm2d`, `layernorm2d`, `transpose2d`,
   `batched_transpose2d`, `transpose_bc`, `permute_nd`, `pooling2d`,

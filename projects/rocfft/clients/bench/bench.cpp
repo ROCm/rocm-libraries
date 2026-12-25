@@ -377,7 +377,9 @@ int main(int argc, char* argv[])
     init_bench_input(params, ibricks, ibuffer, ibuffer_cpu, is_host_gen);
 
     // Execute a warm-up call
-    params.execute(pibuffer.data(), pobuffer.data());
+    ret = params.execute(pibuffer.data(), pobuffer.data());
+    if(ret != fft_status_success)
+        LIB_V_THROW(rocfft_status_failure, "Execution failed");
 
     // Run the transform several times and record the execution time:
     std::vector<double> gpu_time(ntrial);
@@ -399,10 +401,13 @@ int main(int argc, char* argv[])
 
         HIP_V_THROW(hipEventRecord(start), "hipEventRecord failed");
 
-        params.execute(pibuffer.data(), pobuffer.data());
+        ret = params.execute(pibuffer.data(), pobuffer.data());
 
         HIP_V_THROW(hipEventRecord(stop), "hipEventRecord failed");
         HIP_V_THROW(hipEventSynchronize(stop), "hipEventSynchronize failed");
+
+        if(ret != fft_status_success)
+            LIB_V_THROW(rocfft_status_failure, "Execution failed");
 
         float time;
         HIP_V_THROW(hipEventElapsedTime(&time, start, stop), "hipEventElapsedTime failed");

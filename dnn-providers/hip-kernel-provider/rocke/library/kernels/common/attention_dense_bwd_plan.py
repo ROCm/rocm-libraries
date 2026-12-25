@@ -87,6 +87,7 @@ from kernels.common.attention_dense_bwd_spec import (
     DENSE_BODY_KNOBS,
     AttentionDenseBwdSpec,
     attn_dense_bwd_params,
+    check_dense_bwd_arch,
     validate_attn_dense_bwd_spec,
 )
 
@@ -123,8 +124,7 @@ _DENSE_SPEC_KNOBS = tuple(
 def dense_bwd_spec_class(arch: str):
     """The per-arch dense spec class (imported lazily: the per-arch modules
     import this family's common modules)."""
-    if arch not in ("gfx942", "gfx950"):
-        raise ValueError(f"no dense backward on {arch}")
+    check_dense_bwd_arch(arch)
     mod = importlib.import_module(f"kernels.{arch}.attention_dense_bwd")
     return getattr(mod, f"{arch.capitalize()}AttentionDenseBwdSpec")
 

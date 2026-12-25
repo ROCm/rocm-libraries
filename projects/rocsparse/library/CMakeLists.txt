@@ -52,9 +52,6 @@ endif()
 # Configure the version header (version numbers only) and the config header
 # (build-time feature flags). Variables referenced via #cmakedefine in the
 # .h.in must be set (or unset) prior to the configure_file() calls.
-set(ROCSPARSE_WITH_TRSM_REFACTORING ${BUILD_WITH_TRSM_REFACTORING})
-set(ROCSPARSE_WITH_SPSORT ${BUILD_WITH_SPSORT})
-
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/rocsparse-version.h.in"
                "${PROJECT_BINARY_DIR}/include/rocsparse/rocsparse-version.h"
 )
@@ -108,6 +105,11 @@ endif()
 
 # Target compile options
 target_compile_options(rocsparse PRIVATE -Wno-unused-command-line-argument -Wall)
+
+# Keep f32 subnormals so the convert_array widenings are exact (gfx803 flushes them by default).
+set_source_files_properties(src/conversion/rocsparse_convert_array.cpp PROPERTIES
+  COMPILE_OPTIONS "-fno-gpu-flush-denormals-to-zero"
+)
 
 # Optionally remove the deprecated rocsparse_indextype_u16 index type from the
 # public API. ROCSPARSE_KEEP_INTERNAL_U16 is defined only for the library's own

@@ -40,7 +40,7 @@ Tests:
 - name: logging_kernel_select_no_hipblaslt
   category: quick
   function:
-    - kernel_select_tensile: *single_precision
+    - kernel_select_non_hipblaslt: *single_precision
     - kernel_select_check_only: *single_precision
   api: C
   use_hipblaslt: 0

@@ -129,6 +129,32 @@ bool inline bit_equal(const T& a, const T& b)
     return std::memcmp(&a, &b, sizeof(T)) == 0;
 }
 
+// The custom test types below can contain bytes that are never written (struct padding,
+// e.g. custom_type_copyable<char, double>, or the filler array of custom_huge_type).
+// Comparing them with memcmp on the whole object reads those bytes, so compare members instead.
+template<class T, class U, bool NonZero>
+bool inline bit_equal(const common::custom_type<T, U, NonZero>& a,
+                      const common::custom_type<T, U, NonZero>& b)
+{
+    return bit_equal(a.x, b.x) && bit_equal(a.y, b.y);
+}
+
+template<class T, class U, bool NonZero>
+bool inline bit_equal(const common::custom_type_copyable<T, U, NonZero>& a,
+                      const common::custom_type_copyable<T, U, NonZero>& b)
+{
+    return bit_equal(a.x, b.x) && bit_equal(a.y, b.y);
+}
+
+// Needed in addition to the custom_type overload: for a derived type, the generic template
+// is an exact match and would win over the base-class overload.
+template<unsigned int Size, class T, class U, bool NonZero>
+bool inline bit_equal(const common::custom_huge_type<Size, T, U, NonZero>& a,
+                      const common::custom_huge_type<Size, T, U, NonZero>& b)
+{
+    return bit_equal(a.x, b.x) && bit_equal(a.y, b.y);
+}
+
 /// Checks if `vector<T> result` matches `vector<T> expected`.
 /// If max_length is given, equality of `result.size()` and `expected.size()`
 /// is ignored and checks only the first max_length elements.

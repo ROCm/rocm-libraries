@@ -24,9 +24,11 @@ import itertools
 import json
 import math
 import random
+import re
 from pathlib import Path
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -35,6 +37,7 @@ from tests.sdpa.bwd_kernel_cases import (
 )
 
 from kernels.common import attention_bwd_plan as plan_mod
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_bwd import AttnBwdSpec, attn_bwd_params
 from kernels.common.attention_bwd_plan import (
     ATTN_BWD_DECLARATION_VERSION,
@@ -112,6 +115,7 @@ _TRIGGERS = {
     "DETERMINISTIC": (_req(deterministic=True), "gfx942", FULL),
     "UNSUPPORTED_FEATURE": (_req(other_features=("sink_token",)), "gfx942", FULL),
     "SCALE_DEVICE_TENSOR": (_req(scale_is_device_tensor=True), "gfx942", FULL),
+    "SCALE_RANGE": (_req(scale=32.0), "gfx942", FULL),
     "DTYPE": (_req(k_dtype="bf16"), "gfx942", FULL),
     "OUT_DTYPE": (_req(dq_dtype="fp32"), "gfx942", FULL),
     "LSE_FORMAT": (_req(lse_dtype="fp16"), "gfx942", FULL),
@@ -186,7 +190,7 @@ def test_reason_code_order_is_the_documented_one():
     )
     assert REASON_CODES.index("STRIDE_ALIGN") < REASON_CODES.index("INDEX_RANGE")
     assert REASON_CODES.index("RAGGED_FORMAT") < REASON_CODES.index("EMPTY")
-    assert len(set(REASON_CODES)) == len(REASON_CODES) == 33
+    assert len(set(REASON_CODES)) == len(REASON_CODES) == 34
     assert (
         REASON_CODES.index("BAND_BOUND") + 1
         == REASON_CODES.index("STRIDE_FORMAT")
@@ -202,6 +206,40 @@ def test_every_reason_code_reachable(code):
     assert v.detail
     with pytest.raises(ValueError, match=code):
         attn_bwd_plan(req, arch, policy=policy)
+
+
+@pytest.mark.parametrize(
+    "scale,match",
+    [
+        (float("nan"), r"SCALE_RANGE: scale nan is not finite"),
+        (float("inf"), r"SCALE_RANGE: scale inf is not finite"),
+        (float("-inf"), r"SCALE_RANGE: scale -inf is not finite"),
+        (16.5, r"SCALE_RANGE: \|scale\| 16\.5 exceeds 16\.0"),
+        (-1024.0, r"SCALE_RANGE: \|scale\| 1024\.0 exceeds 16\.0"),
+    ],
+)
+def test_scale_outside_the_validated_range_is_refused(scale, match):
+    with pytest.raises(ValueError, match=match):
+        attn_bwd_plan(_req(scale=scale), "gfx942", policy=FULL)
+
+
+@pytest.mark.parametrize("scale", [0.0, -0.0, -1.2, 1e-40, 16.0, -16.0])
+def test_scale_inside_the_validated_range_plans(scale):
+    # zero, negative and subnormal scales match the oracle on the device
+    assert attn_bwd_support(_req(scale=scale), "gfx942", policy=FULL).ok
+
+
+@pytest.mark.parametrize(
+    "scale,expected",
+    [
+        (True, "None or a real"),
+        ("2", "None or a real"),
+        (10**400, "out of float range"),
+    ],
+)
+def test_scale_must_be_a_real_that_fits_a_float(scale, expected):
+    with pytest.raises(ValueError, match=f"AttnBwdRequest failed - scale=.*{expected}"):
+        _req(scale=scale)
 
 
 def _accept_rows():
@@ -239,8 +277,39 @@ def _accept_rows():
         "zero_b_stride_input": _req(
             strides={"k": (0, 128 * 128, 128, 1), "v": (0, 128 * 128, 128, 1)}
         ),
+        # hipDNN token offsets: element multipliers per side (H * D)
+        "thd_gqa_per_side_multipliers": _thd_side_req(h_k=2, h_v=2),
+        "thd_mqa_per_side_multipliers": _thd_side_req(h_k=1, h_v=1),
+        "thd_hk_ne_hv_per_side_multipliers": _thd_side_req(h_k=4, h_v=2),
+        "thd_lse_ragged_on_q": _thd_side_req(
+            h_k=2,
+            h_v=2,
+            lse_ragged=True,
+            lse_dims=(2, 8, 128, 1),
+            lse_strides=(1024, 1, 8, 1),
+            lse_mult=8,
+        ),
+        "thd_lse_packed": _thd_side_req(h_k=2, h_v=2, lse_dims=(256, 8, 1)),
+        "thd_lse_packed_not_ragged": _thd_side_req(
+            h_k=2, h_v=2, lse_ragged=False, lse_dims=(256, 8, 1)
+        ),
     }
     return rows
+
+
+def _side_mults(h_q, h_k, h_v, d, lse_mult=None):
+    """hipDNN multipliers of packed THD tensors with token offsets."""
+    mults = {n: h_q * d for n in ("q", "o", "do", "dq")}
+    mults.update({n: h_k * d for n in ("k", "dk")})
+    mults.update({n: h_v * d for n in ("v", "dv")})
+    if lse_mult is not None:
+        mults["lse"] = lse_mult
+    return mults
+
+
+def _thd_side_req(h_k, h_v, lse_mult=None, **kw):
+    mults = _side_mults(8, h_k, h_v, 128, lse_mult)
+    return _req(layout="thd", h_k=h_k, h_v=h_v, ragged_offset_multipliers=mults, **kw)
 
 
 @pytest.mark.parametrize("arch", DECLARED)
@@ -354,6 +423,110 @@ def test_seq_len_and_ragged_format_rows():
     ]
     for req, code in bad:
         assert attn_bwd_support(req, "gfx950", policy=FULL).code == code
+
+
+def test_per_side_ragged_and_lse_forms():
+    """Per-tensor multipliers must land every tensor on its side's token; the
+    THD LSE is read per sequence (ragged on Q's table or packed), never as a
+    dense per-batch tensor."""
+    mults = _side_mults(8, 2, 2, 128)
+    ok = _thd_side_req(h_k=2, h_v=2)
+    assert attn_bwd_support(ok, "gfx942", policy=FULL).ok
+
+    def thd(**kw):
+        return _req(layout="thd", h_k=2, h_v=2, **kw)
+
+    rows = [
+        (thd(ragged_offset_multipliers={**mults, "o": 512}), "RAGGED_FORMAT", "o "),
+        (thd(ragged_offset_multipliers={**mults, "dv": 128}), "RAGGED_FORMAT", "dv "),
+        (thd(ragged_offset_multipliers={**mults, "lse": 4}), "RAGGED_FORMAT", "lse"),
+        (thd(ragged_offset_multipliers={**mults, "x": 4}), "RAGGED_FORMAT", "unknown"),
+        (thd(ragged_offset_multipliers={**mults, "k": 0}), "RAGGED_FORMAT", "outside"),
+        (
+            thd(ragged_offset_multipliers={**mults, "k": -128}),
+            "RAGGED_FORMAT",
+            "outside",
+        ),
+        (thd(ragged_offset_multipliers={"q": 2**31}), "RAGGED_FORMAT", "outside"),
+        (thd(ragged_offset_dtype="mixed"), "RAGGED_FORMAT", "dtype"),
+        (thd(ragged_same_table=False), "RAGGED_FORMAT", "offset table"),
+        (
+            thd(
+                lse_ragged=False, lse_dims=(2, 8, 128, 1), lse_strides=(1024, 128, 1, 1)
+            ),
+            "LSE_FORMAT",
+            "dense per-batch",
+        ),
+        (_req(lse_ragged=True), "LSE_FORMAT", "THD"),
+    ]
+    for req, code, phrase in rows:
+        v = attn_bwd_support(req, "gfx950", policy=FULL)
+        assert (v.code, phrase in v.detail) == (code, True), (req, v)
+    # an lse multiplier for a packed, non-ragged LSE is contradictory
+    packed = thd(
+        lse_ragged=False,
+        lse_dims=(256, 8, 1),
+        ragged_offset_multipliers={**mults, "lse": 8},
+    )
+    assert attn_bwd_support(packed, "gfx942", policy=FULL).code == "RAGGED_FORMAT"
+    # a dense request ignores the multipliers and lse_ragged=False
+    dense = _req(ragged_offset_multipliers={"q": 0}, lse_ragged=False)
+    assert attn_bwd_support(dense, "gfx942", policy=FULL).ok
+    with pytest.raises(ValueError, match=r"ragged_offset_multipliers\['q'\]=1.5"):
+        _req(ragged_offset_multipliers={"q": 1.5})
+    with pytest.raises(ValueError, match="lse_ragged=1, expected a bool"):
+        _req(lse_ragged=1)
+
+
+def test_per_side_multipliers_reach_every_launch():
+    """GQA THD with token offsets: Q's multiplier scales the Q table and K's
+    the K table in the main, prep, convert and split dQ launches."""
+    req = _thd_side_req(h_k=4, h_v=2)
+    q_mult, kv_mult = 8 * 128, 4 * 128
+    plan = attn_bwd_plan(req, "gfx942", policy=FULL)
+    by_stage = collections.defaultdict(list)
+    for step in plan.launches:
+        by_stage[step.stage].append(step)
+    for stage in ("prep", "main"):
+        s = by_stage[stage][0].scalars
+        assert (s["q_mult"], s["q_div"]) == (q_mult, 8 * 128)
+        assert (s["kv_mult"], s["kv_div"]) == (kv_mult, 4 * 128)
+    toks = {
+        st.pointers["DST"]: (st.scalars["tok_mult"], st.scalars["tok_div"])
+        for st in by_stage["convert"]
+    }
+    assert toks == {
+        "dq": (q_mult, 8 * 128),
+        "dk": (kv_mult, 4 * 128),
+        "dv": (kv_mult, 4 * 128),
+    }
+    split = dataclasses.replace(FULL, tuning=lambda *a: {"dq_mode": "split"})
+    plan = attn_bwd_plan(req, "gfx950", policy=split)
+    dq = next(st for st in plan.launches if st.stage == "dq").scalars
+    assert (dq["q_mult"], dq["kv_mult"]) == (q_mult, kv_mult)
+    # without per-tensor multipliers both sides take the one multiplier
+    legacy = _req(layout="thd", h_k=4, h_v=2, ragged_offset_multiplier=3)
+    s = attn_bwd_plan(legacy, "gfx942", policy=FULL).launches[1].scalars
+    assert (s["q_mult"], s["kv_mult"]) == (3, 3)
+
+
+def test_per_side_multipliers_are_frozen_and_order_independent():
+    import copy
+    import pickle
+
+    mults = _side_mults(8, 2, 2, 128)
+    a = _thd_side_req(h_k=2, h_v=2)
+    b = _req(
+        layout="thd",
+        h_k=2,
+        h_v=2,
+        ragged_offset_multipliers=dict(reversed(list(mults.items()))),
+    )
+    assert a == b and hash(a) == hash(b)
+    assert list(a.normalized()["ragged_offset_multipliers"]) == sorted(mults)
+    assert copy.deepcopy(a) == a and pickle.loads(pickle.dumps(a)) == a
+    with pytest.raises(TypeError):
+        a.ragged_offset_multipliers["q"] = 1
 
 
 def test_format_decline_rows_per_rule():
@@ -470,7 +643,7 @@ def test_interleaved_disjoint_outputs_are_admitted():
     req = _req(
         b=1, h_q=2, h_k=2, h_v=2, s_q=3, s_kv=3, d_qk=32, d_v=32, strides=strides
     )
-    assert plan_mod._overlaps_sorted((1, 2, 3, 32), strides["dq"])
+    assert not sorted_strides_prove_disjoint((1, 2, 3, 32), strides["dq"])
     assert attn_bwd_support(req, "gfx942", policy=FULL).ok
     # one more token row lands on the next head's first row: overlap
     over = dict(strides, dq=(512, 96, 48, 1))
@@ -509,7 +682,7 @@ def test_overlap_test_is_exact_on_random_small_layouts():
         want = _brute_overlap(dims, strides)
         assert plan_mod._overlaps(dims, strides) == want, (dims, strides)
         checked += 1
-        interleaved += plan_mod._overlaps_sorted(dims, strides) and not want
+        interleaved += not sorted_strides_prove_disjoint(dims, strides) and not want
     # the sample really exercises layouts the sorted test cannot prove
     assert checked == 4000 and interleaved > 50, interleaved
 
@@ -725,7 +898,7 @@ _CASES = backward_cases()
 
 
 def test_case_table_size():
-    assert len(_CASES) == 343
+    assert len(_CASES) == 347
 
 
 @pytest.mark.parametrize("arch", ("gfx942", "gfx950", "gfx1151", "gfx1201", "gfx90a"))
@@ -1171,7 +1344,10 @@ def test_worklist_refusals():
         with pytest.raises(ValueError, match="lb_order|mirror"):
             attn_bwd_plan(_thd_req(), "gfx942", policy=_wl_policy(lb_order=order))
     bad = dataclasses.replace(FULL, tuning=lambda *a: {"use_worklist": "yes"})
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal(
+        "use_worklist", "yes", what="attention backward runtime knobs"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         attn_bwd_plan(_thd_req(), "gfx942", policy=bad)
     # B * ceil(S_kv / kN0) items past i32 word indexing (kN0 = 16 on gfx1151;
     # rows by storage token keep the workspace rows in range)
@@ -1605,7 +1781,7 @@ def test_feature_group_counts_per_tier():
                 counts[(rank, tier)] += 1
     expected = {
         1: (2, 16, 27),
-        2: (16, 83, 121),
+        2: (18, 87, 125),
         3: (5, 26, 57),
         4: (0, 0, 2),
         5: (5, 32, 67),
@@ -2073,17 +2249,25 @@ def test_untakeable_tuned_knobs_are_declined_not_raised():
 )
 @pytest.mark.parametrize("bad", [1, 0, "yes", None])
 def test_request_flags_must_be_bools(field_name, bad):
-    with pytest.raises(TypeError, match=f"{field_name} must be a bool"):
+    message = bool_flag_refusal(field_name, bad, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{field_name: bad})
 
 
 def test_request_extents_must_be_ints():
     import numpy as np
 
-    for name, bad in (("s_q", 128.0), ("b", True), ("h_k", "8"), ("num_cus", 1.5)):
-        with pytest.raises(TypeError, match=f"{name} must be"):
+    for name, bad, expected in (
+        ("s_q", 128.0, "an int"),
+        ("b", True, "an int"),
+        ("h_k", "8", "an int"),
+        ("num_cus", 1.5, "None or an int"),
+    ):
+        message = f"AttnBwdRequest failed - {name}={bad!r}, expected {expected}"
+        with pytest.raises(ValueError, match=re.escape(message)):
             _req(**{name: bad})
-    with pytest.raises(TypeError, match="block_table_injective must be a bool"):
+    message = bool_flag_refusal("block_table_injective", 1, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(block_table_injective=1)
     # numpy integers are integers; None stays legal for the optional hints
     assert attn_bwd_support(_req(s_q=np.int64(128), num_cus=None), "gfx942").ok

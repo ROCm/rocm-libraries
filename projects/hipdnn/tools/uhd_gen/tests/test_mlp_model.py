@@ -34,8 +34,8 @@ from uhd_gen.mlp import (  # noqa: E402
     _fit_member,
     _forward,
     _initial_layers,
-    _validation_split,
     fit_mlp,
+    validation_split,
 )
 from uhd_gen.mlp_to_flatbuffer import build_mlp_model, write_mlp_model  # noqa: E402
 
@@ -580,7 +580,7 @@ def test_a_member_keeps_the_weights_of_its_best_epoch_not_its_last():
     layers, fit = _fit_member(inputs, target, (32,), epochs=300, seed=3)
     # The run went on PATIENCE epochs past its best, so the last weights are not the best.
     assert fit["epochs_run"] == fit["best_epoch"] + PATIENCE + 1
-    valid, _ = _validation_split(len(inputs), np.random.default_rng(3), None)
+    valid, _ = validation_split(len(inputs), np.random.default_rng(3), None)
     held_out = float(np.mean(np.abs(_forward(layers, inputs[valid]) - target[valid])))
     assert held_out == pytest.approx(fit["validation_l1"], rel=1e-5)
 
@@ -634,7 +634,7 @@ def test_a_first_step_descends_the_l1_loss_through_every_silu_layer():
     hidden, seed = (4, 3), 5
 
     split = np.random.default_rng(seed)
-    _, train = _validation_split(len(inputs), split, None)
+    _, train = validation_split(len(inputs), split, None)
     initial = _initial_layers([3, *hidden, 1], split)
     trained, _ = _fit_member(inputs, target, hidden, epochs=1, seed=seed)
 
@@ -1463,12 +1463,12 @@ def test_a_catalog_mlp_data_model_names_a_metric_because_its_artifact_does(
 
 
 def test_a_grouped_validation_split_never_separates_a_groups_rows():
-    from uhd_gen.mlp import VALIDATION_FRACTION, _validation_split
+    from uhd_gen.mlp import VALIDATION_FRACTION, validation_split
 
     groups = np.repeat(np.arange(20), 5)
     held = {}
     for seed in range(8):
-        valid, train = _validation_split(
+        valid, train = validation_split(
             len(groups), np.random.default_rng(seed), groups
         )
         assert sorted([*valid, *train]) == list(range(len(groups)))
@@ -1478,7 +1478,7 @@ def test_a_grouped_validation_split_never_separates_a_groups_rows():
         assert len(valid) == 3 * 5
         held[seed] = tuple(sorted(set(groups[valid])))
     assert len(set(held.values())) > 1, "the held-out groups follow the seed"
-    again, _ = _validation_split(len(groups), np.random.default_rng(3), groups)
+    again, _ = validation_split(len(groups), np.random.default_rng(3), groups)
     assert tuple(sorted(set(groups[again]))) == held[3]
 
 

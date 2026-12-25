@@ -49,6 +49,17 @@
 // grid tested. 67 block rows do not divide evenly by 2 or 3, so the last chunk
 // is ragged.
 //
+// The CSR kernels csric0, csrilu0 and csrildlt0 (library/src/precond/
+// csr{ic,ilu,ildlt}0/*_kernel_{hash,binsearch}.cpp) clamp grid.x and walk a
+// chunk the same way, one wavefront per row and 256 / wavefront_size rows per
+// block, and are checked the same way. The hash kernels run on a small
+// matrix. The binsearch kernels run on a matrix whose last row has 1100
+// entries, which selects them on wave32 and wave64 devices alike (csric0 and
+// csrildlt0 above 512 entries, csrilu0 from 512 on wave32 and from 1024 on
+// wave64). Every row of both matrices is coupled to rows 1, 2, 7, 23 and 41
+// before it. csrildlt0 goes through the generic spildlt0 interface, csric0 and
+// csrilu0 through the legacy one.
+//
 // A deadlock in the chunk loop shows up as a hang, not a failure: run this
 // binary under a timeout.
 //
@@ -56,6 +67,8 @@
 #include "unit_test_utils.hpp"
 
 #include "rocsparse_handle.hpp"
+
+#include "unit_test_device_precond_common.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -533,3 +546,358 @@ SMALL_GRID_TESTS(bsric0_2_8, factorization::ic0, ic0_2_8)
 SMALL_GRID_TESTS(bsric0_9_16, factorization::ic0, ic0_9_16)
 SMALL_GRID_TESTS(bsric0_17_32, factorization::ic0, ic0_17_32)
 #undef SMALL_GRID_TESTS
+
+namespace
+{
+    namespace pu = precond_ut;
+
+    enum class csr_routine
+    {
+        ic0,
+        ilu0,
+        ildlt0
+    };
+
+    const char* csr_name(csr_routine r)
+    {
+        return (r == csr_routine::ic0) ? "csric0"
+                                       : ((r == csr_routine::ilu0) ? "csrilu0" : "csrildlt0");
+    }
+
+    struct csr_problem
+    {
+        const char* label;
+        int32_t     m;
+        int32_t     fat; // entries before the diagonal of the last row, 0 for none
+    };
+
+    // 203 rows are 26 blocks of 8 rows on wave32 and 51 blocks of 4 rows on wave64, which
+    // neither 2 nor 3 divides evenly.
+    const csr_problem csr_hash_problem{"hash", 203, 0};
+
+    // The last row has 1100 entries before its diagonal, so every launcher takes the
+    // binary search kernel.
+    const csr_problem csr_binsearch_problem{"binsearch", 1140, 1100};
+
+    // Lower triangle: row i is coupled to rows i - 1, 2, 7, 23 and 41, and the last row of
+    // a problem with a fat row to the `fat` rows before it. The diagonal dominates, so no
+    // factorization meets a zero or tiny pivot.
+    template <typename T>
+    pu::csr_matrix<T> build_csr_lower(const csr_problem& p)
+    {
+        pu::csr_matrix<T> a;
+        a.n = p.m;
+        a.ptr.push_back(0);
+
+        for(int32_t i = 0; i < p.m; ++i)
+        {
+            std::vector<int32_t> cols;
+            if(p.fat > 0 && i == p.m - 1)
+            {
+                for(int32_t j = p.m - 1 - p.fat; j < i; ++j)
+                {
+                    cols.push_back(j);
+                }
+            }
+            else
+            {
+                for(auto k = default_offsets.rbegin(); k != default_offsets.rend(); ++k)
+                {
+                    if(i - *k >= 0)
+                    {
+                        cols.push_back(i - static_cast<int32_t>(*k));
+                    }
+                }
+            }
+            cols.push_back(i);
+
+            for(const int32_t j : cols)
+            {
+                if(j == i)
+                {
+                    a.val.push_back(pu::make_value<T>(300.0 + i % 5));
+                }
+                else
+                {
+                    const int h = (i * 7 + j * 3) % 11;
+                    a.val.push_back(pu::make_value<T>(0.01 * (1 + h), 0.005 * (h - 5)));
+                }
+                a.ind.push_back(j);
+            }
+            a.ptr.push_back(static_cast<int32_t>(a.ind.size()));
+        }
+
+        return a;
+    }
+
+    struct handle_guard
+    {
+        rocsparse_handle handle = nullptr;
+
+        ~handle_guard()
+        {
+            if(handle)
+            {
+                EXPECT_EQ(rocsparse_destroy_handle(handle), rocsparse_status_success);
+            }
+        }
+    };
+
+    // Factorizes `a` in place through the public API and reads the values back.
+    // max_grid_x > 0 replaces handle->properties.maxGridSize[0] for the numeric phase only,
+    // which is what the launches clamp grid.x against; 0 leaves the device limit in place.
+    // `position` is the first zero pivot, -1 for none.
+    template <typename T>
+    void factorize_csr(csr_routine              r,
+                       int                      max_grid_x,
+                       const pu::csr_matrix<T>& a,
+                       std::vector<T>&          result,
+                       int64_t&                 position)
+    {
+        handle_guard guard;
+        ASSERT_EQ(rocsparse_create_handle(&guard.handle), rocsparse_status_success);
+        rocsparse_handle handle = guard.handle;
+
+        if(r == csr_routine::ildlt0)
+        {
+            using A = pu::api<pu::Kind::ildlt>;
+
+            pu::dev_csr<T, int32_t, int32_t> d;
+            d.init(a, 1, true);
+            ASSERT_NE(d.A, nullptr);
+
+            pu::descr_guard<pu::Kind::ildlt> descr_owner(handle);
+            auto&                            descr = descr_owner.descr;
+            ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+
+            const rocsparse_spildlt0_alg    alg      = rocsparse_spildlt0_alg_default;
+            const rocsparse_datatype        dtype    = rocsparse_ut::dt_of<T>();
+            const rocsparse_analysis_policy policy   = rocsparse_analysis_policy_reuse;
+            const double                    sing_tol = 1.0e-12;
+            ASSERT_EQ(pu::set_value<pu::Kind::ildlt>(handle, descr, pu::In::alg, &alg, sizeof(alg)),
+                      rocsparse_status_success);
+            ASSERT_EQ(
+                pu::set_value<pu::Kind::ildlt>(handle, descr, pu::In::dtype, &dtype, sizeof(dtype)),
+                rocsparse_status_success);
+            ASSERT_EQ(pu::set_value<pu::Kind::ildlt>(
+                          handle, descr, pu::In::policy, &policy, sizeof(policy)),
+                      rocsparse_status_success);
+            ASSERT_EQ(pu::set_value<pu::Kind::ildlt>(
+                          handle, descr, pu::In::sing_tol, &sing_tol, sizeof(void*)),
+                      rocsparse_status_success);
+
+            size_t analysis_size = 0, compute_size = 0;
+            ASSERT_EQ(A::buffer_size(
+                          handle, descr, d.A, d.A, A::stage(pu::Stage::analysis), &analysis_size),
+                      rocsparse_status_success);
+            rocsparse_ut::device_vector<char> analysis_buffer{analysis_size ? analysis_size
+                                                                            : size_t{1}};
+            ASSERT_NE(analysis_buffer.ptr, nullptr);
+            ASSERT_EQ(A::run(handle,
+                             descr,
+                             d.A,
+                             d.A,
+                             A::stage(pu::Stage::analysis),
+                             analysis_size,
+                             analysis_buffer.ptr),
+                      rocsparse_status_success);
+            ASSERT_EQ(A::buffer_size(
+                          handle, descr, d.A, d.A, A::stage(pu::Stage::compute), &compute_size),
+                      rocsparse_status_success);
+            rocsparse_ut::device_vector<char> compute_buffer{compute_size ? compute_size
+                                                                          : size_t{1}};
+            ASSERT_NE(compute_buffer.ptr, nullptr);
+
+            if(max_grid_x > 0)
+            {
+                handle->properties.maxGridSize[0] = max_grid_x;
+            }
+
+            ASSERT_EQ(A::run(handle,
+                             descr,
+                             d.A,
+                             d.A,
+                             A::stage(pu::Stage::compute),
+                             compute_size,
+                             compute_buffer.ptr),
+                      rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+            position = -2;
+            ASSERT_EQ(A::get(handle, descr, true, &position, sizeof(position)),
+                      rocsparse_status_success);
+            ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+
+            result = rocsparse_ut::to_host(d.val);
+            return;
+        }
+
+        const rocsparse_int m   = a.n;
+        const rocsparse_int nnz = a.nnz();
+
+        rocsparse_ut::device_vector<rocsparse_int> d_ptr{pu::as_rocsparse_int(a.ptr)};
+        rocsparse_ut::device_vector<rocsparse_int> d_ind{pu::as_rocsparse_int(a.ind)};
+        rocsparse_ut::device_vector<T>             d_val{a.val};
+        ASSERT_TRUE(d_ptr.ptr && d_ind.ptr && d_val.ptr);
+
+        pu::descr_info di;
+        ASSERT_TRUE(di.descr && di.info);
+
+        const bool ic0 = (r == csr_routine::ic0);
+
+        size_t buffer_size = 0;
+        ASSERT_EQ(ic0 ? PRECOND_CALL(T,
+                                     csric0_buffer_size,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     &buffer_size)
+                      : PRECOND_CALL(T,
+                                     csrilu0_buffer_size,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     &buffer_size),
+                  rocsparse_status_success);
+        rocsparse_ut::device_vector<char> buffer{buffer_size ? buffer_size : size_t{1}};
+        ASSERT_NE(buffer.ptr, nullptr);
+
+        ASSERT_EQ(ic0 ? PRECOND_CALL(T,
+                                     csric0_analysis,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     rocsparse_analysis_policy_force,
+                                     rocsparse_solve_policy_auto,
+                                     buffer.ptr)
+                      : PRECOND_CALL(T,
+                                     csrilu0_analysis,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     rocsparse_analysis_policy_force,
+                                     rocsparse_solve_policy_auto,
+                                     buffer.ptr),
+                  rocsparse_status_success);
+
+        if(max_grid_x > 0)
+        {
+            handle->properties.maxGridSize[0] = max_grid_x;
+        }
+
+        ASSERT_EQ(ic0 ? PRECOND_CALL(T,
+                                     csric0,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     rocsparse_solve_policy_auto,
+                                     buffer.ptr)
+                      : PRECOND_CALL(T,
+                                     csrilu0,
+                                     handle,
+                                     m,
+                                     nnz,
+                                     di.descr,
+                                     d_val.ptr,
+                                     d_ptr.ptr,
+                                     d_ind.ptr,
+                                     di.info,
+                                     rocsparse_solve_policy_auto,
+                                     buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        rocsparse_int pivot = 0;
+        EXPECT_EQ(ic0 ? rocsparse_csric0_zero_pivot(handle, di.info, &pivot)
+                      : rocsparse_csrilu0_zero_pivot(handle, di.info, &pivot),
+                  rocsparse_status_success);
+        position = pivot;
+
+        result = rocsparse_ut::to_host(d_val);
+    }
+
+    template <typename T>
+    void expect_same_csr_result_on_small_grids(csr_routine r, const csr_problem& p)
+    {
+        // csrilu0 needs the upper triangle too, the other two read the lower one only.
+        const pu::csr_matrix<T> lower = build_csr_lower<T>(p);
+        const pu::csr_matrix<T> a
+            = (r == csr_routine::ilu0) ? pu::with_upper_triangle(lower) : lower;
+
+        std::vector<T> reference;
+        int64_t        reference_position = -2;
+        ASSERT_NO_FATAL_FAILURE(factorize_csr<T>(r, 0, a, reference, reference_position));
+        ASSERT_EQ(reference_position, -1) << csr_name(r) << " " << p.label << " full grid";
+        ASSERT_EQ(reference.size(), a.val.size());
+        ASSERT_NE(std::memcmp(reference.data(), a.val.data(), a.val.size() * sizeof(T)), 0)
+            << csr_name(r) << " " << p.label << " full grid left the matrix untouched";
+
+        for(int grid : small_grids)
+        {
+            std::vector<T> got;
+            int64_t        position = -2;
+            ASSERT_NO_FATAL_FAILURE(factorize_csr<T>(r, grid, a, got, position));
+            EXPECT_EQ(position, -1) << csr_name(r) << " " << p.label << " grid.x " << grid;
+            ASSERT_EQ(got.size(), reference.size());
+
+            //
+            // Report the first differing row rather than every entry, so a failure names
+            // the chunk that was skipped or computed early.
+            //
+            for(int32_t i = 0; i < a.n; ++i)
+            {
+                const size_t first = static_cast<size_t>(a.ptr[i]);
+                const size_t count = static_cast<size_t>(a.ptr[i + 1] - a.ptr[i]);
+
+                ASSERT_EQ(
+                    std::memcmp(got.data() + first, reference.data() + first, count * sizeof(T)), 0)
+                    << csr_name(r) << " " << p.label << ": row " << i
+                    << " differs from the full-grid result with grid.x clamped to " << grid << " ("
+                    << a.n << " rows)";
+            }
+        }
+    }
+}
+
+#define CSR_SMALL_GRID_TESTS(NAME, ROUTINE, PROBLEM)                                       \
+    TEST(internal_precond_grid_x_chunk, NAME##_f32_small_grid)                             \
+    {                                                                                      \
+        expect_same_csr_result_on_small_grids<float>(ROUTINE, PROBLEM);                    \
+    }                                                                                      \
+    TEST(internal_precond_grid_x_chunk, NAME##_z64_small_grid)                             \
+    {                                                                                      \
+        expect_same_csr_result_on_small_grids<rocsparse_double_complex>(ROUTINE, PROBLEM); \
+    }
+
+CSR_SMALL_GRID_TESTS(csric0_hash, csr_routine::ic0, csr_hash_problem)
+CSR_SMALL_GRID_TESTS(csric0_binsearch, csr_routine::ic0, csr_binsearch_problem)
+CSR_SMALL_GRID_TESTS(csrilu0_hash, csr_routine::ilu0, csr_hash_problem)
+CSR_SMALL_GRID_TESTS(csrilu0_binsearch, csr_routine::ilu0, csr_binsearch_problem)
+CSR_SMALL_GRID_TESTS(csrildlt0_hash, csr_routine::ildlt0, csr_hash_problem)
+CSR_SMALL_GRID_TESTS(csrildlt0_binsearch, csr_routine::ildlt0, csr_binsearch_problem)
+#undef CSR_SMALL_GRID_TESTS

@@ -27,8 +27,9 @@ import re
 import pytest
 
 import swizzled_tdm_helpers as H
-from test_halfplr_streamk_rejects import _gp_gfx1250  # noqa: F401
+import test_halfplr_streamk_rejects as halfplr
 
+_gp_gfx1250 = halfplr._gp_gfx1250
 pytestmark = pytest.mark.unit
 
 
@@ -49,6 +50,7 @@ REGRESSIONS = [
     _case("lsi_window_bf16_du512_brot", "B", "bf16", DepthU=512, VectorWidthA=2,
           LDSSegmentInterleave=1, LDSSegmentBRotate=1, TDMIterateMode=1),
     # LSI with VWB < MIWaveTile[1]: vIdx group h reads component h; tail must step every register.
+    _case("lsi_wtcb_f8", "B", "f8", wt=(2, 6), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=2),
     _case("lsi_vidx_f8", "B", "f8", wt=(2, 4), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
     _case("lsi_vidx_f8_brot", "B", "f8", wt=(2, 4), VectorWidthA=2, VectorWidthB=2,
           LDSSegmentInterleave=1, LDSSegmentBRotate=1),
@@ -131,7 +133,8 @@ for side in ("A", "B", "AB"):
 _LRA = re.compile(r"vgprLocalReadAddr([AB])\+(\d+)")
 _TILE = re.compile(r"set tile([01]) to (\d+)")
 _TAIL_STEP = re.compile(r"lr([AB])\+(\d+) \+= \d+ \(swizzledTDM tail K-step")
-_SWZ_READ = re.compile(r"ds_load_b128 [^\n]*vgprLocalReadAddrB\+(\d+)\][^\n]*swizzledTDM L->Reg nt=(\d+) r=\d+")
+# Register-file placement can append a negative base adjustment after the index.
+_SWZ_READ = re.compile(r"ds_load_b128 [^\n]*vgprLocalReadAddrB(?:\+(\d+))?(?:-\d+)?\][^\n]*swizzledTDM L->Reg nt=(\d+) r=\d+")
 
 
 def _generate(cfg, gfx1250_iim, assembler):
@@ -168,13 +171,18 @@ def check_source(sol, src, kwa):
         assert steps[tc] == set(range(_numLra(kwa, tc))), \
             "swizzled %s tail K-step advances LocalReadAddr%s+%s, expected all %d" \
             % (tc, tc, sorted(steps[tc]), _numLra(kwa, tc))
-    # 4. LSI, B not spanning its component: vIdx group -> component -> LocalReadAddrB+component.
-    if sol["LDSSegmentInterleave"] == 1 and sol["ProblemType"]["SwizzleTensorB"]:
+    # 4. WTCB chooses the B component in the wave base. Ordinary narrow B
+    # selects the component through the vIdx group's local-read address.
+    if sol.get("_WaveTileContiguousB") and sol["ProblemType"]["SwizzleTensorB"]:
+        if sol["LDSSegInterleaveOffsets"].get("readAddressWindowsB") == [0]:
+            reads = [int(m.group(1) or 0) for m in _SWZ_READ.finditer(src)]
+            assert reads and set(reads) == {0}, "swizzled WTCB should read from its component base"
+    elif sol["LDSSegmentInterleave"] == 1 and sol["ProblemType"]["SwizzleTensorB"]:
         vw, wgN = sol["VectorWidthB"], sol["MIWaveGroup"][1]
         numComp = sol["NumWaves"] // 2
         compNO = sol["MacroTile1"] // sol["MatrixInstN"] // numComp
         if sol["MIWaveTile"][1] // vw > 1 and compNO % (vw * wgN) == 0:
-            reads = [(int(m.group(2)), int(m.group(1))) for m in _SWZ_READ.finditer(src)]
+            reads = [(int(m.group(2)), int(m.group(1) or 0)) for m in _SWZ_READ.finditer(src)]
             assert reads, "no swizzled B reads found"
             for nt, reg in reads:
                 comp = (nt // vw) * vw * wgN // compNO
@@ -204,3 +212,21 @@ def test_stacked_wmma_descriptor_counts_16_row_blocks(_gp_gfx1250, gfx1250_iim, 
     assert err == 0
     assert "swizzled dim1: SizeI + MI(16)-1" in src or "swizzled dim1: SizeJ + MI(16)-1" in src
     assert "MI(32)" not in src
+
+
+@pytest.mark.parametrize("side,fork", [("B", {}), ("A", dict(SourceSwap=False)), ("AB", {})])
+@pytest.mark.parametrize("interleave", [0, 1])
+def test_stacked_wmma_k_increment_uses_host_blocks(_gp_gfx1250, gfx1250_iim, assembler, side, fork, interleave):
+    params = H.swizzled_params(gfx1250_iim, side, "mxf4", miMN=(32, 16),
+                               LDSSegmentInterleave=interleave, **fork)
+    sol = H.derive(params, assembler, gfx1250_iim)
+    assert sol["Valid"]
+    error, src, _ = H.codegen(sol, assembler)
+    assert error == 0
+    for tc in side:
+        # The host always packs 16 free rows into each swizzle block. The next
+        # K slice advances by 16 * DU * bpe, including a 32-row WMMA operand.
+        expected = int(16 * sol["DepthU"] * sol["ProblemType"]["DataType" + tc].numBytes())
+        pattern = r"s_mov_b32\s+s\[sgprGlobalReadIncs" + tc + r"(?:\+0)?\],\s*(0x[0-9a-f]+|[0-9]+)"
+        increments = [int(m, 0) for m in re.findall(pattern, src)]
+        assert increments and all(value == expected for value in increments), (tc, increments, expected)

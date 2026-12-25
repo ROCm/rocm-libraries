@@ -1,0 +1,38 @@
+{
+  "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "s10_2d_i16x16_n2c16k32_f5x5_bf16_cl",
+          "s10_3d_i16x16x16_n2c16k32_f5x5x5_bf16_cl",
+          "s12a_2d_i16x16_n2c16k32_f1x3_fp32_cl",
+          "s12a_3d_i16x16x16_n2c16k32_f1x3x3_fp32_cl",
+          "s13a_2d_i16x16_n2c16k16g16_f3x3_fp16_cl",
+          "s13b_3d_i16x16x16_n2c16k32g16_f3x3x3_fp16_cl",
+          "s14_2d_i15x15_n2c13k17_f3x3_bf16_cl",
+          "s15_3d_i16x16x16_n2c16k32_f3x3x3_bf16_cl",
+          "s16_2d_i32x32_n2c16k32_f3x3_fp32_cl",
+          "s17_3d_i16x16x16_n2c1k16_f3x3x3_fp32_cl",
+          "s19_3d_i16x16x16_n2c16k32_f16x16x16_fp16_cl",
+          "s20_2d_i16x16_n2c16k32_f3x3_bf16_cl",
+          "s21_3d_i16x16x16_n2c16k32_f2x2x2_bf16_cl",
+          "s22_2d_i16x16_n2c16k32_f3x3_fp32_cl",
+          "s2_2d_i16x16_n2c16k32_f3x3_fp16_cl",
+          "s2_3d_i16x16x16_n2c16k32_f3x3x3_fp16_cl",
+          "s4_2d_i16x16_n2c16k32_f3x3_bf16_cl",
+          "s4_3d_i16x16x16_n2c16k32_f3x3x3_bf16_cl",
+          "s6_2d_i16x8_n2c16k32_f3x3_fp32_cl",
+          "s6_3d_i16x8x4_n2c16k32_f3x3x3_fp32_cl",
+          "s8_2d_i16x16_n2c32k64g4_f3x3_fp16_cl",
+          "s8_3d_i16x16x16_n2c32k64g4_f3x3x3_fp16_cl"
+        ],
+        "support": {
+          "gfx942": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}

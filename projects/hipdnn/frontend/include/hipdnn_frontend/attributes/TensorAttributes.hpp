@@ -24,6 +24,11 @@
 #include <variant>
 #include <vector>
 
+namespace hipdnn_frontend::detail
+{
+struct TensorAttributesAccess;
+} // namespace hipdnn_frontend::detail
+
 namespace hipdnn_frontend::graph
 {
 using hipdnn_data_sdk::types::bfloat16;
@@ -81,6 +86,8 @@ enum class ScalarType
  */
 class TensorAttributes
 {
+    friend struct hipdnn_frontend::detail::TensorAttributesAccess;
+
 public:
     /// Variant type for storing pass-by-value scalar values
     using ValueVariant = std::
@@ -244,6 +251,7 @@ public:
         _value = v;
         _isRuntimePassByValue = false;
         _dataType = getDataTypeEnumFromType<T>();
+        _dataTypeFromContext = false;
         _dim = _stride = {1};
         return *this;
     }
@@ -428,6 +436,7 @@ public:
     TensorAttributes& set_data_type(DataType dataType) // NOLINT(readability-identifier-naming)
     {
         _dataType = dataType;
+        _dataTypeFromContext = false;
         return *this;
     }
 
@@ -506,6 +515,13 @@ public:
 
     /**
      * @brief Set the ragged-offset aux tensor for this tensor
+     *
+     * Batch `b` of the tensor starts at `offset[b] * ragged_offset_multiplier` elements
+     * (see set_ragged_offset_multiplier()). The caller must provide aligned sequence starts:
+     * that start must keep the tensor's declared alignment (see set_alignment(); 16 bytes by
+     * default). The offset values are device data, so neither graph build nor execute
+     * validates them; a violation is undefined: wrong results without an error, or a fault.
+     *
      * @param value Shared pointer to the TensorAttributes of the ragged-offset aux tensor
      * @return Reference to this for method chaining
      */
@@ -536,6 +552,11 @@ public:
 
     /**
      * @brief Set the required byte alignment of the tensor's physical buffer pointer
+     *
+     * For a ragged tensor the alignment also applies to every batch start,
+     * `offset[b] * ragged_offset_multiplier` elements from the buffer pointer; the caller
+     * must keep it (see set_ragged_offset()).
+     *
      * @param value Alignment in bytes; must be >= 1
      * @return Reference to this for method chaining
      */
@@ -559,7 +580,16 @@ public:
      * @brief Set the ragged-offset multiplier for this tensor
      * @param value Multiplier applied to the stored ragged offset; must be >= 1. A
      *        value of `H*D` lets a token-unit offset tensor be bound directly as the
-     *        ragged offset. Only meaningful when a ragged offset is also set.
+     *        ragged offset; 1 reads the offsets in elements, as cuDNN does. Only
+     *        meaningful when a ragged offset is also set.
+     *
+     * Batch `b` starts at `offset[b] * value` elements. The caller must provide aligned
+     * sequence starts: that start must keep the tensor's declared alignment (16 bytes by
+     * default), whichever multiplier is used. The offset values are device data, so neither
+     * graph build nor execute validates them; a violation is undefined: wrong results
+     * without an error, or a fault. An engine may decline a multiplier its kernels cannot
+     * consume, such as one that is not the sequence stride for kernels that read the offsets
+     * as token counts.
      * @return Reference to this for method chaining
      */
     TensorAttributes&
@@ -599,6 +629,7 @@ public:
             {
                 _dataType = graphAttributes.get_io_data_type();
             }
+            _dataTypeFromContext = _dataType != DataType::NOT_SET;
         }
 
         return *this;
@@ -614,6 +645,11 @@ public:
      * - Dimensions and strides have matching sizes
      * - Dimensions are non-empty and positive
      * - Strides are non-negative, on this tensor and on its ragged-offset tensor
+     * - Alignment is >= 1
+     * - The ragged-offset multiplier is >= 1 and, when not the default, a ragged offset is set
+     *
+     * The ragged-offset values are device data and are not checked: aligned sequence starts
+     * are a precondition of the caller (see set_ragged_offset()).
      */
     Error validate() const
     {
@@ -643,12 +679,12 @@ public:
                               ErrorCode::ATTRIBUTE_NOT_SET,
                               "Tensor " + _name + " dims must be non-empty");
 
-        auto isPositive = [](int64_t value) constexpr { return value > 0; };
+        const auto isPositive = [](int64_t value) constexpr { return value > 0; };
         HIPDNN_RETURN_IF_FALSE(std::all_of(_dim.begin(), _dim.end(), isPositive),
                                ErrorCode::INVALID_VALUE,
                                "Tensor " + _name + " must have only positive dimensions");
 
-        auto checkNonNegativeStrides
+        const auto checkNonNegativeStrides
             = [](const std::vector<int64_t>& strides, const std::string& label) -> Error {
             for(size_t axis = 0; axis < strides.size(); ++axis)
             {
@@ -781,6 +817,7 @@ private:
     bool _uidSet = false;
     std::string _name;
     DataType _dataType = DataType::NOT_SET;
+    bool _dataTypeFromContext = false; ///< true when fill_from_context supplied _dataType
     std::vector<int64_t> _stride;
     std::vector<int64_t> _dim;
     bool _isVirtual = false;
@@ -794,3 +831,17 @@ private:
 };
 typedef TensorAttributes Tensor_attributes; ///< @brief Compatibility alias
 } // namespace hipdnn_frontend::graph
+
+namespace hipdnn_frontend::detail
+{
+// Internal reads of TensorAttributes state that is not part of the public API.
+struct TensorAttributesAccess
+{
+    // True when the tensor's data type was supplied by fill_from_context (the graph's io or
+    // intermediate type) rather than set on the tensor itself.
+    static bool isDataTypeFromContext(const graph::TensorAttributes& tensor)
+    {
+        return tensor._dataTypeFromContext;
+    }
+};
+} // namespace hipdnn_frontend::detail

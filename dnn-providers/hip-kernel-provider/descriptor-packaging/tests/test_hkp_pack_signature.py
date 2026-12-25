@@ -272,7 +272,7 @@ def _compile_probe(
     )
     out_dir = tmp_path / f"{tag}-out"
     out_dir.mkdir(parents=True, exist_ok=True)
-    co_path = compile_hip_variant(
+    co_path, _observations = compile_hip_variant(
         hip_compiler,
         source_root,
         "",
