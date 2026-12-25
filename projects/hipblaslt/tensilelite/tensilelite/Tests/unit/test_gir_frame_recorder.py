@@ -68,6 +68,26 @@ def test_the_dcp_gate_collapses_the_buffers_and_keeps_one_cursor_pair_per_side(d
     assert t.sideIdx == {"read": {"A": 0, "B": 2}, "tensor": {"A": 0, "B": 2}}
 
 
+@pytest.mark.parametrize("overrides, numLDSBlk, expected", [
+    ({}, 1, [0, 1, 2, 4, 6]),
+    ({}, 2, [0, 1, 2, 4, 6]),
+    ({}, 4, [0, 1, 2, 3, 4, 6]),
+    ({"_SeparateEpilogueLds": True}, 2, [0, 1, 2, 4, 6, 7]),
+    ({"1LDSBuffer": 1}, 1, [0, 1, 2, 4]),
+    ({"TDMPlusLdsBuf": 1, "_SeparateEpilogueLds": True}, 3, [0, 1, 2, 4, 8, 9, 10, 11]),
+])
+def test_the_token_set_covers_every_storage(overrides, numLDSBlk, expected):
+    states = installed(numLDSBlk, **overrides)
+    t = states.ldsTokens
+    tokens = Recorder.LdsStorageMap(states).allTokens()
+    assert sorted(tokens) == expected
+    assert {t.buffer0, t.buffer1, t.bufferMeta, t.epilogue} <= tokens
+
+
+def test_the_token_set_covers_both_sides_of_the_dcp_gate(dcp):
+    assert sorted(Recorder.LdsStorageMap(installed()).allTokens()) == [0, 1, 2, 4]
+
+
 def test_two_buffers_toggle_and_three_rotate():
     two = Recorder.LdsCursor(installed())
     assert [two.next(0), two.next(1)] == [1, 0]
