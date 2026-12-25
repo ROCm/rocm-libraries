@@ -22,6 +22,10 @@ class TestAttendedPairs(unittest.TestCase):
     def test_sliding_window_caps_the_lookback(self):
         self.assertEqual(attended_pairs(4, 4, causal=True, sliding_window=1), 4)
 
+    def test_an_unknown_alignment_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "align must be"):
+            attended_pairs(4, 4, causal=True, align="bottom-right")
+
     def test_flops_are_four_times_pairs(self):
         pairs = attended_pairs(1024, 1024, causal=True)
         self.assertEqual(

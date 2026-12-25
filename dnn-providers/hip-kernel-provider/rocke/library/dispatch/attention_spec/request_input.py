@@ -663,6 +663,7 @@ def _validate_bwd_structural(problem, arch: str, algorithm: str) -> None:
     from dispatch.attention_bwd.registry import ALGORITHMS
     from kernels.common.attention_bwd_plan import attn_bwd_support
     from kernels.common.attention_bwd_unified_plan import (
+        PAGE_GRANULE,
         AttnBwdUnifiedRequest,
         attn_bwd_unified_support,
     )
@@ -705,17 +706,46 @@ def _validate_bwd_structural(problem, arch: str, algorithm: str) -> None:
                 "request.bwd.fields.right_bound",
                 f"must be >= -1, got {problem.right_bound}",
             )
-        if arch:
-            v = attn_bwd_unified_support(problem, arch)
-            if not v.ok and v.code in (
-                "GQA_RATIO",
-                "BAND_BOUND",
-                "STRIDE_FORMAT",
-                "EMPTY",
-                "PAGE_SIZE",
-                "BLOCK_TABLE_FORMAT",
-            ):
-                raise SpecError("request.bwd.fields", f"{v.code}: {v.detail}")
+        # The paged geometry does not depend on the arch, so check it here: the
+        # support probe below returns only its first decline, and an arch
+        # decline ahead of these would hide them.
+        if problem.bt_stride is not None and problem.bt_stride <= 0:
+            raise SpecError(
+                "request.bwd.fields.bt_stride",
+                f"must be positive or null, got {problem.bt_stride}",
+            )
+        if problem.page % PAGE_GRANULE:
+            raise SpecError(
+                "request.bwd.fields.page",
+                f"must be a multiple of {PAGE_GRANULE}, got {problem.page}",
+            )
+        if problem.max_blocks_per_seq * problem.page < problem.max_seqlen_kv:
+            raise SpecError(
+                "request.bwd.fields.max_blocks_per_seq",
+                f"{problem.max_blocks_per_seq} pages of {problem.page} hold "
+                f"{problem.max_blocks_per_seq * problem.page} keys, fewer than "
+                f"max_seqlen_kv ({problem.max_seqlen_kv})",
+            )
+        if problem.num_seqs > 1 and problem.table_stride < problem.max_blocks_per_seq:
+            raise SpecError(
+                "request.bwd.fields.bt_stride",
+                f"row stride {problem.table_stride} is below max_blocks_per_seq "
+                f"({problem.max_blocks_per_seq}), so table rows overlap",
+            )
+        # As the forward and the general backward do, probe a placeholder arch
+        # when none is set; resolve_request_target re-validates after the fill.
+        v = attn_bwd_unified_support(problem, arch or "gfx950")
+        if not v.ok and v.code in (
+            "GQA_RATIO",
+            "BAND_BOUND",
+            "STRIDE_FORMAT",
+            "SEQ_LEN_FORMAT",
+            "RAGGED_FORMAT",
+            "EMPTY",
+            "PAGE_SIZE",
+            "BLOCK_TABLE_FORMAT",
+        ):
+            raise SpecError("request.bwd.fields", f"{v.code}: {v.detail}")
         return
 
     # General AttnBwdRequest
@@ -1361,6 +1391,7 @@ def resolve_request_target(
             problem = dataclasses.replace(problem, num_cus=new_cus)
         if new_arch != req.arch or problem is not req.problem:
             req = dataclasses.replace(req, arch=new_arch, problem=problem)
+            _validate_bwd_structural(req.problem, req.arch, req.algorithm)
         bwd = dataclasses.replace(bwd, request=req, filled=tuple(filled))
 
     return dataclasses.replace(doc, fwd=fwd, bwd=bwd)

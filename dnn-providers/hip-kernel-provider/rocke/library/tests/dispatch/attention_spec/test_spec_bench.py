@@ -17,14 +17,16 @@ import sys
 import types
 
 import pytest
+from pathlib import Path
 
 from benchmarks.common import attention_spec_bench as B
 from benchmarks.common.attention_baselines import BaselineResult, load_baselines
 from dispatch.attention_spec.run import DirectionRun
 from dispatch.attention_spec.spec import SpecError, load_spec
-from rocke.assets import library_root
 
-EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
 _BASE = {
     "schema_version": 1, "dtype": "bf16", "batch": 1, "heads": {"q": 1},
     "seq_len": {"q": 4, "kv": 6}, "head_dim": 1, "fwd": {},
@@ -373,6 +375,13 @@ def test_baselines_path_goes_on_the_import_path(monkeypatch, tmp_path, fake_base
     assert B.main([*argv, "--baselines-path", str(tmp_path)]) == 0
     assert str(tmp_path) in sys.path
     assert B.BASELINES_PATH.name == "scripts"
+
+
+@pytest.mark.skipif(
+    not B.BASELINES_PATH.is_dir(),
+    reason="the provider scripts/ tree is not installed beside the library",
+)
+def test_default_baselines_path_holds_the_package():
     assert (B.BASELINES_PATH / "attention_baselines" / "__init__.py").is_file()
 
 

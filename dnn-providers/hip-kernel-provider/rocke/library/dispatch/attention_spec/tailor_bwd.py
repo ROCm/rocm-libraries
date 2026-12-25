@@ -42,12 +42,24 @@ __all__ = [
     "bwd_band_fields",
     "bwd_strides",
     "general_request",
+    "paged_pool_pages",
     "tailor_bwd",
     "unified_request",
 ]
 
 _Q_SIDE = ("q", "o", "do", "dq")
 _GRADIENT_OF = {"dq": "q", "dk": "k", "dv": "v", "do": "o"}
+
+
+def paged_pool_pages(kv_lens, page: int, width: int) -> int:
+    """Pages a paged backward pool needs: every sequence's live pages
+    (``ceil(kv_len / page)``), disjoint, plus one zero page when a block-table
+    row of ``width`` slots has a slot no live page fills. The table names the
+    zero page in those slots, so a kernel that reads past a sequence's last
+    page reads zeros, never another sequence's keys. The one rule behind
+    :func:`unified_request`'s ``num_blocks`` and ``run``'s pool check."""
+    owned = [-(-n // page) for n in kv_lens]
+    return sum(owned) + (1 if any(o < width for o in owned) else 0)
 
 
 def _head_dim(spec: AttentionSpec, name: str) -> int:
@@ -188,8 +200,11 @@ def unified_request(spec: AttentionSpec, *, num_cus: int | None = None):
 
     Q-side tensors are token-major ``[total_q, H_q, D]``, so the spec's layout
     must be ``bshd``. The cache is ``[num_blocks, page, H_kv, D]`` with every
-    sequence's pages packed: ``num_blocks`` is the sum and ``max_blocks_per_seq``
-    the maximum of ``ceil(kv_len / page)``. The block table is run-time data the
+    sequence's pages packed: ``max_blocks_per_seq`` is the maximum of
+    ``ceil(kv_len / page)`` and ``num_blocks`` their sum, plus one zero page for
+    the table slots past a shorter sequence's last page
+    (:func:`paged_pool_pages`), so ``run`` accepts the exported request as is.
+    The block table is run-time data the
     spec does not describe, so the request does not assert it is injective
     (``block_table_injective = False``: dK / dV are accumulated atomically,
     which is correct for any table).
@@ -227,7 +242,7 @@ def unified_request(spec: AttentionSpec, *, num_cus: int | None = None):
         max_seqlen_q=spec.max_seq_q,
         max_seqlen_kv=spec.max_seq_kv,
         page=page,  # type: ignore[arg-type]
-        num_blocks=sum(blocks),
+        num_blocks=paged_pool_pages(kv_lens, page, max(blocks)),  # type: ignore[arg-type]
         max_blocks_per_seq=max(blocks),
         strides=strides,
         block_table_injective=False,

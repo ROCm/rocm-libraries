@@ -108,7 +108,9 @@ ROW_SCHEMA = "rocke_attention_bench/v1"
 DIRECTIONS = ("fwd", "bwd")
 EXIT_NOTHING_TIMED = 3
 SWEEP_TUNING_SAMPLE = 256  # --tuning-sample in a sweep when not given
-LIBRARY_ROOT = assets.library_root()
+# This file's own library tree (benchmarks/common/ -> library/), which an
+# installed test tree has too; assets.library_root() names the source tree.
+LIBRARY_ROOT = Path(__file__).resolve().parents[2]
 # hip-kernel-provider/scripts: the attention_baselines package (torch, AITER, FlyDSL).
 BASELINES_PATH = assets.provider_scripts_dir()
 PLATFORM_PYTHON = assets.package_parent()

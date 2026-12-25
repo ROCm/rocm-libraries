@@ -22,6 +22,7 @@ from benchmarks.common import attention_spec_convert as C
 from benchmarks.common.attention_spec_convert import ConversionError
 from dispatch.attention_spec.explain import explain
 from dispatch.attention_spec.spec import load_spec, load_spec_list
+from rocke.assets import shape_utils_dir
 
 
 def _spec(body):
@@ -588,13 +589,15 @@ def test_cli(tmp_path, capsys):
     assert C.main(["ua", str(empty)]) == 2
 
 
+@pytest.mark.skipif(
+    not shape_utils_dir().is_dir(),
+    reason="the platform dsl_docs tree is not installed beside the library",
+)
 def test_distribute_lens_matches_the_ua_shape_utils_copy():
     """The converter's query split is a copy of ``_ua_shape_utils``'s (that one
     imports torch and lives in the platform tree, which may not import the
     library), so pin the two to the same lengths."""
     import ast
-
-    from rocke.assets import shape_utils_dir
 
     tree = ast.parse((shape_utils_dir() / "_ua_shape_utils.py").read_text())
     (fn,) = [

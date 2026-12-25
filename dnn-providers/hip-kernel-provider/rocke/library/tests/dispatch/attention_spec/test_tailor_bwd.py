@@ -11,6 +11,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from pathlib import Path
 from unittest import mock
 
 from dispatch.attention_bwd.registry import AttentionBwdRequest, dispatch_attention_bwd
@@ -26,9 +27,10 @@ from dispatch.attention_spec.tailor_bwd import (
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
 from rocke.numeric.sdpa_reference import keep
-from rocke.assets import library_root
 
-EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
 
 B, HQ, HKV, SQ, D = 2, 8, 2, 64, 128
 
@@ -359,7 +361,13 @@ class TestPaged:
         p = _problem(spec)
         assert (p.num_seqs, p.h_q, p.h_kv, p.d_qk, p.d_v) == (2, HQ, HKV, 128, 64)
         assert (p.total_q, p.max_seqlen_q, p.max_seqlen_kv) == (4, 3, 64)
-        assert (p.page, p.num_blocks, p.max_blocks_per_seq) == (16, 3 + 4, 4)
+        # 3 + 4 live pages plus a zero page for row 0's unused fourth slot.
+        assert (p.page, p.num_blocks, p.max_blocks_per_seq) == (16, 3 + 4 + 1, 4)
+
+    def test_full_rows_need_no_zero_page(self):
+        """Equal lengths fill every table slot, so the pool is the live pages."""
+        p = _problem(_spec(kv_cache={"paged": True, "page_size": 32}))
+        assert p.num_blocks == B * p.max_blocks_per_seq
 
     def test_uniform_lengths(self):
         p = _problem(_spec(kv_cache={"paged": True, "page_size": 32}))

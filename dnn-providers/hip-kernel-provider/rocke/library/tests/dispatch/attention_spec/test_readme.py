@@ -13,12 +13,14 @@ from __future__ import annotations
 import re
 
 import pytest
+from pathlib import Path
 
 from dispatch.attention_spec import load_spec
 from dispatch.attention_spec.explain import explain
-from rocke.assets import library_root
 
-README = library_root() / "dispatch" / "attention_spec" / "README.md"
+README = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "README.md"
+)
 
 _BASE = {
     "schema_version": 1, "dtype": "bf16", "batch": 2, "heads": {"q": 8},

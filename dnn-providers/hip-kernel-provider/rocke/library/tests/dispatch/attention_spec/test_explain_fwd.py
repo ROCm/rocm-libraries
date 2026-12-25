@@ -8,14 +8,16 @@ from __future__ import annotations
 import json
 
 import pytest
+from pathlib import Path
 
 from dispatch.attention_spec import SpecError, load_spec
 from dispatch.attention_spec.explain import explain, explain_fwd, supports, supports_fwd
 from dispatch.attention_spec.request_input import load_request, request_document
 from dispatch.attention_spec.tailor import tailor
-from rocke.assets import library_root
 
-EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
 
 
 def _spec(**fields):

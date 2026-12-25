@@ -945,6 +945,58 @@ class TestPagedBackward:
         assert req.problem.num_blocks == bufs["k_cache"].host.shape[0]
         assert req.problem.bt_stride == table.shape[1]
 
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    @pytest.mark.parametrize("name", list(CASES))
+    def test_an_exported_tailored_request_runs_unedited(self, arch, name):
+        """``tailor`` -> ``request_document`` -> ``load_request`` keeps the
+        pool ``tailor`` sized, and ``run`` builds and checks its tensors in it
+        without a ``NotRunnable`` (the varlen case needs the zero page)."""
+        from dispatch.attention_bwd.registry import (
+            check_attention_bwd_tensors,
+            dispatch_attention_bwd,
+        )
+        from dispatch.attention_spec.request_input import load_request, request_document
+        from kernels.common.attention_bwd_unified_run import (
+            check_attn_bwd_unified_inputs,
+        )
+
+        spec = load_spec(
+            dict(
+                BASE,
+                heads={"q": 8, "kv": 2},
+                head_dim=128,
+                mask="causal",
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+                **self.CASES[name],
+            )
+        )
+        tailored = tailor(spec, arch=arch)
+        doc = load_request(request_document(tailored, spec=spec))
+        req = doc.bwd.request
+        assert req.problem.num_blocks == tailored["bwd"].request.problem.num_blocks
+        R._bwd_runnable(tailor(doc)["bwd"])
+        shapes = R.request_shapes(doc)
+        logical = {
+            n: _filled(shapes.shape(n)) for n in ("q", "k", "v", "out", "do", "lse")
+        }
+        bufs, packed_req, table = R.paged_bwd_buffers(doc, shapes, req, logical)
+        assert packed_req is req
+        assert bufs["k_cache"].host.shape[0] == req.problem.num_blocks
+        check_attention_bwd_tensors(
+            dispatch_attention_bwd(packed_req), R.bwd_tensor_meta(bufs)
+        )
+        check_attn_bwd_unified_inputs(
+            req.problem,
+            cu_seqlens_q=bufs["cu_seqlens_q"].host,
+            seq_lens_kv=bufs["seq_lens_kv"].host,
+            block_table=table,
+        )
+        for kv in ("k", "v"):
+            np.testing.assert_array_equal(
+                R.unpage(shapes, bufs[f"{kv}_cache"].host, table, kv), logical[kv]
+            )
+
     @pytest.mark.parametrize("name", list(CASES))
     def test_unpage_inverts_the_cache(self, name):
         s, logical, bufs, _req, table = self._bufs("gfx950", self.CASES[name])
@@ -980,6 +1032,35 @@ class TestPagedBackward:
             tailored.request, problem=dataclasses.replace(p, strides=strided)
         )
         with pytest.raises(R.NotRunnable, match="q strides"):
+            R._bwd_runnable(dataclasses.replace(tailored, request=req))
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("block_table_dtype", "int64"),
+            ("cu_seqlens_dtype", "int64"),
+            ("seq_lens_dtype", "int64"),
+            ("block_table_dims", (2, 7)),
+        ],
+    )
+    def test_index_tensors_run_does_not_build_are_refused(self, field, value):
+        """``run`` builds int32 index tensors and a [num_seqs,
+        max_blocks_per_seq] table; a request asking for others is refused,
+        naming the field, before anything is built."""
+        spec = load_spec(
+            dict(
+                BASE,
+                batch=2,
+                seq_len={"q": 64, "kv": 128},
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+            )
+        )
+        tailored = tailor(spec, arch="gfx950")["bwd"]
+        R._bwd_runnable(tailored)
+        p = dataclasses.replace(tailored.request.problem, **{field: value})
+        req = dataclasses.replace(tailored.request, problem=p)
+        with pytest.raises(R.NotRunnable, match=f"^{field}: "):
             R._bwd_runnable(dataclasses.replace(tailored, request=req))
 
     def test_form_b_shapes_without_runtime_lengths_are_even(self):
@@ -1043,7 +1124,7 @@ class TestPagedBackward:
         assert len(live) == 4 and len(unused) == 1 and not live & unused
         assert not bufs["k_cache"].host[unused.pop()].any()
 
-    def test_form_b_pool_without_a_zero_page_is_refused(self):
+    def _form_b_doc(self, **fields):
         from dispatch.attention_spec.request_input import load_request, request_document
 
         spec = load_spec(
@@ -1056,9 +1137,24 @@ class TestPagedBackward:
             )
         )
         raw = request_document(tailor(spec, arch="gfx950"))
-        raw["request"]["bwd"]["fields"]["num_blocks"] = 4  # exactly the live pages
-        doc = load_request(raw)
-        with pytest.raises(R.NotRunnable, match="one zero page"):
+        raw["request"]["bwd"]["fields"].update(fields)
+        return load_request(raw)
+
+    def test_form_b_pool_of_exactly_the_live_pages_runs_when_rows_are_full(self):
+        """2 x 128 keys in pages of 64 fill both slots of every row: no slot
+        names a zero page, so the 4 live pages are the whole pool."""
+        doc = self._form_b_doc()
+        p = doc.bwd.request.problem
+        assert (p.num_blocks, p.max_blocks_per_seq) == (4, 2)
+        R._bwd_runnable(tailor(doc)["bwd"])
+        table, zero_page, num_pages = R._request_bwd_table(p, R.request_shapes(doc))
+        assert zero_page is None and num_pages == 4
+        assert sorted(table.ravel().tolist()) == [0, 1, 2, 3]
+
+    def test_form_b_pool_without_a_needed_zero_page_is_refused(self):
+        """A third table slot per row is unused, so it needs a zero page."""
+        doc = self._form_b_doc(num_blocks=4, max_blocks_per_seq=3)
+        with pytest.raises(R.NotRunnable, match=r"one zero page.*\(5\)"):
             R._bwd_runnable(tailor(doc)["bwd"])
 
     def test_form_b_pool_that_requires_shared_pages_is_refused_before_launch(self):

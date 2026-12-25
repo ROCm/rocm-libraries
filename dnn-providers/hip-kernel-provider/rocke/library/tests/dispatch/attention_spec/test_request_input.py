@@ -12,6 +12,7 @@ import json
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 from benchmarks.common import attention_spec_bench as B
 from dispatch.attention import AttentionMaskType, AttentionRequest
@@ -40,9 +41,10 @@ from dispatch.attention_spec.spec import Inputs, SpecError
 from dispatch.attention_spec.tailor import tailor
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
-from rocke.assets import library_root
 
-EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
 _PACKAGE = EXAMPLES.parent
 _REQUEST_SCHEMA = json.loads(
     (_PACKAGE / "schema_request_v1.json").read_text(encoding="utf-8")
@@ -1017,6 +1019,82 @@ class TestHardeningGuards:
         assert exc.value.path == "target.arch"
 
 
+class TestPagedBackwardGeometry:
+    """The paged backward's table geometry is checked whether or not the
+    document names an arch (it does not depend on one)."""
+
+    @staticmethod
+    def _doc(arch, **fields):
+        bwd = {
+            "type": "AttnBwdUnifiedRequest",
+            "fields": {
+                "num_seqs": 2, "h_q": 8, "h_kv": 4, "d_qk": 128, "d_v": 128,
+                "total_q": 128, "max_seqlen_q": 64, "max_seqlen_kv": 128,
+                "page": 64, "num_blocks": 4, "max_blocks_per_seq": 2, **fields,
+            },
+            "runtime": {"seq_lens_q": [64, 64], "seq_lens_kv": [128, 128]},
+        }  # fmt: skip
+        if arch is not None:
+            bwd["arch"] = arch
+        return {"schema_version": 1, "request": {"bwd": bwd}}
+
+    @pytest.mark.parametrize("arch", [None, "gfx950"])
+    def test_a_valid_table_loads(self, arch):
+        assert load_request(self._doc(arch)).directions == ("bwd",)
+
+    @pytest.mark.parametrize("arch", [None, "gfx950"])
+    @pytest.mark.parametrize(
+        "fields, path",
+        [
+            ({"page": 40}, "request.bwd.fields.page"),
+            ({"max_blocks_per_seq": 1}, "request.bwd.fields.max_blocks_per_seq"),
+            ({"bt_stride": 1}, "request.bwd.fields.bt_stride"),
+        ],
+        ids=["page", "short_table", "overlapping_rows"],
+    )
+    def test_a_bad_table_is_refused_at_load(self, arch, fields, path):
+        if "page" in fields:  # keep the table long enough for 128 keys
+            fields = dict(fields, max_blocks_per_seq=4, num_blocks=8)
+        with pytest.raises(SpecError) as exc:
+            load_request(self._doc(arch, **fields))
+        assert exc.value.path == path
+
+    @pytest.mark.parametrize("field", ["cu_seqlens_dtype", "seq_lens_dtype"])
+    def test_wide_length_tensors_are_refused_without_an_arch(self, field):
+        with pytest.raises(SpecError, match="(SEQ_LEN|RAGGED)_FORMAT"):
+            load_request(self._doc(None, **{field: "int64"}))
+
+    @pytest.mark.parametrize("bt_stride", [0, -1])
+    def test_a_non_positive_row_stride_is_refused(self, bt_stride):
+        doc = self._doc(None, num_seqs=1, total_q=64, num_blocks=2, bt_stride=bt_stride)
+        doc["request"]["bwd"]["runtime"] = {"seq_lens_q": [64], "seq_lens_kv": [128]}
+        with pytest.raises(SpecError) as exc:
+            load_request(doc)
+        assert exc.value.path == "request.bwd.fields.bt_stride"
+
+    def test_one_sequence_may_have_a_short_row_stride(self):
+        doc = self._doc(None, num_seqs=1, total_q=64, num_blocks=2, bt_stride=1)
+        doc["request"]["bwd"]["runtime"] = {"seq_lens_q": [64], "seq_lens_kv": [128]}
+        assert load_request(doc).bwd.request.problem.bt_stride == 1
+
+    def test_filling_the_arch_validates_again(self, monkeypatch):
+        """``resolve_request_target`` re-runs the structural checks on the arch
+        it fills, as the forward does."""
+        import dispatch.attention_spec.request_input as RI
+
+        doc = load_request(self._doc(None))
+        seen = []
+        real = RI._validate_bwd_structural
+
+        def spy(problem, arch, algorithm):
+            seen.append(arch)
+            return real(problem, arch, algorithm)
+
+        monkeypatch.setattr(RI, "_validate_bwd_structural", spy)
+        filled = resolve_request_target(doc, arch="gfx942")
+        assert filled.bwd.request.arch == "gfx942" and seen == ["gfx942"]
+
+
 class TestRequestSchemaMatchesDataclasses:
     """schema_request_v1.json stays in step with the internal request dataclasses."""
 
@@ -1039,6 +1117,27 @@ class TestRequestSchemaMatchesDataclasses:
             f.name for f in dataclasses.fields(cls)
         }
         assert set(fields_schema["required"]) == set(getattr(RI, required_const))
+
+    @pytest.mark.parametrize(
+        "def_name, required_const",
+        [
+            ("fwd_entry", "_FWD_REQUIRED"),
+            ("bwd_general_entry", "_BWD_GENERAL_REQUIRED"),
+            ("bwd_unified_entry", "_BWD_UNIFIED_REQUIRED"),
+        ],
+    )
+    def test_request_schema_minimums_match_the_validator(
+        self, def_name, required_const
+    ):
+        """The loader refuses a required size field <= 0 (and a set
+        ``bt_stride`` <= 0), so the schema says ``minimum: 1`` for each."""
+        import dispatch.attention_spec.request_input as RI
+
+        props = _REQUEST_SCHEMA["$defs"][def_name]["properties"]["fields"]["properties"]
+        names = list(getattr(RI, required_const))
+        if def_name == "bwd_unified_entry":
+            names.append("bt_stride")
+        assert {n: props[n].get("minimum") for n in names} == dict.fromkeys(names, 1)
 
     def test_request_schema_enums_and_constants_match_code(self):
         import dispatch.attention_spec.request_input as RI

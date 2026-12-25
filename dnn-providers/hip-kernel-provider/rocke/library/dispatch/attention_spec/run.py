@@ -79,7 +79,7 @@ from rocke.numeric.storage import round_to
 from .request_input import RequestDoc, resolve_request_target
 from .spec import AttentionSpec, SpecError
 from .tailor import Tailored, wanted_directions, tailor
-from .tailor_bwd import bwd_band_fields
+from .tailor_bwd import bwd_band_fields, paged_pool_pages
 from .target import detected_arch, is_rdna, resolve_target
 
 __all__ = [
@@ -1572,23 +1572,42 @@ def _bwd_runnable(tailored: Tailored) -> None:
         raise NotRunnable(
             "strides: run() builds packed caches and a packed [total_q, h_q] LSE"
         )
+    for name in ("block_table_dtype", "cu_seqlens_dtype", "seq_lens_dtype"):
+        if getattr(p, name) != "int32":
+            raise NotRunnable(
+                f"{name}: run() builds int32 index tensors, the request gives "
+                f"{getattr(p, name)!r}"
+            )
+    if tuple(p.block_table_dims) not in ((), (p.num_seqs, p.max_blocks_per_seq)):
+        raise NotRunnable(
+            f"block_table_dims: run() builds a [num_seqs, max_blocks_per_seq] = "
+            f"[{p.num_seqs}, {p.max_blocks_per_seq}] block table, the request "
+            f"gives {list(p.block_table_dims)}"
+        )
     if p.d_v != p.d_qk:
         raise NotRunnable("head_dim.v: the paged backward takes d_v == d_qk")
     if tailored.source == "request":
         _check_paged_pool(p, request_shapes(_owner(tailored)))
 
 
+def _table_width(problem) -> int:
+    """Slots per block-table row ``run`` builds for a Form B request. With one
+    sequence the row stride is unused and may be below the row width."""
+    return max(problem.table_stride, problem.max_blocks_per_seq)
+
+
 def _check_paged_pool(problem, shapes: LogicalShapes) -> None:
     """A Form B paged backward's fixed pool must hold every sequence's live
-    pages, disjoint, plus one zero page for the table's unused slots (so a
-    kernel that reads past a sequence's last page reads zeros, never another
-    sequence's keys)."""
+    pages, disjoint, plus one zero page when the table has unused slots
+    (:func:`.tailor_bwd.paged_pool_pages`)."""
     live = sum(-(-n // problem.page) for n in shapes.lens_kv)
-    if problem.num_blocks < live + 1:
+    need = paged_pool_pages(shapes.lens_kv, problem.page, _table_width(problem))
+    if problem.num_blocks < need:
+        zero = " plus one zero page for unused table slots" if need > live else ""
         raise NotRunnable(
             f"num_blocks: run() needs {live} disjoint pages for the logical K/V "
-            f"inputs plus one zero page for unused table slots ({live + 1}), but "
-            f"the request fixes a pool of {problem.num_blocks}"
+            f"inputs{zero} ({need}), but the request fixes a pool of "
+            f"{problem.num_blocks}"
         )
 
 
@@ -1596,11 +1615,14 @@ def _request_bwd_table(problem, shapes: LogicalShapes):
     """A shuffled table within a Form B request's declared pool and row stride."""
     _check_paged_pool(problem, shapes)
     owned = [-(-n // problem.page) for n in shapes.lens_kv]
+    width = _table_width(problem)
     ids = np.random.default_rng(_TABLE_SEED).permutation(problem.num_blocks)
-    zero_page = int(ids[sum(owned)])  # _check_paged_pool keeps one page free
-    # With one sequence the row stride is unused and may be below the row width.
-    width = max(problem.table_stride, problem.max_blocks_per_seq)
-    table = np.full((shapes.batch, width), zero_page, dtype=np.int32)
+    # Only a table with unused slots names a zero page (_check_paged_pool then
+    # keeps one page free); otherwise live pages fill every slot.
+    zero_page = int(ids[sum(owned)]) if any(o < width for o in owned) else None
+    table = np.full(
+        (shapes.batch, width), -1 if zero_page is None else zero_page, dtype=np.int32
+    )
     start = 0
     for b, n in enumerate(owned):
         table[b, :n] = ids[start : start + n]

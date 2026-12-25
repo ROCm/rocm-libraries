@@ -2985,3 +2985,13 @@ class TestPagedQueryOptions:
         )
         assert "seqused_q" not in values and "cu_seqlens_q" in values
         assert values["stride_q_batch"] == 0
+
+
+def test_host_bytes_refuses_a_strided_array():
+    """A strided view's bytes are not the logical tensor, so ``_host_bytes``
+    refuses it rather than copying the wrong storage (needs no GPU)."""
+    from benchmarks.gfx1151.attention._device import _host_bytes
+
+    with pytest.raises(ValueError, match="contiguous"):
+        _host_bytes(np.zeros((4, 8), dtype=np.float32)[:, ::2])
+    assert len(_host_bytes(np.zeros((4, 4), dtype=np.float32))) == 64

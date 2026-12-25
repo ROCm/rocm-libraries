@@ -267,7 +267,7 @@ info = explain_bwd(spec, arch="gfx950")  # {"supported", "reason", "selected": {
 | Spec | Request |
 |---|---|
 | not paged | `AttnBwdRequest` (the request hipDNN's backward node also reaches); varlen is `layout="thd"` with `max_total_q/kv` = the summed lengths |
-| `kv_cache.paged` | `AttnBwdUnifiedRequest` (rocKE only); `layout` must be `bshd`, `num_blocks` / `max_blocks_per_seq` are the sum / max of `ceil(kv_len / page_size)`, `block_table_injective = False` |
+| `kv_cache.paged` | `AttnBwdUnifiedRequest` (rocKE only); `layout` must be `bshd`, `max_blocks_per_seq` is the max of `ceil(kv_len / page_size)` and `num_blocks` their sum, plus one zero page when a shorter sequence leaves table slots unused, `block_table_injective = False` |
 | `mask` | `left_bound = left - 1`, `right_bound`, `bottom_right`; `-1` = unbounded. The deprecated causal booleans are never set. |
 | `layout` | explicit strides for all eight tensors; a gradient takes its input's layout (`dq` as `q`, `do` as `o`). `packed_qkv` is one `[B, S, 3, H, D]` buffer for Q/K/V and one for dQ/dK/dV. |
 | `bias`, `bwd.dbias`, `bwd.deterministic`, `dropout`, `alibi`, `fp8.kv` | `has_bias`, `want_dbias`, `deterministic`, `dropout`, `alibi`, `fp8` |
@@ -369,11 +369,13 @@ table), so `--check` also covers the kernel's table indirection.
 
 For a Form B paged backward, the runner preserves `num_blocks`,
 `max_blocks_per_seq` and `bt_stride`, including reserved capacity. Its generated
-logical sequences use disjoint live pages, and the table's unused slots name
-one more page that holds zeros, so a kernel that reads past a sequence's last
-page reads zeros rather than another sequence's keys. A fixed pool without room
-for the live pages plus that zero page is refused before launch rather than
-resized or silently shared.
+logical sequences use disjoint live pages, and the table's unused slots (if
+any) name one more page that holds zeros, so a kernel that reads past a
+sequence's last page reads zeros rather than another sequence's keys. A fixed
+pool without room for the live pages, plus that zero page when some slot is
+unused, is refused before launch rather than resized or silently shared. A
+tailored request already has that room, so `rocke-attention-spec tailor`
+output runs unedited.
 
 `timing="events"` (the default) times `iters` launches from the host with
 device events. `timing="graph"` (`--timing graph` on `rocke-attention-spec run`

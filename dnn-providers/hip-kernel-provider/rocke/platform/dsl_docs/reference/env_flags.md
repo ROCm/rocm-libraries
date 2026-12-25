@@ -78,6 +78,7 @@ no source checkout; a developer working in a checkout rarely needs them.
 |---|---|
 | `ROCKE_PLATFORM_ROOT` | `platform_root()`: the `rocke/platform` source root (the checkout's `platform/`). |
 | `ROCKE_LIBRARY_ROOT` | `library_root()`: the `rocke/library` source root (`platform/../library`). |
+| `ROCKE_PROVIDER_SCRIPTS_DIR` | `provider_scripts_dir()`: the hip-kernel-provider `scripts` tree, home of the `attention_baselines` package (`platform/../../scripts`). |
 | `ROCKE_DSL_DOCS` | `dsl_docs_dir()`: the `dsl_docs` tree (`platform/dsl_docs`). |
 | `ROCKE_PLATFORM_TOOLS_DIR` | `platform_tools_dir()`: the platform `tools` tree (`platform/tools`). |
 | `ROCKE_PLATFORM_INSTANCES_DIR` | `platform_instances_dir()`: the platform instance-test tree, home of the IR parity harness (`platform/tests/instances`). |

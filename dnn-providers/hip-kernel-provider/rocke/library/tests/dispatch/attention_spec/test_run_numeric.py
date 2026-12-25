@@ -42,12 +42,12 @@ import dataclasses
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 from dispatch.attention_spec import load_spec, load_spec_list
 from dispatch.attention_spec.explain import explain
 from dispatch.attention_spec.run import NotRunnable
 from dispatch.attention_spec.spec import SeqLen, Target, Varlen
-from rocke.assets import library_root
 
 
 def _device_arch() -> str | None:
@@ -67,7 +67,9 @@ pytestmark = [
     pytest.mark.skipif(_ARCH is None, reason="needs a HIP device"),
 ]
 
-EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
+EXAMPLES = (
+    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
+)
 
 # Per arch, the examples allowed to skip (a direction declined, or not run
 # yet), and why.
@@ -307,6 +309,32 @@ def test_a_packed_qkv_backward_matches_the_reference():
     body = {k: v for k, v in _BASE.items() if k != "fwd"}
     spec = load_spec(dict(body, heads={"q": 8}, layout="packed_qkv", bwd={}))
     _assert_passed("packed_qkv_bwd", run(spec, check=True))
+
+
+@pytest.mark.skipif(
+    _ARCH not in ("gfx942", "gfx950"), reason="the unified backward's arches"
+)
+def test_an_exported_paged_backward_runs_unedited():
+    """``tailor`` -> ``request_document`` -> ``run`` for a varlen paged
+    backward: the exported pool has the zero page the shorter row needs."""
+    from dispatch.attention_spec.request_input import load_request, request_document
+    from dispatch.attention_spec.run import run
+    from dispatch.attention_spec.tailor import tailor
+
+    body = {k: v for k, v in _BASE.items() if k not in ("fwd", "batch", "seq_len")}
+    spec = load_spec(
+        dict(
+            body,
+            layout="bshd",
+            varlen={"seq_lens_q": [30, 64], "seq_lens_kv": [100, 180]},
+            kv_cache={"paged": True, "page_size": 64},
+            bwd={},
+        )
+    )
+    doc = load_request(
+        request_document(tailor(spec, arch=_ARCH, num_cus=256), spec=spec)
+    )
+    _assert_passed("form_b_paged_bwd", run(doc, check=True))
 
 
 def test_a_training_step_feeds_forward_into_backward():
