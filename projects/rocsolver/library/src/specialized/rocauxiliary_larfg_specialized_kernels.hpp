@@ -75,77 +75,107 @@ ROCSOLVER_KERNEL void __launch_bounds__(MAX_THDS) larfg_kernel_small(const I n,
 
     // shared variables
     __shared__ T sval[MAX_THDS / WarpSize];
-
-    // A common power-of-two scale leaves tau and the normalized tail
-    // unchanged. Only beta has to be converted back to the original units.
+    // The first reduction sets scale to 1 for the fast path or 0 for a retry.
+    // The retry leaves it at 0 only for a zero tail and real alpha.
     __shared__ S scale;
-    for(int pass = 0; pass < 2; ++pass)
+
+    // Keep the usual single reduction when the sum of squares is reliable.
+    // A zero tail sum may also mean every nonzero square underflowed.
+    T norm2 = 0;
+#pragma unroll(MAX_THDS == 1024 ? 2 : 1)
+    for(I i = tid; i < n - 1; i += MAX_THDS)
     {
-        T norm2 = 0;
-        for(I i = tid; i < n - 1; i += MAX_THDS)
-        {
-            T temp = x[i * incX];
-            if(pass)
-            {
-                temp *= scale;
-                x[i * incX] = temp;
-            }
-            norm2 += temp * conj(temp);
-        }
-
-        reduce_wave_sum(norm2);
-        if(tid % warpSize == 0)
-            sval[tid / warpSize] = norm2;
-        __syncthreads();
-        if(tid == 0)
-        {
-            for(I k = 1; k < MAX_THDS / warpSize; k++)
-                norm2 += sval[k];
-            sval[0] = norm2;
-
-            if(!pass)
-            {
-                // Leave room for n underflowing squares and for the squared
-                // denominator in the complex reciprocal. Shifting by 3/4 of
-                // the exponent range also brings subnormal inputs into range.
-                constexpr S up = sizeof(S) == sizeof(float) ? 0x1p96 : 0x1p768;
-                const S sum = std::real(norm2) + std::real(*a) * std::real(*a)
-                    + std::imag(*a) * std::imag(*a);
-                scale = 1;
-                if(sum < n * std::numeric_limits<S>::min())
-                    scale = up;
-                else if(sum > std::numeric_limits<S>::max() / 8)
-                    scale = 1 / up;
-            }
-        }
-        __syncthreads();
-        if(scale == 1)
-            break;
+        T temp = x[i * incX];
+        norm2 += temp * conj(temp);
     }
-
+    reduce_wave_sum(norm2);
+    if(tid % warpSize == 0)
+        sval[tid / warpSize] = norm2;
+    __syncthreads();
     if(tid == 0)
     {
-        if(scale == 1)
-            run_set_taubeta<T>(tau, sval, a, b);
+        for(I k = 1; k < MAX_THDS / warpSize; k++)
+            norm2 += sval[k];
+
+        const S tail = std::real(norm2) + std::imag(*a) * std::imag(*a);
+        const S sum = tail + std::real(*a) * std::real(*a);
+        // Allow for n subnormal squares and the complex reciprocal's denominator.
+        scale = 1;
+        if(tail == 0 || sum < n * std::numeric_limits<S>::min()
+           || sum > std::numeric_limits<S>::max() / 8)
+            scale = 0;
         else
         {
-            T alpha_scaled = *a * scale;
-            S beta_scaled;
-            run_set_taubeta<T>(tau, sval, &alpha_scaled, b ? &beta_scaled : nullptr);
-            if(b)
-            {
-                *b = beta_scaled / scale;
-                *a = alpha_scaled;
-            }
-            else
-                *a = alpha_scaled / scale;
+            sval[0] = norm2;
+            run_set_taubeta<T>(tau, sval, a, b);
         }
     }
     __syncthreads();
 
-    // scale x by scaling factor
+    if(scale == 1)
+    {
+#pragma unroll(MAX_THDS == 1024 ? 2 : 1)
+        for(I i = tid; i < n - 1; i += MAX_THDS)
+            x[i * incX] *= sval[0];
+        return;
+    }
+
+    // Test for an identity reflector before scaling. A large real alpha
+    // can make the scaled tail's squares vanish even for a nonzero tail.
+    S largest = 0;
     for(I i = tid; i < n - 1; i += MAX_THDS)
-        x[i * incX] *= sval[0];
+    {
+        T temp = x[i * incX];
+        largest = fmax(largest, fabs(std::real(temp)));
+        largest = fmax(largest, fabs(std::imag(temp)));
+    }
+    reduce_wave_max_nan(largest);
+    if(tid % warpSize == 0)
+        sval[tid / warpSize] = largest;
+    __syncthreads();
+    if(tid == 0)
+    {
+        for(I k = 1; k < MAX_THDS / warpSize; k++)
+            largest = fmax(largest, std::real(sval[k]));
+        largest = fmax(largest, fabs(std::imag(*a)));
+        if(largest == 0)
+            run_set_taubeta<T>(tau, sval, a, b);
+        else
+        {
+            // Normalize the largest component, keeping the scale and its
+            // reciprocal normal even for subnormal inputs. Scaling cancels
+            // in tau and the normalized tail. Only beta needs rescaling.
+            int exponent;
+            frexp(fmax(largest, fabs(std::real(*a))), &exponent);
+            constexpr int limit = std::numeric_limits<S>::max_exponent - 2;
+            scale = ldexp(S(1), max(-limit, min(limit, -exponent)));
+        }
+    }
+    __syncthreads();
+    if(scale == 0)
+        return;
+
+    S sum = 0;
+    for(I i = tid; i < n - 1; i += MAX_THDS)
+    {
+        T temp = x[i * incX] * scale;
+        sum += std::real(temp) * std::real(temp) + std::imag(temp) * std::imag(temp);
+    }
+    reduce_wave_sum(sum);
+    if(tid % warpSize == 0)
+        sval[tid / warpSize] = sum;
+    __syncthreads();
+    if(tid == 0)
+    {
+        for(I k = 1; k < MAX_THDS / warpSize; k++)
+            sum += std::real(sval[k]);
+        sval[0] = sum;
+        run_set_taubeta<T>(tau, sval, a, b, scale);
+    }
+    __syncthreads();
+
+    for(I i = tid; i < n - 1; i += MAX_THDS)
+        x[i * incX] = (x[i * incX] * scale) * sval[0];
 }
 
 /*************************************************************
