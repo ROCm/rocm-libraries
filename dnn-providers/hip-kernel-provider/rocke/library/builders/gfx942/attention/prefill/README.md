@@ -40,7 +40,9 @@ Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host ad
 through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
 owns the contract and the admission rules). On gfx942 the default and persistent grids and
 the KV-segment grid read them; the opt-in `v_reg_prefetch=1` and `lds_num_buffers=2`
-pipelines, the paged body and the additive-bias bodies launch packed tensors only. The
+pipelines, the paged body, the additive-bias bodies and the fp8 K/V-cache bodies
+(`kv_storage_dtype`, whose sync-dequant loader reads a flat packed element offset and
+whose K/V are 1 byte each) launch packed tensors only. The
 measured cost of the strides against the baseline kernels on gfx942 and gfx950 and the
 strided-layout catalog sweep are in
 [the case study](../../../gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md)
@@ -101,7 +103,12 @@ named follow-up, now as upside rather than as a fix for a deficit.
 
 gfx942 only · forward-inference prefill · dense causal or full, optional SWA, sinks,
 LSE and fp32 additive bias (no paging)
-· bf16 + fp16 · head dims **D64 & D128** · MHA + GQA incl. non-power-of-2 (40/8, 28/4)
+· bf16 + fp16 Q/O · optional fp8 e4m3 K/V cache in gfx942's own FNUZ dialect, with
+per-tensor `k_scale`/`v_scale` (default grid, packed operands, no persistent, paged,
+ragged, varlen, sinks, bias or conflict-free transposed V). That refusal set is
+shared with gfx950 apart from the transposed V, and is stated once in
+[SUPPORT_MATRIX.md](../../../../../platform/python/rocke/instances/SUPPORT_MATRIX.md)
+· head dims **D64 & D128** · MHA + GQA incl. non-power-of-2 (40/8, 28/4)
 · default **and** persistent grids. D256 is out of scope — it is served by its own
 wide-atom candidates.
 

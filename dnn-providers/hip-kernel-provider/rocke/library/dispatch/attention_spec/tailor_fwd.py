@@ -104,11 +104,11 @@ def fwd_declines(spec: AttentionSpec) -> tuple[str, ...]:
 
 
 def _fp8_fnuz(arch: str) -> bool:
-    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+    from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
 
     try:
-        return fp8_is_fnuz(arch)
-    except KeyError as ex:
+        return arch_fp8_is_fnuz(arch)
+    except (KeyError, ValueError) as ex:
         raise SpecError(
             "target.arch", f"{arch}: unknown arch, so its FP8 encoding is unknown"
         ) from ex

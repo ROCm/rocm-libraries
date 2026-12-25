@@ -243,7 +243,7 @@ own.
 | layout, RDNA | `dense` (+ `tensor_layout` `bshd` / `bhsd`), `ragged`, or `paged` |
 | mask, gfx942 / gfx950 / gfx1250 | `mask_type` + `sliding_window = left` (`left: null` -> `sliding_window = 0`), `right_bound` (`right: null` -> `-1`), `diagonal_alignment`, as hipDNN's lowering does (`bind_shared.band_request_fields`). Bottom-right causal on a square problem with fixed lengths is `TOP_LEFT_CAUSAL`, as hipDNN classifies it. |
 | mask, RDNA | `mask_type`, or a window as the explicit `window_left = left - 1` (FlashAttention's window; `null` -> `-1`), `window_right` (`null` -> `-1`), `window_bottom_right`. See the RDNA section of [dispatch/attention/README.md](../attention/README.md#rdna-wmma-inference-gfx11-and-gfx12) for how those kernels read a mask. |
-| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx908 / gfx90a / gfx942 FNUZ, others OCP; `fp8_is_fnuz`) |
+| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx908 / gfx90a / gfx942 FNUZ, others OCP; `arch_fp8_is_fnuz`) |
 | `softcap`, `alibi`, `sinks`, `bias` | `use_softcap`, `use_alibi`, `use_sinks`, `use_attn_bias` + `attn_bias_dtype` |
 | `fwd.lse`, or a `bwd` block | `emit_lse` |
 | `target` | `arch`, `num_cus` (unset: 0, which dispatch resolves per candidate family; `explain` reports it as `null`) |

@@ -93,7 +93,7 @@ class ConversionError(ValueError):
 def _fp8_kv(item: str, fnuz: bool, arch: str | None) -> dict[str, Any]:
     """The spec's ``fp8`` block. FNUZ vs OCP follows the target arch in a spec,
     so a source that names the format must agree with ``arch``."""
-    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+    from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
 
     if arch is None:
         if fnuz:
@@ -104,8 +104,8 @@ def _fp8_kv(item: str, fnuz: bool, arch: str | None) -> dict[str, Any]:
             )
         return {"kv": True}
     try:
-        arch_fnuz = fp8_is_fnuz(arch)
-    except KeyError as ex:
+        arch_fnuz = arch_fp8_is_fnuz(arch)
+    except (KeyError, ValueError) as ex:
         raise ConversionError(
             item, f"{arch}: unknown arch, so its FP8 encoding is unknown"
         ) from ex

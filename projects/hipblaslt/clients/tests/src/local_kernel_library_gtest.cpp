@@ -32,6 +32,10 @@ namespace
     constexpr size_t kN = 256;
     constexpr size_t kK = 64;
 
+    // SolutionUIDs a payload's library file could give its solutions.
+    constexpr uint64_t kUidA = 0x0123456789abcdefull;
+    constexpr uint64_t kUidB = 0x0fedcba987654321ull;
+
     // Selection reads analytical hardware through hip::HipAMDGPU. The XCD count
     // is not a power of two, so a StreamK dynamic-queue kernel stays excluded.
     hip::HipAMDGPU makeGpu()
@@ -275,6 +279,135 @@ TEST(LocalKernelLibrary, smoke_AddSolutionsRejectsRepeats)
     EXPECT_EQ(a->index, index);
     EXPECT_EQ(library.addSolutions({b}).at(0), index + 1)
         << "a rejected call should not consume indices";
+}
+
+// A solution keeps the UID its library file gave it, and is found by it. One
+// without a UID is found by index only.
+TEST(LocalKernelLibrary, smoke_AddSolutionsKeepsAUniqueUid)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto withUid = makeSolution(problem);
+    auto without = makeSolution(problem);
+    withUid->solutionUid = kUidA;
+    auto assigned        = library.addSolutions({withUid, without});
+
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(withUid->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), assigned[0]);
+    EXPECT_EQ(without->solutionUid, 0u);
+    EXPECT_EQ(library.indexOfUid(0), -1) << "zero is never a UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+}
+
+// A UID that already names a solution, here or elsewhere, is not kept, so a
+// UID names one solution. The first solution registered with it keeps it.
+TEST(LocalKernelLibrary, smoke_AddSolutionsDropsAUidInUse)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto first    = makeSolution(problem);
+    auto sameCall = makeSolution(problem);
+    first->solutionUid    = kUidA;
+    sameCall->solutionUid = kUidA;
+    auto assigned         = library.addSolutions({first, sameCall});
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(first->solutionUid, kUidA);
+    EXPECT_EQ(sameCall->solutionUid, 0u) << "an earlier solution in the call has the UID";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(later->solutionUid, 0u) << "a registered kernel has the UID";
+    EXPECT_EQ(library.indexOfUid(kUidA), assigned[0]);
+
+    auto elsewhere         = makeSolution(problem);
+    auto noUid             = makeSolution(problem);
+    elsewhere->solutionUid = kUidB;
+    std::vector<uint64_t> asked;
+    auto                  taken = [&](uint64_t uid) {
+        asked.push_back(uid);
+        return uid == kUidB;
+    };
+    ASSERT_EQ(library.addSolutions({elsewhere, noUid}, taken).size(), 2u);
+    EXPECT_EQ(elsewhere->solutionUid, 0u) << "the shipped library has the UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+    EXPECT_EQ(asked, std::vector<uint64_t>{kUidB}) << "only a solution with a UID is asked about";
+}
+
+// A call that registers nothing changes no UID, so a retry can keep them.
+TEST(LocalKernelLibrary, smoke_RejectedRegistrationKeepsUids)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto a         = makeSolution(problem);
+    a->solutionUid = kUidA;
+    EXPECT_TRUE(library.addSolutions({a, a}).empty());
+    EXPECT_EQ(a->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+
+    const int index = library.addSolutions({a}).at(0);
+    EXPECT_EQ(a->solutionUid, kUidA);
+    EXPECT_EQ(library.indexOfUid(kUidA), index);
+}
+
+// A solution marked to reserve its UID keeps none, and no solution registered
+// later keeps that UID, which names no kernel. A UID a kernel already kept
+// stays with it.
+TEST(LocalKernelLibrary, smoke_ReservedUidIsKeptByNone)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto owner         = makeSolution(problem);
+    owner->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({owner}).size(), 1u);
+
+    auto reserving       = makeSolution(problem);
+    auto alreadyKept     = makeSolution(problem);
+    reserving->solutionUid   = kUidB;
+    alreadyKept->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({reserving, alreadyKept}, {}, {true, true}).size(), 2u);
+    EXPECT_EQ(reserving->solutionUid, 0u);
+    EXPECT_EQ(alreadyKept->solutionUid, 0u);
+    EXPECT_EQ(library.indexOfUid(kUidB), -1) << "a reserved UID names no kernel";
+    EXPECT_EQ(library.indexOfUid(kUidA), owner->index) << "a kept UID stays with its kernel";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidB;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(later->solutionUid, 0u) << "no later solution keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+}
+
+// A kernel that gives up its UID no longer has it, and the UID becomes
+// reserved: it names no kernel, and no kernel registered later keeps it.
+TEST(LocalKernelLibrary, smoke_ReserveKeptUidsTakesUidsBack)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto a         = makeSolution(problem);
+    auto b         = makeSolution(problem);
+    a->solutionUid = kUidA;
+    b->solutionUid = kUidB;
+    auto assigned  = library.addSolutions({a, b});
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), kUidA);
+
+    library.reserveKeptUids({assigned[0]});
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), 0u);
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+    EXPECT_EQ(library.uidOfIndex(assigned[1]), kUidB) << "other kernels keep their UIDs";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(library.uidOfIndex(later->index), 0u) << "no later kernel keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
 }
 
 // A registered kernel is enumerable, but not selectable until it is mapped.
@@ -882,4 +1015,26 @@ TEST(LocalKernelMaster, smoke_IndexServesOnlyItsProcessor)
     EXPECT_EQ(f.master.getSolutionByIndex(gfx950, index), solution);
     EXPECT_EQ(f.master.getSolutionByIndex(problem, gfx942, index), nullptr);
     EXPECT_EQ(f.master.getSolutionByIndex(gfx942, index), nullptr);
+}
+
+// getAlgosFromUid's lookup finds a local kernel by the UID it kept, like the
+// index-based calls, only on the processor it is pinned to.
+TEST(LocalKernelMaster, smoke_UidFindsLocalKernelOnItsProcessor)
+{
+    auto          problem = makeProblem();
+    auto          gfx950  = makeGpu();
+    AMDGPU        gfx942(AMDGPU::Processor::gfx942, 304, "gfx942");
+    MasterFixture f(problem);
+
+    auto solution         = makeSolution(problem);
+    solution->solutionUid = kUidA;
+    ASSERT_TRUE(pinToProcessor(*solution, AMDGPU::Processor::gfx950));
+    solution->requiredHostWorkspaceSizePerProblem = 0;
+    ASSERT_EQ(f.local->addSolutions({solution}).size(), 1u);
+
+    EXPECT_EQ(f.master.getSolutionByUid(problem, gfx950, kUidA), solution);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx950, kUidA), solution);
+    EXPECT_EQ(f.master.getSolutionByUid(problem, gfx942, kUidA), nullptr);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx942, kUidA), nullptr);
+    EXPECT_EQ(f.master.getSolutionByUid(gfx950, kUidB), nullptr) << "an unknown UID";
 }

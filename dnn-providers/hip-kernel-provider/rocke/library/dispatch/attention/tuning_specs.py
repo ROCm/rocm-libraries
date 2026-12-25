@@ -47,9 +47,9 @@ def validate_explicit_fp8_encoding(*, arch: str, use_fp8: bool, fp8_fnuz: bool) 
             raise ValueError("fp8_fnuz=True requires use_fp8=True")
         return
 
-    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+    from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
 
-    target_is_fnuz = fp8_is_fnuz(arch)
+    target_is_fnuz = arch_fp8_is_fnuz(arch)
     if bool(fp8_fnuz) != target_is_fnuz:
         expected = "FNUZ" if target_is_fnuz else "OCP"
         declared = "FNUZ" if fp8_fnuz else "OCP"

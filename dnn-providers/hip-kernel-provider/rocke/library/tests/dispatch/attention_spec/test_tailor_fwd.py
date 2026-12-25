@@ -22,7 +22,7 @@ from dispatch.attention_spec import target as target_mod
 from dispatch.attention_spec.explain import explain_fwd
 from dispatch.attention_spec.tailor import Tailored, tailor
 from dispatch.attention_spec.tailor_fwd import fwd_declines, tailor_fwd
-from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
 from rocke.runtime import hip_module
 from rocke.numeric.sdpa_reference import keep
 
@@ -299,7 +299,7 @@ class TestFeatures:
         [("gfx942", True), ("gfx950", False), ("gfx1151", False), ("gfx1250", False)],
     )
     def test_fp8_encoding_follows_the_arch(self, arch, fnuz):
-        assert fp8_is_fnuz(arch) is fnuz
+        assert arch_fp8_is_fnuz(arch) is fnuz
         r = _req(arch, fp8={"kv": True})
         assert (r.use_fp8, r.fp8_fnuz) == (True, fnuz)
 

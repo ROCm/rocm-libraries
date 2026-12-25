@@ -108,14 +108,14 @@ def main() -> int:
     import kernels.common.attention_unified as au
     from kernels import run_unified_attention_torch
     from kernels.common.attention_unified import _resolve_attention_arch
-    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+    from kernels.common.fmha_fwd_fp8 import arch_fp8_is_fnuz
     from dispatch.attention.common import _resolve_num_cus, AttentionRequest
 
     arch = _resolve_attention_arch()
     if arch != "gfx950":
         print(f"[skip] targets gfx950; device is {arch}")
         return 0
-    fnuz = fp8_is_fnuz(arch)
+    fnuz = arch_fp8_is_fnuz(arch)
     fp8_dtype = torch.float8_e4m3fnuz if fnuz else torch.float8_e4m3fn
     stream = int(torch.cuda.current_stream().cuda_stream)
 
