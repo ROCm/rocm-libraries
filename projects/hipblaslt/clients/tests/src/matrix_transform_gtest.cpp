@@ -1585,3 +1585,56 @@ TEST(MatrixTransformDescTest, TransformNullDesc)
     EXPECT_EQ(hipFree(dA), hipSuccess);
     EXPECT_EQ(hipFree(dC), hipSuccess);
 }
+
+TEST(MatrixTransformDescTest, TransformUnsupportedTypesReturnNotSupported)
+{
+    constexpr int64_t n         = 16;
+    constexpr size_t  guardSize = 4096;
+    const size_t      bytes     = n * n * sizeof(double);
+
+    const std::pair<hipDataType, hipDataType> combinations[]
+        = {{HIP_R_32F, HIP_R_64F}, {HIP_R_64F, HIP_R_64F}, {HIP_R_32F, HIP_R_16BF}, {HIP_R_16F, HIP_R_16BF}};
+
+    hipblasLtHandle_t handle{};
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+
+    for(const auto& [dataType, scaleType] : combinations)
+    {
+        void* dA = nullptr;
+        void* dB = nullptr;
+        void* dC = nullptr;
+        ASSERT_EQ(hipMalloc(&dA, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC, bytes + guardSize), hipSuccess);
+        ASSERT_EQ(hipMemset(dA, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dB, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dC, 0xA5, bytes + guardSize), hipSuccess);
+
+        TransformDescGuard      guard(scaleType);
+        hipblasLtMatrixLayout_t layoutA{}, layoutB{}, layoutC{};
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutA, dataType, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutB, dataType, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutC, dataType, n, n, n), HIPBLAS_STATUS_SUCCESS);
+
+        double alpha = 1;
+        double beta  = 1;
+        EXPECT_EQ(hipblasLtMatrixTransform(
+                      handle, guard.desc, &alpha, dA, layoutA, &beta, dB, layoutB, dC, layoutC, nullptr),
+                  HIPBLAS_STATUS_NOT_SUPPORTED)
+            << "data type " << dataType << ", scale type " << scaleType;
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<unsigned char> hC(bytes + guardSize);
+        ASSERT_EQ(hipMemcpy(hC.data(), dC, hC.size(), hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_TRUE(std::all_of(hC.begin(), hC.end(), [](unsigned char v) { return v == 0xA5; }));
+
+        EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layoutA), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layoutB), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatrixLayoutDestroy(layoutC), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipFree(dA), hipSuccess);
+        EXPECT_EQ(hipFree(dB), hipSuccess);
+        EXPECT_EQ(hipFree(dC), hipSuccess);
+    }
+
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
