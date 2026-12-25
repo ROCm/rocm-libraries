@@ -420,19 +420,29 @@ class GirFrameRecorder:
 
     def tdmIssue(self, comp, storage, tokens, girTokens=None):
         """Name the tokens the next load `comp` issues carries: GIR's when it states them, else
-        `tokens`, a fill of `storage`. Returns them."""
+        `tokens`, a fill of `storage`. Returns them.
+
+        The name is good for one load: issuing it unbinds the tagger, so a second load that was
+        not named is refused instead of carrying the first one's tokens, which the cursor may have
+        left behind. `comp.mem_token` stays for the callers that read it after the issue."""
         if girTokens is not None:
             named = [int(token) for token in girTokens]
         else:
             self._check(storage, FILL, tokens)
             named = list(tokens)
+
+        def tagOnce(inst):
+            comp._tagLoad = None
+            _attachTokens(inst, named)
+
         comp.mem_token = named
-        comp._tagLoad = lambda inst, t=named: _attachTokens(inst, t)
+        comp._tagLoad = tagOnce
         return comp.mem_token
 
     def tdmStore(self, store, tokens=None):
         """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
-        staged tile can carry."""
+        staged tile can carry. Unlike `tdmIssue`, this names every transfer `store` issues: the
+        staged tile has one token whatever the cursors do."""
         if tokens is None:
             tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
         else:
@@ -442,6 +452,7 @@ class GirFrameRecorder:
         store._tagStore = lambda inst, t=named: _attachTokens(inst, t)
         store._tagLoad = lambda inst, t=named: _attachTokens(inst, t)
         return store
+
     def barrier(self, item, tokens=None, storage=None):
         """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
         accesses, or for no storage in particular any the tables name. Without `tokens`, the one

@@ -29309,6 +29309,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(self._tdmRewriteScaleFields(kernel, tP, tPres, group1))
     mod.add(SBranch(endLabel.getLabelName()))
     mod.add(nullLabel)
+    recorderOf(self).tdmIssue(comp, operand(tc), [self.states.ldsTokens.tensorIdx])
     mod.add(comp.issueLoad(stash, group1, group2, group3))
     mod.add(endLabel)
     return mod

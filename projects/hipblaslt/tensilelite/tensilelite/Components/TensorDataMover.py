@@ -384,7 +384,7 @@ class TensorDataMoverLoad(TensorDataMover):
     def issueLoad(self, group0: int | str, group1: int | str, group2: Optional[int | str], group3: Optional[int | str],
                   tensor: Optional[TENSORModifiers] = None) -> Module:
         assert self._tagLoad is not None, \
-            "name the load's tokens with recorderOf(writer).tdmIssue() before issuing"
+            "name the load's tokens with recorderOf(writer).tdmIssue() before issuing each load"
         mod = Module("tensor load")
         if len(self.mem_token) > 1:
             comment = f"sync LDS {self.mem_token}"
