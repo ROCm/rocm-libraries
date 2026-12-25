@@ -238,6 +238,19 @@ The solutions for this scale mode are rocKE GEMM kernels, which add these restri
    then ``algoGetHeuristic``), and run the returned algorithm with ``hipblaslt_ext::Gemm::run`` or
    ``hipblasLtMatmul``.
 
+An A in ``HIPBLASLT_ORDER_COL16_R128_EXT`` has the following restrictions:
+
+*  Atype and Btype must each be ``HIP_R_6F_E2M3`` or ``HIP_R_6F_E3M2``.
+*  The order of ``B`` must be ``HIPBLASLT_ORDER_COL``. The caller stores ``A`` tiled in that order; the
+   description of the enum value in ``hipblaslt.h`` gives the byte offset of every element.
+*  ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE`` must both be
+   ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``.
+*  ``opA`` must be equal to ``T``, and ``opB`` must be equal to ``N``.
+*  ``m`` must be a multiple of 16 and ``K`` a multiple of 128.
+*  ``lda`` must be equal to ``K``.
+
+The solutions for this order are gfx950 TensileLite kernels for ``HIP_R_6F_E2M3``.
+
 hipblasLtMatrixTransformDescCreate()
 ------------------------------------------
 .. doxygenfunction:: hipblasLtMatrixTransformDescCreate

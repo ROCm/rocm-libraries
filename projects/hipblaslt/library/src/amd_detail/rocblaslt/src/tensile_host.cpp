@@ -4639,6 +4639,10 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
     if(isFp6Datatype(prob.a_type) && isFp6Datatype(prob.b_type) && isScale128x4)
         return false;
 
+    // Nor for a pre-shuffled FP6 A, which rocRoller does not read
+    if(isFp6Datatype(prob.a_type) && prob.swizzleA)
+        return false;
+
     return handle->useRocRoller == 1
            || (handle->useRocRoller == -1
                && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)));
