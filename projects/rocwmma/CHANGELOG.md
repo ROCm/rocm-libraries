@@ -15,11 +15,13 @@ Documentation for rocWMMA is available at
 * rocWMMA no longer specializes `std::is_arithmetic`, `std::is_floating_point`, or `std::is_signed` by default with libc++ 20 or later, or with an MSVC STL that annotates these traits, when the compiler supports the `no_specializations` attribute. These standard libraries reject such specializations, so rocWMMA now compiles there without extra flags. In this configuration the `std::` traits are false for the FP8/BF8 types and XF32. Other toolchains keep the legacy specializations by default. Define `ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS` as `0` or `1` to override the selection.
 * Enabled existing FP32 GEMM validation cases on gfx1250 and gfx1251 in the test harness.
 * Restructured the WMMA backend. Each native WMMA operation is described once, each target lists its operations explicitly, and smaller K values are served by one padding rule. Supported operations, selection and generated code are unchanged.
+* **Source compatibility break:** `mma_sync` now fails to compile if the target supports the operand types but has no MMA instruction for the fragment size, for example 64x64x4 float16 on gfx9. Previously, it compiled but left the accumulator unchanged. Use a supported fragment size, for example by increasing K. Code that compiles a kernel for every target but only runs it where supported can define `ROCWMMA_ALLOW_UNSUPPORTED_MMA` to restore the previous no-op behavior on unsupported sizes. Operand types that the target does not support, for example float64 on gfx11, still compile and leave the accumulator unchanged, so that kernels can be selected at run time.
 
 ### Resolved issues
 
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
+* Fixed `mma_sync` leaving the accumulator unchanged for fragments larger than 16 in both M and N with a small K, for example 32x32x4 float16 and bfloat16 and 32x32x8 int8, float8 and bfloat8 on gfx9, and 32x64x2 float16 on gfx11 and gfx12. These fragments are computed as 16x16 blocks, and K is now padded with zeros so that each block has an MMA instruction. 32x32x2 float32 on gfx9, which failed to compile, is fixed by the same change. Fragments of the wave size in both M and N (64x64 on gfx9, 32x32 on gfx11 and gfx12) are not padded, because `apply_register_file` uses this size. They still need a K of at least one register per thread in a 16x16 block, for example 8 for float16 on gfx9.
 
 ### Upcoming changes
 
@@ -36,6 +38,12 @@ Documentation for rocWMMA is available at
 
 * Removed the OpenMP requirement from the public CMake target and installed CMake package. OpenMP remains a dependency of samples, tests, and community samples; DEB/RPM OpenMP dependencies are scoped to client packages.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
+* Fixed a compilation error when `rocwmma_transforms.hpp` is included before `rocwmma.hpp`, or on its own.
+* Fixed compilation with `HIP_NO_HALF` defined. The MFMA backend referred to `hfloat16_t`, which is not available in that configuration.
+* Fixed a `-Wc++11-narrowing` compilation error in `fill_fragment` when the value type differs from the fragment data type, for example an `int` value for a `float32_t` fragment. This error appeared with hipRTC and when the rocWMMA headers are not system headers.
+* Fixed a compilation error in the host pass for `mma_sync` with mixed `float8_t` and `bfloat8_t` inputs on gfx12 when the kernel is not guarded by an architecture check.
+* Fixed `float8_t` and `bfloat8_t` operators and `rocwmma::numeric_limits` with hipRTC on gfx950 and gfx12. Comparisons failed to compile as ambiguous, and `numeric_limits` failed to link.
+* Added missing `<cstddef>` and `<ostream>` includes to rocWMMA headers that use `size_t` and `std::ostream`.
 
 ## rocWMMA 2.2.2 for ROCm 10.2
 
