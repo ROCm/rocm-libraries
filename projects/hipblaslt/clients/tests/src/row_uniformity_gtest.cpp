@@ -1530,13 +1530,20 @@ namespace
                 << ", so this case no longer tests that kernel";
         }
 
-        // Runs the gfx950 kernel whose name starts with gfx950Kernel with the mode
-        // on, for a problem the library logic leaves to another kernel, and checks
-        // that its rows are uniform. Skipped where the kernel does not exist.
+        // Runs a kernel from the 256-CU gfx950 logic by name with the mode on,
+        // for a problem the library logic leaves to another kernel, and checks
+        // that its rows are uniform.
         void checkNamedAlgoUniform(const Problem& problem, const char* gfx950Kernel)
         {
             if(gpuArchName().rfind("gfx950", 0) != 0)
                 GTEST_SKIP() << gfx950Kernel << " is a gfx950 kernel";
+            const int computeUnits = currentCUCount();
+            ASSERT_NE(computeUnits, 0)
+                << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
+                   "the skinny-kernel logic applies";
+            if(computeUnits != 256)
+                GTEST_SKIP() << gfx950Kernel << " ships only in the 256-CU gfx950 logic";
+
             RowUniformityHarness harness(problem);
             prepare(harness);
             if(IsSkipped() || HasFailure())
@@ -1552,7 +1559,7 @@ namespace
                                   << " with uniform summation order enabled";
         }
 
-        // Runs the gfx950 kernel whose name starts with gfx950Kernel three times on
+        // Runs a kernel from the 256-CU gfx950 logic by name three times on
         // one handle. wvSplitKrc keeps arrival counters in its stream's block of the
         // Stream-K flag table, and the last K block to arrive clears them. A counter
         // left set would make the next call sum a row block early or never; run()
@@ -1561,6 +1568,13 @@ namespace
         {
             if(gpuArchName().rfind("gfx950", 0) != 0)
                 GTEST_SKIP() << gfx950Kernel << " is a gfx950 kernel";
+            const int computeUnits = currentCUCount();
+            ASSERT_NE(computeUnits, 0)
+                << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
+                   "the skinny-kernel logic applies";
+            if(computeUnits != 256)
+                GTEST_SKIP() << gfx950Kernel << " ships only in the 256-CU gfx950 logic";
+
             RowUniformityHarness harness(problem);
             prepare(harness, /*requireOrderSensitiveFill=*/false);
             if(IsSkipped() || HasFailure())
