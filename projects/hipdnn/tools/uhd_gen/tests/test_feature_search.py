@@ -9,16 +9,18 @@ import pytest
 pd = pytest.importorskip("pandas")
 pytest.importorskip("lightgbm")
 pytest.importorskip("flatbuffers")
-from uhd_gen import feature_search
+from uhd_gen import feature_search, progress
 from uhd_gen.__main__ import main
 from uhd_gen.features import evaluate_feature_rows, resolve_feature_evaluator
 from uhd_gen.feature_search import (
     build_candidates,
     catalog_values_from_tree,
     search_features,
+    selection_fits_bound,
     verify_recipe,
 )
 from uhd_gen.tests.kdp_stub import kdp
+from uhd_gen.tests.progress_lines import stage_lines
 
 #: Enough trees for the synthetic frames here; production fits take generate's count.
 ROUNDS = 100
@@ -787,6 +789,88 @@ def test_a_search_with_a_patience_of_zero_runs_every_round(tmp_path):
     assert report["model"]["early_stopping_rounds"] == 0
     trees = report["model"]["trees"]
     assert trees["fits"] > 0 and trees["min"] == trees["max"] == ROUNDS
+
+
+def test_the_search_phases_count_every_fit_of_their_totals(monkeypatch, capsys):
+    """The `feature-search` and `feature-pass` lines of the real search, LightGBM faked so
+    that exactly `gaining` candidates gain, for every count from none to all of them: the
+    selection's fits count up to selection_fits_bound of the candidates offered and reach
+    it when every one gains; the gate's count its two recipes a repeat; together they are
+    every fit the report counts."""
+    import lightgbm
+
+    rng = np.random.default_rng(0)
+    gaining = 0
+
+    class Booster:
+        best_iteration = 1
+
+        def __init__(self, width):
+            self.width = width
+
+        def current_iteration(self):
+            return self.best_iteration
+
+        def feature_importance(self, kind):
+            # The ranking fit's last columns are the offered candidates.
+            return (np.arange(self.width) >= self.width - gaining).astype(np.float64)
+
+        def predict(self, matrix):
+            return rng.random(len(matrix))
+
+    def train(params, data, num_boost_round, **options):
+        return Booster(data.data.shape[1])
+
+    monkeypatch.setattr(lightgbm, "train", train)
+    monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
+    # The gate never passes, so the recipe needs no evaluator.
+    monkeypatch.setattr(feature_search, "GATE_Z", np.inf)
+    frame = _rows(count=300)
+
+    def search(count, to_gate):
+        nonlocal gaining
+        gaining = count
+        # Every selection goes to the gate, or none does.
+        monkeypatch.setattr(feature_search, "SELECT_Z", -np.inf if to_gate else np.inf)
+        report = search_features(
+            frame,
+            columns=["g.q.dims[2]", "g.q.dims[3]"],
+            target="tflops",
+            objective="max",
+            groups=frame["benchmark"],
+            boost_rounds=20,
+        )
+        err = capsys.readouterr().err
+        return (
+            report,
+            stage_lines(err, "feature-search"),
+            stage_lines(err, "feature-pass"),
+        )
+
+    offered = search(10**9, False)[0]["candidates"]["offered"]
+    total = selection_fits_bound(offered)
+    assert offered > max(feature_search.LADDER[:2])
+    for count in range(offered + 1):
+        to_gate = count % 2 == 1
+        report, searching, passing = search(count, to_gate)
+        assert len(report["ranking"]) == count
+        gate_fits = 2 * feature_search.GATE_REPEATS if to_gate else 0
+        assert (report["gate"] is not None) == to_gate
+        selecting = report["model_fits"] - gate_fits
+        assert selecting <= total
+        assert searching == [
+            (done, str(total), "fit") for done in [*range(selecting + 1), selecting]
+        ]
+        assert passing == (
+            [
+                (done, str(gate_fits), "fit")
+                for done in [*range(gate_fits + 1), gate_fits]
+            ]
+            if to_gate
+            else []
+        )
+    # Every candidate gained in the last search: the selection fitted its whole bound.
+    assert selecting == total
 
 
 def test_a_search_for_another_adapter_is_refused():

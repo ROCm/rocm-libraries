@@ -18,6 +18,7 @@ pytest.importorskip("pandas")
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from uhd_gen import progress  # noqa: E402
 from uhd_gen.evaluate import (  # noqa: E402
     ObjectiveDirectionError,
     Split,
@@ -26,6 +27,7 @@ from uhd_gen.evaluate import (  # noqa: E402
     resolve_grouping,
     split_problems,
 )
+from uhd_gen.tests.progress_lines import stage_lines  # noqa: E402
 
 DEVICE_A = "a1b2c3d4"
 DEVICE_B = "ffffbbbb"
@@ -86,7 +88,7 @@ def evaluate_all(df: pd.DataFrame, scorer, **kwargs):
 # ---------------------------------------------------------------------------------
 
 
-def test_oracle_picking_model_has_exactly_zero_regret():
+def test_oracle_picking_model_has_exactly_zero_regret(monkeypatch, capsys):
     df = make_corpus(
         [
             {"benchmark": "g1", "kernel": "k1", "minTimeMs": 1.0},
@@ -95,6 +97,7 @@ def test_oracle_picking_model_has_exactly_zero_regret():
             {"benchmark": "g2", "kernel": "k2", "minTimeMs": 4.0},
         ]
     )
+    monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
     result = evaluate_all(
         df, oracle_scorer("minTimeMs", "min"), target="minTimeMs", objective="min"
     )
@@ -104,6 +107,12 @@ def test_oracle_picking_model_has_exactly_zero_regret():
     assert metrics["top1_regret"] == {"mean": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}
     assert metrics["regret_tail"]["fraction"] == 0.0
     assert metrics["topk_recall"]["strict"]["1"] == 1.0
+    # The `evaluate` phase counts the problems scored, of the four rows' two problems.
+    assert stage_lines(capsys.readouterr().err, "evaluate") == [
+        (0, "2", "problem"),
+        (1, "2", "problem"),
+        (2, "2", "problem"),
+    ]
 
 
 def test_worst_picking_model_scores_the_hand_computed_regret():
