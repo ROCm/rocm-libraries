@@ -166,6 +166,8 @@ inline Error
     createOrFindTensorDesc(std::unordered_map<int64_t, ScopedHipdnnBackendDescriptor>& tensorDescs,
                            const std::shared_ptr<graph::TensorAttributes>& tensor)
 {
+    HIPDNN_RETURN_IF_FALSE(tensor, ErrorCode::ATTRIBUTE_NOT_SET, "Tensor pointer is null");
+
     const auto uid = tensor->get_uid();
     if(tensorDescs.find(uid) != tensorDescs.end())
     {
