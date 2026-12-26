@@ -7,7 +7,7 @@ Needs the ``hipdnn_frontend`` bindings but no handle and no device. Runtime
 tensors use ``Graph.tensor_like``; metadata-only applicability uses
 ``Graph.tensor`` with the same slot dimensions, strides and dtype.
 
-Bindings used (``projects/hipdnn/python/frontend_bindings/src``):
+Bindings used (``bindings/python/hipdnn-frontend/csrc``):
 
 * ``Graph.tensor_like`` ``graph_bindings.cpp:797``; ``Graph.sdpa`` ``:719``;
   ``Graph.sdpa_backward`` ``:729``; ``Graph.set_{compute,intermediate,io}_data_type``

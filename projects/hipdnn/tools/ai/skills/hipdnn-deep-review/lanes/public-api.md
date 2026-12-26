@@ -12,7 +12,7 @@ Every change to a public surface must be intentional and described in the PR.
 | Data and FlatBuffers SDKs | `projects/hipdnn/data_sdk/include/`, `projects/hipdnn/flatbuffers_sdk/include/` |
 | Test SDK | `projects/hipdnn/test_sdk/` (installed in the Development component; providers consume it) |
 | Serialized format | `projects/hipdnn/flatbuffers_sdk/schemas/*.fbs` |
-| Python | `hipdnn_frontend` exports and nanobind bindings: `projects/hipdnn/python/frontend_bindings`, `projects/hipdnn/python/frontend_wheel_package` |
+| Python | `hipdnn_frontend` exports and nanobind bindings: `bindings/python/hipdnn-frontend` |
 | CMake package | Exported targets, config files, option names consumers set |
 | Runtime contract | Environment variables, file formats and paths, status codes, log formats others parse |
 | Provider contracts | `dnn-providers/**` non-test source: environment variables a provider reads, engine names and IDs, `config/<ENGINE>.toml` and support-claim sidecar schemas, installed provider CMake packages and exported targets |

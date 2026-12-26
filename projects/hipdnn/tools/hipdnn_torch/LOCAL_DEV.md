@@ -21,7 +21,7 @@ hipDNN](#6-verify--prove-its-hipdnn).
 |-------|--------------------|-----------|
 | **PyTorch + ROCm SDK base** | a TheRock ROCm nightly `pip` wheel set (torch + bundled `_rocm_sdk_libraries_gfx1151`) | `pip install` into a venv |
 | **Engine plugin** (`libhip_kernel_provider.so` + the AOT `.co`/`family.json` catalog) | `hip-kernel-provider`, on the **catalog branch** | superbuild preset |
-| **Frontend bindings** (`hipdnn_frontend_python.abi3.so`) | `projects/hipdnn/python/frontend_bindings` on `develop` (graph bindings merged in #10600) | standalone CMake, against an SDPA-ON frontend |
+| **Frontend bindings** (`hipdnn_frontend_python.abi3.so`) | `bindings/python/hipdnn-frontend` on `develop` (graph bindings merged in #10600) | standalone CMake, against an SDPA-ON frontend |
 | **Injection package** (`hipdnn_torch/`) | this directory on `develop` (merged in #10562) | run in place (no build) |
 
 The checkouts stay **separate on purpose** and are combined only at runtime through
@@ -31,7 +31,7 @@ The checkouts stay **separate on purpose** and are combined only at runtime thro
   merging**). **This branch is not merged to `develop`**: `develop` has no `AOT_CATALOG_ENGINE`
   engine and no `aot_catalog` tree, so the AOT sections below only apply when you build that branch.
 - Python graph bindings (rmsnorm / layernorm / sdpa / `NormFwdPhase`) — merged to `develop`
-  in #10600. Build `frontend_bindings/` (§3b) from `develop` or any branch based on it.
+  in #10600. Build `bindings/python/hipdnn-frontend/` (§3b) from `develop` or any branch based on it.
 - `hipdnn_torch/` — merged to `develop` in #10562. It calls the standard binding API (e.g.
   `SdpaAttributes.set_attn_scale(float)`).
 
@@ -69,7 +69,7 @@ Pick your two worktrees/checkouts and export their roots — the rest of this do
 ```bash
 export CAT=/path/to/worktree/aot-catalog-engine        # provider/catalog branch (also the SDPA-ON frontend)
 export INJ=/path/to/worktree/hipdnn-torch-injection    # this Python injection package (`projects/hipdnn/tools/hipdnn_torch` on develop)
-export FE=/path/to/worktree/rocm-libraries             # a develop-based checkout; provides projects/hipdnn/python/frontend_bindings (#10600)
+export FE=/path/to/worktree/rocm-libraries             # a develop-based checkout; provides bindings/python/hipdnn-frontend (#10600)
 export VENV=~/aot-ab-venv
 export SDKLIB=$(python -c "import glob,site; print(glob.glob(site.getsitepackages()[0]+'/_rocm_sdk_libraries_gfx1151/lib')[0])")
 ```
@@ -128,16 +128,16 @@ $CAT/build/lib/hipdnn_plugins/engines/arch_content/aot_catalog/gfx1151 # the 7-f
 
 ### 3b. Frontend bindings (on `$FE`)
 
-The Python graph bindings live in `projects/hipdnn/python/frontend_bindings` on `develop`
+The Python graph bindings live in `bindings/python/hipdnn-frontend` on `develop`
 (merged in **#10600**). Check out a `develop`-based tree at `$FE` and build its
-`frontend_bindings/`. It references recent frontend surface — `BehaviorNote`,
+`bindings/python/hipdnn-frontend/`. It references recent frontend surface — `BehaviorNote`,
 the RFC-0016 `is_override_shape_enabled` graph attribute — that is **newer than what a
 several-months-old nightly's header-only frontend provides**, so build against the
 **SDPA-ON hipDNN build tree from §3a** (`$CAT/build`), not the pip nightly's stale
 artifact:
 
 ```bash
-cd "$FE/projects/hipdnn/python/frontend_bindings"
+cd "$FE/bindings/python/hipdnn-frontend"
 cmake -S . -B build -GNinja \
   -DCMAKE_PREFIX_PATH="$CAT/build;$VENV/lib/python3.12/site-packages/_rocm_sdk_libraries_gfx1151" \
   -DPython_EXECUTABLE="$VENV/bin/python"
@@ -215,7 +215,7 @@ export HIPDNN_TORCH_PROVIDER_SO="$PROV"
 # later you'd drop both of these and stay on the default policy (see §8).
 export HIPDNN_TORCH_SELECT=force
 export HIPDNN_TORCH_ENGINE=AOT_CATALOG_ENGINE
-export HIPDNN_TORCH_FRONTEND_DIR="$FE/projects/hipdnn/python/frontend_bindings/build"
+export HIPDNN_TORCH_FRONTEND_DIR="$FE/bindings/python/hipdnn-frontend/build"
 # Point at torch's bundled backend (swapped-in develop backend per §4, or a new-enough nightly):
 export HIPDNN_TORCH_BACKEND_GLOB="$SDKLIB/libhipdnn_backend.so"
 
@@ -227,7 +227,7 @@ export LD_LIBRARY_PATH="$VENV/wsl-shim:$(dirname "$PROV"):$BUILD/lib:$LD_LIBRARY
 ```
 
 Notes:
-- `HIPDNN_TORCH_FRONTEND_DIR` is the raw `frontend_bindings/build` dir; it's used only if
+- `HIPDNN_TORCH_FRONTEND_DIR` is the raw `bindings/python/hipdnn-frontend/build` dir; it's used only if
   the `hipdnn-frontend` wheel isn't importable. If you `pip install` the frontend wheel
   instead, you can drop this.
 - `HIPDNN_AOT_CATALOG_DIR` is an **engine** variable, not a `hipdnn_torch` one — the

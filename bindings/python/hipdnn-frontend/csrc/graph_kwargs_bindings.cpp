@@ -4,7 +4,7 @@
 // Portions derived from NVIDIA cuDNN frontend, used under the MIT license:
 //   python/pygraph/sdpa.cpp
 //     Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
-// License text and pinned upstream version: frontend/THIRD_PARTY_LICENSES.md
+// License text and pinned upstream version: projects/hipdnn/frontend/THIRD_PARTY_LICENSES.md
 // (installed to share/doc/hipdnn_frontend).
 
 #include "bindings.hpp"

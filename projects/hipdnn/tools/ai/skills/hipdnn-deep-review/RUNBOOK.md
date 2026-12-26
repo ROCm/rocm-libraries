@@ -44,8 +44,8 @@ python3 <skill dir>/scripts/pin.py init --evidence <evidence dir> --scratch <scr
   range) to `PIN.md` and writes `env.sh`; on an empty diff it prints `empty diff: PR already
   merged by merge commit?` to stderr;
 - writes `files.txt`, `numstat.txt`, `commits.txt` and `sparse.txt`: the project root of each
-  touched project (`projects/<x>`, `dnn-providers/<x>`, `shared/<x>`; all of `projects/hipdnn`
-  when it is touched), each other touched directory, and root `tools/` when
+  touched project (`projects/<x>`, `dnn-providers/<x>`, `shared/<x>`, `bindings/<lang>/<x>`; all of
+  `projects/hipdnn` when it is touched), each other touched directory, and root `tools/` when
   `projects/*/tools/` changes;
 - writes `drift.txt` from `git merge-tree --write-tree`: the target tip, `Merge: clean | conflicts`, the conflicted paths, the
   commits in `BASE..TARGET_TIP` that touch a changed path or a file beside one, and `Trigger: yes | no (<reason>)`. The trigger
