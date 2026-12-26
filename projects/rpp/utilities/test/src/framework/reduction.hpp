@@ -27,6 +27,7 @@ SOFTWARE.
 
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -69,6 +70,46 @@ void for_each_roi_value(const T* src, const RpptDesc& d, const RpptROI* roi, Rpp
                     [&](Rpp32u n, Rpp32u c, Rpp32u, Rpp32u, std::size_t srcIdx, std::size_t) {
                         acc(n, c, to_double(src[srcIdx]));
                     });
+}
+
+// Bounds for the elements inside the ROI, leaving room for an outside value more extreme than any
+// of them on either side.
+struct RoiValueRange {
+    double lo, hi;
+};
+
+inline RoiValueRange roi_value_range(DType dt) {
+    switch (dt) {
+        case DType::U8:
+            return {1.0, 254.0};
+        case DType::I8:
+            return {-127.0, 126.0};
+        default:
+            return {0.0, 1.0};
+    }
+}
+
+inline double outside_low(DType dt) {
+    return dt == DType::U8 ? 0.0 : dt == DType::I8 ? -128.0 : -1.0;
+}
+
+inline double outside_high(DType dt) {
+    return dt == DType::U8 ? 255.0 : dt == DType::I8 ? 127.0 : 2.0;
+}
+
+// Returns a copy of src with every element outside each image's ROI, row padding included, set to
+// `outside` and the ROI elements clamped into [range.lo, range.hi]. With `outside` beyond that
+// range, a min/max that reads outside the ROI, or seeds from outside it, changes its result.
+template <typename T>
+std::vector<T> poison_outside_roi(const std::vector<T>& src, const RpptDesc& d, const RpptROI* roi,
+                                  RpptRoiType type, double outside, RoiValueRange range) {
+    std::vector<T> out(src.size(), from_double<T>(outside));
+    for_each_roi_io(
+        d, roi, type, [&](Rpp32u, Rpp32u, Rpp32u, Rpp32u, std::size_t srcIdx, std::size_t) {
+            out[srcIdx] =
+                from_double<T>(std::min(std::max(to_double(src[srcIdx]), range.lo), range.hi));
+        });
+    return out;
 }
 
 }  // namespace rpptest

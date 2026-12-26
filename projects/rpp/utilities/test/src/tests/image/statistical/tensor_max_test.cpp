@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "framework/backend_memory.hpp"
@@ -53,15 +54,20 @@ void run_tensor_max(const TestConfig& cfg) {
     const std::vector<RpptROI> roiVec = make_roi(desc, cfg.roi);
     for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiVec[i];
 
-    std::vector<Tin> input(count);
-    fill_input<Tin>(input.data(), count, cfg.dtype);
+    std::vector<Tin> filled(count);
+    fill_input<Tin>(filled.data(), count, cfg.dtype);
+    // Everything outside the ROI, row padding included, is more extreme than anything inside it, so
+    // a read that leaks out of the ROI changes the result.
+    const std::vector<Tin> input = poison_outside_roi(
+        filled, desc, roi.data(), XYWH, outside_high(cfg.dtype), roi_value_range(cfg.dtype));
     const std::vector<double> golden =
         tensor_max_reference<Tin>(input.data(), desc, roi.data(), XYWH);
 
     DeviceTensor src(cfg.backend, bytes);
     src.write(input.data(), bytes);
     PinnedArray<Tout> out(cfg.backend, outLen);
-    for (std::size_t i = 0; i < outLen; ++i) out[i] = static_cast<Tout>(0);
+    // A sentinel that differs from the expected result, so an output that is never written fails.
+    for (std::size_t i = 0; i < outLen; ++i) out[i] = static_cast<Tout>(golden[i] == 0.0 ? 1 : 0);
 
     RppHandle handle(cfg.backend, cfg.size.n);
     ASSERT_EQ(rppt_tensor_max(src.ptr(), &desc, out.data(), static_cast<Rpp32u>(outLen), roi.data(),
@@ -87,12 +93,25 @@ TEST_P(TensorMaxTest, Correctness) {
     });
 }
 
-INSTANTIATE_TEST_SUITE_P(Image_Statistical, TensorMaxTest,
-                         ::testing::ValuesIn(make_configs(
-                             {DType::U8, DType::F16, DType::F32, DType::I8},
-                             {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
-                             // Smaller images underflow the tensor_max HIP stage-2
-                             // reduction index and fault. The odd shape hits a partial
-                             // vector at the end of a row.
-                             {{2, 160, 160}, {2, 137, 167}})),
-                         config_param_name);
+// The framework maps PKD3 to three channels, so NHWC with c == 1 (PKD1) is its own layout. Only the
+// HIP kernel is covered: HOST tensor_max does not support NHWC c == 1 yet.
+static std::vector<TestConfig> hip_only(std::vector<TestConfig> configs) {
+    configs.erase(std::remove_if(configs.begin(), configs.end(),
+                                 [](const TestConfig& c) { return c.backend != RPP_HIP_BACKEND; }),
+                  configs.end());
+    return configs;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Image_Statistical, TensorMaxTest,
+    ::testing::ValuesIn(concat_configs({
+        make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
+                     {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
+                     // Small shapes give fewer than 8 stage-1 blocks per image and,
+                     // at 2x2 and 5x7, an ROI narrower than one 8-pixel vector.
+                     {{2, 160, 160}, {2, 137, 167}, {2, 36, 48}, {2, 5, 7}, {2, 2, 2}}),
+        hip_only(make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, {Layout::PKD1},
+                              {Roi::Full, Roi::Partial},
+                              {{2, 160, 160}, {2, 137, 167}, {2, 36, 48}, {2, 5, 7}, {2, 2, 2}})),
+    })),
+    config_param_name);
