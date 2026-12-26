@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -1165,6 +1166,60 @@ TYPED_TEST(local_matrix, conversion_falls_back_to_csr_for_unsuitable_matrices)
     EXPECT_NE(log.find("Matrix conversion to BCSR failed, falling back to CSR format"),
               std::string::npos)
         << log;
+}
+
+TEST(local_matrix_large, host_dense_conversion_keeps_oversized_matrices_in_csr)
+{
+    // The zero-entry path allocates directly instead of calling csr_to_dense.
+    for(bool empty : {false, true})
+    {
+        SCOPED_TRACE(empty);
+        Csr<double> ref(2, std::numeric_limits<int>::max() / 2 + 1);
+        if(!empty)
+        {
+            ref.add(0, 7.0);
+        }
+        ref.end_row();
+        ref.end_row();
+
+        PtrType* row_offset = nullptr;
+        int*     col        = nullptr;
+        double*  val        = nullptr;
+        make_local_matrix(Backend::Host, ref)->LeaveDataPtrCSR(&row_offset, &col, &val);
+        const auto original = reinterpret_cast<std::uintptr_t>(row_offset);
+
+        LocalMatrix<double> A;
+        A.SetDataPtrCSR(&row_offset, &col, &val, "A", ref.nnz(), ref.n, ref.m);
+        std::string log = logged([&] { A.ConvertToDENSE(); });
+        ASSERT_IN_LOOP(A.GetFormat() == CSR);
+        EXPECT_EQ(A.GetNnz(), ref.nnz());
+        expect_matrix(A, ref, csr_format, Backend::Host);
+        EXPECT_NE(log.find("Matrix conversion to DENSE failed, falling back to CSR format"),
+                  std::string::npos)
+            << log;
+
+        // Both paths must retain the row offsets, even when there are no values.
+        A.LeaveDataPtrCSR(&row_offset, &col, &val);
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(row_offset), original);
+        rocalution::free_host(&row_offset);
+        rocalution::free_host(&col);
+        rocalution::free_host(&val);
+    }
+}
+
+TEST(local_matrix_dense, host_dense_conversion_zero_fills_an_empty_csr_matrix)
+{
+    LocalMatrix<double> A;
+    A.AllocateCSR("zero", 0, 2, 3);
+    A.ConvertToDENSE();
+    ASSERT_EQ(A.GetFormat(), DENSE);
+    ASSERT_EQ(A.GetNnz(), 6);
+
+    double* val = nullptr;
+    A.LeaveDataPtrDENSE(&val);
+    ASSERT_NE(val, nullptr);
+    EXPECT_EQ(std::vector<double>(val, val + 6), std::vector<double>(6, 0.0));
+    rocalution::free_host(&val);
 }
 
 // A cyclic shift has no diagonal entries, which MCSR needs. The tall matrix has empty rows

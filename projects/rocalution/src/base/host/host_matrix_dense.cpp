@@ -189,6 +189,13 @@ namespace rocalution
     {
         this->Clear();
 
+        // Even a matrix without stored entries needs the full dense allocation.
+        const int64_t size = host_dense_size(mat.GetM(), mat.GetN());
+        if(size < 0)
+        {
+            return false;
+        }
+
         // Empty matrix
         if(mat.GetNnz() == 0)
         {
@@ -207,8 +214,6 @@ namespace rocalution
         if(const HostMatrixCSR<ValueType>* cast_mat
            = dynamic_cast<const HostMatrixCSR<ValueType>*>(&mat))
         {
-            this->Clear();
-
             if(csr_to_dense(this->local_backend_.OpenMP_threads,
                             cast_mat->nnz_,
                             cast_mat->nrow_,
@@ -219,7 +224,7 @@ namespace rocalution
             {
                 this->nrow_ = cast_mat->nrow_;
                 this->ncol_ = cast_mat->ncol_;
-                this->nnz_  = this->nrow_ * this->ncol_;
+                this->nnz_  = size;
 
                 return true;
             }
