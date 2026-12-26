@@ -220,6 +220,126 @@ namespace
         }
     }
 
+    // An entry whose magnitude equals the tolerance is dropped and one just above it is
+    // kept: every kernel of the family (nnz_compress, the count and the fill of
+    // csr2csr_compress) keeps |value| > tol, the formula the hipSPARSE header spells out
+    // (rocSPARSE's own prose only says "below the threshold"). The count and the fill must
+    // agree on the boundary, or the filled row shifts and runs past the counted length. For
+    // complex types the magnitude is hypot(re, im) against the real part of tol, so a purely
+    // imaginary entry of magnitude tol is on the boundary too, and a purely imaginary entry
+    // above tol is kept. All values are exact in every type. The fill places each entry at
+    // the number of entries kept before its wavefront of 32 or 64 consecutive input entries
+    // (warp_start) plus its rank in the wavefront; with wide_row, a third row puts the retained
+    // value at input offset 64, in a later wavefront than the boundary entries on both wave
+    // sizes. The mean row length picks the segment size of nnz_compress, so the two shapes
+    // also count through different segment sizes.
+    template <typename T>
+    void compress_tolerance_boundary(rocsparse_handle handle, bool wide_row)
+    {
+        using R         = decltype(std::abs(T{}));
+        const R tol     = 1;
+        const R above   = std::nextafter(tol, R(2));
+        const T tol_v   = make_val<T>(tol, 0);
+        const I m       = wide_row ? 3 : 2;
+        const I n_small = 57; // entries below tol in the wide row
+        const I n       = wide_row ? n_small + 1 : 6;
+        for(int base : {0, 1})
+        {
+            SCOPED_TRACE("base " + std::to_string(base) + " wide_row " + std::to_string(wide_row));
+            HostCsr<T> a;
+            a.m    = m;
+            a.n    = n;
+            a.base = base;
+            // Row 0: 2, -1 (|v| == tol), 3 (3i for complex). Row 1: 1 (== tol), 1 + ulp, -1
+            // (-i for complex, |v| == tol), 0.5. Wide row 2: 57 times 0.25, then 4.
+            const T on_boundary = is_complex_v<T> ? make_val<T>(0, -tol) : make_val<T>(-tol, 0);
+            const T imag_kept   = is_complex_v<T> ? make_val<T>(0, 3) : make_val<T>(3, 0);
+            a.ptr               = {base, base + 3, base + 7};
+            a.ind               = {base, base + 2, base + 4, base, base + 1, base + 3, base + 5};
+            a.val               = {make_val<T>(2, 0),
+                     make_val<T>(-tol, 0),
+                     imag_kept,
+                     make_val<T>(tol, 0),
+                     make_val<T>(above, 0),
+                     on_boundary,
+                     make_val<T>(0.5, 0)};
+            if(wide_row)
+            {
+                for(I j = 0; j < n; ++j)
+                {
+                    a.ind.push_back(base + j);
+                    a.val.push_back(j < n_small ? make_val<T>(0.25, 0) : make_val<T>(4, 0));
+                }
+                a.ptr.push_back(base + a.nnz());
+                ASSERT_EQ(a.nnz(), 65);
+            }
+            const auto want = keep_entries(a, base, [&](T v) { return std::abs(v) > tol; });
+            ASSERT_EQ(want.nnz(), wide_row ? 4 : 3);
+            std::vector<I> per_row(m);
+            for(I r = 0; r < m; ++r)
+                per_row[r] = want.ptr[r + 1] - want.ptr[r];
+
+            DevCsr<T>  d(a);
+            DevBuf<I>  d_per_row(m);
+            const auto nnz_fn      = pick<T>(rocsparse_snnz_compress,
+                                        rocsparse_dnnz_compress,
+                                        rocsparse_cnnz_compress,
+                                        rocsparse_znnz_compress);
+            const auto compress_fn = pick<T>(rocsparse_scsr2csr_compress,
+                                             rocsparse_dcsr2csr_compress,
+                                             rocsparse_ccsr2csr_compress,
+                                             rocsparse_zcsr2csr_compress);
+            ASSERT_EQ(nnz_via(handle,
+                              false,
+                              [&](I* total) {
+                                  return nnz_fn(
+                                      handle, m, d.descr, d.val, d.ptr, d_per_row, total, tol_v);
+                              }),
+                      want.nnz());
+            EXPECT_EQ(d_per_row.read(m), per_row);
+
+            // Guard elements past the counted length keep their sentinel.
+            const I   guard      = 4;
+            const I   sentinel_i = -7;
+            const T   sentinel_v = make_val<T>(-77, -55);
+            DevBuf<I> ptr_c(m + 1), ind_c(std::vector<I>(want.nnz() + guard, sentinel_i));
+            DevBuf<T> val_c(std::vector<T>(want.nnz() + guard, sentinel_v));
+            ASSERT_EQ(compress_fn(handle,
+                                  m,
+                                  n,
+                                  d.descr,
+                                  d.val,
+                                  d.ptr,
+                                  d.ind,
+                                  a.nnz(),
+                                  d_per_row,
+                                  val_c,
+                                  ptr_c,
+                                  ind_c,
+                                  tol_v),
+                      st_ok);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            expect_csr(ptr_c, ind_c, val_c, want);
+            std::vector<I> want_ind = want.ind;
+            std::vector<T> want_val = want.val;
+            want_ind.insert(want_ind.end(), guard, sentinel_i);
+            want_val.insert(want_val.end(), guard, sentinel_v);
+            EXPECT_EQ(ind_c.read(), want_ind);
+            EXPECT_EQ(val_c.read(), want_val);
+        }
+    }
+
+    TEST_F(ConvEdges, Csr2CsrCompressToleranceBoundary)
+    {
+        for(bool wide_row : {false, true})
+        {
+            compress_tolerance_boundary<float>(handle, wide_row);
+            compress_tolerance_boundary<double>(handle, wide_row);
+            compress_tolerance_boundary<rocsparse_float_complex>(handle, wide_row);
+            compress_tolerance_boundary<rocsparse_double_complex>(handle, wide_row);
+        }
+    }
+
     TEST_F(ConvEdges, Csr2CsrCompressEmpty)
     {
         MatDescr  descr;
