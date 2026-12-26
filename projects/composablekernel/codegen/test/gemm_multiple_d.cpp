@@ -12,6 +12,7 @@
 #include <test.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -55,7 +56,7 @@ TEST_CASE(test_problem_kernel)
 
     auto solutions = prob.GetSolutions("gfx90a");
     std::cout << "Num solutions: " << solutions.size() << std::endl;
-    for(auto i = 0; i < solutions.size(); ++i)
+    for(std::size_t i = 0; i < solutions.size(); ++i)
     {
         std::cout << "Testing solution " << std::to_string(i + 1) << std::endl;
         auto&& solution = solutions[i];
