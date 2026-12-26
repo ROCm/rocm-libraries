@@ -16,6 +16,12 @@ if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 20)
     target_link_libraries(test_complex_load_store PRIVATE utility)
     add_dependencies(test_complex test_complex_load_store)
   endif()
+
+  add_gtest_executable(test_complex_elementwise test_complex_elementwise.cpp)
+  if(result EQUAL 0)
+    target_link_libraries(test_complex_elementwise PRIVATE utility)
+    add_dependencies(test_complex test_complex_elementwise)
+  endif()
 endif()
 
 add_gtest_executable(test_complex_arithmetic_device test_complex_arithmetic_device.cpp)
