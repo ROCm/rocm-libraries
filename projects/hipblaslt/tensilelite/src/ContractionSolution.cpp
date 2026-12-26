@@ -2017,9 +2017,8 @@ namespace TensileLite
                     // illegal one launches at XCC=1. hipBLASLt asks for that itself, other callers
                     // such as hipSPARSELt do not. Legal values are kept.
                     auto const* gpu     = dynamic_cast<AMDGPU const*>(hardware);
-                    const bool  illegal = wgmxcc > 1
-                                         && ((wgmxcc & (wgmxcc - 1)) != 0
-                                             || wgmxccg % static_cast<int32_t>(wgmxcc) != 0);
+                    const bool  illegal = wgmxcc == 0 || (wgmxcc & (wgmxcc - 1)) != 0
+                                         || wgmxccg % static_cast<int32_t>(wgmxcc) != 0;
                     if(illegal && param.wgmxcc() == 0 && gpu
                        && gpu->processor == AMDGPU::Processor::gfx942
                        && gpu->computeUnitCount == 228)
