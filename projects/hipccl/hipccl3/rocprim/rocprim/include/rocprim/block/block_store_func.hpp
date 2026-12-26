@@ -522,7 +522,12 @@ auto block_store_direct_blocked_cast(unsigned int flat_id,
     ROCPRIM_UNROLL
     for(unsigned int item = 0; item < vectors_per_thread; item++)
     {
-        vector_ptr[item] = *(reinterpret_cast<const V*>(items) + item);
+        // Copy through memcpy: reading the items via a V* would violate strict aliasing.
+        V value;
+        __builtin_memcpy(&value,
+                         reinterpret_cast<const unsigned char*>(items) + item * sizeof(V),
+                         sizeof(V));
+        vector_ptr[item] = value;
     }
 }
 
