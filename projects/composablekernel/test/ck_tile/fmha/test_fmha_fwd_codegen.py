@@ -5456,5 +5456,83 @@ int main() {
                 subprocess.run([str(probe_bin)], check=True)
 
 
+class TestGfx115SchedCodegen(unittest.TestCase):
+    def test_gfx115_sched_inventory_and_arch_isolation(self):
+        api_pool, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[32, 64, 128, 256, 512],
+            mask_impl="simplified",
+        )
+        sched_kernels = [k for k in kernels if k.F_pipeline.tag == "qr_gfx115_sched"]
+        # 2 dtypes (fp16/bf16) x 2 hdims (256/512) x 2 modes x 2 masks x 2 lse = 32
+        self.assertEqual(len(sched_kernels), 32)
+        self.assertEqual({k.F_hdim for k in sched_kernels}, {256, 512})
+        self.assertEqual({k.F_dtype for k in sched_kernels}, {"fp16", "bf16"})
+        self.assertEqual(
+            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 256}, {6}
+        )
+        self.assertEqual(
+            {k.F_tile.F_occupancy for k in sched_kernels if k.F_hdim == 512}, {1}
+        )
+        self.assertTrue(all(k.F_arch.name == "gfx115" for k in sched_kernels))
+
+        sample = sched_kernels[0].render()
+        self.assertIn("defined(__gfx115__)", sample)
+        self.assertIn("ck_tile::BlockFmhaPipelineQRKSVSGfx115Sched", sample)
+        self.assertIn(
+            "qr_gfx115_sched codegen occupancy must match policy tuning", sample
+        )
+
+        # Stock qr and qr_hpad fallbacks remain present alongside qr_gfx115_sched for D=256.
+        tags_d256 = {k.F_pipeline.tag for k in kernels if k.F_hdim == 256}
+        self.assertIn("qr", tags_d256)
+        self.assertIn("qr_hpad", tags_d256)
+
+        # Non-gfx115 targets (e.g., gfx1100) must not emit qr_gfx115_sched.
+        _, gfx1100_kernels = get_fwd_blobs(
+            targets=["gfx1100"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="simplified",
+        )
+        self.assertFalse(
+            any(k.F_pipeline.tag == "qr_gfx115_sched" for k in gfx1100_kernels)
+        )
+
+        # Dispatch must try QRKSVS_GFX115_SCHED before stock QRKSVS in D=256,
+        # emit QRKSVS_GFX115_SCHED in D=512, and keep the alignment/sink gate.
+        api_src = api_pool.render("fmha_fwd_v2")
+        self.assertIn("#include <cstdint>", FMHA_FWD_API_HEADER)
+        d256_start = api_src.index("if(t.hdim_q <= 256 && t.hdim_v <= 256)")
+        d256_slice = api_src[d256_start:]
+        self.assertLess(
+            d256_slice.index("QRKSVS_GFX115_SCHED"),
+            d256_slice.index("BlockFmhaPipelineEnum::QRKSVS,"),
+        )
+        d512_start = api_src.index("if(t.hdim_q <= 512 && t.hdim_v <= 512)")
+        self.assertIn("QRKSVS_GFX115_SCHED", api_src[d512_start:])
+        self.assertIn("a.sink_ptr == nullptr && a.sink_size == 0", api_src)
+        self.assertIn("(reinterpret_cast<std::uintptr_t>(a.q_ptr) & 15u) == 0", api_src)
+        self.assertIn("a.stride_q % 8 == 0 && a.stride_k % 8 == 0", api_src)
+
+    def test_gfx115_sched_generic_mask_inventory(self):
+        _, kernels = get_fwd_blobs(
+            targets=["gfx1151"],
+            kernel_filter="*_nlogits*_nskip*",
+            receipt=0,
+            optdim_list=[256, 512],
+            mask_impl="generic",
+        )
+        sched_kernels = [k for k in kernels if k.F_pipeline.tag == "qr_gfx115_sched"]
+        # 2 dtypes x 2 hdims x 2 modes x 3 masks (no/causal/generic) x 2 lse = 48
+        self.assertEqual(len(sched_kernels), 48)
+        self.assertEqual(
+            {k.F_pipeline.F_mask for k in sched_kernels}, {"no", "causal", "generic"}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
