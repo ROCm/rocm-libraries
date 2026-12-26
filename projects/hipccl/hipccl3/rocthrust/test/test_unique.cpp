@@ -20,11 +20,15 @@
 #include <thrust/iterator/counting_iterator.h>
 #include <thrust/iterator/discard_iterator.h>
 #include <thrust/iterator/retag.h>
+#include <thrust/iterator/transform_iterator.h>
 #include <thrust/unique.h>
+
+#include <cstdint>
 
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
 #include "test_utils.hpp"
+#include "test_utils_memory_check.hpp"
 
 #if _THRUST_HAS_DEVICE_SYSTEM_STD
 #  include _THRUST_STD_INCLUDE(array)
@@ -361,6 +365,99 @@ TYPED_TEST(UniqueIntegralTests, TestUniqueCount)
     ASSERT_EQ(h_count, d_count);
   }
 }
+
+#ifndef THRUST_FORCE_32_BIT_OFFSET_TYPE
+
+// Large input tests: the element count is larger than 2^32, so any narrowing of
+// the count to a 32-bit type would cause only part of the input to be processed.
+// See ROCM-36344.
+namespace
+{
+template <unsigned int Shift>
+struct shift_right_op
+{
+  THRUST_HOST_DEVICE std::uint64_t operator()(std::uint64_t i) const
+  {
+    return i >> Shift;
+  }
+};
+} // namespace
+
+TEST(UniqueLargeInputTests, TestUniqueCopyLargeInput)
+{
+#  ifdef ADDRESS_SANITIZER_BUILD
+  GTEST_SKIP() << "Skipping large size test for address sanitizer build.";
+#  endif
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  // Keys are i >> 30, so the input consists of 5 runs: 0, 1, 2, 3, 4.
+  constexpr std::size_t num_items = 4400000000ULL;
+  const thrust::host_vector<std::uint64_t> reference{0, 1, 2, 3, 4};
+
+  const auto keys_in =
+    thrust::make_transform_iterator(thrust::make_counting_iterator<std::uint64_t>(0), shift_right_op<30>{});
+  thrust::device_vector<std::uint64_t> d_output(reference.size() + 1);
+
+  const auto d_new_last = thrust::unique_copy(keys_in, keys_in + num_items, d_output.begin());
+
+  ASSERT_EQ(static_cast<std::size_t>(d_new_last - d_output.begin()), reference.size());
+  d_output.resize(reference.size());
+  ASSERT_EQ(reference, d_output);
+}
+
+TEST(UniqueLargeInputTests, TestUniqueCopyLargeOutCount)
+{
+#  ifdef ADDRESS_SANITIZER_BUILD
+  GTEST_SKIP() << "Skipping large size test for address sanitizer build.";
+#  endif
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  // Every key is unique, so the number of selected items is also larger than 2^32.
+  constexpr std::size_t num_items = 4400000000ULL;
+
+  const auto keys_in = thrust::make_counting_iterator<std::uint64_t>(0);
+  const auto result  = thrust::make_discard_iterator();
+
+  const auto new_last = thrust::unique_copy(thrust::device, keys_in, keys_in + num_items, result);
+
+  ASSERT_EQ(static_cast<std::size_t>(new_last - result), num_items);
+}
+
+TEST(UniqueLargeInputTests, TestUniqueLargeInput)
+{
+#  ifdef ADDRESS_SANITIZER_BUILD
+  GTEST_SKIP() << "Skipping large size test for address sanitizer build.";
+#  endif
+
+  SCOPED_TRACE(testing::Message() << "with device_id= " << test::set_device_from_ctest());
+
+  // Keys are i >> 29, so the input consists of 9 runs: 0, 1, ..., 8.
+  constexpr std::size_t num_items = (std::size_t{1} << 32) + 104;
+  const thrust::host_vector<std::uint8_t> reference{0, 1, 2, 3, 4, 5, 6, 7, 8};
+
+  // The input array (temporary storage is small and is covered by MemCheck's padding).
+  const std::size_t required_bytes = num_items * sizeof(std::uint8_t);
+  test_utils::MemCheck mem_check;
+  if (!mem_check.alloc_device_bytes(required_bytes))
+  {
+    GTEST_SKIP() << "Not enough free device memory for large size test (requires ~" << (required_bytes >> 20)
+                 << " MiB).";
+  }
+
+  const auto keys_in =
+    thrust::make_transform_iterator(thrust::make_counting_iterator<std::uint64_t>(0), shift_right_op<29>{});
+  thrust::device_vector<std::uint8_t> d_data(keys_in, keys_in + num_items);
+
+  const auto d_new_last = thrust::unique(d_data.begin(), d_data.end());
+
+  ASSERT_EQ(static_cast<std::size_t>(d_new_last - d_data.begin()), reference.size());
+  d_data.resize(reference.size());
+  ASSERT_EQ(reference, d_data);
+}
+
+#endif // THRUST_FORCE_32_BIT_OFFSET_TYPE
 
 #if _THRUST_HAS_DEVICE_SYSTEM_STD
 template <typename T, std::size_t N>

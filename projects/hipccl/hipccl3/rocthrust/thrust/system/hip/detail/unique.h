@@ -101,8 +101,7 @@ THRUST_HIP_RUNTIME_FUNCTION ItemsOutputIt unique(
   BinaryPred binary_pred)
 {
   using namespace thrust::system::hip_rocprim::temp_storage;
-  //  using size_type = thrust::detail::it_difference_t<ItemsInputIt>;
-  using size_type = int;
+  using size_type = thrust::detail::it_difference_t<ItemsInputIt>;
 
   size_type num_items       = static_cast<size_type>(_THRUST_STD::distance(items_first, items_last));
   size_t temp_storage_bytes = 0;
