@@ -4,6 +4,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 namespace rocRoller
 {
@@ -11,11 +12,20 @@ namespace rocRoller
     class LazySingleton
     {
     public:
-        static std::shared_ptr<Class> getInstance()
+        // Returned by reference: copying the shared_ptr bumps one process-wide
+        // refcount, which serializes concurrent kernel launches across threads.
+        // Callers hold no ownership, so creation must never replace an instance
+        // another thread may be using; the lock is only taken until it exists.
+        static std::shared_ptr<Class> const& getInstance()
         {
             if(!m_instance)
             {
-                m_instance = std::make_shared<Class>();
+                static std::mutex           initLock;
+                std::lock_guard<std::mutex> lock(initLock);
+                if(!m_instance)
+                {
+                    m_instance = std::make_shared<Class>();
+                }
             }
             return m_instance;
         }
