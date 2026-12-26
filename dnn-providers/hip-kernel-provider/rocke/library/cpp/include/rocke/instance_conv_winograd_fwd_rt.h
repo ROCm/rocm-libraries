@@ -53,6 +53,8 @@ typedef struct rocke_winograd_rt_spec
     const char* operand_dtype; /* "fp16" (K1, K2, K4) */
     int vec; /* 8 */
     int filter_rows; /* 1 (K1) */
+    bool dgrad; /* false (K1): read the [C][3][3][K] filter of a dense
+                 * stride-1 dgrad, taps flipped and channel axes swapped (WIP) */
     int block_size; /* 256 (K2, K4) */
     bool prescale; /* false (K2, K4) */
     int tiles_per_thread; /* 1 (K2) */

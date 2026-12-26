@@ -181,17 +181,22 @@ class _Kernel:
     times: dict[int, float]  # degree -> ms
 
 
-def _load(log_dirs: Sequence[str], fill_dirs: Sequence[str] = ()) -> list[_Kernel]:
+def _load(
+    log_dirs: Sequence[str], fill_dirs: Sequence[str] = (), *, arch: str
+) -> list[_Kernel]:
     """Timed curves from ``log_dirs``; ``fill_dirs`` (logs re-timing points a
-    sweep skipped) only fill degrees a matching (shape, kernel) curve lacks."""
+    sweep skipped) only fill degrees a matching (shape, kernel) curve lacks.
+    A 16-bit atomic curve is capped at ``arch``'s wgrad packed-atomic degree
+    (:func:`~kernels.common.conv_split_k.wgrad_atomic_16bit_max_split_k`), the
+    cap the resolver applies."""
 
     from kernels.common.conv_implicit_gemm_wgrad import (
-        _DEFAULT_WS_REPLICAS,
         _wg_K,
         _wg_M,
         _wg_N,
+        wgrad_ws_replicas,
     )
-    from kernels.common.conv_split_k import ATOMIC_16BIT_MAX_SPLIT_K
+    from kernels.common.conv_split_k import wgrad_atomic_16bit_max_split_k
 
     from benchmarks.common.benchmark_implicit_gemm_conv import parse_miopen_cmd
     from benchmarks.common.kernel_cache import KernelIdentity
@@ -216,13 +221,15 @@ def _load(log_dirs: Sequence[str], fill_dirs: Sequence[str] = ()) -> list[_Kerne
                     gm = max(1, i.group_merge)
                     red = None
                     if i.split_k > 1 and i.two_stage:
-                        copies = i.ws_replicas or _DEFAULT_WS_REPLICAS
+                        copies = wgrad_ws_replicas(i.ws_replicas)
                         red = SplitKReduction(
                             "workspace", "fp32", workspace=True, workspace_copies=copies
                         )
                     elif i.split_k > 1 and i.dtype_d in ("bf16", "fp16"):
                         red = SplitKReduction(
-                            "atomic", i.dtype_d, max_split_k=ATOMIC_16BIT_MAX_SPLIT_K
+                            "atomic",
+                            i.dtype_d,
+                            max_split_k=wgrad_atomic_16bit_max_split_k(arch),
                         )
                     elif i.split_k > 1:
                         red = SplitKReduction("atomic", "fp32")
@@ -625,7 +632,7 @@ def cmd_fit(args: argparse.Namespace) -> int:
     from kernels.conv.split_k_planner import predict_split_k_cost, split_k_cost_model
     from rocke.helpers.split_k import ARCH_NUM_CUS
 
-    kernels = _load(args.logs, args.fill_logs)
+    kernels = _load(args.logs, args.fill_logs, arch=args.arch.split(":", 1)[0])
     if not kernels:
         print("no complete sweep logs found", file=sys.stderr)
         return 1
@@ -803,7 +810,7 @@ def cmd_margin(args: argparse.Namespace) -> int:
         return 1
     exact = replace(cost, ladder_margin=0.0)
     rows, untimed = [], 0
-    for k in _load(args.logs):
+    for k in _load(args.logs, arch=args.arch.split(":", 1)[0]):
         if k.reduction is None:
             continue
         try:

@@ -84,6 +84,7 @@ from kernels.common.attention_bwd_dq import (
     validate_attn_bwd_dq_spec,
 )
 from kernels.common.attention_dense_spec import DENSE_MAX_SCALE
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 __all__ = [
     "ATTN_BWD_DECLARATION_VERSION",
@@ -418,7 +419,7 @@ ANY_BUCKET = "*"
 MIRROR_PAIRING_BUILT = True
 
 I32_MAX = 2**31 - 1
-_GRID_YZ_MAX = 65535
+_GRID_YZ_MAX = HIP_GRID_YZ_MAX
 _WS_ALIGN = 256
 _TENSORS = ("q", "k", "v", "o", "do", "dq", "dk", "dv")
 _Q_SIDE = ("q", "o", "do", "dq")

@@ -1,0 +1,25 @@
+# depthwise direct instances the catalog does not ship: artifacts/gfx950_conv_wgrad_aot_fx_fp16.kdp.json, in pack order
+# (make_conv_wgrad_supplementary_kdp.py; see its docstring for the command).
+wgrad-direct_wgrad_dw-fp16-2d-f5x5-p2x2-s2x2-d1x1-c1k1-lane_ch=2-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=16-target_blocks=1024-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f5x5-p2x2-s1x1-d1x1-c1k1-prefetch=1-q_tiles=8-rows_per_chunk=14-target_blocks=2048-unfold_n=3-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=1024-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=16-target_blocks=1024-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=16-target_blocks=4096-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=512-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=28-target_blocks=2048-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=16-target_blocks=2048-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=14-target_blocks=1024-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=1-q_tiles=4-rows_per_chunk=7-target_blocks=1024-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=1-q_tiles=8-rows_per_chunk=56-target_blocks=4096-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lanes_c=8-lanes_w=8-prefetch=2-rows_per_seg=32-target_blocks=1024-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=4096-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=1-q_tiles=8-rows_per_chunk=56-target_blocks=2048-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lanes_c=8-lanes_w=16-prefetch=2-rows_per_seg=8-target_blocks=4096-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=16-target_blocks=1024-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lanes_c=8-lanes_w=8-prefetch=2-rows_per_seg=8-target_blocks=1024-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lanes_c=8-lanes_w=8-prefetch=2-rows_per_seg=8-target_blocks=4096-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f7x7-p3x3-s1x1-d1x1-c1k1-prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=2048-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-lanes_c=8-lanes_w=8-prefetch=2-rows_per_seg=8-target_blocks=2048-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=2-q_tiles=8-rows_per_chunk=14-target_blocks=4096-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f7x7-p3x3-s1x1-d1x1-c1k1-prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=512-unfold_n=1-wave64-gfx950-llvm24
+wgrad-direct_wgrad_dw_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-prefetch=1-q_tiles=8-rows_per_chunk=32-target_blocks=1024-unfold_n=1-wave64-gfx950-llvm24

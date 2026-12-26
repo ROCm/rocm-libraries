@@ -1136,6 +1136,7 @@ static void op_tile_buffer_rsrc(rocke_lower_t* L, const rocke_op_t* op)
         nb_text = rocke_arena_printf(&L->arena, "i32 %s", rocke_ll_operand(L, num_bytes));
     }
     word3 = L->backend->buffer_rsrc_word3;
+    rocke_ll_rsrc_name_add(L, ll_res(op));
     rocke_ll_emitf(L,
                    "  %s = call ptr addrspace(8) @%s("
                    "ptr addrspace(1) %s, i16 0, %s, i32 %d)",

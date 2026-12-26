@@ -9,14 +9,20 @@
  * needs the rocke_library_engine extension, which CI does not build. So the
  * refusals of rocke_dgrad_pp_mfma_is_valid_spec are pinned here to the texts of
  * Python's dgrad_pp_mfma_reason: the wave64 gate and the ds_read_b64_tr_b16 capability gate, the dtype, the
- * extents, groups, stride, dilation on either axis, the square odd filter of
+ * extents, groups (a grouped problem takes block_k 64 only), stride,
+ * dilation on either axis, the square odd filter of
  * at least 3x3, the "same" padding on both axes, the channel granules, the
  * block_k set, the LDS budget and the i32 limits of the buffer descriptors
  * and the byte-count kernargs.
+ *
+ * It also pins the shared gates of the gfx950 small-C MFMA dgrad's validator
+ * (rocke_dgrad_smallc_mfma_is_valid_spec, library/tests/test_dgrad_smallc_mfma.py):
+ * every extent at least 1 and the LDS-DMA MFMA arch gate.
  */
 #include <stdio.h>
 #include <string.h>
 
+#include "rocke/instance_conv_dgrad_smallc_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 
 #define ERR_CAP 1024
@@ -86,6 +92,12 @@ static void test_accepted(void)
     s.problem.KH = s.problem.KW = 5;
     s.problem.PAD = 2;
     expect_ok("5x5 block_k 128", &s);
+    s = base_spec();
+    s.problem.groups = 4;
+    s.problem.cpg = 56;
+    s.problem.kpg = 56;
+    s.block_k = 64;
+    expect_ok("grouped block_k 64", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -104,105 +116,17 @@ static void test_arch_and_dtype_refusals(void)
     expect_refused("fp32", &s, "gfx950", "fp16/bf16 only");
 }
 
-static void test_problem_refusals(void)
+static void test_problem_reaches_the_pp_gate(void)
 {
-    const char* square = "square odd filters >= 3 only";
-    struct
-    {
-        const char* what;
-        void (*edit)(rocke_direct_conv_problem_t*);
-        const char* expected;
-    } cases[] = {
-        {"N 0", [](rocke_direct_conv_problem_t* p) { p->N = 0; }, "N must be >= 1 (got 0)"},
-        {"cpg 0", [](rocke_direct_conv_problem_t* p) { p->cpg = 0; }, "cpg must be >= 1 (got 0)"},
-        {"kpg 0", [](rocke_direct_conv_problem_t* p) { p->kpg = 0; }, "kpg must be >= 1 (got 0)"},
-        {"groups 2", [](rocke_direct_conv_problem_t* p) { p->groups = 2; }, "groups must be 1"},
-        {"stride 2", [](rocke_direct_conv_problem_t* p) { p->stride = 2; }, "stride must be 1"},
-        {"dil_h 2", [](rocke_direct_conv_problem_t* p) { p->dil_h = 2; }, "dilation must be 1"},
-        {"dil_w 2", [](rocke_direct_conv_problem_t* p) { p->dil_w = 2; }, "dilation must be 1"},
-        {"4x4",
-         [](rocke_direct_conv_problem_t* p) {
-             p->KH = p->KW = 4;
-             p->PAD = 1;
-         },
-         square},
-        {"3x5", [](rocke_direct_conv_problem_t* p) { p->KW = 5; }, square},
-        {"1x1",
-         [](rocke_direct_conv_problem_t* p) {
-             p->KH = p->KW = 1;
-             p->PAD = 0;
-         },
-         square},
-        {"PAD 0",
-         [](rocke_direct_conv_problem_t* p) { p->PAD = 0; },
-         "'same' padding only: PAD must be 1 (got 0)"},
-        {"pad_w 0",
-         [](rocke_direct_conv_problem_t* p) { p->pad_w = 0; },
-         "one padding for both axes (got PAD=1x0)"},
-        {"pad_w -3",
-         [](rocke_direct_conv_problem_t* p) { p->pad_w = -3; },
-         "pad_w must be -1 (PAD) or a column padding of at least 0 (got -3)"},
-        {"cpg 12",
-         [](rocke_direct_conv_problem_t* p) { p->cpg = 12; },
-         "C 12 must be a multiple of 8 (16-byte granules)"},
-        {"kpg 10",
-         [](rocke_direct_conv_problem_t* p) { p->kpg = 10; },
-         "K 10 must be a multiple of 4 (8-byte output writes)"},
-        {"7x7",
-         [](rocke_direct_conv_problem_t* p) {
-             p->KH = p->KW = 7;
-             p->PAD = 3;
-         },
-         "LDS 167936 B > 163840"},
-        {"input image",
-         [](rocke_direct_conv_problem_t* p) {
-             p->H = 1024;
-             p->W = 2048;
-             p->cpg = 768;
-             p->kpg = 768;
-         },
-         "input image exceeds 2147483647 B, the i32 buffer range"},
-        {"output image",
-         [](rocke_direct_conv_problem_t* p) {
-             p->H = 16;
-             p->W = 16;
-             p->cpg = 8;
-             p->kpg = 1 << 27;
-         },
-         "output image exceeds 2147483647 B, the i32 buffer range"},
-        {"filter",
-         [](rocke_direct_conv_problem_t* p) {
-             p->H = 1;
-             p->W = 1;
-             p->cpg = 1 << 14;
-             p->kpg = 1 << 14;
-         },
-         "filter exceeds 2147483647 B, the i32 buffer range"},
-        {"input",
-         [](rocke_direct_conv_problem_t* p) {
-             p->N = 32;
-             p->H = 256;
-             p->W = 256;
-             p->cpg = 1024;
-             p->kpg = 1024;
-         },
-         "input exceeds 2147483647 B, the i32 byte-count kernarg"},
-        {"output",
-         [](rocke_direct_conv_problem_t* p) {
-             p->N = 32;
-             p->H = 256;
-             p->W = 256;
-             p->cpg = 8;
-             p->kpg = 1024;
-         },
-         "output exceeds 2147483647 B, the i32 byte-count kernarg"},
-    };
-    for(const auto& c : cases)
-    {
-        rocke_dgrad_pp_mfma_spec_t s = base_spec();
-        c.edit(&s.problem);
-        expect_refused(c.what, &s, "gfx950", c.expected);
-    }
+    /* The shared problem refusals live in conv_direct_pp_mfma_host.cpp; here
+     * only that this family's validator reaches them. */
+    rocke_dgrad_pp_mfma_spec_t s = base_spec();
+    /* A grouped problem takes the grouped family: block_k 64 only. */
+    s.problem.groups = 2;
+    expect_refused("groups 2", &s, "gfx950", "grouped: block_k must be 64 (128-byte weight rows)");
+    s = base_spec();
+    s.problem.cpg = 12;
+    expect_refused("cpg 12", &s, "gfx950", "C 12 must be a multiple of 8 (16-byte granules)");
 }
 
 static void test_knob_refusals(void)
@@ -220,12 +144,75 @@ static void test_knob_refusals(void)
     expect_refused("5x5 block_k 256", &s, "gfx950", "LDS 167936 B > 163840");
 }
 
+/* The small-C dgrad of the Python test's _problem(): fp16, N 2, 32 x 40, C 4,
+ * K 128, 3x3, PAD 1. */
+static rocke_dgrad_smallc_mfma_spec_t smallc_spec(void)
+{
+    rocke_dgrad_smallc_mfma_spec_t s = rocke_dgrad_smallc_mfma_spec_default();
+    s.problem.N = 2;
+    s.problem.H = 32;
+    s.problem.W = 40;
+    s.problem.groups = 1;
+    s.problem.cpg = 4;
+    s.problem.kpg = 128;
+    s.problem.KH = 3;
+    s.problem.KW = 3;
+    s.problem.PAD = 1;
+    s.problem.dtype = "fp16";
+    return s;
+}
+
+static void expect_smallc_refused(const char* what,
+                                  const rocke_dgrad_smallc_mfma_spec_t* s,
+                                  const char* arch,
+                                  const char* expected)
+{
+    char reason[ERR_CAP];
+    reason[0] = '\0';
+    CHECK(!rocke_dgrad_smallc_mfma_is_valid_spec(s, arch, reason, sizeof reason),
+          "%s accepted",
+          what);
+    CHECK(strcmp(reason, expected) == 0, "%s reason: got '%s', want '%s'", what, reason, expected);
+}
+
+static void test_smallc_shared_gates(void)
+{
+    const char* wave64 = "dgrad_smallc_mfma is a wave64 MFMA kernel";
+    char reason[ERR_CAP];
+    rocke_dgrad_smallc_mfma_spec_t s = smallc_spec();
+    CHECK(rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx950", reason, sizeof reason),
+          "small-C base refused: %s",
+          reason);
+    s.problem.dtype = "bf16";
+    CHECK(rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx950", reason, sizeof reason),
+          "small-C bf16 base refused: %s",
+          reason);
+    s = smallc_spec();
+    s.problem.N = 0;
+    expect_smallc_refused("small-C N 0", &s, "gfx950", "N must be >= 1 (got 0)");
+    s = smallc_spec();
+    s.problem.H = 0;
+    expect_smallc_refused("small-C H 0", &s, "gfx950", "H must be >= 1 (got 0)");
+    s = smallc_spec();
+    s.problem.W = -3;
+    expect_smallc_refused("small-C W -3", &s, "gfx950", "W must be >= 1 (got -3)");
+    s = smallc_spec();
+    expect_smallc_refused("small-C gfx1250", &s, "gfx1250", wave64);
+    s.wave_size = 32;
+    expect_smallc_refused("small-C wave_size 32", &s, "gfx950", wave64);
+    s = smallc_spec();
+    CHECK(!rocke_dgrad_smallc_mfma_is_valid_spec(&s, "gfx942", reason, sizeof reason),
+          "small-C gfx942 accepted");
+    CHECK(strstr(reason, "gfx942") != NULL, "small-C gfx942 reason lacks the arch: '%s'", reason);
+}
+
 int main(void)
 {
     test_accepted();
     test_arch_and_dtype_refusals();
-    test_problem_refusals();
+    test_problem_reaches_the_pp_gate();
     test_knob_refusals();
+    test_smallc_shared_gates();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

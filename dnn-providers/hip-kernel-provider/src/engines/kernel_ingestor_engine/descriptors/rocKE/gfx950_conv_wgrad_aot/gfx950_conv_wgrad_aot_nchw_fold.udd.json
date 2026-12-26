@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "d1e53bda-f633-5f4e-b267-a612f06dd7f9",
+  "name": "Gfx950ConvWgradAot native NCHW fold dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_wgrad_aot.nchw_fold_dispatch"
+}

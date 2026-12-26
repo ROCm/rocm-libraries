@@ -1,0 +1,21 @@
+# gfx942 native-NCHW dgrad labels of the harness test: one shipped-grid label per
+# algorithm / risky-knob combination, fp16 only (bf16 is mirrored).
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p4x4-s1x1-d4x4-c0k0-atom=16x16x16-ck=16-lds_pad=8-stage_group=4-tile_i=16-tile_j=32-w_kcyx=true-waves_m=2-waves_n=2-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x16-lds_pad=8-stage_group=4-tile_i=2-tile_j=16-w_kcyx=true-w_tail=true-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p0x0-s2x2-d1x1-c0k0-atom=32x32x8-lds_pad=8-stage_group=2-tile_c=32-tile_i=4-waves_m=1-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p2x2-s1x1-d2x2-c0k0-atom=16x16x16-ck=16-lds_pad=8-stage_group=4-tile_i=16-tile_j=32-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x16-ck=16-grouped=true-lds_pad=8-stage_group=2-tile_c=128-w_kcyx=true-waves_m=2-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-lds_pad=0-stage_group=2-tile_c=32-tile_i=2-tile_j=64-waves_m=1-waves_n=1-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-lds_pad=0-stage_group=2-tile_c=32-tile_i=3-tile_j=64-w_kcyx=false-waves_m=1-waves_n=1-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x16-c_tail=true-ck=16-grouped=true-lds_pad=8-stage_group=4-tile_c=16-w_tail=true-waves_m=1-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x16-lds_pad=8-stage_group=2-w_kcyx=true-waves_n=2-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p2x2-s1x1-d2x2-c0k0-atom=16x16x16-ck=16-lds_pad=8-stage_group=4-tile_c=128-tile_i=8-w_kcyx=true-w_tail=true-waves_m=2-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f1x11-p0x5-s1x1-d1x1-c0k0-atom=16x16x16-ck=16-lds_pad=8-pin_prefetch=true-tile_i=1-tile_j=128-w_kcyx=true-waves_n=1-waves_per_eu=0-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-atom=32x32x8-lds_pad=8-pin_prefetch=true-tile_i=1-tile_j=64-tile_k=32-waves_m=1-waves_n=1-waves_per_eu=0-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-atom=32x32x8-lds_pad=8-pin_prefetch=true-split_c=4-tile_i=1-tile_j=128-waves_n=1-waves_per_eu=0-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x16-chiplet_swizzle=true-ck=16-commit_skew=1-lds_pad=0-load_spread=8-stage_group=2-tile_i=8-tile_j=32-tile_k=32-w_kcyx=true-w_tail=true-waves_m=1-waves_n=4-waves_per_eu=0-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p0x0-s1x1-d1x1-c0k0-atom=32x32x8-chiplet_chunk=32-chiplet_swizzle=true-ck=8-commit_skew=1-lds_pad=0-lds_wpad=1-load_spread=4-num_cus=304-persist=4-pin_prefetch=true-stage_group=4-tile_i=4-tile_j=160-tile_k=32-w_tail=true-waves_m=1-waves_n=4-waves_per_eu=1-whole_halo=true-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x16-c_tail=true-ck=16-grouped=true-lds_pad=8-load_spread=8-stage_group=8-tile_i=8-tile_j=64-tile_k=64-waves_m=1-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x16-ck=16-grouped=true-lds_pad=8-split_c=4-stage_group=2-tile_i=8-tile_j=16-tile_k=32-w_kcyx=true-waves_m=1-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x16-ck=16-grouped=true-lds_pad=8-split_c=4-stage_group=1-tile_i=4-tile_j=16-tile_k=32-w_kcyx=true-w_tail=true-waves_m=1-waves_n=4-wave64-gfx942-llvm24
+dgrad-direct_nchw_dw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=8-rows=2-tile_h=16-tile_w=16-vec=4-wave64-gfx942-llvm24

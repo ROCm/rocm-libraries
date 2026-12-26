@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "959885b0-da9e-5d75-bd20-4ab192ba208c",
+  "name": "Gfx950ConvFwdAot label rr dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch"
+}

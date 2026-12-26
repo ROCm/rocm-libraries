@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "62918e3d-ebc3-5249-b139-b7da998d2baa",
+  "name": "Gfx950ConvWgradAot native NCHW stem two-stage dispatch",
+  "dispatch_symbol": "hipkernel.gfx950_conv_wgrad_aot.nchw_stem_ts_dispatch"
+}

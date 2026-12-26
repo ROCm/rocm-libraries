@@ -96,6 +96,20 @@ TEST(TestGfx950ConvFwdGeometry, RefusesNonpositiveExtentAndEmptyOutput)
     EXPECT_FALSE(deriveGeometry(problem));
 }
 
+// outputExtent lives in conv_aot (shared with the gfx1250 port's wellFormed).
+TEST(TestGfx950ConvFwdGeometry, OutputExtentFollowsTheAdapterAxisRule)
+{
+    constexpr int64_t MAX_INDEX = std::numeric_limits<int32_t>::max();
+    EXPECT_EQ(outputExtent(14, 3, 1, 1, 1), 14);
+    EXPECT_EQ(outputExtent(14, 3, 2, 0, 2), 5);
+    EXPECT_FALSE(outputExtent(2, 5, 1, 0, 1)); // Filter wider than the padded input.
+    EXPECT_FALSE(outputExtent(14, 3, 1, -1, 1));
+    EXPECT_FALSE(outputExtent(14, 3, 0, 0, 1));
+    EXPECT_FALSE(outputExtent(14, 3, 1, 0, 0));
+    EXPECT_FALSE(outputExtent(MAX_INDEX, 3, 1, 1, 1)); // Padded extent past i32.
+    EXPECT_FALSE(outputExtent(14, MAX_INDEX, 1, 0, 2)); // Effective filter past i32.
+}
+
 TEST(TestGfx950ConvFwdGeometry, RefusesSignedByteCountOverflowForEveryOperand)
 {
     EXPECT_EQ(tensorByteSize({1, 1, 1, 1073741823}), 2147483646);
@@ -412,6 +426,80 @@ TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsMatchRockesConvArgs)
     EXPECT_EQ(IMPLICIT_GEMM_KERNARG_NAMES[38], "p_num_pid_n");
 }
 
+TEST(TestGfx950ConvFwdGeometry, ImplicitGemmLaunchProblemFoldsThePatchEmbeddingsWidth)
+{
+    // width_fold / fold_width in rocke/library/kernels/common/conv_implicit_gemm_dgrad.py:
+    // f = gcd(X, sW, Wi, pW), the width folded into the channels.
+    const auto folded
+        = implicitGemmLaunchProblem(Problem{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1});
+    EXPECT_EQ(folded.wi, 4);
+    EXPECT_EQ(folded.c, 48);
+    EXPECT_EQ(folded.x, 1);
+    EXPECT_EQ(folded.strideW, 1);
+    EXPECT_EQ(folded.padW, 0);
+    EXPECT_EQ(folded.y, 16);
+    EXPECT_EQ(folded.strideH, 16);
+    EXPECT_EQ(folded.k, 128);
+
+    // Nothing folds when the width, filter, stride and padding share no factor, or on a
+    // grouped or W-dilated problem.
+    for(const auto& problem : {Problem{2, 3, 64, 224, 224, 7, 7, 2, 2, 3, 3, 1, 1},
+                               Problem{2, 16, 32, 31, 29, 3, 3, 1, 1, 1, 1, 1, 1},
+                               Problem{2, 8, 8, 16, 16, 4, 4, 4, 4, 0, 0, 1, 1, 8},
+                               Problem{2, 8, 8, 16, 16, 4, 4, 4, 4, 0, 0, 1, 2}})
+    {
+        const auto same = implicitGemmLaunchProblem(problem);
+        EXPECT_EQ(same.wi, problem.wi);
+        EXPECT_EQ(same.c, problem.c);
+        EXPECT_EQ(same.x, problem.x);
+        EXPECT_EQ(same.strideW, problem.strideW);
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsOfAPatchEmbeddingAreTheFoldedProblems)
+{
+    // Expected values are ConvArgs.from_problem(fold_width(ConvProblem(N=2, Hi=64, Wi=64,
+    // C=3, K=128, Y=16, X=16, sH=16, sW=16, pH=0, pW=0)), tile_m=64, tile_n=16)
+    // .to_launch_values() in rocke/library/kernels/common/conv_args.py.
+    const Problem problem{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1};
+    const auto geometry = deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const auto launch = launchGeometry(problem, *geometry, 64, 16, 2, 2, 64);
+    ASSERT_TRUE(launch);
+    const auto kernargs = implicitGemmKernargs(problem, *geometry, *launch);
+    ASSERT_TRUE(kernargs);
+    const ImplicitGemmKernargs expected{2,     64,  4,  48,  128, 16,         1,    16,  1,   0,
+                                        0,     1,   1,  1,   4,   4,          48,   128, 768, 32,
+                                        12288, 192, 48, 768, 48,  48,         2048, 512, 128, 1,
+                                        2,     1,   2,  1,   0,   1431655766, 6,    1,   8};
+    for(size_t i = 0; i < expected.size(); ++i)
+    {
+        SCOPED_TRACE(IMPLICIT_GEMM_KERNARG_NAMES[i]);
+        EXPECT_EQ((*kernargs)[i], expected[i]);
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, AotInstanceLaunchServesAPatchEmbeddingByItsFoldedChannelRun)
+{
+    const auto launches = [](const Problem& problem, int64_t vector) {
+        const auto geometry = deriveGeometry(problem);
+        return geometry
+               && aotInstanceLaunch(
+                      problem, *geometry, {64, 32, 2, 1, vector, vector, 8, false, 0, 0, true})
+                      .has_value();
+    };
+    // 16 x 3 = 48 channels per filter row load 8-wide, 4 x 3 = 12 load 4-wide, not 8.
+    const Problem patch16{2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1};
+    const Problem patch4{2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1};
+    EXPECT_TRUE(launches(patch16, 8));
+    EXPECT_TRUE(launches(patch4, 4));
+    EXPECT_FALSE(launches(patch4, 8));
+    // A 3x3 filter at stride 1 does not fold: 3 channels admit scalar loads only.
+    const Problem conv3{2, 3, 32, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(launches(conv3, 8));
+    EXPECT_TRUE(launches(conv3, 1));
+}
+
 TEST(TestGfx950ConvFwdGeometry, ImplicitGemmKernargsRefuseA24BitReductionOverflow)
 {
     // Y * X * C / groups must stay below 2^23 for the kernel's 24-bit address products.
@@ -500,6 +588,47 @@ TEST(TestGfx950ConvFwdGeometry, AotInstanceLaunchRefusesWhatTheBinaryCannotCompu
         aotInstanceLaunch(tall, *tallGeometry, {16, 16, 1, 1, 8, 8, 8, false, 0, 0, true}));
     EXPECT_TRUE(
         aotInstanceLaunch(tall, *tallGeometry, {256, 16, 4, 1, 8, 8, 8, false, 0, 0, true}));
+}
+
+// A patch kernel runs the width-folded problem, so its widths and async chunks are judged
+// on the folded C (identity_supports_problem's patch extents and async runs): a 4x4
+// stride-4 stem on C = 3 folds to C = 12, which 4-element chunks divide and 8-element
+// ones would read across filter rows of.
+TEST(TestGfx950ConvFwdGeometry, PatchInstanceLaunchJudgesTheFoldedProblem)
+{
+    const Problem stem{2, 3, 64, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1};
+    const auto geometry = deriveGeometry(stem);
+    ASSERT_TRUE(geometry);
+    AotInstance base{64, 64, 2, 2, 4, 4, 4, false, 0, 0, false};
+    base.patch = true;
+    const auto launched = patchInstanceLaunch(stem, *geometry, base);
+    ASSERT_TRUE(launched);
+    EXPECT_EQ(launched->first.c, 12);
+    EXPECT_EQ(launched->first.wi, 8);
+    EXPECT_EQ(launched->first.x, 1);
+    const auto launches = [&](const AotInstance& instance) {
+        return patchInstanceLaunch(stem, *geometry, instance).has_value();
+    };
+    auto changed = base;
+    changed.vectorA = 8;
+    EXPECT_FALSE(launches(changed)); // 8 does not divide the folded C = 12.
+    changed = base;
+    changed.asyncDma = true;
+    changed.asyncChunkA = changed.asyncChunkB = 4;
+    EXPECT_TRUE(launches(changed));
+    changed.asyncChunkA = 8;
+    EXPECT_FALSE(launches(changed)); // An A chunk would straddle a filter row.
+    changed.asyncChunkA = 4;
+    changed.asyncChunkB = 8;
+    EXPECT_FALSE(launches(changed)); // So would a B chunk.
+    changed.asyncChunkA = changed.asyncChunkB = 0;
+    EXPECT_FALSE(launches(changed)); // An async binary must record its chunks.
+    // Not a patch embedding once padded: nothing to fold onto a one-column filter.
+    auto padded = stem;
+    padded.padH = padded.padW = 1;
+    const auto paddedGeometry = deriveGeometry(padded);
+    ASSERT_TRUE(paddedGeometry);
+    EXPECT_FALSE(patchInstanceLaunch(padded, *paddedGeometry, base));
 }
 
 TEST(TestGfx950ConvFwdGeometry, DirectStdGridTilesOutputColumnsChannelsAndImages)
@@ -829,7 +958,7 @@ TEST(TestGfx950ConvFwdGeometry, WindowedDirectRefusesSentinelAddressingOverflow)
 }
 
 /// One (instance, problem) case of the AOT direct variants and what
-/// gfx950_conv_fwd_aot_serves, Gfx950ConvFwdAotSpec.grid() and .block() in
+/// conv_fwd_aot_serves, Gfx950ConvFwdAotSpec.grid() and .block() in
 /// convolution_forward.py give for it: whether the instance serves the problem, and then
 /// its grid and block. test_make_conv_aot_config.py recomputes every row from the adapter,
 /// which test_convolution_forward_aot_packaging.py holds to rocKE's own plan_for.
@@ -1260,6 +1389,107 @@ TEST(TestGfx950ConvFwdGeometry, DefaultDirectArmFollowsTheGroupCount)
     EXPECT_TRUE(isDefaultDirectArm(64, DirectVariant::STD, 4, 1));
     EXPECT_FALSE(isDefaultDirectArm(64, DirectVariant::STD, 16, 1));
     EXPECT_FALSE(isDefaultDirectArm(64, DirectVariant::SPATIAL, 0, 1));
+}
+
+TEST(TestGfx950ConvFwdGeometry, AnImplicitLabelIsParsedIntoItsTileAndWholeTokenTags)
+{
+    namespace conv_aot = hip_kernel_provider::kernel_ingestor_engine::conv_aot;
+    const std::string prefix = "fwd-implicit_gemm-";
+    const auto split = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-"
+        "wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->tileM, 128);
+    EXPECT_EQ(split->tileN, 64);
+    EXPECT_EQ(split->tileK, 32);
+    EXPECT_TRUE(split->twoStage);
+    EXPECT_FALSE(split->patch);
+    const auto patch = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-chip-pgr-"
+        "patch-wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(patch);
+    EXPECT_TRUE(patch->patch);
+    EXPECT_FALSE(patch->twoStage);
+    // Another direction's prefix, too few tokens, a malformed tile, a repeated tag.
+    for(const std::string text :
+        {"dgrad-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-"
+         "gfx950-llvm24",
+         "fwd-implicit_gemm-test-2stage-label",
+         "fwd-implicit_gemm-bf16-2d-t128x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x0-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-patch-patch-"
+         "wave64-gfx950-llvm24"})
+    {
+        EXPECT_FALSE(conv_aot::parseImplicitLabel(text, prefix)) << text;
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreeThatLeavesATrailingSliceEmpty)
+{
+    // K_gemm = 3 * 3 * 64 = 576: nine tile_k (64) steps, so a tenth slice would be empty.
+    const Problem problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
+    const auto geometry = deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const AotInstance instance{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    const auto base = aotInstanceLaunch(problem, *geometry, instance);
+    ASSERT_TRUE(base);
+    const auto nine = splitKLaunch(problem, *geometry, 64, 9, *base);
+    ASSERT_TRUE(nine);
+    EXPECT_EQ(nine->ks, 64);
+    EXPECT_EQ(nine->stage1.gridZ, 9U);
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 64, 10, *base));
+    // A wider tile_k takes fewer steps: 576 / 128 -> five.
+    EXPECT_TRUE(splitKLaunch(problem, *geometry, 128, 5, *base));
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 128, 6, *base));
+
+    // K_gemm = 1 * 5 * 64 = 320: five tile_k (64) steps, yet degree 4 rounds ks up to 128,
+    // so its slices start at 0, 128, 256 and 384 -- the last one past K_gemm.
+    const Problem row{1, 64, 64, 32, 32, 1, 5, 1, 1, 0, 0, 1, 1};
+    const auto rowGeometry = deriveGeometry(row);
+    ASSERT_TRUE(rowGeometry);
+    const auto rowBase = aotInstanceLaunch(row, *rowGeometry, instance);
+    ASSERT_TRUE(rowBase);
+    EXPECT_FALSE(splitKLaunch(row, *rowGeometry, 64, 4, *rowBase));
+    // Degree 3 (ks 128: 0, 128, 256) and 5 (ks 64) leave no slice empty.
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 3, *rowBase));
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 5, *rowBase));
+}
+
+TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
+{
+    // The K slices of a split-K Stage 1 tile the same output: its padding is the base
+    // launch's, and only the device fill gains from the slices.
+    AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    auto split = base;
+    split.tileK = 64;
+    split.splitK = 3;
+    // 2048 output tiles fill the device without the split: the scores are equal.
+    const Problem large{8, 64, 256, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1};
+    // 4 output tiles: the split fills the device better, so it scores higher.
+    const Problem small{1, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1};
+    for(const auto& problem : {large, small})
+    {
+        const auto geometry = deriveGeometry(problem);
+        ASSERT_TRUE(geometry);
+        const auto launch = aotInstanceLaunch(problem, *geometry, base);
+        ASSERT_TRUE(launch);
+        const auto stages = splitKLaunch(problem, *geometry, 64, 3, *launch);
+        ASSERT_TRUE(stages);
+        const auto plain = aotInstanceScore(problem, *geometry, base, *launch);
+        const auto sliced = aotInstanceScore(problem, *geometry, split, stages->stage1);
+        if(problem.n == large.n)
+        {
+            EXPECT_DOUBLE_EQ(sliced, plain);
+        }
+        else
+        {
+            EXPECT_GT(sliced, plain);
+        }
+    }
 }
 
 } // namespace

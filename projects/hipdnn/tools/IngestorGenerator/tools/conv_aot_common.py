@@ -16,6 +16,8 @@ from __future__ import annotations
 import collections
 import dataclasses
 import json
+import multiprocessing
+import os
 import re
 import sys
 import uuid
@@ -37,6 +39,29 @@ INSTANCE_UUID_NAMESPACE = uuid.UUID("6b0d3b8e-6a58-5d0f-9f43-3c6f5f2a9c11")
 
 #: A UUID as ``str(uuid.UUID)`` spells it: the form of every generated kernel id.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def default_jobs() -> int:
+    """The enumerators' default worker count: every CPU, but no more than the 61 workers
+    Windows' ``ProcessPoolExecutor`` accepts."""
+    cpus = os.cpu_count() or 1
+    return min(cpus, 61) if sys.platform == "win32" else cpus
+
+
+def map_identities(convert, identities: list, jobs: int = 1, min_parallel: int = 200):
+    """``[convert(identity) for identity in identities]``, in order, over
+    ``jobs`` forked worker processes; serially for ``jobs <= 1``, fewer than
+    ``min_parallel`` identities, or where ``fork`` is not available. The
+    config generators' one copy of their ``instance_specs`` fan-out."""
+    if (
+        jobs <= 1
+        or len(identities) < min_parallel
+        or "fork" not in multiprocessing.get_all_start_methods()
+    ):
+        return [convert(identity) for identity in identities]
+    chunk = max(1, len(identities) // (jobs * 8))
+    with multiprocessing.get_context("fork").Pool(jobs) as pool:
+        return pool.map(convert, identities, chunksize=chunk)
 
 
 def bind_rocke(rocke_root: Path) -> None:
@@ -65,6 +90,37 @@ def read_rocke_catalog(direction: str, arch: str = ARCH) -> list:
 
     path = _INSTANCE_DIR / _INSTANCE_LISTS[(arch, direction)]
     return [i.to_dict() for i in load_instance_list(path).identities]
+
+
+def check_flavor(identities: list) -> int:
+    """0 when this process lowers the LLVM flavor the catalog's identities are named
+    for; otherwise an error naming ``ROCKE_LLVM_FLAVOR``, as
+    ``benchmark_grouped_conv._check_flavor`` does.
+
+    A tool's ``sweep_hashes`` lowers with this process's flavor
+    (``kernel_sweep.enumerate_jobs`` asks ``current_llvm_flavor()``); on a mismatch
+    every catalog entry comes back "not a sweep identity" instead of naming the real
+    cause.
+    """
+    from kernels.conv.kernel_identity import current_llvm_flavor
+
+    wanted = sorted({i["llvm_flavor"] for i in identities})
+    have = current_llvm_flavor()
+    if len(wanted) > 1:
+        print(
+            f"the catalog mixes LLVM flavors {'/'.join(wanted)}; one catalog is one "
+            "flavor's: split it",
+            file=sys.stderr,
+        )
+        return 1
+    if wanted and have not in wanted:
+        print(
+            f"the catalog's instances are named for LLVM flavor {'/'.join(wanted)}, "
+            f"this process lowers {have}: rerun with ROCKE_LLVM_FLAVOR={wanted[0]}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def read_excludes(path: Path) -> dict:
@@ -103,6 +159,23 @@ def apply_excludes(
         else:
             print(f"excluded {identity_label(identity)}: {reason}", file=sys.stderr)
     return kept
+
+
+def two_stage_twin(identity: dict) -> dict:
+    """The fp32-workspace twin of a single-stage split-K implicit-GEMM wgrad identity:
+    the same tile, pipeline, group_merge, prefetch flags and split_k with ``two_stage``
+    on (Stage 1 accumulates fp32 partial sums into a workspace, Stage 2 reduces them),
+    the plain fp32 epilogue and the default workspace replica count the two-stage
+    instances carry. Its partial sums are not rounded to 16 bit, unlike the packed
+    16-bit atomic reduction of the single-stage original."""
+    twin = dict(identity)
+    twin["two_stage"] = True
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+
+    twin["ws_replicas"] = wgrad_ws_replicas(0)  # rocKE's default replica count
+    twin["epilogue"] = "default"
+    twin["vector_size_c"] = 1
+    return twin
 
 
 def stable_hash(identity: dict) -> str:

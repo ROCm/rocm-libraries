@@ -78,6 +78,8 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
+
 __all__ = [
     "MAX_GRID_DIM_Z",
     "SplitKCostModel",
@@ -92,7 +94,7 @@ __all__ = [
 
 # gridDim.z is a 16-bit field in the HSA dispatch packet on every arch rocke
 # targets. Split-K rides the slice index (times any batch) on z.
-MAX_GRID_DIM_Z = 65535
+MAX_GRID_DIM_Z = HIP_GRID_YZ_MAX
 
 
 @dataclass(frozen=True)

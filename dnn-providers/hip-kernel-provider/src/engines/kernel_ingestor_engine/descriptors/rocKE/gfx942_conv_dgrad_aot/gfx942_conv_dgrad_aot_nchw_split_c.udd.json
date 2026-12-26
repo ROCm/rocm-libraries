@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "eb098287-5eb2-5fb3-b06c-e1b6ad37396a",
+  "name": "Gfx942ConvDgradAot native NCHW split_c dispatch",
+  "dispatch_symbol": "hipkernel.gfx942_conv_dgrad_aot.nchw_split_c_dispatch"
+}

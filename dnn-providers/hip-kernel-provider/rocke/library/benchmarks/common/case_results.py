@@ -61,7 +61,26 @@ ENGINES = ("direct", "implicit", "winograd")
 #: case pick different instances at the same TFLOPS to three digits. What that
 #: costs you is the *identity* of the kernel, so that is what the runner-up
 #: columns carry; their times would only repeat the winner's.
+#: The merged table's runner-up columns per engine, and the default of a
+#: sweep's ``--runners-up`` (a two-step search keeps more in its own rows).
 RUNNERS_UP = 2
+#: The most runner-up names ``--runners-up`` keeps per row.
+MAX_RUNNERS_UP = 64
+
+
+def runners_up_count(text: str) -> int:
+    """``--runners-up``: a whole number of kernel names in [0, MAX_RUNNERS_UP]."""
+    import argparse
+
+    try:
+        count = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if not 0 <= count <= MAX_RUNNERS_UP:
+        raise argparse.ArgumentTypeError(
+            f"must be in [0, {MAX_RUNNERS_UP}], got {count}"
+        )
+    return count
 
 
 def _engine_fields(engine: str) -> tuple:
@@ -136,10 +155,11 @@ def add_results_arg(parser, *, merged: bool) -> None:
         )
     else:
         what = (
-            f"carrying the best kernel, its time, the next {RUNNERS_UP} "
-            "kernels by name, and the key benchmark_conv_compare.py joins the "
-            "sweeps on. Rows are appended as each case finishes, so an "
-            "interrupted run keeps what it measured."
+            "carrying the best kernel, its time, the next --runners-up "
+            "kernels by name, how the run measured (its settings), and the key "
+            "benchmark_conv_compare.py joins the sweeps on. Rows are appended "
+            "as each case finishes, so an interrupted run keeps what it "
+            "measured."
         )
     parser.add_argument(
         "--results",
@@ -147,6 +167,16 @@ def add_results_arg(parser, *, merged: bool) -> None:
         metavar="FILE",
         help=f"AOT (--run-from-cache) only: write FILE (JSON Lines), one row "
         f"per case {what}",
+    )
+    parser.add_argument(
+        "--runners-up",
+        type=runners_up_count,
+        default=RUNNERS_UP,
+        dest="runners_up",
+        metavar="N",
+        help=f"names of the kernels ranked below the winner each --results row "
+        f"keeps, 0..{MAX_RUNNERS_UP} (default {RUNNERS_UP}; the merged table "
+        f"shows {RUNNERS_UP})",
     )
 
 
@@ -243,13 +273,23 @@ class ResultsWriter:
         timing: str = BLOCK_TIMING,
         *,
         append: bool = False,
+        runners_up: int = RUNNERS_UP,
+        settings: Optional[Dict[str, Any]] = None,
     ) -> None:
         if engine not in ENGINES:
             raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
         if timing not in TIMINGS:
             raise ValueError(f"timing must be one of {TIMINGS}, got {timing!r}")
+        if type(runners_up) is not int or not 0 <= runners_up <= MAX_RUNNERS_UP:
+            raise ValueError(
+                f"runners_up must be an int in [0, {MAX_RUNNERS_UP}], got {runners_up!r}"
+            )
         self._engine = engine
         self._timing = timing
+        self._runners_up = runners_up
+        # How the run measured (fill, poisoning, runner-up count, ...): on
+        # every row, so a row read on its own says what it was measured with.
+        self._settings = {**(settings or {}), "runners_up": runners_up}
         self._path = Path(path) if path else None
         self._fh = None
         self._n = 0
@@ -263,6 +303,16 @@ class ResultsWriter:
     @property
     def n_rows(self) -> int:
         return self._n
+
+    @property
+    def runners_up(self) -> int:
+        """How many runner-up names a row keeps (``--runners-up``)."""
+        return self._runners_up
+
+    @property
+    def settings(self) -> Dict[str, Any]:
+        """The measurement settings each row carries (``settings``)."""
+        return dict(self._settings)
 
     def row(
         self,
@@ -283,7 +333,7 @@ class ResultsWriter:
         """Record one case's best kernel. No-op without a path.
 
         ``runners_up`` are the names of the kernels ranked below it, best
-        first; at most :data:`RUNNERS_UP` are kept. The caller passes the tail
+        first; at most :attr:`runners_up` are kept. The caller passes the tail
         of the same ranking it prints, so the row says what the winner beat.
         """
         if self._fh is None:
@@ -301,11 +351,14 @@ class ResultsWriter:
             "kernel": kernel,
             "candidates": int(candidates),
             "timing": self._timing,
+            "settings": self._settings,
         }
         if passed is not None:
             record["passed"] = bool(passed)
         if runners_up:
-            record["runners_up"] = [str(name) for name in runners_up][:RUNNERS_UP]
+            record["runners_up"] = [str(name) for name in runners_up][
+                : self._runners_up
+            ]
         self._fh.write(json.dumps(record, sort_keys=True) + "\n")
         # Per case, not per run: a shard killed mid-sweep keeps its rows.
         self._fh.flush()

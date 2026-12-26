@@ -1686,9 +1686,16 @@ def test_aot_dgrad_builds_tilde_and_stride1_binaries(monkeypatch):
     assert all(j.identity.stride_h == 0 for j in split)
     assert tilde and len(tilde) + len(unit) + len(patch) + len(split) == len(jobs)
     # One stride-1 binary per tilde one outside the wavelet pipeline, and it
-    # is the tap-outer one.
+    # is the tap-outer one. The tilde binary's register-prefetch / A-pad twins
+    # (gfx950, the CACHE_DGRAD_VARIANT_GEOMETRIES twins) have no stride-1
+    # counterpart.
     assert all(j.identity.tap_outer_k for j in unit)
-    assert len(unit) == len([j for j in tilde if j.identity.pipeline != "wavelet"])
+    plain = [
+        j
+        for j in tilde
+        if not j.identity.prefetch_global_regs and not j.identity.lds_k_pad
+    ]
+    assert len(unit) == len([j for j in plain if j.identity.pipeline != "wavelet"])
     for j in tilde:
         i = j.identity
         assert (i.stride_h, i.stride_w, i.dilation_h, i.dilation_w) == (0, 0, 0, 0)
@@ -2528,7 +2535,8 @@ def test_aot_grid_capability_axes(monkeypatch):
     )
     assert not any(j.identity.is_pointwise for j in jobs)
     # Only grouped binaries: they serve groups == 1 as well.
-    assert all(j.identity.grouped for j in jobs)
+    # (the patch-embedding GEMMs are ungrouped by construction).
+    assert all(j.identity.grouped or j.identity.patch for j in jobs)
     merged = [j for j in jobs if j.identity.group_merge > 1]
     assert {j.direction for j in merged} == {"fwd", "wgrad"}
     for j in merged:

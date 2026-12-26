@@ -86,6 +86,8 @@ from rocke.core.ir import (
 )
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
+
 WMMA_K = 32  # K of the 16x16x32 atom
 CH_PAD = 8  # elements of row skew in the operand ring (16 bytes)
 # Estimated accumulator + fragment VGPRs per lane. Past 256 the backend
@@ -406,7 +408,7 @@ def winograd_gemm_problem_reason(
     if spec.workspace_bytes(prob, splits) > _I32_MAX:
         return "the split-K slab exceeds the i32 byte offsets"
     gx, gy, gz = spec.grid(prob, splits, batches)
-    if min(gx, gy, gz) < 1 or max(gy, gz) > 65535 or gx >= _I32_MAX:
+    if min(gx, gy, gz) < 1 or max(gy, gz) > HIP_GRID_YZ_MAX or gx >= _I32_MAX:
         return f"grid {(gx, gy, gz)} not launchable"
     return None
 

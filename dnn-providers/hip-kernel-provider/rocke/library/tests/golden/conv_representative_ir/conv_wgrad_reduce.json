@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "0b71d2821524af481fb4ac4b77c93b663c7b3fea6fdb04646c7b969a63924a9e",
+  "fingerprint": "3121f6d1ea36987acd8973e033c77dfeb966294dd40fc62ea0f6f49032ec505d",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -10,6 +10,22 @@
           "family": "conv_wgrad_reduce",
           "kernel_name": "irhash_wgrad_reduce_942_m32n72_fp16_N1H1W1C72_K32Y1X1_t4x64_wsr8_fp16",
           "sha256": "fcc39e96f72b18eb9266d6c7e3c4c1a6b12e2c4c4202de486fcf46502d9b8d0f",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_bf16": {
+          "arch": "gfx950",
+          "bytes": 2009,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_bf16_N1H1W1C576_K64Y1X1_t4x64_bf16",
+          "sha256": "4d14af1b1e02d1f842ad9bb8e831fdacb62ccc11e8bb4ea4840385096962dc46",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_fp16": {
+          "arch": "gfx950",
+          "bytes": 2003,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_fp16_N1H1W1C576_K64Y1X1_t4x64_fp16",
+          "sha256": "21a2ff0d06a2898d05e376b389fad5ba292b33f2b6c0edb916395ef5bae9b21d",
           "status": "ok"
         },
         "conv_wgrad_reduce/gfx950/wgM32_wgN72_fp16": {
@@ -41,6 +57,22 @@
           "sha256": "e8e0cffe882f32c3634e4fce60bc2fc0e1f9a850e213503bf04bee6972bb5c6c",
           "status": "ok"
         },
+        "conv_wgrad_reduce/gfx950/r1_bf16": {
+          "arch": "gfx950",
+          "bytes": 2016,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_bf16_N1H1W1C576_K64Y1X1_t4x64_bf16",
+          "sha256": "676116e81d0b1cc63e98ff05a568b2b674c076f67e2a474453a0b6986c3fe0de",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_fp16": {
+          "arch": "gfx950",
+          "bytes": 2010,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_fp16_N1H1W1C576_K64Y1X1_t4x64_fp16",
+          "sha256": "f96318844353fad42bc7fb364ebbcbac98baa618691f766ce04671fd5602fac3",
+          "status": "ok"
+        },
         "conv_wgrad_reduce/gfx950/wgM32_wgN72_fp16": {
           "arch": "gfx950",
           "bytes": 3890,
@@ -70,6 +102,22 @@
           "sha256": "517ce1476a385a6b1c1a54f61f0744b3ce68af49f1d643727a65f9506ea17d26",
           "status": "ok"
         },
+        "conv_wgrad_reduce/gfx950/r1_bf16": {
+          "arch": "gfx950",
+          "bytes": 2080,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_bf16_N1H1W1C576_K64Y1X1_t4x64_bf16",
+          "sha256": "3cce7e4ca53548744c5c681eff62d150ff75442ce382a24b2ca6522ef2a67b05",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_fp16": {
+          "arch": "gfx950",
+          "bytes": 2074,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_fp16_N1H1W1C576_K64Y1X1_t4x64_fp16",
+          "sha256": "b9494450a92bfa1ad8fd3f25f5f04eac7964f36d08934a3ea9d074c731ca3706",
+          "status": "ok"
+        },
         "conv_wgrad_reduce/gfx950/wgM32_wgN72_fp16": {
           "arch": "gfx950",
           "bytes": 3954,
@@ -97,6 +145,22 @@
           "family": "conv_wgrad_reduce",
           "kernel_name": "irhash_wgrad_reduce_942_m32n72_fp16_N1H1W1C72_K32Y1X1_t4x64_wsr8_fp16",
           "sha256": "4b3ed933b6becabd2addf2869c7e7714223b8492d206377eff285c02b5559686",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_bf16": {
+          "arch": "gfx950",
+          "bytes": 2070,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_bf16_N1H1W1C576_K64Y1X1_t4x64_bf16",
+          "sha256": "fca48c00589560cdc4678a54e6f46045bd164a9992faecf82f1867bccd23878f",
+          "status": "ok"
+        },
+        "conv_wgrad_reduce/gfx950/r1_fp16": {
+          "arch": "gfx950",
+          "bytes": 2064,
+          "family": "conv_wgrad_reduce",
+          "kernel_name": "irhash_wgrad_reduce_950_m64n576_r1_fp16_N1H1W1C576_K64Y1X1_t4x64_fp16",
+          "sha256": "a96471a7f43475a4ae807be21a03d1729544f0d544559aef4ecd72d27dd1d1e0",
           "status": "ok"
         },
         "conv_wgrad_reduce/gfx950/wgM32_wgN72_fp16": {

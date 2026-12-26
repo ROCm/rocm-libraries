@@ -4,414 +4,43 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
-#include <optional>
-#include <random>
 #include <set>
 #include <string>
-#include <system_error>
-#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
-#include <hipdnn_data_sdk/utilities/CacheRoot.hpp>
-#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
-#include <hipdnn_data_sdk/utilities/PathSanitizer.hpp>
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
-#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
-#include <hipdnn_frontend/Graph.hpp>
-#include <hipdnn_frontend/Utilities.hpp>
-#include <hipdnn_frontend/attributes/ConvolutionFpropAttributes.hpp>
-#include <hipdnn_frontend/attributes/TensorAttributes.hpp>
-#include <hipdnn_frontend/knob/Knob.hpp>
-#include <hipdnn_frontend/knob/KnobConstraint.hpp>
-#include <hipdnn_plugin_sdk/ArchMatch.hpp>
-#include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
-#include <hipdnn_plugin_sdk/ingestor/WinnerCacheFile.hpp>
-#include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
-#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
-#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
-#include <hipdnn_test_sdk/utilities/ScopedTestCacheDir.hpp>
-#include <hipdnn_test_sdk/utilities/SdkFrontendTypeConversions.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
-#include <hipdnn_test_sdk/utilities/cpu_graph_executor/GraphTensorBundle.hpp>
-#include <nlohmann/json.hpp>
 
-#include "../IntegrationGraphVerificationHarness.hpp"
-#include "IngestorIntegrationSupport.hpp"
+#include "IntegrationGpuConvFwdAot.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
 
-using namespace hipdnn_frontend;
-using namespace hipdnn_frontend::graph;
-using namespace hipdnn_test_sdk::utilities;
-namespace ingestor = hipdnn_plugin_sdk::ingestor;
+using namespace conv_fwd_aot_test;
+
+// Each engine's suites compile only where that engine ships: HKP_TEST_GFX950_CONV_FWD_AOT
+// for the AOT-instance engine and HKP_TEST_GFX950_CONV_FWD_AOT_SEED for its test-only seed
+// (src/integration_tests/CMakeLists.txt). The suites are IntegrationGpuConvFwdAot.hpp's.
+#if defined(HKP_TEST_GFX950_CONV_FWD_AOT) || defined(HKP_TEST_GFX950_CONV_FWD_AOT_SEED)
 
 namespace
 {
 
-// Each engine's suites compile only where that engine ships: HKP_TEST_GFX950_CONV_FWD_AOT
-// for the AOT-instance engine and HKP_TEST_GFX950_CONV_FWD_AOT_SEED for its test-only seed
-// (src/integration_tests/CMakeLists.txt).
-constexpr const char* KERNEL_FAMILY_KNOB = "kernel_family";
-constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
-constexpr int64_t DIRECT_DEPTHWISE_FAMILY = 1;
-
-struct ConvProblem
-{
-    int64_t n = 2;
-    int64_t c = 32;
-    int64_t k = 32;
-    int64_t hi = 14;
-    int64_t wi = 14;
-    int64_t y = 3;
-    int64_t x = 3;
-    int64_t strideH = 1;
-    int64_t strideW = 1;
-    int64_t padH = 1;
-    int64_t padW = 1;
-    int64_t dilationH = 1;
-    int64_t dilationW = 1;
-    // hipDNN carries no group attribute: groups = X channels / W dims[1].
-    int64_t groups = 1;
-};
-
-struct Variant
-{
-    std::string name;
-    DataType dtype;
-    int64_t tileK;
-    ConvProblem problem{};
-    // Direct depthwise kernels that serve this graph; 0 when the graph is outside the
-    // direct family's guard.
-    size_t directArms = 0;
-    // Implicit-GEMM kernels that serve this graph, both tile_k arms.
-    size_t implicitArms = 0;
-};
-
-std::shared_ptr<Graph>
-    buildConvGraph(DataType dtype, const ConvProblem& problem = {}, bool channelsLast = true)
-{
-    auto graph = std::make_shared<Graph>();
-    graph->set_name("gfx950_conv_fwd")
-        .set_io_data_type(dtype)
-        .set_intermediate_data_type(dtype)
-        .set_compute_data_type(DataType::FLOAT);
-
-    const auto x = std::make_shared<TensorAttributes>();
-    x->set_uid(1)
-        .set_name("X")
-        .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride(channelsLast ? std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        1,
-                                                        problem.wi * problem.c,
-                                                        problem.c}
-                                 : std::vector<int64_t>{problem.c * problem.hi * problem.wi,
-                                                        problem.hi * problem.wi,
-                                                        problem.wi,
-                                                        1})
-        .set_data_type(dtype);
-    // Filter [K, C/groups, Y, X] stored channels-last (KYXC over the group's channels).
-    const auto cpg = problem.c / problem.groups;
-    const auto w = std::make_shared<TensorAttributes>();
-    w->set_uid(2)
-        .set_name("W")
-        .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
-        .set_data_type(dtype);
-
-    ConvFpropAttributes attributes;
-    attributes.set_name("gfx950_conv_fwd")
-        .set_padding({problem.padH, problem.padW})
-        .set_stride({problem.strideH, problem.strideW})
-        .set_dilation({problem.dilationH, problem.dilationW})
-        .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
-    const auto y = graph->conv_fprop(x, w, attributes);
-    // The frontend infers output dims/strides from the channels-last input.
-    y->set_uid(3).set_name("Y").set_output(true).set_data_type(dtype);
-    return graph;
-}
-
-KnobSetting enableBenchmarkingKnob()
-{
-    return KnobSetting(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{1});
-}
-
-KnobSetting disableBenchmarkingKnob()
-{
-    return KnobSetting(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{0});
-}
-
-KnobSetting kernelFamilyKnob(int64_t family)
-{
-    return {KERNEL_FAMILY_KNOB, family};
-}
-
-// The kernel the last non-benchmarked plan build selected, or empty.
-std::string selectedKernel(const LogRecorderBase& recorder)
-{
-    const std::string marker = detail::SELECTED_KERNEL_LOG;
-    std::string selected;
-    for(const auto& log : recorder.getRecordedLogs())
-    {
-        const auto at = log.message.find(marker);
-        if(at == std::string::npos)
-        {
-            continue;
-        }
-        const auto begin = at + marker.size();
-        selected = log.message.substr(begin, log.message.find(' ', begin) - begin);
-    }
-    return selected;
-}
+constexpr FwdAotTarget GFX950_TARGET{"hipkernel:Gfx950ConvFwdAot",
+                                     "gfx950",
+                                     "gfx950_conv_fwd_aot",
+                                     "gfx950-conv",
+                                     "gfx950_conv_fwd"};
 
 } // namespace
-
-class IntegrationGpuGfx950ConvFwd
-    : public test_utilities::IntegrationGraphVerificationHarness<float, Variant>
-{
-protected:
-    using Base = test_utilities::IntegrationGraphVerificationHarness<float, Variant>;
-
-    void SetUp() override
-    {
-        Base::SetUp();
-        if(HasFatalFailure() || IsSkipped())
-        {
-            return;
-        }
-        hipDeviceProp_t properties{};
-        ASSERT_EQ(hipGetDeviceProperties(&properties, _deviceId), hipSuccess);
-        _arch = properties.gcnArchName;
-        if(!hipdnn_plugin_sdk::archMatches(
-               _arch, "gfx950", hipdnn_plugin_sdk::ArchMatchMode::PREFIX))
-        {
-            GTEST_SKIP() << "The packaged convolution family requires gfx950";
-        }
-    }
-
-    /// The engine under test; each concrete suite overrides it.
-    virtual const char* engineName() const = 0;
-
-    int64_t engineId() const
-    {
-        return hipdnn_data_sdk::utilities::engineNameToId(engineName());
-    }
-
-    void buildAndCompile(Graph& graph, const std::vector<KnobSetting>& knobs)
-    {
-        auto result = graph.build_operation_graph(_handle);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        std::vector<int64_t> engineIds;
-        result = graph.get_ranked_engine_ids(engineIds);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        ASSERT_NE(std::find(engineIds.begin(), engineIds.end(), engineId()), engineIds.end())
-            << "The installed plugin did not offer " << engineName();
-
-        // Hard selection: a preferred-engine hint can fall back silently to another
-        // provider. This path must execute this engine even when other engines match.
-        result = graph.create_execution_plan_ext(engineId(), knobs);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        result = graph.check_support();
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        result = graph.build_plans();
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        int64_t selected = 0;
-        result = graph.get_execution_plan_engine_id(selected);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        ASSERT_EQ(selected, engineId());
-        int64_t workspaceSize = -1;
-        result = graph.get_workspace_size(workspaceSize);
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        // Only a split-C AOT instance (its fp32 partial sums) needs scratch.
-        ASSERT_GE(workspaceSize, 0);
-        _workspaceSize = workspaceSize;
-    }
-
-    void executeAndVerifyStorage(Graph& graph, DataType dtype, unsigned int seed)
-    {
-        auto [serialized, serializationError] = graph.to_binary();
-        ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
-        const auto wrapper
-            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
-                serialized.data(), serialized.size());
-        GraphTensorBundle gpu(wrapper.getTensorMap());
-        GraphTensorBundle cpu(wrapper.getTensorMap());
-        for(const auto uid : {int64_t{1}, int64_t{2}})
-        {
-            const auto tensorSeed = seed + static_cast<unsigned int>(uid);
-            gpu.randomizeTensor(uid, -1.0F, 1.0F, tensorSeed);
-            cpu.randomizeTensor(uid, -1.0F, 1.0F, tensorSeed);
-        }
-        gpu.getTensor(3).fillWithSentinelValue();
-        cpu.getTensor(3).fillWithSentinelValue();
-        auto buffers = gpu.toDeviceVariantPack();
-        void* workspace = nullptr;
-        if(_workspaceSize > 0)
-        {
-            ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize)), hipSuccess);
-        }
-        const auto result = graph.execute(_handle, buffers, workspace);
-        const auto synchronized = hipStreamSynchronize(_stream);
-        if(workspace != nullptr)
-        {
-            EXPECT_EQ(hipFree(workspace), hipSuccess);
-        }
-        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        ASSERT_EQ(synchronized, hipSuccess);
-        CpuReferenceGraphExecutor().execute(
-            serialized.data(), serialized.size(), cpu.toHostVariantPack());
-        gpu.getTensor(3).markDeviceModified();
-
-        // FP32 accumulation followed by a low-precision store. Absolute slack covers
-        // cancellation/order differences in accumulation; relative slack covers
-        // two output ulps. Inputs are bounded to [-1,1] and the reference uses FP32.
-        const float relativeTolerance = dtype == DataType::HALF ? 0.002F : 0.016F;
-        const auto validator
-            = createAllCloseValidator(frontendToSdkDataType(dtype), 0.001F, relativeTolerance);
-        EXPECT_TRUE(validator->allClose(cpu.getTensor(3), gpu.getTensor(3)));
-    }
-
-    std::filesystem::path winnerShardPath() const
-    {
-        return integration::winnerShardPath(engineName(), _arch);
-    }
-
-    std::optional<ingestor::WinnerRecord> persistedRanking() const
-    {
-        const auto path = winnerShardPath();
-        std::ifstream stream(path);
-        std::string line;
-        std::optional<ingestor::WinnerRecord> ranking;
-        while(std::getline(stream, line))
-        {
-            if(const auto entry = ingestor::decodeWinnerRecordLine(line))
-            {
-                // Every parameterized test owns a fresh cache and benchmarks one
-                // graph only. A second record here indicates leaked test state.
-                EXPECT_FALSE(ranking.has_value());
-                ranking = entry->second;
-            }
-        }
-        return ranking;
-    }
-
-    // The last record line in this test's shard, key included. Later lines
-    // supersede earlier ones for the same key.
-    std::optional<std::pair<ingestor::WinnerKey, ingestor::WinnerRecord>>
-        lastPersistedRecord() const
-    {
-        std::ifstream stream(winnerShardPath());
-        std::string line;
-        std::optional<std::pair<ingestor::WinnerKey, ingestor::WinnerRecord>> last;
-        while(std::getline(stream, line))
-        {
-            if(auto entry = ingestor::decodeWinnerRecordLine(line))
-            {
-                last = std::move(entry);
-            }
-        }
-        return last;
-    }
-
-    // Appends @p record for @p key to this test's shard through the shard's own
-    // lock, as the engine's write-back does. The engine's measured record created it.
-    void appendPersistedRecord(const ingestor::WinnerKey& key,
-                               const ingestor::WinnerRecord& record) const
-    {
-        const auto path = winnerShardPath();
-        ASSERT_FALSE(path.empty()) << "The engine has not written its winner shard";
-        auto [shard, opened]
-            = hipdnn_data_sdk::utilities::openLineStore(path, ingestor::winnerCacheVersion());
-        ASSERT_EQ(opened, hipdnn_data_sdk::utilities::LineStoreStatus::OK);
-        ASSERT_TRUE(shard.has_value());
-        ASSERT_EQ(hipdnn_data_sdk::utilities::lockLineStore(*shard),
-                  hipdnn_data_sdk::utilities::LineStoreStatus::OK);
-        const auto appended = hipdnn_data_sdk::utilities::appendLine(
-            *shard, ingestor::encodeWinnerRecordLine(key, record));
-        hipdnn_data_sdk::utilities::unlockLineStore(*shard);
-        ASSERT_EQ(appended, hipdnn_data_sdk::utilities::LineStoreStatus::OK);
-    }
-
-    // Destroying the only handle releases the plugin's engines, so the next
-    // handle's engine reads this test's shard afresh instead of the ranking the
-    // previous engine holds in memory.
-    void recreateHandle()
-    {
-        ASSERT_EQ(hipdnnDestroy(_handle), HIPDNN_STATUS_SUCCESS);
-        _handle = nullptr;
-        ASSERT_EQ(hipdnnCreate(&_handle), HIPDNN_STATUS_SUCCESS);
-        ASSERT_EQ(hipdnnSetStream(_handle, _stream), HIPDNN_STATUS_SUCCESS);
-    }
-
-    // The inherited harness opens the plugin relative to the running binary. No
-    // descriptor override is set: installed tests must load installed kpack archives.
-    ScopedTestCacheDir _cacheDir{"gfx950-conv", ScopedTestCacheDir::Scope::TEST};
-    ScopedEnvironmentVariableSetter _forceBenchmarking{"HIPDNN_FORCE_BENCHMARKING", ""};
-    ScopedEnvironmentVariableSetter _cacheEnabled{"HIPDNN_DISABLE_CACHE", ""};
-    std::string _arch;
-    /// The workspace the last buildAndCompile's plan asked for.
-    int64_t _workspaceSize = 0;
-};
-
-class IntegrationGpuGfx950ConvFwdServing : public IntegrationGpuGfx950ConvFwd
-{
-protected:
-    /// Benchmarks the parameter's graph over every kernel that serves it, then serves each
-    /// measured kernel in turn from a record that ranks it first. Benchmarking executes
-    /// only its winner, so this is what runs every serving kernel against the reference.
-    void verifyEveryServingKernel(unsigned int seed, unsigned int armSeed)
-    {
-        const auto& variant = GetParam();
-        const ScopedPluginLogCapture capture(this);
-        auto& recorder = capture.recorder();
-        const std::vector<KnobSetting> knobs{enableBenchmarkingKnob()};
-        const auto candidates = variant.directArms + variant.implicitArms;
-
-        auto graph = buildConvGraph(variant.dtype, variant.problem);
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
-        EXPECT_TRUE(recorder.hasLogContaining("will benchmark " + candidateCount(candidates)))
-            << recorder.getRecordedLogsAsString();
-        ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed));
-        graph.reset();
-
-        const auto measured = lastPersistedRecord();
-        ASSERT_TRUE(measured) << "Benchmarking did not persist its measured ranking";
-        const auto& [key, ranking] = *measured;
-        ASSERT_EQ(ranking.size(), candidates);
-
-        for(size_t arm = 0; arm < ranking.size(); ++arm)
-        {
-            auto pinned = ranking;
-            std::rotate(pinned.begin(),
-                        pinned.begin() + static_cast<std::ptrdiff_t>(arm),
-                        pinned.begin() + static_cast<std::ptrdiff_t>(arm) + 1);
-            ASSERT_NO_FATAL_FAILURE(appendPersistedRecord(key, pinned));
-            ASSERT_NO_FATAL_FAILURE(recreateHandle());
-            recorder.clearLogs();
-
-            const auto served = buildConvGraph(variant.dtype, variant.problem);
-            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*served, knobs));
-            const auto kernel = ingestor::toString(pinned.front().kernelId);
-            EXPECT_TRUE(recorder.hasLogContaining("served kernel " + kernel + " at rank 0"))
-                << "kernel " << arm << ": " << recorder.getRecordedLogsAsString();
-            EXPECT_FALSE(recorder.hasLogContaining("will benchmark"));
-            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(
-                *served, variant.dtype, armSeed + static_cast<unsigned int>(arm)));
-        }
-    }
-};
-
-#if defined(HKP_TEST_GFX950_CONV_FWD_AOT) || defined(HKP_TEST_GFX950_CONV_FWD_AOT_SEED)
 
 // ---- The AOT-instance engines' graphs ----
 //
@@ -428,7 +57,7 @@ namespace
 {
 
 /// One graph and how many instances of each family each catalog selects for it, as
-/// gfx950_conv_fwd_aot_runtime_candidates in convolution_forward.py counts them over
+/// conv_fwd_aot_runtime_candidates in convolution_forward.py counts them over
 /// gfx950_conv_fwd_aot_seed.instances.json and the full catalog's per-dtype lists,
 /// gfx950_conv_fwd_aot_{fp16,bf16}.instances.json. Selected is the engine's selection
 /// among the instances that serve the graph (only the graph's widest vector widths, or
@@ -646,9 +275,14 @@ bool isDepthwise(const ConvProblem& problem)
 
 } // namespace
 
-class IntegrationGpuGfx950ConvFwdAotSeed : public IntegrationGpuGfx950ConvFwdServing
+class IntegrationGpuGfx950ConvFwdAotSeed : public IntegrationGpuConvFwdAotServing
 {
 protected:
+    IntegrationGpuGfx950ConvFwdAotSeed()
+        : IntegrationGpuConvFwdAotServing(GFX950_TARGET)
+    {
+    }
+
     const char* engineName() const override
     {
         return AOT_SEED_ENGINE_NAME;
@@ -666,7 +300,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, UnbenchmarkedPlanServesACapableInstan
     const ScopedPluginLogCapture capture(this);
     const auto& recorder = capture.recorder();
 
-    const auto graph = buildConvGraph(variant.dtype, variant.problem);
+    const auto graph = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
     EXPECT_FALSE(selectedKernel(recorder).empty()) << recorder.getRecordedLogsAsString();
     ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 41));
@@ -679,7 +313,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, KernelFamilyKnobSelectsEachFamilysIns
     auto& recorder = capture.recorder();
     const auto catalog = variant.directArms + variant.implicitArms;
 
-    auto implicitGemm = buildConvGraph(variant.dtype, variant.problem);
+    auto implicitGemm = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(
         *implicitGemm, {kernelFamilyKnob(IMPLICIT_GEMM_FAMILY), disableBenchmarkingKnob()}));
     EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from " + candidateCount(variant.implicitArms)
@@ -695,7 +329,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, KernelFamilyKnobSelectsEachFamilysIns
     }
 
     recorder.clearLogs();
-    auto direct = buildConvGraph(variant.dtype, variant.problem);
+    auto direct = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(
         *direct, {kernelFamilyKnob(DIRECT_DEPTHWISE_FAMILY), disableBenchmarkingKnob()}));
     EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from " + candidateCount(variant.directArms)
@@ -710,7 +344,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, KernelFamilyKnobSelectsEachFamilysIns
     // Unbenchmarked, a depthwise direct instance ranks above every implicit-GEMM one; the
     // grouped and non-grouped direct kernels rank below them (aotScore).
     recorder.clearLogs();
-    const auto unforced = buildConvGraph(variant.dtype, variant.problem);
+    const auto unforced = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(*unforced, {disableBenchmarkingKnob()}));
     EXPECT_EQ(selectedKernel(recorder),
               isDepthwise(variant.problem) || variant.implicitArms == 0 ? directKernel
@@ -724,310 +358,572 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, KernelFamilyKnobSelectsEachFamilysIns
 
 // ---- hipkernel:Gfx950ConvFwdAot: the shipped catalog ----
 //
-// At full size thousands of instances are selected for each graph, so pinning each one is
-// out of reach; the seed suite above does that. Each graph here runs (a) an unbenchmarked
-// plan, which also checks the selected count of each family, (b) a fixed sample of
-// selected instances, each pinned: the best few by score, then more drawn by a seeded
-// shuffle of the dtype's whole catalog, and (c) a benchmarked plan under
-// HIPDNN_INGESTOR_SHORTLIST_LIMIT.
+// IntegrationGpuConvFwdAotCatalog's suites: an unbenchmarked plan with the selected count of
+// each family, a sample of selected instances each pinned, and a capped benchmark. The seed
+// suite above pins every selected instance.
+
+class IntegrationGpuGfx950ConvFwdAot : public IntegrationGpuConvFwdAotCatalog
+{
+protected:
+    IntegrationGpuGfx950ConvFwdAot()
+        : IntegrationGpuConvFwdAotCatalog(GFX950_TARGET)
+    {
+    }
+};
+
+TEST_P(IntegrationGpuGfx950ConvFwdAot, UnbenchmarkedPlanServesFromTheWholeCatalog)
+{
+    unbenchmarkedPlanServesFromTheWholeCatalog();
+}
+
+TEST_P(IntegrationGpuGfx950ConvFwdAot, SampledSelectedInstancesMatchCpuReference)
+{
+    sampledSelectedInstancesMatchCpuReference();
+}
+
+TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
+{
+    cappedBenchmarkMatchesCpuReference();
+}
+
+// The NCHW checks are device tests over every graph: an instantiation under the Standard
+// prefix keeps them out of the quick tier.
+class IntegrationGpuGfx950ConvFwdAotNchw : public IntegrationGpuGfx950ConvFwdAot
+{
+};
+
+// NCHW operands through NHWC copies in the workspace, checked against the reference
+// (IntegrationGpuConvFwdAotBase::nchwOperandsMatchCpuReference).
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
+{
+    nchwOperandsMatchCpuReference();
+}
+
+// A plan that copies an NCHW operand refuses a missing, misaligned or overlapping
+// workspace before any kernel runs
+// (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace).
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
+{
+    nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv();
+}
+
+// ---- hipkernel:Gfx950ConvFwdAot: the native NCHW kernels, each pinned ----
+//
+// shippedCatalog reads only the <prefix>_<dtype>_*.kdp.json shards, so the suites above
+// never load the native catalogs (<prefix>_nchw_native[_tag][_split_c]_<dtype>.kdp.json),
+// and their NCHW graphs never select a native kernel. This suite reads the whole bundle
+// (conv_aot_common::readShippedCatalog: the same KMD/UED knob encoding), pins each
+// native kernel of the dtype on every graph below whose baked geometry it has (every
+// operand NCHW), and runs each plan the engine builds: it must select the pinned kernel
+// and match the CPU reference with Y poisoned. That runs the engine's native launch path
+// (launchNative): the KRSC filter transpose, the c_mask zero-fill and padded copy, and the
+// split-C pass into the workspace followed by the reduce with the plan's reduce kernargs.
 
 namespace
 {
 
-constexpr const char* AOT_ENGINE_NAME = "hipkernel:Gfx950ConvFwdAot";
-constexpr size_t TOP_BY_SCORE = 4;
-constexpr size_t SHUFFLED_SAMPLES = 8;
-constexpr size_t BENCHMARK_LIMIT = 64;
-
-/// The kernel the last plan build served from a benchmarked record, or empty.
-std::string servedKernel(const LogRecorderBase& recorder)
+struct NativeFwdGraph
 {
-    const std::string marker = "' served kernel ";
-    std::string served;
-    for(const auto& log : recorder.getRecordedLogs())
-    {
-        const auto at = log.message.find(marker);
-        if(at == std::string::npos)
-        {
-            continue;
-        }
-        const auto begin = at + marker.size();
-        served = log.message.substr(begin, log.message.find(' ', begin) - begin);
-    }
-    return served;
+    std::string name;
+    ConvProblem problem;
+};
+
+// The graphs of the native suite (every operand NCHW): dense 3x3 (also a width tail, a
+// large C for split-C and a K = 3 for smallk), C % 8 != 0 for c_mask (3x3, 4x4 and the 7x7
+// stride-2 stem; no 1x1 c_mask kernel ships), grouped (also with a channel tail), stride 2,
+// pointwise, a 5x5 channel tail, the 1-D row and column filters, dilation, depthwise and the
+// strided 1-D patch row.
+// clang-format off
+const std::vector<NativeFwdGraph>& nativeFwdGraphs()
+{
+    static const std::vector<NativeFwdGraph> s_graphs{
+        {"Dense3x3", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C256Hw28", {2, 256, 256, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3K3", {2, 64, 3, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C12", {2, 12, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C3", {2, 3, 32, 16, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask7x7Stride2C3", {2, 3, 64, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1}},
+        {"Grouped3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}},
+        {"Grouped3x3G2C24", {2, 48, 48, 16, 30, 3, 3, 1, 1, 1, 1, 1, 1, 2}},
+        {"Strided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}},
+        {"Strided3x3Pad0", {2, 64, 64, 29, 29, 3, 3, 2, 2, 0, 0, 1, 1, 1}},
+        {"Valid3x3", {2, 64, 64, 18, 34, 3, 3, 1, 1, 0, 0, 1, 1, 1}},
+        {"Pointwise", {2, 64, 128, 16, 16, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseWidthTail", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}},
+        {"Patch2x2Stride2", {2, 64, 64, 16, 32, 2, 2, 2, 2, 0, 0, 1, 1, 1}},
+        {"Dense5x5C40WidthTail", {2, 40, 64, 16, 30, 5, 5, 1, 1, 2, 2, 1, 1, 1}},
+        {"Dense4x4", {2, 12, 64, 16, 16, 4, 4, 1, 1, 2, 2, 1, 1, 1}},
+        {"Row1x7", {2, 64, 64, 8, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}},
+        {"Column7x1WidthTail", {2, 64, 64, 64, 12, 7, 1, 1, 1, 3, 0, 1, 1, 1}},
+        {"Row1x11Dilated3", {2, 64, 64, 4, 96, 1, 11, 1, 1, 0, 15, 1, 3, 1}},
+        {"Dilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}},
+        {"Depthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}},
+        {"Depthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}},
+        {"Depthwise5x5", {2, 64, 64, 28, 28, 5, 5, 1, 1, 2, 2, 1, 1, 64}},
+        {"Depthwise5x5Stride2", {2, 64, 64, 28, 28, 5, 5, 2, 2, 2, 2, 1, 1, 64}},
+        {"Depthwise1x31", {2, 64, 64, 4, 128, 1, 31, 1, 1, 0, 15, 1, 1, 64}},
+        {"PatchRow1x16Stride8", {2, 64, 64, 1, 256, 1, 16, 8, 8, 0, 4, 1, 1, 1}},
+    };
+    return s_graphs;
+}
+// clang-format on
+
+/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
+/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
+/// over a long reduction keep the fp32 summation-order difference between the device
+/// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
+/// terms), so a fixed 0.001 fails on the data rather than on the kernel.
+float absoluteTolerance(const ConvProblem& p)
+{
+    const int64_t channelsPerGroup = p.c / p.groups;
+    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
+    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
 }
 
-/// Every kernel of the shipped gfx950 shards for @p dtype, as winner-record entries, read
-/// from the product tree main() loads (HIPDNN_DESCRIPTOR_RUNTIME_DIR). Empty when they are
-/// not there. Read once per dtype: the shards gfx950_conv_fwd_aot_<dtype>_*.kdp.json
-/// together hold every instance of the dtype, each entry under its own shard's pack.
-const std::vector<ingestor::RankedEntry>& shippedCatalog(DataType dtype)
+/// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
+/// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
+/// in baked geometry share every knob, so pinning one on a graph it cannot serve would
+/// select its sibling.
+bool bakesGeometryOf(const conv_aot_common::CatalogKernel& kernel, const ConvProblem& p)
 {
-    static std::map<DataType, std::vector<ingestor::RankedEntry>> s_catalogs;
-    auto& entries = s_catalogs[dtype];
-    if(!entries.empty())
-    {
-        return entries;
-    }
-    const std::filesystem::path root
-        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    const std::string prefix
-        = std::string("gfx950_conv_fwd_aot_") + (dtype == DataType::HALF ? "fp16" : "bf16") + "_";
-    const std::string suffix = ".kdp.json";
-    std::error_code error;
-    if(root.empty() || !std::filesystem::is_directory(root, error))
-    {
-        return entries;
-    }
-    std::set<std::string> read;
-    for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
-    {
-        const auto name = file.path().filename().string();
-        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
-           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0
-           || !read.insert(name).second)
-        {
-            continue;
-        }
-        std::ifstream stream(file.path());
-        const auto document = nlohmann::json::parse(stream);
-        const auto packId
-            = hipdnn_flatbuffers_sdk::utilities::parseUuid(document.at("id").get<std::string>());
-        const auto dispatchId = hipdnn_flatbuffers_sdk::utilities::parseUuid(
-            document.at("dispatch").get<std::string>());
-        for(const auto& kernel : document.at("kernelDescriptors"))
-        {
-            entries.push_back(
-                {hipdnn_flatbuffers_sdk::utilities::parseUuid(kernel.at("id").get<std::string>()),
-                 packId,
-                 dispatchId,
-                 1.0});
-        }
-    }
-    // Directory order is unspecified; the seeded shuffle below needs a fixed start.
-    std::sort(entries.begin(), entries.end(), [](const auto& lhs, const auto& rhs) {
-        return lhs.kernelId < rhs.kernelId;
-    });
-    return entries;
-}
-
-/// FNV-1a, so each graph draws its own fixed sample on every platform.
-uint32_t sampleSeed(const std::string& name)
-{
-    uint32_t hash = 2166136261U;
-    for(const char character : name)
-    {
-        hash = (hash ^ static_cast<uint8_t>(character)) * 16777619U;
-    }
-    return hash;
+    const auto cpg = p.c / p.groups;
+    const auto kpg = p.k / p.groups;
+    return kernel.filterH == p.y && kernel.filterW == p.x && kernel.strideH == p.strideH
+           && kernel.strideW == p.strideW && kernel.padH == p.padH && kernel.padW == p.padW
+           && kernel.dilationH == p.dilationH && kernel.dilationW == p.dilationW
+           && (kernel.cpg == 0 || kernel.cpg == cpg) && (kernel.kpg == 0 || kernel.kpg == kpg);
 }
 
 } // namespace
 
-class IntegrationGpuGfx950ConvFwdAot : public IntegrationGpuGfx950ConvFwd
+class IntegrationGpuGfx950ConvFwdAotNative : public IntegrationGpuConvFwdAotBase
 {
 protected:
-    const char* engineName() const override
+    IntegrationGpuGfx950ConvFwdAotNative()
+        : IntegrationGpuConvFwdAotBase(GFX950_TARGET)
     {
-        return AOT_ENGINE_NAME;
     }
 
-    /// Builds the parameter's graph with @p knobs on a fresh handle, checks that the last
-    /// persisted record of @p recordSize entries served @p kernel (any kernel when empty)
-    /// out of @p candidates, and checks that kernel against the reference. Returns it.
-    std::string serveFromRecord(const std::vector<KnobSetting>& knobs,
-                                const std::string& kernel,
-                                size_t recordSize,
-                                size_t candidates,
-                                unsigned int seed)
+    /// The whole shipped bundle, native catalogs included, read once.
+    static const conv_aot_common::ShippedCatalog& bundle()
     {
-        const auto& variant = GetParam();
-        recreateHandle();
-        if(HasFatalFailure())
-        {
-            return {};
-        }
-        const ScopedPluginLogCapture capture(this);
-        const auto& recorder = capture.recorder();
-        const auto graph = buildConvGraph(variant.dtype, variant.problem);
-        buildAndCompile(*graph, knobs);
-        if(HasFatalFailure())
-        {
-            return {};
-        }
-        const auto served = servedKernel(recorder);
-        if(!kernel.empty())
-        {
-            EXPECT_EQ(served, kernel) << recorder.getRecordedLogsAsString();
-        }
-        EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from a benchmarked record of "
-                                              + std::to_string(recordSize) + " entry(s) for "
-                                              + candidateCount(candidates)))
-            << recorder.getRecordedLogsAsString();
-        EXPECT_FALSE(recorder.hasLogContaining("will benchmark"));
-        executeAndVerifyStorage(*graph, variant.dtype, seed);
-        return served;
+        static const auto s_catalog
+            = conv_aot_common::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
+        return s_catalog;
     }
-
-    hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _candidateLimit{
-        hipdnn_plugin_sdk::INGESTOR_SHORTLIST_LIMIT_ENV_NAME, ""};
 };
 
-// (a), and the selected count of each family at full size.
-TEST_P(IntegrationGpuGfx950ConvFwdAot, UnbenchmarkedPlanServesFromTheWholeCatalog)
+// A native NCHW kernel that stages its filter in the workspace (a KRSC transpose or a
+// c_mask padded copy), pinned on an all-NCHW dense 3x3 graph: a missing workspace, one 8
+// bytes off alignment (launchNative's own error text) and one over X are refused before
+// any kernel runs; the aligned workspace then serves the graph.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
 {
     const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const ConvProblem problem{2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1};
     const ScopedPluginLogCapture capture(this);
     auto& recorder = capture.recorder();
-    const auto catalog = variant.directArms + variant.implicitArms;
-
-    auto graph = buildConvGraph(variant.dtype, variant.problem);
-    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-    EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from " + candidateCount(catalog) + " ("
-                                          + std::to_string(catalog) + " before knob filtering)"))
-        << recorder.getRecordedLogsAsString();
-    EXPECT_FALSE(selectedKernel(recorder).empty()) << recorder.getRecordedLogsAsString();
-    ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 53));
-    graph.reset();
-
-    for(const auto& [family, count] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
-                                       std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
+    std::shared_ptr<Graph> graph;
+    std::string pinned;
+    for(const auto& kernel : catalog.kernels)
     {
-        if(count == 0)
+        if(kernel.dtype != conv_aot_common::dtypeToken(variant.dtype)
+           || kernel.family != conv_aot_common::HELPER_FAMILY || kernel.variant != "none"
+           || kernel.name.find("_nchw_native_") == std::string::npos
+           || !bakesGeometryOf(kernel, problem))
         {
             continue;
         }
         recorder.clearLogs();
-        const auto forced = buildConvGraph(variant.dtype, variant.problem);
-        ASSERT_NO_FATAL_FAILURE(
-            buildAndCompile(*forced, {kernelFamilyKnob(family), disableBenchmarkingKnob()}));
-        EXPECT_TRUE(recorder.hasLogContaining("at rank 0 from " + candidateCount(count) + " ("
-                                              + std::to_string(catalog)
-                                              + " before knob filtering)"))
-            << "family " << family << ": " << recorder.getRecordedLogsAsString();
+        graph = buildGraph(variant.dtype, problem, {true, true, true});
+        auto knobs = kernel.knobs;
+        knobs.push_back(disableBenchmarkingKnob());
+        if(tryBuild(*graph, knobs).empty() && conv_aot_common::selectedKernel(recorder) == kernel.id
+           && _workspaceSize > 0)
+        {
+            pinned = kernel.name;
+            break;
+        }
     }
+    ASSERT_FALSE(pinned.empty()) << "no native NCHW kernel stages its filter on this graph";
+    SCOPED_TRACE(pinned);
+    auto [serialized, serializationError] = graph->to_binary();
+    ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    auto buffers = gpu.toDeviceVariantPack();
+
+    const std::string unaligned = "native NCHW requires a workspace aligned to 16 bytes";
+    const auto missing = graph->execute(_handle, buffers, nullptr);
+    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+    void* workspace = nullptr;
+    ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+    const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+    const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+    EXPECT_NE(misaligned.err_msg.find(unaligned), std::string::npos) << misaligned.err_msg;
+    // A workspace over X: the filter staging would write it before the conv reads it.
+    const auto overlapping = graph->execute(_handle, buffers, buffers.at(1));
+    EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over X";
+    EXPECT_NE(overlapping.err_msg.find(
+                  "requires a workspace that overlaps no input, filter, or output tensor"),
+              std::string::npos)
+        << overlapping.err_msg;
+    // The refusals launched nothing; the aligned workspace still serves the graph.
+    const auto served = graph->execute(_handle, buffers, workspace);
+    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
 }
 
-// (b): the best TOP_BY_SCORE instances by score, then SHUFFLED_SAMPLES drawn from every
-// selected instance, each served alone from a record and checked against the reference.
-TEST_P(IntegrationGpuGfx950ConvFwdAot, SampledSelectedInstancesMatchCpuReference)
+// Every native NCHW kernel of the dtype whose baked geometry a graph of nativeFwdGraphs()
+// has is pinned there; each plan the engine builds must select it and match the reference.
+// Every graph must be served by at least one native kernel. The engine judges the channel
+// and spatial rules, so a kernel it declines for a graph is not a failure.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
 {
     const auto& variant = GetParam();
-    const auto catalog = variant.directArms + variant.implicitArms;
-    const std::vector<KnobSetting> knobs{enableBenchmarkingKnob()};
-    std::vector<std::string> pinned;
-    // A graph with fewer selected instances than TOP_BY_SCORE measures all of them.
-    const auto topCount = std::min(TOP_BY_SCORE, catalog);
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> natives;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.family == conv_aot_common::HELPER_FAMILY
+           && kernel.variant == "none" && kernel.name.find("_nchw_native_") != std::string::npos)
+        {
+            natives.push_back(&kernel);
+        }
+    }
+    ASSERT_FALSE(natives.empty()) << "no native NCHW kernel in the shipped forward bundle";
 
-    // Benchmarking under a limit of TOP_BY_SCORE measures exactly the best-ranked ones.
-    _candidateLimit.setValue(std::to_string(TOP_BY_SCORE));
-    {
-        const ScopedPluginLogCapture capture(this);
-        const auto& recorder = capture.recorder();
-        const auto graph = buildConvGraph(variant.dtype, variant.problem);
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
-        EXPECT_TRUE(recorder.hasLogContaining("will benchmark " + candidateCount(topCount) + " ("
-                                              + std::to_string(catalog)
-                                              + " before knob filtering)"))
-            << recorder.getRecordedLogsAsString();
-        ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 59));
-    }
-    const auto measured = lastPersistedRecord();
-    ASSERT_TRUE(measured) << "Benchmarking did not persist its measured ranking";
-    const auto& [key, top] = *measured;
-    ASSERT_EQ(top.size(), topCount);
-    for(size_t arm = 0; arm < top.size(); ++arm)
-    {
-        auto record = top;
-        std::rotate(record.begin(),
-                    record.begin() + static_cast<std::ptrdiff_t>(arm),
-                    record.begin() + static_cast<std::ptrdiff_t>(arm) + 1);
-        ASSERT_NO_FATAL_FAILURE(appendPersistedRecord(key, record));
-        const auto kernel = ingestor::toString(record.front().kernelId);
-        ASSERT_NO_FATAL_FAILURE(serveFromRecord(
-            knobs, kernel, topCount, topCount, 61 + static_cast<unsigned int>(arm)));
-        pinned.push_back(kernel);
-    }
-
-    // A record ordering every kernel of the dtype's shards covers every candidate, so it
-    // serves the first instance in its order that is selected for the graph: in a seeded
-    // shuffle, a random selected instance. Instances already served move to the back.
-    _candidateLimit.setValue("");
-    auto shard = shippedCatalog(variant.dtype);
-    ASSERT_GE(shard.size(), catalog) << "the shipped gfx950 shards for this dtype were not found";
-    for(const auto& entry : top)
-    {
-        // The measured record and the shards agree on each kernel's pack and dispatch.
-        ASSERT_NE(std::find_if(shard.begin(),
-                               shard.end(),
-                               [&](const auto& listed) {
-                                   return listed.kernelId == entry.kernelId
-                                          && listed.packId == entry.packId
-                                          && listed.dispatchId == entry.dispatchId;
-                               }),
-                  shard.end())
-            << ingestor::toString(entry.kernelId);
-    }
-    std::mt19937 rng(sampleSeed(variant.name));
-    for(size_t i = shard.size() - 1; i > 0; --i)
-    {
-        std::swap(shard[i], shard[rng() % (i + 1)]);
-    }
-    const auto samples = std::min(SHUFFLED_SAMPLES, catalog - std::min(catalog, TOP_BY_SCORE));
-    for(size_t sample = 0; sample < samples; ++sample)
-    {
-        std::stable_partition(shard.begin(), shard.end(), [&](const auto& entry) {
-            return std::find(pinned.begin(), pinned.end(), ingestor::toString(entry.kernelId))
-                   == pinned.end();
-        });
-        ASSERT_NO_FATAL_FAILURE(appendPersistedRecord(key, shard));
-        std::string served;
-        ASSERT_NO_FATAL_FAILURE(
-            served = serveFromRecord(
-                knobs, "", shard.size(), catalog, 67 + static_cast<unsigned int>(sample)));
-        ASSERT_FALSE(served.empty());
-        EXPECT_EQ(std::find(pinned.begin(), pinned.end(), served), pinned.end()) << served;
-        pinned.push_back(served);
-    }
-}
-
-// (c): benchmarking under HIPDNN_INGESTOR_SHORTLIST_LIMIT measures only the best-ranked
-// candidates, and its record serves the next build of the graph.
-TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
-{
-    const auto& variant = GetParam();
     const ScopedPluginLogCapture capture(this);
     auto& recorder = capture.recorder();
-    const auto catalog = variant.directArms + variant.implicitArms;
-    const auto capped = std::min(BENCHMARK_LIMIT, catalog);
-    _candidateLimit.setValue(std::to_string(BENCHMARK_LIMIT));
+    std::set<std::string> covered;
+    size_t executions = 0;
+    size_t splitCExecutions = 0;
+    unsigned int seed = 601;
+    for(const auto& graphCase : nativeFwdGraphs())
+    {
+        SCOPED_TRACE(graphCase.name);
+        size_t served = 0;
+        for(const auto* kernel : natives)
+        {
+            if(!bakesGeometryOf(*kernel, graphCase.problem))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name);
+            recorder.clearLogs();
+            const auto graph = buildGraph(variant.dtype, graphCase.problem, {true, true, true});
+            auto knobs = kernel->knobs;
+            knobs.push_back(disableBenchmarkingKnob());
+            const auto error = tryBuild(*graph, knobs);
+            if(!error.empty())
+            {
+                EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
+                    << error << "\n"
+                    << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            if(conv_aot_common::selectedKernel(recorder) != kernel->id)
+            {
+                ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
+                              << "' selected: " << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            // executeAndVerifyStorage fills Y with a sentinel before the launch.
+            executeAndVerifyStorage(
+                *graph, variant.dtype, seed++, absoluteTolerance(graphCase.problem));
+            ++served;
+            const auto splitC
+                = std::find_if(kernel->knobs.begin(), kernel->knobs.end(), [](const auto& knob) {
+                      return knob.knobId() == "split_c";
+                  });
+            const auto* splits
+                = splitC == kernel->knobs.end() ? nullptr : std::get_if<int64_t>(&splitC->value());
+            if(splits != nullptr && *splits > 1)
+            {
+                ++splitCExecutions;
+            }
+            ++executions;
+            covered.insert(kernel->id);
+        }
+        EXPECT_GT(served, 0U) << "no native NCHW kernel served " << graphCase.name;
+        std::cout << "[ conv fwd ] " << variant.name << " " << graphCase.name << ": " << served
+                  << " native NCHW kernel(s) served\n";
+    }
+    // The split-C pass into the workspace and its reduce ran at least once.
+    EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
+    // A declined kernel is skipped, so a new engine refusal would only show as fewer
+    // kernels run: the native forward kernels of a dtype these graphs ran when last raised
+    // (281 of 436).
+    constexpr size_t MINIMUM_KERNELS_RUN = 281;
+    EXPECT_GE(covered.size(), MINIMUM_KERNELS_RUN)
+        << "fewer native NCHW kernels ran than the graphs covered before";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
+              << natives.size() << " native NCHW kernels ran, " << executions
+              << " pinned executions (" << splitCExecutions
+              << " split-C) checked against the CPU reference\n";
+}
 
-    auto graph = buildConvGraph(variant.dtype, variant.problem);
-    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {enableBenchmarkingKnob()}));
-    EXPECT_TRUE(recorder.hasLogContaining("will benchmark " + candidateCount(capped) + " ("
-                                          + std::to_string(catalog) + " before knob filtering)"))
-        << recorder.getRecordedLogsAsString();
-    ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 71));
-    graph.reset();
+namespace
+{
 
-    const auto ranking = persistedRanking();
-    ASSERT_TRUE(ranking) << "Benchmarking did not persist its measured candidate ranking";
-    ASSERT_EQ(ranking->size(), capped);
-    const std::string winner = ingestor::toString(ranking->front().kernelId);
-    EXPECT_TRUE(recorder.hasLogContaining("benchmarking selected kernel " + winner))
-        << recorder.getRecordedLogsAsString();
+// The rungs packGraphOf climbs for a kernel the engine declines: channels (each side,
+// ungrouped) and the input's extent. 64 serves most; split-C needs 64 channels per slab,
+// the rr kernels an even (128, 256) or odd (192) count of 64-channel chunks, and the rr
+// chunk kernels at least 256 channels over 16384 output pixels, at a width its 8-column
+// slots pad less than a 32-column tile. The split-K kernels launch at degree 4 to 32 and
+// the engine refuses a degree that leaves a trailing K slice empty ((degree - 1) * ks >=
+// K_gemm, ks = ceilDiv(K_gemm, tile_k * degree) * tile_k): 224 channels under the runtime
+// 3x3 filter (K_gemm 2016) leave every slice non-empty at each of them for tile_k 64.
+constexpr std::array<std::pair<int64_t, int64_t>, 6> PACK_GRAPH_RUNGS{
+    {{64, 16}, {256, 16}, {128, 16}, {192, 16}, {256, 100}, {224, 16}}};
 
-    recorder.clearLogs();
-    const auto recreated = buildConvGraph(variant.dtype, variant.problem);
-    ASSERT_NO_FATAL_FAILURE(buildAndCompile(*recreated, {enableBenchmarkingKnob()}));
-    const auto count = std::to_string(capped);
-    EXPECT_TRUE(recorder.hasLogContaining("served kernel " + winner + " at rank 0"))
-        << recorder.getRecordedLogsAsString();
-    EXPECT_TRUE(recorder.hasLogContaining("from a benchmarked record of " + count + " entry(s) for "
-                                          + count + " candidate(s)"))
-        << recorder.getRecordedLogsAsString();
-    EXPECT_FALSE(recorder.hasLogContaining("will benchmark"));
-    ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*recreated, variant.dtype, 73));
+/// The graph a pack-carried kernel's baked capability names at @p rung of PACK_GRAPH_RUNGS:
+/// its filter, stride, padding and dilation (a runtime 0 filter is 3x3 p1, a runtime stride
+/// or dilation 1), the rung's channels each side (grouped 4 ways at baked per-group
+/// channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
+ConvProblem packGraphOf(const conv_aot_common::CatalogKernel& kernel, size_t rung)
+{
+    const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
+    const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
+    ConvProblem problem;
+    problem.n = 2;
+    problem.hi = extent;
+    problem.wi = extent;
+    problem.y = kernel.filterH > 0 ? kernel.filterH : 3;
+    problem.x = kernel.filterW > 0 ? kernel.filterW : 3;
+    problem.padH = kernel.filterH > 0 ? kernel.padH : 1;
+    problem.padW = kernel.filterW > 0 ? kernel.padW : 1;
+    problem.strideH = or1(kernel.strideH);
+    problem.strideW = or1(kernel.strideW);
+    problem.dilationH = or1(kernel.dilationH);
+    problem.dilationW = or1(kernel.dilationW);
+    problem.c = channels;
+    problem.k = channels;
+    problem.groups = 1;
+    if(kernel.cpg > 0 || kernel.kpg > 0)
+    {
+        const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
+        const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
+        problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+        problem.c = cpg * problem.groups;
+        problem.k = kpg * problem.groups;
+    }
+    return problem;
+}
+
+std::vector<int64_t> problemKey(const ConvProblem& p)
+{
+    return {p.n,
+            p.c,
+            p.k,
+            p.hi,
+            p.wi,
+            p.y,
+            p.x,
+            p.strideH,
+            p.strideW,
+            p.padH,
+            p.padW,
+            p.dilationH,
+            p.dilationW,
+            p.groups};
+}
+
+} // namespace
+
+// Every pack-carried (non-helper) kernel of the dtype, which the catalog and native suites
+// leave out, pinned on the graph its baked capability names (packGraphOf), with every
+// operand in its own layout and, where the engine declines that, in the other; a kernel
+// declined on both climbs to the next rung. Each plan the engine builds must select the
+// kernel (or a sibling with every knob equal) and match the CPU reference with Y poisoned.
+// Coverage is the pinned kernel's own: a run that a sibling served counts for no pack,
+// launch shape or family (it would otherwise hide a pack whose own kernels never serve).
+// The engine judges the channel and spatial rules, so a declined kernel is not a failure;
+// but every pack and every launch shape must run at least once, each multi-launch family
+// (the split-C and split-K reduces, the rr weight format) with operands in both layouts --
+// on NCHW the engine stages them and folds into the NCHW Y, on NHWC it does neither, so
+// a multi-launch kernel that ran in one layout is also pinned in the other until its
+// family has -- and at least as many distinct kernels as last raised, so a new engine
+// refusal that drops shipped kernels fails.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> pending;
+    std::set<std::string> packs;
+    std::set<std::string> shapes;
+    // A multi-launch family: its kernel_family and named launches, and the operand layout
+    // it ran with.
+    const auto familyKey = [](const conv_aot_common::CatalogKernel& kernel, bool nchw) {
+        return std::to_string(kernel.family) + " " + kernel.launches
+               + (nchw ? " on NCHW" : " on NHWC");
+    };
+    std::set<std::string> families;
+    for(const auto& kernel : catalog.kernels)
+    {
+        // The NCHW prep, tail and transpose packs (direct_variant nchw_transpose) are the
+        // helpers other plans launch, not plans of their own.
+        if(kernel.pack && kernel.dtype == dtype && kernel.family != conv_aot_common::HELPER_FAMILY
+           && kernel.variant != "nchw_transpose")
+        {
+            pending.push_back(&kernel);
+            packs.insert(kernel.packName);
+            shapes.insert(kernel.launches);
+            if(!kernel.launches.empty())
+            {
+                families.insert(familyKey(kernel, true));
+                families.insert(familyKey(kernel, false));
+            }
+        }
+    }
+    ASSERT_FALSE(packs.empty()) << "no pack-carried kernel in the shipped forward bundle";
+    const auto candidates = pending.size();
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::set<std::string> covered;
+    std::map<std::string, size_t> perPack;
+    std::set<std::string> ranShapes;
+    std::set<std::string> ranFamilies;
+    std::set<std::string> bySibling;
+    size_t executions = 0;
+    unsigned int seed = 801;
+    for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
+    {
+        std::set<const conv_aot_common::CatalogKernel*> served;
+        for(const auto* kernel : pending)
+        {
+            const auto problem = packGraphOf(*kernel, rung);
+            // A graph this rung does not change declined the kernel already.
+            if(rung > 0 && problemKey(problem) == problemKey(packGraphOf(*kernel, rung - 1)))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name + " rung " + std::to_string(rung));
+            const bool own = kernel->layout == "NCHW";
+            bool ran = false;
+            for(const bool nchw : {own, !own})
+            {
+                // A kernel that ran goes on to the other layout only while its multi-launch
+                // family has not run there.
+                if(ran
+                   && (kernel->launches.empty() || ranFamilies.count(familyKey(*kernel, nchw)) > 0))
+                {
+                    break;
+                }
+                recorder.clearLogs();
+                const auto graph = buildGraph(variant.dtype, problem, {nchw, nchw, nchw});
+                auto knobs = kernel->knobs;
+                knobs.push_back(disableBenchmarkingKnob());
+                const auto error = tryBuild(*graph, knobs);
+                if(!error.empty())
+                {
+                    EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
+                        << error << "\n"
+                        << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                served.insert(kernel);
+                // Kernels that differ only in what no knob names share every knob; the
+                // engine may serve the pin with a sibling.
+                const auto* selected = catalog.find(conv_aot_common::selectedKernel(recorder));
+                const auto sameKnobs = [&] {
+                    return std::equal(selected->knobs.begin(),
+                                      selected->knobs.end(),
+                                      kernel->knobs.begin(),
+                                      kernel->knobs.end(),
+                                      [](const auto& lhs, const auto& rhs) {
+                                          return lhs.knobId() == rhs.knobId()
+                                                 && lhs.value() == rhs.value();
+                                      });
+                };
+                if(selected == nullptr || !sameKnobs())
+                {
+                    ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
+                                  << "' selected: " << recorder.getRecordedLogsAsString();
+                    break;
+                }
+                SCOPED_TRACE(selected->name + (nchw ? " on NCHW operands" : " on NHWC operands"));
+                // executeAndVerifyStorage fills Y with a sentinel before the launch.
+                executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
+                ++executions;
+                ran = true;
+                if(selected->id != kernel->id)
+                {
+                    bySibling.insert(kernel->name);
+                    continue;
+                }
+                if(covered.insert(kernel->id).second)
+                {
+                    ++perPack[kernel->packName];
+                }
+                ranShapes.insert(kernel->launches);
+                if(!kernel->launches.empty())
+                {
+                    ranFamilies.insert(familyKey(*kernel, nchw));
+                }
+            }
+        }
+        pending.erase(std::remove_if(pending.begin(),
+                                     pending.end(),
+                                     [&](const auto* kernel) { return served.count(kernel) > 0; }),
+                      pending.end());
+    }
+    for(const auto& pack : packs)
+    {
+        EXPECT_GT(perPack[pack], 0U) << "no kernel of the " << pack << " pack ran";
+        std::cout << "[ conv fwd ] " << variant.name << " pack " << pack << ": " << perPack[pack]
+                  << " kernel(s) ran\n";
+    }
+    for(const auto& shape : shapes)
+    {
+        EXPECT_EQ(ranShapes.count(shape), 1U)
+            << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+    }
+    for(const auto& family : families)
+    {
+        EXPECT_EQ(ranFamilies.count(family), 1U)
+            << "no kernel of the multi-launch family (kernel_family, launches) " << family
+            << " operands ran";
+    }
+    // The pack kernels of a dtype their own graphs ran when last set: 285 of 348 fp16,
+    // 278 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
+    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran;
+    // the 224-channel rung brought back the degree 16 / 32 split-K kernels (15 per dtype)
+    // the empty-slice refusal had left without a graph, and 7 fp16 / 5 bf16 more.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 285 : 278;
+    EXPECT_GE(covered.size(), minimumKernelsRun)
+        << "fewer pack kernels ran than their graphs covered before";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
+              << " pack kernels ran, " << bySibling.size() << " pin(s) served by a sibling, "
+              << executions << " pinned executions checked against the CPU reference\n";
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
@@ -1036,6 +932,15 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950ConvFwdAot,
                          ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         IntegrationGpuGfx950ConvFwdAotNchw,
+                         ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(AotInstances,
+                         IntegrationGpuGfx950ConvFwdAotNative,
+                         ::testing::Values(Variant{"Fp16", DataType::HALF, 0},
+                                           Variant{"Bf16", DataType::BFLOAT16, 0}),
                          [](const auto& info) { return info.param.name; });
 #endif
 

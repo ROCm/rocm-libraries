@@ -4,6 +4,10 @@
 that arch: name each of those KDPs.
 
     python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json [<kdp>...]
+
+A bundle whose catalog is sharded over several KDPs, one ranker serving them all (the
+dgrad and forward AOT bundles), passes every shard: the fingerprint is that of their
+kernels together. A file named twice (the same path, or overlapping globs) counts once.
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 import catalog_diff
@@ -41,13 +46,22 @@ def catalog_fingerprints(kdps) -> str:
     return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
 
 
+def kdp_files_fingerprint(paths: Iterable[Path]) -> str:
+    """The catalog fingerprint of every kernel in the KDP files @p paths together: the
+    catalog one ranker serves when it is sharded over several KDPs. Each file counts once
+    however often it is named, so the result is the catalog's whatever the command line.
+    """
+    unique = sorted({Path(path).resolve() for path in paths})
+    return catalog_fingerprints(json.loads(path.read_text()) for path in unique)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
         "kdps", type=Path, nargs="+", help="the KDP(s) the ranker was trained on"
     )
     args = parser.parse_args(argv)
-    print(catalog_fingerprints(json.loads(p.read_text()) for p in args.kdps))
+    print(kdp_files_fingerprint(args.kdps))
     return 0
 
 

@@ -217,6 +217,38 @@ typedef struct rocke_implicit_gemm_conv_spec
      * gets its own LDS bytes (pool = ab+c) and the barrier is elided -> lower
      * small-tile latency, more LDS. Only affects epilogue == "cshuffle". */
     bool cshuffle_no_alias; /* default false */
+
+    /* prefetch_global_regs: the register-prefetch form of the plain single-buffer
+     * synchronous K loop (mem/compv3/compv4/basic): tile k+1's global reads stay
+     * in VGPRs under tile k's MFMAs and are written to LDS at the top of the next
+     * iteration, behind LDS-only barriers. Rejected with async_dma, unroll_k, the
+     * wavelet pipeline and on WMMA. Mirrors ImplicitGemmConvSpec.
+     * prefetch_global_regs; the loop is rocke_conv_emit_kloop_prefetch_global_regs,
+     * shared with wgrad. Appended last so it sits in the struct's old tail
+     * padding. */
+    bool prefetch_global_regs; /* default false */
+
+    /* patch: the width-folded patch-embedding GEMM (X == 1, no padding or
+     * dilation, sH >= Y, ungrouped): A's k part is one channel divide with no
+     * bounds test, B is a row-major [K, Y*C] matrix. Same kernargs; tagged
+     * "patch". Mirrors ImplicitGemmConvSpec.patch. */
+    bool patch; /* default false */
+
+    /* dtl (gfx950, patch only): the patch GEMM's K loop as two LDS stages
+     * filled by 16-byte DRAM->LDS DMAs (inline asm), one barrier per K tile
+     * and an XOR-swizzled packed tile (16-byte chunk c of row r at slot
+     * c ^ (r & (min(cpr, 8) - 1)), cpr = tile_k / 8 chunks per row, so a slot
+     * never leaves its row). Tagged "dtl". Mirrors ImplicitGemmConvSpec.dtl.
+     * Appended last. */
+    bool dtl; /* default false */
+
+    /* out_nchw (0 = off; 1, 2, 4 or 8): the cshuffle epilogue stages the C
+     * tile transposed and stores out_nchw consecutive GEMM-M elements (along
+     * (n, ho, wo)) of one output channel per thread, so Y lands NCHW instead
+     * of NHWC. Same kernargs; serves problems whose Ho*Wo is a multiple of
+     * out_nchw. Tagged "onchw<v>". Mirrors ImplicitGemmConvSpec.out_nchw.
+     * Appended last. */
+    int out_nchw; /* default 0 */
 } rocke_implicit_gemm_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The caller
@@ -422,6 +454,11 @@ struct rocke_dynamic_tensor_descriptor*
 struct rocke_dynamic_tensor_descriptor*
     rocke_conv_make_d_descriptor_dynamic(rocke_ir_builder_t* b,
                                          const struct rocke_conv_build_ctx* ctx);
+/* spec.out_nchw: the NCHW Y descriptor "D_nkhw" (strides (D_stride_n, Wo, 1,
+ * Ho*Wo), the same m -> (n, ho, wo) decode). 2-D only. */
+struct rocke_dynamic_tensor_descriptor*
+    rocke_conv_make_d_nchw_descriptor_dynamic(rocke_ir_builder_t* b,
+                                              const struct rocke_conv_build_ctx* ctx);
 
 /* ============================================================ *
  * Build-time override callbacks   (Python build_implicit_gemm_conv args)

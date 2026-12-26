@@ -231,13 +231,16 @@ jobs:
           test "$count" -gt 0 || { echo "dvc pull produced no golden blobs" >&2; exit 1; }
           echo "Fetched $count golden tensor blob(s)"
 
-      # Pull the DVC-stored rocKE descriptors (the KDPs) under the default production
-      # root. Each pointer names the `ingestor` remote, so a bare pull resolves it.
+      # HIPKERNELPROVIDER_ENABLE_ROCKE=ON with the default production root: pull the
+      # DVC-stored rocKE descriptors (the KDPs). Each pointer names the `ingestor`
+      # remote, so a bare pull resolves it. Configure sets REQUIRE_DVC_DESCRIPTORS=ON,
+      # so a missing file fails it instead of silently dropping the bundle.
       #
       # The gfx950_conv_fwd_aot_seed KDPs under test_descriptors/integration/rocKE are
-      # DVC-tracked too (same `ingestor` remote). With HIPKERNELPROVIDER_ENABLE_ROCKE=ON,
-      # configure checks both sets under REQUIRE_DVC_DESCRIPTORS=ON and fails when only
-      # the .dvc pointers are present.
+      # DVC-tracked too (same `ingestor` remote), and the provider's configure-time
+      # HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS check (dnn-providers/hip-kernel-provider/
+      # CMakeLists.txt) needs them staged -- without this pull, only the .dvc pointers
+      # are present and configure fails under REQUIRE_DVC_DESCRIPTORS=ON.
       - name: Fetch rocKE descriptors
         run: |
           set -euo pipefail
@@ -283,6 +286,7 @@ jobs:
             -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
             -DENABLE_CLANG_FORMAT=OFF \
             -DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON \
+            -DHIPKERNELPROVIDER_ENABLE_ROCKE=ON \
             -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
             -DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON \
             -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
@@ -612,6 +616,7 @@ jobs:
             -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
             -DENABLE_CLANG_FORMAT=OFF \
             -DENABLE_CLANG_TIDY=ON \
+            -DHIPKERNELPROVIDER_ENABLE_ROCKE=ON \
             -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
             -DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON \
             -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \

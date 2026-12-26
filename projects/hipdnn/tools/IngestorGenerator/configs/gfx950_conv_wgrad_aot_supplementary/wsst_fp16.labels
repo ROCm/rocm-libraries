@@ -1,0 +1,27 @@
+# ws-store two-stage twins (two_stage 2) and the reduce helpers of their replica counts: artifacts/gfx950_conv_wgrad_aot_fp16_implicit_wsst.kdp.json, in pack order
+# (make_conv_wgrad_supplementary_kdp.py; see its docstring for the command).
+@pack-id f0fcca56-5e4c-5e39-b649-e39cbb71eec8
+wgrad-implicit_gemm-fp16-2d-t64x256x64-w2x4-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=23860231-2c9b-526d-8772-4058f564be8c
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w2x4-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=2e10cda0-2276-578e-90d1-980956d543e1
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=ee7a1775-a5e7-5130-a113-36a886dd9713
+wgrad-implicit_gemm-fp16-2d-t128x192x64-w2x4-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=5e9c1812-3771-56a3-b733-54bb7b70e46a
+wgrad-implicit_gemm-fp16-2d-t256x256x64-w4x4-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=ae734c9d-f07f-57f2-951a-419ce7293022
+wgrad-implicit_gemm-fp16-2d-t128x128x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=08afb35b-2f6d-54a9-b5c6-95d73d96cfcf
+wgrad-implicit_gemm-fp16-2d-t256x128x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=54499586-415a-5463-a8d7-003b8a868c59
+wgrad-implicit_gemm-fp16-2d-t192x192x64-w2x6-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=5ae3ee0a-04b9-5e4a-97fa-8ac95c7a7133
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w4x2-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pfa-wave64-gfx950-llvm24 id=cbef5130-ae40-566f-8059-224355d66ddf
+wgrad-implicit_gemm-fp16-2d-t128x256x64-w2x4-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=622ed030-adba-54d7-a3f7-b36666895ea1
+wgrad-implicit_gemm-fp16-2d-t256x128x64-w8x2-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=41e676e4-5066-5b61-9a56-13429c146217
+wgrad-implicit_gemm-fp16-2d-t128x128x64-w4x4-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=f51b5cdc-1f28-5fdd-a717-4368c61e53b3
+wgrad-implicit_gemm-fp16-2d-t128x256x64-w1x4-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=568e8387-3036-5297-a598-88c2904cdd07
+wgrad-implicit_gemm-fp16-2d-t256x256x64-w2x4-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=f0e341ef-fa25-5450-b16c-f8b38483ea34
+wgrad-implicit_gemm-fp16-2d-t192x256x64-w4x4-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=b7620542-f813-52a6-afcd-c957a9913519
+wgrad-implicit_gemm-fp16-2d-t128x128x64-w8x2-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=c6ec35a6-37f0-55ff-ae79-9e0a11410d66
+wgrad-implicit_gemm-fp16-2d-t128x192x64-w2x4-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=f862ae49-8103-572e-8929-434ab4836091
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w4x2-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=8ee0aaf2-10f6-5f3f-af48-09d5671455d2
+wgrad-implicit_gemm-fp16-2d-t256x256x64-w4x2-a16x16x32-v8x8x1-mem-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=37b5e58d-0c6e-5b75-8df7-2ac1c93521e3
+wgrad-implicit_gemm-fp16-2d-t128x64x64-w8x2-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=d3161e64-57b1-5f93-92b7-78bcf2f2d99c
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pfa-wave64-gfx950-llvm24 id=bac5128d-1fca-5e11-848f-dc6e6213d4c3
+wgrad-implicit_gemm-fp16-2d-t64x128x64-w1x4-a32x32x16-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=ab962b9e-c3dc-5cc1-9947-19c39a3590b0
+wgrad-implicit_gemm-fp16-2d-t128x192x64-w2x4-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=7af930eb-22f1-53a2-8511-be1c3a3fe6fa
+wgrad-implicit_gemm-fp16-2d-t64x128x64-w4x4-a16x16x32-v8x8x1-compv4-default-grp-kouter-sk2-2stage-wsr8-wsst-pgr-wave64-gfx950-llvm24 id=d3186f6b-b3bf-54b0-86a8-ef903735eb89

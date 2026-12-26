@@ -24,8 +24,14 @@ Both stages are submitted on the same HIP stream, so HIP's in-order
 execution guarantees Stage 2 begins only after Stage 1 has completed —
 no explicit ``hipStreamSynchronize`` is needed between them.
 
-**The caller must zero the scratch before every Stage 1 launch.** Stage 1
-accumulates into it; stale content is added to the result.
+**The caller must zero the scratch before every Stage 1 launch** (atomic
+Stage 1, the default). Stage 1 accumulates into it; stale content is added to
+the result. A ``ws_store`` spec (:attr:`WgradConvSpec.ws_store`) is the
+exception: K-slice ``s`` plain-stores into slab ``s`` of its group, so the
+launch must stay at ``split_k <= ws_replicas``. It needs no zero fill as long
+as the fold reads only the ``split_k`` slabs written; a fold over all ``R``
+slabs (this Stage 2) is correct without a zero fill only when
+``split_k == ws_replicas``, and needs a zeroed scratch otherwise.
 
 Grouped convolutions (``groups > 1``) are fully supported.  Stage 1 uses grid
 ``z = groups * split_k`` and decodes the group from it, so every slice of a
@@ -89,7 +95,8 @@ def wgrad_workspace_nbytes(problem, ws_replicas: int) -> int:
 def wgrad_two_stage_workspace_nbytes(spec: WgradConvSpec) -> int:
     """Return scratch bytes required for the two-stage path.
 
-    Always f32 (4 bytes per element), shape ``[groups * R, wg_M, wg_N]`` where
+    Always f32 (4 bytes per element) in both Stage 1 flavours, shape
+    ``[groups * R, wg_M, wg_N]`` where
     ``R = spec.ws_replicas`` and ``wg_M = kpg`` / ``wg_N = Y*X*cpg`` are the
     per-group GEMM dimensions.
 
@@ -99,8 +106,10 @@ def wgrad_two_stage_workspace_nbytes(spec: WgradConvSpec) -> int:
     against L2 atomic contention -- see the ``ws_replicas`` field docs on
     :class:`WgradConvSpec`.
 
-    The caller must zero this buffer before each Stage 1 launch -- Stage 1
-    accumulates into it rather than overwriting it.
+    The caller must zero this buffer before each atomic Stage 1 launch -- it
+    accumulates into the buffer rather than overwriting it. A ``ws_store`` spec
+    overwrites slab ``s`` with K-slice ``s`` (no zero fill when the fold reads
+    only the written slabs, see the module docs).
     """
     return wgrad_workspace_nbytes(spec.problem, spec.ws_replicas)
 
@@ -202,7 +211,9 @@ def build_implicit_gemm_conv_wgrad_two_stage(
         Size it with :func:`wgrad_two_stage_workspace_nbytes` -- the returned
         ``workspace_nbytes`` is exactly that value.
 
-        **The scratch must be zeroed before each pipeline call.** Stage 1
+        **The scratch must be zeroed before each pipeline call** (atomic
+        Stage 1; a ``ws_store`` spec stores per slice, see the module docs).
+        Stage 1
         accumulates into it, so whatever is already there is added to the
         result -- including the previous call's output::
 
@@ -237,7 +248,12 @@ def build_implicit_gemm_conv_wgrad_two_stage(
             reduction="workspace",
             allow_unsplit=False,
         )
-        spec = dc_replace(spec, split_k=resolved.split_k)
+        degree = resolved.split_k
+        if spec.ws_store:
+            from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_store_split_k
+
+            degree = wgrad_ws_store_split_k(degree, spec.ws_replicas)
+        spec = dc_replace(spec, split_k=degree)
 
     if spec.split_k <= 1:
         raise ValueError(

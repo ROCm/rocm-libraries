@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "d61c720aac9b0b2c83148901596b70b5f59aa3559f6c168e1ebb805d6cb33288",
+  "fingerprint": "bfc3bf052300e3e9f9821a1aaee3b0576539214e873490fcb25b94f07ab9a3de",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -26,6 +26,22 @@
           "family": "conv_wgrad_two_stage",
           "kernel_name": "irhash_wgrad_950_twostage_spk4_N1H8W8C16_K32Y3X3_t64x32x16_w2x2_a16x16x16_mem_default_spk_twostage_wsr8",
           "sha256": "96c7124969749019f017b8f5e5eb8e08a64777ca8e0b89c8901cc83ea9191e22",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm4_compv4_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 85184,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm4_compv4_pfaddr_N2H14W14C64_K64Y3X3G64_t128x128x32_w2x4_a16x16x32_compv4_default_kouter_spk_gm4_twostage_wsr8_pfa",
+          "sha256": "b66534c6f62a4ffc491cd980bd62b916b8059f921d619e0194c418d857476340",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm8_mem_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 74384,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm8_mem_pfaddr_N2H14W14C64_K64Y3X3G64_t32x256x16_w1x4_a32x32x16_mem_default_kouter_spk_gm8_twostage_wsr8_pfa",
+          "sha256": "2f292be0fa2c60dcf1e55ee3cdaf3ec5bd75b3e3a6b533bb3aab03f6a45cc0cc",
           "status": "ok"
         }
       },
@@ -56,6 +72,22 @@
           "kernel_name": "irhash_wgrad_950_twostage_spk4_N1H8W8C16_K32Y3X3_t64x32x16_w2x2_a16x16x16_mem_default_spk_twostage_wsr8",
           "sha256": "32c01ac30b968d167161fecbc4d3a6af9f92d9d41a8b69cbc3f2a6d45794e930",
           "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm4_compv4_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 85323,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm4_compv4_pfaddr_N2H14W14C64_K64Y3X3G64_t128x128x32_w2x4_a16x16x32_compv4_default_kouter_spk_gm4_twostage_wsr8_pfa",
+          "sha256": "d916cc3993f972e7fdc5b78789b2bb9ca5e81ecca11c00c98b254ecd3ee5447c",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm8_mem_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 74523,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm8_mem_pfaddr_N2H14W14C64_K64Y3X3G64_t32x256x16_w1x4_a32x32x16_mem_default_kouter_spk_gm8_twostage_wsr8_pfa",
+          "sha256": "da75caec9a54d8415b5063f1f7fb1afbf49f45fa1d7edf1f80d44fe3d46f5382",
+          "status": "ok"
         }
       },
       "expected_failures": {}
@@ -85,6 +117,22 @@
           "kernel_name": "irhash_wgrad_950_twostage_spk4_N1H8W8C16_K32Y3X3_t64x32x16_w2x2_a16x16x16_mem_default_spk_twostage_wsr8",
           "sha256": "95140b2ff4ee6bb4abb312bf77f0322e95e17422a95f64fc058e3a64eb0b6825",
           "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm4_compv4_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 85387,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm4_compv4_pfaddr_N2H14W14C64_K64Y3X3G64_t128x128x32_w2x4_a16x16x32_compv4_default_kouter_spk_gm4_twostage_wsr8_pfa",
+          "sha256": "4e2f4902fddf01f7fa703ce3b90a81482b65056e45c4ce344ff8b1f2b2698385",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm8_mem_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 74587,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm8_mem_pfaddr_N2H14W14C64_K64Y3X3G64_t32x256x16_w1x4_a32x32x16_mem_default_kouter_spk_gm8_twostage_wsr8_pfa",
+          "sha256": "268c8c144a435fc57cba5a8dcd460072d5403df2fe3f1b186df3054dcf654678",
+          "status": "ok"
         }
       },
       "expected_failures": {}
@@ -113,6 +161,22 @@
           "family": "conv_wgrad_two_stage",
           "kernel_name": "irhash_wgrad_950_twostage_spk4_N1H8W8C16_K32Y3X3_t64x32x16_w2x2_a16x16x16_mem_default_spk_twostage_wsr8",
           "sha256": "4106e378814b7c01a711f8b986836175abfc4196129a31acd8df052186f4a28f",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm4_compv4_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 85377,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm4_compv4_pfaddr_N2H14W14C64_K64Y3X3G64_t128x128x32_w2x4_a16x16x32_compv4_default_kouter_spk_gm4_twostage_wsr8_pfa",
+          "sha256": "c9f4afa6d53a298a2a2cad74daf4a51a2c6ab73c69a16797a50f2dc5990b9d38",
+          "status": "ok"
+        },
+        "conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/dw_gm8_mem_pfaddr": {
+          "arch": "gfx950",
+          "bytes": 74577,
+          "family": "conv_wgrad_two_stage",
+          "kernel_name": "irhash_wgrad_950_twostage_dw_gm8_mem_pfaddr_N2H14W14C64_K64Y3X3G64_t32x256x16_w1x4_a32x32x16_mem_default_kouter_spk_gm8_twostage_wsr8_pfa",
+          "sha256": "b6193440aea1a3ce6ca60f97585f95b41d4697102ec2cae9f05bc2e76743e8d8",
           "status": "ok"
         }
       },

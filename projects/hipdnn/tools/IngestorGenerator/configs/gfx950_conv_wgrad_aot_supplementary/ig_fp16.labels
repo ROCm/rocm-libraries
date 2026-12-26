@@ -1,0 +1,7 @@
+# implicit-GEMM instances the catalog does not ship: artifacts/gfx950_conv_wgrad_aot_ig_fp16.kdp.json, in pack order
+# (make_conv_wgrad_supplementary_kdp.py; see its docstring for the command).
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kouter-pgr-wave64-gfx950-llvm24
+wgrad-implicit_gemm-fp16-2d-t64x64x16-w2x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-kouter-pfa-wave64-gfx950-llvm24
+wgrad-implicit_gemm-fp16-2d-t64x32x16-w2x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-kouter-pfa-wave64-gfx950-llvm24
+wgrad-implicit_gemm-fp16-2d-t256x32x64-w2x2-a16x16x32-v8x1x1-mem-default-grp-kouter-sk2-2stage-wsr8-pfa-wave64-gfx950-llvm24
+wgrad-implicit_gemm-fp16-2d-t64x64x64-w2x4-a16x16x32-v8x8x1-compv3-default-grp-kouter-sk2-2stage-wsr8-pgr-wave64-gfx950-llvm24 id=203976f6-1fe3-5f68-95f6-16ddfa1e9b1c name=gfx950_conv_wgrad_aot_fp16_ig_7f12a54d392707b9a8ab

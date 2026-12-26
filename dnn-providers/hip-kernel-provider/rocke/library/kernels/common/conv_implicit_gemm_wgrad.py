@@ -104,7 +104,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     TensorDescriptor,
@@ -127,7 +127,9 @@ from kernels.common._conv_implicit_gemm_common import (
     _load_mma_operand,
     _mfma_issues_per_mma,
     _tf32_conv_spec_reason,
+    PGR_MAX_STAGED_CHUNKS,
     emit_param_block,
+    emit_prefetch_global_regs_kloop,
     make_a_descriptor,
     make_a_descriptor_dynamic,
     make_b_descriptor_dynamic,
@@ -192,7 +194,8 @@ def wgrad_atomic_epilogue_available(
     dispatcher's split-K resolution. Three copies of this rule is how the
     dispatcher came to hand the builder a spec the builder then rejected.
 
-    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16``, which
+    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16`` (CDNA4
+    ISA Sec. 12.15: one packed pair in a 32-bit dword), which
     stores a ``<2 x dtype>`` pair at a flat ``m * wg_N + n`` element index with
     ``n`` rounded down to even. That needs both:
 
@@ -437,6 +440,65 @@ def make_dw_descriptor_dynamic(
 _DEFAULT_WS_REPLICAS = 8
 
 
+def wgrad_ws_replicas(ws_replicas: int) -> int:
+    """The scratch replica count a two-stage wgrad binary of recorded
+    ``ws_replicas`` runs at: the value itself, or :data:`_DEFAULT_WS_REPLICAS`
+    when it is unset (``0``; identities and catalog rows that predate the
+    field were all built with the default). The one statement of that rule;
+    the provider's C++ mirror is ``effectiveWsReplicas``
+    (``ConvWgradAotGeometry.hpp``). A negative count is refused, not read as
+    unset."""
+    if ws_replicas < 0:
+        raise ValueError(
+            f"ws_replicas must be >= 0 (0: the default), got {ws_replicas}"
+        )
+    return ws_replicas or _DEFAULT_WS_REPLICAS
+
+
+#: Largest split-K degree a ws-store two-stage binary launches at (one scratch
+#: slab per K-slice), itself capped at the ``ws_replicas`` slabs the binary was
+#: built with. The provider's C++ mirror is ``WS_STORE_MAX_SPLIT``
+#: (``ConvWgradAotGeometry.hpp``).
+WS_STORE_MAX_SPLIT = 16
+
+
+def wgrad_ws_store_split_k(degree: int, ws_replicas: int) -> int:
+    """The split-K degree a ws-store (:attr:`WgradConvSpec.ws_store`) binary of
+    recorded ``ws_replicas`` runs at when the resolver picks ``degree``: slice
+    ``s`` plain-stores into slab ``s``, so ``ks_count`` may not exceed the
+    slabs (two slices on one slab would race) nor :data:`WS_STORE_MAX_SPLIT`.
+    The C++ mirror is ``wsStoreSplitK``."""
+    return min(degree, WS_STORE_MAX_SPLIT, wgrad_ws_replicas(ws_replicas))
+
+
+def wgrad_launch_grid(
+    gx: int, gy: int, groups: int, group_merge: int, split_k: int
+) -> tuple[int, int, int]:
+    """The launch grid of an implicit-GEMM wgrad kernel at split-K degree
+    ``split_k``: ``gx``/``gy`` tile the GEMM (``ConvArgs.grid()`` of the
+    unmerged problem), and the conv group and the K-slice share z, so
+    ``z = groups / group_merge * split_k`` (:attr:`WgradConvSpec.grid_groups`
+    times the degree). One place for the dispatcher, the AOT adapter and the
+    benchmark: ``ConvArgs.grid()``'s own z does not know about ``group_merge``.
+
+    Raises ``ValueError`` for a ``groups``, ``group_merge`` or ``split_k``
+    below 1, or a ``group_merge`` that does not divide ``groups`` (some
+    groups would go uncomputed), instead of rewriting them."""
+    for name, value in (
+        ("groups", groups),
+        ("group_merge", group_merge),
+        ("split_k", split_k),
+    ):
+        if value < 1:
+            raise ValueError(f"wgrad launch grid: {name}={value} must be >= 1")
+    if groups % group_merge:
+        raise ValueError(
+            f"wgrad launch grid: group_merge={group_merge} does not divide "
+            f"groups={groups}"
+        )
+    return (gx, gy, groups // group_merge * split_k)
+
+
 @dataclass(frozen=True)
 class WgradConvSpec:
     """One concrete implicit-GEMM backward-weight convolution configuration.
@@ -610,6 +672,8 @@ class WgradConvSpec:
     # buffer (ws_ptr) instead of 16-bit-atomic-adding into dW.  The caller
     # must zero the scratch first and launch a Stage 2 cast kernel
     # (conv_wgrad_workspace_reduce) afterwards on the same stream.
+    # (``ws_store`` instead stores per split: no zero fill when the fold reads
+    # only the slabs written.)
     # Scratch size: groups * ws_replicas * wg_M * wg_N * 4 bytes (always f32) --
     # ``ws_replicas`` copies of the per-group dW slab, with no split_k factor
     # since the slices accumulate on top of each other within those copies.
@@ -636,6 +700,13 @@ class WgradConvSpec:
     # is a knob, not a constant: another arch or a different filter shape can
     # want a different contention-versus-footprint tradeoff.
     ws_replicas: int = _DEFAULT_WS_REPLICAS
+    # Two-stage per-split stores (default off). When True, K-slice ``s`` of a
+    # group writes its f32 tile with plain stores into slab ``group * R + s``
+    # instead of atomic-adding into slab ``group * R + z % R``: no atomics and
+    # no scratch zero fill, bitwise deterministic. The host must launch at a
+    # degree ``ks_count <= ws_replicas`` and fold exactly ``ks_count`` slabs per
+    # group (slab stride stays ``wg_M * wg_N``, group stride ``R`` slabs).
+    ws_store: bool = False
     # Stream-K execution (CK Tile StreamKTilePartitioner). "off" keeps the
     # classic grid-per-tile kernel. "dp_sk" launches one CTA per data-parallel
     # tile plus ``streamk_ctas`` stream-K CTAs, each owning a balanced,
@@ -667,6 +738,11 @@ class WgradConvSpec:
     # later CTAs, which ascending dispatch always starts (see
     # wgrad_streamk_default_ctas).
     streamk_ctas: int = -1
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     @property
     def block_size(self) -> int:
@@ -799,6 +875,8 @@ class WgradConvSpec:
                 # reads. Tracks the `twostage` flag above so the two move
                 # together.
                 f"wsr{self.ws_replicas}": self.two_stage and self.ws_replicas > 1,
+                # Per-split plain stores: a different epilogue body.
+                "wsst": self.ws_store,
                 # unroll_k hand-rolls a double-buffered K-loop -- a different
                 # body under the same name otherwise. Only tagged when set, so
                 # every other kernel keeps its name.
@@ -861,6 +939,19 @@ class WgradConvSpec:
             raise ValueError(
                 f"ws_replicas must be >= 1 (got {self.ws_replicas}); it is the "
                 f"number of scratch slabs a group's K-slices spread over"
+            )
+        if self.ws_store and not (
+            self.two_stage and self.split_k != 1 and self.ws_replicas > 1
+        ):
+            raise ValueError("ws_store=True requires the two-stage split-K path")
+        if self.ws_store and self.split_k > self.ws_replicas:
+            raise ValueError(
+                f"ws_store=True needs split_k <= ws_replicas (slice s stores into "
+                f"slab s); got split_k={self.split_k}, ws_replicas={self.ws_replicas}"
+            )
+        if self.ws_store and self.streamk != "off":
+            raise ValueError(
+                "ws_store=True is a classic split-K epilogue (streamk='off')"
             )
         _sk_ok, _sk_why = wgrad_streamk_available(self)
         if not _sk_ok:
@@ -1387,10 +1478,8 @@ def _prefetch_global_regs_conflict(spec: "WgradConvSpec") -> str:
     return ""
 
 
-# The register-prefetch loop carries every global load of the next tile as a
-# loop value. The C++ engine stages them in ROCKE_CTL_MAX_VECS_PER_THREAD slots
-# per operand (helper_rocke.helpers.loads.h); both engines refuse more.
-_PGR_MAX_STAGED_CHUNKS = 32
+# The per-operand cap on carried loads, shared with the forward builder.
+_PGR_MAX_STAGED_CHUNKS = PGR_MAX_STAGED_CHUNKS
 
 
 def _sync_staged_chunks(spec: "WgradConvSpec") -> Optional[Tuple[int, int]]:
@@ -2470,7 +2559,10 @@ def build_implicit_gemm_conv_wgrad(
             # A two-stage spec is a split-K kernel: degree 1 would not validate.
             allow_unsplit=not spec.two_stage,
         )
-        spec = dc_replace(spec, split_k=resolved.split_k)
+        degree = resolved.split_k
+        if spec.ws_store:
+            degree = wgrad_ws_store_split_k(degree, spec.ws_replicas)
+        spec = dc_replace(spec, split_k=degree)
 
     spec.validate()
     ok, why = is_valid_wgrad_spec(spec, arch=arch)
@@ -3640,50 +3732,28 @@ def build_implicit_gemm_conv_wgrad(
             b.scf_yield(*accs_b)
         final_accs = list(for_op_uk.results)
     elif spec.prefetch_global_regs:
-        # Register-prefetch K loop. The prologue issues tile k_lo's global
-        # reads into VGPRs. Each iteration writes the tile it carries to LDS,
-        # publishes it, and only then issues tile k+1's reads, which stay in
-        # flight under tile k's MFMAs and arrive as the next iteration's
-        # carried values. Both barriers are LDS-only: a full barrier would
-        # wait for those reads too. validate()/is_valid_wgrad_spec() keep
-        # async_dma, unroll_k and prefetch_addr off this branch. The reads
-        # issued in the last iteration lie past _k_upper and are never
-        # stored (past the tensor they read zero: buffer loads).
+        # Register-prefetch K loop (emit_prefetch_global_regs_kloop, shared
+        # with the forward builder). validate()/is_valid_wgrad_spec() keep
+        # async_dma, unroll_k and prefetch_addr off this branch.
         _a_fn, _b_fn = _split_desc_fns()
-
-        def _load_regs(k_off: Value):
-            k_off_capture[0] = k_off
-            a_st = a_sync_loader.load_global(b, tid=tid, descriptor=_a_fn, rsrc=dy_rsrc)
-            b_st = b_sync_loader.load_global(b, tid=tid, descriptor=_b_fn, rsrc=x_rsrc)
-            return a_st, b_st
-
-        _a0, _b0 = _load_regs(k_lo)
-        _n_acc = len(accs)
-        _n_a = len(_a0)
-        _iter = (
-            list(accs)
-            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a0)]
-            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b0)]
+        final_accs = emit_prefetch_global_regs_kloop(
+            b,
+            tid=tid,
+            k_lo=k_lo,
+            k_hi=_k_upper,
+            c_block_k=c_block_k,
+            A_smem=A_smem,
+            B_smem=B_smem,
+            a_loader=a_sync_loader,
+            b_loader=b_sync_loader,
+            a_descriptor=_a_fn,
+            b_descriptor=_b_fn,
+            a_rsrc=dy_rsrc,
+            b_rsrc=x_rsrc,
+            k_off_capture=k_off_capture,
+            accs=accs,
+            emit_mfma_phase=emit_mfma_phase,
         )
-        for_op = b.scf_for_iter(k_lo, _k_upper, c_block_k, _iter, iv_name="k0")
-        with for_op as (k0, iter_vars):
-            # The (row, col) of each chunk depends only on tid, so the
-            # prologue's slots address the carried values of every tile.
-            _av = iter_vars[_n_acc : _n_acc + _n_a]
-            _bv = iter_vars[_n_acc + _n_a :]
-            a_sync_loader.store_lds(
-                b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(_a0, _av)]
-            )
-            b_sync_loader.store_lds(
-                b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(_b0, _bv)]
-            )
-            b.sync_lds_only()
-            _an, _bn = _load_regs(b.add(k0, c_block_k))
-            k_off_capture[0] = k0
-            new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
-            b.sync_lds_only()
-            b.scf_yield(*new_accs, *[v for _, _, v in _an], *[v for _, _, v in _bn])
-        final_accs = list(for_op.results)[:_n_acc]
     elif spec.prefetch_addr:
         # Same loop as below, with the global byte offsets of the current tile
         # carried as iteration arguments. Each iteration issues every buffer
@@ -3872,6 +3942,7 @@ def build_implicit_gemm_conv_wgrad(
             params,
             gm_group=group_v,
             **({"op": op} if op.family == "wmma" else {}),
+            **({"replica_sel": slice_id} if spec.ws_store else {}),
         )
     elif _is_split_k and op.family == "wmma" and spec.epilogue != "cshuffle":
         # WMMA split-K: atomic-add via the WMMA C-fragment layout (fp32/bf16/fp16).
@@ -4575,9 +4646,11 @@ def _emit_wgrad_workspace_store_epilogue(
 
         ws_ptr + group * wg_M * wg_N + c_m * wg_N + c_n
 
-    The scratch has **one slab per conv group**, not one per K-slice: every
-    slice atomic-adds on top of the same slab, so the reduction over ``split_k``
-    is done by the hardware and Stage 2 is a pure dtype cast.
+    The scratch has ``ws_replicas`` slabs per conv group (not one per K-slice):
+    every slice atomic-adds on top of slab ``z % R``, so the reduction over
+    ``split_k`` is done by the hardware and Stage 2 folds the ``R`` slabs.
+    (``ws_store`` specs take :func:`_emit_wgrad_workspace_store_epilogue`'s
+    plain-store branch instead: slice ``s`` stores into slab ``s``.)
 
     This exists because the 16-bit packed atomic that writes ``dW`` directly
     needs an even ``wg_N`` (its ``<2 x dtype>`` pair straddles two dW columns),
@@ -4588,7 +4661,8 @@ def _emit_wgrad_workspace_store_epilogue(
     the 16-bit atomic rounds every partial.
 
     **The caller must zero the scratch before every launch.** These are adds,
-    not stores, so stale content is added to the result.
+    not stores, so stale content is added to the result. (Not with
+    ``ws_store``: each slice overwrites its own slab.)
 
     Out-of-bounds elements are guarded by ``scf_if`` -- an atomic to a sentinel
     offset would compute a real address and fault on AMD GPUs.
@@ -4657,6 +4731,13 @@ def _emit_wgrad_workspace_store_epilogue(
         c_reps_v = b.const_i32(reps) if reps > 1 else None
         bound_m_v, bound_n_v = _grid_mn_runtime(b, spec, params)
 
+    def _ws_put(off: Value, val: Value) -> None:
+        # ws_store: slice s owns slab s (replica_sel = slice), so a plain store.
+        if spec.ws_store:
+            b.global_store(ws_ptr, off, val, align=4)
+        else:
+            b.global_atomic_add(ws_ptr, off, val)
+
     # Per-warp M/N offsets (same as the atomic epilogue).
     warp_m_off = b.mul(warp_m_idx, b.const_i32(mfmas_m * spec.warp_tile_m))
     warp_n_off = b.mul(warp_n_idx, b.const_i32(mfmas_n * spec.warp_tile_n))
@@ -4707,7 +4788,7 @@ def _emit_wgrad_workspace_store_epilogue(
                         ws_off = b.add(b.mul(c_m, wg_N_v), c_n)
                         if slab_off is not None:
                             ws_off = b.add(slab_off, ws_off)
-                        b.global_atomic_add(ws_ptr, ws_off, val_f32)
+                        _ws_put(ws_off, val_f32)
                 else:
                     gm_m, km, gm_n, yx, cc = _gm_split(b, c_m, c_n)
                     in_bounds = b.land(
@@ -4729,4 +4810,4 @@ def _emit_wgrad_workspace_store_epilogue(
                             b.mul(group_true, c_slab_v),
                             b.add(b.mul(km, wg_N_v), n_true),
                         )
-                        b.global_atomic_add(ws_ptr, ws_off, val_f32)
+                        _ws_put(ws_off, val_f32)

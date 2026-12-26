@@ -1,0 +1,115 @@
+# make_conv_implicit_label_kdp.py --labels of gfx950_conv_fwd_aot (bf16)
+fwd-implicit_gemm-bf16-2d-t128x128x32-w4x2-a32x32x16-v8x8x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w1x4-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-chip-pgr-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-chip-pgr-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w2x4-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x1-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x2-a32x32x16-v8x8x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x2-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x4-a32x32x16-v8x8x8-compv3-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x4-a32x32x16-v8x8x8-compv4-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w4x4-a32x32x16-v8x8x8-mem-cshuffle-chip-pgr-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x128x64-w8x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x8-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x8-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x8-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x256x64-w2x8-a32x32x16-v8x8x8-compv3-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x16-w4x1-a32x32x16-v1x1x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x64-w4x1-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x64-w4x1-a16x16x32-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x64-w4x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x64-w4x1-a32x32x16-v8x8x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x32x64-w4x1-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x32-w4x1-a32x32x16-v8x8x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x32-w4x1-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t128x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x1-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x1-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-compv4-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-mem-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t128x64x64-w4x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t16x16x64-w1x1-a16x16x32-v8x8x4-compv3-cshuffle-grp-unroll-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t256x128x64-w4x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t256x128x64-w4x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t256x128x64-w4x4-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t256x256x64-w4x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t256x64x64-w4x2-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t32x32x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t32x32x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t32x32x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t32x32x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-chip-patch-dtl-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t32x32x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-chip-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t32x64x64-w1x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t32x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t32x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t32x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t32x64x64-w1x4-a16x16x32-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x128x64-w1x4-a16x16x32-v8x8x8-mem-cshuffle-chip-patch-dtl-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x128x64-w1x4-a16x16x32-v8x8x8-mem-cshuffle-chip-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x128x64-w2x4-a32x32x16-v4x4x8-compv3-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x128x64-w2x4-a32x32x16-v4x4x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x128x64-w2x4-a32x32x16-v4x4x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x256x64-w2x4-a32x32x16-v8x8x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x32x16-w2x1-a32x32x16-v4x4x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x32x16-w2x1-a32x32x16-v4x4x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x32x32-w2x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x32x64-w2x1-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x32x64-w2x1-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t64x32x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t64x32x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x64x16-w1x2-a32x32x16-v4x4x8-compv3-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x16-w2x1-a32x32x16-v4x4x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x256-w2x4-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x32-w2x2-a16x16x32-v4x4x8-compv3-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x32-w2x2-a16x16x32-v4x4x8-compv4-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x32-w2x2-a32x32x16-v1x1x8-mem-cshuffle-grp-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x512-w4x4-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t64x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x64x64-w1x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x1-a16x16x32-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x1-a16x16x32-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x1-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x1-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-kpad16-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a16x16x32-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv3-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-compv4-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-chip-patch-dtl-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-chip-patch-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=16
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=32
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=4
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-wave64-gfx950-llvm24 @split_k=8
+fwd-implicit_gemm-bf16-2d-t64x64x64-w2x4-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w4x1-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w4x2-a16x16x32-v8x8x8-compv4-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w4x2-a16x16x32-v8x8x8-mem-cshuffle-grp-kpad16-pgr-wave64-gfx950-llvm24
+fwd-implicit_gemm-bf16-2d-t64x64x64-w4x2-a16x16x32-v8x8x8-mem-cshuffle-grp-pgr-wave64-gfx950-llvm24

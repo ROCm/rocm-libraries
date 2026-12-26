@@ -52,7 +52,6 @@ os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
 
 from benchmarks.common import batched_timing, conv_fill
 from benchmarks.common.case_results import (
-    RUNNERS_UP,
     ResultsWriter,
     add_results_arg,
     add_skip_measured_arg,
@@ -204,11 +203,14 @@ _MIOPEN_DTYPE_MAP = {
 }
 
 
-def parse_miopen_cmd_direct(cmd: str):
+def parse_miopen_cmd_direct(cmd: str, directions: "tuple[str, ...] | None" = None):
     """Parse a MIOpenDriver command string into a ``DirectConvProblem``.
 
     Supports 2-D NHWC forward (F=1), dgrad (F=2) and wgrad (F=4) convolutions.
     Raises ``ValueError`` for unsupported cases (int8, 3-D, NCHW).
+    ``directions`` are the directions a run will actually launch (``--run-from-cache
+    --directions`` overrides the ``-F`` one); the dilation and per-axis padding
+    gates below apply to each of them. The default is the ``-F`` direction.
     Returns ``(problem, dtype, forw)`` where ``dtype`` is ``"fp16"``, ``"bf16"``,
     ``"fp32"`` or ``"tf32"`` and ``forw`` is the raw MIOpen ``-F`` value. The
     plain fp32 driver (``conv``/``convfp32``) is ``"fp32"``, or ``"tf32"`` with
@@ -322,13 +324,18 @@ def parse_miopen_cmd_direct(cmd: str):
 
     dilated = miopen_args.dH != 1 or miopen_args.dW != 1
     # Dilated: direct_nongrouped, direct_fwd_wmma, direct_fwd_tapouter_wmma
-    # (forward) and direct_dgrad_wmma compute one; this benchmark takes
-    # ungrouped forward and dgrad problems.
-    if dilated and (miopen_args.forw not in (1, 2) or groups != 1):
+    # (forward), direct_dgrad_wmma and the native-NCHW forward / dgrad / wgrad
+    # compute one; this benchmark takes ungrouped problems.
+    run_dirs = _run_directions(miopen_args.forw, directions)
+    if dilated and (
+        any(d not in ("fwd", "dgrad", "wgrad") for d in run_dirs)
+        or (not directions and miopen_args.forw not in (1, 2, 4))
+        or groups != 1
+    ):
         raise ValueError(
             f"the direct conv benchmark runs a dilated convolution only forward / "
-            f"dgrad and ungrouped (got -l {miopen_args.dH} -j {miopen_args.dW}, "
-            f"-F {miopen_args.forw}, -g {groups})"
+            f"dgrad / wgrad and ungrouped (got -l {miopen_args.dH} -j "
+            f"{miopen_args.dW}, -F {miopen_args.forw}, -g {groups})"
         )
 
     # The direct kernels take one stride for both axes (a 1-D conv's row
@@ -345,26 +352,26 @@ def parse_miopen_cmd_direct(cmd: str):
             f"direct conv takes one stride for both axes "
             f"(got -u {miopen_args.sH} -v {miopen_args.sW})"
         )
-    # A stride-1 depthwise dgrad (the rotated-filter tiled kernel), an
-    # ungrouped stride-1 forward (the small-K WMMA kernel), an ungrouped 1-D
-    # strided forward (poly_view) and an ungrouped stride-1 1 x R forward,
-    # dilated or not (direct_fwd_wmma), are the problems a direct kernel
-    # computes with per-axis padding: the shapes of PER_AXIS_PAD_VARIANTS
-    # (kernels.conv.direct_variants), which the cache selection checks per
-    # variant. Every other problem keeps one padding for both axes.
-    pad_w_ok = (
-        (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
-        or (
-            miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated
+    # Only the PER_AXIS_PAD_VARIANTS (kernels.conv.direct_variants) compute a
+    # column padding of their own, on the shapes per_axis_pad_variants names;
+    # the cache selection checks each variant. Every other problem keeps one
+    # padding for both axes.
+    from kernels.conv.direct_variants import per_axis_pad_variants
+
+    pad_w_ok = bool(run_dirs) and all(
+        per_axis_pad_variants(
+            direction,
+            groups=groups,
+            cpg=cpg,
+            kpg=kpg,
+            stride=sH,
+            KH=miopen_args.Y,
+            PAD=miopen_args.pH,
+            dil_h=miopen_args.dH,
+            dil_w=miopen_args.dW,
+            one_d=one_d,
         )
-        or (
-            miopen_args.forw == 1
-            and groups == 1
-            and sH == 1
-            and miopen_args.Y == 1
-            and miopen_args.pH == 0
-            and miopen_args.dH == 1
-        )
+        for direction in run_dirs
     )
     if miopen_args.pH != miopen_args.pW and not pad_w_ok:
         raise ValueError(
@@ -2313,6 +2320,7 @@ def _measure_plans(
     per_chunk,
     ref_floor: float = 1.0,
     tol,
+    honest=None,
 ):
     """Time every plan of one case. Returns ``(results, rc)``.
 
@@ -2344,6 +2352,10 @@ def _measure_plans(
     n_plans = len(plans)
     width = len(str(n_plans))
 
+    def plan_chunks(plan):
+        # a one-launch plan (see _one_launch) covers the whole batch
+        return [sum(chunks)] if len(per_chunk[plan.label]) == 1 else chunks
+
     def bind(plan):
         """The plan's launch, or ``None`` if a step cannot be loaded."""
         try:
@@ -2355,7 +2367,16 @@ def _measure_plans(
                         signature=st.signature,
                     ),
                     launch_values(
-                        st, *_chunk_buffers(ptrs, sizes, inputs, out_name, chunks, i)
+                        st,
+                        *_chunk_buffers(
+                            ptrs,
+                            sizes,
+                            inputs,
+                            out_name,
+                            plan_chunks(plan),
+                            i,
+                            clamp=_one_launch(plan, getattr(args, "one_launch", False)),
+                        ),
                     ),
                     LaunchConfig(grid=st.grid, block=st.block, stream=0),
                 )
@@ -2377,6 +2398,11 @@ def _measure_plans(
             print(f"  [skip] {plan.label}: kernarg does not fit ({e})", flush=True)
             return None
 
+        if honest is not None:
+            return _honest_wgrad_run(
+                plan, per_chunk[plan.label], bound, rt, ptrs, sizes, honest
+            )
+
         def run(bound=bound):
             for launch in bound:
                 launch()
@@ -2387,14 +2413,25 @@ def _measure_plans(
         """Peak-normalised rel-err of one plan against the case's reference."""
         nonlocal rc
 
-        rt.memset(ptrs[out_name], 0, out_like.nbytes)
+        # WIP: --verify-poison <byte> fills the output first (a plan that
+        # skips part of it then fails instead of passing on zeros)
+        poison = getattr(args, "verify_poison", 0)
+        rt.memset(ptrs[out_name], poison if out_name != "dw" else 0, out_like.nbytes)
         # Two-stage wgrad scratch accumulates too: zeroed again for the
         # verified launch, as the target is.
         for name in plan.zeroed:
             rt.memset(ptrs[name], 0, sizes[name])
+        if honest is not None:
+            # a plan that skips part of dW must not pass on the last one's
+            rt.memset(ptrs["dw16"], 0, sizes["dw16"])
         run()
         synchronize_and_release(0)
-        out = _read_back(rt, out_like, ptrs[out_name], out_dtype)
+        if honest is not None:
+            # WIP: the 16-bit dW the honest call writes
+            dw16_like = _host_like(out_like.shape, honest["dtype"])
+            out = _read_back(rt, dw16_like, ptrs["dw16"], honest["dtype"])
+        else:
+            out = _read_back(rt, out_like, ptrs[out_name], out_dtype)
         rel_err = peak_relative_error(out, ref_out, floor=ref_floor)
         passed = rel_err < tol
         if not passed:
@@ -2594,6 +2631,7 @@ def _cache_dispatch(args, arch: str, cases: list) -> int:
 
 
 _TENSOR_LIMIT = 1 << 31
+_I32_MAX = _TENSOR_LIMIT - 1
 
 
 def _batch_chunks(p, direction: str) -> List[int]:
@@ -2616,11 +2654,18 @@ def _batch_chunks(p, direction: str) -> List[int]:
     return [base + (i < extra) for i in range(n_steps)]
 
 
-def _chunk_buffers(ptrs, sizes, inputs, out_name, chunks, i):
+def _chunk_buffers(ptrs, sizes, inputs, out_name, chunks, i, clamp=False):
     """``(ptrs, sizes)`` with the activations narrowed to batch chunk ``i``
-    of ``chunks`` (images per chunk, in batch order)."""
+    of ``chunks`` (images per chunk, in batch order). ``clamp`` is set for a
+    one-launch plan only: any other plan keeps its true byte sizes, so the
+    kernarg packer still refuses an oversized buffer."""
     if len(chunks) == 1:
-        return ptrs, sizes
+        if not clamp or all(v <= _I32_MAX for v in sizes.values()):
+            return ptrs, sizes
+        # a one-launch plan (see _one_launch) rebases its activations per
+        # image / segment and never reads their byte sizes: the i32 kernargs
+        # take a clamped value
+        return ptrs, {k: min(v, _I32_MAX) for k, v in sizes.items()}
     ptrs, sizes = dict(ptrs), dict(sizes)
     n_total, n0 = sum(chunks), sum(chunks[:i])
     # wgrad's dW has no batch: every chunk adds into the whole of it.
@@ -2632,7 +2677,7 @@ def _chunk_buffers(ptrs, sizes, inputs, out_name, chunks, i):
     return ptrs, sizes
 
 
-def _chunk_plans(plan_fn, p, chunks):
+def _chunk_plans(plan_fn, p, chunks, one_launch: bool = False):
     """Plans for a problem run as ``chunks`` (see :func:`_batch_chunks`).
 
     ``plan_fn(problem)`` returns ``(plans, rejected)`` for one launch's
@@ -2645,6 +2690,11 @@ def _chunk_plans(plan_fn, p, chunks):
     by_size = {}
     for n in dict.fromkeys(chunks):
         by_size[n] = plan_fn(p if n == p.N else dataclasses.replace(p, N=n))
+    # WIP (L64): the kernels that rebase their activations per image /
+    # segment run the whole batch as one launch
+    whole = []
+    if len(chunks) > 1:
+        whole = [pl for pl in plan_fn(p)[0] if _one_launch(pl, one_launch)]
     plans, rejected = by_size[chunks[0]]
     rejected = list(rejected)
     labels = {n: {pl.label: pl for pl in sized[0]} for n, sized in by_size.items()}
@@ -2657,14 +2707,164 @@ def _chunk_plans(plan_fn, p, chunks):
         ]
         plans = [pl for pl in plans if pl.label in labels[n]]
     per_chunk = {pl.label: [labels[n][pl.label] for n in chunks] for pl in plans}
+    if whole:
+        one = {pl.label for pl in whole}
+        plans = [pl for pl in plans if pl.label not in one] + whole
+        for pl in whole:
+            per_chunk[pl.label] = [pl]
     return plans, rejected, per_chunk
+
+
+def _one_launch(plan, rr: bool = False) -> bool:
+    """A plan whose kernels address the activations through a per-image (rr)
+    or per-segment (tiled wgrad ``l64``) 64-bit rebased base: one launch
+    serves a batch past the 2^31-byte buffer range. WIP (L64, python only):
+    rr only with ``rr`` (``--one-launch``); the tiled wgrad l64 cells always."""
+    ident = getattr(plan, "identity", None)
+    if ident is None:
+        return False
+    algo = ident.algorithm
+    knobs = ident.knobs or ""
+    if algo == "direct_fwd_rr_mfma":
+        return rr
+    return algo == "direct_wgrad_tiled" and '"l64": true' in knobs
 
 
 def _accumulates_dw(plan) -> bool:
     """A one-step wgrad plan with no scratch: its kernel adds its tiles into
     the zeroed fp32 dW (atomics), so its launches over batch chunks sum. A fold
     or reduce step, or a scratch slab, writes dW instead."""
+    if '"one_split": true' in (plan.identity.knobs or ""):
+        return False  # WIP: the one-split tiled wgrad stores its dW tile
     return len(plan.steps) == 1 and not plan.workspaces and not plan.zeroed
+
+
+def _wgrad_honest(args, direction, dtype) -> bool:
+    """WIP: time a 16-bit wgrad as the provider runs it (``--wgrad-honest``).
+
+    The provider zeroes the fp32 target of an atomic kernel and casts the fp32
+    dW into the 16-bit one on every call; both are part of the timed call.
+    """
+    return (
+        getattr(args, "wgrad_honest", False)
+        and direction == "wgrad"
+        and dtype in ("fp16", "bf16")
+    )
+
+
+_HONEST_REDUCES: dict = {}
+
+
+def _honest_reduce(spec, arch):
+    """A launcher of the wgrad reduce ``spec`` (compiled once per run)."""
+    from rocke import compile_kernel
+    from rocke.runtime.launcher import KernelLauncher
+
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        build_conv_wgrad_workspace_reduce,
+        wgrad_reduce_signature,
+    )
+
+    key = (spec.dtype_d, spec.ws_replicas)
+    if key not in _HONEST_REDUCES:
+        art = compile_kernel(build_conv_wgrad_workspace_reduce(spec), arch=arch)
+        _HONEST_REDUCES[key] = KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=wgrad_reduce_signature(spec),
+        )
+    return _HONEST_REDUCES[key]
+
+
+def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
+    """WIP: ``plan``'s timed call with the provider's per-call steps.
+
+    - two-stage (fp32 replicas in ``ws_wgrad``): zero the scratch, run, and
+      fold the replicas straight into the 16-bit dW (the reduce casts);
+    - folded (partials in ``ws``, the fold writes the fp32 dW whole): run,
+      then cast the fp32 dW into the 16-bit one;
+    - atomic (adds into the fp32 dW): zero it, run, cast.
+    A one-split tiled kernel stores its dW tiles: run, cast.
+    """
+    import dataclasses
+
+    from rocke.runtime.launcher import LaunchConfig
+
+    from kernels.common.conv_wgrad_workspace_reduce import wgrad_reduce_grid
+    from kernels.conv.direct_variants import direct_wgrad_reduce_spec
+
+    p, dtype, arch = honest["p"], honest["dtype"], honest["arch"]
+    steps = [st for cp in chunk_plans for st in cp.steps]
+    zero, main, post = [], [], []
+    two_stage = "ws_wgrad" in plan.workspaces
+    folded = any(st.buffers[2] == "ws" for st in steps)
+    stores = '"one_split": true' in (plan.identity.knobs or "")
+    # WIP: a dw16 kernel or a 16-bit fold writes the 16-bit dW whole
+    direct16 = any(st.buffers[2] == "dw16" for st in steps)
+    if direct16:
+        if '"pk16": true' in (plan.identity.knobs or ""):
+            # packed 16-bit atomics into the 16-bit dW: zero it per call
+            zero.append(("dw16", sizes["dw16"]))
+    elif two_stage:
+        zero.append(("ws_wgrad", plan.workspaces["ws_wgrad"]))
+    elif not folded and not stores:
+        zero.append(("dw", sizes["dw"]))
+    for st, launch in zip(steps, bound):
+        if two_stage and st.buffers == ("ws_wgrad", None, "dw"):
+            sc = dict(st.scalars)
+            reps = plan.workspaces["ws_wgrad"] // (
+                4 * sc["wg_M"] * sc["wg_N"] * sc["groups"]
+            )
+            spec = dataclasses.replace(
+                direct_wgrad_reduce_spec(plan.identity.algorithm, p, reps),
+                dtype_d=dtype,
+            )
+            values = dict(
+                ws_ptr=ptrs["ws_wgrad"],
+                dw_ptr=ptrs["dw16"],
+                ws_bytes=plan.workspaces["ws_wgrad"],
+                dw_bytes=sizes["dw16"],
+                **sc,
+            )
+            cfg = LaunchConfig(grid=st.grid, block=st.block, stream=0)
+            main.append(_honest_reduce(spec, arch).bind(values, config=cfg))
+        else:
+            main.append(launch)
+    if not two_stage and not direct16:
+        spec = dataclasses.replace(
+            direct_wgrad_reduce_spec("direct_wgrad", p, 1), dtype_d=dtype
+        )
+        values = dict(
+            ws_ptr=ptrs["dw"],
+            dw_ptr=ptrs["dw16"],
+            wg_M=spec.wg_M,
+            wg_N=spec.wg_N,
+            ws_bytes=sizes["dw"],
+            dw_bytes=sizes["dw16"],
+            groups=spec.groups,
+        )
+        cfg = LaunchConfig(
+            grid=wgrad_reduce_grid(spec), block=(spec.block_size, 1, 1), stream=0
+        )
+        post.append(_honest_reduce(spec, arch).bind(values, config=cfg))
+
+    # WIP probe: --wgrad-honest-skip zero,cast drops a part (timing only;
+    # verify fails without the cast)
+    skip = honest.get("skip", ())
+    if "zero" in skip:
+        zero = []
+    if "cast" in skip:
+        post = []
+
+    def run():
+        for name, nbytes in zero:
+            rt.memset_async(ptrs[name], 0, nbytes, 0)
+        for launch in main:
+            launch()
+        for launch in post:
+            launch()
+
+    return run
 
 
 def _wgrad_chunk_plans(plans, rejected, per_chunk, chunks):
@@ -2672,7 +2872,12 @@ def _wgrad_chunk_plans(plans, rejected, per_chunk, chunks):
     chunk, only the plans whose every chunk accumulates into dW."""
     if len(chunks) == 1:
         return plans, rejected
-    keep = [pl for pl in plans if all(map(_accumulates_dw, per_chunk[pl.label]))]
+    keep = [
+        pl
+        for pl in plans
+        if len(per_chunk[pl.label]) == 1
+        or all(map(_accumulates_dw, per_chunk[pl.label]))
+    ]
     rejected = list(rejected) + [
         (
             pl.identity,
@@ -2691,7 +2896,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     Each case runs in its own direction (``--direction`` or the MIOpen ``-F``
     flag) unless ``--directions`` names the directions explicitly.
     """
-    from benchmarks.common.direct_kernel_sweep import direct_plans
+    from benchmarks.common.direct_kernel_sweep import PlanOptions, direct_plans
     from benchmarks.common.module_cache import ModuleCache
     from rocke.runtime.hip_module import Runtime
 
@@ -2709,7 +2914,12 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
         "direct",
         args.timing,
         append=same_results_file(args.results, args.skip_measured),
+        runners_up=args.runners_up,
+        settings={"fill": conv_fill.describe()},
     )
+    # The run's measurement settings, echoed where the log starts and on
+    # every --results row.
+    print(f"settings: {results_out.settings}", flush=True)
     n_skipped = 0
 
     from kernels.conv.direct_aot_jobs import DIRECT_DTYPES
@@ -2718,6 +2928,15 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     # --kernels-file: only the cached kernels named there (labels as the
     # results print them, with or without the direction prefix)
     kernel_map = conv_fill.load_kernels_file(getattr(args, "kernels_file", None))
+    plan_options = PlanOptions(
+        dgrad_via_fwd=not getattr(args, "no_dgrad_via_fwd", False),
+        tiled_transpose=not getattr(args, "no_tiled_transpose", False),
+        rr_wfmt_dg=not getattr(args, "no_rr_wfmt_dg", False),
+        fold_1d=not getattr(args, "no_fold_1d", False),
+        wgrad_exchange_hw=not getattr(args, "no_wgrad_exchange_hw", False),
+        wgrad_fold_n=not getattr(args, "no_wgrad_fold_n", False),
+        wgrad_fold16=getattr(args, "wgrad_honest", False),
+    )
     overall_rc = 0
     for case_idx, (p, dtype, case_direction) in enumerate(cases, 1):
         if dtype not in DIRECT_DTYPES:
@@ -2737,13 +2956,26 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
             chunks = _batch_chunks(p, direction)
             plans, rejected, per_chunk = _chunk_plans(
                 lambda q: _filter_variants(
-                    *direct_plans(cache, q, direction, arch), variants
+                    *direct_plans(cache, q, direction, arch, options=plan_options),
+                    variants,
                 ),
                 p,
                 chunks,
+                one_launch=getattr(args, "one_launch", False),
             )
             if direction == "wgrad":
                 plans, rejected = _wgrad_chunk_plans(plans, rejected, per_chunk, chunks)
+            if direction == "wgrad" and not _wgrad_honest(args, direction, dtype):
+                # WIP: plans that write the 16-bit dW run in the honest mode only
+                plans = [
+                    pl
+                    for pl in plans
+                    if not any(
+                        st.buffers[2] == "dw16"
+                        for cp in per_chunk[pl.label]
+                        for st in cp.steps
+                    )
+                ]
             if kernel_map is not None:
                 keep = conv_fill.kernels_for(kernel_map, case_key(p, dtype, direction))
                 plans = [pl for pl in plans if pl.identity.label() in keep]
@@ -2820,6 +3052,16 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 # Zeroed once, as the JIT sweep does: the timed launches keep
                 # accumulating into it, which costs the same as a zeroed target.
                 rt.memset(ptrs[out_name], 0, out_like.nbytes)
+            honest = None
+            if _wgrad_honest(args, direction, dtype):
+                ptrs["dw16"] = rt.alloc(2 * out_like.size)
+                sizes["dw16"] = 2 * out_like.size
+                honest = dict(
+                    p=p,
+                    dtype=dtype,
+                    arch=arch,
+                    skip=tuple(getattr(args, "wgrad_honest_skip", ())),
+                )
             # Scratch buffers are sized for the largest plan and shared.
             for plan in plans:
                 for chunk_plan in per_chunk[plan.label]:
@@ -2856,6 +3098,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 per_chunk=per_chunk,
                 ref_floor=conv_fill.ref_floor(direction),
                 tol=direct_verify_tol(dtype, arch),
+                honest=honest,
             )
             overall_rc = overall_rc or case_rc
             # Safe only here: _measure_plans has drained the device by the
@@ -2902,7 +3145,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 candidates=len(plans),
                 passed=passed,
                 # The tail of the ranking just printed, names only.
-                runners_up=[r[-1] for r in results[1 : 1 + RUNNERS_UP]],
+                runners_up=[r[-1] for r in results[1 : 1 + results_out.runners_up]],
             )
     results_out.close()
     if n_skipped:
@@ -2925,6 +3168,23 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
 def _miopen_forw_to_direction(forw: int) -> "str | None":
     """Map MIOpen -F value to a direction string, or None if unsupported."""
     return _FORW_TO_DIR.get(forw & 7)
+
+
+def _run_directions(forw: int, req_dirs) -> "tuple[str, ...]":
+    """The directions a parsed MIOpen case runs: every explicitly requested
+    ``--directions`` entry (``_run_from_cache`` launches each whatever ``-F``
+    says), else the ``-F`` mapping, else none."""
+    if req_dirs:
+        return tuple(req_dirs)
+    d = _miopen_forw_to_direction(forw)
+    return () if d is None else (d,)
+
+
+def _case_direction(forw: int, req_dirs) -> "str | None":
+    """The direction a parsed MIOpen case is listed under: the first of
+    ``_run_directions``, or None when ``-F`` maps to none."""
+    dirs = _run_directions(forw, req_dirs)
+    return dirs[0] if dirs else None
 
 
 # ---------------------------------------------------------------------------
@@ -2989,6 +3249,44 @@ def main() -> int:
         "--verify",
         action="store_true",
         help="verify each kernel against a float64 numpy reference before timing",
+    )
+    wip = parser.add_argument_group(
+        "WIP plan options (cached-kernel runs; python only)"
+    )
+    for flag, what in (
+        ("--no-dgrad-via-fwd", "do not serve a stride-1 dgrad with forward kernels"),
+        ("--no-tiled-transpose", "dgrad via forward: per-element filter transpose"),
+        ("--no-rr-wfmt-dg", "rr dgrad via forward: transpose the filter first"),
+        ("--no-fold-1d", "do not run a 1xS forward as the Sx1 one"),
+        ("--no-wgrad-exchange-hw", "do not run a one-row 1xN wgrad as Nx1"),
+        ("--no-wgrad-fold-n", "do not run a 1xN wgrad as one image of N*H rows"),
+    ):
+        wip.add_argument(flag, action="store_true", help=what)
+    wip.add_argument(
+        "--wgrad-honest",
+        action="store_true",
+        help="time a 16-bit wgrad as the provider runs it (zero the fp32 target, "
+        "cast into the 16-bit dW); plans that write the 16-bit dW run only here",
+    )
+    wip.add_argument(
+        "--wgrad-honest-skip",
+        type=lambda v: tuple(x for x in v.split(",") if x),
+        default=(),
+        metavar="zero,cast",
+        help="probe: drop the zeroing and/or the cast from --wgrad-honest "
+        "(timing only; verify fails without the cast)",
+    )
+    wip.add_argument(
+        "--one-launch",
+        action="store_true",
+        help="also run rr as one launch past the 2^31-byte range (L64)",
+    )
+    wip.add_argument(
+        "--verify-poison",
+        type=lambda v: int(v, 0),
+        default=0,
+        metavar="BYTE",
+        help="--verify fills the output with BYTE first (default 0)",
     )
     parser.add_argument(
         "--dump-fail",
@@ -3204,7 +3502,7 @@ def main() -> int:
         "lists (a label without its fwd-/dgrad-/wgrad- prefix names every direction)",
     )
     args = parser.parse_args()
-    conv_fill.set_mode(args.fill)
+    conv_fill.set_mode(args.fill, args.fill_normal)
     if args.skip_measured and not args.run_from_cache:
         print(
             "error: --skip-measured resumes an AOT sweep; pass " "--run-from-cache DIR",
@@ -3257,6 +3555,13 @@ def main() -> int:
 
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    # --run-from-cache --directions launches those directions whatever -F says.
+    try:
+        req_dirs = _cache_directions(args) if args.run_from_cache else None
+    except ValueError as e:
+        print(f"error: --directions: {e}", file=sys.stderr)
+        return 2
+
     # Build list of (problem, dtype) cases.
     cases: list  # List[Tuple[DirectConvProblem, str]]
     if args.miopen_file is not None:
@@ -3268,8 +3573,8 @@ def main() -> int:
             if not line or line.startswith("#"):
                 continue
             try:
-                prob, dt, forw = parse_miopen_cmd_direct(line)
-                direction = _miopen_forw_to_direction(forw)
+                prob, dt, forw = parse_miopen_cmd_direct(line, req_dirs)
+                direction = _case_direction(forw, req_dirs)
                 if direction is None:
                     print(
                         f"[skip] {path}:{lineno}: -F={forw} maps to no supported direction",
@@ -3284,11 +3589,11 @@ def main() -> int:
             return 2
     elif args.miopen_cmd is not None:
         try:
-            prob, dt, forw = parse_miopen_cmd_direct(args.miopen_cmd)
+            prob, dt, forw = parse_miopen_cmd_direct(args.miopen_cmd, req_dirs)
         except ValueError as e:
             print(f"error: --miopen-cmd: {e}", file=sys.stderr)
             return 2
-        direction = _miopen_forw_to_direction(forw)
+        direction = _case_direction(forw, req_dirs)
         if direction is None:
             print(
                 f"error: --miopen-cmd: -F={forw} maps to no supported direction "
