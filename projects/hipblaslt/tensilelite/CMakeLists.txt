@@ -239,8 +239,19 @@ if(TENSILELITE_ENABLE_HOST)
 
     if(TENSILELITE_ENABLE_COVERAGE)
         message(STATUS "Enabling C++ code coverage instrumentation for tensilelite-host")
-        target_compile_options(tensilelite-host PRIVATE -fprofile-instr-generate -fcoverage-mapping)
-        target_link_options(tensilelite-host PUBLIC $<BUILD_INTERFACE:-fprofile-instr-generate -fcoverage-mapping>)
+        # hip::device compiles these C++ sources in HIP mode. Profile only the host pass.
+        target_compile_options(tensilelite-host PRIVATE
+            "SHELL:-Xarch_host -fprofile-instr-generate"
+            "SHELL:-Xarch_host -fcoverage-mapping"
+        )
+        if(TENSILELITE_BUILD_SHARED_LIBS)
+            target_link_options(tensilelite-host PRIVATE "SHELL:-Xarch_host -fprofile-instr-generate")
+        else()
+            target_link_options(tensilelite-host INTERFACE "SHELL:-Xarch_host -fprofile-instr-generate")
+        endif()
+        # LLVM's profiling runtime needs dl and pthread on glibc 2.28.
+        find_package(Threads REQUIRED)
+        target_link_libraries(tensilelite-host PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
     endif()
 
     add_subdirectory(src)
