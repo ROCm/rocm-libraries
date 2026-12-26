@@ -697,6 +697,10 @@ int rocke_ll_lds_access_align(const rocke_op_t* op);
  * _emit_smem_base_ptr). */
 const char*
     rocke_ll_emit_smem_base_ptr(rocke_lower_t* L, const char* gname, const rocke_type_t* stype);
+/* The index list of a getelementptr into an smem allocation: "i32 0", then
+ * ", i32 <operand>" for each of op->operands[lo..hi), outermost first.
+ * Arena-owned. */
+const char* rocke_ll_smem_gep_indices(rocke_lower_t* L, const rocke_op_t* op, int lo, int hi);
 /* ", !alias.scope !A, !noalias !N" for an LDS access to gname, or "" (Python
  * _lds_aa_suffix). */
 const char* rocke_ll_lds_aa_suffix(rocke_lower_t* L, const char* gname);

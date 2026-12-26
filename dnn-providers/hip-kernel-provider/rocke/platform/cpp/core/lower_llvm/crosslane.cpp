@@ -797,21 +797,24 @@ bool rocke_ll_tr16_spec_b128_gfx1250(const char* elem_type, rocke_ll_tr16_spec_t
     return false;
 }
 
-/* Shared prologue for the b16 transpose reads: emit the getelementptr that
- * addresses the LDS slot and return its SSA name. The two handlers diverge
- * after this (b64 always reinterprets a type-agnostic <4 x i16>; b128 asks the
- * backend which opcode to use and only reinterprets if it has to), so only the
- * address computation is shared. */
-static const char*
-    ll_ds_read_tr16_base(rocke_lower_t* L, const rocke_op_t* op, const char* base_hint)
+/* Python _emit_lds_transposing_read_address: emit the getelementptr of the LDS
+ * element a transposing read starts at (operand 0 is the allocation, the rest
+ * index it, outermost first) and return its SSA name. `allocation_name`, when
+ * not NULL, receives the allocation's global name, which its alias scopes are
+ * keyed on. Every transposing read addresses its tile this way; the reads
+ * differ only after it. */
+static const char* ll_emit_lds_transposing_read_address(rocke_lower_t* L,
+                                                        const rocke_op_t* op,
+                                                        const char* base_hint,
+                                                        const char** allocation_name)
 {
     const rocke_value_t* smem = op->operands[0];
     const char* gname;
     const rocke_type_t* stype = NULL;
     const char* agg_ty;
+    const char* pool_ptr;
     const char* base;
-    rocke_strbuf_t gep;
-    int i;
+    const char* indices;
 
     gname = rocke_ll_smem_global_name(L, smem, &stype);
     if(!rocke_ll_live(L))
@@ -819,58 +822,75 @@ static const char*
         return NULL;
     }
     agg_ty = rocke_ll_smem_storage_type(L, stype);
+    pool_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
+    base = rocke_ll_fresh(L, base_hint);
+    indices = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands);
+    rocke_ll_emitf(L,
+                   "  %s = getelementptr inbounds %s, ptr addrspace(3) %s, %s",
+                   base,
+                   agg_ty,
+                   pool_ptr,
+                   indices);
+    if(allocation_name != NULL)
     {
-        const char* pool_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
-        base = rocke_ll_fresh(L, base_hint);
-
-        /* getelementptr inbounds <agg>, ptr addrspace(3) <pool>, i32 0, i32 <idx>... */
-        if(rocke_strbuf_init(&gep, 64) != 0)
-        {
-            rocke_ll_fail(L, ROCKE_ERR_OOM, "ds_read_tr16: strbuf OOM");
-        }
-        rocke_strbuf_appendf(&gep,
-                             "  %s = getelementptr inbounds %s, ptr addrspace(3) %s, "
-                             "i32 0",
-                             base,
-                             agg_ty,
-                             pool_ptr);
+        *allocation_name = gname;
     }
-    for(i = 1; i < op->num_operands; ++i)
-    {
-        rocke_strbuf_appendf(&gep, ", i32 %s", rocke_ll_operand(L, op->operands[i]));
-    }
-    if(gep.oom)
-    {
-        rocke_strbuf_free(&gep);
-        rocke_ll_fail(L, ROCKE_ERR_OOM, "ds_read_tr16: strbuf OOM");
-    }
-    rocke_ll_emit(L, rocke_strbuf_cstr(&gep));
-    rocke_strbuf_free(&gep);
     return base;
 }
 
-/* ds_read_b64_tr_b16: the opcode is type-agnostic (<4 x i16>), so the payload
- * is always reinterpreted as the op's element type. No backend dispatch --
- * Python has none for the b64 form either. */
-static void _op_tile_ds_read_tr16_b64(rocke_lower_t* L, const rocke_op_t* op)
+/* Python _emit_lds_transposing_read_b64: a 64-bit transposing LDS read as a
+ * call of LLVM's intrinsic `intrinsic` (declared under `decl_key`) at the
+ * element's address, returning `read_type`; the op's result reinterprets those
+ * 64 bits as its own type. LLVM knows the call reads LDS, so it waits for the
+ * read (s_waitcnt lgkmcnt) before the result's first use: inline assembly would
+ * hide the read, and a VALU could then read the result registers before the
+ * data lands. The call carries the allocation's alias scopes when the kernel
+ * asks for them (lds_alias_scopes). */
+static void ll_emit_lds_transposing_read_b64(rocke_lower_t* L,
+                                             const rocke_op_t* op,
+                                             const char* decl_key,
+                                             const char* intrinsic,
+                                             const char* read_type,
+                                             const char* base_hint,
+                                             const char* read_hint)
 {
-    const char* base = ll_ds_read_tr16_base(L, op, "tr.base");
+    const char* gname = NULL;
+    const char* base = ll_emit_lds_transposing_read_address(L, op, base_hint, &gname);
     const char* raw;
-    const char* elem_ty;
 
     if(!rocke_ll_live(L))
     {
         return;
     }
-    rocke_ll_need(L, "ds.read.tr16.b64");
-    raw = rocke_ll_fresh(L, "tr.raw");
+    rocke_ll_need(L, decl_key);
+    raw = rocke_ll_fresh(L, read_hint);
     rocke_ll_emitf(L,
-                   "  %s = call <4 x i16> @llvm.amdgcn.ds.read.tr16.b64(ptr addrspace(3) %s)%s",
+                   "  %s = call %s @%s(ptr addrspace(3) %s)%s",
                    raw,
+                   read_type,
+                   intrinsic,
                    base,
-                   rocke_ll_lds_aa_suffix(L, rocke_ll_smem_global_name(L, op->operands[0], NULL)));
-    elem_ty = rocke_ll_llvm_type(L, op->results[0]->type->elem);
-    rocke_ll_emitf(L, "  %s = bitcast <4 x i16> %s to <4 x %s>", ll_result_name(op), raw, elem_ty);
+                   rocke_ll_lds_aa_suffix(L, gname));
+    rocke_ll_emitf(L,
+                   "  %s = bitcast %s %s to %s",
+                   ll_result_name(op),
+                   read_type,
+                   raw,
+                   rocke_ll_llvm_type(L, op->results[0]->type));
+}
+
+/* ds_read_b64_tr_b16: the instruction reads four 16-bit elements per lane
+ * whatever they hold, so the intrinsic returns <4 x i16> for every element
+ * type. No backend dispatch -- Python has none for the b64 form either. */
+static void _op_tile_ds_read_tr16_b64(rocke_lower_t* L, const rocke_op_t* op)
+{
+    ll_emit_lds_transposing_read_b64(L,
+                                     op,
+                                     "ds.read.tr16.b64",
+                                     "llvm.amdgcn.ds.read.tr16.b64",
+                                     "<4 x i16>",
+                                     "tr.base",
+                                     "tr.raw");
 }
 
 /* ds_load_tr16_b128. Only gfx1250 has a wide transpose read: its backend
@@ -878,7 +898,7 @@ static void _op_tile_ds_read_tr16_b64(rocke_lower_t* L, const rocke_op_t* op)
  * other backend has no spec, because LLVM has no ds.read.tr16.b128. */
 static void _op_tile_ds_read_tr16_b128(rocke_lower_t* L, const rocke_op_t* op)
 {
-    const char* base = ll_ds_read_tr16_base(L, op, "trw.base");
+    const char* base = ll_emit_lds_transposing_read_address(L, op, "trw.base", NULL);
     const char* elem_name = "f16";
     rocke_ll_tr16_spec_t spec;
 
@@ -920,62 +940,18 @@ static void _op_tile_ds_read_tr16_b128(rocke_lower_t* L, const rocke_op_t* op)
                    base);
 }
 
+/* ds_read_b64_tr_b8: llvm.amdgcn.ds.read.tr8.b64 returns the instruction's 64
+ * bits as two VGPRs, <2 x i32>, which the op's result reinterprets as its
+ * eight bytes (fp8/bf8/i8 element type). */
 static void _op_tile_ds_read_tr_b8(rocke_lower_t* L, const rocke_op_t* op)
 {
-    /* ds_read_b64_tr_b8 -- 8-bit transpose read via inline asm. Returns 64
-     * bits as <2 x i32>, bitcast to <8 x i8>. */
-    const rocke_value_t* smem = op->operands[0];
-    const char* gname;
-    const rocke_type_t* stype = NULL;
-    const char* agg_ty;
-    const char* base;
-    const char* addr;
-    const char* raw;
-    rocke_strbuf_t gep;
-    int i;
-
-    gname = rocke_ll_smem_global_name(L, smem, &stype);
-    if(!rocke_ll_live(L))
-    {
-        return;
-    }
-    agg_ty = rocke_ll_smem_storage_type(L, stype);
-    {
-        const char* pool_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
-        base = rocke_ll_fresh(L, "tr8.base");
-
-        if(rocke_strbuf_init(&gep, 64) != 0)
-        {
-            rocke_ll_fail(L, ROCKE_ERR_OOM, "ds_read_tr_b8: strbuf OOM");
-        }
-        rocke_strbuf_appendf(&gep,
-                             "  %s = getelementptr inbounds %s, ptr addrspace(3) %s, "
-                             "i32 0",
-                             base,
-                             agg_ty,
-                             pool_ptr);
-    }
-    for(i = 1; i < op->num_operands; ++i)
-    {
-        rocke_strbuf_appendf(&gep, ", i32 %s", rocke_ll_operand(L, op->operands[i]));
-    }
-    if(gep.oom)
-    {
-        rocke_strbuf_free(&gep);
-        rocke_ll_fail(L, ROCKE_ERR_OOM, "ds_read_tr_b8: strbuf OOM");
-    }
-    rocke_ll_emit(L, rocke_strbuf_cstr(&gep));
-    rocke_strbuf_free(&gep);
-
-    addr = rocke_ll_fresh(L, "tr8.addr");
-    raw = rocke_ll_fresh(L, "tr8.raw");
-    rocke_ll_emitf(L, "  %s = ptrtoint ptr addrspace(3) %s to i32", addr, base);
-    rocke_ll_emitf(L,
-                   "  %s = call <2 x i32> asm sideeffect "
-                   "\"ds_read_b64_tr_b8 $0, $1\", \"=v,v\"(i32 %s)",
-                   raw,
-                   addr);
-    rocke_ll_emitf(L, "  %s = bitcast <2 x i32> %s to <8 x i8>", ll_result_name(op), raw);
+    ll_emit_lds_transposing_read_b64(L,
+                                     op,
+                                     "ds.read.tr8.b64",
+                                     "llvm.amdgcn.ds.read.tr8.b64",
+                                     "<2 x i32>",
+                                     "tr8.base",
+                                     "tr8.raw");
 }
 
 /* ====================================================================== */
