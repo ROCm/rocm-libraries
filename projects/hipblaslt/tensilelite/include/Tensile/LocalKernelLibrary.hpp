@@ -79,8 +79,8 @@ namespace TensileLite
         {
             std::string target = gpu.archName();
             target             = target.substr(0, target.find(':'));
-            // The chip ID is part of the class only where tables are matched by it. On MI300A it
-            // only marks partitions, which already differ in CU count.
+            // The chip ID is part of the class only where tables are matched by it. MI300A also
+            // carries one, but leaving it out keeps the names of its existing local kernel scopes.
             auto chipId = ChipIdRegistry::supportsChipIdPredicate(gpu.processor)
                               ? gpu.pciChipId()
                               : std::nullopt;

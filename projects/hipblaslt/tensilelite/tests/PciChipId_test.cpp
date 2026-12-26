@@ -23,6 +23,18 @@
 using namespace TensileLite;
 using namespace TensileLite::testing;
 
+namespace
+{
+    // Asks HIP directly, so it does not depend on the code under test.
+    bool currentDeviceIsMI300A()
+    {
+        int device = 0, chipId = 0;
+        return hipGetDevice(&device) == hipSuccess
+               && hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, device) == hipSuccess
+               && chipId == AMDGPU::MI300AChipId;
+    }
+} // namespace
+
 // Verify that hipDeviceAttributePciChipId is correctly queried and matches
 // a known chip ID.
 TEST(PciChipIdTest, QueryDeviceChipId)
@@ -33,7 +45,7 @@ TEST(PciChipIdTest, QueryDeviceChipId)
     ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess) << "Failed to get device properties";
     auto processor = AMDGPU::toProcessor(prop.gcnArchName);
     if(!ChipIdRegistry::supportsChipIdPredicate(processor))
-        GTEST_SKIP() << "PCI chip ID querying is gfx950-only at runtime";
+        GTEST_SKIP() << "only gfx950 selects kernels by chip ID";
 
     // Query PCI Chip ID using hipDeviceGetAttribute directly
     int pciChipId = 0;
@@ -61,10 +73,7 @@ TEST(PciChipIdTest, HipHardwarePopulatesPciChipId)
     if(!ChipIdRegistry::supportsChipIdPredicate(amdgpu->processor))
     {
         // MI300A is the exception: its partitions are recognised by chip ID.
-        int        chipId = 0;
-        const bool mi300a
-            = hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, 0) == hipSuccess
-              && chipId == AMDGPU::MI300AChipId;
+        const bool mi300a = currentDeviceIsMI300A();
         if(mi300a)
             EXPECT_TRUE(amdgpu->isMI300A());
         EXPECT_EQ(amdgpu->pciChipId().has_value(), mi300a)
@@ -164,7 +173,7 @@ TEST(PciChipIdTest, XCCCheckRecognizesMI300ADevice)
     auto  hardware = hip::GetCurrentDevice();
     auto* amdgpu   = dynamic_cast<AMDGPU*>(hardware.get());
     ASSERT_NE(amdgpu, nullptr);
-    if(!amdgpu->isMI300A())
+    if(!currentDeviceIsMI300A())
         GTEST_SKIP() << "needs an MI300A";
 
     auto problem = ContractionProblemGemm::GEMM(
@@ -177,7 +186,7 @@ TEST(PciChipIdTest, XCCCheckRecognizesMI300ADevice)
 TEST(PciChipIdTest, MI300APartitionsLaunchEverySolutionAtXCC1)
 {
     using DevicePredicate = std::shared_ptr<Predicates::Predicate<AMDGPU>>;
-    // isFallbackForHW() decides whether a solution launches at XCC=1. It is cached per solution.
+    // isFallbackForHW() decides whether hipBLASLt launches a solution at XCC=1.
     auto launchesAtXCC1 = [](bool mi300aTable, AMDGPU const& gpu) {
         DevicePredicate device
             = std::make_shared<Predicates::GPU::ProcessorEqual>(AMDGPU::Processor::gfx942);
@@ -200,6 +209,19 @@ TEST(PciChipIdTest, MI300APartitionsLaunchEverySolutionAtXCC1)
         EXPECT_TRUE(launchesAtXCC1(true, partition)) << cuCount;
     }
     EXPECT_FALSE(launchesAtXCC1(false, AMDGPU(AMDGPU::Processor::gfx942, 304, "MI300X", 0x74a1)));
+
+    // SPX and partitioned devices of one process share the solution, in any order.
+    ContractionSolution shared;
+    shared.hardwarePredicate = std::make_shared<Predicates::IsSubclass<Hardware, AMDGPU>>(
+        std::make_shared<Predicates::And<AMDGPU>>(std::initializer_list<DevicePredicate>{
+            std::make_shared<Predicates::GPU::ProcessorEqual>(AMDGPU::Processor::gfx942),
+            std::make_shared<Predicates::GPU::CUCountEqual>(228)}));
+    AMDGPU tpx(AMDGPU::Processor::gfx942, 76, "MI300A TPX", 0x74a0);
+    for(int i = 0; i < 2; i++)
+    {
+        EXPECT_FALSE(shared.isFallbackForHW(spx));
+        EXPECT_TRUE(shared.isFallbackForHW(tpx));
+    }
 }
 
 TEST(PciChipIdTest, OrPciChipIdPredicateExactForAllTargets)

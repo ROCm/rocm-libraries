@@ -210,7 +210,12 @@ namespace TensileLite
                 virtual bool debugEval(AMDGPU const& gpu,
                                        std::ostream& stream) const override
                 {
-                    return debugEvalCmp(gpu, stream, "gpu", gpu.computeUnitCount, "==", "sol", value);
+                    // "is" marks an MI300A partition that matches the 228 CU tables.
+                    char const* cmp = gpu.computeUnitCount != value && (*this)(gpu)
+                                          ? "is MI300A partition of"
+                                          : "==";
+                    return debugEvalCmp(
+                        gpu, stream, "gpu", gpu.computeUnitCount, cmp, "sol", value);
                 }
             };
 

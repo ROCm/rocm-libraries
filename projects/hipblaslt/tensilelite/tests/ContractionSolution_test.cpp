@@ -1532,33 +1532,51 @@ TEST(SolutionHeuristics, AdaptiveNonTemporalHints)
 
 TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
 {
-    auto problem     = makeProblem();
-    auto launchedXCC = [&](int cuCount, std::optional<int> chipId, int builtXCC, int builtXCCG = -1) {
+    // Launched XCC for a kernel built with builtXCC in groups of builtXCCG (-1: the CU count).
+    // runtimeXCC is the automatic value, which TENSILE_FIXED_WGMXCC can set apart from builtXCC.
+    // callerXCC is what the caller asks for (0: nothing).
+    auto launchedXCC = [](int                cuCount,
+                          std::optional<int> chipId,
+                          int                builtXCC,
+                          int                builtXCCG,
+                          int                runtimeXCC,
+                          int                callerXCC = 0) {
+        auto                problem = makeProblem();
         AMDGPU              device(AMDGPU::Processor::gfx942, cuCount, "test", chipId);
         ContractionSolution s;
         configure(s, problem);
+        problem.setParams().setWGMXCC(callerXCC);
         s.internalArgsSupport.version          = 2;
         s.sizeMapping.workGroupMappingXCC      = builtXCC;
         s.sizeMapping.workGroupMappingXCCGroup = builtXCCG;
         uint32_t arg0 = 0, arg1 = 0;
         s.calculateInternalArgs<false>(
-            arg0, arg1, &device, problem.getParams(), 5, builtXCC, 0, 0, 0, 0, 0, 1, {});
+            arg0, arg1, &device, problem.getParams(), 5, runtimeXCC, 0, 0, 0, 0, 0, 1, {});
         return (arg1 >> 16) & 0x3Fu;
     };
 
-    // 228 % 8 != 0. The XCC check accepts these kernels on MI300A, so they must launch at XCC=1.
-    EXPECT_EQ(launchedXCC(228, 0x74a0, 8), 1u);
-    EXPECT_EQ(launchedXCC(228, std::nullopt, 8), 1u);
-    EXPECT_EQ(launchedXCC(76, 0x74a0, 8), 1u);
-    EXPECT_EQ(launchedXCC(38, 0x74a0, 4), 1u);
-    // 38 % 4 != 0: the baked XCC group makes this one illegal, not the CU count.
-    EXPECT_EQ(launchedXCC(228, 0x74a0, 4, 38), 1u);
+    constexpr int mi300A = 0x74a0, mi300X = 0x74a1;
+    // MI300A accepts kernels with an illegal XCC, so they must launch at XCC=1 even if the caller
+    // does not ask for it. 8 divides none of 228, 76 and 38, 4 does not divide 38, and 3 is no
+    // power of two.
+    EXPECT_EQ(launchedXCC(228, mi300A, 8, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(228, std::nullopt, 8, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(76, mi300A, 8, -1, 8), 1u);
+    EXPECT_EQ(launchedXCC(38, mi300A, 4, -1, 4), 1u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 4, 38, 4), 1u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 3, -1, 3), 1u);
+    EXPECT_EQ(launchedXCC(76, mi300A, 1, -1, 8), 1u);
     // Legal values are kept.
-    EXPECT_EQ(launchedXCC(228, 0x74a0, 4), 4u);
-    EXPECT_EQ(launchedXCC(228, 0x74a0, 4, 80), 4u);
-    EXPECT_EQ(launchedXCC(76, 0x74a0, 4), 4u);
-    // MI300X is unchanged.
-    EXPECT_EQ(launchedXCC(304, 0x74a1, 8), 8u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 1, -1, 1), 1u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 4, -1, 4), 4u);
+    EXPECT_EQ(launchedXCC(76, mi300A, 4, -1, 4), 4u);
+    EXPECT_EQ(launchedXCC(76, mi300A, 8, 80, 8), 8u);
+    EXPECT_EQ(launchedXCC(228, mi300A, 8, -1, 4), 4u);
+    // The caller's own value wins.
+    EXPECT_EQ(launchedXCC(228, mi300A, 4, -1, 4, 2), 2u);
+    // Other devices are unchanged.
+    EXPECT_EQ(launchedXCC(304, mi300X, 8, -1, 8), 8u);
+    EXPECT_EQ(launchedXCC(76, mi300X, 8, -1, 8), 8u);
 }
 
 TEST(SolutionHeuristics, InternalArgumentLayouts)

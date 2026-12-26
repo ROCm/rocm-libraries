@@ -3786,7 +3786,7 @@ namespace TensileLite
                 mutable std::once_flag    deviceQueryOnce;
 
                 /// Generic gfx942 solutions are CU-fallbacks on MI300A (228 CUs, vs 304 for
-                /// MI300X) and always launch at WGMXCC=1, but this runs before
+                /// MI300X) that hipBLASLt launches at WGMXCC=1, but this runs before
                 /// setFallbackStatus() marks them, so fallbackStatus() alone misses them.
                 bool isMI300A() const
                 {

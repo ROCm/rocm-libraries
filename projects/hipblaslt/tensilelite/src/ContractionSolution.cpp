@@ -483,23 +483,26 @@ namespace TensileLite
     // check if this solution is a CU-Fallback solution for current hardware
     bool ContractionSolution::isFallbackForHW(Hardware const& hardware) const
     {
+        auto amdGPU = dynamic_cast<AMDGPU const*>(&hardware);
+        if(!amdGPU)
+            return false;
+
+        // An MI300A partition runs every solution at XCC=1, including those from the MI300A tables.
+        // Not cached: SPX and partitioned devices of one process share the solution.
+        if(amdGPU->isMI300A() && amdGPU->computeUnitCount != AMDGPU::MI300ACuCount)
+            return true;
+
         // return the result if we already tested it.
         if(isFallbackCUSol != -1)
             return (isFallbackCUSol == 1);
 
         auto hw_pred
             = std::dynamic_pointer_cast<Predicates::IsSubclass<Hardware, AMDGPU>>(hardwarePredicate);
-        auto amdGPU = dynamic_cast<AMDGPU const*>(&hardware);
-        if(!hw_pred || !amdGPU)
+        if(!hw_pred)
             return false;
         // if solution is from a standard cu lib, but current HW is not, then this is a Fallback sol.
-        // An MI300A partition runs every solution at XCC=1, including those from the MI300A tables.
-        const bool isMI300APartition
-            = amdGPU->isMI300A() && amdGPU->computeUnitCount != AMDGPU::MI300ACuCount;
-        isFallbackCUSol = ((hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU()))
-                           || isMI300APartition)
-                              ? 1
-                              : 0;
+        isFallbackCUSol
+            = (hw_pred->value->type() == "Processor" && !(amdGPU->isStandardCU())) ? 1 : 0;
 
         return (isFallbackCUSol == 1);
     }
@@ -1919,18 +1922,7 @@ namespace TensileLite
         bool           gsuc                = false; // initialized false
         bool           gsuwgmrr            = false; // initialized false
         int32_t        wgm                 = param.wgm() != 0 ? param.wgm() : autoWGM;
-        // On MI300A the XCC check also accepts kernels whose XCC does not divide the CU count or the
-        // XCC group, because they launch at XCC=1. Make that true for every caller: hipSPARSELt does
-        // not set it itself. Legal values are left alone.
-        auto const*    gpu                 = dynamic_cast<AMDGPU const*>(hardware);
-        const int      builtXCC            = sizeMapping.workGroupMappingXCC;
-        const int      builtXCCG           = sizeMapping.workGroupMappingXCCGroup;
-        const bool     launchAtXCC1        = gpu && gpu->isMI300A() && builtXCC > 1
-                                      && (gpu->computeUnitCount % builtXCC != 0
-                                          || (builtXCCG > 0 && builtXCCG % builtXCC != 0));
-        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc()
-                                             : launchAtXCC1     ? 1
-                                                                : autoWGMXCC;
+        size_t         wgmxcc              = param.wgmxcc() != 0 ? param.wgmxcc() : autoWGMXCC;
         size_t         wgmxccchunk         = autoWGMXCCCHUNK;
         size_t         wgmxccsplitk        = autoWGMXCCSPLITK;
         int32_t        wgmxccg             = -1; // initialized -1
@@ -2029,6 +2021,16 @@ namespace TensileLite
                 }
                 else
                 {
+                    // On MI300A WorkgroupMappingXCCCheck accepts every XCC, because an illegal one
+                    // launches at XCC=1. hipBLASLt asks for that itself, other callers such as
+                    // hipSPARSELt do not. Legal values are kept.
+                    auto const* gpu     = dynamic_cast<AMDGPU const*>(hardware);
+                    const bool  illegal = wgmxcc > 1
+                                         && ((wgmxcc & (wgmxcc - 1)) != 0
+                                             || wgmxccg % static_cast<int32_t>(wgmxcc) != 0);
+                    if(illegal && param.wgmxcc() == 0 && gpu && gpu->isMI300A())
+                        wgmxcc = 1;
+
                     // Old bit layout: wgmxccg(31:22) | wgmxcc(21:16) | wgm(15:0)
                     internalArg1 = internalArg1 | (wgmxccg << 22) | (wgmxcc << 16) | (mask16 & wgm);
                 }
