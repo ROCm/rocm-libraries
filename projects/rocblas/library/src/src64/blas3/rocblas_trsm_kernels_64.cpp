@@ -529,7 +529,9 @@ rocblas_status rocblas_internal_trsm_workspace_max_size_64(rocblas_side side,
 
     *w_x_tmp_size = sizeof(T) * batch_count
                     * std::max(std::max(x_size1, x_size2), std::max(x_size3, x_size4));
-    *w_x_tmp_size_backup = sizeof(T) * batch_count * std::max(x_size4, int64_t(ROCBLAS_TRSM_NB));
+    *w_x_tmp_size_backup
+        = sizeof(T) * batch_count
+          * std::max(std::max(x_size1, x_size2), std::max(x_size4, int64_t(ROCBLAS_TRSM_NB)));
 
     // temporary memory for invA
     *w_invA_size = ROCBLAS_TRSM_NB * k * sizeof(T) * batch_count;
