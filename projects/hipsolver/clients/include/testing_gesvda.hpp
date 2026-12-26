@@ -1044,6 +1044,36 @@ void testing_gesvda(Arguments& argus)
                                                 hot_calls,
                                                 argus.perf);
         }
+
+        // a workspace one element (or byte) smaller than the size returned by
+        // bufferSize must be rejected, not overrun (issue #15946)
+        if(argus.unit_check && size_W > 1)
+        {
+            hipsolverStatus_t status = hipsolver_gesvda(API,
+                                                        STRIDED,
+                                                        handle,
+                                                        jobz,
+                                                        rank,
+                                                        m,
+                                                        n,
+                                                        dA.data(),
+                                                        lda,
+                                                        stA,
+                                                        dS.data(),
+                                                        stS,
+                                                        dU.data(),
+                                                        ldu,
+                                                        stU,
+                                                        dV.data(),
+                                                        ldv,
+                                                        stV,
+                                                        dWork.data(),
+                                                        size_W - 1,
+                                                        dinfo.data(),
+                                                        hRnrmF,
+                                                        bc);
+            EXPECT_NE(status, HIPSOLVER_STATUS_SUCCESS);
+        }
     }
 
     // validate results for rocsolver-test
