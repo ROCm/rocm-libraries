@@ -128,4 +128,18 @@ typedef hip_object_wrapper_t<hipStream_t, hipStreamCreate, hipStreamDestroy>  hi
 typedef hip_object_wrapper_t<hipEvent_t, hipEventCreate, hipEventDestroy>     hipEvent_wrapper_t;
 typedef hip_object_wrapper_t<hipModule_t, hipModuleLoadData, hipModuleUnload> hipModule_wrapper_t;
 
+// hip_object_wrapper_t assumes a pointer-to-wrapped-type is the first
+// argument to the create function, so declare a lambda to allow the
+// wrapper to handle hipStreamEndCapture having the pointer-to-graph
+// second
+namespace
+{
+    auto hipgraph_create_from_stream_capture
+        = [](hipGraph_t* graph, hipStream_t stream) { return hipStreamEndCapture(stream, graph); };
+}
+typedef hip_object_wrapper_t<hipGraph_t, hipgraph_create_from_stream_capture, hipGraphDestroy>
+    hipGraph_wrapper_t;
+typedef hip_object_wrapper_t<hipGraphExec_t, hipGraphInstantiate, hipGraphExecDestroy>
+    hipGraphExec_wrapper_t;
+
 #endif // ROCFFT_HIP_OBJ_WRAPPER_H
