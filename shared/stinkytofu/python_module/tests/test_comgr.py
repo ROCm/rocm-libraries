@@ -4,6 +4,9 @@
 
 import sys
 import os
+import subprocess
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../build/lib"))
 
@@ -31,6 +34,34 @@ class TestProbeToolchainCaps:
             stinkytofu.VgprMsbMode.MSB8.value,
             stinkytofu.VgprMsbMode.MSB16.value,
         )
+
+
+class TestProbeFailure:
+    """comgr needs a work directory in TMPDIR. Without one a probe has no answer,
+    which must not read as "the assembler rejected the input"."""
+
+    def test_try_assemble_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "missing"))
+        with pytest.raises(RuntimeError, match="TMPDIR"):
+            stinkytofu.tryAssemble("s_nop 0", [12, 5, 0])
+
+    def test_probe_toolchain_caps_is_fatal(self, tmp_path):
+        # A fresh process, so no earlier probe of gfx1250 is cached.
+        script = "import stinkytofu; print(stinkytofu.probeToolchainCaps([12, 5, 0]))"
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            env=dict(
+                os.environ,
+                PYTHONPATH=os.pathsep.join(path for path in sys.path if path),
+                TMPDIR=str(tmp_path / "missing"),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0, result.stdout
+        assert (
+            "FATAL ERROR" in result.stderr and "TMPDIR" in result.stderr
+        ), result.stderr
 
 
 class TestVgprMsbModeEnum:
