@@ -404,4 +404,11 @@ struct InMemoryDataOperationEnumSequence
 using index_t      = int32_t;
 using long_index_t = int64_t;
 
+// A store is blocked without a branch: a blocked element gets an offset that the range check of the
+// buffer drops. Adding 2^31 to the offset of the element itself isn't enough, because a padded
+// element can lie above 2^31, and then the 32-bit sum wraps into the tensor.
+// This offset is outside every buffer of up to 4 GiB - 4 KiB. The 4 KiB above it kepp the parts of
+// a wide store from wrapping around.
+inline constexpr uint32_t oob_byte_offset = 0xFFFFF000;
+
 } // namespace ck
