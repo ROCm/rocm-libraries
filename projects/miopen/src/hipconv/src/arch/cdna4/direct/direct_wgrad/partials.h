@@ -11,6 +11,7 @@
 #include "bunnies.hpp"
 #include "bunnies_cdna4.hpp"
 #include "config.h"
+#include "conv_kernel.h"
 #include "epilogue.h"
 #include "grid.h"
 #include "main_loop.h"
@@ -53,7 +54,7 @@ constexpr PartialLayout partial_layout(const FlatGrid& grid, int kh, int kw)
 {
     return {grid.groups,
             grid.k_blocks() * grid.block_k / MFMA_N,
-            kh * kw,
+            grid.depth_taps * kh * kw,
             grid.c_blocks() * grid.block_c / MFMA_M};
 }
 
@@ -66,7 +67,8 @@ constexpr int partial_count(const FlatGrid& grid)
 // Store the cell's accumulators to partial `part` in accumulator order.
 //
 // part is the cell's segment index, which numbers the partials; group is the wave's convolution
-// group, and k16 and c16 are the wave's first K16 and C16 blocks within that group. Lane l of a
+// group, and k16 and c16 are the wave's first K16 and C16 blocks within that group. position0 is
+// the cell's first filter position, the depth slice's tap_d * kh * kw. Lane l of a
 // 16×16 fp32 accumulator holds channels 4 * (l / 16) to 4 * (l / 16) + 3 of filter l % 16, so the
 // reduction reads each lane's store back as four consecutive channels.
 //
@@ -79,6 +81,7 @@ __device__ void run_partial_epilogue(int wave,
                                      int group,
                                      int k16,
                                      int c16,
+                                     int position0,
                                      const PartialLayout& layout,
                                      float* __restrict__ partials,
                                      Accumulators<cfg>& acc)
@@ -102,7 +105,8 @@ __device__ void run_partial_epilogue(int wave,
         bunnies::static_unroll<cfg.kh>([&](auto r) {
             bunnies::static_unroll<cfg.kw>([&](auto s) {
                 float* const base =
-                    partials + layout.tile_vec4(part, group, k16, r * cfg.kw + s, c16) * 4;
+                    partials +
+                    layout.tile_vec4(part, group, k16, position0 + r * cfg.kw + s, c16) * 4;
                 bunnies::store_tile<arch::global_store_b128>(
                     acc.tile[r][s], base, [&](int mb, int nb, int m, int n) {
                     return (nb * layout.positions * layout.c16s + mb) * block_float + 16 * m +
@@ -132,7 +136,7 @@ __device__ void run_partial_epilogue(int wave,
                     fp32x4_t sum = group[b * WAVE_SIZE + lane];
                     for(int q = 1; q < cfg.waves_q; ++q)
                         sum += group[(q * blocks + b) * WAVE_SIZE + lane];
-                    *global_block(r * cfg.kw + s, b) = sum;
+                    *global_block(position0 + r * cfg.kw + s, b) = sum;
                 }
 
                 // The next filter position reuses this staging, so all waves finish reading first.
@@ -166,12 +170,6 @@ __global__ __launch_bounds__(REDUCE_WAVES* Groups* WAVE_SIZE) void reduce_partia
     int k_per_group,
     int c_per_group)
 {
-    // The conv kernel's MFMA builtins limit this kernel to the conv kernel's targets.
-    // The reduction itself uses no MFMA.
-    if(!(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-         __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16)))
-        return;
-
     const int wave  = bunnies::wave_id();
     const int lane  = bunnies::lane_id();
     const int cwave = wave % REDUCE_WAVES;
@@ -232,6 +230,69 @@ __global__ __launch_bounds__(REDUCE_WAVES* Groups* WAVE_SIZE) void reduce_partia
         for(int i = 0; i < 4 && c + i < c_per_group; ++i)
             dst[i] = static_cast<dw_t>(sum[i]);
     }
+}
+
+inline size_t partial_bytes(const PartialLayout& layout)
+{
+    return layout.part_vec4() * sizeof(fp32x4_t);
+}
+
+// The grid and wave groups of reduce_partials_cdna4 over `parts` partials.
+struct ReduceLaunch
+{
+    std::uint32_t grid;
+    int groups;
+
+    constexpr std::uint32_t block() const
+    {
+        return static_cast<std::uint32_t>(REDUCE_WAVES * groups * WAVE_SIZE);
+    }
+};
+
+constexpr ReduceLaunch reduce_launch(const PartialLayout& layout, int parts)
+{
+    return {static_cast<std::uint32_t>(layout.groups * layout.k16s * layout.positions *
+                                       divup(layout.c16s, REDUCE_WAVES)),
+            parts >= REDUCE_GROUPS_FROM_PARTS ? REDUCE_GROUPS : 1};
+}
+
+template <typename dw_t>
+void launch_reduce_partials(const float* partials,
+                            dw_t* dw,
+                            const PartialLayout& layout,
+                            int parts,
+                            int k_per_group,
+                            int c_per_group,
+                            hipStream_t stream)
+{
+    const ReduceLaunch r = reduce_launch(layout, parts);
+    auto run             = [&]<int Groups>() {
+        reduce_partials_cdna4<dw_t, Groups>
+            <<<dim3(r.grid), r.block(), 0, stream>>>(reinterpret_cast<const fp32x4_t*>(partials),
+                                                     dw,
+                                                     layout,
+                                                     parts,
+                                                     k_per_group,
+                                                     c_per_group);
+    };
+    if(r.groups == REDUCE_GROUPS)
+        run.template operator()<REDUCE_GROUPS>();
+    else
+        run.template operator()<1>();
+}
+
+// The pass of launch_reduce_partials, writing `dw_bytes` of dW.
+inline PassCost reduce_partials_cost(const PartialLayout& layout, int parts, double dw_bytes)
+{
+    const ReduceLaunch r       = reduce_launch(layout, parts);
+    const double partial_total = static_cast<double>(partial_bytes(layout));
+    return {.kind          = "reduce",
+            .grid          = r.grid,
+            .block         = r.block(),
+            .tasks         = r.grid,
+            .other_flops   = (parts - 1) * partial_total / sizeof(float),
+            .bytes_read    = parts * partial_total,
+            .bytes_written = dw_bytes};
 }
 
 } // namespace hipconv::cdna4::direct_wgrad

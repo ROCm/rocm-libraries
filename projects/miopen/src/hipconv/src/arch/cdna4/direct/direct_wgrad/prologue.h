@@ -131,7 +131,7 @@ __device__ void prime_delta_ring(const RowSchedule& sched,
     bunnies::static_unroll<cfg.kh - 1>([&](auto j) {
         constexpr int slot = decltype(j)::value;
         if(!cfg.row_segments && sched.prologue_delta_row(slot) < 0)
-            zero_tile(ring.rows[slot]);
+            bunnies::zero_tile(ring.rows[slot]);
         else
             load_delta<cfg, DT, DeltaRowLayout<cfg>>(
                 ring.rows[slot], scratch.template get<slot>() + item_elems, k_base);

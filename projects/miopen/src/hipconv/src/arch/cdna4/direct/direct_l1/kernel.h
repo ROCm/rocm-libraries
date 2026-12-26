@@ -11,6 +11,7 @@
 // so the configs[] table builds in parallel. Everything is template/inline.
 
 #include "balanced_l2_grid.h"
+#include "bunnies_cdna4.hpp"
 #include "round_invariant_context.h"
 #include "split_partials.h"
 #include "split_plan.h"
@@ -32,13 +33,19 @@
 #include "grouped/mfma_dispatch.h"
 #include "mathutil.h"
 #include "launch_params.h"
+#include "mfma_flops.h"
+#include "input_type_dispatch.h"
+#include "resident_waves.h"
 #include "conv_kernel.h"
 #include "direct_conv_kernel.h"
+#include "direction_view.h"
+#include "layer_work.h"
 #include "transpose_lds_layout.h"
 #include "memory.h"
 #include "packed_ops.h"
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
+#include <cstdlib>
 #include <hip/hip_runtime.h>
 #include <cstdint>
 #include <type_traits>
@@ -46,6 +53,10 @@
 
 namespace hipconv::cdna4::direct_l1
 {
+
+// LDS_BYTES_PER_CU in config.h repeats arch_cdna4::lds_bytes: host-only code includes config.h and
+// cannot include bunnies_cdna4.hpp.
+static_assert(LDS_BYTES_PER_CU == bunnies::arch_cdna4::lds_bytes);
 // Maximum filter height, width, and depth supported.
 constexpr int MAX_KH = 5;
 constexpr int MAX_KW = 5;
@@ -58,17 +69,12 @@ inline bool product_fits_int(int a, int b)
     return product <= static_cast<int64_t>(INT32_MAX);
 }
 
-// Output count above which a padded K128 tile beats the exact K96/K64 tiles.
-//
-// The K128 tile's higher throughput outweighs the padding overcompute (measured
-// on MI355X bf16: ~3-15% for 2x2/3x3's wide-store K128, and confirmed for the
-// 4x4/5x5 narrow K128 too, where padded K128 matches or beats exact K96/K64 at
-// every count except K=320, not worth special-casing). Every filter has a
-// block_k=128 tile, so all rank below it above the threshold.
-constexpr int wide_k128_min_output = 96;
-
 // Output width at or below which a batch-unfold tile packs the columns.
 constexpr int max_unfold_width = 8;
+
+// Bytes of zero padding the formatted weights may add; padding smaller than the weights passes at
+// any size.
+constexpr int64_t max_padding_bytes = int64_t{16} << 30;
 
 // Whether a 16-bit conv2d filter has a batch-unfold tile: every square one 2x2..5x5.
 inline bool filter_has_unfold(const Config& cfg)
@@ -76,65 +82,12 @@ inline bool filter_has_unfold(const Config& cfg)
     return cfg.kd == 1 && cfg.kw == cfg.kh && cfg.kh >= 2 && cfg.kh <= 5;
 }
 
-// Discount for a config that loses a benchmarked comparison whose margin was not recorded.
-// Places it below the winner and above a config that loses two such comparisons.
-constexpr float loses_benchmark = 0.9f;
-
-// Discount for the fill tile that loses on estimated launch time: the ratio of the estimates.
-//
-// Equal estimates would leave the loser at 1 beside the winner, so it takes loses_benchmark.
-inline float fill_tile_discount(float winner_us, float loser_us)
-{
-    const float ratio = winner_us / loser_us;
-    return ratio < 1.0f ? ratio : loses_benchmark;
-}
-
-// Discount for the narrow K64 tile past one round, where K128 beats it by 1.15x.
-constexpr float narrow_k64_past_one_round = 1.0f / 1.15f;
-
-// Discount for K128 and K256 where the narrow K64 tile or split-K fills the machine.
-//
-// The narrow tile beats K128 by 1.63x over the VAE geometry and K256 by 1.44-1.68x; K128
-// and K256 run such shapes in the same time, and split-K beats both by more.
-constexpr float k128_k256_underfilled = 1.0f / 1.63f;
-
-// The K64 narrow tile of each dimensionality, P(16) x Q(16) x K(64).
-//
-// Named so every config evaluates the narrow tile's round count.
-constexpr Config NARROW_K64_2D{.waves_k  = 4,
-                               .wave_k16 = 1,
-                               .wave_p   = 8,
-                               .waves_q  = 1,
-                               .kh       = 3,
-                               .kw       = 3};
-constexpr Config NARROW_K64_3D{.waves_k  = 4,
-                               .wave_k16 = 1,
-                               .wave_p   = 8,
-                               .waves_q  = 1,
-                               .kh       = 3,
-                               .kw       = 3,
-                               .kd       = 3};
-
-// The 3x3x3 K128 split-K tile, named so every 3D config evaluates its split plan.
-constexpr Config K128_SPLIT_K_TILE{.wave_k16 = 4,
-                                   .wave_p   = 8,
-                                   .kh       = 3,
-                                   .kw       = 3,
-                                   .kd       = 3,
-                                   .split_k  = true};
-
-// The 3x3 K128 split-K tile, named so every conv2d config evaluates its split plan.
-constexpr Config K128_SPLIT_K_TILE_2D{.wave_k16 = 4,
-                                      .wave_p   = 8,
-                                      .kh       = 3,
-                                      .kw       = 3,
-                                      .split_k  = true};
-
 inline bool split_active(const Config& cfg, const ConvParams& par);
 inline int64_t grid_items(const Config& cfg, const ConvParams& par);
 inline DepthGeometry depth_geometry(const Config& cfg, const ConvParams& par);
 inline bool is_valid_config(const ConvParams& par, const Config& cfg);
 inline bool fits_the_view(const ConvParams& par, const Config& cfg);
+inline size_t custom_weights_tensor_size(const Config& cfg, const ConvParams& par);
 
 // Whether a 1×kw layer folds into a kw×1 layer over an N·H × W × 1 × C input.
 //
@@ -146,9 +99,13 @@ inline bool fits_the_view(const ConvParams& par, const Config& cfg);
 // unfold_n has to fit an int too.
 inline bool folds(const ConvParams& par)
 {
-    int max_unfold_n = 1;
-    for(const Config& c : configs)
-        max_unfold_n = maximum(max_unfold_n, c.unfold_n);
+    // is_valid_config calls this once per table entry, so the table is scanned at compile time.
+    constexpr int max_unfold_n = [] {
+        int m = 1;
+        for(const Config& c : configs)
+            m = std::max(m, c.unfold_n);
+        return m;
+    }();
     return par.dims == 2 && par.kh == 1 && par.kw > 1 && par.pad_h == 0 && par.stride_h == 1 &&
            static_cast<int64_t>(par.n) * par.h + max_unfold_n <= static_cast<int64_t>(INT32_MAX);
 }
@@ -184,553 +141,71 @@ inline ConvParams layer_view(const ConvParams& par, const Config& cfg)
     return folds(par) && runs_folded(cfg) ? folded(par) : par;
 }
 
-
-// Whether the K128 split-K tile is valid on this shape.
-//
-// Its plan splits a plane in one round only where the unsplit tiles would leave the
-// machine underfilled. Measured on MI355X bf16 over the VAE and wan_vae c384 layers, it
-// takes 0.072 ms at n1 h66 w114 against 0.104 for the narrow tile, and is not valid where
-// S falls to 1 (n4 h66 w114, n1 h122 w210), which K128 runs unsplit faster. See
-// docs/algorithms/direct/direct-3d.md.
-inline bool k128_split_k_valid(const ConvParams& par)
+// The fields of a config that must equal the layer's, and the dispatch key they hash to.
+struct Key
 {
-    Config tile    = K128_SPLIT_K_TILE;
-    tile.direction = par.direction;
-    return is_valid_config(par, tile);
-}
+    Direction direction;
+    int kh;
+    int kw;
+    // A config's tile is sized for one element width, so the widths must agree. This alone
+    // partitions the tf32 configs from the 16-bit ones.
+    int elem_bytes;
+    int kd;
+    // A folding layer gets only width-1 tiles, checked on its fold; any other layer gets none.
+    bool folded;
 
-inline int grid_rounds(const Config& cfg, const ConvParams& par);
-inline float narrow_k64_us(const ConvParams& par);
-inline float k128_split_k_us(const ConvParams& par);
-// Whether cfg ranks by estimated launch time alone: the chunked unfold tiles and the K64 tiles.
-//
-// See docs/algorithms/direct/direct-l1-ranking.md.
-constexpr bool ranks_by_estimate(const Config& cfg, int output_chan)
-{
-    // The K64 split-K tile competes only where every K128 tile pads its output channels.
-    //
-    // At output channels divisible by 128 a K128 tile is usually faster. See
-    // docs/algorithms/details/direct/direct-l1-c64-step.md.
-    if(cfg.split_k && cfg.c64_step)
-        return output_chan % 128 != 0;
-    return cfg.unfold_chunks || (cfg.block_k() == 64 && cfg.block_p() == 16 && cfg.unfold_n == 1 &&
-                                 !cfg.split_k && cfg.k_divisible && !cfg.single_c);
-}
-
-// The tiles that rank by estimate against the other 3x3 conv2d tiles.
-struct EstimateRank
-{
-    // Index into configs of the config of shortest estimate among ranks_by_estimate; -1 if none.
-    int best      = -1;
-    float best_us = 0.0f;
-    // Shortest estimate of a valid config of another tile; 0 if none is estimated.
-    float other_us = 0.0f;
-
-    bool best_wins() const { return best >= 0 && other_us > 0.0f && best_us < other_us; }
+    constexpr bool operator==(const Key&) const = default;
 };
 
-inline EstimateRank rank_by_estimate(const ConvParams& par, int out_w);
-inline float conv2d_launch_us(const Config& cfg, const ConvParams& par);
-
-// Whether the narrow K64 tile is valid on this shape and runs it in one grid round.
-//
-// Past one round its lower arithmetic intensity -- half K128's weight reuse per input
-// tile, and four waves rather than eight to hide latency with -- costs more than the
-// extra tiles gain. Measured on MI355X bf16: over the 3x3x3 VAE geometry it wins by
-// 1.63x at up to 216 tiles (one round) and loses by 1.15x from 252 (two); on 3x3 64x64
-// K128 it wins by 1.5x at 256 tiles and loses by 1.17x at 288. See
-// docs/algorithms/direct/direct-l1-ranking.md.
-inline bool narrow_k64_one_round(const ConvParams& par)
+constexpr Key key_of(const Config& cfg)
 {
-    // Only conv3d has a dgrad narrow tile.
-    Config narrow = par.dims == 3 ? NARROW_K64_3D : NARROW_K64_2D;
-    if(par.dims == 3)
-        narrow.direction = par.direction;
-    return is_valid_config(par, narrow) && grid_rounds(narrow, par) == 1;
+    return {cfg.direction, cfg.kh, cfg.kw, cfg.elem_bytes, cfg.kd, runs_folded(cfg)};
 }
 
-// Smallest C/64 (K/64 in dgrad) at which the conv2d K128 split-K ranks first.
-//
-// Measured on MI355X bf16 over 144 3x3 32x32 layers (n 1-4, reduction 256-2560, output
-// 256-1280, fprop and dgrad), all of which it splits in one round: it beats every unsplit
-// direct_l1 config on all 90 from C/64 = 8 up (1.31x geomean at 8, 2.79x at 40), on 15 of
-// 18 at 6 and 3 of 18 at 4. See docs/algorithms/direct/direct-l1-ranking.md.
-constexpr int split_k_min_c64 = 8;
-
-// Discount for every other conv2d config where the K128 split-K ranks first: its geomean
-// margin at split_k_min_c64.
-constexpr float k128_split_k_2d_fills = 1.0f / 1.31f;
-
-// Whether the conv2d K128 split-K ranks first on this shape.
-//
-// Where the narrow K64 tile also runs in one round, the shorter estimated launch time
-// decides, as in 3D: at C/64 = 8 the narrow tile can win, n1 128x128 c512 k256 running
-// 0.051 ms against split-K's 0.053.
-inline bool k128_split_k_2d_wins(const ConvParams& par, int out_w, int output_chan)
+// The key of `view`, the layer a config computes; `folded` is whether that config runs folded.
+inline Key view_key(const ConvParams& view, bool folded)
 {
-    if(par.dims != 2 || output_chan % 128 != 0 || output_chan <= wide_k128_min_output ||
-       out_w <= max_unfold_width)
-        return false;
-    const int reduction =
-        par.direction == Direction::Dgrad ? par.filters_per_group() : par.channels_per_group();
-    if(divup(reduction, 64) < split_k_min_c64)
-        return false;
-    Config tile    = K128_SPLIT_K_TILE_2D;
-    tile.direction = par.direction;
-    if(!is_valid_config(par, tile))
-        return false;
-    return !narrow_k64_one_round(par) || k128_split_k_us(par) <= narrow_k64_us(par);
+    return {view.direction,
+            view.kh,
+            view.kw,
+            static_cast<int>(sizeof_data_type(view.input_type)),
+            view.kd,
+            folded};
 }
 
-// Estimated throughput of cfg relative to the fastest conv2d config valid on this shape.
-//
-// 1 for the config the corpus benchmarks found fastest, exactly one per shape that any
-// config supports; each comparison a config loses discounts it by an estimate of its
-// margin. The thresholds were established by benchmark on the 2D corpus; conv3d ranks
-// separately in relative_throughput_conv3d and relative_throughput_conv3d_tf32.
-inline float
-relative_throughput_conv2d(const ConvParams& par, const Config& cfg, int out_w, int output_chan)
+// The layer the configs of key_for(par) compute (the fold, for a folding layer), and that key.
+struct KeyedView
 {
-    // The width-1 tiles, the only ones valid on a fold, rank by estimated launch time.
-    if(runs_folded(cfg))
-    {
-        float best_us = 0.0f;
-        for(const Config& c : configs)
-            if(runs_folded(c) && fits_the_view(par, c))
-            {
-                const float us = conv2d_launch_us(c, par);
-                if(best_us <= 0.0f || us < best_us)
-                    best_us = us;
-            }
-        const float us = conv2d_launch_us(cfg, par);
-        return us <= best_us ? 1.0f : fill_tile_discount(best_us, us);
-    }
-
-    // The chunked and K64 tiles rank by estimated launch time.
-    //
-    // Where neither has the shortest estimate, the K64 tiles take the comparisons below. See
-    // docs/algorithms/direct/direct-l1-ranking.md.
-    const EstimateRank est = rank_by_estimate(par, out_w);
-    if(ranks_by_estimate(cfg, output_chan) && (est.best_wins() || cfg.unfold_chunks))
-    {
-        const float us = conv2d_launch_us(cfg, par);
-        if(est.best_wins())
-            return cfg == configs[est.best] ? 1.0f : fill_tile_discount(est.best_us, us);
-        return est.other_us > 0.0f ? fill_tile_discount(est.other_us, us) : loses_benchmark;
-    }
-    const float estimate_discount =
-        est.best_wins() ? fill_tile_discount(est.best_us, est.other_us) : 1.0f;
-
-    // K128 split-K takes the shapes it splits in one round from split_k_min_c64 up.
-    //
-    // Every other config ranks below it there, and it ranks below its unsplit tile elsewhere.
-    const bool split_wins = k128_split_k_2d_wins(par, out_w, output_chan);
-    if(cfg.split_k)
-    {
-        if(split_wins && cfg.block_k() == 128)
-            return estimate_discount;
-        Config unsplit  = cfg;
-        unsplit.split_k = false;
-        return 0.5f * relative_throughput_conv2d(par, unsplit, out_w, output_chan);
-    }
-
-    float throughput = (split_wins ? k128_split_k_2d_fills : 1.0f) * estimate_discount;
-
-    // tf32 has no unfold, K256, K96 or narrow K64 sibling, so it loses no comparison
-    // with one of those.
-    const bool is_tf32 = (cfg.elem_bytes == 4);
-
-    // Batch-unfold gating on direction-mapped output width.
-    //
-    // Unfold tiles (unfold_n > 1) pack narrow images and support out_w <= w_unfold
-    // (==8); a standard tile there computes block_q columns for each out_w. Every
-    // square filter 2x2..5x5 has a K32/wave unfold tile.
-    if(!is_tf32 && cfg.unfold_n == 1 && filter_has_unfold(cfg) && out_w <= max_unfold_width)
-    {
-        throughput *= static_cast<float>(max_unfold_width) / cfg.block_q();
-    }
-
-    // K(256) versus K(128) selection.
-    //
-    // The configuration that performs less overcompute ranks first, K(128) in a tie
-    // because of its greater arithmetic intensity. Both tiles use 16 rows, so total
-    // work is differentiated only by width and output-channel padding.
-    const int64_t k256_work =
-        static_cast<int64_t>(divup(out_w, 16) * 16) * (divup(output_chan, 256) * 256);
-    const int64_t k128_work =
-        static_cast<int64_t>(divup(out_w, 32) * 32) * (divup(output_chan, 128) * 128);
-    const bool k256_wins = k256_work < k128_work;
-    if(!is_tf32)
-    {
-        const bool filter_has_k256 =
-            ((cfg.kw == cfg.kh) && (cfg.kh == 2 || cfg.kh == 3)) || (cfg.kh == 3 && cfg.kw == 1);
-
-        if(cfg.waves_k == 4 && cfg.wave_k16 == 4 && cfg.unfold_n == 1)
-        {
-            if(!k256_wins)
-            {
-                throughput *= loses_benchmark * static_cast<float>(k128_work) / k256_work;
-            }
-        }
-        else if(filter_has_k256 && !cfg.single_c && cfg.waves_k != 4 && !cfg.large_tensor)
-        {
-            // large_tensor is exempt: it has no K256 counterpart (the K256 tiles fail the
-            // per-image size gate).
-            if(k256_wins)
-            {
-                throughput *= static_cast<float>(k256_work) / k128_work;
-            }
-        }
-    }
-
-    // The narrow K64 tile takes the K128 shapes too small to fill the machine.
-    //
-    // A shape inside the unfold window is not a K128 shape. The tile also ranks above K256
-    // there, which runs such shapes in K128's time.
-    const bool narrow_k64 = !is_tf32 && cfg.waves_q == 1 && cfg.block_k() == 64;
-    const bool k128_shape = (output_chan % 128 == 0) && (output_chan > wide_k128_min_output) &&
-                            out_w > max_unfold_width;
-    const bool narrow_k64_won = k128_shape && narrow_k64_one_round(par);
-
-    if(narrow_k64_won && cfg.waves_k == 4 && cfg.wave_k16 == 4)
-    {
-        throughput *= k128_k256_underfilled;
-    }
-
-    if(cfg.k_divisible)
-    {
-        if(narrow_k64)
-        {
-            if(!narrow_k64_won)
-            {
-                throughput *= narrow_k64_past_one_round;
-            }
-        }
-        else if(narrow_k64_won && cfg.block_k() == 128 && cfg.unfold_n == 1 && !cfg.single_c)
-        {
-            throughput *= k128_k256_underfilled;
-        }
-        // K96/K64 rank below the block_k=128 tile above the threshold (every filter has one).
-        //
-        // tf32 obeys the same threshold: above it the exact tile needs more blocks, and
-        // each one re-reads the input tile the halved block_k amortizes over half the
-        // channels -- which costs tf32 double, its input tile being twice the bytes.
-        //
-        // single_c is exempt (tiny C no K128 config covers).
-        else if(!cfg.single_c && cfg.block_k() < 128 && output_chan > wide_k128_min_output)
-        {
-            throughput *= loses_benchmark;
-        }
-        // K128 unfold ranks below the K256 unfold on multiples of 256 (3x3 only).
-        else if(!is_tf32 && cfg.unfold_n > 1 && cfg.block_k() == 128 && cfg.kh == 3 &&
-                cfg.kw == 3 && output_chan % 256 == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else if(cfg.waves_k == 4 && cfg.wave_k16 == 4)
-    {
-        // K256 arbitrary-output fallback; its divisible sibling takes the multiples of 256.
-        if(output_chan % cfg.block_k() == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else if(cfg.single_c)
-    {
-        // single_c arbitrary-output fallback (block_k=64).
-        //
-        // Its divisible single_c sibling (also block_k=64) takes output % 64 == 0. The
-        // generic %96/%128 comparison below would favour divisible tiles that need
-        // reduction >= 128, which single_c shapes never have.
-        if(output_chan % cfg.block_k() == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else if(cfg.unfold_n > 1)
-    {
-        // Arbitrary-output batch-unfold fallback (block_k=128).
-        //
-        // The unfold family has only K128/K256 divisible tiles (no K96/K64), so its
-        // divisible siblings take exactly the multiples of 128.
-        if(output_chan % cfg.block_k() == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else
-    {
-        // Arbitrary-K fallback.
-        //
-        // Any count is servable (padded + writer-guarded), but a divisible tile covering
-        // the count is faster. The padded K128 above threshold keeps K > 96 not
-        // divisible by 128, since it beats exact K96/K64.
-        //
-        // tf32 has a K64 tile but no K96 one, so an output of 96 stays here.
-        bool covered = (output_chan % 128 == 0);
-        const bool k128_above_thresh =
-            (cfg.block_k() == 128) && (output_chan > wide_k128_min_output);
-        if(!k128_above_thresh)
-        {
-            covered = covered || (!is_tf32 && output_chan % 96 == 0);
-            covered = covered || (output_chan % 64 == 0);
-        }
-        if(covered)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-
-    return throughput;
-}
-
-// Estimated throughput of a 16-bit cfg relative to the fastest conv3d config valid on this shape.
-//
-// A conv3d tile covers one output depth plane, so at E == 1 (D == kd, no depth padding)
-// depth adds no tiles while the tap loop multiplies each tile's work, and ranking by
-// overcompute alone would put first a tile that leaves most of the machine idle. Kept apart
-// from relative_throughput_conv2d so 3D measurements do not move its thresholds; the narrow
-// K64 one-round test is the only shared rule. See docs/algorithms/direct/direct-3d.md.
-inline float
-relative_throughput_conv3d(const ConvParams& par, const Config& cfg, int out_w, int output_chan)
-{
-    float throughput = 1.0f;
-
-    // No 3D config unfolds the batch, so there is no unfold comparison.
-    //
-    // An unfold tile packs consecutive images along its columns; under the depth fold
-    // these are depth planes, each needing a different tap offset.
-
-    // K128 split-K, the narrow K64 tile and the rest rank the K128 shapes three ways.
-    //
-    // Where both fill tiles are valid, and the narrow one runs in one round, the one with
-    // the shorter estimated time ranks first; where only one is, it does; elsewhere the
-    // K256 and K128 comparison decides. On an underfilled shape K256 runs no faster than
-    // K128, so both rank below the tile that fills the machine. Each predicate is
-    // evaluated identically by every config, so exactly one ranks first on each shape.
-    const bool k128_shape   = (output_chan % 128 == 0) && (output_chan > wide_k128_min_output);
-    const bool split_valid  = k128_shape && k128_split_k_valid(par);
-    const bool narrow_valid = k128_shape && narrow_k64_one_round(par);
-    const float split_us    = split_valid ? k128_split_k_us(par) : 0.0f;
-    const float narrow_us   = narrow_valid ? narrow_k64_us(par) : 0.0f;
-    const bool split_wins   = split_valid && (!narrow_valid || split_us <= narrow_us);
-    const bool narrow_wins  = narrow_valid && !split_wins;
-
-    if(split_wins || narrow_wins)
-    {
-        if(cfg.waves_k == 4 && cfg.wave_k16 == 4)
-        {
-            throughput *= k128_k256_underfilled;
-        }
-    }
-    // K(256) versus K(128) selection, as in 2D.
-    else
-    {
-        const bool filter_has_k256 =
-            ((cfg.kw == cfg.kh) && (cfg.kh == 2 || cfg.kh == 3)) || (cfg.kh == 3 && cfg.kw == 1);
-
-        const int64_t k256_work =
-            static_cast<int64_t>(divup(out_w, 16) * 16) * (divup(output_chan, 256) * 256);
-        const int64_t k128_work =
-            static_cast<int64_t>(divup(out_w, 32) * 32) * (divup(output_chan, 128) * 128);
-
-        const bool k256_wins = k256_work < k128_work;
-
-        if(cfg.waves_k == 4 && cfg.wave_k16 == 4)
-        {
-            if(!k256_wins)
-            {
-                throughput *= loses_benchmark * static_cast<float>(k128_work) / k256_work;
-            }
-        }
-        else if(filter_has_k256 && !cfg.single_c && !cfg.large_tensor)
-        {
-            // Everything the K256 tile can take, it takes.
-            //
-            // The arm above is the K256 tile itself, so waves_k alone no longer
-            // identifies it: the narrow K64 tile splits K four ways too.
-            if(k256_wins)
-            {
-                throughput *= static_cast<float>(k256_work) / k128_work;
-            }
-        }
-    }
-
-    if(cfg.k_divisible)
-    {
-        const bool narrow_k64 = (cfg.waves_q == 1 && cfg.block_k() == 64);
-
-        if(cfg.split_k)
-        {
-            // The K64 split-K tile wins one conv3d layer of specs/workloads, too few to rank by.
-            if(cfg.block_k() != 128)
-            {
-                throughput *= loses_benchmark;
-            }
-            else if(narrow_wins)
-            {
-                throughput *= fill_tile_discount(narrow_us, split_us);
-            }
-            else if(!split_wins)
-            {
-                throughput *= loses_benchmark;
-            }
-        }
-        else if(narrow_k64)
-        {
-            if(split_wins && narrow_valid)
-            {
-                throughput *= fill_tile_discount(split_us, narrow_us);
-            }
-            else if(!narrow_wins)
-            {
-                throughput *= narrow_k64_past_one_round;
-            }
-        }
-        else if(cfg.block_k() == 128 && (split_wins || narrow_wins))
-        {
-            throughput *= k128_k256_underfilled;
-        }
-        else if(!cfg.single_c && cfg.block_k() < 128 && output_chan > wide_k128_min_output)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else if(cfg.waves_k == 4 && cfg.wave_k16 == 4)
-    {
-        if(output_chan % cfg.block_k() == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else if(cfg.single_c)
-    {
-        if(output_chan % cfg.block_k() == 0)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-    else
-    {
-        bool covered = (output_chan % 128 == 0);
-        const bool k128_above_thresh =
-            (cfg.block_k() == 128) && (output_chan > wide_k128_min_output);
-        if(!k128_above_thresh)
-        {
-            covered = covered || (output_chan % 96 == 0);
-            covered = covered || (output_chan % 64 == 0);
-        }
-        if(covered)
-        {
-            throughput *= loses_benchmark;
-        }
-    }
-
-    return throughput;
-}
-
-inline float tf32_split_k_us(const Config& split, const ConvParams& par);
-inline float tf32_unsplit_us(const Config& tile, const ConvParams& par);
-
-// Estimated time in us of a tf32 3x3x3 launch of cfg, split-K or not.
-inline float tf32_conv3d_us(const Config& cfg, const ConvParams& par)
-{
-    return cfg.split_k ? tf32_split_k_us(cfg, par) : tf32_unsplit_us(cfg, par);
-}
-
-// Whether cfg is an arbitrary-output config whose divisible twin is in the table and valid on
-// this shape; the twin covers the same channels without the per-channel guard, so it ranks in
-// cfg's place and cfg just below it.
-inline bool cedes_to_divisible(const ConvParams& par, const Config& cfg)
-{
-    if(cfg.k_divisible)
-        return false;
-    Config divisible      = cfg;
-    divisible.k_divisible = true;
-    for(const Config& c : configs)
-        if(c == divisible)
-            return is_valid_config(par, divisible);
-    return false;
-}
-
-// The tf32 conv3d config that ranks first on this shape, as an index into configs, with its
-// estimated time: the shortest estimate among the valid tf32 3D configs that do not cede to
-// a divisible twin, a tie going to the earlier entry; -1 where none is valid. See
-// docs/algorithms/direct/direct-l1-ranking.md.
-struct Tf32First
-{
-    int index = -1;
-    float us  = 0.0f;
+    ConvParams view;
+    Key key;
 };
 
-inline Tf32First tf32_first(const ConvParams& par)
+inline KeyedView keyed_view(const ConvParams& par)
 {
-    Tf32First first;
-    for(int i = 0; i < num_configs; ++i)
-    {
-        const Config& c = configs[i];
-        if(c.kd == 1 || c.elem_bytes != 4 || c.direction != par.direction ||
-           !is_valid_config(par, c) || cedes_to_divisible(par, c))
-            continue;
-        const float us = tf32_conv3d_us(c, par);
-        if(first.index < 0 || us < first.us)
-            first = {i, us};
-    }
-    return first;
+    const bool f          = folds(par);
+    const ConvParams view = f ? folded(par) : par;
+    return {view, view_key(view, f)};
 }
 
-// Estimated throughput of a tf32 cfg relative to the fastest tf32 conv3d config valid on
-// this shape: 1 for tf32_first's config, the ratio of the estimates for the rest, and
-// loses_benchmark times its divisible twin's for a config that cedes to it. Kept apart from
-// relative_throughput_conv3d, whose comparisons name tiles tf32 does not have. See
-// docs/algorithms/direct/direct-l1-ranking.md.
-inline float relative_throughput_conv3d_tf32(const ConvParams& par, const Config& cfg)
+inline Key key_for(const ConvParams& par)
 {
-    if(cedes_to_divisible(par, cfg))
-    {
-        Config divisible      = cfg;
-        divisible.k_divisible = true;
-        return loses_benchmark * relative_throughput_conv3d_tf32(par, divisible);
-    }
-    const Tf32First first = tf32_first(par);
-    if(first.index >= 0 && cfg == configs[first.index])
-        return 1.0f;
-    return fill_tile_discount(first.us, tf32_conv3d_us(cfg, par));
+    return keyed_view(par).key;
 }
 
 // Whether cfg supports this problem.
 //
 // Applies the hard constraints -- dimensionality, filter, depth geometry, channel
-// counts, K-partition topology, buffer window and split plan. Which of the configs
-// that pass runs the problem fastest is relative_throughput's estimate.
+// counts, K-partition topology, buffer window and split plan.
 inline bool is_valid_config(const ConvParams& par, const Config& cfg)
 {
-    // A folding layer gets only width-1 tiles, checked on its fold; any other layer gets none.
-    if(folds(par))
-        return runs_folded(cfg) && fits_the_view(folded(par), cfg);
-    return !runs_folded(cfg) && fits_the_view(par, cfg);
+    const KeyedView kv = keyed_view(par);
+    return key_of(cfg) == kv.key && fits_the_view(kv.view, cfg);
 }
 
-// is_valid_config's checks on the layer cfg computes (the fold, for a width-1 tile).
+// is_valid_config's checks other than the key, on the layer cfg computes (the fold, for a width-1
+// tile). Callers compare the key first.
 inline bool fits_the_view(const ConvParams& par, const Config& cfg)
 {
-    if(par.direction != cfg.direction)
-    {
-        return false;
-    }
-
-    if(par.kh != cfg.kh || par.kw != cfg.kw)
-    {
-        return false;
-    }
-
-    // A config's tile is sized for one element width, so the widths must agree. This
-    // alone partitions the tf32 configs from the 16-bit ones.
-    if(static_cast<int>(sizeof_data_type(par.input_type)) != cfg.elem_bytes)
-    {
-        return false;
-    }
     const bool is_tf32 = (cfg.elem_bytes == 4);
 
     // Dimensionality, not just the filter depth.
@@ -741,11 +216,6 @@ inline bool fits_the_view(const ConvParams& par, const Config& cfg)
     // unfolded() as dims == 3. Matching on kd alone would hand it to a 2D tile,
     // which would ignore depth and write the wrong output extent.
     if(par.dims != (cfg.kd > 1 ? 3 : 2))
-    {
-        return false;
-    }
-
-    if(par.kd != cfg.kd)
     {
         return false;
     }
@@ -895,6 +365,16 @@ inline bool fits_the_view(const ConvParams& par, const Config& cfg)
         return false;
     }
 
+    // Each group pads to the tile's K and C(64): few channels per group multiply the weights' size.
+    const int64_t weight_bytes = static_cast<int64_t>(par.groups) * output_chan * reduction_chan *
+                                 cfg.kd * par.kh * par.kw * cfg.elem_bytes;
+    const int64_t padding_bytes =
+        static_cast<int64_t>(custom_weights_tensor_size(cfg, par)) - weight_bytes;
+    if(padding_bytes > max_padding_bytes && padding_bytes > weight_bytes)
+    {
+        return false;
+    }
+
     // Buffer-window size gate: partitions large-tensor from baseline configs.
     //
     // Buffer offsets and NUM_RECORDS are 32-bit. A baseline config folds only the
@@ -963,20 +443,6 @@ inline bool fits_the_view(const ConvParams& par, const Config& cfg)
     }
 
     return true;
-}
-
-// Estimated throughput of a valid cfg relative to the fastest config valid on this problem.
-inline float relative_throughput(const ConvParams& par, const Config& cfg)
-{
-    const bool is_dgrad   = (cfg.direction == Direction::Dgrad);
-    const int out_w       = is_dgrad ? par.w : par.q;
-    const int output_chan = is_dgrad ? par.channels_per_group() : par.filters_per_group();
-    if(cfg.kd == 1)
-    {
-        return relative_throughput_conv2d(par, cfg, out_w, output_chan);
-    }
-    return cfg.elem_bytes == 4 ? relative_throughput_conv3d_tf32(par, cfg)
-                               : relative_throughput_conv3d(par, cfg, out_w, output_chan);
 }
 
 // Bytes needed to hold the transposed weights in DirectL1 layout.
@@ -1082,6 +548,18 @@ inline size_t tile_count(const Config& cfg, const ConvParams& par)
     const BlockCounts bc = get_block_counts(cfg, par);
     const KPartition kp  = get_k_partition(cfg, par);
     return static_cast<size_t>(bc.g) * bc.n * bc.q * bc.p * bc.e * kp.kparts * kp.per_xcd_blocks;
+}
+
+// Workgroups of reduce_splits: one per wave of each conv tile.
+inline size_t reduce_blocks(const Config& cfg, const ConvParams& par)
+{
+    return tile_count(cfg, par) * cfg.num_waves();
+}
+
+// Whether a config launches the conv2d entry point; a split-K conv2d config takes the conv3d one.
+constexpr bool uses_conv2d_entry(const Config& cfg)
+{
+    return cfg.kd == 1 && !cfg.split_k;
 }
 
 // The depth geometry the kernel for cfg sees: dgrad's is the transposed problem over dy.
@@ -1232,335 +710,6 @@ inline size_t split_slot_count(const Config& cfg, const ConvParams& par)
 inline int reduction_channels(Direction direction, const ConvParams& par)
 {
     return direction == Direction::Dgrad ? par.filters_per_group() : par.channels_per_group();
-}
-
-// Estimated time in us of the narrow K64 tile's launch, given it runs in one round.
-//
-// Linear in the longest tile's (live Kd, C/64) steps, C/64 alone in 2D; fitted over 578
-// MI355X bf16 3x3x3 layers. See docs/algorithms/direct/direct-l1-ranking.md.
-inline float narrow_k64_us(const ConvParams& par)
-{
-    Config narrow = par.dims == 3 ? NARROW_K64_3D : NARROW_K64_2D;
-    if(par.dims == 3)
-        narrow.direction = par.direction;
-    const DepthGeometry g = depth_geometry(narrow, par);
-    int taps              = 0;
-    for(int e = 0; e < g.E && taps < narrow.kd; ++e)
-        taps = maximum(taps, live_taps(g, narrow.kd, e));
-    const int steps = taps * divup(reduction_channels(par.direction, par), 64);
-    return 4.78f * steps + 10.8f;
-}
-
-// (live tap, C(64)) steps of the longest item of a split-K launch of cfg.
-inline int split_item_steps(const Config& cfg, const ConvParams& par)
-{
-    const DepthGeometry g = depth_geometry(cfg, par);
-    const SplitPlan plan  = split_plan(cfg, par);
-    const int C64         = divup(reduction_channels(cfg.direction, par), 64);
-    uint32_t counts       = 0;
-    for(int e = 0; e < g.E; ++e)
-        counts |= 1u << live_taps(g, cfg.kd, e);
-    int steps = 0;
-    for(int nt = 1; nt <= cfg.kd; ++nt)
-        if(counts & (1u << nt))
-            steps = maximum(steps, divup(nt * C64, plan.S_nt[nt]));
-    return steps;
-}
-
-// Estimated time in us of the K128 split-K launch, partials and reduction included.
-//
-// Linear in the longest item's (live tap, C(64)) steps, the C(64) blocks per tap and the
-// partial slots up to 64, past which the slot count stops adding time; fitted with
-// narrow_k64_us.
-inline float k128_split_k_us(const ConvParams& par)
-{
-    Config split    = par.dims == 3 ? K128_SPLIT_K_TILE : K128_SPLIT_K_TILE_2D;
-    split.direction = par.direction;
-    const int C64   = divup(reduction_channels(par.direction, par), 64);
-    const int slots = static_cast<int>(minimum(split_slot_count(split, par), size_t{64}));
-    return 7.87f * split_item_steps(split, par) + 0.89f * C64 + 0.22f * slots + 15.1f;
-}
-
-// Estimated time in us of a tf32 3x3x3 split-K launch of the K128 or K64 tile, partials and
-// reduction included: linear in the longest item's steps and the C(64) blocks per tap,
-// fitted per tile over 444 MI355X layers. See docs/algorithms/direct/direct-3d.md.
-inline float tf32_split_k_us(const Config& split, const ConvParams& par)
-{
-    const int steps = split_item_steps(split, par);
-    const int C64   = divup(reduction_channels(par.direction, par), 64);
-    return split.block_k() == 64 ? 7.47f * steps + 1.09f * C64 + 16.3f
-                                 : 9.86f * steps + 2.86f * C64 + 20.7f;
-}
-
-// A busy CU's share of its peak with `busy` CUs working; the clock falls as more work.
-//
-// MI355X bf16, 3x3 conv2d. See docs/algorithms/direct/direct-l1-ranking.md.
-inline float cu_rate(int busy)
-{
-    constexpr int n            = 6;
-    constexpr int at[n]        = {0, 128, 176, 208, 240, 256};
-    constexpr float rate_at[n] = {0.89f, 0.885f, 0.84f, 0.775f, 0.73f, 0.72f};
-    for(int i = 1; i < n; ++i)
-        if(busy <= at[i])
-            return rate_at[i - 1] + (rate_at[i] - rate_at[i - 1]) *
-                                        static_cast<float>(busy - at[i - 1]) /
-                                        static_cast<float>(at[i] - at[i - 1]);
-    return rate_at[n - 1];
-}
-
-// Rounds of a BalancedL2Grid launch, and the sum over them of 1 / cu_rate(busy CUs).
-struct GridOccupancy
-{
-    int rounds;
-    float inverse_rate;
-};
-
-// The occupancy of a BalancedL2Grid launch over x X items, in closed form.
-//
-// See docs/algorithms/direct/direct-l1-ranking.md.
-inline GridOccupancy balanced_grid_occupancy(int x, int xgroups, int per_xcd, int cus_per_slot)
-{
-    const int seg         = divup(x, xgroups);
-    const int x_xcd       = BalancedL2Grid::x_xcd(per_xcd);
-    const int full_segs   = x / seg;
-    const int rest        = x % seg;
-    const int rounds      = divup(seg, x_xcd);
-    const int rest_rounds = divup(rest, x_xcd);
-    const int m_full      = seg % rounds;
-    const int m_rest      = rest_rounds > 0 ? rest % rest_rounds : 0;
-    const int lo          = minimum(minimum(m_full, m_rest), rest_rounds);
-    const int hi          = maximum(maximum(m_full, m_rest), rest_rounds);
-    const int bounds[]    = {0, lo, m_full + m_rest + rest_rounds - lo - hi, hi, rounds};
-    float inverse_rate    = 0.0f;
-    for(int i = 0; i < 4; ++i)
-    {
-        const int r = bounds[i];
-        if(bounds[i + 1] == r)
-            continue;
-        int slots = full_segs * (seg / rounds + (r < m_full ? 1 : 0));
-        if(r < rest_rounds)
-            slots += rest / rest_rounds + (r < m_rest ? 1 : 0);
-        inverse_rate += static_cast<float>(bounds[i + 1] - r) / cu_rate(slots * cus_per_slot);
-    }
-    return {rounds, inverse_rate};
-}
-
-// The occupancy of a RaggedL2Grid launch over `pairs` (X item, K block) pairs of a K-slice,
-// each busy CU counted on all kparts slices.
-//
-// Round r runs, on each XCD, its pairs [32r, 32r + 32), so a segment of c pairs keeps all 32
-// CUs busy before round c / 32, c % 32 in that round and none after. The pairs fill
-// pairs / seg segments and leave pairs % seg in one more, so the busy count changes at no
-// more than four rounds.
-inline GridOccupancy ragged_grid_occupancy(int pairs, int xgroups, int kparts)
-{
-    constexpr int cus   = persistent::NUM_CU_PER_XCD;
-    const int seg       = divup(pairs, xgroups);
-    const int full_segs = pairs / seg;
-    const int rest      = pairs % seg;
-    const int rounds    = divup(seg, cus);
-    const int bounds[]  = {0,
-                           rest / cus,
-                           minimum(divup(rest, cus), seg / cus),
-                           maximum(divup(rest, cus), seg / cus),
-                           rounds};
-    float inverse_rate  = 0.0f;
-    for(int i = 0; i < 4; ++i)
-    {
-        const int r = bounds[i];
-        if(bounds[i + 1] == r)
-            continue;
-        const int busy =
-            full_segs * RaggedL2Grid::busy_cus(seg, r) + RaggedL2Grid::busy_cus(rest, r);
-        inverse_rate += static_cast<float>(bounds[i + 1] - r) / cu_rate(busy * kparts);
-    }
-    return {rounds, inverse_rate};
-}
-
-// A conv2d tile's rate relative to cu_rate, in a one-round launch and past one round.
-struct TileRate
-{
-    float one_round;
-    float rounds;
-};
-
-// The tiles conv2d_launch_us covers; false for the rest.
-inline bool tile_rate(const Config& cfg, TileRate& rate)
-{
-    if(cfg.unfold_chunks && cfg.split_k)
-        rate = {0.857f, 0.857f};
-    else if(cfg.unfold_chunks && cfg.block_k() == 256)
-        rate = {0.990f, 0.943f};
-    else if(cfg.unfold_chunks && cfg.block_k() == 192)
-        rate = {0.934f, 0.929f};
-    else if(cfg.unfold_chunks)
-        rate = {0.738f, 0.74f};
-    // Width-1 tiles. A tile with no one-round measurement uses its past-one-round rate for both.
-    else if(runs_folded(cfg) && cfg.single_c)
-        rate = {0.513f, 0.513f};
-    else if(runs_folded(cfg) && cfg.kh == 5)
-        rate = {0.723f, 0.723f};
-    else if(runs_folded(cfg) && cfg.block_k() == 256 && cfg.unfold_n == 32)
-        rate = {1.285f, 0.820f};
-    else if(runs_folded(cfg) && cfg.block_k() == 256)
-        rate = {1.131f, 0.812f};
-    else if(runs_folded(cfg) && cfg.unfold_n == 32)
-        rate = {1.175f, 0.660f};
-    else if(runs_folded(cfg))
-        rate = {1.164f, 0.632f};
-    else if(cfg.unfold_n > 1 || cfg.block_p() != 16)
-        return false;
-    // A c64_step tile has one rate with or without split-K.
-    else if(cfg.block_k() == 64 && cfg.block_q() == 32 && cfg.c64_step)
-        rate = {0.948f, 0.84f};
-    else if(cfg.split_k)
-        rate = {1.007f, 1.007f};
-    else if(cfg.block_k() == 256 && cfg.block_q() == 16)
-        rate = {1.060f, 1.017f};
-    else if(cfg.block_k() == 128 && cfg.block_q() == 32 && cfg.wave_k16 == 4)
-        rate = {1.067f, 1.025f};
-    else if(cfg.block_k() == 64 && cfg.block_q() == 32)
-        rate = {0.735f, 0.774f};
-    else if(cfg.block_k() == 64 && cfg.block_q() == 16)
-        rate = {0.406f, 0.498f};
-    else
-        return false;
-    return true;
-}
-
-// The occupancy of cfg's launch on par, with `items` split items per output tile.
-//
-// K blocks added by padding the block count run the main loop against zero weights, so a
-// busy slot keeps kparts * per_xcd CUs busy, not k_per_g; RaggedL2Grid's pairs include them.
-inline GridOccupancy launch_occupancy(const Config& cfg, const ConvParams& par, int items)
-{
-    const BlockCounts bc = get_block_counts(cfg, par);
-    const KPartition kp  = get_k_partition(cfg, par);
-    const int groups     = bc.g * items;
-    if(ragged_grid(cfg))
-        return ragged_grid_occupancy(
-            RaggedL2Grid::pair_total(kp.per_xcd_blocks, bc.p, bc.q, bc.n, groups),
-            kp.xgroups,
-            kp.kparts);
-    return balanced_grid_occupancy(
-        groups * bc.n * bc.q * bc.p, kp.xgroups, kp.per_xcd_blocks, kp.kparts * kp.per_xcd_blocks);
-}
-
-// Estimated time in us of an unsplit tf32 3x3x3 launch of the K128 tile, divisible or
-// arbitrary output, or of the K64 tile, single_c or not: linear in the busiest grid slot's
-// (live tap, C(64)) steps, each over cu_rate at the CUs busy in its round, fitted per tile
-// over 1,055 MI355X layers, the single_c tiles over 284. See
-// docs/algorithms/direct/direct-3d.md.
-inline float tf32_unsplit_us(const Config& tile, const ConvParams& par)
-{
-    const BlockCounts bc    = get_block_counts(tile, par);
-    const KPartition kp     = get_k_partition(tile, par);
-    const DepthGeometry g   = depth_geometry(tile, par);
-    const GridOccupancy occ = balanced_grid_occupancy(bc.g * bc.n * bc.q * bc.p * bc.e,
-                                                      kp.xgroups,
-                                                      kp.per_xcd_blocks,
-                                                      kp.kparts * kp.per_xcd_blocks);
-
-    // A slot runs occ.rounds consecutive items with the plane innermost: whole cycles of the
-    // E planes, then the window of the rest over the most live taps.
-    const int rest = occ.rounds % g.E;
-    int cycle      = 0;
-    for(int e = 0; e < g.E; ++e)
-        cycle += live_taps(g, tile.kd, e);
-    int window = 0;
-    if(rest > 0)
-    {
-        int taps = 0;
-        for(int e = 0; e < rest; ++e)
-            taps += live_taps(g, tile.kd, e);
-        window = taps;
-        for(int s = 1; s < g.E; ++s)
-        {
-            taps += live_taps(g, tile.kd, (s + rest - 1) % g.E) - live_taps(g, tile.kd, s - 1);
-            window = maximum(window, taps);
-        }
-    }
-    const int steps =
-        (occ.rounds / g.E * cycle + window) * divup(reduction_channels(par.direction, par), 64);
-    const float clocked_steps = steps * occ.inverse_rate / occ.rounds;
-    if(tile.single_c)
-        return tile.block_k() == 64 ? 5.91f * clocked_steps + 14.0f
-                                    : 10.03f * clocked_steps + 14.4f;
-    if(tile.block_k() == 64)
-        return 6.24f * clocked_steps + 15.1f;
-    return tile.k_divisible ? 10.6f * clocked_steps + 11.4f : 9.99f * clocked_steps + 21.0f;
-}
-
-// Estimated us of a conv2d launch of cfg; negative for a tile it does not cover.
-//
-// Fitted on MI355X bf16. See docs/algorithms/direct/direct-l1-ranking.md.
-inline float conv2d_launch_us(const Config& cfg, const ConvParams& par)
-{
-    TileRate rate;
-    if(!tile_rate(cfg, rate))
-        return -1.0f;
-    const int C64  = divup(reduction_channels(par.direction, par), 64);
-    int items      = 1;
-    int item_steps = C64;
-    int splits     = 1;
-    if(cfg.split_k)
-    {
-        const SplitPlan plan = split_plan(cfg, par);
-        items                = plan.T;
-        splits               = plan.S_nt[1];
-        item_steps           = divup(C64, splits);
-    }
-    const GridOccupancy occ = launch_occupancy(cfg, par, items);
-
-    // FLOPs of one C(64) step of a tile, over a CU's peak of 4096 FLOP per cycle at 2.4 GHz.
-    const float step_us = 2.0f * cfg.block_p() * cfg.block_q() * cfg.block_k() * 64 * cfg.kh *
-                          cfg.kw / (4096.0f * 2400.0f);
-    const float weight_mb =
-        static_cast<float>(par.groups) * reduction_channels(par.direction, par) *
-        (par.direction == Direction::Dgrad ? par.channels_per_group() : par.filters_per_group()) *
-        cfg.kh * cfg.kw * 2 / 1.0e6f;
-    const float tile_rate_share = occ.rounds == 1 ? rate.one_round : rate.rounds;
-    const float split_us        = cfg.split_k ? 7.72f + 1.40f * splits : 0.0f;
-    // A c64_step tile's fixed cost measures about 3 us above the 13.05 us intercept below.
-    const float c64_us = cfg.c64_step ? 3.0f : 0.0f;
-    return item_steps * step_us * occ.inverse_rate / tile_rate_share + 13.05f + 0.072f * weight_mb +
-           split_us + c64_us;
-}
-
-inline EstimateRank rank_by_estimate(const ConvParams& par, int out_w)
-{
-    EstimateRank rank;
-    if(par.dims != 2 || par.kh != 3 || par.kw != 3 || sizeof_data_type(par.input_type) != 2 ||
-       out_w <= max_unfold_width)
-        return rank;
-    const int output_chan =
-        par.direction == Direction::Dgrad ? par.channels_per_group() : par.filters_per_group();
-    for(int i = 0; i < num_configs; ++i)
-    {
-        const Config& c = configs[i];
-        if(c.kh != 3 || c.kw != 3 || c.kd != 1 || c.direction != par.direction ||
-           c.elem_bytes != 2 || !is_valid_config(par, c))
-            continue;
-        // Skip a K64 split-K tile that does not rank by estimate, so it does not set other_us.
-        if(c.split_k && c.c64_step && !ranks_by_estimate(c, output_chan))
-            continue;
-        const float us = conv2d_launch_us(c, par);
-        if(us < 0.0f)
-            continue;
-        if(ranks_by_estimate(c, output_chan))
-        {
-            if(rank.best < 0 || us < rank.best_us)
-            {
-                rank.best    = i;
-                rank.best_us = us;
-            }
-        }
-        else if(rank.other_us <= 0.0f || us < rank.other_us)
-        {
-            rank.other_us = us;
-        }
-    }
-    return rank;
 }
 
 // Workspace bytes: the formatted weights at offset 0, then a split-K launch's partials.
@@ -2568,42 +1717,38 @@ __global__ __launch_bounds__(cfg.num_threads(), 1) void conv2d_direct_l1_cdna4(
     MagicDiv magic_q,
     MagicDiv magic_n)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16))
-    {
-        conv_direct_l1_impl<cfg, DT>(in,
-                                     wei,
-                                     alpha,
-                                     beta,
-                                     out,
-                                     N,
-                                     groups,
-                                     c_per_group,
-                                     k_per_group,
-                                     hi,
-                                     wi,
-                                     ho,
-                                     wo,
-                                     fy,
-                                     fx,
-                                     sy,
-                                     sx,
-                                     dy,
-                                     dx,
-                                     py,
-                                     px,
-                                     per_xcd,
-                                     kparts,
-                                     xgroups,
-                                     blocks_p,
-                                     blocks_q,
-                                     n_blocks,
-                                     magic_per_xcd,
-                                     magic_p,
-                                     magic_q,
-                                     magic_n,
-                                     DepthPars{});
-    }
+    conv_direct_l1_impl<cfg, DT>(in,
+                                 wei,
+                                 alpha,
+                                 beta,
+                                 out,
+                                 N,
+                                 groups,
+                                 c_per_group,
+                                 k_per_group,
+                                 hi,
+                                 wi,
+                                 ho,
+                                 wo,
+                                 fy,
+                                 fx,
+                                 sy,
+                                 sx,
+                                 dy,
+                                 dx,
+                                 py,
+                                 px,
+                                 per_xcd,
+                                 kparts,
+                                 xgroups,
+                                 blocks_p,
+                                 blocks_q,
+                                 n_blocks,
+                                 magic_per_xcd,
+                                 magic_p,
+                                 magic_q,
+                                 magic_n,
+                                 DepthPars{});
 }
 
 // Conv3d entry point: the 2D kernargs plus the depth geometry.
@@ -2647,73 +1792,113 @@ __global__ __launch_bounds__(cfg.num_threads(), 1) void conv3d_direct_l1_cdna4(
     MagicDiv magic_n,
     DepthPars dpars)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16))
-    {
-        conv_direct_l1_impl<cfg, DT>(in,
-                                     wei,
-                                     alpha,
-                                     beta,
-                                     out,
-                                     N,
-                                     groups,
-                                     c_per_group,
-                                     k_per_group,
-                                     hi,
-                                     wi,
-                                     ho,
-                                     wo,
-                                     fy,
-                                     fx,
-                                     sy,
-                                     sx,
-                                     dy,
-                                     dx,
-                                     py,
-                                     px,
-                                     per_xcd,
-                                     kparts,
-                                     xgroups,
-                                     blocks_p,
-                                     blocks_q,
-                                     n_blocks,
-                                     magic_per_xcd,
-                                     magic_p,
-                                     magic_q,
-                                     magic_n,
-                                     dpars);
-    }
+    conv_direct_l1_impl<cfg, DT>(in,
+                                 wei,
+                                 alpha,
+                                 beta,
+                                 out,
+                                 N,
+                                 groups,
+                                 c_per_group,
+                                 k_per_group,
+                                 hi,
+                                 wi,
+                                 ho,
+                                 wo,
+                                 fy,
+                                 fx,
+                                 sy,
+                                 sx,
+                                 dy,
+                                 dx,
+                                 py,
+                                 px,
+                                 per_xcd,
+                                 kparts,
+                                 xgroups,
+                                 blocks_p,
+                                 blocks_q,
+                                 n_blocks,
+                                 magic_per_xcd,
+                                 magic_p,
+                                 magic_q,
+                                 magic_n,
+                                 dpars);
+}
+
+// Fragment loads each wave of reduce_splits keeps in flight.
+constexpr int REDUCE_SPLIT_LOADS = 32;
+
+// HIPCONV_L1_REDUCE_HELPERS=<1|4> pins reduce_splits' helper waves; an unfold tile always uses 1.
+inline int reduce_helpers_pin()
+{
+    static const int pin = [] {
+        const char* v = std::getenv("HIPCONV_L1_REDUCE_HELPERS");
+        return v ? std::atoi(v) : 0;
+    }();
+    return pin;
+}
+
+// Helper waves for a launch of a tile without unfold whose largest split count is `splits`.
+//
+// Three or fewer splits leave too few memory round trips to hide.
+// See docs/algorithms/details/direct/direct-l1-split-reduce.md.
+inline int reduce_helpers(int splits)
+{
+    if(reduce_helpers_pin() > 0)
+        return reduce_helpers_pin();
+    return splits <= 3 ? 1 : 4;
+}
+
+// Call `f.template operator()<HELPERS>()` with the helper waves that reduce_splits uses for `cfg`
+// on `par`.
+//
+// launch_impl, kernel_handles and launch_cost call it so that they agree.
+template <class F>
+void with_reduce_helpers(const Config& cfg, const ConvParams& par, F&& f)
+{
+    if(cfg.unfold_n > 1 || reduce_helpers(split_plan(cfg, par).S_nt[cfg.kd]) == 1)
+        f.template operator()<1>();
+    else
+        f.template operator()<4>();
 }
 
 // Sum a split-K launch's partials and write the output, one workgroup per (tile, wave).
 //
 // Each lane rebuilds the accumulators the conv kernel's matching (wave, lane) held,
-// so the output goes through the same OutputWriter as an unsplit tile. A single-wave
-// workgroup spreads the tiles' waves over the machine; at n1 a tile per workgroup
+// so the output goes through the same OutputWriter as an unsplit tile. A workgroup per
+// (tile, wave) spreads the tiles' waves over the machine; at n1 a tile per workgroup
 // would occupy 48 CUs.
-template <Config cfg, DataType DT>
-__global__ __launch_bounds__(WAVE_SIZE) void reduce_splits(DepthPars dpars,
-                                                           ToType<DT>* __restrict__ out,
-                                                           int N,
-                                                           int groups,
-                                                           int k_per_group,
-                                                           int ho,
-                                                           int wo,
-                                                           int Kq,
-                                                           int blocks_p,
-                                                           int blocks_q,
-                                                           int n_blocks)
+//
+// The workgroup's HELPERS waves share the fragments of its (tile, wave). Each keeps
+// REDUCE_SPLIT_LOADS fragment loads in flight, REDUCE_SPLIT_LOADS / share splits of its share,
+// and hands its sums to wave 0 through LDS. One wave walking every fragment waits a memory
+// round trip per split. Each fragment still sums its splits in order, so the output is the
+// same for any HELPERS. See
+// docs/algorithms/details/direct/direct-l1-split-reduce.md.
+template <Config cfg, DataType DT, int HELPERS>
+__global__ __launch_bounds__(HELPERS* WAVE_SIZE) void reduce_splits(DepthPars dpars,
+                                                                    ToType<DT>* __restrict__ out,
+                                                                    int N,
+                                                                    int groups,
+                                                                    int k_per_group,
+                                                                    int ho,
+                                                                    int wo,
+                                                                    int Kq,
+                                                                    int blocks_p,
+                                                                    int blocks_q,
+                                                                    int n_blocks)
 {
-    // OutputWriter's s_waitcnt uses the gfx9 encoding; no builtin names that, so gate on gfx950's.
-    if(!(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-         __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16)))
-        return;
-
     static_assert(cfg.split_k);
     using Partials                = SplitPartials<cfg>;
     using OutWriter               = OutputWriter<cfg, ToType<DT>>;
     constexpr int waves_per_kpart = cfg.waves_p * cfg.waves_q;
+    constexpr int FRAGS           = Partials::frags;
+    constexpr int SHARE           = divup(FRAGS, HELPERS);
+    constexpr int U               = maximum(1, REDUCE_SPLIT_LOADS / SHARE);
     const int E                   = dpars.E;
+    const int lane                = bunnies::lane_id();
+    const int helper              = bunnies::wave_id();
 
     const int global_wave = blockIdx.x % cfg.num_waves();
     const size_t tile     = blockIdx.x / cfg.num_waves();
@@ -2746,34 +1931,128 @@ __global__ __launch_bounds__(WAVE_SIZE) void reduce_splits(DepthPars dpars,
                                               Kq);
     const size_t s_stride = static_cast<size_t>(n_blocks) * blocks_q * blocks_p * Kq *
                             cfg.num_waves() * Partials::wave_vec4;
-    const fp32x4_t* src = dpars.partials + Partials::offset_vec4(slot0, global_wave) + threadIdx.x;
+    const fp32x4_t* src = dpars.partials + Partials::offset_vec4(slot0, global_wave) + lane;
+
+    const int block_p     = p_and_e / E * cfg.block_p();
+    const int wave_p_base = block_p + WaveComputeIndex<cfg>(wave).p();
+    const int wave_q_base = q_idx * cfg.block_q() + WaveComputeIndex<cfg>(wave).q();
+    const int wave_k_base = k_idx * cfg.block_k() + wave_k_idx * cfg.wave_k();
+
+    // Whether fragment f holds an output the writer stores; its loads are skipped otherwise.
+    auto live = [&](int f) {
+        if(f >= FRAGS)
+            return false;
+        if constexpr(!cfg.k_divisible)
+            if(wave_k_base >= k_per_group)
+                return false;
+        if constexpr(cfg.unfold_n == 1)
+        {
+            const int p   = f / (cfg.wave_q16 * cfg.wave_k16);
+            const int q16 = f / cfg.wave_k16 % cfg.wave_q16;
+            return wave_p_base + p < ho && wave_q_base + q16 * 16 < wo;
+        }
+        return true;
+    };
+
+    // The hand-off and the writer's staging, which addresses every wave's slot, share one buffer.
+    // Wave 0 reads the hand-off before it stages, and the other waves have exited.
+    constexpr int STAGE_BYTES = OutWriter::stages_output
+                                    ? OutWriter::stage_lds_fp16 * static_cast<int>(sizeof(uint16_t))
+                                    : 0;
+    constexpr int HANDOFF_BYTES =
+        HELPERS > 1 ? FRAGS * WAVE_SIZE * static_cast<int>(sizeof(fp32x4_t)) : 0;
+    __shared__ alignas(16) unsigned char lds[maximum(maximum(STAGE_BYTES, HANDOFF_BYTES), 16)];
+
     fp32x4_t acc[cfg.wave_p][cfg.wave_q16][cfg.wave_k16];
-    auto for_each_fragment = [&](auto f) {
+    auto for_each_fragment = [&](auto fn) {
 #pragma unroll
         for(int p = 0; p < cfg.wave_p; ++p)
 #pragma unroll
             for(int q16 = 0; q16 < cfg.wave_q16; ++q16)
 #pragma unroll
                 for(int k16 = 0; k16 < cfg.wave_k16; ++k16)
-                    f(acc[p][q16][k16],
-                      ((p * cfg.wave_q16 + q16) * cfg.wave_k16 + k16) * WAVE_SIZE);
+                    fn(acc[p][q16][k16], (p * cfg.wave_q16 + q16) * cfg.wave_k16 + k16);
     };
-    for_each_fragment([&](fp32x4_t& a, int f) { a = src[f]; });
-    for(int s = 1; s < S; ++s)
+    if constexpr(HELPERS == 1)
     {
-        const fp32x4_t* part = src + s * s_stride;
-        for_each_fragment([&](fp32x4_t& a, int f) { a += part[f]; });
+        for_each_fragment([&](fp32x4_t& a, int f) { a = src[f * WAVE_SIZE]; });
+        for(int s = 1; s < S; ++s)
+        {
+            const fp32x4_t* part = src + s * s_stride;
+            for_each_fragment([&](fp32x4_t& a, int f) { a += part[f * WAVE_SIZE]; });
+        }
     }
+    else
+    {
+        // This wave's share: fragments helper * SHARE + j.
+        fp32x4_t sum[SHARE];
+#pragma unroll
+        for(int j = 0; j < SHARE; ++j)
+            sum[j] = fp32x4_t{0.f, 0.f, 0.f, 0.f};
+        // Liveness is the same for every split, so a wave tests its share once.
+        // A wave whose whole share is live loads without a test; a branch per load costs more.
+        bool all_live  = true;
+        bool none_live = true;
+#pragma unroll
+        for(int j = 0; j < SHARE; ++j)
+        {
+            const bool l = live(helper * SHARE + j);
+            all_live     = all_live && l;
+            none_live    = none_live && !l;
+        }
+        auto add_splits = [&]<bool CHECK>(int s0, int n) __attribute__((always_inline))
+        {
+            fp32x4_t v[U][SHARE];
+#pragma unroll
+            for(int u = 0; u < U; ++u)
+#pragma unroll
+                for(int j = 0; j < SHARE; ++j)
+                {
+                    v[u][j]     = fp32x4_t{0.f, 0.f, 0.f, 0.f};
+                    const int f = helper * SHARE + j;
+                    if(u < n && (!CHECK || live(f)))
+                        v[u][j] = src[(s0 + u) * s_stride + f * WAVE_SIZE];
+                }
+#pragma unroll
+            for(int u = 0; u < U; ++u)
+#pragma unroll
+                for(int j = 0; j < SHARE; ++j)
+                    if(u < n)
+                        sum[j] += v[u][j];
+        };
+        auto add_all = [&]<bool CHECK>() __attribute__((always_inline))
+        {
+            int s = 0;
+            for(; s + U <= S; s += U)
+                add_splits.template operator()<CHECK>(s, U);
+            if(s < S)
+                add_splits.template operator()<CHECK>(s, S - s);
+        };
+        if(all_live)
+            add_all.template operator()<false>();
+        else if(!none_live)
+            add_all.template operator()<true>();
 
-    // The writer's staging addresses every wave's slot, so the whole buffer is reserved.
-    __shared__ uint16_t stage[OutWriter::stages_output ? OutWriter::stage_lds_fp16 : 1];
+
+        auto* const handoff = reinterpret_cast<fp32x4_t(*)[WAVE_SIZE]>(lds);
+#pragma unroll
+        for(int j = 0; j < SHARE; ++j)
+            if(helper * SHARE + j < FRAGS)
+                handoff[helper * SHARE + j][lane] = sum[j];
+        __syncthreads();
+        if(helper != 0)
+            return;
+        for_each_fragment([&](fp32x4_t& a, int f) { a = handoff[f][lane]; });
+        // Every lane's hand-off read precedes the writer's staging stores to the same bytes.
+        __syncwarp();
+    }
 
     const OutputPars output_pars{N * E, ho, wo, groups, k_per_group};
     OutWriter writer(output_pars,
                      out,
-                     OutWriter::stages_output ? reinterpret_cast<ToType<DT>*>(stage) : nullptr,
+                     OutWriter::stages_output ? reinterpret_cast<ToType<DT>*>(lds) : nullptr,
                      n_idx * E + p_and_e % E,
-                     p_and_e / E * cfg.block_p(),
+                     block_p,
                      q_idx * cfg.block_q(),
                      k_idx,
                      g_idx,
@@ -2889,7 +2168,7 @@ void launch_impl(const LaunchParams& lp,
         // them separate leaves the 2D kernarg segment (and so its kernarg-preload
         // SGPR allocation) exactly what it was. A conv2d split-K config takes the conv3d
         // entry point for its DepthPars, with Kd = 1.
-        if constexpr(cfg.kd == 1 && !cfg.split_k)
+        if constexpr(uses_conv2d_entry(cfg))
         {
             conv2d_direct_l1_cdna4<cfg, DT>
                 <<<lp.grid, lp.block_size, lp.dynamic_shared_bytes, stream>>>(
@@ -2981,30 +2260,157 @@ void launch_impl(const LaunchParams& lp,
 
             if constexpr(cfg.split_k)
             {
-                const size_t reduce_blocks = tile_count(cfg, par) * cfg.num_waves();
-                reduce_splits<cfg, DT>
-                    <<<dim3(static_cast<unsigned>(reduce_blocks)), dim3(WAVE_SIZE), 0, stream>>>(
-                        dpars,
-                        static_cast<dtype*>(out),
-                        par.n,
-                        par.groups,
-                        kern_k_per_group,
-                        view.p(),
-                        view.q(),
-                        kparts * per_xcd,
-                        blocks_p,
-                        blocks_q,
-                        n_blocks);
+                with_reduce_helpers(cfg, par, [&]<int HELPERS>() {
+                    reduce_splits<cfg, DT, HELPERS>
+                        <<<dim3(static_cast<unsigned>(reduce_blocks(cfg, par))),
+                           dim3(HELPERS * WAVE_SIZE),
+                           0,
+                           stream>>>(dpars,
+                                     static_cast<dtype*>(out),
+                                     par.n,
+                                     par.groups,
+                                     kern_k_per_group,
+                                     view.p(),
+                                     view.q(),
+                                     kparts * per_xcd,
+                                     blocks_p,
+                                     blocks_q,
+                                     n_blocks);
+                });
             }
         }
     };
     // A config is sized for one element width, so the 4-byte one instantiates once.
     if constexpr(cfg.elem_bytes == 4)
         typed_launch.template operator()<DataType::tf32>();
-    else if(par.input_type == DataType::bf16)
-        typed_launch.template operator()<DataType::bf16>();
     else
-        typed_launch.template operator()<DataType::fp16>();
+        dispatch_half_type(par.input_type, typed_launch);
+}
+
+// The conv kernel and the split-K reduction that launch_impl<cfg> launches on `par`.
+template <Config cfg>
+KernelHandles kernel_handles(const Device&, const ConvParams& par)
+{
+    KernelHandles handles;
+    auto select = [&]<DataType DT>() {
+        if constexpr(uses_conv2d_entry(cfg))
+            handles.main = kernel_handle(conv2d_direct_l1_cdna4<cfg, DT>);
+        else
+            handles.main = kernel_handle(conv3d_direct_l1_cdna4<cfg, DT>);
+        if constexpr(cfg.split_k)
+            with_reduce_helpers(cfg, par, [&]<int HELPERS>() {
+                handles.reduce = kernel_handle(reduce_splits<cfg, DT, HELPERS>);
+            });
+    };
+    if constexpr(cfg.elem_bytes == 4)
+        select.template operator()<DataType::tf32>();
+    else
+        dispatch_half_type(par.input_type, select);
+    return handles;
+}
+
+// The passes launch_impl runs on `par`, the layer view, and the work of each.
+//
+// Every tile, pad K-blocks included, reads its input window and its K-block of the formatted
+// weights over the padded reduction channels once per live depth tap. The loader gives a row or
+// column off the image, and a batch-unfold slot at or past N, an out-of-range offset that reads
+// nothing.
+//
+// `conv_resources` and `reduce_resources` are the conv and reduce kernels' compiled registers and
+// LDS.
+inline LaunchCost launch_cost(const ConvParams& par,
+                              const Config& cfg,
+                              const KernelResources* conv_resources,
+                              const KernelResources* reduce_resources,
+                              int cu_count)
+{
+    const int reduction = reduction_channels(par.direction, par);
+    const int c_padded  = make_divisible(reduction, direct_transpose_weights::C_divisor);
+    const ConvSize size(par);
+
+    LaunchCost cost;
+
+    const dim3 tr = direct_transpose_weights::transpose_grid(padded_output_channels(cfg, par),
+                                                             c_padded,
+                                                             cfg.kh,
+                                                             cfg.kw,
+                                                             cfg.kd,
+                                                             par.groups,
+                                                             cfg.waves_k,
+                                                             cfg.wave_k());
+    const std::uint32_t tr_grid = tr.x * tr.y * tr.z;
+    cost.add({.kind  = "transpose",
+              .grid  = tr_grid,
+              .block = static_cast<std::uint32_t>(
+                  cfg.direction == Direction::Dgrad
+                      ? direct_transpose_weights::BLOCK_SIZE
+                      : direct_transpose_weights::fprop_transpose_block(cfg.wave_k())),
+              .tasks         = tr_grid,
+              .bytes_read    = static_cast<double>(size.weight_bytes()),
+              .bytes_written = static_cast<double>(custom_weights_tensor_size(cfg, par))});
+
+    // Sum of live depth taps over the output planes; 1 for conv2d.
+    const DepthGeometry g = depth_geometry(cfg, par);
+    double taps           = 0;
+    for(int e = 0; e < g.E; ++e)
+        taps += cfg.kd == 1 ? 1 : live_taps(g, cfg.kd, e);
+
+    // rows_in sums the in-bounds input rows over the P blocks; cols_in sums one image's in-bounds
+    // input columns over its column windows: Q blocks, batch-unfold images or row chunks. An
+    // unfold config without chunks has one window, since is_valid_config bounds the row by it.
+    // is_applicable allows only stride 1 and dilation 1, so a window is the block plus kh - 1
+    // (kw - 1).
+    const DirectionView v = direction_view(par);
+    const double rows_in  = tiled_window_inputs(v.p, cfg.block_p(), par.kh, v.pad_h, v.h);
+    const double cols_in  = tiled_window_inputs(
+        v.q, cfg.unfold_n == 1 ? cfg.block_q() : cfg.w_unfold(), par.kw, v.pad_w, v.w);
+
+    const BlockCounts bc = get_block_counts(cfg, par);
+    const KPartition kp  = get_k_partition(cfg, par);
+    // Tiles in one output plane; taps sums the live depth taps over the planes.
+    const double plane_tiles =
+        static_cast<double>(bc.g) * bc.n * bc.q * bc.p * kp.kparts * kp.per_xcd_blocks;
+    const double tile_outputs = static_cast<double>(cfg.block_p()) * cfg.block_q() * cfg.block_k();
+
+    const size_t tiles = tile_count(cfg, par);
+    const size_t slots = cfg.split_k ? split_slot_count(cfg, par) : tiles;
+    PassCost conv      = conv_pass(get_launch_params(cfg), conv_resources, cu_count);
+    conv.tasks         = slots;
+    conv.matrix_flops  = mfmas_per_product(cfg.elem_bytes == 4) * 2.0 * tile_outputs * c_padded *
+                        par.kh * par.kw * plane_tiles * taps;
+    conv.matrix_cycles    = mfma_cycles(conv.matrix_flops, MFMA_16X16X32);
+    const double k_blocks = static_cast<double>(kp.kparts) * kp.per_xcd_blocks;
+    conv.bytes_read       = taps * c_padded * cfg.elem_bytes *
+                      (k_blocks * bc.g * par.n * rows_in * cols_in +
+                       plane_tiles * static_cast<double>(cfg.block_k()) * par.kh * par.kw);
+    const double out_bytes = result_bytes(par);
+    if(!cfg.split_k)
+    {
+        conv.bytes_written = out_bytes;
+        cost.add(conv);
+        return cost;
+    }
+
+    const double partials_bytes = static_cast<double>(split_partials_bytes(cfg, slots));
+    conv.bytes_written          = partials_bytes;
+    cost.add(conv);
+
+    const std::uint32_t reduce_grid = static_cast<std::uint32_t>(reduce_blocks(cfg, par));
+    std::uint32_t reduce_block      = 0;
+    with_reduce_helpers(cfg, par, [&]<int HELPERS>() { reduce_block = HELPERS * WAVE_SIZE; });
+    cost.add({.kind  = "reduce",
+              .grid  = reduce_grid,
+              .block = reduce_block,
+              .tasks = reduce_grid,
+              .waves_per_simd =
+                  resident_waves_per_simd(compiled_waves_per_simd(reduce_resources, reduce_block),
+                                          reduce_grid,
+                                          reduce_block,
+                                          cu_count),
+              .other_flops   = static_cast<double>(slots - tiles) * tile_outputs,
+              .bytes_read    = partials_bytes,
+              .bytes_written = out_bytes});
+    return cost;
 }
 
 // Leaf kernel, one instance per Config.
@@ -3017,7 +2423,9 @@ public:
     {
     }
 
-    std::string_view name() const override { return "direct_l1"; }
+    static constexpr std::string_view FAMILY = "direct_l1";
+
+    std::string_view name() const override { return FAMILY; }
 
     KVDescriptor config_descriptor() const override { return ConfigMatcher(cfg_); }
 
@@ -3070,14 +2478,14 @@ public:
         return direct_l1::is_valid_config(par, cfg_);
     }
 
-    // The family's confidence, scaled by this config's relative throughput.
-    //
-    // The first-ranked config keeps the family's index, so ranking direct_l1 against
-    // other families is unchanged by how many configs it returns.
-    float get_weighted_throughput_index(const Device& dev, const ConvParams& par) const override
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
     {
-        return DirectConvKernel::get_weighted_throughput_index(dev, par) *
-               direct_l1::relative_throughput(layer_view(par, cfg_), cfg_);
+        const KernelHandles kernels = launched_kernels(dev, par);
+        return direct_l1::launch_cost(layer_view(par, cfg_),
+                                      cfg_,
+                                      resources_of(kernels.main),
+                                      resources_of(kernels.reduce),
+                                      dev.cu_count);
     }
 
     LaunchParams get_launch_params(const Device& /*dev*/, const ConvParams&) const override

@@ -136,7 +136,7 @@ constexpr int count_configs()
 
 // Every filter, stride and tile the predicate lets through, with the wave count
 // the tile's channels imply, once per batch fold. One image a block comes first,
-// so a shape whose score cannot separate the folds keeps the unfolded one.
+// so where the configs have no predicted time the unfolded one ranks first.
 constexpr auto make_configs()
 {
     std::array<Config, count_configs()> result{};

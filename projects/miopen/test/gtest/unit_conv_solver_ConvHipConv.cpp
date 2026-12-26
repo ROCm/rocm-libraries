@@ -31,6 +31,9 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <optional>
+
+MIOPEN_LIB_ENV_VAR(MIOPEN_ENABLE_HIPCONV_FAST)
 
 #if defined(MIOPEN_USE_HIPCONV) && MIOPEN_USE_HIPCONV
 
@@ -271,6 +274,84 @@ auto GetConvDepthwise1dTestCases(miopenDataType_t datatype, bool tf32_compute = 
     };
 }
 
+// Low output channel counts: lowk_fprop and lowk_wgrad (gfx950 only).
+auto GetConvLowKFwdTestCases(miopenDataType_t datatype)
+{
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{datatype, layout, {1, 192, 17, 53}}, {datatype, layout, {5, 192, 3, 3}}, datatype, {{1, 1}, {1, 1}, {1, 1}}}, // K(5)
+        TestCase{{datatype, layout, {1, 148, 11, 40}}, {datatype, layout, {4, 148, 5, 5}}, datatype, {{2, 2}, {2, 2}, {1, 1}}}, // 5×5, stride 2
+        // clang-format on
+    };
+}
+
+auto GetConvLowKWrwTestCases(miopenDataType_t datatype)
+{
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{datatype, layout, {2, 90, 21,  50}}, {datatype, layout, {16, 90, 3, 3}}, datatype, {{1, 1}, {1, 1}, {1, 1}}}, // K(16)
+        TestCase{{datatype, layout, {2, 48, 19, 131}}, {datatype, layout, { 8, 48, 3, 3}}, datatype, {{0, 0}, {1, 1}, {1, 1}}}, // K(8), no padding
+        // clang-format on
+    };
+}
+
+// Dgrad onto few input channels: stem_dgrad (gfx950 only).
+auto GetConvStemBwdTestCases(miopenDataType_t datatype)
+{
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{datatype, layout, {1,  4, 16, 32}}, {datatype, layout, {16,  4, 3, 3}}, datatype, {{1, 1}, {1, 1}, {1, 1}}}, // C(4), stride 1
+        TestCase{{datatype, layout, {1,  3, 20, 20}}, {datatype, layout, {32,  3, 3, 3}}, datatype, {{2, 2}, {2, 2}, {1, 1}}}, // 3×3, stride 2
+        TestCase{{datatype, layout, {1, 13,  9,  9}}, {datatype, layout, {64, 13, 7, 7}}, datatype, {{3, 3}, {2, 2}, {1, 1}}}, // 7×7, stride 2
+        // clang-format on
+    };
+}
+
+// Grouped 1×1: grouped_pointwise and grouped_pointwise_wgrad (gfx950 only).
+auto GetConvGroupedPointwiseTestCases(miopenDataType_t datatype)
+{
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{datatype, layout, {2, 64, 12, 12}}, {datatype, layout, {64, 4, 1, 1}}, datatype, {{0, 0}, {1, 1}, {1, 1}, 16}}, // 4c
+        TestCase{{datatype, layout, {2, 40,  5,  7}}, {datatype, layout, {40, 8, 1, 1}}, datatype, {{0, 0}, {1, 1}, {1, 1},  5}}, // 8c
+        // clang-format on
+    };
+}
+
+// 1×1 with the weights held in registers: stream_pointwise and stream_pointwise_wgrad (gfx1250
+// only).
+auto GetConvStreamPointwiseTestCases(miopenDataType_t datatype)
+{
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{datatype, layout, {2, 64, 14, 14}}, {datatype, layout, {64, 64, 1, 1}}, datatype, {{0, 0}, {1, 1}, {1, 1}}},    // C(64), K(64)
+        TestCase{{datatype, layout, {2, 64, 14, 14}}, {datatype, layout, {64,  8, 1, 1}}, datatype, {{0, 0}, {1, 1}, {1, 1}, 8}}, // 8 groups
+        // clang-format on
+    };
+}
+
+// Cook-Toom convolution: cook_toom_f43 (gfx1250 only, fp16 fprop), the default config on these
+// layers only with MIOPEN_ENABLE_HIPCONV_FAST set.
+auto GetConvFastTestCases()
+{
+    constexpr auto type   = miopenHalf;
+    constexpr auto layout = miopenTensorNHWC;
+    return std::vector<TestCase>{
+        // clang-format off
+        TestCase{{type, layout, {1, 512,  8, 32}}, {type, layout, {192, 512,  7, 7}}, type, {{3, 3}, {1, 1}, {1, 1}}}, // 7×7, C(512), K(192)
+        TestCase{{type, layout, {1, 512, 16, 32}}, {type, layout, {256, 512,  7, 5}}, type, {{3, 2}, {1, 1}, {1, 1}}}, // 7×5
+        TestCase{{type, layout, {1, 512, 16, 32}}, {type, layout, {256, 512, 13, 7}}, type, {{6, 3}, {1, 1}, {1, 1}}}, // 13×7
+        TestCase{{type, layout, {1, 512, 16, 32}}, {type, layout, {256, 512,  5, 8}}, type, {{2, 0}, {1, 1}, {1, 1}}}, // 5×8
+        TestCase{{type, layout, {2, 512, 16, 32}}, {type, layout, {256, 512,  7, 6}}, type, {{3, 0}, {1, 1}, {1, 1}}}, // 7×6, N(2)
+        // clang-format on
+    };
+}
+
 // Dense 1×3 and 1×5 with pad_h 0.
 //
 // gfx950: direct_l1 (H folded into N) and direct_flex run fprop and dgrad; direct_wgrad runs
@@ -498,6 +579,12 @@ const auto& GetTestParamsGfx950TopRanked()
     return params;
 }
 
+const auto& GetTestParamsGfx125XTopRanked()
+{
+    static const auto params = MakeTestParams(Gpu::gfx125X, 0);
+    return params;
+}
+
 } // namespace
 
 using GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16 = HipConvTest<GPU_UnitTestConvSolverFwd_FP16>;
@@ -524,7 +611,30 @@ using GPU_UnitTestConvSolverConvHipConvFwdNchw_TF32 = HipConvTest<GPU_UnitTestCo
 using GPU_UnitTestConvSolverConvHipConvBwdNchw_TF32 = HipConvTest<GPU_UnitTestConvSolverBwd_TF32>;
 using GPU_UnitTestConvSolverConvHipConvWrwNchw_TF32 = HipConvTest<GPU_UnitTestConvSolverWrw_TF32>;
 
+// Sets MIOPEN_ENABLE_HIPCONV_FAST for the duration of each test.
+template <class Base>
+class HipConvFastTest : public HipConvTest<Base>
+{
+protected:
+    void SetUp() override
+    {
+        fast.emplace(MIOPEN_ENABLE_HIPCONV_FAST, true);
+        HipConvTest<Base>::SetUp();
+    }
+
+private:
+    std::optional<ScopedEnvironment<bool>> fast;
+};
+
+using GPU_UnitTestConvSolverConvHipConvFastFwdNhwc_FP16 =
+    HipConvFastTest<GPU_UnitTestConvSolverFwd_FP16>;
+
 TEST_P(GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16, ConvHipConv)
+{
+    this->RunTest(miopen::solver::conv::ConvHipConv{});
+};
+
+TEST_P(GPU_UnitTestConvSolverConvHipConvFastFwdNhwc_FP16, ConvHipConv)
 {
     this->RunTest(miopen::solver::conv::ConvHipConv{});
 };
@@ -1465,6 +1575,135 @@ INSTANTIATE_TEST_SUITE_P(StandardDepthwise1d,
                                           testing::ValuesIn(GetConvDepthwise1dTestCases(miopenFloat,
                                                                                         true))));
 
+INSTANTIATE_TEST_SUITE_P(StandardLowK,
+                         GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16,
+                         testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                                          testing::Values(miopenConvolutionAlgoDirect),
+                                          testing::ValuesIn(GetConvLowKFwdTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(StandardLowK,
+                         GPU_UnitTestConvSolverConvHipConvWrwNhwc_FP16,
+                         testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                                          testing::Values(miopenConvolutionAlgoDirect),
+                                          testing::ValuesIn(GetConvLowKWrwTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(StandardStem,
+                         GPU_UnitTestConvSolverConvHipConvBwdNhwc_FP16,
+                         testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                                          testing::Values(miopenConvolutionAlgoDirect),
+                                          testing::ValuesIn(GetConvStemBwdTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvBwdNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvWrwNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvBwdNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvWrwNhwc_FP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenHalf))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardLowK,
+    GPU_UnitTestConvSolverConvHipConvFwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvLowKFwdTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardLowK,
+    GPU_UnitTestConvSolverConvHipConvWrwNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvLowKWrwTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStem,
+    GPU_UnitTestConvSolverConvHipConvBwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStemBwdTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvFwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvBwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardGroupedPointwise,
+    GPU_UnitTestConvSolverConvHipConvWrwNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx950TopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvGroupedPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvFwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvBwdNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(
+    StandardStreamPointwise,
+    GPU_UnitTestConvSolverConvHipConvWrwNhwc_BFP16,
+    testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                     testing::Values(miopenConvolutionAlgoDirect),
+                     testing::ValuesIn(GetConvStreamPointwiseTestCases(miopenBFloat16))));
+
+INSTANTIATE_TEST_SUITE_P(StandardFast,
+                         GPU_UnitTestConvSolverConvHipConvFastFwdNhwc_FP16,
+                         testing::Combine(testing::Values(GetTestParamsGfx125XTopRanked()),
+                                          testing::Values(miopenConvolutionAlgoDirect),
+                                          testing::ValuesIn(GetConvFastTestCases())));
+
 INSTANTIATE_TEST_SUITE_P(StandardDense1xn,
                          GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16,
                          testing::Combine(testing::Values(GetTestParams()),
@@ -2228,14 +2467,8 @@ TEST_P(GPU_ConvHipConvWrwConfigs_FP16, Workspace)
     {
         const auto counts = RunEveryWrwConfig<half_float::half>(test_case, false);
         with_ws += counts.with_ws;
-        // hipconv writes 16-bit dw only on gfx950; elsewhere dw is cast from a workspace.
         if(&test_case == &cases[0])
-        {
-            if(IsTestSupportedByDevice(Gpu::gfx950))
-                EXPECT_GT(counts.without_ws, 0);
-            else
-                EXPECT_EQ(counts.without_ws, 0);
-        }
+            EXPECT_GT(counts.without_ws, 0);
     }
     EXPECT_GT(with_ws, 0);
 }
@@ -2250,14 +2483,8 @@ TEST_P(GPU_ConvHipConvWrwConfigs_BFP16, Workspace)
     {
         const auto counts = RunEveryWrwConfig<bfloat16>(test_case, false);
         with_ws += counts.with_ws;
-        // hipconv writes 16-bit dw only on gfx950; elsewhere dw is cast from a workspace.
         if(&test_case == &cases[0])
-        {
-            if(IsTestSupportedByDevice(Gpu::gfx950))
-                EXPECT_GT(counts.without_ws, 0);
-            else
-                EXPECT_EQ(counts.without_ws, 0);
-        }
+            EXPECT_GT(counts.without_ws, 0);
     }
     EXPECT_GT(with_ws, 0);
 }
@@ -2413,15 +2640,11 @@ TEST_P(GPU_ConvHipConvWrwConfigs_BFP16, Deterministic)
     RunDeterministicGfx950<bfloat16>(miopenBFloat16);
 }
 
-// Under the deterministic attribute on gfx1250, ConvHipConv does not apply to the dense layer,
-// whose only kernel, direct_wgrad, adds into dw atomically; the depthwise layer runs the
-// deterministic depthwise_wgrad_hankel.
 template <typename T>
 void RunDeterministicGfx125X(miopenDataType_t datatype)
 {
-    const auto cases = GetWrwDeterministicTestCases(datatype);
-    EXPECT_FALSE(IsWrwApplicable(cases[0], true)) << cases[0];
-    RunEveryWrwConfig<T>(cases[1], true);
+    for(const auto& test_case : GetWrwDeterministicTestCases(datatype))
+        RunEveryWrwConfig<T>(test_case, true);
 }
 
 TEST_P(GPU_ConvHipConvWrwConfigs_FP16, DeterministicGfx125X)

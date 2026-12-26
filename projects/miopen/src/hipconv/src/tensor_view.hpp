@@ -531,6 +531,23 @@ public:
         return moved_by(std::make_tuple(by));
     }
 
+    // The view restricted to the `size` positions step * j + offset, j = 0 ... size - 1, of mode
+    // Mode: element j of the result is element step * j + offset of this view. The stride of Mode
+    // is multiplied by step; the other modes are unchanged. The caller keeps the subgrid inside the
+    // mode's extent.
+    template <mode_concept Mode>
+    __host__ __device__ constexpr auto
+    subgrid(Mode const& offset,
+            typename Mode::idx_t step,
+            typename Mode::idx_t size) const -> named_view<mode_tuple, offset_t>
+    {
+        auto new_shape             = shape_;
+        auto new_stride            = stride_;
+        std::get<Mode>(new_shape)  = Mode(size);
+        std::get<Mode>(new_stride) = Mode(std::get<Mode>(stride_).get() * step);
+        return named_view<mode_tuple, offset_t>(offset_ + delta(offset), new_shape, new_stride);
+    }
+
     __host__ __device__ constexpr auto offset() const -> offset_t { return offset_; }
     __host__ __device__ constexpr auto shape() const -> mode_tuple const& { return shape_; }
     __host__ __device__ constexpr auto stride() const -> mode_tuple const& { return stride_; }
@@ -539,6 +556,85 @@ private:
     offset_t offset_;
     mode_tuple shape_, stride_;
 };
+
+// A named view whose shape and stride are those of Layout, a constexpr named_view with static
+// storage duration, so that only the offset is a runtime value. Code that needs the layout at
+// compile time, such as a static_assert on the padding of an LDS buffer, can then read it off the
+// view's type.
+//
+// make_static_view takes the start of an allocation and adds Layout's offset to it: the offset of a
+// layout counts elements from the start of the allocation, so where a buffer sits is part of its
+// layout, and moving a layout by a compile-time amount gives another layout:
+//
+// static constexpr auto in_layout   = named_view(wei_size, in_shape, in_stride);
+// static constexpr auto in_layout_1 = in_layout.moved_by(Buf(1));
+// const auto in_view = make_static_view<in_layout>(lds);
+//
+// A move by a runtime amount shrinks the shape at runtime, so it goes through dynamic(), which
+// returns the plain named_view.
+template <auto const& Layout, typename OffsetT>
+class static_named_view
+{
+public:
+    using layout_t           = std::remove_cvref_t<decltype(Layout)>;
+    using mode_tuple         = typename layout_t::mode_tuple;
+    using idx_acc_t          = typename layout_t::idx_acc_t;
+    using offset_t           = OffsetT;
+    static constexpr int dim = layout_t::dim;
+
+    __host__ __device__ constexpr explicit static_named_view(offset_t offset)
+        : offset_{std::move(offset)}
+    {
+    }
+
+    __host__ __device__ static constexpr auto layout() -> layout_t const& { return Layout; }
+    __host__ __device__ static constexpr auto shape() -> mode_tuple const&
+    {
+        return Layout.shape();
+    }
+    __host__ __device__ static constexpr auto stride() -> mode_tuple const&
+    {
+        return Layout.stride();
+    }
+    __host__ __device__ constexpr auto offset() const -> offset_t { return offset_; }
+
+    template <typename T>
+    __host__ __device__ constexpr auto delta(T const& idx) const -> idx_acc_t
+    {
+        return Layout.delta(idx);
+    }
+    template <typename T>
+    __host__ __device__ constexpr auto operator()(T const& idx) const -> offset_t
+    {
+        return offset_ + delta(idx);
+    }
+    template <typename T>
+    __host__ __device__ constexpr auto in_bounds(T const& idx) const -> bool
+    {
+        return Layout.in_bounds(idx);
+    }
+    template <typename T>
+    __host__ __device__ constexpr auto in_bounds_maybe_negative(T const& idx) const -> bool
+    {
+        return Layout.in_bounds_maybe_negative(idx);
+    }
+
+    __host__ __device__ constexpr auto dynamic() const -> named_view<mode_tuple, offset_t>
+    {
+        return named_view<mode_tuple, offset_t>(offset_, shape(), stride());
+    }
+
+private:
+    offset_t offset_;
+};
+
+template <auto const& Layout, typename T>
+__host__ __device__ constexpr auto make_static_view(T* base)
+{
+    static_assert(std::is_integral_v<typename std::remove_cvref_t<decltype(Layout)>::offset_t>,
+                  "a static layout's offset counts elements from the start of the allocation");
+    return static_named_view<Layout, T*>(base + Layout.offset());
+}
 
 template <mode_concept... Modes>
 struct mode_order

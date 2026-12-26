@@ -24,6 +24,9 @@
 #include "hip_util.h"
 
 #include "launch_params.h"
+#include "layer_work.h"
+#include "mfma_flops.h"
+#include "resident_waves.h"
 #include "magic_division.h"
 #include "persistent_grid.h"
 #include "types.h"
@@ -83,8 +86,8 @@ __device__ __forceinline__ void direct_flex_impl(const Hot hot,
     constexpr int HALF       = T::HALF;
     constexpr int HALF_K     = T::HALF_K;
     using mat_out            = typename T::mat_out;
-    using rt_wgt             = typename T::rt_wgt;
-    using rt_in              = typename T::rt_in;
+    using rt_in_chunk        = typename T::rt_in_chunk;
+    using rt_wgt_chunk       = typename T::rt_wgt_chunk;
     using rt_acc             = typename T::rt_acc;
     using rt_out             = typename T::rt_out;
     constexpr int granules   = T::granules;
@@ -372,10 +375,10 @@ __device__ __forceinline__ void direct_flex_impl(const Hot hot,
         }
     };
 
-    // Operands for one block, one register tile per C(32) half of the step.
-    rt_in in_reg[Config::k_steps()];
-    rt_wgt wgt_0_reg[Config::k_steps()];
-    rt_wgt wgt_1_reg[Config::k_steps()];
+    // Operands for one block over the step's C(64).
+    rt_in_chunk in_reg;
+    rt_wgt_chunk wgt_0_reg;
+    rt_wgt_chunk wgt_1_reg;
     rt_acc acc[2][2];
     auto zero_acc = [&]() {
         for(auto& row : acc)
@@ -393,17 +396,19 @@ __device__ __forceinline__ void direct_flex_impl(const Hot hot,
         reader.read_in(reinterpret_cast<const char*>(in_half.template operator()<H>(stage)),
                        in_reg);
     };
-    auto read_wgt = [&]<int H>(int stage, rt_wgt(&dst)[Config::k_steps()]) {
+    auto read_wgt = [&]<int H>(int stage, rt_wgt_chunk& dst) {
         reader.read_wgt(reinterpret_cast<const char*>(wgt_half.template operator()<H>(stage)), dst);
     };
 
-    auto compute = [&]<int I, int J, bool ZERO>(rt_wgt(&b)[Config::k_steps()]) {
-        static_for<Config::k_steps()>([&]<int CS>() {
-            if constexpr(ZERO && CS == 0)
-                bunnies::mma(acc[I][J], b[CS], in_reg[CS]);
-            else
-                bunnies::mma(acc[I][J], b[CS], in_reg[CS], acc[I][J]);
-        });
+    // T::CHAIN selects reuse_priority::c (each accumulator's MFMAs back to back) or
+    // reuse_priority::b (one C(32) half at a time).
+    auto compute = [&]<int I, int J, bool ZERO>(rt_wgt_chunk& b) {
+        constexpr auto order = bunnies::walk_order::linear;
+        constexpr auto prio  = T::CHAIN ? bunnies::reuse_priority::c : bunnies::reuse_priority::b;
+        if constexpr(ZERO)
+            bunnies::mma<order, prio>(acc[I][J], b, in_reg);
+        else
+            bunnies::mma<order, prio>(acc[I][J], b, in_reg, acc[I][J]);
     };
 
     // Waits for the next memory phase's loads and this phase's LDS reads (Ping-pong schedule).
@@ -615,6 +620,9 @@ __device__ __forceinline__ void direct_flex_impl(const Hot hot,
         if constexpr(K.end && P == N - 1 && !ONE_FTILE)
         {
             table.build_next(tile_ahead, nullptr, has_tile);
+            // Unpinned, the K256 sweeps spill an accumulator block to scratch across build_next.
+            bunnies::pin(acc[0][0], acc[0][1]);
+            bunnies::pin(acc[1][0], acc[1][1]);
             end_reads();
         }
         read_entries.template operator()<0, Q2, NEXT2>();
@@ -753,8 +761,8 @@ __device__ __forceinline__ void direct_flex_impl(const Hot hot,
         uint32_t front_old = 0;
         if(claiming())
         {
-            mail = __hip_atomic_load(
-                dyn.mailbox(table.parity() ^ 1), __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+            mail = __scoped_atomic_load_n(
+                dyn.mailbox(table.parity() ^ 1), __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
             if(wave0() && !stealing())
                 front_old = dyn.add_lane0(dyn.counter(order.run_x()), 1);
         }
@@ -1082,64 +1090,30 @@ __launch_bounds__(cfg.threads()) void direct_flex_cdna4(int tiles,
                                                         const ToType<DT>* __restrict__ w,
                                                         ToType<DT>* __restrict__ out)
 {
-    if(__builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_f16) &&
-       __builtin_amdgcn_is_invocable(__builtin_amdgcn_mfma_f32_16x16x32_bf16))
-    {
-        const Hot hot{tiles,
-                      blocks,
-                      in_full,
-                      k_group,
-                      x_tiles,
-                      rebase_in,
-                      magic_of(group_mul, group_shift),
-                      magic_of(kg_mul, kg_shift),
-                      magic_of(q_mul, q_shift),
-                      magic_of(p_mul, p_shift)};
-        if constexpr(cfg.csplit != 1)
-            direct_flex_csplit_impl<
-                Traits<cfg, DT, DGRAD, NARROW_K, C_TAIL, CHUNKS, N, ONE_FTILE, SPLIT, DEPTH>>(
-                pars, in, w, out);
-        else
-            direct_flex_impl<cfg, DT, DGRAD, NARROW_K, C_TAIL, CHUNKS, N, ONE_FTILE, SPLIT, DEPTH>(
-                hot, pars, in, w, out);
-    }
+    const Hot hot{tiles,
+                  blocks,
+                  in_full,
+                  k_group,
+                  x_tiles,
+                  rebase_in,
+                  magic_of(group_mul, group_shift),
+                  magic_of(kg_mul, kg_shift),
+                  magic_of(q_mul, q_shift),
+                  magic_of(p_mul, p_shift)};
+    if constexpr(cfg.csplit != 1)
+        direct_flex_csplit_impl<
+            Traits<cfg, DT, DGRAD, NARROW_K, C_TAIL, CHUNKS, N, ONE_FTILE, SPLIT, DEPTH>>(
+            pars, in, w, out);
+    else
+        direct_flex_impl<cfg, DT, DGRAD, NARROW_K, C_TAIL, CHUNKS, N, ONE_FTILE, SPLIT, DEPTH>(
+            hot, pars, in, w, out);
 }
-
-// A csplit tile's throughput index where it ranks first: above 1, direct_l1's highest.
-constexpr float CSPLIT_FIRST = 1.25f;
-// The two-way split's throughput index where it ranks first; below CSPLIT_FIRST, so the four-way
-// split ranks first where both would.
-constexpr float CSPLIT2_FIRST = 1.24f;
-
-// The largest C at which the four-way split ranks first with at most half as many tiles as CUs.
-//
-// Above it, configs that split the reduction across workgroups ran faster on so few tiles.
-constexpr int CSPLIT_SMALL_GRID_C = 10 * C_CHUNK;
 
 // Whether the tile's C split fits the layer: the four-way split (csplit 4) takes C(64) chunks in
 // pairs, so C must be a multiple of 2 * C_CHUNK.
 inline bool csplit_fits(const Config& cfg, const ConvParams& layer)
 {
     return cfg.csplit != 4 || as_fprop(layer).c % (2 * C_CHUNK) == 0;
-}
-
-// A tile's throughput relative to K256 at full use, measured (Tile set).
-//
-// The split tiles rank below the X(256) tiles unless CSPLIT_FIRST or CSPLIT2_FIRST applies; they
-// are fastest on few layers (csplit_kernel.h).
-constexpr float tile_rate(const Config& cfg)
-{
-    if(cfg.csplit != 1)
-        return 0.5f;
-    switch(cfg.k_tile())
-    {
-    case 256:
-        return 1.0f;
-    case 192:
-        return 0.92f;
-    default:
-        return 0.70f;
-    }
 }
 
 // One workgroup per CU, or per tile if fewer; a split runs one per piece (Grid).
@@ -1170,21 +1144,40 @@ inline size_t get_workspace_size(const Config& cfg, const ConvParams& par, int c
                : 0;
 }
 
-// The variant a layer runs on `tile`.
-inline Variant variant_of(const Config& tile, const ConvParams& layer)
+constexpr const Key& key_of(const Variant& v)
+{
+    return v;
+}
+
+inline Key key_for(const ConvParams& layer)
 {
     const ConvParams par = as_fprop(layer);
     const bool dgrad     = layer.direction == Direction::Dgrad;
     const int sweep      = phased(layer) ? 0 : sweep_of(layer);
     const bool depth     = layer.dims == 3;
-    return {tile,
-            layer.input_type,
+    return {layer.input_type,
             layer.direction,
             !dgrad && par.k % GRANULE != 0,
             par.c % C_CHUNK != 0,
             sweep,
             !depth && sweep > 0 && par.kh * par.kw == sweep,
             depth};
+}
+
+// Whether the offsets that depend on the X tile fit in 32 bits.
+inline bool x_tile_fits(const Config& tile, const ConvParams& layer)
+{
+    if(phased(layer))
+        return phases_fit(tile, layer);
+    // The output descriptor is based at the tile's first pixel and spans the tile's rows.
+    const ConvParams par = as_fprop(layer);
+    return int64_t(tile.x_tile()) * par.k * sizeof_data_type(par.output_type) <= INT32_MAX;
+}
+
+// The variant a layer runs on `tile`.
+inline Variant variant_of(const Config& tile, const ConvParams& layer)
+{
+    return {key_for(layer), tile};
 }
 
 // The split, grid and tile order a layer takes on a device; ConvLaunch keeps it.
@@ -1199,6 +1192,13 @@ struct LaunchPlan
     ReducePars rp; // split only
     int reduce_blocks;
     bool needs_workspace() const { return split || dyn; }
+    // The dynamic order's counters, which the launch zeroes.
+    size_t counter_bytes() const { return phase ? plan_counter_bytes(plan) : CTR_BYTES; }
+    size_t partials_bytes(const Config& cfg, const ConvParams& layer) const
+    {
+        return phase ? plan_partials(cfg, layer, plan)
+                     : direct_flex::partials_bytes(cfg, par, pieces);
+    }
 };
 
 inline LaunchPlan launch_plan(const Variant& v, const Device& dev, const ConvParams& layer)
@@ -1236,6 +1236,88 @@ inline LaunchPlan launch_plan(const Variant& v, const Device& dev, const ConvPar
     return p;
 }
 
+// The kernel of variant `v` for the chunk parity `CHUNKS`, accumulating split partials or not.
+//
+// launch_impl and kernel_handles both choose through it, so that the handle is of the kernel that
+// launches.
+template <Variant v, Chunks CHUNKS>
+auto kernel_for([[maybe_unused]] bool split)
+{
+    constexpr Config cfg  = v.tile;
+    constexpr DataType DT = v.type;
+    constexpr bool DGRAD  = v.direction == Direction::Dgrad;
+    if constexpr(cfg.csplit != 1)
+        return direct_flex_cdna4<cfg, DT, DGRAD, false, false, CHUNKS, v.sweep, true, false, false>;
+    else if constexpr(CHUNKS == Chunks::OneStep)
+        return direct_flex_cdna4<cfg,
+                                 DT,
+                                 DGRAD,
+                                 v.narrow_k,
+                                 v.c_tail,
+                                 CHUNKS,
+                                 0,
+                                 false,
+                                 false,
+                                 v.depth>;
+    else
+        return split ? direct_flex_cdna4<cfg,
+                                         DT,
+                                         DGRAD,
+                                         v.narrow_k,
+                                         v.c_tail,
+                                         CHUNKS,
+                                         v.sweep,
+                                         v.one_ftile,
+                                         true,
+                                         v.depth>
+                     : direct_flex_cdna4<cfg,
+                                         DT,
+                                         DGRAD,
+                                         v.narrow_k,
+                                         v.c_tail,
+                                         CHUNKS,
+                                         v.sweep,
+                                         v.one_ftile,
+                                         false,
+                                         v.depth>;
+}
+
+// Call `go.template operator()<CHUNKS>()` for the chunk parity that the launch plan `lpl` of
+// variant `v` selects.
+template <Variant v, class F>
+void dispatch_chunks(const LaunchPlan& lpl, F&& go)
+{
+    constexpr Config cfg = v.tile;
+    const int chunks     = lpl.chunks;
+    const bool one_step  = lpl.one_step;
+    if constexpr(cfg.csplit != 1)
+    {
+        // The parity of a wave group's chunks: all of them split two ways, alternate ones split
+        // four ways (csplit_kernel.h).
+        if((cfg.csplit == 4 ? chunks / 2 : chunks) % 2 == 0)
+            go.template operator()<Chunks::Even>();
+        else
+            go.template operator()<Chunks::Odd>();
+    }
+    else if(one_step)
+    {
+        if constexpr(v.sweep == 0)
+            go.template operator()<Chunks::OneStep>();
+    }
+    else if(chunks == 1)
+    {
+        // Several filter tiles, no channel tail: Chunks::One compiles to Chunks::Odd's ISA.
+        if constexpr(v.sweep > 0 && !v.one_ftile && !v.c_tail)
+            go.template operator()<Chunks::Odd>();
+        else
+            go.template operator()<Chunks::One>();
+    }
+    else if(chunks % 2 == 0)
+        go.template operator()<Chunks::Even>();
+    else
+        go.template operator()<Chunks::Odd>();
+}
+
 // A layer reaches only its own variant; launch picks the chunk parity and the split.
 template <Variant v>
 void launch_impl(const LaunchParams& lp,
@@ -1267,7 +1349,7 @@ void launch_impl(const LaunchParams& lp,
     auto* partials        = split ? static_cast<float*>(workspace) : nullptr;
     auto* ws              = lpl.dyn ? static_cast<uint32_t*>(workspace) : nullptr;
     if(ws)
-        HIP_CHECK(hipMemsetAsync(ws, 0, phase ? plan_counter_bytes(plan) : CTR_BYTES, stream));
+        HIP_CHECK(hipMemsetAsync(ws, 0, lpl.counter_bytes(), stream));
     auto go = [&]<Chunks CHUNKS>() {
         LayerPars pars;
         if constexpr(DGRAD && v.sweep == 0)
@@ -1286,51 +1368,7 @@ void launch_impl(const LaunchParams& lp,
                 pars.run_end[x]   = t.first + t.len;
             }
         }
-        auto kernel = [&] {
-            if constexpr(cfg.csplit != 1)
-                return direct_flex_cdna4<cfg,
-                                         DT,
-                                         DGRAD,
-                                         false,
-                                         false,
-                                         CHUNKS,
-                                         v.sweep,
-                                         true,
-                                         false,
-                                         false>;
-            else if constexpr(CHUNKS == Chunks::OneStep)
-                return direct_flex_cdna4<cfg,
-                                         DT,
-                                         DGRAD,
-                                         v.narrow_k,
-                                         v.c_tail,
-                                         CHUNKS,
-                                         0,
-                                         false,
-                                         false,
-                                         v.depth>;
-            else
-                return split ? direct_flex_cdna4<cfg,
-                                                 DT,
-                                                 DGRAD,
-                                                 v.narrow_k,
-                                                 v.c_tail,
-                                                 CHUNKS,
-                                                 v.sweep,
-                                                 v.one_ftile,
-                                                 true,
-                                                 v.depth>
-                             : direct_flex_cdna4<cfg,
-                                                 DT,
-                                                 DGRAD,
-                                                 v.narrow_k,
-                                                 v.c_tail,
-                                                 CHUNKS,
-                                                 v.sweep,
-                                                 v.one_ftile,
-                                                 false,
-                                                 v.depth>;
-        }();
+        auto kernel = kernel_for<v, CHUNKS>(split);
         const Hot h = hot_args(pars);
         kernel<<<dim3(grid), lp.block_size, lp.dynamic_shared_bytes, stream>>>(
             h.tiles,
@@ -1352,45 +1390,117 @@ void launch_impl(const LaunchParams& lp,
             static_cast<const dtype*>(wei),
             static_cast<dtype*>(out));
     };
-    const int chunks    = lpl.chunks;
-    const bool one_step = lpl.one_step;
-    if constexpr(cfg.csplit != 1)
-    {
-        // The parity of a wave group's chunks: all of them split two ways, alternate ones split
-        // four ways (csplit_kernel.h).
-        if((cfg.csplit == 4 ? chunks / 2 : chunks) % 2 == 0)
-            go.template operator()<Chunks::Even>();
-        else
-            go.template operator()<Chunks::Odd>();
-    }
-    else if(one_step)
-    {
-        if constexpr(v.sweep == 0)
-            go.template operator()<Chunks::OneStep>();
-    }
-    else if(chunks == 1)
-    {
-        // Several filter tiles, no channel tail: Chunks::One compiles to Chunks::Odd's ISA.
-        if constexpr(v.sweep > 0 && !v.one_ftile && !v.c_tail)
-            go.template operator()<Chunks::Odd>();
-        else
-            go.template operator()<Chunks::One>();
-    }
-    else if(chunks % 2 == 0)
-        go.template operator()<Chunks::Even>();
-    else
-        go.template operator()<Chunks::Odd>();
+    dispatch_chunks<v>(lpl, go);
     if(!split)
         return;
     const ReducePars& rp = lpl.rp;
     const int blocks     = lpl.reduce_blocks;
     auto* dst            = static_cast<dtype*>(out);
-    if(phase)
-        direct_flex_reduce<DT, v.depth, false>
-            <<<blocks, REDUCE_THREADS, 0, stream>>>(partials, dst, rp);
+    auto reduce          = [&]<int U>() {
+        if(phase)
+            direct_flex_reduce<DT, v.depth, false, U>
+                <<<blocks, REDUCE_THREADS, 0, stream>>>(partials, dst, rp);
+        else
+            direct_flex_reduce<DT, false, true, U>
+                <<<blocks, REDUCE_THREADS, 0, stream>>>(partials, dst, rp);
+    };
+    if(blocks <= REDUCE_DEEP_BLOCKS_PER_CU * dev.cu_count)
+        reduce.template operator()<REDUCE_LOADS>();
     else
-        direct_flex_reduce<DT, false, true>
-            <<<blocks, REDUCE_THREADS, 0, stream>>>(partials, dst, rp);
+        reduce.template operator()<1>();
+}
+
+// The conv kernel launch_impl<v> launches on `layer`.
+template <Variant v>
+KernelHandles kernel_handles(const Device& dev, const ConvParams& layer)
+{
+    const LaunchPlan lpl = launch_plan(v, dev, layer);
+    KernelHandles handles;
+    dispatch_chunks<v>(lpl, [&]<Chunks CHUNKS>() {
+        handles.main = kernel_handle(kernel_for<v, CHUNKS>(lpl.split));
+    });
+    return handles;
+}
+
+// The passes launch_impl runs on `layer` and the work of each.
+//
+// Each step of a tile or piece reads one C(64) chunk of its X tile's input fibres and of its K
+// tile's weights at one filter position; a phased dgrad's segments run their own positions.
+//
+// A fibre whose input lies in the padding or past the tensor, and input and output channels past
+// the layer's, get an out-of-range offset and read nothing. Each K tile therefore reads the input
+// channels of every (output pixel, filter position) pair that live_pair_count counts once. Each X
+// tile reads the whole filter slice at every filter position it runs.
+//
+// `resources` are the conv kernel's compiled registers and LDS.
+inline LaunchCost launch_cost(const Variant& v,
+                              const Device& dev,
+                              const ConvParams& layer,
+                              const KernelResources* resources)
+{
+    const Config& cfg            = v.tile;
+    const LaunchPlan lp          = launch_plan(v, dev, layer);
+    const ConvParams& par        = lp.par;
+    constexpr double elem        = 2;
+    const double tile_step_flops = 2.0 * cfg.x_tile() * cfg.k_tile() * C_CHUNK;
+    const double in_ch           = par.c;
+    const double out_ch          = par.k;
+    const double k_tiles         = k_tile_count(cfg, par);
+
+    LaunchCost cost;
+    if(lp.dyn)
+        cost.add({.kind = "memset", .bytes_written = static_cast<double>(lp.counter_bytes())});
+
+    // Steps, tasks and (X tile, filter position) pairs over all tiles and pieces.
+    // Each piece runs its share of the chunks.
+    double steps     = 0;
+    double positions = 0;
+    uint64_t tasks   = 0;
+    if(lp.phase)
+    {
+        tasks = static_cast<uint64_t>(lp.plan.tiles(cfg, layer));
+        for(int s = 0; s < lp.plan.n_segs; ++s)
+        {
+            const int tiles = lp.plan.seg_tiles(cfg, layer, s);
+            const int taps  = lp.plan.segs[s].nr * lp.plan.segs[s].nc;
+            steps += static_cast<double>(tiles) * lp.chunks * taps;
+            positions +=
+                static_cast<double>(lp.plan.x_tiles(cfg, layer.n, lp.plan.segs[s].phase)) * taps;
+        }
+    }
+    else
+    {
+        tasks     = static_cast<uint64_t>(tile_count(cfg, par)) * lp.pieces;
+        steps     = static_cast<double>(tasks) * lp.chunks * filter_taps(par);
+        positions = static_cast<double>(x_tile_count(cfg, par)) * filter_taps(par);
+    }
+    const double pairs = live_pair_count(layer);
+    const double flops = steps * tile_step_flops;
+
+    const double out_bytes = elem * static_cast<double>(out_rows(par)) * par.k;
+    PassCost conv          = conv_pass(launch_params(cfg, lp.grid), resources, dev.cu_count);
+    conv.tasks             = tasks;
+    conv.matrix_flops      = flops;
+    conv.matrix_cycles     = mfma_cycles(flops, MFMA_16X16X32);
+    conv.bytes_read        = elem * in_ch * (k_tiles * pairs + positions * out_ch);
+    if(!lp.split)
+    {
+        conv.bytes_written = out_bytes;
+        cost.add(conv);
+        return cost;
+    }
+
+    const double partials = static_cast<double>(lp.partials_bytes(cfg, layer));
+    conv.bytes_written    = partials;
+    cost.add(conv);
+    cost.add({.kind          = "reduce",
+              .grid          = static_cast<std::uint32_t>(lp.reduce_blocks),
+              .block         = REDUCE_THREADS,
+              .tasks         = static_cast<uint64_t>(lp.reduce_blocks),
+              .other_flops   = partials / sizeof(float) / lp.pieces * (lp.pieces - 1),
+              .bytes_read    = partials,
+              .bytes_written = out_bytes});
+    return cost;
 }
 
 class DirectFlex_ConvKernel : public DirectConvKernel
@@ -1403,7 +1513,9 @@ public:
     {
     }
 
-    std::string_view name() const override { return "direct_flex"; }
+    static constexpr std::string_view FAMILY = "direct_flex";
+
+    std::string_view name() const override { return FAMILY; }
 
     // Conv3d runs on the depth variants (Conv3d).
     bool supports_dims(int dims) const override { return dims == 2 || dims == 3; }
@@ -1435,8 +1547,6 @@ public:
                 layer.dilation_h > 1 || layer.dilation_w > 1 || (depth && layer.dilation_d > 1);
             if(strided && (dilated || stride_phases(layer) > MAX_PHASES))
                 return false;
-            if(phased(layer) && !phases_fit(cfg_, layer))
-                return false;
         }
         else if(layer.direction != Direction::Fprop)
             return false;
@@ -1453,17 +1563,14 @@ public:
         const ConvSize sz(par);
         if(phased(layer))
             return sz.weight_bytes() <= INT32_MAX;
-        // The output descriptor is based at the tile's first pixel and spans the tile's rows.
-        const int64_t tile_span =
-            int64_t(cfg_.x_tile()) * par.k * sizeof_data_type(par.output_type);
-        return sz.weight_bytes() <= INT32_MAX && tile_span <= INT32_MAX &&
-               out_rows(par) <= INT32_MAX - 256 && span_input(par) <= INT32_MAX / 2;
+        return sz.weight_bytes() <= INT32_MAX && out_rows(par) <= INT32_MAX - 256 &&
+               span_input(par) <= INT32_MAX / 2;
     }
 
     // Each layer runs one variant per tile.
     bool is_valid_config(const Device& /*dev*/, const ConvParams& par) const override
     {
-        return csplit_fits(cfg_, par) && variant_of(cfg_, par) == v_;
+        return key_of(v_) == key_for(par) && csplit_fits(cfg_, par) && x_tile_fits(cfg_, par);
     }
 
     LaunchParams get_launch_params(const Device& dev, const ConvParams& par) const override
@@ -1474,29 +1581,16 @@ public:
         return lp;
     }
 
+    LaunchCost get_launch_cost(const Device& dev, const ConvParams& par) const override
+    {
+        return direct_flex::launch_cost(
+            v_, dev, par, resources_of(launched_kernels(dev, par).main));
+    }
+
     size_t get_workspace_size(const Device& dev, const ConvParams& par) const override
     {
         return phased(par) ? plan_workspace(cfg_, par, dev.cu_count)
                            : direct_flex::get_workspace_size(cfg_, as_fprop(par), dev.cu_count);
-    }
-
-    // Ranked below the other direct families, scaled by K-tile fill and the tile's rate.
-    float get_weighted_throughput_index(const Device& dev, const ConvParams& layer) const override
-    {
-        const ConvParams par = as_fprop(layer);
-        if(cfg_.csplit != 1)
-        {
-            const int t     = tile_count(cfg_, par);
-            const bool band = 2 * t > dev.cu_count && t <= dev.cu_count;
-            if(cfg_.csplit == 4 &&
-               (band || (2 * t <= dev.cu_count && par.c <= CSPLIT_SMALL_GRID_C)))
-                return CSPLIT_FIRST;
-            if(cfg_.csplit == 2 && band)
-                return CSPLIT2_FIRST;
-        }
-        const int tiles = (par.k + cfg_.k_tile() - 1) / cfg_.k_tile();
-        const float use = static_cast<float>(par.k) / (tiles * cfg_.k_tile());
-        return 0.25f * use * tile_rate(cfg_);
     }
 
 private:

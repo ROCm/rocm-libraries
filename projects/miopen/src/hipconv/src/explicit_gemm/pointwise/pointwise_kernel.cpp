@@ -1,3 +1,4 @@
+#include "perf_model/family_inputs.h"
 #include "launch_params.h"
 #include "explicit_gemm/hipblaslt_matmul.hpp"
 #include "pointwise_conv_kernel.h"
@@ -29,7 +30,10 @@ void launch_impl(const LaunchParams& lp,
 class PointwiseConvKernelImpl : public PointwiseConvKernel
 {
 public:
-    constexpr PointwiseConvKernelImpl() : PointwiseConvKernel(&launch_impl) {}
+    constexpr PointwiseConvKernelImpl() : PointwiseConvKernel(&launch_impl)
+    {
+        set_model_inputs(&perf_model::POINTWISE_INPUTS);
+    }
 
     bool is_valid_config(const Device& /*dev*/, const ConvParams&) const override { return true; }
 
@@ -43,6 +47,8 @@ public:
 
 PointwiseConvKernelImpl kernel;
 std::array<ConvKernel*, 1> kernel_ptrs = {&kernel};
+// single_kernel_keys supports only a group of one kernel.
+static_assert(std::tuple_size_v<decltype(kernel_ptrs)> == 1);
 
 // Only a single kernel in the pointwise family with empty config representation
 auto get_kernel_by_config(RepresentationHashPair const& cfg) -> hipconv::ConvKernel*
@@ -54,4 +60,7 @@ auto get_kernel_by_config(RepresentationHashPair const& cfg) -> hipconv::ConvKer
 
 extern const hipconv::ConvKernelGroup pointwise_kernels = {
     hipconv::pointwise_kernel::kernel_ptrs,
-    hipconv::pointwise_kernel::get_kernel_by_config};
+    hipconv::pointwise_kernel::get_kernel_by_config,
+    hipconv::pointwise_kernel::kernel_ptrs,
+    hipconv::single_kernel_keys.slots,
+    hipconv::no_key};

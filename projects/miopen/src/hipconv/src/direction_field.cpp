@@ -5,9 +5,6 @@
 namespace hipconv
 {
 
-namespace
-{
-
 // to_string(Direction) is capitalized; descriptors use lowercase.
 const char* direction_tag(Direction d)
 {
@@ -22,6 +19,9 @@ const char* direction_tag(Direction d)
     }
     return "unknown";
 }
+
+namespace
+{
 
 bool parse_direction_tag(std::string_view s, Direction& out)
 {

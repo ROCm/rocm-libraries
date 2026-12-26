@@ -44,7 +44,12 @@ enum class Algorithm
     Direct,
     // Layers run as an explicit GEMM through hipBLASLt, as opposed to the
     // implicit GEMM the direct family convolves with.
-    ExplicitGemm
+    ExplicitGemm,
+    // Weights held in registers while the activations stream through.
+    Stream,
+    // Fast convolution: fewer multiplications than direct convolution (Cook-Toom). Its kernels
+    // match only a ConvParams with fast_conv_enabled set.
+    Fast
 };
 
 // Every Direction value, in declaration order.
@@ -54,10 +59,15 @@ inline constexpr std::array all_directions{Direction::Fprop, Direction::Dgrad, D
 inline constexpr std::array all_algorithms{Algorithm::Grouped,
                                            Algorithm::Depthwise,
                                            Algorithm::Direct,
-                                           Algorithm::ExplicitGemm};
+                                           Algorithm::ExplicitGemm,
+                                           Algorithm::Stream,
+                                           Algorithm::Fast};
 
 // DataType values the driver accepts as input tags, in declaration order.
-inline constexpr std::array input_data_types{DataType::fp16, DataType::bf16, DataType::tf32};
+inline constexpr std::array input_data_types{DataType::fp16,
+                                             DataType::bf16,
+                                             DataType::tf32,
+                                             DataType::fp32};
 
 // Return the size in bytes of the given data-type.
 HIPCONV_API size_t sizeof_data_type(DataType dtype);
@@ -71,14 +81,14 @@ HIPCONV_API auto to_string(Algorithm algo) -> char const*;
 // Parse an algorithm name (the inverse of to_string(Algorithm)).
 //
 // Returns nullopt for any string that is not one of
-// grouped|depthwise|direct|explicit_gemm.
+// grouped|depthwise|direct|explicit_gemm|stream|fast.
 HIPCONV_API std::optional<Algorithm> parse_algorithm(std::string_view name);
 
-// Parse a supported input data-type name (fp16|bf16|tf32).
+// Parse a supported input data-type name (fp16|bf16|tf32|fp32).
 //
 // This is the set of dtypes the driver accepts for a layer's input, a subset of
-// DataType: fp32, fp8, and bf8 are valid DataType values but not input tags, so
-// they return nullopt. Returns nullopt for any unrecognized string.
+// DataType: fp8 and bf8 are valid DataType values but not input tags, so they
+// return nullopt. Returns nullopt for any unrecognized string.
 HIPCONV_API std::optional<DataType> parse_data_type(std::string_view name);
 
 // Parse a direction name into a mask of Direction bits.
@@ -130,6 +140,10 @@ struct ConvParams
     DataType weight_grad_type = DataType::fp32; // dW
 
     TensorOrder order = TensorOrder::NHWC;
+
+    // When set, selection, is_applicable and launch accept Algorithm::Fast kernels, whose error
+    // bound is looser than direct convolution's.
+    bool fast_conv_enabled = false;
 
     // Give the axes this layer does not use their canonical values.
     //

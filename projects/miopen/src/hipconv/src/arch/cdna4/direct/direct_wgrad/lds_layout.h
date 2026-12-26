@@ -274,6 +274,40 @@ struct TransposeSwizzle
     }
     static_assert(is_bank_conflict_free(shifts));
 
+    // Whether ReadMat's transpose read is free of bank conflicts under MFMA_M × MFMA_K's rotation.
+    //
+    // ReadMat is a 16-bit A or B operand of another MFMA shape. The read is free of conflicts when
+    // it hits 32 distinct uint2 slots in every phase.
+    template <typename ReadMat>
+    static constexpr bool read_conflict_free()
+    {
+        constexpr bool is_a     = ReadMat::use_ == bunnies::use::A;
+        constexpr int bpi       = bunnies::bits_per_item(ReadMat::fmt);
+        constexpr int per_round = read_inst::bits_per_load / bpi;
+        constexpr int rounds    = ReadMat::num_items / per_round;
+        constexpr int chans     = is_a ? ReadMat::rows : ReadMat::cols;
+        for(int c_base = 0; c_base < C; c_base += chans)
+            for(int shift = 0; shift < shifts; ++shift)
+                for(int phase = 0; phase < 2; ++phase)
+                    for(int round = 0; round < rounds; ++round)
+                    {
+                        unsigned seen = 0;
+                        for(int lane = phase * 32; lane < phase * 32 + 32; ++lane)
+                        {
+                            const auto rc =
+                                ReadMat::map(read_inst::map(lane, round * per_round, bpi));
+                            const int chan = is_a ? rc[0] : rc[1];
+                            const int col  = is_a ? rc[1] : rc[0];
+                            const int off =
+                                offset_uint2_shifted(col, shift, (c_base + chan) / 4) % 32;
+                            if(seen & (1u << off))
+                                return false;
+                            seen |= 1u << off;
+                        }
+                    }
+        return true;
+    }
+
     // Whether a phase of the tf32 global-to-LDS write hits 32 distinct uint2 slots.
     //
     // That write runs the other way round from the DMA path's. The DMA lands lane L at slot L

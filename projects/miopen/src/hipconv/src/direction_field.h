@@ -8,6 +8,9 @@
 namespace hipconv
 {
 
+// The direction's name in a config descriptor: fprop, dgrad or wgrad.
+const char* direction_tag(Direction d);
+
 // Register `value` as the "direction" field of `d`.
 void direction_field(KVDescriptor& d, Direction value);
 

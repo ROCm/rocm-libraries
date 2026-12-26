@@ -5,8 +5,13 @@
 #include "arch_registry.h"
 #include "hip_util.h"
 #include "launch_params.h"
+#include "perf_model/predicted_time.h"
 #include "registry.h"
 #include "tolerance.h"
+
+#ifdef HIPCONV_ENABLE_EXPLICIT_GEMM
+#include "explicit_gemm/hipblaslt_matmul.hpp"
+#endif
 
 #include <array>
 #include <atomic>
@@ -20,9 +25,9 @@
 namespace hipconv
 {
 
-// Never launched: gives each GPU of the build a code object (docs/multi-arch-convergence.md),
-// which has_device_code queries.
-__global__ void device_code_anchor() {}
+// Address of the never-launched kernel in device_code_anchor.cpp, which has_device_code queries.
+// This file compiles as C++, so it cannot define the kernel.
+const void* device_code_anchor_address();
 
 namespace
 {
@@ -35,7 +40,7 @@ bool arch_name_matches(std::string_view requested, std::string_view registered)
            (requested.size() == registered.size() || requested[registered.size()] == ':');
 }
 
-// Drop the scores the merge ranked on; the public list is ordered, not annotated.
+// Drop the predicted times the merge ranked on; the public list carries none.
 std::vector<ConvKernelHandle> handles(const std::vector<ScoredKernel>& scored)
 {
     std::vector<ConvKernelHandle> out;
@@ -75,6 +80,12 @@ bool within_size_limit(const ConvParams& par)
 bool is_valid_layer(const ConvParams& par)
 {
     return par.is_valid() && par.output_size_matches();
+}
+
+// Fast kernels are less accurate than direct convolution, so the caller opts in.
+bool algorithm_enabled(Algorithm algo, const ConvParams& par)
+{
+    return algo != Algorithm::Fast || par.fast_conv_enabled;
 }
 
 // Throws for a layer get_valid_configs rejects as invalid.
@@ -123,7 +134,7 @@ bool has_device_code(int hip_device)
 
     if(hip_device < 0)
         return false;
-    const void* anchor = reinterpret_cast<const void*>(&device_code_anchor);
+    const void* anchor = device_code_anchor_address();
     if(hip_device >= max_cached_devices)
     {
         const auto found = kernel_loads_on(anchor, hip_device);
@@ -152,7 +163,7 @@ std::vector<ConvKernelHandle> get_valid_configs(const Device& device,
         return {};
     for(const auto& entry : device.arch->algorithms)
     {
-        if(entry.algorithm == algo)
+        if(entry.algorithm == algo && algorithm_enabled(algo, par))
             return handles(entry.impl->get_valid_configs(device, par, max_ranked));
     }
     return {};
@@ -164,12 +175,13 @@ get_valid_configs(const Device& device, const ConvParams& par, std::size_t max_r
     check_device(device);
     if(!is_valid_layer(par) || !within_size_limit(par))
         return {};
+    // One prediction over every algorithm's configs computes the performance model's layer terms
+    // once.
     std::vector<ScoredKernel> scored;
     for(const auto& entry : device.arch->algorithms)
-    {
-        auto cfgs = entry.impl->get_valid_configs(device, par, max_ranked);
-        scored.insert(scored.end(), cfgs.begin(), cfgs.end());
-    }
+        if(algorithm_enabled(entry.algorithm, par))
+            entry.impl->append_valid_configs(device, par, scored);
+    predict_configs(device, par, scored);
     keep_top_ranked(scored, max_ranked);
     return handles(scored);
 }
@@ -190,7 +202,7 @@ bool kernel_supports(const ConvKernel* kernel, const Device& device, const ConvP
     const auto algorithm_supports = [&] {
         for(const auto& entry : device.arch->algorithms)
             if(entry.algorithm == kernel->algorithm())
-                return entry.impl->is_applicable(par);
+                return algorithm_enabled(entry.algorithm, par) && entry.impl->is_applicable(par);
         return false;
     };
     return is_valid_layer(par) && within_size_limit(par) && algorithm_supports() &&
@@ -313,13 +325,37 @@ bool is_deterministic(ConvKernelHandle kernel, const Device& device, const ConvP
     return kernel->is_deterministic(device, par);
 }
 
-float get_weighted_throughput_index(ConvKernelHandle kernel,
-                                    const Device& device,
-                                    const ConvParams& par)
+float get_predicted_time(ConvKernelHandle kernel, const Device& device, const ConvParams& par)
 {
     check_kernel(kernel, device);
     check_layer(par);
-    return kernel->get_weighted_throughput_index(device, par);
+    return predicted_time(kernel, device, par);
+}
+
+namespace
+{
+
+thread_local std::string last_message;
+
+// Record the message of a launch or prepare call that failed; "" if allocating it throws.
+hipconvError_t failed(hipconvError_t code, const char* message) noexcept
+{
+    try
+    {
+        last_message = message;
+    }
+    catch(...)
+    {
+        last_message.clear();
+    }
+    return code;
+}
+
+} // namespace
+
+const char* last_error_message() noexcept
+{
+    return last_message.c_str();
 }
 
 hipconvError_t launch(ConvKernelHandle kernel,
@@ -331,9 +367,12 @@ hipconvError_t launch(ConvKernelHandle kernel,
                       void* workspace,
                       hipStream_t stream)
 {
+    last_message.clear();
     if(!kernel || !device.arch || device.cu_count <= 0 || device.cu_count > MAX_CU_COUNT ||
-       !is_valid_layer(par))
-        return hipErrorInvalidValue;
+       !is_valid_layer(par) || !algorithm_enabled(kernel->algorithm(), par))
+        return failed(hipErrorInvalidValue,
+                      "hipconv::launch: invalid kernel, device or parameters, or an "
+                      "Algorithm::Fast kernel with par.fast_conv_enabled false");
     // Internally hipconv throws on error; the public API translates that into
     // a return code. Execution faults are asynchronous and surface at a later
     // synchronization, not here.
@@ -344,9 +383,23 @@ hipconvError_t launch(ConvKernelHandle kernel,
     }
     catch(const HipError& e)
     {
-        return e.code;
+        // Clear the failed HIP call's error, so that the next launch does not report it again.
+        (void)hipGetLastError();
+        return failed(e.code, e.what());
     }
     return hipSuccess;
+}
+
+void get_tolerance(ConvKernelHandle kernel,
+                   const Device& device,
+                   const ConvParams& par,
+                   Tolerance& tol)
+{
+    check_kernel(kernel, device);
+    check_layer(par);
+    tol = kernel->publishes_tolerance()
+              ? get_worst_case_tolerance(par, kernel->get_reduction_shape(device, par))
+              : Tolerance{};
 }
 
 void get_tolerance(ConvKernelHandle kernel,
@@ -355,15 +408,17 @@ void get_tolerance(ConvKernelHandle kernel,
                    float& atol,
                    float& rtol)
 {
-    check_kernel(kernel, device);
-    check_layer(par);
-    kernel->get_tolerance(device, par, atol, rtol);
+    Tolerance tol;
+    get_tolerance(kernel, device, par, tol);
+    atol = tol.atol;
+    rtol = folded_rtol(tol);
 }
 
-void get_recursive_summation_tolerance(const ConvParams& par, float& atol, float& rtol)
+ReductionShape
+get_reduction_shape(ConvKernelHandle kernel, const Device& device, const ConvParams& par)
 {
-    check_layer(par);
-    get_mixed_precision_tolerance(par, atol, rtol);
+    check_kernel(kernel, device);
+    return kernel->get_reduction_shape(device, par);
 }
 
 struct ConvLaunch::State
@@ -399,9 +454,20 @@ size_t ConvLaunch::workspace_size() const noexcept
     return state_->workspace_size;
 }
 
+void ConvLaunch::get_tolerance(Tolerance& tol) const
+{
+    tol = state_->kernel->publishes_tolerance()
+              ? get_worst_case_tolerance(
+                    state_->par, state_->kernel->get_reduction_shape(state_->device, state_->par))
+              : Tolerance{};
+}
+
 void ConvLaunch::get_tolerance(float& atol, float& rtol) const
 {
-    state_->kernel->get_tolerance(state_->device, state_->par, atol, rtol);
+    Tolerance tol;
+    get_tolerance(tol);
+    atol = tol.atol;
+    rtol = folded_rtol(tol);
 }
 
 const Device& ConvLaunch::device() const noexcept
@@ -419,12 +485,34 @@ ConvKernelHandle ConvLaunch::kernel() const noexcept
     return state_->kernel;
 }
 
+hipconvError_t ConvLaunch::prepare([[maybe_unused]] hipStream_t stream) const
+{
+    last_message.clear();
+#ifdef HIPCONV_ENABLE_EXPLICIT_GEMM
+    if(!state_->lp.gemm_plan)
+        return hipSuccess;
+    try
+    {
+        check_no_pending_error("prepare the launch");
+        explicit_gemm::resolve_gemm(*state_->lp.gemm_plan, stream);
+    }
+    catch(const HipError& e)
+    {
+        // Clear the failed HIP call's error, so that the next launch does not report it again.
+        (void)hipGetLastError();
+        return failed(e.code, e.what());
+    }
+#endif
+    return hipSuccess;
+}
+
 hipconvError_t ConvLaunch::launch(const void* in,
                                   const void* wei,
                                   void* out,
                                   void* workspace,
                                   hipStream_t stream) const
 {
+    last_message.clear();
     // Internally hipconv throws on error; the public API translates that into
     // a return code. Execution faults are asynchronous and surface at a later
     // synchronization, not here.
@@ -435,7 +523,9 @@ hipconvError_t ConvLaunch::launch(const void* in,
     }
     catch(const HipError& e)
     {
-        return e.code;
+        // Clear the failed HIP call's error, so that the next launch does not report it again.
+        (void)hipGetLastError();
+        return failed(e.code, e.what());
     }
     return hipSuccess;
 }
