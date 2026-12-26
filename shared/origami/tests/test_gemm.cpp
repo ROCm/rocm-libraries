@@ -1011,8 +1011,10 @@ TEST_CASE("GEMM: compute_cvt_overhead unit test", "[gemm]") {
           .a_mx_block_size = 0,
           .b_mx_block_size = 0,
       };
+      // The conversion model counts VALU instructions and does not look at the dtype (the caller does);
+      // part of the conversion always stays exposed, so it is non-negative on every architecture.
       auto result_test_with_Float = origami::gemm::compute_cvt_overhead(problem_Float, hardware, config);
-      REQUIRE(result_test_with_Float == 0.0);
+      REQUIRE(result_test_with_Float >= 0.0);
 
       // Test 2: Test with XFloat32 as mi_dtype and BFloat16 as a_dtype and b_dtype
       origami::problem_t problem_XFloat32 = {
@@ -1028,23 +1030,44 @@ TEST_CASE("GEMM: compute_cvt_overhead unit test", "[gemm]") {
       };
       auto result_test_with_XFloat32 =
           origami::gemm::compute_cvt_overhead(problem_XFloat32, hardware, config);
-      REQUIRE(result_test_with_XFloat32 == 0.0);
+      REQUIRE(result_test_with_XFloat32 >= 0.0);
 
-      // Test 3: Test conversion overhead calculation (TODO) (Need more clarification)
-      // Test 4: Test with different tile sizes
-      auto result_with_different_tile_sizes =
-          origami::gemm::compute_cvt_overhead(problem, hardware, config);
-      REQUIRE(result_with_different_tile_sizes == 0.0);
-
-      config                           = make_config(128, 128, 64, 32, 32, 8, false, 1);
-      result_with_different_tile_sizes = origami::gemm::compute_cvt_overhead(problem, hardware, config);
-      REQUIRE(result_with_different_tile_sizes == 0.0);
-
-      config                           = make_config(64, 64, 256, 32, 32, 8, false, 1);
-      result_with_different_tile_sizes = origami::gemm::compute_cvt_overhead(problem, hardware, config);
-      REQUIRE(result_with_different_tile_sizes == 0.0);
+      // Different tile sizes.
+      auto check = [&](const origami::config_t& c) {
+        REQUIRE(origami::gemm::compute_cvt_overhead(problem, hardware, c) >= 0.0);
+      };
+      check(config);
+      check(make_config(128, 128, 64, 32, 32, 8, false, 1));
+      check(make_config(64, 64, 256, 32, 32, 8, false, 1));
     }
   }
+}
+
+TEST_CASE("GEMM: XF32 conversion cost outside gfx1250 is the counted cvt VALU less the MFMA-hidden share",
+          "[gemm][cvt]") {
+  using h      = origami::heuristic_defaults_t;
+  auto problem = make_problem(4096, 4096, 4096);
+  set_problem_dtypes(problem, origami::data_type_t::XFloat32);
+  // MT192x256x32, MI32x32x16, 2x2 waves: a 96x128x32 wave tile.
+  auto config                   = make_config(192, 256, 32, 32, 32, 16);
+  config.tensile().wave_group_m = 2;
+  config.tensile().wave_group_n = 2;
+
+  auto hw950        = make_hardware(950);
+  const double lanes = static_cast<double>(hw950.wavefront_size());
+  const double valu  = static_cast<double>(hw950.wavefront_size() / hw950.simd_lanes());
+  const double valu_clk =
+      h::XF32_CVT_PER_LANE_VALUE * (96.0 + 128.0) * 32.0 / lanes * (1.0 + h::XF32_SWAP_PER_CVT) * valu;
+  const double mfma_clk = (96.0 / 32.0) * (128.0 / 32.0) * (32.0 / 16.0) *
+                          static_cast<double>(hw950.get_mi_latency(32, 32, 16, problem.mi_dtype)) *
+                          static_cast<double>(hw950.parallel_mi_cu);
+  const double expected = valu_clk - std::min(h::XF32_CVT_HIDE_FRAC * valu_clk, mfma_clk);
+  REQUIRE(origami::gemm::compute_cvt_overhead(problem, hw950, config) == Catch::Approx(expected));
+
+  // An RDNA part without native TF32 takes the same model (no longer the zero of the old fitted model).
+  auto rdna = hw950;
+  rdna.arch = origami::hardware_t::architecture_t::gfx1100;
+  REQUIRE(origami::gemm::compute_cvt_overhead(problem, rdna, config) > 0.0);
 }
 
 TEST_CASE("GEMM: tf32 conversion cost follows the kernel's wave layout", "[gemm][cvt]") {
@@ -2854,6 +2877,54 @@ origami::hardware_t gfx1250_hardware() {
       origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2400000);
 }
 }  // namespace
+
+// gfx1250 emulates XF32 with a vector-ALU cvt + sub pack (TensileLite Components/LocalRead.py), 40 VALU
+// instructions per 8 fp32 values with the Inf guard.  The estimate is not measured, so only its structure is
+// pinned: the conversion hides under the 3 x BF16 WMMAs of a big wave tile, and a small wave tile exposes
+// more per WMMA.
+TEST_CASE("GEMM: gfx1250 XF32 conversion is a VALU cost hidden by the WMMAs", "[gemm][gfx1250][cvt]") {
+  const auto hw = gfx1250_hardware();
+  auto problem  = make_problem(4096, 4096, 4096);
+  set_problem_dtypes(problem, origami::data_type_t::XFloat32);
+
+  auto with_waves = [](int wave_group_m, int wave_group_n, size_t mt) {
+    auto c                   = make_config(mt, mt, 32, 16, 16, 32);
+    c.tensile().wave_group_m = wave_group_m;
+    c.tensile().wave_group_n = wave_group_n;
+    return c;
+  };
+  // 16x16 per wave: one WMMA of K = 32 cannot hide the 4 groups of conversions.
+  const auto small_cfg = with_waves(8, 8, 128);
+  const double small   = origami::gemm::compute_cvt_overhead(problem, hw, small_cfg);
+  // 64x64 per wave: 16 WMMAs.
+  const auto large_cfg = with_waves(2, 2, 128);
+  const double large   = origami::gemm::compute_cvt_overhead(problem, hw, large_cfg);
+
+  REQUIRE(small > 0.0);
+  REQUIRE(large >= 0.0);
+  // Per WMMA of the wave tile (1 and 16).
+  REQUIRE(small / 1.0 > large / 16.0);
+
+  // The hiding is the only mechanism: with no WMMA time to hide under the whole conversion is exposed, so
+  // the exposed cost never exceeds the conversion's VALU time.
+  const double lanes = static_cast<double>(hw.wavefront_size());
+  const double valu  = static_cast<double>(hw.wavefront_size() / hw.simd_lanes());
+  const double max_small =
+      origami::heuristic_defaults_t::GFX1250_FIT_CVT_SCALE * (16.0 + 16.0) * 32.0 / lanes / 8.0 *
+      (origami::heuristic_defaults_t::GFX1250_XF32_CVT_VALU_PER_8 + origami::heuristic_defaults_t::GFX1250_XF32_SWAP_PER_8) * valu;
+  REQUIRE(small <= max_small + 1e-9);
+
+  // Only the VALU that TensileLite schedules between WMMAs (about VALU_PER_WMMA_INSPAN per WMMA) can hide: even a
+  // wave tile whose WMMAs would cover all of the conversion keeps the rest exposed.  64x64 per wave, K = 32: 16
+  // groups of 8 values per lane at 42 VALU instructions each, and 16 MI tiles of 3 WMMAs.
+  const double large_cvt = origami::heuristic_defaults_t::GFX1250_FIT_CVT_SCALE * 16.0 *
+                           (origami::heuristic_defaults_t::GFX1250_XF32_CVT_VALU_PER_8 +
+                            origami::heuristic_defaults_t::GFX1250_XF32_SWAP_PER_8) * valu;
+  const double large_inspan =
+      origami::heuristic_defaults_t::GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN * 3.0 * 16.0 * valu;
+  REQUIRE(large == Approx(large_cvt - large_inspan));
+  REQUIRE(large <= large_cvt + 1e-9);
+}
 
 TEST_CASE("GEMM: gfx1250 hardware describes per-AID L2 domains", "[gemm][gfx1250]") {
   const auto gfx1250 = make_hardware(1250);
