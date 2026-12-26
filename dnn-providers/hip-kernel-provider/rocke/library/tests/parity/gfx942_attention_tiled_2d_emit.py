@@ -1165,6 +1165,104 @@ _CONFIGS[50] = dict(
 )
 
 
+# idx61-65: the selector's gfx942 window-ring and sink-prefill defaults, dumped
+# from _tiled_spec_from_problem.
+# window ring: GQA sliding window without sinks, depth-2 sliced-K ring at wpe4
+_CONFIGS[61] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=128,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+)
+# sink prefill on the ring, no window: scalar state, hoist, mask once and limit
+_CONFIGS[62] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=128,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=4,
+    num_warps=4,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+)
+# sink prefill on the ring with a sliding window: no mask limit
+_CONFIGS[63] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=128,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=True,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+)
+# small sink prefill on the two-warp body
+_CONFIGS[64] = dict(
+    head_size=64,
+    block_size=64,
+    num_query_heads=64,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=2,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+)
+# bf16 window ring: cfg61 with the scalar softmax state
+_CONFIGS[65] = dict(_CONFIGS[61], dtype="bf16", use_transposed_scalar_state=True)
+
+
 def _kernel(idx: int):
     if idx not in _CONFIGS:
         raise SystemExit(f"unknown config index {idx}")

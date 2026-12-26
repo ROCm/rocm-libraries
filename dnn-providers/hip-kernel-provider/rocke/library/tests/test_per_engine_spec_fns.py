@@ -218,8 +218,11 @@ def _reference_gfx942_generic(problem):
 
     The gfx942 residual: the shared fallthrough with the gfx950-only schedule
     fields omitted (the gfx942 spec class does not declare them). The combo /
-    transposed helpers hard-gate to gfx950, so on gfx942 they are off.
+    transposed helpers hard-gate to gfx950, so on gfx942 they are off. The
+    sliding-window ring and sink-prefill cohorts fold in as tail overrides.
     """
+    from dataclasses import replace
+
     UnifiedAttention2DTiledSpec, _, _ = _tiled_2d_impl("gfx942")
     combo = _enable_combo_2d(problem, "gfx942")
     combo_no_sw = combo and problem.sliding_window == 0
@@ -228,7 +231,7 @@ def _reference_gfx942_generic(problem):
     skip_legacy_qreg = combo or subflags
     _bias_active = problem.softcap > 0 or problem.use_alibi or problem.use_qq_bias
     mask_opts = (combo_no_sw and not _bias_active) or subflags
-    return UnifiedAttention2DTiledSpec(
+    spec = UnifiedAttention2DTiledSpec(
         head_size=problem.head_size,
         block_size=problem.block_size,
         num_query_heads=problem.num_query_heads,
@@ -267,6 +270,11 @@ def _reference_gfx942_generic(problem):
         use_fp8_mfma_qk=_enable_fp8_mfma_qk(problem, "gfx942"),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
     )
+    if _kau._gfx942_window_ring_prefill(problem, "gfx942"):
+        spec = replace(spec, **_kau._gfx942_window_ring_spec_overrides(problem))
+    if _kau._gfx942_sink_prefill(problem, "gfx942"):
+        spec = replace(spec, **_kau._gfx942_sink_prefill_spec_overrides(problem))
+    return spec
 
 
 # --------------------------------------------------------------------------
@@ -340,6 +348,10 @@ def _reference_gfx950_generic(problem):
     )
     if _kau._d256_gfx950_fast(problem, "gfx950"):
         spec = replace(spec, **_kau._d256_gfx950_spec_overrides())
+    if _kau._gfx950_multibatch_sink_prefill(problem, "gfx950"):
+        spec = replace(spec, **_kau._gfx950_multibatch_sink_spec_overrides())
+    if _kau._gfx950_d128_window_prefill(problem, "gfx950"):
+        spec = replace(spec, **_kau._gfx950_d128_window_spec_overrides())
     return spec
 
 
@@ -444,6 +456,17 @@ _COHORTS = [
                 max_seqlen_q=256,
                 total_q=256,
                 dtype="bf16",
+            ),
+            # GQA sliding window without sinks: the sliced-K ring tail.
+            lambda: _problem(num_query_heads=32, num_kv_heads=8, sliding_window=128),
+            # Sink prefill: the sliced-K ring and the two-warp body.
+            lambda: _problem(num_query_heads=32, num_kv_heads=8, use_sinks=True),
+            lambda: _problem(
+                num_query_heads=32,
+                num_kv_heads=8,
+                max_seqlen_q=256,
+                total_q=256,
+                use_sinks=True,
             ),
         ],
         reference=_reference_gfx942_generic,

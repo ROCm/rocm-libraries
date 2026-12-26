@@ -620,7 +620,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_qk_32x32 = true;
         break;
     case 50:
-        /* gpt-oss sink prefill: register_pv WITH sinks (full-causal cohort) */
+        /* register_pv WITH sinks, gpt-oss shaped (pinned; not the sink default) */
         s->head_size = 64;
         s->block_size = 16;
         s->num_query_heads = 64;

@@ -304,7 +304,8 @@ recurrence (§3), bottom-right causal mask (§4), and paged-KV layout (§5), gat
 the fp32 reference (§10) on real gfx942.
 
 > The same `build_gfx942_4warp_gqa` builder also serves the **D128
-> sliding-window** cohort (`_d128_gfx942_swa_fast`) through its non-lean branch;
+> sliding-window** cohort (`_d128_gfx942_swa_fast`, minus the GQA windows up to
+> 512 that take the sliced-K ring of the tiled 2D body) through its non-lean branch;
 > that branch keeps the fuller D128 schedule (K **and** V staged, double-buffered
 > at `block_size ≤ 32`) and adds the windowed mask / windowed KV-skip. Only
 > `head_size == 256` takes the lean body above. Part of that D128 cohort also

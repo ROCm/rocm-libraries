@@ -1996,6 +1996,149 @@ _CONFIGS[123] = {
 }
 
 
+# idx124-127: the selector's gfx950 multi-batch sink and single-batch window
+# defaults, dumped from _tiled_spec_from_problem.
+# multi-batch sink prefill (4 x 512, D128 bf16)
+_CONFIGS[124] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=128,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=4,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_half_local_pv=True,
+    use_mfma32_skip_legacy_qreg=True,
+    use_transposed_mask_limit=True,
+    use_softmax_mfma_interleave=True,
+    softmax_interleave_mode=2,
+)
+# single-batch D128 window 4096 (S8192 fp16)
+_CONFIGS[125] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=4096,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    use_kq_lds_pad=True,
+    kq_lds_pad_halves=16,
+    use_transposed_half_local_pv=True,
+    use_k_single_buffer=True,
+    use_q_direct_reg=True,
+    use_softmax_mfma_interleave=True,
+)
+# single-batch D128 window 128 with sinks (S512 bf16)
+_CONFIGS[126] = dict(
+    head_size=128,
+    block_size=64,
+    num_query_heads=128,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    use_kq_lds_pad=True,
+    kq_lds_pad_halves=16,
+    use_transposed_scalar_state=True,
+    use_transposed_half_local_pv=True,
+    use_k_single_buffer=True,
+    use_q_direct_reg=True,
+    use_softmax_mfma_interleave=True,
+)
+# single-batch D64 window 128 with sinks (S2048 bf16)
+_CONFIGS[127] = dict(
+    head_size=64,
+    block_size=64,
+    num_query_heads=64,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_half_local_pv=True,
+    use_early_v_schedule=True,
+)
+
+
+# idx128-129: the selector's gfx950 single-batch small-work D64 defaults
+# (query rows x query heads <= 2^15), dumped from _tiled_spec_from_problem.
+# single-batch D64 small window 256 (S512 bf16)
+_CONFIGS[128] = dict(
+    head_size=64,
+    block_size=64,
+    num_query_heads=64,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=256,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=2,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=16,
+)
+# single-batch D64 small sink prefill (S512 bf16)
+_CONFIGS[129] = dict(
+    head_size=64,
+    block_size=64,
+    num_query_heads=64,
+    num_kv_heads=8,
+    dtype="bf16",
+    use_sinks=True,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=1,
+    waves_per_eu=4,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_mask_once=True,
+    use_transposed_half_local_pv=True,
+    use_mfma32_skip_legacy_qreg=True,
+    use_transposed_mask_limit=True,
+)
+
+
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:
     if idx not in _CONFIGS:
         raise SystemExit(f"unknown config index {idx}")

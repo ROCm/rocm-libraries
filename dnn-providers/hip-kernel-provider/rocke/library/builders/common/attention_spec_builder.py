@@ -265,7 +265,9 @@ def _spec_generic_2d_non_gfx950(problem: UnifiedAttentionProblem, arch: str):
     unchanged.
     """
     UnifiedAttention2DTiledSpec, _, _ = _tiled_2d_impl(arch)
-    return UnifiedAttention2DTiledSpec(**_base_2d_generic_fields(problem, arch))
+    _spec = UnifiedAttention2DTiledSpec(**_base_2d_generic_fields(problem, arch))
+    cohort = _kau._gfx942_cohort_spec_overrides(problem, arch)
+    return replace(_spec, **cohort) if cohort else _spec
 
 
 def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
@@ -311,6 +313,10 @@ def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
         # softmax<->MFMA-interleave codegen constellation on top of the gated
         # geometry above. Kept behind ``_kau.`` for test-steering (see docstring).
         _spec = replace(_spec, **_kau._d256_gfx950_spec_overrides())
+    if _kau._gfx950_multibatch_sink_prefill(problem, arch):
+        _spec = replace(_spec, **_kau._gfx950_multibatch_sink_spec_overrides())
+    if _kau._gfx950_d128_window_prefill(problem, arch):
+        _spec = replace(_spec, **_kau._gfx950_d128_window_spec_overrides())
     return _spec
 
 

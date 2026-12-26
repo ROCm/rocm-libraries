@@ -305,7 +305,7 @@ class TestD128BodyBoundsReads(unittest.TestCase):
                 num_query_heads=hq,
                 num_kv_heads=hkv,
                 block_size=bs,
-                sliding_window=512,
+                sliding_window=600,
             )
             with _PinArch("gfx942"):
                 spec = au._tiled_spec_from_problem(problem, "gfx942")
@@ -317,7 +317,7 @@ class TestD128BodyBoundsReads(unittest.TestCase):
         # power-of-two shift, BN // BS pages per tile) if admission is ever widened.
         with _PinArch("gfx942"):
             spec = au._tiled_spec_from_problem(
-                _d256_problem(head_size=128, block_size=16, sliding_window=512),
+                _d256_problem(head_size=128, block_size=16, sliding_window=600),
                 "gfx942",
             )
             for bs, message in (

@@ -217,6 +217,17 @@ bool rocke_unified_attn_enable_i64_kv_addr(const rocke_unified_attention_problem
  * builder (D256 bf16 causal, or D128 sliding window). */
 bool rocke_unified_attn_gfx942_4warp_fast(const rocke_unified_attention_problem_t* p,
                                           const char* arch);
+
+/* Python: _gfx942_cohort_spec_overrides(problem, arch). True when the problem
+ * falls in the gfx942 window-ring or sink-prefill cohort, which pin the
+ * transposed-x8 path; the out-params then carry the cohort's conflict-free V
+ * store, sliced-K ring, ring depth and K slice width. */
+bool rocke_unified_attn_gfx942_cohort_x8(const rocke_unified_attention_problem_t* p,
+                                         const char* arch,
+                                         bool* use_cfvst,
+                                         bool* use_ring,
+                                         int* ring_depth,
+                                         int* k_slice_hd);
 /* Python: _enable_gfx942_fp16_flash(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_fp16_flash(const rocke_unified_attention_problem_t* p,
                                                  const char* arch);
