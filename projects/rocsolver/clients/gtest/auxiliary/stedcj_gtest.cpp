@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -35,7 +35,8 @@ using namespace std;
 
 typedef vector<int> stedcj_tuple;
 
-// each size_range vector is a {N, ldc}
+// each size_range vector is a {N, ldc, singular}
+// if singular = s, then the elements of the used matrix are scaled by 2^{-10*s}
 
 // case when N == 0 will also execute the bad arguments test
 // (null handle, null pointers and invalid values)
@@ -43,18 +44,22 @@ typedef vector<int> stedcj_tuple;
 // for checkin_lapack tests
 const vector<vector<int>> matrix_size_range = {
     // quick return
-    {0, 1},
+    {0, 1, 0},
     // invalid
-    {-1, 1},
+    {-1, 1, 0},
     // invalid for case evect != N
-    {2, 1},
+    {2, 1, 0},
     // normal (valid) samples
-    {12, 12},
-    {20, 30},
-    {35, 40}};
+    {12, 12, 0},
+    {20, 30, 0},
+    {35, 40, 0},
+    // poorly scaled matrices
+    {35, 40, 2},
+    {40, 40, 3}};
 
 // for daily_lapack tests
-const vector<vector<int>> large_matrix_size_range = {{192, 192}, {250, 250}, {256, 270}, {300, 300}};
+const vector<vector<int>> large_matrix_size_range
+    = {{192, 192, 0}, {250, 250, 0}, {256, 270, 0}, {300, 300, 0}, {192, 192, 2}, {300, 300, 3}};
 
 Arguments stedcj_setup_arguments(stedcj_tuple tup)
 {
@@ -62,6 +67,7 @@ Arguments stedcj_setup_arguments(stedcj_tuple tup)
 
     arg.set<rocblas_int>("n", tup[0]);
     arg.set<rocblas_int>("ldc", tup[1]);
+    arg.singular = tup[2];
 
     // case evect = N is not implemented for now.
     // it could be added if stedcj goes to public API

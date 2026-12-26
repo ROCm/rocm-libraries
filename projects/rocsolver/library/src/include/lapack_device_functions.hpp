@@ -2961,6 +2961,14 @@ __device__ rocblas_int seq_solve_ext(const rocblas_int dd,
     rocblas_int k = dd - 1;
     rocblas_int km1 = dd - 2;
 
+    // if there is only one pole, there is no D[km1]; the solution is explicit (see LAPACK's xLAED4)
+    if(dd == 1)
+    {
+        *ev = D[0] + p * z[0] * z[0];
+        D[0] = 1;
+        return 0;
+    }
+
     // initialize
     dk = D[k];
     dkm1 = D[km1];

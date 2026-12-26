@@ -107,7 +107,8 @@ void stedcj_initData(const rocblas_handle handle,
                      Sh& hD,
                      Sh& hE,
                      Th& hC,
-                     Uh& hInfo)
+                     Uh& hInfo,
+                     const rocblas_int singular)
 {
     if(CPU)
     {
@@ -214,6 +215,17 @@ void stedcj_initData(const rocblas_handle handle,
                 hD[0][n - 1] = 1;
         }
 
+        // to test poorly scaled matrices, divide all elements by 2^{10*singular}
+        if(singular)
+        {
+            S scl = std::ldexp(S(1), -10 * singular);
+            for(rocblas_int i = 0; i < n; ++i)
+            {
+                hD[0][i] *= scl;
+                hE[0][i] *= scl;
+            }
+        }
+
         // initialize C to the identity matrix
         if(evect == rocblas_evect_original)
         {
@@ -259,7 +271,8 @@ void stedcj_getError(const rocblas_handle handle,
                      Uh& hInfo,
                      Uh& hInfoRes,
                      double* max_err,
-                     double* max_errv)
+                     double* max_errv,
+                     const rocblas_int singular)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
     using S = decltype(std::real(T{}));
@@ -273,7 +286,8 @@ void stedcj_getError(const rocblas_handle handle,
     std::vector<rocblas_int> iwork(liwork);
 
     // input data initialization
-    stedcj_initData<true, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo);
+    stedcj_initData<true, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo,
+                                   singular);
 
     // execute computations
     // GPU lapack
@@ -368,7 +382,8 @@ void stedcj_getPerfData(const rocblas_handle handle,
                         const rocblas_int hot_calls,
                         const int profile,
                         const bool profile_kernels,
-                        const bool perf)
+                        const bool perf,
+                        const rocblas_int singular)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
     using S = decltype(std::real(T{}));
@@ -387,12 +402,14 @@ void stedcj_getPerfData(const rocblas_handle handle,
         *cpu_time_used = nan("");
     }
 
-    stedcj_initData<true, false, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo);
+    stedcj_initData<true, false, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo,
+                                    singular);
 
     // cold calls
     for(int iter = 0; iter < 2; iter++)
     {
-        stedcj_initData<false, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo);
+        stedcj_initData<false, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo,
+                                        singular);
 
         CHECK_ROCBLAS_ERROR(
             rocsolver_stedcj(handle, evect, n, dD.data(), dE.data(), dC.data(), ldc, dInfo.data()));
@@ -415,7 +432,8 @@ void stedcj_getPerfData(const rocblas_handle handle,
 
     for(rocblas_int iter = 0; iter < hot_calls; iter++)
     {
-        stedcj_initData<false, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo);
+        stedcj_initData<false, true, T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo,
+                                        singular);
 
         timer.start(stream);
         rocsolver_stedcj(handle, evect, n, dD.data(), dE.data(), dC.data(), ldc, dInfo.data());
@@ -515,13 +533,13 @@ void testing_stedcj(Arguments& argus)
     // check computations
     if(argus.unit_check || argus.norm_check)
         stedcj_getError<T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hDRes, hE, hERes, hC,
-                           hCRes, hInfo, hInfoRes, &max_err, &max_errv);
+                           hCRes, hInfo, hInfoRes, &max_err, &max_errv, argus.singular);
 
     // collect performance data
     if(argus.timing && hot_calls > 0)
         stedcj_getPerfData<T>(handle, evect, n, dD, dE, dC, ldc, dInfo, hD, hE, hC, hInfo,
                               &gpu_time_used, &cpu_time_used, hot_calls, argus.profile,
-                              argus.profile_kernels, argus.perf);
+                              argus.profile_kernels, argus.perf, argus.singular);
 
     // validate results for rocsolver-test
     // using n * machine_precision as tolerance
