@@ -222,8 +222,7 @@ rocblas_status rocsolver_larfb_template(rocblas_handle handle,
     bool forward = (direct == rocblas_forward_direction);
     bool leftside = (side == rocblas_side_left);
     rocblas_operation transt
-        = (leftside && trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose
-                                                            : trans);
+        = (trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose : trans);
     rocblas_operation transp;
     rocblas_fill uploV, uploT;
     rocblas_int order, ldw;
@@ -402,8 +401,7 @@ void rocsolver_larfb_inverse_getMemorySize(const rocblas_side side,
 
     bool leftside = (side == rocblas_side_left);
     rocblas_operation transt
-        = (leftside && trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose
-                                                            : trans);
+        = (trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose : trans);
 
     rocblas_int order, ldw;
     if(leftside)
@@ -493,8 +491,7 @@ rocblas_status rocsolver_larfb_inverse_template(rocblas_handle handle,
     bool forward = (direct == rocblas_forward_direction);
     bool leftside = (side == rocblas_side_left);
     rocblas_operation transt
-        = (leftside && trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose
-                                                            : trans);
+        = (trans == rocblas_operation_transpose ? rocblas_operation_conjugate_transpose : trans);
     rocblas_operation transp;
     rocblas_fill uploV, uploT;
     rocblas_int order, ldw;
