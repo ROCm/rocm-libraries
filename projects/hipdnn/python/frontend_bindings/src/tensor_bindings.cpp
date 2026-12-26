@@ -153,8 +153,12 @@ void tensorBindings(nb::module_& m)
             [](const std::vector<int64_t>& dims, DataType dataType) {
                 auto tensor = std::make_shared<TensorAttributes>();
                 tensor->set_dim(dims).set_data_type(dataType);
-                tensor->set_stride(hipdnn_data_sdk::utilities::generateStrides(
-                    dims, hipdnn_data_sdk::utilities::TensorLayout::NCHW.strideOrder));
+                const auto& strideOrder
+                    = hipdnn_data_sdk::utilities::TensorLayout::NCHW.strideOrder;
+                tensor->set_stride(
+                    dims.size() > strideOrder.size()
+                        ? hipdnn_data_sdk::utilities::generateStrides(dims)
+                        : hipdnn_data_sdk::utilities::generateStrides(dims, strideOrder));
                 return tensor;
             },
             nb::arg("dims"),
