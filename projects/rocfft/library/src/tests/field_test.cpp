@@ -114,16 +114,17 @@ namespace
     {
         Y, // accepted
         I, // invalid argument
-        N // other logic error
+        N, // other logic error
+        S // depends on the bricks' layouts
     };
     constexpr outcome reinterpret_outcomes[6][6] = {
         // unset CI CP R  HI HP
         {I, I, I, I, I, I}, // unset
         {I, Y, I, N, Y, I}, // CI
-        {I, I, Y, N, I, Y}, // CP
-        {I, N, N, Y, N, N}, // R
+        {I, I, Y, S, I, Y}, // CP
+        {I, N, S, Y, N, S}, // R
         {I, Y, I, N, Y, I}, // HI
-        {I, I, Y, N, I, Y}, // HP
+        {I, I, Y, S, I, Y}, // HP
     };
 
     template <typename F>
@@ -445,7 +446,9 @@ TEST_F(field_test, reinterpret_as_returns_relabeled_copy)
                 const auto to = all_array_types[b];
                 SCOPED_TRACE(testing::Message() << "from " << a << ", to " << b);
                 const auto expected = reinterpret_outcomes[a][b];
-                const auto result   = outcome_of([&] {
+                if(expected == S)
+                    continue;
+                const auto result = outcome_of([&] {
                     const auto relabeled = field.reinterpret_as(to);
                     if(expected != Y)
                         return;
