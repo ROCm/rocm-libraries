@@ -139,6 +139,33 @@ TEST(auxiliary_pre_checkin, HandleCreateComputeReady)
     ASSERT_EQ(rocsparse_destroy_handle(handle), rocsparse_status_success);
 }
 
+// An earlier HIP call that failed, and whose error the application did not
+// clear with hipGetLastError(), must not make handle creation fail.
+TEST(auxiliary_pre_checkin, HandleCreateAfterUnrelatedHipError)
+{
+    int value = 0;
+    ASSERT_NE(hipDeviceGetAttribute(&value, static_cast<hipDeviceAttribute_t>(10003), 0),
+              hipSuccess);
+
+    rocsparse_handle handle;
+    ASSERT_EQ(rocsparse_create_handle(&handle), rocsparse_status_success);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_EQ(rocsparse_destroy_handle(handle), rocsparse_status_success);
+
+    ASSERT_NE(hipDeviceGetAttribute(&value, static_cast<hipDeviceAttribute_t>(10003), 0),
+              hipSuccess);
+
+    hipStream_t stream;
+    ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
+    ASSERT_EQ(rocsparse_handle_create(&handle, stream, nullptr), rocsparse_status_success);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_EQ(rocsparse_handle_destroy(handle, nullptr), rocsparse_status_success);
+    ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
+
+    // Leave no pending error for the next tests.
+    (void)hipGetLastError();
+}
+
 TEST(auxiliary_pre_checkin, HandleCreateNullptr)
 {
     ASSERT_EQ(rocsparse_create_handle(nullptr), rocsparse_status_invalid_pointer);
