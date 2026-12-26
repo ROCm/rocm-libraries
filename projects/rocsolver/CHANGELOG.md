@@ -7,9 +7,15 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Added
 ### Changed
+
+* GESVDJ, GESDD and the GESVDJ entry point that hipSOLVER calls now scale A in place by a power of two. GESDD always does; GESVDJ does when the squared norm of A^H * A could overflow or its entries fall below the Jacobi rotation floor; in single precision, when the largest entry is below about 1e-4 or above about 1.5e9 / sqrt(m * n). A was already documented as destroyed on exit, but the matrices of a batched or strided-batched call must now not overlap. The workspace they request grows by one scale factor per matrix, plus partial maxima for large matrices.
+
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* GESVDJ, GESDD and the GESVDJ entry point that hipSOLVER calls returned wrong singular values, or `info = 1`, for matrices whose entries were too large or too small for the eigensolver they run on A^H * A. GESDD also lost accuracy, with errors of up to several percent of the largest singular value, when min(m, n) > 16 and the entries were small (for example 1e-3 in single precision or 1e-12 in double precision). Scaling A (see Changed) fixes both. They also returned the singular values out of order when two of them were below about sqrt(eps) times the largest one; they now sort them in descending order, with the singular vectors.
+
 ### Known issues
 ### Upcoming changes
 
