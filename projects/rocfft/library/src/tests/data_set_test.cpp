@@ -25,6 +25,7 @@
 #include "enum_printer.h"
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
 #include <map>
@@ -1496,4 +1497,471 @@ TEST_F(data_set_test, offsets_in_str)
         = with_type(base, rocfft_array_type_complex_interleaved, rocfft_precision_single, {3, 0});
     EXPECT_NE(interleaved.str().find("offsets 3"), std::string::npos) << interleaved.str();
     EXPECT_EQ(interleaved.str().find("offsets 3 0"), std::string::npos) << interleaved.str();
+}
+
+TEST_F(data_set_test, max_offset_and_stride_contiguous)
+{
+    // 1D, 2D, 3D: last element of a packed layout
+    const auto l1 = with_type(data_set_test_access::default_full_range({16}, 1),
+                              rocfft_array_type_complex_interleaved,
+                              rocfft_precision_single);
+    const auto l2 = with_type(data_set_test_access::default_full_range({4, 8}, 3),
+                              rocfft_array_type_complex_interleaved,
+                              rocfft_precision_single);
+    const auto l3 = with_type(data_set_test_access::default_full_range({2, 3, 4}, 5),
+                              rocfft_array_type_complex_interleaved,
+                              rocfft_precision_single);
+    EXPECT_EQ(l1.max_offset(), 15u);
+    EXPECT_EQ(l1.max_stride(), 16u); // distance of the unit batch axis
+    EXPECT_EQ(l2.max_offset(), 95u);
+    EXPECT_EQ(l2.max_stride(), 32u);
+    EXPECT_EQ(l3.max_offset(), 119u);
+    EXPECT_EQ(l3.max_stride(), 24u);
+
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        const auto type    = random_set_array_type();
+        const auto offsets = random_offsets(type);
+        const auto packed
+            = with_type(data_set_test_access::default_full_range(random_vec(uniform(1, 4), 1, 16),
+                                                                 random_vec(uniform(1, 3), 1, 5)),
+                        type,
+                        random_precision(),
+                        offsets);
+        SCOPED_TRACE(packed.str());
+        const auto max_plane_offset
+            = array_type_is_planar(type) ? std::max(offsets[0], offsets[1]) : offsets[0];
+        EXPECT_EQ(packed.max_offset(), max_plane_offset + packed.logical_count() - 1);
+    }
+}
+
+TEST_F(data_set_test, max_offset_and_stride_padded_and_unordered)
+{
+    // real in-place padding: rows of 4 reals occupy 6 slots
+    const auto padded = with_type(data_set_test_access::default_full_range({4, 8}, 3, true),
+                                  rocfft_array_type_real,
+                                  rocfft_precision_single);
+    EXPECT_EQ(padded.max_offset(), 3u + 7u * 6u + 2u * 48u);
+    EXPECT_EQ(padded.max_stride(), 48u);
+
+    // largest stride on the first length axis, batch axis interleaved in between
+    const auto unordered = with_type(data_set_t::full_range({4, 8}, {24, 1}, 3, 8),
+                                     rocfft_array_type_complex_interleaved,
+                                     rocfft_precision_single);
+    EXPECT_EQ(unordered.max_stride(), 24u);
+    EXPECT_EQ(unordered.max_offset(), 3u * 24u + 7u + 2u * 8u);
+    EXPECT_EQ(unordered.max_offset(), unordered.logical_count() - 1);
+
+    // two batch axes, the length axis being the slowest
+    const auto multi_batch = with_type(data_set_t({0, 0, 0}, {4, 8, 3}, {24, 1, 8}, 2),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
+    EXPECT_EQ(multi_batch.max_stride(), 24u);
+    EXPECT_EQ(multi_batch.max_offset(), 95u);
+}
+
+// lower bounds are logical coordinates: the first element sits at the offset
+TEST_F(data_set_test, max_offset_ignores_lower_bounds)
+{
+    const auto sub        = with_type(data_set_t({1, 2, 1}, {4, 8, 3}, {1, 4, 32}),
+                               rocfft_array_type_complex_interleaved,
+                               rocfft_precision_single);
+    const auto zero_based = with_type(data_set_t({0, 0, 0}, {3, 6, 2}, {1, 4, 32}),
+                                      rocfft_array_type_complex_interleaved,
+                                      rocfft_precision_single);
+    EXPECT_EQ(sub.max_offset(), 2u * 1u + 5u * 4u + 1u * 32u);
+    EXPECT_EQ(sub.max_offset(), zero_based.max_offset());
+    EXPECT_EQ(sub.max_stride(), 32u);
+
+    // multiple batch axes with non-zero lower bounds
+    const auto multi_batch = with_type(data_set_t({2, 1, 3}, {4, 8, 5}, {1, 4, 32}, 2),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
+    EXPECT_EQ(multi_batch.max_offset(), 1u + 6u * 4u + 1u * 32u);
+}
+
+// a sub-dimensional embedded layout keeps all axes (as batch axes), so it
+// reaches the same elements and carries the same strides
+TEST_F(data_set_test, max_offset_and_stride_embedded)
+{
+    const auto   layout   = with_type(data_set_t({1, 0, 2, 0}, {4, 8, 6, 3}, {200, 1, 16, 1000}),
+                                  rocfft_array_type_complex_interleaved,
+                                  rocfft_precision_double,
+                                  {7, 0});
+    const size_t expected = 7u + 2u * 200u + 7u * 1u + 3u * 16u + 2u * 1000u;
+    EXPECT_EQ(layout.max_offset(), expected);
+    EXPECT_EQ(layout.max_stride(), 1000u);
+    for(const auto& len_indices :
+        {std::set<size_t>{0}, std::set<size_t>{1, 2}, std::set<size_t>{0, 1, 2}})
+    {
+        const auto sub = layout.get_data_set_for_len_axes(len_indices);
+        SCOPED_TRACE(sub.str());
+        EXPECT_EQ(sub.max_offset(), expected);
+        EXPECT_EQ(sub.max_stride(), 1000u);
+        const auto embedding = sub.get_embedding_data_set();
+        EXPECT_EQ(embedding.max_offset(), expected);
+        EXPECT_EQ(embedding.max_stride(), 1000u);
+    }
+}
+
+TEST_F(data_set_test, max_offset_over_parts)
+{
+    const auto base = data_set_test_access::default_full_range({8, 4}, 2);
+    const auto span = base.inbuffer_span();
+    EXPECT_THROW(base.max_offset(), std::logic_error);
+    for(size_t idx = 1; idx < std::size(all_array_types); idx++)
+    {
+        const auto type   = all_array_types[idx];
+        const auto layout = with_type(
+            base, type, rocfft_precision_single, {3, array_type_is_planar(type) ? 5u : 0u});
+        SCOPED_TRACE(layout.str());
+        EXPECT_EQ(layout.max_offset(), (array_type_is_planar(type) ? 5u : 3u) + span - 1);
+        EXPECT_EQ(layout.max_stride(), base.max_stride());
+    }
+    // the larger offset wins whichever part holds it
+    const auto first_larger
+        = with_type(base, rocfft_array_type_complex_planar, rocfft_precision_single, {9, 2});
+    EXPECT_EQ(first_larger.max_offset(), 9u + span - 1);
+    for(auto part : {data_part::REAL, data_part::IMAGINARY})
+        EXPECT_LE(first_larger.buffer_element_count(part) - 1, first_larger.max_offset());
+}
+
+TEST_F(data_set_test, max_offset_rejects_empty_range)
+{
+    const auto empty_len = with_type(data_set_t({0, 0}, {0, 4}, {1, 4}),
+                                     rocfft_array_type_complex_interleaved,
+                                     rocfft_precision_single);
+    EXPECT_TRUE(empty_len.is_empty());
+    EXPECT_THROW(empty_len.max_offset(), std::logic_error);
+    EXPECT_EQ(empty_len.max_stride(), 4u);
+
+    const auto empty_batch = with_type(data_set_t({0, 0, 0}, {4, 8, 0}, {1, 4, 32}, 2),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
+    EXPECT_THROW(empty_batch.max_offset(), std::logic_error);
+    EXPECT_EQ(empty_batch.max_stride(), 32u);
+}
+
+// values beyond 32 bits are exact, so they can feed 32-bit index limit checks
+TEST_F(data_set_test, max_offset_and_stride_beyond_32_bits)
+{
+    const size_t u32_max = std::numeric_limits<uint32_t>::max();
+    const size_t big     = u32_max + 1;
+
+    const auto two_batches = with_type(data_set_t::full_range({2}, {1}, 2, big),
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_precision_single);
+    EXPECT_EQ(two_batches.max_stride(), big);
+    EXPECT_EQ(two_batches.max_offset(), big + 1);
+    EXPECT_GT(two_batches.max_offset(), u32_max);
+
+    // an unused distance (unit batch) exceeds the limit without moving max_offset
+    const auto one_batch = with_type(data_set_t::full_range({2}, {1}, 1, big),
+                                     rocfft_array_type_complex_interleaved,
+                                     rocfft_precision_single);
+    EXPECT_GT(one_batch.max_stride(), u32_max);
+    EXPECT_EQ(one_batch.max_offset(), 1u);
+
+    // an offset alone may push the last element beyond the limit
+    const auto shifted = with_type(data_set_test_access::default_full_range({8}, 1),
+                                   rocfft_array_type_complex_planar,
+                                   rocfft_precision_single,
+                                   {0, u32_max});
+    EXPECT_EQ(shifted.max_offset(), u32_max + 7);
+    EXPECT_LE(shifted.max_stride(), u32_max);
+
+    // a layout reaching just below the limit stays below it
+    const auto at_limit = with_type(data_set_t::full_range({2}, {u32_max - 1}, 1, 1),
+                                    rocfft_array_type_complex_interleaved,
+                                    rocfft_precision_single);
+    EXPECT_EQ(at_limit.max_offset(), u32_max - 1);
+    EXPECT_EQ(at_limit.max_stride(), u32_max - 1);
+}
+
+namespace
+{
+    std::vector<data_set_t> compress(const std::vector<data_set_t>& ds)
+    {
+        return data_set_t::compress_batch_axes_consistently_in(ds);
+    }
+
+    std::vector<data_set_t> compress_lengths(const std::vector<data_set_t>& ds)
+    {
+        return data_set_t::compress_length_axes_consistently_in(ds);
+    }
+
+    void expect_same(const std::vector<data_set_t>& actual, const std::vector<data_set_t>& expected)
+    {
+        ASSERT_EQ(actual.size(), expected.size());
+        for(size_t n = 0; n < actual.size(); n++)
+            EXPECT_TRUE(actual[n] == expected[n])
+                << "data set " << n << ": " << actual[n].str() << " vs " << expected[n].str();
+    }
+
+    // For every batch coordinate (relative to the lower bounds, shared by all
+    // data sets), the in-buffer location of its first element in each data set;
+    // sorted. Equal before and after compression iff every logical element keeps
+    // its location consistently across data sets (length axes being unchanged).
+    std::vector<std::vector<size_t>> batch_locations(const std::vector<data_set_t>& ds)
+    {
+        std::vector<std::vector<size_t>> ret;
+        const auto                       spans = ds.front().batches();
+        std::vector<size_t>              r(spans.size(), 0);
+        for(bool done = false; !done;)
+        {
+            std::vector<size_t> loc;
+            for(const auto& d : ds)
+            {
+                const auto lower = d.lower();
+                const auto dist  = d.distances();
+                size_t     off   = 0;
+                for(size_t k = 0; k < r.size(); k++)
+                    off += (lower[d.get_len_rank() + k] + r[k]) * dist[k];
+                loc.push_back(off);
+            }
+            ret.push_back(loc);
+            size_t k = 0;
+            for(; k < r.size() && ++r[k] == spans[k]; k++)
+                r[k] = 0;
+            done = k == r.size();
+        }
+        std::sort(ret.begin(), ret.end());
+        return ret;
+    }
+}
+
+// Legacy leaf axis collapse cases, with the node's high lengths and batch
+// as batch axes, inStride/iDist (resp. outStride/oDist) as input (resp. output) strides.
+TEST_F(data_set_test, compress_batch_axes_mirrors_collapse_contiguous_dims)
+{
+    // contiguous in both input and output (output padded): collapses fully
+    const data_set_t in({0, 0, 0, 0}, {64, 8, 4, 3}, {1, 64, 512, 2048}, 3);
+    const data_set_t out({0, 0, 0, 0}, {64, 8, 4, 3}, {1, 66, 528, 2112}, 3);
+    expect_same(compress({in, out}),
+                {data_set_t({0, 0}, {64, 96}, {1, 64}), data_set_t({0, 0}, {64, 96}, {1, 66})});
+
+    // contiguous in input only: refused
+    const data_set_t in2({0, 0, 0}, {64, 8, 3}, {1, 64, 512}, 2);
+    const data_set_t out_gap({0, 0, 0}, {64, 8, 3}, {1, 64, 600}, 2);
+    expect_same(compress({in2, out_gap}), {in2, out_gap});
+
+    // contiguous in both but with opposite outer/inner roles (transposed batch): refused
+    const data_set_t out_transposed({0, 0, 0}, {64, 8, 3}, {1, 192, 64}, 2);
+    expect_same(compress({in2, out_transposed}), {in2, out_transposed});
+
+    // differing multipliers (input and output spans differ along a batch axis):
+    // not consistent data sets, rejected
+    const data_set_t out_other_multiplier({0, 0, 0}, {64, 4, 3}, {1, 64, 256}, 2);
+    EXPECT_THROW(compress({in2, out_other_multiplier}), std::invalid_argument);
+
+    // unit spans merge regardless of their stride, unless their lower bound is not 0
+    const data_set_t unit({0, 0, 0}, {64, 1, 5}, {1, 999, 64}, 2);
+    expect_same(compress({unit}), {data_set_t({0, 0}, {64, 5}, {1, 64})});
+    const data_set_t shifted_unit({0, 3, 0}, {64, 4, 5}, {1, 999, 64}, 2);
+    expect_same(compress({shifted_unit}), {shifted_unit});
+}
+
+TEST_F(data_set_test, compress_batch_axes_preserves_kernel_order)
+{
+    // Several directions are valid. Keep the stride in the lowest slot,
+    // even when it is not the smallest and the batch span is only one.
+    const data_set_t units({0, 0, 0, 0}, {64, 1, 1, 1}, {1, 123, 64, 1024}, 3);
+    const auto       merged = data_set_test_access::compress_kernel_batches({units, units});
+    ASSERT_EQ(merged.front().get_batch_rank(), 1u);
+    EXPECT_EQ(merged.front().distance(), 123u);
+
+    // Packed output spans can differ for a fused leaf. Both higher axes
+    // merge, but the final batch cannot use a different multiplier per side.
+    const data_set_t in({0, 0, 0, 0}, {64, 8, 4, 2}, {1, 64, 512, 2048}, 3);
+    const data_set_t out({0, 0, 0, 0}, {64, 3, 4, 2}, {1, 66, 198, 792}, 3);
+    expect_same(data_set_test_access::compress_kernel_batches({in, out}),
+                {data_set_t({0, 0, 0}, {64, 32, 2}, {1, 64, 2048}, 2),
+                 data_set_t({0, 0, 0}, {64, 12, 2}, {1, 66, 792}, 2)});
+}
+
+TEST_F(data_set_test, compress_batch_axes_nominal)
+{
+    // single data set, partial collapse: the padded outermost axis stays
+    const data_set_t padded({0, 0, 0, 0}, {64, 8, 4, 3}, {1, 64, 512, 4096}, 3);
+    expect_same(compress({padded}), {data_set_t({0, 0, 0}, {64, 32, 3}, {1, 64, 4096}, 2)});
+
+    // non-adjacent pair: merged at the higher-indexed position, the other one erased
+    const data_set_t apart({0, 0, 0, 0}, {64, 8, 5, 3}, {1, 64, 10000, 512}, 3);
+    expect_same(compress({apart}), {data_set_t({0, 0, 0}, {64, 5, 24}, {1, 10000, 64}, 2)});
+
+    // nothing merges: no-op
+    const data_set_t loose({0, 0, 0}, {64, 8, 3}, {1, 100, 1000}, 2);
+    expect_same(compress({loose}), {loose});
+    const auto one_batch = data_set_test_access::default_full_range({64}, 3);
+    expect_same(compress({one_batch}), {one_batch});
+
+    // length axes are never touched, even if contiguous with batch axes
+    const auto lens = data_set_test_access::default_full_range({4, 8}, 3);
+    expect_same(compress({lens}), {lens});
+
+    // three data sets: a third one that does not allow the merge blocks it...
+    const data_set_t a({0, 0, 0}, {16, 8, 3}, {1, 16, 128}, 2);
+    const data_set_t b({0, 0, 0}, {9, 8, 3}, {1, 9, 72}, 2);
+    const data_set_t c_gap({0, 0, 0}, {16, 8, 3}, {1, 16, 129}, 2);
+    expect_same(compress({a, b, c_gap}), {a, b, c_gap});
+    // ... and is compressed along with the others when it does
+    const data_set_t c({0, 0, 0}, {16, 8, 3}, {2, 32, 256}, 2);
+    expect_same(compress({a, b, c}),
+                {data_set_t({0, 0}, {16, 24}, {1, 16}),
+                 data_set_t({0, 0}, {9, 24}, {1, 9}),
+                 data_set_t({0, 0}, {16, 24}, {2, 32})});
+
+    EXPECT_TRUE(compress({}).empty());
+}
+
+TEST_F(data_set_test, compress_batch_axes_partial_ranges)
+{
+    // batch axes [2, 6) x [1, 3) of strides 10 and 40 (= 10 * 4): merged into
+    // [2 + 4 * 1, 6 + 8) of stride 10, first element still at 60
+    const data_set_t partial({0, 2, 1}, {5, 6, 3}, {1, 10, 40}, 2);
+    expect_same(compress({partial}), {data_set_t({0, 6}, {5, 14}, {1, 10})});
+    // sub-range of a wider axis (40 != 10 * span): not contiguous, refused
+    const data_set_t strided({0, 2, 1}, {5, 6, 3}, {1, 10, 50}, 2);
+    expect_same(compress({strided}), {strided});
+    // different lower bounds across data sets (same spans) are fine
+    const data_set_t other({0, 0, 0}, {5, 4, 2}, {1, 5, 20}, 2);
+    expect_same(compress({partial, other}),
+                {data_set_t({0, 6}, {5, 14}, {1, 10}), data_set_t({0, 0}, {5, 8}, {1, 5})});
+}
+
+TEST_F(data_set_test, compress_batch_axes_embedded)
+{
+    // sub has batch axes [8 (length axis 1 of L), 3, 5]: the first one is a length
+    // axis of the embedding data set, so it is kept even if contiguous with the 3
+    const auto L   = data_set_test_access::default_full_range({4, 8}, {3, 5});
+    const auto sub = L.get_data_set_for_len_axes({0});
+    const auto out = compress({sub});
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_TRUE(out[0] == data_set_t({0, 0, 0}, {4, 8, 15}, {1, 4, 32}, 2)) << out[0].str();
+    EXPECT_TRUE(out[0].get_embedding_data_set() == data_set_t({0, 0, 0}, {4, 8, 15}, {1, 4, 32}))
+        << out[0].get_embedding_data_set().str();
+    EXPECT_EQ(out[0].corresponding_axes_in_embedding(), std::vector<size_t>({0}));
+    // the same axes without embedding collapse fully
+    expect_same(compress({data_set_t({0, 0, 0, 0}, {4, 8, 3, 5}, {1, 4, 32, 96}, 3)}),
+                {data_set_t({0, 0}, {4, 120}, {1, 4})});
+
+    // embedding axis after the erased one: its index in the map is shifted down
+    data_set_t shifted({0, 0, 0, 0}, {4, 3, 5, 7}, {1, 4, 12, 1000}, 3);
+    data_set_test_access::set_embedding(shifted, {0, 3});
+    const auto out2 = compress({shifted});
+    ASSERT_EQ(out2.size(), 1u);
+    EXPECT_TRUE(out2[0] == data_set_t({0, 0, 0}, {4, 15, 7}, {1, 4, 1000}, 2)) << out2[0].str();
+    EXPECT_TRUE(out2[0].get_embedding_data_set() == data_set_t({0, 0, 0}, {4, 7, 15}, {1, 1000, 4}))
+        << out2[0].get_embedding_data_set().str();
+    EXPECT_EQ(out2[0].corresponding_axes_in_embedding(), std::vector<size_t>({0}));
+}
+
+TEST_F(data_set_test, compress_batch_axes_rejects_bad_input)
+{
+    const data_set_t two_batch({0, 0, 0}, {4, 8, 3}, {1, 4, 32}, 2);
+    const data_set_t one_batch({0, 0, 0}, {4, 8, 3}, {1, 4, 32}, 1);
+    EXPECT_THROW(compress({two_batch, one_batch}), std::invalid_argument);
+    const data_set_t other_span({0, 0, 0}, {4, 8, 2}, {1, 4, 32}, 2);
+    EXPECT_THROW(compress({two_batch, other_span}), std::invalid_argument);
+    EXPECT_THROW(compress({two_batch, two_batch, other_span}), std::invalid_argument);
+}
+
+TEST_F(data_set_test, compress_length_axes)
+{
+    // contiguous lengths in input and output: merged; contiguous batch axes are left alone
+    const data_set_t in({0, 0, 0, 0}, {4, 8, 3, 5}, {1, 4, 32, 96}, 2);
+    const data_set_t out({0, 0, 0, 0}, {4, 8, 3, 5}, {1, 4, 40, 120}, 2);
+    expect_same(compress_lengths({in, out}),
+                {data_set_t({0, 0, 0}, {32, 3, 5}, {1, 32, 96}, 2),
+                 data_set_t({0, 0, 0}, {32, 3, 5}, {1, 40, 120}, 2)});
+
+    // contiguous in input only: refused
+    const data_set_t out_gap({0, 0, 0, 0}, {4, 8, 3, 5}, {1, 5, 40, 120}, 2);
+    expect_same(compress_lengths({in, out_gap}), {in, out_gap});
+
+    // only the contiguous pair merges, the padded outermost length stays
+    const data_set_t padded({0, 0, 0, 0}, {4, 8, 2, 3}, {1, 4, 64, 128}, 1);
+    expect_same(compress_lengths({padded}), {data_set_t({0, 0, 0}, {32, 2, 3}, {1, 64, 128}, 1)});
+
+    // partial range: [0, 4) x [2, 6) of strides 1 and 4 becomes [8, 24) of stride 1
+    const data_set_t partial({0, 2, 0}, {4, 6, 3}, {1, 4, 16}, 1);
+    expect_same(compress_lengths({partial}), {data_set_t({8, 0}, {24, 3}, {1, 16}, 1)});
+
+    // a single length axis: nothing to merge
+    const auto one_len = data_set_test_access::default_full_range({64}, 3);
+    expect_same(compress_lengths({one_len}), {one_len});
+
+    // length axes of an embedded data set are length axes of its embedding: kept
+    const auto sub = data_set_test_access::default_full_range({4, 8, 2}, 3)
+                         .get_data_set_for_len_axes({0, 1});
+    expect_same(compress_lengths({sub}), {sub});
+
+    // real input vs. complex output (8 reals, 5 complex numbers along the fastest
+    // axis): that axis is not merged, the higher ones still are
+    const data_set_t real_in({0, 0, 0, 0}, {8, 4, 2, 3}, {1, 8, 32, 64}, 1);
+    const data_set_t cmplx_out({0, 0, 0, 0}, {5, 4, 2, 3}, {1, 5, 20, 40}, 1);
+    expect_same(compress_lengths({real_in, cmplx_out}),
+                {data_set_t({0, 0, 0}, {8, 8, 3}, {1, 8, 64}, 1),
+                 data_set_t({0, 0, 0}, {5, 8, 3}, {1, 5, 40}, 1)});
+
+    // different ranks: rejected
+    EXPECT_THROW(compress_lengths({real_in, data_set_t({0, 0, 0}, {8, 4, 3}, {1, 8, 32}, 1)}),
+                 std::invalid_argument);
+}
+
+TEST_F(data_set_test, compress_batch_axes_preserves_locations)
+{
+    for(size_t i = 0; i < num_random_cases; i++)
+    {
+        // 1 to 3 data sets sharing batch spans, batch axes laid out in a shared
+        // (or, sometimes, their own) random order, sometimes padded, random lower bounds
+        const auto              len_rank     = uniform(1, 2);
+        const auto              batch_rank   = uniform(1, 4);
+        const auto              batch_spans  = random_vec(batch_rank, 1, 4);
+        const auto              shared_order = random_permutation(batch_rank);
+        std::vector<data_set_t> ds;
+        std::string             trace;
+        for(auto n = uniform(1, 3); n > 0; n--)
+        {
+            const auto order = uniform(0, 3) == 0 ? random_permutation(batch_rank) : shared_order;
+            auto       spans = random_vec(len_rank, 1, 4);
+            spans.insert(spans.end(), batch_spans.begin(), batch_spans.end());
+            std::vector<size_t> strides(spans.size());
+            size_t              next = 1;
+            for(size_t d = 0; d < len_rank; d++)
+            {
+                strides[d] = next;
+                next       = next * spans[d] + uniform(0, 1);
+            }
+            for(auto b : order)
+            {
+                strides[len_rank + b] = next;
+                next                  = next * spans[len_rank + b] + (uniform(0, 2) == 0 ? 1 : 0);
+            }
+            const auto          lower = random_vec(spans.size(), 0, 2);
+            std::vector<size_t> upper(spans.size());
+            for(size_t d = 0; d < spans.size(); d++)
+                upper[d] = lower[d] + spans[d];
+            ds.emplace_back(lower, upper, strides, batch_rank);
+            trace += " " + ds.back().str();
+        }
+        SCOPED_TRACE(trace);
+
+        const auto out = compress(ds);
+        ASSERT_EQ(out.size(), ds.size());
+        EXPECT_EQ(batch_locations(out), batch_locations(ds));
+        for(size_t n = 0; n < ds.size(); n++)
+        {
+            EXPECT_LE(out[n].get_batch_rank(), batch_rank);
+            EXPECT_EQ(out[n].get_batch_rank(), out[0].get_batch_rank());
+            EXPECT_EQ(out[n].lengths(), ds[n].lengths());
+            EXPECT_EQ(out[n].strides(), ds[n].strides());
+            const auto out_lower = out[n].lower();
+            const auto ds_lower  = ds[n].lower();
+            EXPECT_TRUE(
+                std::equal(ds_lower.begin(), ds_lower.begin() + len_rank, out_lower.begin()));
+        }
+        // nothing is left to merge
+        expect_same(compress(out), out);
+    }
 }
