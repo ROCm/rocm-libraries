@@ -996,6 +996,12 @@ void from_json(const nlohmann::json& json, Solution& solution)
 
         for(auto&& serialized_kernel_info : kernel_infos)
         {
+            if(serialized_kernel_info.program < 0 ||
+               static_cast<std::size_t>(serialized_kernel_info.program) >= programs.size())
+            {
+                MIOPEN_THROW(miopenStatusInvalidValue,
+                             "Invalid program index in serialized solution kernel info");
+            }
             auto kernel_info             = Solution::KernelInfo{};
             kernel_info.program          = programs[serialized_kernel_info.program];
             kernel_info.local_work_dims  = std::move(serialized_kernel_info.local_work_dims);

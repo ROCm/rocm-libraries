@@ -32,6 +32,8 @@
 
 namespace miopen {
 void check_bz2_error(int e, const std::string& name);
+inline constexpr unsigned int kMaxBz2DecompressedSize = 512U * 1024U * 1024U;
+
 MIOPEN_INTERNALS_EXPORT std::vector<char> compress(const std::vector<char>& v,
                                                    bool* compressed = nullptr);
 MIOPEN_INTERNALS_EXPORT std::vector<char> decompress(const std::vector<char>& v, unsigned int size);

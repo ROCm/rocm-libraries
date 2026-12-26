@@ -26,6 +26,10 @@
 #include <miopen/sqlite_db.hpp>
 #include <miopen/db_record.hpp>
 #include <miopen/errors.hpp>
+#include <miopen/secure_fs.hpp>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include <miopen/lock_file.hpp>
 #include <miopen/logger.hpp>
 #include <miopen/conv/problem_description.hpp>
@@ -162,10 +166,22 @@ class SQLite::impl
         }
         else
         {
-            rc = sqlite3_open_v2(filepath.string().c_str(),
-                                 &ptr_tmp,
-                                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
-                                 nullptr);
+            if(!VerifySecureFile(filepath))
+                return SQLITE_CANTOPEN;
+
+#ifndef _WIN32
+            std::error_code exists_ec;
+            const bool existed = fs::exists(filepath, exists_ec);
+#endif
+            int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+#ifdef SQLITE_OPEN_NOFOLLOW
+            flags |= SQLITE_OPEN_NOFOLLOW;
+#endif
+            rc = sqlite3_open_v2(filepath.string().c_str(), &ptr_tmp, flags, nullptr);
+#ifndef _WIN32
+            if(!existed && rc == SQLITE_OK)
+                ::chmod(filepath.c_str(), 0600);
+#endif
         }
         ptrDb = sqlite3_ptr{ptr_tmp};
         return rc;
