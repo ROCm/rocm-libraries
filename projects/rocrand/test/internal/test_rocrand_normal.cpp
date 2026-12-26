@@ -360,7 +360,7 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_uint_in_float_ou
     using InputType             = unsigned int;
     constexpr size_t OutputSize = 1;
 
-    auto mean_func = [](OutputType x) { return x; };
+    auto mean_func    = [](OutputType x) { return x; };
     auto std_dev_func = [](OutputType x, double actual_mean) { return POWF(x - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
@@ -376,7 +376,7 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_ullint_in_float_
     using InputType             = unsigned long long int;
     constexpr size_t OutputSize = 1;
 
-    auto mean_func = [](OutputType x) { return x; };
+    auto mean_func    = [](OutputType x) { return x; };
     auto std_dev_func = [](OutputType x, double actual_mean) { return POWF(x - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
@@ -414,9 +414,8 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_uint2_in_float2_
     { return POWF(x.x - actual_mean, 2) + POWF(x.y - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
-        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen) {
-            return rocrand_device::detail::normal_distribution2(uint2{dis(gen), dis(gen)});
-        },
+        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen)
+        { return rocrand_device::detail::normal_distribution2(uint2{dis(gen), dis(gen)}); },
         mean_func,
         std_dev_func);
 }
@@ -475,9 +474,8 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_longlong2_in_flo
     };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
-        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen) {
-            return rocrand_device::detail::normal_distribution4(longlong2{dis(gen), dis(gen)});
-        },
+        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen)
+        { return rocrand_device::detail::normal_distribution4(longlong2{dis(gen), dis(gen)}); },
         mean_func,
         std_dev_func);
 }
@@ -812,4 +810,71 @@ TYPED_TEST(NormalDistributionRocRandStateTest, rocrand_device_state_tests)
                                                      typename context::mean{},
                                                      typename context::std_dev{},
                                                      out_size);
+}
+
+// The device box_muller must give the bits of the plain formula, compiled here with
+// default flags (the generic code of box_muller), for every input word: all 2^32 first words x
+// for two second words y, and all 2^32 second words y for two first words x. x = 0xFFFFFFFF
+// gives u = 1 and s = -0, so the sign of zero products is compared too.
+__global__
+void box_muller_same_bits_kernel(unsigned long long* mismatches,
+                                 unsigned int        begin,
+                                 unsigned int        fixed,
+                                 bool                sweep_y)
+{
+    const unsigned int i = begin + blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned int x = sweep_y ? fixed : i;
+    const unsigned int y = sweep_y ? i : fixed;
+    const float        u = fmaf(x, ROCRAND_2POW32_INV, ROCRAND_2POW32_INV);
+    const float        v = fmaf(y, ROCRAND_2POW32_INV_2PI, ROCRAND_2POW32_INV_2PI);
+    const float        s = sqrtf(-2.0f * logf(u));
+    float2             expected;
+    __sincosf(v, &expected.x, &expected.y);
+    expected.x *= s;
+    expected.y *= s;
+    const float2 result = rocrand_device::detail::box_muller(x, y);
+    if(__float_as_uint(result.x) != __float_as_uint(expected.x)
+       || __float_as_uint(result.y) != __float_as_uint(expected.y))
+    {
+        atomicAdd(mismatches, 1ULL);
+    }
+}
+
+TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_same_bits_all_inputs)
+{
+#if(defined(ROCRAND_FAST_INEXACT_BOX_MULLER) || defined(ROCRAND_FAST_INEXACT_BOX_MULLER_SINCOSF)) \
+    && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    GTEST_SKIP() << "ROCRAND_FAST_INEXACT_BOX_MULLER(_SINCOSF) is defined: box_muller is not "
+                    "bit-exact by design on gfx950";
+#endif
+    unsigned long long* mismatches;
+    HIP_CHECK(hipMallocHelper(&mismatches, sizeof(unsigned long long)));
+    for(bool sweep_y : {false, true})
+    {
+        for(unsigned int fixed : {0U, 0x9E3779B9U, 0xFFFFFFFFU})
+        {
+            HIP_CHECK(hipMemset(mismatches, 0, sizeof(unsigned long long)));
+            // 2^32 inputs in four launches: a grid may hold fewer than 2^32 threads
+            for(unsigned long long begin = 0; begin < (1ULL << 32); begin += 1ULL << 30)
+            {
+                hipLaunchKernelGGL(box_muller_same_bits_kernel,
+                                   dim3(1U << 22),
+                                   dim3(256),
+                                   0,
+                                   0,
+                                   mismatches,
+                                   static_cast<unsigned int>(begin),
+                                   fixed,
+                                   sweep_y);
+                HIP_CHECK(hipGetLastError());
+            }
+            unsigned long long mismatches_host;
+            HIP_CHECK(hipMemcpy(&mismatches_host,
+                                mismatches,
+                                sizeof(unsigned long long),
+                                hipMemcpyDeviceToHost));
+            EXPECT_EQ(mismatches_host, 0ULL) << (sweep_y ? "all y, x = " : "all x, y = ") << fixed;
+        }
+    }
+    HIP_CHECK(hipFree(mismatches));
 }
