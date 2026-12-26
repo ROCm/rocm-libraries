@@ -1,0 +1,140 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# A PrefetchGlobalRead=2 prologue over three LDS buffers skips its second fill when the loop
+# counter s9 is 1, and the same unchanged test then sends that path to the one-trip exit. The path
+# with one fill in flight therefore never reaches the loop, and the loop waits only for the fill it
+# reads; the one-trip exit still drains. The contract is module scope, so the ids are offset by 100
+# per function.
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=3 entry=0
+incoming  dst=2 src=2 gen=0 value=1 relative=1
+gen 100  ring=3 entry=0
+incoming  dst=102 src=102 gen=100 value=1 relative=1
+gen 101  ring=3 entry=0
+incoming  dst=102 src=102 gen=101 value=1 relative=1
+gen 200  ring=3 entry=0
+incoming  dst=202 src=202 gen=200 value=1 relative=1
+}
+
+# CHECK-LABEL: @gir_tensor_infeasible_entry_path
+# CHECK: ^entry:
+# CHECK-NOT: s_wait_tensorcnt
+# CHECK: ^loop:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-SAME: tlcnt = 1
+# CHECK-NEXT: ds_load_b64
+# CHECK: ^one:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-SAME: tlcnt = 0
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_tensor_infeasible_entry_path() {
+^prologue:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("skip", SCC0)
+  Successors: ^second, ^skip
+^second:
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 1, anchor = 1, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 1 } }
+  "st.s_branch"("entry")
+  Successors: ^entry
+^skip:
+  Successors: ^entry
+^entry:
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("one", SCC0)
+  Successors: ^one, ^loop
+^loop:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 2, anchor = 2, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  "st.tensor_load_to_lds"(s[20:23], s[10:17]) { mod.gir_action = { action = 3, anchor = 2, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 0, access0_gdelta = 2 } }
+  s9, SCC0 = "st.s_sub_u32"(s9, 1)
+  "st.s_cbranch_scc0"("loop", SCC0)
+  Successors: ^loop, ^one
+^one:
+  v[2:3] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 4, anchor = 4, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 0 } }
+  "st.s_endpgm"()
+}
+
+#
+# Two fills per trip, a tile and its scales, read one after the other: the second read must not
+# wait for the newest fill either. The tile's read leaves the three younger fills in flight, the
+# scales' read the two of the next k-tile.
+#
+# CHECK-LABEL: @gir_tensor_infeasible_entry_two_fills
+# CHECK: ^loop2:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(3)
+# CHECK-SAME: tlcnt = 3
+# CHECK-NEXT: ds_load_b64
+# CHECK-NEXT: "st.s_wait_tensorcnt"(2)
+# CHECK-SAME: tlcnt = 2
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_tensor_infeasible_entry_two_fills() {
+^prologue2:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 100, anchor = 100, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 100 } }
+  "st.tensor_load_to_lds"(s[24:27], s[10:17]) { mod.gir_action = { action = 101, anchor = 100, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 3, access0_gen = 101 } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("skip2", SCC0)
+  Successors: ^second2, ^skip2
+^second2:
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 102, anchor = 101, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 100, access0_gdelta = 1 } }
+  "st.tensor_load_to_lds"(s[28:31], s[10:17]) { mod.gir_action = { action = 103, anchor = 101, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 3, access0_gen = 101, access0_gdelta = 1 } }
+  "st.s_branch"("entry2")
+  Successors: ^entry2
+^skip2:
+  Successors: ^entry2
+^entry2:
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("one2", SCC0)
+  Successors: ^one2, ^loop2
+^loop2:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 104, anchor = 102, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 100 } }
+  v[2:3] = "st.ds_load_b64"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 105, anchor = 102, kind = ds, access0_write = 0, access0_operand = 1, access0_ring = 3, access0_gen = 101 } }
+  "st.tensor_load_to_lds"(s[20:23], s[10:17]) { mod.gir_action = { action = 106, anchor = 102, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 100, access0_gdelta = 2 } }
+  "st.tensor_load_to_lds"(s[32:35], s[10:17]) { mod.gir_action = { action = 107, anchor = 102, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 3, access0_gen = 101, access0_gdelta = 2 } }
+  s9, SCC0 = "st.s_sub_u32"(s9, 1)
+  "st.s_cbranch_scc0"("loop2", SCC0)
+  Successors: ^loop2, ^one2
+^one2:
+  "st.s_endpgm"()
+}
+
+#
+# A guard on a register of its own proves nothing about the prologue's test: the short trip may
+# enter the loop with the first fill alone in flight, so the loop drains it.
+#
+# CHECK-LABEL: @gir_tensor_feasible_entry_path
+# CHECK: ^loop3:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-SAME: tlcnt = 0
+# CHECK-NEXT: ds_load_b64
+
+st.func @gir_tensor_feasible_entry_path() {
+^prologue3:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 200, anchor = 200, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 200 } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"("skip3", SCC0)
+  Successors: ^second3, ^skip3
+^second3:
+  "st.tensor_load_to_lds"(s[4:7], s[10:17]) { mod.gir_action = { action = 201, anchor = 201, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 200, access0_gdelta = 1 } }
+  "st.s_branch"("entry3")
+  Successors: ^entry3
+^skip3:
+  Successors: ^entry3
+^entry3:
+  SCC0 = "st.s_cmp_eq_u32"(s5, 0x1)
+  "st.s_cbranch_scc1"("one3", SCC0)
+  Successors: ^one3, ^loop3
+^loop3:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 202, anchor = 202, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 200 } }
+  "st.tensor_load_to_lds"(s[20:23], s[10:17]) { mod.gir_action = { action = 203, anchor = 202, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 3, access0_gen = 200, access0_gdelta = 2 } }
+  s9, SCC0 = "st.s_sub_u32"(s9, 1)
+  "st.s_cbranch_scc0"("loop3", SCC0)
+  Successors: ^loop3, ^one3
+^one3:
+  v[2:3] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 204, anchor = 204, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 3, access0_gen = 200 } }
+  "st.s_endpgm"()
+}

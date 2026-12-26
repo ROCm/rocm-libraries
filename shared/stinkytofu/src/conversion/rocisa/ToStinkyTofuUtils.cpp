@@ -2173,7 +2173,7 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             return module_->getPluginDataI64(key, defaultVal);
         }
         void setGirFrameContract(const GirFrameContract& contract) {
-            module_->setGirFrameContract(std::make_shared<const GirFrameContract>(contract));
+            module_->setGirFrameContract(declareGirFrameContract(contract));
         }
 
         void setPluginDataStr(const std::string& key, const std::string& value) {
@@ -2208,14 +2208,12 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             "addGeneration",
             [](GirFrameContract& c, int id, int ring, int entry) {
                 c.generations[id] = GirGenerationSpec{id, ring, entry};
-                c.loaded = true;
             },
             nb::arg("id"), nb::arg("ring"), nb::arg("entry"))
         .def(
             "addIncoming",
             [](GirFrameContract& c, uint64_t dst, uint64_t src, int gen, int value, bool relative) {
                 c.incomings.push_back(GirFrameIncomingSpec{dst, src, gen, value, relative});
-                c.loaded = true;
             },
             nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("value"), nb::arg("relative"))
         .def(
@@ -2223,9 +2221,14 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             [](GirFrameContract& c, uint64_t dst, uint64_t src, int gen,
                const std::vector<int>& values) {
                 c.requires_.push_back(GirFrameRequiresSpec{dst, src, gen, values});
-                c.loaded = true;
             },
-            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"));
+            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"))
+        .def(
+            "addEdge",
+            [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
+                c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
+            },
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
 
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
     // Used by Tensile to declare per-kernel region-clone jobs (e.g. InitCIterWmma).

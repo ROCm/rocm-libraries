@@ -200,7 +200,7 @@ bool isTensorAnchor(const StinkyInstruction& inst) {
 /// what the frame counter flow derived.
 ///
 /// `girFrameWaits` is that second half and is not implied by the first: the backend imports the
-/// contract on EnableGirFramePipeline alone, while emitting waits from it also needs
+/// contract on GirFrameMode Own alone, while emitting waits from it also needs
 /// EnableGirFrameWaitCntInsertion. With the map imported but no waits derived from it, dropping
 /// the fallback leaves the hazard guarded by nothing.
 bool girOwnsOrdering(const StinkyInstruction& inst, bool girFrameWaits) {
@@ -277,22 +277,6 @@ bool hasTokenOverlap(const std::vector<int>& a, const std::vector<int>& b) {
         if (std::find(b.begin(), b.end(), t) != b.end()) return true;
     }
     return false;
-}
-
-/// SCC value that taking the edge `pred -> succ` implies, when `pred` ends in an
-/// `s_cbranch_scc0/1` and exactly one of its two successors is the branch target.
-std::optional<bool> edgeScc(const BasicBlock& pred, const BasicBlock& succ) {
-    const IRBase* terminator = pred.getTerminator();
-    const auto* branch = terminator ? dyn_cast<const StinkyInstruction>(terminator) : nullptr;
-    if (branch == nullptr) return std::nullopt;
-    const auto opcode = branch->getUnifiedOpcode();
-    if (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1) return std::nullopt;
-    const auto& succs = pred.getSuccessors();
-    const std::string target = getBranchTarget(*branch);
-    if (succs.size() != 2 || (succs[0]->getLabel() == target) == (succs[1]->getLabel() == target))
-        return std::nullopt;
-    const bool taken = succ.getLabel() == target;
-    return taken == (opcode == GFX::s_cbranch_scc1);
 }
 
 /// Advance every path's scalar branch facts over `inst`. A PHI changes no value
