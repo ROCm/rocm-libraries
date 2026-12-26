@@ -1186,6 +1186,26 @@ class ORIGAMI_EXPORT hardware_t {
   }
 
   /**
+   * @brief Single-issue vector FMAs per CU per clock, or 0 if unknown.
+   *
+   * Excludes VOPD dual issue. RDNA f64 is assumed to run at 1/16 of the f32 rate.
+   */
+  static constexpr size_t get_vector_fma_per_clk_per_cu(architecture_t arch,
+                                                        data_type_t dtype) noexcept {
+    if (arch == architecture_t::gfx1250 || arch == architecture_t::gfx1251 ||
+        arch == architecture_t::Count)
+      return 0;
+    const size_t f32 = get_simds_per_cu(arch) * get_simd_lanes(arch);
+    const bool cdna  = arch == architecture_t::gfx90a || arch == architecture_t::gfx942 ||
+                      arch == architecture_t::gfx950;
+    switch (dtype) {
+      case data_type_t::Float: return f32;
+      case data_type_t::Double: return cdna ? f32 : f32 / 16;
+      default: return 0;
+    }
+  }
+
+  /**
    * @brief Check if the hardware described by properties is supported.
    *
    * Determines whether the GPU architecture represented by the device

@@ -244,6 +244,8 @@ ORIGAMI_EXPORT bool check_lds_capacity(const hardware_t& hardware,
  *
  * Mirrors the pre-latency rejection rules in compute_total_latency (small-tile,
  * dot2, and cache-hint gates). Returns false when the config should be dropped.
+ * Vector FMA kernels (mi = {1, 1, 64} for a type without matrix instructions) bypass the
+ * dot2 restriction M < 3.
  */
 ORIGAMI_EXPORT bool is_config_feasible(const problem_t& problem,
                                        const hardware_t& hardware,
@@ -443,6 +445,7 @@ ORIGAMI_EXPORT double compute_cvt_overhead(const problem_t& problem,
 
 /**
  * @brief Compute the latency to process a single macro-tile for the given problem and hardware.
+ * The estimate assumes all SIMDs on one CU are busy.
  *
  * @param problem Problem description (M, N, K, etc.)
  * @param hardware Hardware characteristics (@see origami::hardware_t)

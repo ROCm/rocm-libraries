@@ -695,6 +695,48 @@ bool check_lds_capacity(const hardware_t& hardware,
   return LDS_usage <= hardware.lds_capacity;
 }
 
+static bool has_matrix_instruction(const hardware_t& hardware, data_type_t mi_dtype) {
+  const auto table = hardware_t::INSTRUCTION_MAP.find(hardware.arch);
+  if (table == hardware_t::INSTRUCTION_MAP.end()) return false;
+  return std::any_of(table->second.begin(), table->second.end(), [&](const auto& kv) {
+    return kv.first.mi_input_type == mi_dtype;
+  });
+}
+
+static size_t vector_fma_rate(const problem_t& problem, const hardware_t& hardware) {
+  return hardware_t::get_vector_fma_per_clk_per_cu(hardware.arch, problem.mi_dtype);
+}
+
+// True when mi = {1, 1, 64} and the target has a known vector FMA rate and no matrix
+// instruction for mi_dtype. Other {1, 1, 64} configs keep the dot2 rule.
+static bool is_vector_fma_config(const problem_t& problem,
+                                 const hardware_t& hardware,
+                                 const config_t& config) {
+  // {1, 1, 64}: TensileLite's makeOrigamiConfig encoding of an empty MatrixInstruction.
+  if (config.mi.m != 1 || config.mi.n != 1 || config.mi.k != 64) return false;
+  if (vector_fma_rate(problem, hardware) == 0) return false;
+  return !has_matrix_instruction(hardware, problem.mi_dtype);
+}
+
+// Narrower inputs widen on load. A wavefront size of 0 selects the hardware default.
+static bool is_valid_vector_fma_launch(const problem_t& problem, const config_t& config) {
+  auto is_float_no_wider_than_compute = [&](data_type_t t) {
+    switch (t) {
+      case data_type_t::Half:
+      case data_type_t::BFloat16:
+      case data_type_t::Float:
+      case data_type_t::Double: return datatype_to_bits(t) <= datatype_to_bits(problem.mi_dtype);
+      default: return false;
+    }
+  };
+  if (!is_float_no_wider_than_compute(problem.a_dtype) ||
+      !is_float_no_wider_than_compute(problem.b_dtype))
+    return false;
+  if (datatype_to_bits(problem.d_dtype) <= 0) return false;
+  const int wavefront = tparams(config).wavefront_size;
+  return wavefront == 0 || wavefront == 32 || wavefront == 64;
+}
+
 bool is_config_feasible(const problem_t& problem,
                         const hardware_t& hardware,
                         const config_t& config) {
@@ -717,7 +759,13 @@ bool is_config_feasible(const problem_t& problem,
   if (a_bits < 0 || b_bits < 0) return false;
 
   // Use Dot2 only for M < 3
-  if (MI_M == 1 && MI_N == 1 && MI_K == 64 && M > 2) return false;
+  if (MI_M == 1 && MI_N == 1 && MI_K == 64) {
+    if (is_vector_fma_config(problem, hardware, config)) {
+      if (!is_valid_vector_fma_launch(problem, config)) return false;
+    } else if (M > 2) {
+      return false;
+    }
+  }
 
   // gfx1250 loads carry TemporalHints, not the glc/slc/nt bits these rules were fit on.
   if (hardware.is_cdna5()) return true;
@@ -727,10 +775,11 @@ bool is_config_feasible(const problem_t& problem,
   const size_t K_mod_128bytes      = K * static_cast<size_t>(a_bits) % cache_line_bits;
   const size_t MT_K_mod_128bytes   = MT_K * static_cast<size_t>(a_bits) % cache_line_bits;
   if (K_mod_128bytes == 0 && MT_K_mod_128bytes == 0) {
-    // avoid division by 0 if K == 0
-    if (M <= MT_M * 2 && !b_trans && ((N * b_bits) / (M * a_bits) > 5)) {
+    const size_t m_bits = M * static_cast<size_t>(a_bits);
+    const size_t n_bits = N * static_cast<size_t>(b_bits);
+    if (M <= MT_M * 2 && !b_trans && m_bits > 0 && (n_bits / m_bits > 5)) {
       if (config.non_temporal_b_available && !(config.cache_hints_b == 4)) return false;
-    } else if (N <= MT_N * 2 && a_trans && ((M * a_bits) / (N * b_bits) > 5)) {
+    } else if (N <= MT_N * 2 && a_trans && n_bits > 0 && (m_bits / n_bits > 5)) {
       if (config.non_temporal_a_available && !(config.cache_hints_a == 4)) return false;
     } else if (config.cache_hints_a || config.cache_hints_b) {
       return false;
@@ -1421,10 +1470,20 @@ double compute_cvt_overhead(const problem_t& problem,
   return overhead;
 }
 
+// Vector FMAs advance K by one regardless of the 64 in mi.
+static size_t compute_vector_fma_compute_latency(const problem_t& problem,
+                                                 const hardware_t& hardware,
+                                                 const config_t& config) {
+  const size_t fmas = config.mt.m * config.mt.n * config.mt.k;
+  return math::safe_ceil_div(fmas, vector_fma_rate(problem, hardware));
+}
+
 // Determine the compute latency per MT_MxMT_NxMT_K Macro Tile (L_MT).
 size_t compute_mt_compute_latency(const problem_t& problem,
                                   const hardware_t& hardware,
                                   const config_t& config) {
+  if (is_vector_fma_config(problem, hardware, config))
+    return compute_vector_fma_compute_latency(problem, hardware, config);
   // Compute the number of matrix instructions
   size_t N_MI = compute_number_matrix_instructions(config.mt, config.mi);
   // Latency of a single MT_MxMT_NxMT_k tile is the latency of one MI multiplied by
@@ -2442,10 +2501,10 @@ double compute_epilogue_latency(const problem_t& problem,
   const double mi_reg_per_out = std::max(1.0, data_type_to_bytes(problem.mi_dtype) / 4.0);
   const double reads_per_wave = acc_elems_per_thread * mi_reg_per_out;
   // ACC reads and the bounds checks below are vector-ALU instructions.  Without
-  // separate accumulation registers the results are already in VGPRs.
+  // separate accumulation registers, results stay in VGPRs. Vector FMAs accumulate there directly.
   const double valu_cycles = static_cast<double>(kernel_valu_cycles(hardware, config));
   const double L_acc_transfer =
-      hardware.has_accumulation_registers()
+      hardware.has_accumulation_registers() && !is_vector_fma_config(problem, hardware, config)
           ? reads_per_wave * heuristic_defaults_t::EPILOGUE_VALU_INSTS_PER_ACC_READ * valu_cycles
           : 0.0;
 
@@ -2760,13 +2819,13 @@ double compute_epilogue_latency(const problem_t& problem,
 // own grid, min(tiles, CUs x occupancy), not num_wgs, and spreads it over every usable CU.
 // W4A16 logic entries declare CUOccupancy per WGP (hardware_t::OCCUPANCY_SIMDS SIMDs), so a CU
 // holds its share of it, which can be a fraction (one 16-wave workgroup per WGP is half a
-// workgroup per CU).
+// workgroup per CU). TensileLite also reports RDNA vector FMA occupancy per WGP.
 static double compute_resident_wgs(const problem_t& problem,
                                    const hardware_t& hardware,
                                    const config_t& config,
                                    const context_t& context) {
   double occupancy = static_cast<double>(config.occupancy);
-  if (is_w4a16(problem, hardware))
+  if (is_w4a16(problem, hardware) || is_vector_fma_config(problem, hardware, config))
     occupancy *= static_cast<double>(hardware.simds_per_cu()) / static_cast<double>(hardware_t::OCCUPANCY_SIMDS);
   const bool dynamic = context.tile_schedule == hybrid_mode_t::dynamic;
   const size_t grid  = dynamic ? context.num_output_tiles : context.num_wgs;
@@ -2909,7 +2968,10 @@ static double tile_latency_impl(const problem_t&      problem,
                                     ? static_cast<long>(math::safe_ceil_div(
                                  static_cast<size_t>(total_full_iters), splitting_factor))
                                     : total_full_iters;
-  const long num_main_iters = std::max<long>(k_iters - pgr, 0);
+  // L_nll already counts the last full vector FMA iteration even when prefetch is off.
+  const bool vector_fma     = is_vector_fma_config(problem, hardware, config);
+  const long main_pgr       = vector_fma ? std::max<long>(pgr, 1) : pgr;
+  const long num_main_iters = std::max<long>(k_iters - main_pgr, 0);
   const long num_ngll_iters = (k_iters > 0 && pgr > 1)
       ? std::min<long>(pgr - 1, k_iters - 1) : 0;
   const size_t tail_k = K % MT_K;
@@ -2926,13 +2988,16 @@ static double tile_latency_impl(const problem_t&      problem,
   // of useful problem volume to launched volume; the kernel still pays for
   // the launched volume, so per-iter latency scales by 1/utilization.
   const double utilization = calculate_work_utilization(problem, config);
+  // For vector FMAs, L_compute already includes masked rows and columns.
   // gfx1250 charges no edge-waste penalty.
   const double effective_tile_penalty =
-      (!hardware.is_cdna5() && utilization > 1e-9) ? (1.0 / utilization) : 1.0;
+      (!hardware.is_cdna5() && !vector_fma && utilization > 1e-9) ? (1.0 / utilization) : 1.0;
   // The compute terms' penalty leaves out sub-MFMA waste, which L_compute already pays.
   const double compute_utilization = calculate_compute_utilization(problem, config);
   const double compute_tile_penalty =
-      (!hardware.is_cdna5() && compute_utilization > 1e-9) ? (1.0 / compute_utilization) : 1.0;
+      (!hardware.is_cdna5() && !vector_fma && compute_utilization > 1e-9)
+          ? (1.0 / compute_utilization)
+          : 1.0;
 
   // ---------------------------------------------------------------------------
   // 1. Prologue (PGR first-load stall)
@@ -3067,11 +3132,14 @@ static double tile_latency_impl(const problem_t&      problem,
   // are exposed in every iteration that writes LDS, unless another WG on the CU fills them.
   double L_single_lds_buffer = 0.0;
   if (tp.one_lds_buffer) {
-    const dim3_t wave       = compute_wave_share(config);
-    const double kstep_mfma = (static_cast<double>(wave.m) / static_cast<double>(config.mi.m)) *
-                              (static_cast<double>(wave.n) / static_cast<double>(config.mi.n)) *
-                              static_cast<double>(hardware.get_mi_latency(
-                                  config.mi.m, config.mi.n, config.mi.k, problem.mi_dtype));
+    const dim3_t wave = compute_wave_share(config);
+    const double kstep_mfma =
+        vector_fma ? static_cast<double>(config.mt.m * config.mt.n) /
+                         static_cast<double>(vector_fma_rate(problem, hardware))
+                   : (static_cast<double>(wave.m) / static_cast<double>(config.mi.m)) *
+                         (static_cast<double>(wave.n) / static_cast<double>(config.mi.n)) *
+                         static_cast<double>(hardware.get_mi_latency(
+                             config.mi.m, config.mi.n, config.mi.k, problem.mi_dtype));
     const double tile_write = (static_cast<double>(config.mt.m) * data_type_to_bytes(lds_dtype_a(problem, hardware)) +
                                static_cast<double>(config.mt.n) * context.b_bytes) *
                               static_cast<double>(MT_K) /
@@ -3127,11 +3195,15 @@ static double tile_latency_impl(const problem_t&      problem,
   const double m_edge_ratio = (!submi_gemv && M_problem > 0.0 && M_problem <= m_dd)
       ? (m_dd - M_problem) / M_problem : 0.0;
 
-  const double L_du_waste =
-      hardware.is_cdna5() ? 0.0 :
+  // Only the last K window can have unused depth in the vector FMA model.
+  const double vector_window_waste =
+      (mt_k_dd > 0.0) ? (loaded_depth - K_problem) / mt_k_dd * L_compute * eff_scale : 0.0;
+  const double mi_du_waste =
       (depth_waste_ratio * heuristic_defaults_t::TAIL_WASTE_PENALTY +
        m_edge_ratio * heuristic_defaults_t::M_EDGE_PENALTY + batched_fill_ratio) *
       (L_main_per_iter + heuristic_defaults_t::K_ITER_LOOP_OVERHEAD);
+  double L_du_waste = vector_fma ? vector_window_waste : mi_du_waste;
+  if (hardware.is_cdna5()) L_du_waste = 0.0;
 
   // MainLoop subtotal.
   const double L_mainloop = L_main + L_ngll + L_nll + L_tail + L_pgr_stall + L_loop_overhead +
@@ -3457,6 +3529,11 @@ double compute_total_latency(const problem_t& problem,
     return std::numeric_limits<double>::max();
   }
 
+  // K = 0 still needs an output tile for the epilogue.
+  if (problem.size.m == 0 || problem.size.n == 0 || problem.batch == 0) {
+    return std::numeric_limits<double>::max();
+  }
+
   // 1) Setup context (computes grid dims, launch params, WGM, etc.)
   context_t context(problem, hardware, config);
 
@@ -3480,6 +3557,26 @@ double compute_total_latency(const problem_t& problem,
       && context.num_wgs <= usable_cus)
     timesteps = static_cast<double>(context.num_output_tiles) / static_cast<double>(context.num_wgs);
   double total_latency             = L_timestep * timesteps;
+
+  // Rounding up the split factor can undercount the busiest CU's Stream-K iterations.
+  if (is_vector_fma_config(problem, hardware, config)) {
+    const double rate = static_cast<double>(vector_fma_rate(problem, hardware));
+    const double workers =
+        static_cast<double>(std::max<size_t>(std::min(context.num_wgs, context.n_cu), 1));
+    const double tiles     = static_cast<double>(context.num_output_tiles);
+    const double tile_fmas = static_cast<double>(config.mt.m * config.mt.n);
+    if (config.stream_k > 0) {
+      const double iters_per_tile =
+          static_cast<double>(math::safe_ceil_div(problem.size.k, config.mt.k));
+      const double busiest_iters = std::ceil(tiles * iters_per_tile / workers);
+      const double modeled_iters =
+          static_cast<double>(context.k_iters) * static_cast<double>(context.num_timesteps);
+      if (modeled_iters > 0.0 && busiest_iters > modeled_iters)
+        total_latency *= busiest_iters / modeled_iters;
+    }
+    const double busiest_fmas = tiles * tile_fmas * static_cast<double>(problem.size.k) / workers;
+    total_latency             = std::max(total_latency, busiest_fmas / rate);
+  }
 
   // W4A16 Stream-K partial tiles: the workgroup that finishes a tile waits for, reads and adds
   // the MT_M x MT_N f32 partial of every other workgroup that worked on it, on the critical
