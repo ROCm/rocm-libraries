@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import time
@@ -436,10 +437,16 @@ assert rocisa.SELECTED
 
 def test_generator_launcher_beats_editable_finders_in_python_workers(tmp_path, producer):
     venv = tmp_path / "venv"
-    _run(sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(venv))
+    _run(sys.executable, "-m", "venv", "--without-pip", str(venv))
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     site_packages = Path(
         _run(str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").strip()
+    )
+    # Expose this interpreter's packages; --system-site-packages would expose
+    # the base interpreter's instead when tests run from a venv. Plain path
+    # lines do not run that environment's own .pth hooks.
+    (site_packages / "calling_environment.pth").write_text(
+        "".join(f"{path}\n" for path in site.getsitepackages())
     )
     (site_packages / "conflicting_editable.pth").write_text("import conflicting_editable\n")
     (site_packages / "conflicting_editable.py").write_text("""\
