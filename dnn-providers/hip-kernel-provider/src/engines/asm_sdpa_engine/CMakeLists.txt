@@ -13,9 +13,11 @@ set(ASM_CODEGEN_SOURCES
     ${ASM_CODEGEN_SCRIPT}
     "${CMAKE_CURRENT_SOURCE_DIR}/asm/asm_kernels/co_metadata.py"
 )
+set(ASM_KPACK_PACK_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/asm/asm_kernels/pack.py")
 set(ASM_CODEGEN_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(ASM_FMHA_FWD_CONFIG_HEADER "${ASM_CODEGEN_OUTPUT_DIR}/asm_fmha_v3_fwd_configs.hpp")
 set(ASM_FMHA_BWD_CONFIG_HEADER "${ASM_CODEGEN_OUTPUT_DIR}/asm_fmha_v3_bwd_configs.hpp")
+set(ASM_KPACK_DIGEST_HEADER "${ASM_CODEGEN_OUTPUT_DIR}/asm_sdpa_kpack_digests.hpp")
 
 # Define supported GPU architectures (used for both glob patterns and AITER_GPU_ARCHS)
 set(ASM_SDPA_GPU_ARCHS gfx942 gfx950)
@@ -66,9 +68,22 @@ add_custom_command(
     VERBATIM
 )
 
+# Custom command to generate build-time SHA-256 digest table for packed .co files
+add_custom_command(
+    OUTPUT ${ASM_KPACK_DIGEST_HEADER}
+    COMMAND ${CMAKE_COMMAND} -E env "PYTHONDONTWRITEBYTECODE=1" --
+            ${Python3_EXECUTABLE} ${ASM_KPACK_PACK_SCRIPT}
+            --kernel-dir ${CMAKE_CURRENT_SOURCE_DIR}/asm/asm_kernels
+            --emit-digests-header ${ASM_KPACK_DIGEST_HEADER}
+            --archs ${ASM_SDPA_GPU_ARCHS}
+    DEPENDS ${ASM_KPACK_PACK_SCRIPT} ${ASM_KERNEL_CO_FILES}
+    COMMENT "Generating ASM SDPA kpack SHA-256 digest header for ${ASM_SDPA_GPU_ARCHS}"
+    VERBATIM
+)
+
 # Create a custom target for the generated headers
 add_custom_target(asm_kernel_codegen
-    DEPENDS ${ASM_FMHA_FWD_CONFIG_HEADER} ${ASM_FMHA_BWD_CONFIG_HEADER}
+    DEPENDS ${ASM_FMHA_FWD_CONFIG_HEADER} ${ASM_FMHA_BWD_CONFIG_HEADER} ${ASM_KPACK_DIGEST_HEADER}
     COMMENT "Generating headers for asm sdpa kernels..."
 )
 
@@ -146,7 +161,6 @@ endif()
 
 if(ASM_KPACK_ENABLED)
     # --- Per-arch kpack packing custom commands ---
-    set(ASM_KPACK_PACK_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/asm/asm_kernels/pack.py")
     set(ASM_KPACK_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/.kpack")
 
     set(ASM_KPACK_OUTPUTS "")

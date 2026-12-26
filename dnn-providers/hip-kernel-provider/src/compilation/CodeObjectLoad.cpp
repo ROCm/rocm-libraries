@@ -4,6 +4,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include "CodeObjectLoad.hpp"
+#include "CodeObjectValidation.hpp"
 
 #include "Kernel.hpp"
 #include "KpackModule.hpp"
@@ -37,13 +38,15 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
                                         + " current to load the code object of " + label);
     }
 
-    // hipModuleLoadData takes no length, so it must not receive an empty buffer.
-    if(bytes.empty())
+    // hipModuleLoadData takes no length, so validate bounds before calling it.
+    const CodeObjectValidationResult validation
+        = validateCodeObjectBounds(bytes.data(), bytes.size());
+    if(!validation.valid)
     {
         throw CodeObjectLoadFailure(CodeObjectLoadStage::MODULE_LOAD,
                                     hipErrorInvalidImage,
-                                    "hipModuleLoadData was not called for " + label
-                                        + ": the code object is empty");
+                                    "hipModuleLoadData was not called for " + label + ": "
+                                        + validation.reason);
     }
 
     hipModule_t module = nullptr;

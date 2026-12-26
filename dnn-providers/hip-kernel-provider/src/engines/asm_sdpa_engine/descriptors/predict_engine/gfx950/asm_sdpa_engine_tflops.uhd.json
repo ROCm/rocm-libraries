@@ -201,7 +201,7 @@
   ],
   "features_hash": "sha256:46cedf171a2e2997",
   "trained_against": {
-    "selector_revision": "hip-kernel-provider/asm-sdpa/05c88886747feebf",
+    "selector_revision": "hip-kernel-provider/asm-sdpa/ca334f0695d7ef69",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -255,6 +255,24 @@
         "reason": "Selector revision moved cad58c8490834a2e -> 05c88886747feebf by comment-only edits to plans/SdpaFwdArgsBuilder.hpp and plans/SdpaFwdLaunchParams.hpp (PR #17825); every changed line in both files is a // comment line, with no code, kernel, CSV or codegen.py change, so no kernel choice or launch parameter changes. Parity corpora not collected.",
         "unproven": [
           "2 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "hip-kernel-provider/asm-sdpa/05c88886747feebf",
+        "to": "hip-kernel-provider/asm-sdpa/ca334f0695d7ef69",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "host source changed",
+            "rule": "measured-parity",
+            "count": 1
+          }
+        ],
+        "reason": "ALMIOPEN-3863: removed unused loadKernelModule(coPath, funcName) and added pre-load ELF64/offload-bundle bounds validation in loadKernelModuleFromMemory() in plans/SdpaKernelUtils.hpp. No kernel selection, applicability, dq_acc/workspace math, launch geometry, or kernel arguments changed, and no code object, CSV, or codegen.py changed.",
+        "unproven": [
+          "1 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
         ]
       }
     ]

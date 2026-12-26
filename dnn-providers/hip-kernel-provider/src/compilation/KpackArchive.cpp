@@ -1,12 +1,12 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#ifdef HIPDNN_HAS_KPACK
 
 #include "KpackArchive.hpp"
 
-#include <algorithm>
-#include <string_view>
+#include "CodeObjectValidation.hpp"
+
 #include <utility>
 
 #include <rocm_kpack/kpack.h>
@@ -75,30 +75,6 @@ KpackError makeError(KpackLoadStage stage, kpack_error_t code)
     error.archiveAbsent
         = code == KPACK_ERROR_FILE_NOT_FOUND || code == KPACK_ERROR_ARCHIVE_NOT_FOUND;
     return error;
-}
-
-/// Does `data` begin with a container hipModuleLoadData can be expected to accept?
-///
-/// The reader reports success on a TOC entry whose `offset`/`size`/`ordinal` keys are
-/// absent, having read those fields uninitialized, so a well-formed request can come
-/// back holding an unrelated entry's bytes. Nothing in the reported status distinguishes
-/// that from a correct hit. Checking the magic turns the common case of it -- bytes that
-/// are not a code object at all -- into a named DECOMPRESS failure here, rather than an
-/// opaque rejection inside HIP or, worse, a successful load of the wrong kernel.
-///
-/// Two containers are legitimate: a bare ELF, and a clang offload bundle, which is what
-/// hipcc emits and what the packer stores.
-bool hasCodeObjectMagic(const void* data, size_t size)
-{
-    static constexpr std::string_view ELF_MAGIC{"\177ELF", 4};
-    static constexpr std::string_view BUNDLE_MAGIC{"__CLANG_OFFLOAD_BUNDLE__"};
-
-    const std::string_view bytes(static_cast<const char*>(data),
-                                 std::min(size, BUNDLE_MAGIC.size()));
-    const auto hasPrefix = [bytes](std::string_view prefix) {
-        return bytes.size() >= prefix.size() && bytes.compare(0, prefix.size(), prefix) == 0;
-    };
-    return hasPrefix(ELF_MAGIC) || hasPrefix(BUNDLE_MAGIC);
 }
 
 } // namespace
@@ -308,7 +284,9 @@ bool KpackArchive::codeObject(const std::string& tocKey,
         return false;
     }
 
-    if(!hasCodeObjectMagic(codeObject.data(), codeObject.size()))
+    // Validate code-object magic and structural bounds so malformed ELF/offload-bundle
+    // payloads fail here rather than inside hipModuleLoadData.
+    if(!validateCodeObjectBounds(codeObject.data(), codeObject.size()).valid)
     {
         error = makeError(KpackLoadStage::DECOMPRESS, KPACK_ERROR_INVALID_METADATA);
         return false;
@@ -319,4 +297,4 @@ bool KpackArchive::codeObject(const std::string& tocKey,
 
 } // namespace hip_kernel_provider::compilation
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
+#endif // HIPDNN_HAS_KPACK
