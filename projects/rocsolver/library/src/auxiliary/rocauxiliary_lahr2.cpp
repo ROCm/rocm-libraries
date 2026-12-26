@@ -114,89 +114,6 @@ ROCSOLVER_END_NAMESPACE
 
 extern "C" {
 
-/*! @{
-    \brief LAHR2 reduces the first ``nb`` columns of a general n-by-(n-k+1) matrix A
-    so that elements below the k-th subdiagonal are zero. This is an auxiliary routine
-    used in the blocked reduction to upper Hessenberg form (GEHRD).
-
-    \details
-    The reduced form is given by:
-
-    \f[
-        B = Q^H  A  Q
-    \f]
-
-    where the elements of B below the k-th subdiagonal are zero and Q is an orthogonal
-    matrix represented as the product of Householder matrices
-
-    \f[
-        \begin{array}{cl}
-        Q = H(nb-1)H(nb-2)\cdots H(1)
-        \end{array}
-    \f]
-
-    The reduction is performed by ``nb`` Householder reflectors. Each Householder
-    matrix \f$H(i)\f$ is given by
-
-    \f[
-        H(i) = I - \text{tau}[i] \cdot v_i^{} v_i^H
-    \f]
-
-    where \f$\text{tau}[i]\f$ is the corresponding Householder scalar and the first \f$k+i\f$
-    elements of the Householder vector \f$v_i\f$ are zero, and \f$v_i[k+i] = 1\f$.
-
-    LAHR2 returns the triangular factor ``T`` that is upper triangular where
-
-    \f[
-        H = I - VTV^H
-    \f]
-
-    and matrix ``Y`` that is given by
-
-    \f[
-        Y = A V T
-    \f]
-
-    where the \f$i\f$th column of matrix ``V`` contains the Householder vector associated with \f$H(i)\f$.
-    Together, \f$(V, T, Y)\f$ allow the unreduced trailing part of A to be updated via rank-nb operations
-    instead of nb individual rank-1 updates.
-
-    @param[in]
-    handle      rocblas_handle.
-    @param[in]
-    n           rocblas_int. n >= 0.
-                The order of the matrix A.
-    @param[in]
-    k           rocblas_int. 1 <= k < n.
-                The offset (1-based column index) at which the reduction begins.
-    @param[in]
-    nb          rocblas_int. 1 <= nb < n - k + 1.
-                The number of columns to reduce.
-    @param[inout]
-    A           pointer to type. Array on the GPU of dimension lda*n.
-                On entry, the n-by-(n-k+1) matrix to be reduced.
-                On exit, the first nb Householder vectors are stored in the
-                lower triangle of the submatrix A(k:n-1, k:k+nb-1),
-                and the rest of A is updated accordingly.
-    @param[in]
-    lda         rocblas_int. lda >= max(1, n).
-                The leading dimension of A.
-    @param[out]
-    tau         pointer to type. Array of nb scalars on the GPU.
-                The vector of all the Householder scalars.
-    @param[out]
-    T           pointer to type. Array on the GPU of dimension ldt*nb.
-                The upper triangular factor.
-    @param[in]
-    ldt         rocblas_int. ldt >= nb.
-                The leading dimension of T.
-    @param[out]
-    Y           pointer to type. Array on the GPU of dimension ldy*nb.
-                The n-by-nb matrix \f$Y = A V T\f$.
-    @param[in]
-    ldy         rocblas_int. ldy >= n.
-                The leading dimension of Y.
-    ********************************************************************/
 ROCSOLVER_EXPORT rocblas_status rocsolver_slahr2(rocblas_handle handle,
                                                  const rocblas_int n,
                                                  const rocblas_int k,
@@ -209,11 +126,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_slahr2(rocblas_handle handle,
                                                  float* Y,
                                                  const rocblas_int ldy)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_lahr2_impl<float>(handle, n, k, nb, A, lda, tau, T, ldt, Y, ldy);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 ROCSOLVER_EXPORT rocblas_status rocsolver_dlahr2(rocblas_handle handle,
@@ -228,11 +141,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dlahr2(rocblas_handle handle,
                                                  double* Y,
                                                  const rocblas_int ldy)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_lahr2_impl<double>(handle, n, k, nb, A, lda, tau, T, ldt, Y, ldy);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 ROCSOLVER_EXPORT rocblas_status rocsolver_clahr2(rocblas_handle handle,
@@ -247,12 +156,8 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_clahr2(rocblas_handle handle,
                                                  rocblas_float_complex* Y,
                                                  const rocblas_int ldy)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_lahr2_impl<rocblas_float_complex>(handle, n, k, nb, A, lda, tau, T,
                                                                   ldt, Y, ldy);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 ROCSOLVER_EXPORT rocblas_status rocsolver_zlahr2(rocblas_handle handle,
@@ -267,13 +172,8 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zlahr2(rocblas_handle handle,
                                                  rocblas_double_complex* Y,
                                                  const rocblas_int ldy)
 {
-#if defined(ROCSOLVER_ENABLE_HESSENBERG)
     return rocsolver::rocsolver_lahr2_impl<rocblas_double_complex>(handle, n, k, nb, A, lda, tau, T,
                                                                    ldt, Y, ldy);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
-//! @}
 
 } // extern C
