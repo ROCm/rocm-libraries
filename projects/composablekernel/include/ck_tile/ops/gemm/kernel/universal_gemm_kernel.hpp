@@ -685,8 +685,8 @@ struct UniversalGemmKernel
     /// @details TDM pipelines take no LargeTensors. A view spans one tile instead of the whole
     ///          tensor where the tensor is rebased per tile at a 64-bit offset: A by WideA, B by
     ///          WideB (the pipeline's TdmGemmTraits), E by an epilogue that rebases E
-    ///          (EpilogueRebasesE: any E size), and A and E by a derived kernel's M offsetting
-    ///          (ClampMToOffsettedTile). WideA leaves E whole. D is never rebased.
+    ///          (EpilogueRebasesE: any E size), and A, D and E by a derived kernel's M offsetting
+    ///          (ClampMToOffsettedTile). WideA leaves E whole.
     CK_TILE_HOST static bool IsTdmTensorSizeSupported(const KernelArgs& kargs)
     {
         const index_t m_extent = SelfType::ClampMToOffsettedTile(kargs.M, 0);
@@ -711,7 +711,7 @@ struct UniversalGemmKernel
             using DiLayout   = remove_cvref_t<std::tuple_element_t<i.value, DsLayout>>;
             using DiDataType = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
             large_d          = large_d ||
-                      IsLargeTensor<DiLayout, DiDataType>(kargs.M, kargs.N, kargs.stride_Ds[i]);
+                      IsLargeTensor<DiLayout, DiDataType>(m_extent, kargs.N, kargs.stride_Ds[i]);
         });
         bool large_e = false;
         if constexpr(!EpilogueRebasesE)
@@ -821,7 +821,7 @@ struct UniversalGemmKernel
         return LargeTensors && IsLargeTensorGlobalLoadSupported();
     }
 
-    // True when the kernel shifts the A and E base pointers by the M tile before building their
+    // True when the kernel shifts the A, D and E base pointers by the M tile before building their
     // descriptors, so those descriptors span at most one M tile however large M is. Not virtual:
     // a derived kernel opts in by declaring its own version, which hides this one and is found
     // through SelfType. Declaring it without performing the shift corrupts memory; performing the
@@ -907,9 +907,8 @@ struct UniversalGemmKernel
         }
         else if constexpr(!UseLargeTensorGlobalLoad())
         {
-            // A and E are addressed through descriptors a derived kernel may restrict to a
-            // single M tile, and B through ones it may restrict to a single N tile; D is not, so
-            // it is checked against the full kargs.M and kargs.N below.
+            // A, D and E are addressed through descriptors a derived kernel may restrict to a
+            // single M tile, and B through ones it may restrict to a single N tile.
             const index_t m_extent = SelfType::ClampMToOffsettedTile(kargs.M, 0);
             const index_t n_extent = SelfType::ClampNToOffsettedTile(kargs.N, 0);
 
@@ -932,7 +931,7 @@ struct UniversalGemmKernel
                     using DiLayout   = remove_cvref_t<std::tuple_element_t<i.value, DsLayout>>;
                     using DiDataType = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
                     r                = r ||
-                        IsLargeTensor<DiLayout, DiDataType>(kargs.M, kargs.N, kargs.stride_Ds[i]);
+                        IsLargeTensor<DiLayout, DiDataType>(m_extent, kargs.N, kargs.stride_Ds[i]);
                 });
                 // An epilogue that rebases E per tile (TdmEpilogue with kRebasesE) stores any E
                 // size; the A, B and D checks still apply.
@@ -1582,7 +1581,10 @@ struct UniversalGemmKernel
         return MakeBBlockWindows(bs_ptr, bs_tensor_desc, i_n);
     }
 
-    template <typename DsTensorDesc>
+    // Not for kernel args: a derived kernel's own (e.g. MxGemmKernelArgs) would match DsTensorDesc
+    // exactly and be chosen over the KernelArgs overload below, which builds the descriptors.
+    template <typename DsTensorDesc,
+              std::enable_if_t<!std::is_base_of_v<KernelArgs, DsTensorDesc>, bool> = true>
     CK_TILE_DEVICE static auto MakeDBlockWindows(const std::array<const void*, NumDTensor>& ds_ptr,
                                                  const DsTensorDesc& ds_desc,
                                                  const index_t i_m,
