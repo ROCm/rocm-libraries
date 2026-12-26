@@ -1,0 +1,47 @@
+<!-- Copyright (c) Advanced Micro Devices, Inc., or its affiliates. SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 354" width="860" height="354" role="img" aria-label="Limits on gfx950 as fractions of the fused kernel time: matrix cores alone 0.52, Y write alone 0.50, HBM byte floor 0.60, matrix cores then Y write 1.02, mainloop only about 0.72">
+<style>text{font-family:system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.h{font-size:15px;font-weight:600}.b{font-size:13px;font-weight:600}.n{font-size:12px}.s{font-size:11px}.x{font-size:10px}.w{fill:#ffffff}.halo{paint-order:stroke;stroke-width:4px;stroke-linejoin:round}line{stroke-width:1}.ar{stroke-width:1.5}.bg{fill:#fcfcfb;stroke:#e1e0d9}.t1{fill:#0b0b0b}.t2{fill:#52514e}.t3{fill:#898781}.grid{stroke:#e1e0d9}.axis{stroke:#c3c2b7}.track{fill:#e1e0d9}.cell{fill:#fcfcfb;stroke:#c3c2b7}.halo{stroke:#fcfcfb}.ref{stroke:#898781}.plate{fill:#fcfcfb}.ar{stroke:#898781}.ah{fill:#898781}.s1{fill:#2a78d6}.o1{stroke:#2a78d6;fill:none}.s2{fill:#eb6834}.o2{stroke:#eb6834;fill:none}.s3{fill:#1baf7a}.o3{stroke:#1baf7a;fill:none}@media (prefers-color-scheme:dark){.bg{fill:#1a1a19;stroke:#2c2c2a}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.t3{fill:#898781}.grid{stroke:#2c2c2a}.axis{stroke:#383835}.track{fill:#2c2c2a}.cell{fill:#1a1a19;stroke:#383835}.halo{stroke:#1a1a19}.ref{stroke:#898781}.plate{fill:#1a1a19}.ar{stroke:#898781}.ah{fill:#898781}.s1{fill:#3987e5}.o1{stroke:#3987e5;fill:none}.s2{fill:#d95926}.o2{stroke:#d95926;fill:none}.s3{fill:#199e70}.o3{stroke:#199e70;fill:none}}</style>
+<rect class="bg" x="0.5" y="0.5" width="859" height="353" rx="8"/>
+<text x="24" y="34" class="t1 h" text-anchor="start">Where the fused kernel stands against its limits</text>
+<text x="24" y="54" class="t2 n" text-anchor="start">gfx950 (MI350X, 1000 W cap), trace shape; times relative to the fused kernel for the same work, A read once and Y written once</text>
+<rect x="24" y="74" width="12" height="12" rx="2" class="s3"/>
+<text x="42" y="84" class="t2 s" text-anchor="start">matrix cores</text>
+<rect x="128" y="74" width="12" height="12" rx="2" class="s2"/>
+<text x="146" y="84" class="t2 s" text-anchor="start">HBM traffic</text>
+<rect x="230" y="74" width="12" height="12" rx="2" class="s1"/>
+<text x="248" y="84" class="t2 s" text-anchor="start">A-stationary fused kernel</text>
+<text x="290" y="290" class="t3 s" text-anchor="middle">0</text>
+<line x1="378" y1="102" x2="378" y2="274" class="grid"/>
+<text x="378" y="290" class="t3 s" text-anchor="middle">0.25</text>
+<line x1="466" y1="102" x2="466" y2="274" class="grid"/>
+<text x="466" y="290" class="t3 s" text-anchor="middle">0.5</text>
+<line x1="554" y1="102" x2="554" y2="274" class="grid"/>
+<text x="554" y="290" class="t3 s" text-anchor="middle">0.75</text>
+<line x1="642" y1="102" x2="642" y2="274" class="grid"/>
+<text x="642" y="290" class="t3 s" text-anchor="middle">1</text>
+<line x1="730" y1="102" x2="730" y2="274" class="grid"/>
+<text x="730" y="290" class="t3 s" text-anchor="middle">1.25</text>
+<text x="730" y="306" class="t3 s" text-anchor="end">time relative to the fused kernel (= 1.00), lower is better</text>
+<text x="278" y="125" class="t1 n" text-anchor="end">Matrix cores only, at the 1000 W cap</text>
+<path class="s3" d="M290 112h177.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-177.6z"/>
+<text x="479.628" y="125" class="t1 n halo" text-anchor="start">0.52 (0.60 on random data)</text>
+<text x="278" y="153" class="t1 n" text-anchor="end">Y write alone (memset)</text>
+<path class="s2" d="M290 140h173.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-173.5z"/>
+<text x="475.535" y="153" class="t1 n halo" text-anchor="start">0.50</text>
+<text x="278" y="181" class="t1 n" text-anchor="end">HBM byte floor (A read + Y write)</text>
+<path class="s2" d="M290 168h208.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-208.8z"/>
+<text x="510.837" y="181" class="t1 n halo" text-anchor="start">0.60 (about 1.91 GB)</text>
+<text x="278" y="209" class="t1 n" text-anchor="end">Matrix cores, then Y write</text>
+<rect x="290" y="196" width="179.6" height="18" class="s3"/>
+<path class="s2" d="M471.628 196h173.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-173.5z"/>
+<text x="657.163" y="209" class="t1 n halo" text-anchor="start">0.52 + 0.50 = 1.02</text>
+<text x="278" y="237" class="t1 n" text-anchor="end">A-stationary mainloop only</text>
+<path class="o1" stroke-width="1.5" d="M290.75 224.75h249.3a4 4 0 0 1 4 4v8.5a4 4 0 0 1 -4 4h-249.3z"/>
+<text x="552.791" y="237" class="t1 n halo" text-anchor="start">about 0.72</text>
+<text x="278" y="265" class="t1 n" text-anchor="end">A-stationary fused, measured</text>
+<path class="s1" d="M290 252h348.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-348.0z"/>
+<text x="650" y="265" class="t1 n halo" text-anchor="start">1.00</text>
+<line x1="290" y1="102" x2="290" y2="274" class="axis"/>
+<text x="24" y="324" class="t3 s" text-anchor="start">The fused kernel runs at about 52% of the capped matrix-core rate and takes 1.66x the byte floor. Its time is about the serial sum of</text>
+<text x="24" y="340" class="t3 s" text-anchor="start">the matrix-core time and the Y write (1.02): Y stores lower the clock by about 17%, so overlapping them gains little.</text>
+</svg>
