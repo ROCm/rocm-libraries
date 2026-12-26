@@ -88,6 +88,10 @@ struct data_set_test_access
     {
         data_set.set_offset(offset);
     }
+    static void set_embedding(data_set_t& layout, const std::vector<size_t>& embedding)
+    {
+        layout.embedding = embedding;
+    }
 };
 
 #endif // DATA_SET_TEST_ACCESS_H
