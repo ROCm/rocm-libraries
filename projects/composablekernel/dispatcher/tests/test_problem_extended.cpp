@@ -455,3 +455,113 @@ TEST_F(ProblemValidateSizesTest, WrongCSizeThrows)
                                   ),
                  std::invalid_argument);
 }
+
+// =============================================================================
+// Leading Dimension Tests
+// =============================================================================
+
+class ProblemLeadingDimensionTest : public ::testing::Test
+{
+    protected:
+    static KernelKey make_key(LayoutTag layout_a, LayoutTag layout_b, LayoutTag layout_c)
+    {
+        KernelKey key{};
+        key.signature.layout_a = layout_a;
+        key.signature.layout_b = layout_b;
+        key.signature.layout_c = layout_c;
+        return key;
+    }
+};
+
+TEST_F(ProblemLeadingDimensionTest, DefaultsToPacked)
+{
+    EXPECT_EQ(Problem().stride_a, 0);
+    EXPECT_EQ(Problem().stride_b, 0);
+    EXPECT_EQ(Problem().stride_c, 0);
+
+    const Problem p(300, 512, 400);
+    EXPECT_EQ(p.stride_a, 0);
+    EXPECT_EQ(p.stride_b, 0);
+    EXPECT_EQ(p.stride_c, 0);
+    EXPECT_TRUE(p.is_valid());
+}
+
+TEST_F(ProblemLeadingDimensionTest, NegativeStrideIsInvalid)
+{
+    for(auto member : {&Problem::stride_a, &Problem::stride_b, &Problem::stride_c})
+    {
+        Problem p(300, 512, 400);
+        p.*member = -1;
+        EXPECT_FALSE(p.is_valid());
+    }
+}
+
+TEST_F(ProblemLeadingDimensionTest, PackedStridesFollowLayout)
+{
+    const Problem p(300, 512, 400); // M, N, K
+    const auto row = LayoutTag::RowMajor;
+    const auto col = LayoutTag::ColMajor;
+
+    const GemmStrides rcr = packed_gemm_strides(make_key(row, col, row), p);
+    EXPECT_EQ(rcr.a, 400); // RowMajor A (M x K): K
+    EXPECT_EQ(rcr.b, 400); // ColMajor B (K x N): K
+    EXPECT_EQ(rcr.c, 512); // RowMajor C (M x N): N
+
+    const GemmStrides crc = packed_gemm_strides(make_key(col, row, col), p);
+    EXPECT_EQ(crc.a, 300); // ColMajor A: M
+    EXPECT_EQ(crc.b, 512); // RowMajor B: N
+    EXPECT_EQ(crc.c, 300); // ColMajor C: M
+}
+
+TEST_F(ProblemLeadingDimensionTest, ResolveKeepsPackedWhereUnset)
+{
+    const KernelKey key = make_key(LayoutTag::RowMajor, LayoutTag::ColMajor, LayoutTag::RowMajor);
+    Problem p(300, 512, 400);
+    EXPECT_TRUE(has_packed_gemm_strides(key, p));
+
+    p.stride_a = 448;
+
+    const GemmStrides strides = resolve_gemm_strides(key, p);
+    EXPECT_EQ(strides.a, 448);
+    EXPECT_EQ(strides.b, 400);
+    EXPECT_EQ(strides.c, 512);
+    EXPECT_FALSE(has_packed_gemm_strides(key, p));
+
+    // A leading dimension given as the packed value is still packed.
+    p.stride_a = 400;
+    EXPECT_TRUE(has_packed_gemm_strides(key, p));
+}
+
+// TileKernelInstance::supports() turns a strided problem down through
+// has_packed_gemm_strides alone, so any one strided operand has to be enough.
+TEST_F(ProblemLeadingDimensionTest, AnyStridedOperandIsNotPacked)
+{
+    // Packed strides of Problem(300, 512, 400): A = K = 400, B = K = 400, C = N = 512.
+    const KernelKey key = make_key(LayoutTag::RowMajor, LayoutTag::ColMajor, LayoutTag::RowMajor);
+
+    Problem strided_b(300, 512, 400);
+    strided_b.stride_b = 448;
+    EXPECT_FALSE(has_packed_gemm_strides(key, strided_b));
+    EXPECT_EQ(resolve_gemm_strides(key, strided_b).b, 448);
+    strided_b.stride_b = 400;
+    EXPECT_TRUE(has_packed_gemm_strides(key, strided_b));
+
+    Problem strided_c(300, 512, 400);
+    strided_c.stride_c = 640;
+    EXPECT_FALSE(has_packed_gemm_strides(key, strided_c));
+    EXPECT_EQ(resolve_gemm_strides(key, strided_c).c, 640);
+    strided_c.stride_c = 512;
+    EXPECT_TRUE(has_packed_gemm_strides(key, strided_c));
+}
+
+TEST_F(ProblemLeadingDimensionTest, BuilderSetsStrides)
+{
+    const auto problem = ProblemBuilder().dimensions(300, 512, 400).strides(448, 0, 640).build();
+
+    EXPECT_EQ(problem.stride_a, 448);
+    EXPECT_EQ(problem.stride_b, 0);
+    EXPECT_EQ(problem.stride_c, 640);
+
+    EXPECT_THROW((void)ProblemBuilder().dimensions(300, 512, 400).strides(-1, 0, 0).build(),
+                 std::invalid_argument);
+}

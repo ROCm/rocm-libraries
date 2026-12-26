@@ -9,7 +9,8 @@
  *
  * Stream-K is a single GEMM (one A/B/C, one M/N/K) like regular GEMM, so this
  * lib keeps the exact same C ABI as gemm_ctypes_lib.cpp -- ``dispatcher_run_gemm``
- * takes host A/B/C and M/N/K. The difference is internal: the generated launch
+ * takes host A/B/C and M/N/K, and ``dispatcher_run_gemm_strided`` additionally
+ * takes the operands' leading dimensions. The difference is internal: the generated launch
  * has a Stream-K-specific signature
  *
  *   static float launch(const ck_tile::StreamKHostArgs& args, const stream_config& stream);
@@ -35,9 +36,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <memory>
+#include <new>
 #include <string>
 #include <type_traits>
 
+#include "gemm_leading_dim.hpp"
 #include "streamk_budget_env.hpp"
 
 // Kernel header included via -include compiler flag (with CK_TILE_SINGLE_KERNEL_INCLUDE).
@@ -103,7 +107,7 @@ int dispatcher_init() { return dispatcher_initialize(); }
  *
  * hipMalloc A/B/C, copy A and B host->device, memset C (the Atomic reduction
  * strategy accumulates into C, so it must start zeroed), build a
- * ck_tile::StreamKHostArgs whose strides are derived from the kernel's actual
+ * ck_tile::StreamKHostArgs whose strides follow the kernel's actual
  * ALayout/BLayout/CLayout (no layout hardcoding) and launch. The launch
  * allocates the reduction workspace internally and resets C between timed
  * iterations. C is then copied back.
@@ -111,13 +115,50 @@ int dispatcher_init() { return dispatcher_initialize(); }
  * The host buffers must be laid out to match each operand's layout (the Python
  * runner arranges A/B/C as RowMajor=C-contiguous, ColumnMajor=F-contiguous).
  *
- * Returns: 0 on success, -1 on HIP error / generic throw, -2 if the kernel
- * reports the arguments are unsupported.
+ * stride_A/stride_B/stride_C are the operands' leading dimensions in elements:
+ * the distance between consecutive rows of a RowMajor operand or columns of a
+ * ColumnMajor one. <= 0 selects the packed one (RowMajor A/B/C -> K/N/N,
+ * ColumnMajor -> M/K/M). A larger value describes padded rows or a view sliced
+ * out of a wider buffer; each host buffer then spans
+ * (outer - 1) * stride + inner elements. Only the M x N elements of C are
+ * written: the gaps between its rows keep the caller's data.
+ *
+ * Returns: 0 on success, -1 on HIP error / generic throw / bad arguments
+ * (including a leading dimension shorter than the operand's row/column or above
+ * INT32_MAX), -2 if the kernel reports the arguments are unsupported.
  */
-int dispatcher_run_gemm(
-    const void* A, const void* B, void* C, int64_t M, int64_t N, int64_t K, float* time_ms)
+int dispatcher_run_gemm_strided(const void* A,
+                                const void* B,
+                                void* C,
+                                int64_t M,
+                                int64_t N,
+                                int64_t K,
+                                int64_t stride_A,
+                                int64_t stride_B,
+                                int64_t stride_C,
+                                float* time_ms)
 {
     if(!g_initialized || !A || !B || !C || M <= 0 || N <= 0 || K <= 0)
+    {
+        return -1;
+    }
+
+    // Leading dimensions and buffer sizes follow the kernel's actual layouts
+    // (ALayout/BLayout/CLayout come from the force-included generated header) --
+    // nothing layout-specific is hardcoded, so every layout (rcr/rrr/ccr/crr/...)
+    // works. A packed RowMajor R x C matrix has leading dim C; a ColumnMajor one
+    // has leading dim R.
+    //   A is M x K, B is K x N, C is M x N.
+    using RowMajor = ck_tile::tensor_layout::gemm::RowMajor;
+    GemmOperandSpan a_span;
+    GemmOperandSpan b_span;
+    GemmOperandSpan c_span;
+    if(!resolve_gemm_operand(
+           M, K, std::is_same_v<ALayout, RowMajor>, stride_A, sizeof(ADataType), a_span) ||
+       !resolve_gemm_operand(
+           K, N, std::is_same_v<BLayout, RowMajor>, stride_B, sizeof(BDataType), b_span) ||
+       !resolve_gemm_operand(
+           M, N, std::is_same_v<CLayout, RowMajor>, stride_C, sizeof(CDataType), c_span))
     {
         return -1;
     }
@@ -139,50 +180,43 @@ int dispatcher_run_gemm(
             (void)hipFree(C_dev);
     };
 
-    if(hipMalloc(&A_dev, M * K * sizeof(ADataType)) != hipSuccess)
+    if(hipMalloc(&A_dev, a_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
-    if(hipMalloc(&B_dev, K * N * sizeof(BDataType)) != hipSuccess)
+    if(hipMalloc(&B_dev, b_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
-    if(hipMalloc(&C_dev, M * N * sizeof(CDataType)) != hipSuccess)
-    {
-        cleanup_gpu_mem();
-        return -1;
-    }
-
-    if(hipMemcpy(A_dev, A_host, M * K * sizeof(ADataType), hipMemcpyHostToDevice) != hipSuccess)
-    {
-        cleanup_gpu_mem();
-        return -1;
-    }
-    if(hipMemcpy(B_dev, B_host, K * N * sizeof(BDataType), hipMemcpyHostToDevice) != hipSuccess)
-    {
-        cleanup_gpu_mem();
-        return -1;
-    }
-    if(hipMemset(C_dev, 0, M * N * sizeof(CDataType)) != hipSuccess)
+    if(hipMalloc(&C_dev, c_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
 
-    // Strides are DERIVED from the kernel's actual layouts (ALayout/BLayout/CLayout
-    // come from the force-included generated header) -- nothing layout-specific is
-    // hardcoded, so every layout (rcr/rrr/ccr/crr/...) works. A RowMajor R x C
-    // matrix has leading dim C; a ColumnMajor one has leading dim R.
-    //   A is M x K, B is K x N, C is M x N.
-    using RowMajor = ck_tile::tensor_layout::gemm::RowMajor;
-    const ck_tile::index_t lda =
-        static_cast<ck_tile::index_t>(std::is_same_v<ALayout, RowMajor> ? K : M);
-    const ck_tile::index_t ldb =
-        static_cast<ck_tile::index_t>(std::is_same_v<BLayout, RowMajor> ? N : K);
-    const ck_tile::index_t ldc =
-        static_cast<ck_tile::index_t>(std::is_same_v<CLayout, RowMajor> ? N : M);
+    // A strided operand is uploaded as one block, gaps included, so the device
+    // buffer has the caller's exact layout.
+    if(hipMemcpy(A_dev, A_host, a_span.bytes, hipMemcpyHostToDevice) != hipSuccess)
+    {
+        cleanup_gpu_mem();
+        return -1;
+    }
+    if(hipMemcpy(B_dev, B_host, b_span.bytes, hipMemcpyHostToDevice) != hipSuccess)
+    {
+        cleanup_gpu_mem();
+        return -1;
+    }
+    if(hipMemset(C_dev, 0, c_span.bytes) != hipSuccess)
+    {
+        cleanup_gpu_mem();
+        return -1;
+    }
+
+    const ck_tile::index_t lda = static_cast<ck_tile::index_t>(a_span.stride);
+    const ck_tile::index_t ldb = static_cast<ck_tile::index_t>(b_span.stride);
+    const ck_tile::index_t ldc = static_cast<ck_tile::index_t>(c_span.stride);
     // k_batch is fixed to 1 inside StreamKHostArgs.
     ck_tile::StreamKHostArgs args(static_cast<const void*>(A_dev),
                                   static_cast<const void*>(B_dev),
@@ -246,10 +280,27 @@ int dispatcher_run_gemm(
         return -1;
     }
 
-    if(hipMemcpy(C_host, C_dev, M * N * sizeof(CDataType), hipMemcpyDeviceToHost) != hipSuccess)
+    // A packed C is read straight into the caller's buffer; a strided C goes
+    // through a staging copy so that only its M x N elements are written and the
+    // caller's gaps are left alone.
+    if(c_span.packed())
     {
-        cleanup_gpu_mem();
-        return -1;
+        if(hipMemcpy(C_host, C_dev, c_span.bytes, hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            cleanup_gpu_mem();
+            return -1;
+        }
+    }
+    else
+    {
+        std::unique_ptr<unsigned char[]> c_stage(new(std::nothrow) unsigned char[c_span.bytes]);
+        if(!c_stage ||
+           hipMemcpy(c_stage.get(), C_dev, c_span.bytes, hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            cleanup_gpu_mem();
+            return -1;
+        }
+        copy_gemm_operand(C_host, c_stage.get(), c_span, sizeof(CDataType));
     }
 
     if(time_ms)
@@ -259,6 +310,17 @@ int dispatcher_run_gemm(
 
     cleanup_gpu_mem();
     return 0;
+}
+
+/**
+ * Run a Stream-K GEMM on GPU with packed operands.
+ *
+ * Same as dispatcher_run_gemm_strided with every leading dimension left packed.
+ */
+int dispatcher_run_gemm(
+    const void* A, const void* B, void* C, int64_t M, int64_t N, int64_t K, float* time_ms)
+{
+    return dispatcher_run_gemm_strided(A, B, C, M, N, K, 0, 0, 0, time_ms);
 }
 
 /**

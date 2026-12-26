@@ -722,24 +722,75 @@ class GemmKernelConfig:
 # ============================================================================
 
 
+# Keys of a GEMM problem's optional leading dimensions, for A, B and C: in a
+# problem dict (and so in a problems JSON file) and in the benchmark CSV.
+GEMM_STRIDE_KEYS = ("stride_A", "stride_B", "stride_C")
+
+
+def gemm_strides_from_dict(d: Dict[str, Any]) -> Dict[str, int]:
+    """The leading dimensions problem dict ``d`` sets, by :data:`GEMM_STRIDE_KEYS`.
+
+    A missing, null, empty or 0 entry leaves that operand packed and is omitted.
+    """
+    strides = {}
+    for key in GEMM_STRIDE_KEYS:
+        value = d.get(key)
+        if value is None or value == "":
+            continue
+        stride = int(value)
+        if stride < 0:
+            raise ValueError(f"{key} must not be negative, got {stride}")
+        if stride:
+            strides[key] = stride
+    return strides
+
+
 @dataclass
 class GemmProblem:
-    """A single GEMM problem: C[MxN] = A[MxK] @ B[KxN]."""
+    """A single GEMM problem: C[MxN] = A[MxK] @ B[KxN].
+
+    ``stride_A``, ``stride_B`` and ``stride_C`` are the operands' leading
+    dimensions in elements: the distance between consecutive rows of a row-major
+    operand, or consecutive columns of a column-major one. None (or 0) leaves the
+    operand packed, i.e. its leading dimension is the length of that row/column.
+    A larger value describes an operand with padded rows or a view sliced out of
+    a wider buffer.
+    """
 
     M: int
     N: int
     K: int
+    stride_A: Optional[int] = None
+    stride_B: Optional[int] = None
+    stride_C: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        # Validate, and store a packed operand as None whether given as 0 or None.
+        strides = gemm_strides_from_dict(
+            {k: getattr(self, k) for k in GEMM_STRIDE_KEYS}
+        )
+        for key in GEMM_STRIDE_KEYS:
+            setattr(self, key, strides.get(key))
 
     @property
     def flops(self) -> float:
         return 2.0 * self.M * self.N * self.K
 
+    @property
+    def strides(self) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        """``(stride_A, stride_B, stride_C)``; None for a packed operand."""
+        return self.stride_A, self.stride_B, self.stride_C
+
     def to_dict(self) -> Dict[str, int]:
-        return {"M": self.M, "N": self.N, "K": self.K}
+        d = {"M": self.M, "N": self.N, "K": self.K}
+        d.update({k: s for k, s in zip(GEMM_STRIDE_KEYS, self.strides) if s})
+        return d
 
     @classmethod
-    def from_dict(cls, d: Dict[str, int]) -> "GemmProblem":
-        return cls(M=int(d["M"]), N=int(d["N"]), K=int(d["K"]))
+    def from_dict(cls, d: Dict[str, Any]) -> "GemmProblem":
+        return cls(
+            M=int(d["M"]), N=int(d["N"]), K=int(d["K"]), **gemm_strides_from_dict(d)
+        )
 
 
 @dataclass
@@ -775,7 +826,8 @@ class GroupedGemmProblem:
 
 # ctypes run() status codes (see bindings/ctypes/*_ctypes_lib.cpp).
 # STATUS_UNSUPPORTED (-3) is returned only when the selected kernel rejects the
-# problem (IsSupportedArgument throws "... not supported ..." inside run());
+# problem (IsSupportedArgument throws "... not supported ..." inside run(), or a
+# weight-preshuffled kernel is given a B with a leading dimension);
 # callers treat it as "not run" (skip, no verification). Every other negative
 # code (-1 host/HIP/launch error, -2 no suitable kernel) is a real failure.
 STATUS_OK = 0
@@ -847,6 +899,7 @@ class GemmDispatcherLib:
         self._lib = ctypes.CDLL(str(self._path))
         self._has_indexed = hasattr(self._lib, "dispatcher_get_kernel_name_at")
         self._has_single = hasattr(self._lib, "dispatcher_run_gemm")
+        self._has_strided = hasattr(self._lib, "dispatcher_run_gemm_strided")
         self._has_grouped = hasattr(self._lib, "dispatcher_run_grouped_gemm")
         self._has_multi_d = hasattr(self._lib, "dispatcher_run_multi_d_gemm")
         self._setup_functions()
@@ -885,6 +938,23 @@ class GemmDispatcherLib:
                 ctypes.POINTER(ctypes.c_float),  # time_ms
             ]
             lib.dispatcher_run_gemm.restype = ctypes.c_int
+
+        # The same launch with the operands' leading dimensions (0 = packed).
+        # Absent on a .so built before leading dimensions were supported.
+        if self._has_strided:
+            lib.dispatcher_run_gemm_strided.argtypes = [
+                ctypes.c_void_p,  # A (host)
+                ctypes.c_void_p,  # B (host)
+                ctypes.c_void_p,  # C (host)
+                ctypes.c_int64,  # M
+                ctypes.c_int64,  # N
+                ctypes.c_int64,  # K
+                ctypes.c_int64,  # stride_A
+                ctypes.c_int64,  # stride_B
+                ctypes.c_int64,  # stride_C
+                ctypes.POINTER(ctypes.c_float),  # time_ms
+            ]
+            lib.dispatcher_run_gemm_strided.restype = ctypes.c_int
 
         # Multi-problem ABI (grouped GEMM .so). Absent on regular libs.
         if self._has_grouped:
@@ -948,22 +1018,44 @@ class GemmDispatcherLib:
         return [raw.decode("utf-8")] if raw else []
 
     def run(
-        self, A: np.ndarray, B: np.ndarray, C: np.ndarray, M: int, N: int, K: int
+        self,
+        A: np.ndarray,
+        B: np.ndarray,
+        C: np.ndarray,
+        M: int,
+        N: int,
+        K: int,
+        stride_A: int = 0,
+        stride_B: int = 0,
+        stride_C: int = 0,
     ) -> Tuple[int, float]:
+        """Run C = A @ B on host buffers laid out as the kernel reads them.
+
+        ``stride_A``/``stride_B``/``stride_C`` are the buffers' leading
+        dimensions in elements; 0 means packed. A buffer with a leading
+        dimension holds ``(outer - 1) * stride + inner`` elements, and only the
+        M x N elements of ``C`` are written.
+        """
         if not self._has_single:
             raise RuntimeError(
                 f"{self._path} does not expose dispatcher_run_gemm; this is not a "
                 f"regular GEMM .so (grouped/multi_d libs use run_grouped/run_multi_d)"
             )
         time_ms = ctypes.c_float(0.0)
-        status = self._lib.dispatcher_run_gemm(
-            A.ctypes.data_as(ctypes.c_void_p),
-            B.ctypes.data_as(ctypes.c_void_p),
-            C.ctypes.data_as(ctypes.c_void_p),
-            M,
-            N,
-            K,
-            ctypes.byref(time_ms),
+        ptrs = [X.ctypes.data_as(ctypes.c_void_p) for X in (A, B, C)]
+        if not (stride_A or stride_B or stride_C):
+            status = self._lib.dispatcher_run_gemm(
+                *ptrs, M, N, K, ctypes.byref(time_ms)
+            )
+            return status, time_ms.value
+        if not self._has_strided:
+            raise RuntimeError(
+                f"{self._path} does not expose dispatcher_run_gemm_strided, so it "
+                "cannot run a problem with leading dimensions; rebuild the kernel "
+                "library"
+            )
+        status = self._lib.dispatcher_run_gemm_strided(
+            *ptrs, M, N, K, stride_A, stride_B, stride_C, ctypes.byref(time_ms)
         )
         return status, time_ms.value
 
@@ -1533,6 +1625,57 @@ def _decode_c(C_h: np.ndarray, out_dtype: str) -> np.ndarray:
     return _bf16_u16_to_fp32(C_h) if out_dtype == "bf16" else C_h
 
 
+# Bytes a strided host buffer holds in its gaps, the elements between the end of
+# one row and the start of the next. A/B gaps are all-ones: a NaN in fp16, bf16
+# and fp32, so a kernel that reads them instead of following the leading
+# dimension fails verification. C gaps hold a marker the run must leave in place.
+_GAP_BYTE_AB = 0xFF
+_GAP_BYTE_C = 0xA5
+_MAX_STRIDE = 2**31 - 1  # the kernel carries a leading dimension as int32
+
+
+def _operand_stride(stride: Optional[int], inner: int, name: str) -> int:
+    """Leading dimension of an operand whose rows hold ``inner`` elements.
+
+    ``stride`` None or 0 selects the packed one, ``inner``.
+    """
+    if not stride:
+        return inner
+    if not inner <= stride <= _MAX_STRIDE:
+        raise ValueError(
+            f"stride_{name}={stride} is outside [{inner}, {_MAX_STRIDE}]: a leading "
+            f"dimension is at least the operand's row/column length ({inner} for "
+            "this kernel's layout) and fits int32"
+        )
+    return int(stride)
+
+
+def _strided_buffer(
+    outer: int, inner: int, stride: int, dtype, gap_byte: int
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Host buffer of an ``outer`` x ``inner`` operand at leading dimension ``stride``.
+
+    Returns ``(buf, rows, gaps)``: the buffer to hand the C ABI, a view of the
+    operand's elements in it (``outer`` x ``inner``) and a byte view of its gaps,
+    which hold ``gap_byte``. The buffer has ``outer * stride`` elements, which
+    covers the ``(outer - 1) * stride + inner`` the C ABI reads or writes.
+    """
+    buf = np.empty((outer, stride), dtype=dtype)
+    raw = buf.view(np.uint8).reshape(outer, stride, buf.itemsize)
+    raw[:, inner:] = gap_byte
+    return buf, buf[:, :inner], raw[:, inner:]
+
+
+def _at_stride(packed: np.ndarray, stride: int) -> np.ndarray:
+    """Packed host A/B buffer ``packed`` laid out at leading dimension ``stride``."""
+    outer, inner = packed.shape
+    if stride == inner:
+        return packed
+    buf, rows, _ = _strided_buffer(outer, inner, stride, packed.dtype, _GAP_BYTE_AB)
+    rows[...] = packed
+    return buf
+
+
 def _dtype_from_kernel_name(name: str) -> str:
     """Extract the dtype token from a kernel name like ``gemm_<dtype>_<layout>_...``."""
     parts = name.split("_")
@@ -1614,10 +1757,15 @@ class GpuGemmRunner:
     def run_encoded(
         self, A_h: np.ndarray, B_h: np.ndarray, problem: GemmProblem
     ) -> GemmResult:
-        """run() on host buffers that encode_inputs() made."""
+        """run() on host buffers that encode_inputs() made.
+
+        Those buffers are packed. For a problem with leading dimensions
+        (``problem.strides``) each operand is laid out at its leading dimension
+        before the launch and C is read back from its own.
+        """
         M, N, K = problem.M, problem.N, problem.K
         dtype = _dtype_from_kernel_name(self._kernel_name)
-        lc = _layout_from_kernel_name(self._kernel_name)[2]
+        la, lb, lc = _layout_from_kernel_name(self._kernel_name)
         C_shape = (M, N) if lc == "r" else (N, M)  # column-major C: see above
 
         # The C buffer's element size must equal sizeof(CDataType): fp8/bf8
@@ -1631,9 +1779,41 @@ class GpuGemmRunner:
                 f"unsupported C dtype {out_dtype!r} (from input dtype {dtype!r}); "
                 "add it to _C_NP so the host buffer matches sizeof(CDataType)"
             )
-        C_h = np.zeros(C_shape, dtype=_C_NP[out_dtype])
-
-        status, time_ms = self.lib.run(A_h, B_h, C_h, M, N, K)
+        # Each operand's packed leading dimension is the length of its rows as
+        # stored: K/N/N for row-major A/B/C, M/K/M for column-major.
+        packed = (
+            K if la == "r" else M,
+            N if lb == "r" else K,
+            N if lc == "r" else M,
+        )
+        sa, sb, sc = (
+            _operand_stride(s, n, x) for s, n, x in zip(problem.strides, packed, "ABC")
+        )
+        if (sa, sb, sc) == packed:
+            C_h = np.zeros(C_shape, dtype=_C_NP[out_dtype])
+            status, time_ms = self.lib.run(A_h, B_h, C_h, M, N, K)
+        else:
+            C_s, C_rows, C_gaps = _strided_buffer(
+                *C_shape, sc, _C_NP[out_dtype], _GAP_BYTE_C
+            )
+            C_rows[...] = 0
+            status, time_ms = self.lib.run(
+                _at_stride(A_h, sa),
+                _at_stride(B_h, sb),
+                C_s,
+                M,
+                N,
+                K,
+                stride_A=sa,
+                stride_B=sb,
+                stride_C=sc,
+            )
+            if not np.all(C_gaps == _GAP_BYTE_C):
+                raise RuntimeError(
+                    f"{self._kernel_name} wrote outside the {M}x{N} elements of C "
+                    f"(stride_C={sc})"
+                )
+            C_h = np.ascontiguousarray(C_rows)
 
         # Decode the output back to a comparable numeric array.
         if out_dtype == "bf16":
@@ -2193,6 +2373,13 @@ class GpuMultiABDRunner:
         verify_tol: float = 2e-2,
     ) -> GemmResult:
         M, N, K = problem.M, problem.N, problem.K
+        if any(problem.strides):
+            # This runner builds packed operands; running them would silently
+            # measure a different problem than the one asked for.
+            raise ValueError(
+                "multi_abd runner does not support leading dimensions "
+                f"(stride_A/B/C={problem.strides})"
+            )
         dtype = _dtype_from_kernel_name(self._kernel_name)
         if dtype != "fp16":
             raise ValueError(

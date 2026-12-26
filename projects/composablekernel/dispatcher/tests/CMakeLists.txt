@@ -423,6 +423,21 @@ set_tests_properties(dispatcher_test_gemm_result_status PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
 )
 
+# GEMM leading dimensions (stride_A/B/C): GemmProblem, the strided host buffers
+# GpuGemmRunner builds, the dispatcher_run_gemm_strided call and the tile_engine
+# sweep driver's worker payload and CSV. ctypes lib and GPU worker are mocked.
+add_test(
+    NAME dispatcher_test_gemm_leading_dim
+    COMMAND ${Python3_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/test_gemm_leading_dim.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+set_tests_properties(dispatcher_test_gemm_leading_dim PROPERTIES
+    LABELS "dispatcher;python;gemm;validation"
+    TIMEOUT 60
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
+)
+
 # fp32 through the tile_engine GEMM sweep driver: dtype choice, per-dtype CI
 # config and verify tolerance, per-arch rejection, 0-config error, and fp32
 # host buffers in GpuGemmRunner. Driver build and ctypes lib are mocked.
@@ -841,6 +856,22 @@ set_tests_properties(dispatcher_test_streamk_gpu_correctness PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
 )
 
+# GEMM leading dimensions (stride_A/B/C): padded rows and sliced views through
+# dispatcher_run_gemm_strided, fp16 and bf16; a preshuffled kernel reports a
+# strided B as unsupported.
+add_test(
+    NAME dispatcher_test_gemm_leading_dim_gpu_correctness
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_gemm_leading_dim_gpu_correctness.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+set_tests_properties(dispatcher_test_gemm_leading_dim_gpu_correctness PROPERTIES
+    LABELS "dispatcher;python;bridge;gpu"
+    TIMEOUT 600
+    SKIP_RETURN_CODE 77
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
+)
+
 # AQuant grouped GEMM: fp8 / bf8 per-(m,k)-group A-side scales (gfx950).
 add_test(
     NAME dispatcher_test_aquant_gpu_correctness
@@ -978,6 +1009,7 @@ set(TEST_SOURCES
     test_dispatcher.cpp
     test_tile_backend.cpp
     test_generated_backend.cpp
+    test_gemm_leading_dim.cpp
     test_fmha_problem.cpp
     test_fmha_dispatcher.cpp
     test_fmha_registry.cpp
@@ -1020,6 +1052,12 @@ endforeach()
 if(hip_FOUND)
     target_link_libraries(test_generated_backend PRIVATE hip::device hip::host)
 endif()
+
+# Tests gemm_leading_dim.hpp, the host-only header the single-problem GEMM ctypes
+# libraries share; it lives next to them rather than under include/.
+target_include_directories(test_gemm_leading_dim PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../bindings/ctypes
+)
 
 # Standalone integration tests (with their own main())
 set(STANDALONE_TESTS

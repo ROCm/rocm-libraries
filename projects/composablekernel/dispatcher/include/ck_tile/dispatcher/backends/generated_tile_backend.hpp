@@ -14,7 +14,9 @@
 #include <sstream>
 #include <vector>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <type_traits>
 
@@ -44,12 +46,45 @@ struct kernel_declares_epilogue<Kernel, std::void_t<typename Kernel::GemmEpilogu
 {
 };
 
+/// Whether the leading dimensions `problem` asks for can be launched with the kernel
+/// behind `key`. Packed problems (all Problem::stride_* == 0) always pass.
+inline bool generated_gemm_strides_supported(const KernelKey& key, const Problem& problem)
+{
+    if(problem.stride_a < 0 || problem.stride_b < 0 || problem.stride_c < 0)
+        return false;
+
+    const GemmStrides packed  = packed_gemm_strides(key, problem);
+    const GemmStrides strides = resolve_gemm_strides(key, problem);
+
+    // A leading dimension below the operand's contiguous extent would make
+    // consecutive rows (or columns) overlap.
+    if(strides.a < packed.a || strides.b < packed.b || strides.c < packed.c)
+        return false;
+
+    // The kernel carries leading dimensions as int32 ck_tile::index_t. Only a
+    // caller-provided one is checked: a packed one is M, N or K itself.
+    const std::int64_t max_stride = std::numeric_limits<ck_tile::index_t>::max();
+    if((strides.a != packed.a && strides.a > max_stride) ||
+       (strides.b != packed.b && strides.b > max_stride) ||
+       (strides.c != packed.c && strides.c > max_stride))
+        return false;
+
+    // A preshuffled B is a repacked buffer that the kernel addresses without stride_B.
+    if(key.algorithm.preshuffle && strides.b != packed.b)
+        return false;
+
+    return true;
+}
+
 /// Shared GEMM support check for both GeneratedTileKernelInstance (ctypes single-kernel
 /// bridge) and GeneratedKernelInstance (C++ multi-kernel register_all_kernels.hpp).
 template <typename SelectedKernel>
 bool generated_gemm_supports(const KernelKey& key, const Problem& problem)
 {
     if(!problem.is_valid())
+        return false;
+
+    if(!generated_gemm_strides_supported(key, problem))
         return false;
 
     // Tile-divisibility gate, mirroring ck_tile::GemmKernel::IsSupportedArgument
@@ -143,15 +178,14 @@ bool generated_gemm_supports(const KernelKey& key, const Problem& problem)
         key, problem.M, problem.N, problem.K, width_a, width_b, SelectedKernel::VectorSizeC);
 }
 
-/// Derive layout-accurate GemmHostArgs strides from KernelKey (RowMajor A/B/C ->
-/// K/N/N; ColMajor -> M/K/M) so non-square rrr/crr/ccr launches never assume rcr.
+/// Build GemmHostArgs with the problem's leading dimensions. A packed operand gets
+/// the layout-accurate stride from KernelKey (RowMajor A/B/C -> K/N/N; ColMajor ->
+/// M/K/M) so non-square rrr/crr/ccr launches never assume rcr; Problem::stride_*
+/// overrides it for a padded or sliced operand.
 inline ck_tile::GemmHostArgs make_generated_gemm_host_args(
     const KernelKey& key, const Problem& problem, const void* a_ptr, const void* b_ptr, void* c_ptr)
 {
-    const auto is_row   = [](LayoutTag l) { return l == LayoutTag::RowMajor; };
-    const auto stride_a = is_row(key.signature.layout_a) ? problem.K : problem.M;
-    const auto stride_b = is_row(key.signature.layout_b) ? problem.N : problem.K;
-    const auto stride_c = is_row(key.signature.layout_c) ? problem.N : problem.M;
+    const GemmStrides strides = resolve_gemm_strides(key, problem);
     return ck_tile::GemmHostArgs(a_ptr,
                                  b_ptr,
                                  c_ptr,
@@ -159,9 +193,9 @@ inline ck_tile::GemmHostArgs make_generated_gemm_host_args(
                                  problem.M,
                                  problem.N,
                                  problem.K,
-                                 stride_a,
-                                 stride_b,
-                                 stride_c);
+                                 strides.a,
+                                 strides.b,
+                                 strides.c);
 }
 
 /**

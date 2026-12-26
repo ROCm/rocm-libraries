@@ -9,11 +9,14 @@
 #include "ck_tile/ops/gemm/kernel/gemm_kernel.hpp"
 #include "ck_tile/dispatcher/backends/generated_kernel_backend.hpp"
 #include "ck_tile/dispatcher/backends/generated_tile_backend.hpp"
+#include "ck_tile/dispatcher/backends/generated_tile_backend_streamk.hpp"
 #include "ck_tile/dispatcher/backends/gfx125_gate.hpp"
 #include "ck_tile/dispatcher/dispatcher.hpp"
 #include "ck_tile/dispatcher/registry.hpp"
 #include "test_mock_kernel.hpp"
 #include <gtest/gtest.h>
+#include <cstdint>
+#include <limits>
 
 using namespace ck_tile::dispatcher;
 using namespace ck_tile::dispatcher::test;
@@ -229,6 +232,46 @@ struct StrideCaptureKernel
     }
 };
 
+// Stream-K kernel stub for GeneratedStreamKKernelInstance: fully padded, accepts every
+// problem and records the leading dimensions it is launched with.
+struct StreamKStrideCaptureKernel
+{
+    static constexpr bool kPadM = true;
+    static constexpr bool kPadN = true;
+    static constexpr bool kPadK = true;
+    static constexpr int TileM  = 128;
+    static constexpr int TileN  = 128;
+    static constexpr int TileK  = 32;
+    struct StreamKGemmKernel
+    {
+        using GemmPipeline = PaddedStubKernel<8, 8, 8>::GemmPipeline;
+    };
+
+    static inline ck_tile::index_t stride_a = 0;
+    static inline ck_tile::index_t stride_b = 0;
+    static inline ck_tile::index_t stride_c = 0;
+    static bool IsSupported(const ck_tile::StreamKHostArgs&) { return true; }
+    static std::size_t GetWorkSpaceSize(const ck_tile::StreamKHostArgs&) { return 0; }
+    static float launch(const ck_tile::StreamKHostArgs& args, const ck_tile::stream_config&)
+    {
+        stride_a = args.stride_As[0];
+        stride_b = args.stride_Bs[0];
+        stride_c = args.stride_E;
+        return 0.f;
+    }
+    static float
+    launch(const ck_tile::StreamKHostArgs& args, const ck_tile::stream_config& stream, void*)
+    {
+        return launch(args, stream);
+    }
+};
+
+using StreamKInstance = backends::GeneratedStreamKKernelInstance<StreamKStrideCaptureKernel,
+                                                                 ck_tile::half_t,
+                                                                 ck_tile::half_t,
+                                                                 ck_tile::half_t,
+                                                                 float>;
+
 KernelKey make_tdm_key(std::uint16_t tile_m,
                        std::uint16_t tile_n,
                        Pipeline pipeline,
@@ -393,6 +436,169 @@ TEST(GeneratedBackendTest, GeneratedKernelInstanceDerivesStridesFromLayout)
     check_strides(LayoutTag::ColMajor, LayoutTag::RowMajor, LayoutTag::RowMajor, 300, 512, 512);
     check_strides(LayoutTag::ColMajor, LayoutTag::ColMajor, LayoutTag::RowMajor, 300, 400, 512);
     check_strides(LayoutTag::ColMajor, LayoutTag::ColMajor, LayoutTag::ColMajor, 300, 400, 300);
+}
+
+// Problem::stride_* replaces the layout-derived leading dimension of the operands it
+// sets (padded rows, or a view sliced out of a wider buffer); the others stay packed.
+template <template <typename> class Instance>
+void expect_problem_strides_reach_host_args()
+{
+    KernelKey key          = make_tdm_key(256, 256, Pipeline::CompTDMV3, Epilogue::CShuffle);
+    key.signature.layout_a = LayoutTag::RowMajor;
+    key.signature.layout_b = LayoutTag::ColMajor;
+    const Instance<StrideCaptureKernel> inst(key, "stride_capture");
+
+    Problem prob(300, 512, 400); // packed rcr strides: A = K = 400, B = K = 400, C = N = 512
+    prob.stride_a = 448;
+    prob.stride_c = 640;
+    ASSERT_TRUE(inst.supports(prob));
+
+    StrideCaptureKernel::last_args = ck_tile::GemmHostArgs{};
+    inst.run(nullptr, nullptr, nullptr, nullptr, prob, nullptr);
+    EXPECT_EQ(StrideCaptureKernel::last_args.stride_A, 448);
+    EXPECT_EQ(StrideCaptureKernel::last_args.stride_B, 400);
+    EXPECT_EQ(StrideCaptureKernel::last_args.stride_E, 640);
+    EXPECT_EQ(StrideCaptureKernel::last_args.M, 300);
+    EXPECT_EQ(StrideCaptureKernel::last_args.N, 512);
+    EXPECT_EQ(StrideCaptureKernel::last_args.K, 400);
+}
+
+TEST(GeneratedBackendTest, ProblemStridesReachHostArgs)
+{
+    expect_problem_strides_reach_host_args<TdmTileInstance>();
+    expect_problem_strides_reach_host_args<TdmKernelInstance>();
+}
+
+// supports() turns down a leading dimension the kernel cannot be launched with, so the
+// dispatcher reports no kernel instead of launching on a misread buffer.
+template <template <int, int, int> class Instance>
+void expect_stride_gate()
+{
+    // M, N and K differ, so a bound taken from the wrong extent fails here.
+    const auto with_strides = [](std::int64_t a, std::int64_t b, std::int64_t c) {
+        Problem problem(384, 512, 640); // packed rcr strides: A = K = 640, B = K = 640, C = N = 512
+        problem.stride_a = a;
+        problem.stride_b = b;
+        problem.stride_c = c;
+        return problem;
+    };
+    const KernelKey key = make_test_key(128, 128, 32, "gfx950");
+    const Instance<8, 8, 8> kernel(key, "native");
+
+    EXPECT_TRUE(kernel.supports(with_strides(0, 0, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(640, 640, 512)));
+    EXPECT_TRUE(kernel.supports(with_strides(672, 0, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(0, 672, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(0, 0, 544)));
+    EXPECT_TRUE(kernel.supports(with_strides(672, 1024, 50112)));
+
+    // Shorter than the operand's contiguous extent: rows would overlap.
+    EXPECT_FALSE(kernel.supports(with_strides(639, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 639, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 0, 511)));
+    EXPECT_FALSE(kernel.supports(with_strides(-1, 0, 0)));
+
+    // The kernel carries a leading dimension as int32.
+    const std::int64_t int32_max = std::numeric_limits<std::int32_t>::max();
+    EXPECT_TRUE(kernel.supports(with_strides(int32_max, 0, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(0, int32_max, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(0, 0, int32_max)));
+    EXPECT_FALSE(kernel.supports(with_strides(int32_max + 1, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, int32_max + 1, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 0, int32_max + 1)));
+
+    // A preshuffled B is repacked, so only its packed leading dimension is usable;
+    // A and C are unaffected.
+    KernelKey preshuffle_key            = key;
+    preshuffle_key.algorithm.preshuffle = true;
+    const Instance<8, 8, 8> preshuffle(preshuffle_key, "preshuffle");
+    EXPECT_TRUE(preshuffle.supports(with_strides(0, 0, 0)));
+    EXPECT_TRUE(preshuffle.supports(with_strides(672, 640, 544)));
+    EXPECT_FALSE(preshuffle.supports(with_strides(0, 672, 0)));
+}
+
+TEST(GeneratedBackendTest, GeneratedKernelInstanceGatesStrides)
+{
+    expect_stride_gate<LegacyInstance>();
+}
+
+TEST(GeneratedBackendTest, GeneratedTileKernelInstanceGatesStrides)
+{
+    expect_stride_gate<TileInstance>();
+}
+
+// The Stream-K backend has its own supports() and host args, so it gates and forwards
+// Problem::stride_* on its own. The gate must come before make_args(), which throws
+// on a leading dimension that does not fit int32.
+TEST(GeneratedBackendTest, StreamKInstanceGatesAndForwardsStrides)
+{
+    KernelKey key                    = make_test_key(128, 128, 32, "gfx950");
+    key.algorithm.streamk            = true;
+    key.algorithm.reduction_strategy = ReductionStrategy::Atomic;
+    const StreamKInstance kernel(key, "streamk_atomic");
+
+    const auto with_strides = [](std::int64_t a, std::int64_t b, std::int64_t c) {
+        Problem problem(384, 512, 640); // packed rcr strides: A = K = 640, B = K = 640, C = N = 512
+        problem.streamk            = true;
+        problem.reduction_strategy = ReductionStrategy::Atomic;
+        problem.stride_a           = a;
+        problem.stride_b           = b;
+        problem.stride_c           = c;
+        return problem;
+    };
+
+    EXPECT_TRUE(kernel.supports(with_strides(0, 0, 0)));
+    EXPECT_TRUE(kernel.supports(with_strides(640, 640, 512)));
+    EXPECT_TRUE(kernel.supports(with_strides(672, 704, 544)));
+
+    EXPECT_FALSE(kernel.supports(with_strides(639, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 639, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 0, 511)));
+    EXPECT_FALSE(kernel.supports(with_strides(-1, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, -1, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 0, -1)));
+
+    // An exception out of supports() fails the test: first-fit selection must get false.
+    const std::int64_t int32_max = std::numeric_limits<std::int32_t>::max();
+    EXPECT_TRUE(kernel.supports(with_strides(int32_max, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(int32_max + 1, 0, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, int32_max + 1, 0)));
+    EXPECT_FALSE(kernel.supports(with_strides(0, 0, int32_max + 1)));
+
+    (void)kernel.run(nullptr, nullptr, nullptr, nullptr, with_strides(672, 0, 544), nullptr);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_a, 672);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_b, 640);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_c, 544);
+
+    // The workspace-aware overload builds its host args the same way.
+    int workspace = 0;
+    (void)kernel.run(
+        nullptr, nullptr, nullptr, nullptr, &workspace, with_strides(0, 704, 0), nullptr);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_a, 640);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_b, 704);
+    EXPECT_EQ(StreamKStrideCaptureKernel::stride_c, 512);
+}
+
+// A strided problem must fall through to a kernel that can take it, or to none.
+TEST(GeneratedBackendTest, FirstFitSkipsKernelThatCannotTakeStrides)
+{
+    KernelKey preshuffle_key            = make_test_key(128, 128, 32, "gfx950");
+    preshuffle_key.algorithm.preshuffle = true;
+    auto preshuffle = std::make_shared<LegacyInstance<8, 8, 8>>(preshuffle_key, "preshuffle");
+    auto plain =
+        std::make_shared<LegacyInstance<8, 8, 8>>(make_test_key(128, 128, 64, "gfx950"), "plain");
+
+    Registry registry;
+    ASSERT_TRUE(registry.register_kernel(preshuffle));
+    Dispatcher dispatcher(&registry);
+
+    Problem strided_b(512, 512, 512);
+    strided_b.stride_b = 544;
+    EXPECT_EQ(dispatcher.select_kernel(Problem(512, 512, 512)), preshuffle);
+    EXPECT_EQ(dispatcher.select_kernel(strided_b), nullptr);
+
+    ASSERT_TRUE(registry.register_kernel(plain));
+    EXPECT_EQ(dispatcher.select_kernel(strided_b), plain);
 }
 
 static_assert(!backends::pipeline_requires_gfx125<PaddedStubKernel<8, 8, 8>::GemmPipeline>);
