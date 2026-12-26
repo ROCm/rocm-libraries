@@ -47,7 +47,7 @@ struct BlockTopkStream2D
 
         // argmax for topk
         const auto f_argmax = [](ArgmaxPacket e0, ArgmaxPacket e1) {
-            return e0.arg > e1.arg ? e0 : e1;
+            return e1.arg > e0.arg ? e1 : e0;
         };
 
         for(index_t i_k = 0; i_k < k; i_k++)
@@ -72,16 +72,24 @@ struct BlockTopkStream2D
 
             auto argmax_init = ArgmaxPacket{-numeric<DataType>::infinity(), 0};
             auto r = block_tile_reduce<ArgmaxPacket>(packet, sequence<1>{}, f_argmax, argmax_init);
-            block_tile_reduce_xor_sync(r, f_argmax);
+
+            auto r_max = make_static_distributed_tensor<DataType>(r.get_tile_distribution());
+            sweep_tile(r, [&](auto idx) { r_max(idx) = r[idx].arg; });
+            block_tile_reduce_xor_sync(r_max, [](auto e0, auto e1) { return max(e0, e1); });
+
+            auto r_idx = make_static_distributed_tensor<index_t>(r.get_tile_distribution());
+            sweep_tile(r, [&](auto idx) {
+                r_idx(idx) = r[idx].arg < r_max[idx] ? numeric<index_t>::max() : r[idx].value;
+            });
+            block_tile_reduce_xor_sync(r_idx, [](auto e0, auto e1) { return min(e0, e1); });
 
             auto o = make_static_distributed_tensor<DataType>(dst_dist);
             auto i = make_static_distributed_tensor<IndexType>(dst_dist);
             sweep_tile_span(span_2d[number<0>{}], [&](auto idx0) {
                 sweep_tile_span(span_2d[number<1>{}], [&](auto idx1) {
                     constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                    ArgmaxPacket tmp       = r(i_j_idx);
-                    o(i_j_idx)             = tmp.arg;
-                    i(i_j_idx)             = tmp.value;
+                    o(i_j_idx)             = r_max(i_j_idx);
+                    i(i_j_idx)             = r_idx(i_j_idx);
                 });
             });
 
@@ -94,8 +102,8 @@ struct BlockTopkStream2D
 
                     constexpr auto i_j_idx = make_tuple(idx0, idx1);
 
-                    x_tmp(i_j_idx) = (col_id == r(i_j_idx).value) ? -numeric<DataType>::infinity()
-                                                                  : x_tmp(i_j_idx);
+                    x_tmp(i_j_idx) = (col_id == r_idx(i_j_idx)) ? -numeric<DataType>::infinity()
+                                                                : x_tmp(i_j_idx);
                 });
             });
 
