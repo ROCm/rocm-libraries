@@ -322,7 +322,8 @@ namespace rocalution
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
-            int i = 0;
+            bool breakdown = false;
+            int  i         = 0;
             while(i < size)
             {
                 // v_i+1 = Av_i
@@ -368,6 +369,19 @@ namespace rocalution
                 // Apply J(i) to H(i,i) and H(i,i+1) such that H(i,i+1) = 0
                 this->ApplyGivensRotation_(c[i], s[i], H[ii], H[ip1i]);
 
+                // A zero pivot invalidates the residual estimate and the backsolve.
+                // Keep only the preceding nonsingular columns.
+                if(H[ii] == static_cast<ValueType>(0))
+                {
+                    LOG_INFO("GMRES breakdown: zero Hessenberg pivot");
+                    if(i == 0)
+                    {
+                        return;
+                    }
+                    breakdown = true;
+                    break;
+                }
+
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
@@ -390,9 +404,7 @@ namespace rocalution
             }
 
             // Update solution
-            x->AddScale(*v[0], r[0]);
-
-            for(int j = 1; j < i; ++j)
+            for(int j = 0; j < i; ++j)
             {
                 x->AddScale(*v[j], r[j]);
             }
@@ -408,7 +420,7 @@ namespace rocalution
             r[0] = this->Norm_(*v[0]);
 
             // Check convergence
-            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])))
+            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])) || breakdown)
             {
                 break;
             }
@@ -467,6 +479,16 @@ namespace rocalution
         // r_0 = ||v_0||
         r[0] = this->Norm_(*v[0]);
 
+        // A zero correction need not mean that the initial guess solves Ax = b.
+        if(r[0] == static_cast<ValueType>(0))
+        {
+            if(this->iter_ctrl_.InitResidual(std::abs(this->Norm_(*z))))
+            {
+                LOG_INFO("GMRES breakdown: zero preconditioned residual");
+            }
+            return;
+        }
+
         // Initial residual
         if(this->iter_ctrl_.InitResidual(std::abs(r[0])) == false)
         {
@@ -480,7 +502,8 @@ namespace rocalution
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
-            int i = 0;
+            bool breakdown = false;
+            int  i         = 0;
             while(i < size)
             {
                 // z = Av_i
@@ -529,6 +552,18 @@ namespace rocalution
                 // Apply J(i) to H(i,i) and H(i,i+1) such that H(i,i+1) = 0
                 this->ApplyGivensRotation_(c[i], s[i], H[ii], H[ip1i]);
 
+                // A zero correction gives a singular column, not convergence.
+                if(H[ii] == static_cast<ValueType>(0))
+                {
+                    LOG_INFO("GMRES breakdown: zero Hessenberg pivot");
+                    if(i == 0)
+                    {
+                        return;
+                    }
+                    breakdown = true;
+                    break;
+                }
+
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
@@ -551,9 +586,7 @@ namespace rocalution
             }
 
             // Update solution
-            x->AddScale(*v[0], r[0]);
-
-            for(int j = 1; j < i; ++j)
+            for(int j = 0; j < i; ++j)
             {
                 x->AddScale(*v[j], r[j]);
             }
@@ -571,14 +604,23 @@ namespace rocalution
             // r_0 = ||v_0||
             r[0] = this->Norm_(*v[0]);
 
-            // Check convergence
-            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])))
+            // At restart, a vanished preconditioned residual is only exact if z is zero.
+            // A nonzero raw norm cannot be compared to the preconditioned initial norm.
+            if(r[0] == static_cast<ValueType>(0))
             {
+                const double residual = std::abs(this->Norm_(*z));
+                if(residual == 0.0)
+                {
+                    this->iter_ctrl_.CheckResidualNoCount(0.0);
+                }
+                else if(!this->iter_ctrl_.FinalizeAbsoluteResidual(residual))
+                {
+                    LOG_INFO("GMRES breakdown: zero preconditioned residual");
+                }
                 break;
             }
 
-            // Below the minimum iteration count an exact solution has no residual to normalize
-            if(r[0] == static_cast<ValueType>(0))
+            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])) || breakdown)
             {
                 break;
             }

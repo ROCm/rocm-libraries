@@ -27,6 +27,7 @@
 // of the Local* objects and of the solvers on them
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <set>
@@ -99,6 +100,27 @@ namespace rocalution_unit
         std::unique_ptr<V[]> data(new V[v.GetSize()]);
         v.CopyToHostData(data.get());
         return std::vector<V>(data.get(), data.get() + v.GetSize());
+    }
+
+    // A smoother or preconditioner configured to record the infinity norm may
+    // skip the measurement altogether. Neither the getters nor the file should
+    // then report a residual from this or a previous solve.
+    template <typename Solver>
+    void expect_no_measured_residual(Solver& solver)
+    {
+        EXPECT_EQ(solver.GetCurrentResidual(), 0);
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
+        EXPECT_EQ(solver.GetSolverStatus(), 0);
+
+        const std::string file = temp_file("txt");
+        testing::internal::CaptureStdout();
+        solver.RecordHistory(file);
+        testing::internal::GetCapturedStdout();
+        std::ifstream in(file, std::ios::ate);
+        ASSERT_TRUE(in.is_open());
+        EXPECT_EQ(in.tellg(), 0);
+        in.close();
+        std::remove(file.c_str());
     }
 
     // Host copy in CSR, with the explicit zeros that the conversion keeps

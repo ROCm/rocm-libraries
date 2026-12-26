@@ -657,8 +657,44 @@ namespace rocalution
     template <typename ValueType>
     int64_t GlobalVector<ValueType>::Amax(ValueType& value) const
     {
-        log_debug(this, "GlobalVector::Amax()", value);
-        FATAL_ERROR(__FILE__, __LINE__);
+        log_debug(this, "GlobalVector::Amax()");
+
+        ValueType     local = 0;
+        const int64_t index = this->vector_interior_.Amax(local);
+
+#ifdef SUPPORT_MULTINODE
+        // An empty rank with a manager must still participate in the reduction.
+        if(this->pm_ == NULL)
+        {
+            value = local;
+            return index;
+        }
+
+        // Local Amax returns a real modulus even for complex vectors.
+        auto                magnitude = std::real(local);
+        decltype(magnitude) maximum;
+        communication_sync_allreduce_single_max(&magnitude, &maximum, this->pm_->comm_);
+        value = maximum;
+
+        // The vector may follow either the row or the column partition.
+        int64_t size = this->GetLocalSize();
+        int64_t offset;
+        communication_sync_exscan(&size, &offset, 1, this->pm_->comm_);
+        if(this->pm_->GetRank() == 0)
+        {
+            offset = 0;
+        }
+
+        // Maximizing the negated index selects the first occurrence across ranks.
+        const int64_t none      = std::numeric_limits<int64_t>::min();
+        int64_t       candidate = index >= 0 && magnitude == maximum ? -(offset + index) : none;
+        int64_t       winner;
+        communication_sync_allreduce_single_max(&candidate, &winner, this->pm_->comm_);
+        return winner == none ? -1 : -winner;
+#else
+        value = local;
+        return index;
+#endif
     }
 
     template <typename ValueType>

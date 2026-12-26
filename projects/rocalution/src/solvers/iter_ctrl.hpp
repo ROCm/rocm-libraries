@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -74,26 +74,36 @@ namespace rocalution
         ROCALUTION_EXPORT
         int GetMaximumIterations(void) const;
 
-        // Initialize the initial residual
+        // Start a solve and return whether to perform the first iteration
         ROCALUTION_EXPORT
         bool InitResidual(double res);
+
+        // Start a solve with the index of the maximum absolute residual
+        ROCALUTION_EXPORT
+        bool InitResidual(double res, int64_t index);
+
+        // Finish with a norm that cannot be compared to the initial residual.
+        bool FinalizeAbsoluteResidual(double res);
 
         // Clear (reset)
         ROCALUTION_EXPORT
         void Clear(void);
 
-        // Check the residual (this count also the number of iterations)
+        // Count an iteration and check the residual, clearing any previous index
         ROCALUTION_EXPORT
         bool CheckResidual(double res);
 
-        // Check the residual and index value for the inf norm
-        // (this count also the number of iterations)
+        // Count an iteration and check the residual and its infinity-norm index
         ROCALUTION_EXPORT
         bool CheckResidual(double res, int64_t index);
 
-        // Check the residual (without counting the number of iterations)
+        // Check the residual without counting an iteration, clearing any previous index
         ROCALUTION_EXPORT
         bool CheckResidualNoCount(double res);
+
+        // Check the residual and its index without counting an iteration
+        ROCALUTION_EXPORT
+        bool CheckResidualNoCount(double res, int64_t index);
 
         // Check for maximum iterations (without counting the number of iterations)
         ROCALUTION_EXPORT
@@ -136,6 +146,8 @@ namespace rocalution
         int64_t GetAmaxResidualIndex(void) const;
 
     private:
+        void UpdateResidual(double res, int64_t index);
+
         // Verbose flag
         // verb == 0 no output
         // verb == 1 print info about the solver (start,end);
@@ -148,8 +160,8 @@ namespace rocalution
         // Flag == true after calling InitResidual()
         bool init_res_;
 
-        // Initial residual
-        double initial_residual_;
+        // Initial residual norm, or zero when no relative comparison is possible.
+        double relative_baseline_;
 
         // Absolute tolerance
         double absolute_tol_;
@@ -173,10 +185,10 @@ namespace rocalution
         // STL vector keeping the residual history
         std::vector<double> residual_history_;
 
-        // Current residual (obtained via CheckResidual())
+        // Initial residual until the first residual check
         double current_res_;
 
-        // Current residual, index for the inf norm (obtained via CheckResidual())
+        // Index of the maximum absolute residual for the infinity norm
         int64_t current_index_;
 
         // Flag == true then the residual is recorded in the residual_history_ vector

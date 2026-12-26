@@ -317,7 +317,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         void AddScalarOffDiagonal(ValueType alpha);
 
-        /** \brief Extract a sub-matrix with row/col_offset and row/col_size */
+        /** \brief Extract a sub-matrix with row/col_offset and row/col_size
+      * \details
+      * Offsets and sizes must be non-negative and the entire sub-matrix must lie
+      * within the matrix.
+      */
         ROCALUTION_EXPORT
         void ExtractSubMatrix(int64_t                 row_offset,
                               int64_t                 col_offset,
@@ -363,7 +367,8 @@ namespace rocalution
 
         /** \brief Create permutation vector for CMK reordering of the matrix
       * \details
-      * The Cuthill-McKee ordering minimize the bandwidth of a given sparse matrix.
+      * The Cuthill-McKee ordering aims to reduce the bandwidth of a sparse matrix.
+      * The matrix must be square.
       *
       * @param[out]
       * permutation permutation vector for CMK reordering
@@ -381,8 +386,8 @@ namespace rocalution
 
         /** \brief Create permutation vector for reverse CMK reordering of the matrix
       * \details
-      * The Reverse Cuthill-McKee ordering minimize the bandwidth of a given sparse
-      * matrix.
+      * The reverse Cuthill-McKee ordering aims to reduce the bandwidth of a sparse
+      * matrix. The matrix must be square.
       *
       * @param[out]
       * permutation permutation vector for reverse CMK reordering
@@ -1012,6 +1017,9 @@ namespace rocalution
         void ConvertTo(unsigned int matrix_format, int blockdim = 1);
 
         /** \brief Perform matrix-vector multiplication, out = this * in;
+      * \details
+      * The input and output vectors must be distinct.
+      *
       * \par Example
       * \code{.cpp}
       * // rocALUTION structures
@@ -1032,7 +1040,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Apply(const LocalVector<ValueType>& in, LocalVector<ValueType>* out) const;
 
-        /** \brief Perform matrix-vector multiplication, out = scalar * this * in;
+        /** \brief Perform matrix-vector multiplication and addition, out += scalar * this * in;
+      * \details
+      * The input and output vectors must be distinct.
+      *
       * \par Example
       * \code{.cpp}
       * // rocALUTION structures
@@ -1045,10 +1056,10 @@ namespace rocalution
       * x.Allocate("x", A.GetN());
       * y.Allocate("y", A.GetM());
       *
-      * // Fill data in A matrix and x vector
+      * // Fill data in A and initialize x and y
       *
       * T scalar = 2.0;
-      * A.Apply(x, scalar, &y);
+      * A.ApplyAdd(x, scalar, &y);
       * \endcode
       */
         ROCALUTION_EXPORT

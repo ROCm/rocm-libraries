@@ -1059,15 +1059,36 @@ namespace rocalution
         assert(x != NULL);
 
         this->precond_[this->counter_]->Solve(rhs, x);
-        ;
+        this->Advance_();
+
+        log_debug(this, "VariablePreconditioner::Solve()", " #*# end");
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
+    void VariablePreconditioner<OperatorType, VectorType, ValueType>::SolveZeroSol(
+        const VectorType& rhs, VectorType* x)
+    {
+        log_debug(
+            this, "VariablePreconditioner::SolveZeroSol()", " #*# begin", (const void*&)rhs, x);
+
+        assert(this->build_ == true);
+        assert(x != NULL);
+
+        this->precond_[this->counter_]->SolveZeroSol(rhs, x);
+        this->Advance_();
+
+        log_debug(this, "VariablePreconditioner::SolveZeroSol()", " #*# end");
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
+    void VariablePreconditioner<OperatorType, VectorType, ValueType>::Advance_(void)
+    {
         ++this->counter_;
 
         if(this->counter_ >= this->num_precond_)
         {
             this->counter_ = 0;
         }
-
-        log_debug(this, "VariablePreconditioner::Solve()", " #*# end");
     }
 
     template <class OperatorType, class VectorType, typename ValueType>

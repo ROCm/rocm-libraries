@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -264,7 +264,7 @@ namespace rocalution
         // initial residual norm
         ValueType res = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "FCG::SolveNonPrecond_()", " #*# end");
             return;
@@ -288,16 +288,25 @@ namespace rocalution
         // rho = beta
         rho = beta;
 
-        // x = x + alpha/rho * p
-        x->AddScale(*p, alpha / rho);
-
-        // r = r - alpha/rho * q
-        r->AddScale(*q, -alpha / rho);
-
-        res = this->Norm_(*r);
-
-        while(!this->iter_ctrl_.CheckResidual(std::abs(res), this->index_))
+        while(true)
         {
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("FCG breakdown: rho is zero");
+                break;
+            }
+
+            alpha /= rho;
+            x->AddScale(*p, alpha);
+            r->AddScale(*q, -alpha);
+
+            res = this->Norm_(*r);
+            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_)
+               || res == static_cast<ValueType>(0))
+            {
+                break;
+            }
+
             // w = Ar
             op->Apply(*r, w);
 
@@ -317,16 +326,7 @@ namespace rocalution
             // rho = beta + gamma^2 / rho
             rho = beta + gamma * gamma_rho;
 
-            // alpha = (r,r) / rho
-            alpha = r->Dot(*r) / rho;
-
-            // x = x + alpha*p
-            x->AddScale(*p, alpha);
-
-            // r = r - alpha*q
-            r->AddScale(*q, -alpha);
-
-            res = this->Norm_(*r);
+            alpha = r->Dot(*r);
         }
 
         log_debug(this, "FCG::SolveNonPrecond_()", " #*# end");
@@ -363,7 +363,7 @@ namespace rocalution
         // initial residual norm
         ValueType res = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "FCG::SolvePrecond_()", " #*# end");
             return;
@@ -390,16 +390,25 @@ namespace rocalution
         // rho = beta
         rho = beta;
 
-        // x = x + alpha/rho * p
-        x->AddScale(*p, alpha / rho);
-
-        // r = r - alpha/rho * q
-        r->AddScale(*q, -alpha / rho);
-
-        res = this->Norm_(*r);
-
-        while(!this->iter_ctrl_.CheckResidual(std::abs(res), this->index_))
+        while(true)
         {
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("FCG breakdown: rho is zero");
+                break;
+            }
+
+            alpha /= rho;
+            x->AddScale(*p, alpha);
+            r->AddScale(*q, -alpha);
+
+            res = this->Norm_(*r);
+            if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_)
+               || res == static_cast<ValueType>(0))
+            {
+                break;
+            }
+
             // Mz = r
             this->precond_->SolveZeroSol(*r, z);
 
@@ -422,16 +431,7 @@ namespace rocalution
             // rho = beta + gamma^2 / rho
             rho = beta + gamma * gamma_rho;
 
-            // alpha = (z,r) / rho
-            alpha = z->Dot(*r) / rho;
-
-            // x = x + alpha*p
-            x->AddScale(*p, alpha);
-
-            // r = r - alpha*q
-            r->AddScale(*q, -alpha);
-
-            res = this->Norm_(*r);
+            alpha = z->Dot(*r);
         }
 
         log_debug(this, "FCG::SolvePrecond_()", " #*# end");

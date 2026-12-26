@@ -277,7 +277,7 @@ namespace rocalution
         ValueType res_norm = this->Norm_(*r0);
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "BiCGStab::SolveNonPrecond_()", " #*# end");
             return;
@@ -298,7 +298,13 @@ namespace rocalution
             op->Apply(*p, q);
 
             // alpha = rho / <r0,q>
-            alpha = rho / r0->Dot(*q);
+            const ValueType r0q = r0->Dot(*q);
+            if(r0q == static_cast<ValueType>(0))
+            {
+                LOG_INFO("BiCGStab breakdown: (r0,q) is zero");
+                break;
+            }
+            alpha = rho / r0q;
 
             // r = r - alpha * q
             r->AddScale(*q, -alpha);
@@ -307,7 +313,8 @@ namespace rocalution
             op->Apply(*r, t);
 
             // omega = <t,r> / <t,t>
-            omega = t->Dot(*r) / t->Dot(*t);
+            const ValueType tt = t->Dot(*t);
+            omega              = tt == static_cast<ValueType>(0) ? tt : t->Dot(*r) / tt;
 
             if((std::abs(omega) == std::numeric_limits<double>::infinity()) || (omega != omega)
                || (omega == static_cast<ValueType>(0)))
@@ -399,7 +406,7 @@ namespace rocalution
         ValueType res_norm = this->Norm_(*r0);
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "BiCGStab::SolvePrecond_()", " #*# end");
             return;
@@ -421,7 +428,13 @@ namespace rocalution
             op->Apply(*z, q);
 
             // alpha = rho / <r0,q>
-            alpha = rho / r0->Dot(*q);
+            const ValueType r0q = r0->Dot(*q);
+            if(r0q == static_cast<ValueType>(0))
+            {
+                LOG_INFO("BiCGStab breakdown: (r0,q) is zero");
+                break;
+            }
+            alpha = rho / r0q;
 
             // r = r - alpha * q
             r->AddScale(*q, -alpha);
@@ -433,7 +446,8 @@ namespace rocalution
             op->Apply(*v, t);
 
             // omega = (t,r) / (t,t)
-            omega = t->Dot(*r) / t->Dot(*t);
+            const ValueType tt = t->Dot(*t);
+            omega              = tt == static_cast<ValueType>(0) ? tt : t->Dot(*r) / tt;
 
             if((std::abs(omega) == std::numeric_limits<double>::infinity()) || (omega != omega)
                || (omega == static_cast<ValueType>(0)))

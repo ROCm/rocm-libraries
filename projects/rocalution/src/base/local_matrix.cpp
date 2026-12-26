@@ -2244,6 +2244,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::Apply()", (const void*&)in, out);
 
         assert(out != NULL);
+        assert(&in != out);
 
 #ifdef DEBUG_MODE
         this->Check();
@@ -2276,6 +2277,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::ApplyAdd()", (const void*&)in, scalar, out);
 
         assert(out != NULL);
+        assert(&in != out);
 
 #ifdef DEBUG_MODE
         this->Check();
@@ -2455,8 +2457,8 @@ namespace rocalution
         assert(mat != NULL);
         assert(row_size >= 0);
         assert(col_size >= 0);
-        assert(static_cast<int64_t>(row_offset) <= this->GetM());
-        assert(static_cast<int64_t>(col_offset) <= this->GetN());
+        assert(row_offset >= 0 && row_offset <= this->GetM() - row_size);
+        assert(col_offset >= 0 && col_offset <= this->GetN() - col_size);
         assert(this->is_host_() == mat->is_host_());
 
 #ifdef DEBUG_MODE
@@ -4865,6 +4867,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::CMK()", permutation);
 
         assert(permutation != NULL);
+        assert(this->GetM() == this->GetN());
 
         assert(((this->matrix_ == this->matrix_host_)
                 && (permutation->vector_ == permutation->vector_host_))
@@ -4938,6 +4941,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::RCMK()", permutation);
 
         assert(permutation != NULL);
+        assert(this->GetM() == this->GetN());
 
         assert(((this->matrix_ == this->matrix_host_)
                 && (permutation->vector_ == permutation->vector_host_))

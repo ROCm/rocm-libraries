@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -302,23 +302,32 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual ~IterativeLinearSolver();
 
-        /** \brief Initialize the solver with absolute/relative/divergence tolerance and
-      * maximum number of iterations
-      */
+        /** \brief Set the tolerances and the maximum number of iterations.
+         * \details The current minimum is retained and must not exceed \p max_iter.
+         * In solver mode, a zero maximum leaves the initial guess passed to Solve()
+         * unchanged. For a finite initial residual norm, GetSolverStatus() returns
+         * 1 if the norm is within the absolute tolerance and 4 otherwise.
+         */
         ROCALUTION_EXPORT
         void Init(double abs_tol, double rel_tol, double div_tol, int max_iter);
 
-        /** \brief Initialize the solver with absolute/relative/divergence tolerance and
-      * minimum/maximum number of iterations
-      */
+        /** \brief Set the tolerances and replace both iteration limits together.
+         * \details The new limits must satisfy `0 <= min_iter <= max_iter` independently
+         * of the previous limits. An exact initial guess stops the solve even when
+         * \p min_iter is positive.
+         */
         ROCALUTION_EXPORT
         void Init(double abs_tol, double rel_tol, double div_tol, int min_iter, int max_iter);
 
-        /** \brief Set the minimum number of iterations */
+        /** \brief Set the minimum number of iterations.
+         * \details \p min_iter must be non-negative and at most the current maximum.
+         */
         ROCALUTION_EXPORT
         void InitMinIter(int min_iter);
 
-        /** \brief Set the maximum number of iterations */
+        /** \brief Set the maximum number of iterations.
+         * \details \p max_iter must be at least the current minimum.
+         */
         ROCALUTION_EXPORT
         void InitMaxIter(int max_iter);
 
@@ -339,7 +348,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         void RecordResidualHistory(void);
 
-        /** \brief Write the history to file */
+        /** \brief Write the recorded residuals of the last solve to a file.
+         * \details Call RecordResidualHistory() before solving. If no residual norm was
+         * measured, e.g. during FixedPoint smoothing, the file is empty.
+         */
         ROCALUTION_EXPORT
         void RecordHistory(const std::string& filename) const;
 
@@ -359,7 +371,7 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual int GetIterationCount(void);
 
-        /** \brief Return the current residual */
+        /** \brief Return the last measured residual norm, or zero if none was measured. */
         ROCALUTION_EXPORT
         virtual double GetCurrentResidual(void);
 
@@ -367,9 +379,9 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual int GetSolverStatus(void);
 
-        /** \brief Return absolute maximum index of residual vector when using
-      * \f$L_\infty\f$ norm
-      */
+        /** \brief Return the absolute maximum index of the residual vector when using
+         * \f$L_\infty\f$ norm, or -1 if unavailable.
+         */
         ROCALUTION_EXPORT
         virtual int64_t GetAmaxResidualIndex(void);
 

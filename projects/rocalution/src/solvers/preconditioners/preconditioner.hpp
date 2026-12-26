@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -409,6 +409,8 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Solve(const VectorType& rhs, VectorType* x);
         ROCALUTION_EXPORT
+        virtual void SolveZeroSol(const VectorType& rhs, VectorType* x);
+        ROCALUTION_EXPORT
         virtual void Build(void);
         ROCALUTION_EXPORT
         virtual void Clear(void);
@@ -423,6 +425,8 @@ namespace rocalution
         virtual void MoveToAcceleratorLocalData_(void);
 
     private:
+        void Advance_(void);
+
         int                                           num_precond_;
         int                                           counter_;
         Solver<OperatorType, VectorType, ValueType>** precond_;
