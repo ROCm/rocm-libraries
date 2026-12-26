@@ -20728,7 +20728,7 @@ class KernelWriterAssembly(KernelWriter):
       self.argLoader.setOffset(argOffset) # Restore offset
     return module, definedNames
 
-  def buildSubtileFusedStore(self, kernel, tPA, tPB):
+  def buildSubtileFusedStore(self, kernel, tPA, tPB, *, allowStoreInitHoist):
     """4d-3a (Option B): emit the beta0/NonEdge D store INSIDE the FUSED NLL.
 
     Mirrors the restricted OptNLL store (see the NLL prefetch path ~L9860):
@@ -20950,20 +20950,10 @@ class KernelWriterAssembly(KernelWriter):
       srdInitMod.add(RegSet("s", "sgprSrdD", self.defineSgprIdx("SrdD", 4, 4)))
       srdInitMod.add(self.buildSubtileStoreInitModule(kernel, skipUndefine=True, channels=["D"],
                                                       labelSuffix=fusedSuffix, noMultipleBuffer=True))
-      # Step 4 store-init hoist: relocate the branch/memory-free leading run of the
-      # SrdD address-math into the FUSED NLL's MFMA gaps (see LogicalScheduler
-      # _weaveStoreInitIntoLoop) so it overlaps matrix compute instead of running as an
-      # exposed serial block before the store. Only for <=256x256 tiles (spill/large
-      # tiles already peak at the arch-VGPR ceiling and keep everything serial).
-      # The pure-SALU address
-      # math never touches vmcnt/lgkmcnt/vscnt/dscnt, so relocating it between MFMAs
-      # (which never touch SCC) is register- and counter-safe; _splitHoistableStoreInit
-      # fences off any branch/label/memory content.
+      # Hoist the leading address math into MFMA gaps. Large tiles already
+      # reach the VGPR limit, and staged stores overlap setup with compute.
       _largeTile = (kernel["MacroTile0"] > 256) or (kernel["MacroTile1"] > 256)
-      # The staged store already runs inside the loop, so hoisting its address math
-      # into that same loop could land the SrdD setup in a gap after the stage that
-      # reads it; staging gives this SALU its compute overlap anyway.
-      _hoistStoreInit = not _largeTile and not self.states.subtileStoreStages
+      _hoistStoreInit = allowStoreInitHoist and not _largeTile and not self.states.subtileStoreStages
       _hoistUnits = None
       if _hoistStoreInit:
         _hoistUnits, _remainder = self._splitHoistableStoreInit(list(srdInitMod.flatitems()))
