@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,6 +25,7 @@
 #define ROCALUTION_HOST_IO_HPP_
 
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace rocalution
@@ -47,6 +48,20 @@ namespace rocalution
                           const int*       col,
                           const ValueType* val,
                           const char*      filename);
+
+    // Local CSR operations count the final row offset in an int, even for empty matrices.
+    constexpr bool valid_binary_csr_sizes(int64_t nrow, int64_t ncol, int64_t nnz)
+    {
+        constexpr int max = std::numeric_limits<int>::max();
+        return nrow >= 0 && nrow < max && ncol >= 0 && ncol <= max && nnz >= 0
+               && (nnz == 0 || (nrow > 0 && ncol > 0));
+    }
+
+    // The final row offset is nnz. Pre-3.0 files store nnz itself as a 32-bit int.
+    constexpr bool binary_csr_uses_32_bit_offsets(int64_t nnz)
+    {
+        return nnz <= std::numeric_limits<int>::max();
+    }
 
     template <typename ValueType, typename IndexType, typename PointerType>
     bool read_matrix_csr(int64_t&      nrow,

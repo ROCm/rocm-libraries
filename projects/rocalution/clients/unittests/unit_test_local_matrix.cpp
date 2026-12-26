@@ -3776,6 +3776,41 @@ TEST_P(local_matrix_formats, reads_rocsparseio_files_of_the_other_precision)
     });
 }
 
+TEST(local_matrix_DeathTest, write_file_csr_rejects_the_row_limit_before_fallback)
+{
+    // In DEBUG_MODE, AllocateCOO itself checks the matrix by converting it to CSR.
+    // Keep the backing matrix small and report the row limit to the public writer.
+    struct RowLimitMatrix final : LocalMatrix<double>
+    {
+        int64_t GetM(void) const override
+        {
+            return std::numeric_limits<int>::max();
+        }
+    };
+
+    RowLimitMatrix A;
+    A.AllocateCOO("A", 1, 1, 1);
+
+    const std::string file = temp_file("csr");
+    std::ofstream     out(file, std::ios::binary);
+    out.put('X');
+    out.close();
+    ASSERT_TRUE(out);
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    EXPECT_LOGGED_EXIT(A.WriteFileCSR(file),
+                       "WriteFileCSR: invalid matrix sizes.*Fatal error - the program will be "
+                       "terminated.*File: [^;]*local_matrix\\.cpp;");
+#pragma GCC diagnostic pop
+
+    std::ifstream in(file, std::ios::binary);
+    EXPECT_EQ(in.get(), 'X');
+    EXPECT_EQ(in.get(), EOF);
+    in.close();
+    std::remove(file.c_str());
+}
+
 TEST(local_matrix_DeathTest, write_file_rsio_failure_ends_the_program)
 {
     for_each_type<RealTypes>([&](auto type) {

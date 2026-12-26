@@ -699,8 +699,9 @@ namespace rocalution
 
         /** \brief Read matrix from CSR (rocALUTION binary format) file
       * \details
-      * Read a CSR matrix from binary file. For details on the format, see
-      * WriteFileCSR().
+      * Read a CSR matrix from a binary file. The matrix must have fewer than
+      * \c INT_MAX rows, regardless of the file version.
+      * For details on the format, see WriteFileCSR().
       *
       * @param[in]
       * filename    name of the file containing the data.
@@ -760,10 +761,19 @@ namespace rocalution
 
         /** \brief Write CSR matrix to binary file
       * \details
-      * Write a CSR matrix to binary file.
+      * Write a CSR matrix to a binary file. Both ReadFileCSR() and WriteFileCSR()
+      * support up to \c INT_MAX - 1 rows and \c INT_MAX columns. The number of
+      * row offsets (one more than the row count) must fit in an \c int even
+      * when the matrix is empty.
       *
-      * The binary format contains a header, the rocALUTION version and the matrix data
-      * as follows
+      * Since rocALUTION 3.0, the three matrix sizes are stored as 64-bit integers.
+      * Row offsets are stored as 32-bit integers for up to and including \c INT_MAX
+      * nonzeros. Larger nonzero counts require 64-bit row offsets and a build
+      * with \c BUILD_PTRTYPE_64 enabled. Before 3.0, both sizes and row offsets
+      * were stored as 32-bit integers.
+      *
+      * The following example shows the current layout for a real matrix with
+      * 32-bit row offsets and double-precision values.
       * \code{.cpp}
       *   // Header
       *   out << "#rocALUTION binary csr file" << std::endl;
@@ -772,8 +782,8 @@ namespace rocalution
       *   out.write((char*)&version, sizeof(int));
       *
       *   // CSR matrix data
-      *   out.write((char*)&m, sizeof(int));
-      *   out.write((char*)&n, sizeof(int));
+      *   out.write((char*)&m, sizeof(int64_t));
+      *   out.write((char*)&n, sizeof(int64_t));
       *   out.write((char*)&nnz, sizeof(int64_t));
       *   out.write((char*)csr_row_ptr, (m + 1) * sizeof(int));
       *   out.write((char*)csr_col_ind, nnz * sizeof(int));
@@ -781,7 +791,7 @@ namespace rocalution
       * \endcode
       *
       * \note
-      * Vector values array is always stored in double precision (e.g. double or
+      * Matrix values are always stored in double precision (e.g. double or
       * std::complex<double>).
       *
       * @param[in]
