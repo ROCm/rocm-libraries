@@ -16,6 +16,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Resolved issues
 
 * Fixed SYEVJ/HEEVJ never reporting non-convergence (`info = 1`) for n <= 58 when `max_sweeps` was reached or an off-diagonal entry is NaN or Inf. GESVDJ and SYGVJ/HEGVJ inherit the fix, as do SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ when they call SYEVJ directly.
+* Fixed SYEVJ/HEEVJ returning the input unrotated, with `info = 0`, when the squared Frobenius norm of the matrix overflows (fp32 norms above about 1.8e19, fp64 above about 1.3e154). The input is now scaled by a power of two, and input of order n > 1 with an Inf diagonal entry, which cannot be scaled, reports `info = 1`. GESVDJ inherits the fix where `A^H A` is finite but its norm overflows (fp32 singular values from about 4e9, fp64 from about 1e77), and SYGVJ/HEGVJ inherit it too, as do SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ when they call SYEVJ directly.
 
 ### Known issues
 
