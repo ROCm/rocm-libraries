@@ -28,6 +28,12 @@ template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSTdmDefaul
 struct BlockFmhaPipelineQRKSVSTdm
 {
     static constexpr bool kUsesLdsArena = true;
+    // FmhaFwdKernel capability markers (fmha_fwd_kernel_path_markers.hpp).
+    static constexpr bool kUsesUntransposedVKernelPath    = true;
+    static constexpr bool kUsesTdmAffineDramPath          = true;
+    static constexpr bool kTakesQuantDescales             = true;
+    static constexpr bool kTakesLogitsAndDropoutCallbacks = true;
+    static constexpr bool kSplitsOutputStoreByAlignment   = true;
 
     static constexpr auto I0 = number<0>{};
     static constexpr auto I1 = number<1>{};
@@ -291,7 +297,7 @@ struct BlockFmhaPipelineQRKSVSTdm
     // frame and push every real P down the fp8 grid. fp16/bf16 keep the pre-seed.
     static constexpr bool kDeferSink = kHasSink && kIsFp8;
     // fp8 sums fp32 P (l) beside q(P) (l_quant) for LSE, and for a deferred sink, whose share of
-    // the row is taken against the exact mass (as qr_tdm_fp8_sched does).
+    // the row is taken against the exact mass (as the FP8 qr_tdm_sched does).
     static constexpr bool kExactRowSum = kStoreLSE || kDeferSink;
 
     static constexpr index_t kScaleBytes        = 4;
@@ -746,9 +752,7 @@ struct BlockFmhaPipelineQRKSVSTdm
     }();
 
     static constexpr index_t kAlignmentO = Policy::template GetAlignmentO<Problem>();
-    // Required by fmha_fwd_kernel.hpp's qr_async_trload-style branch (the one we
-    // dispatch into via `kPipelineName != "qr_async_trload" && != "qr_tdm"`).
-    // Mirrors block_fmha_pipeline_qr_ks_vs_async_trload.hpp:90.
+    // Vector width of FmhaFwdKernel's split O store (kSplitsOutputStoreByAlignment).
     static constexpr index_t kAlignmentOacc = Policy::template GetAlignmentO<Problem>();
 
     static constexpr index_t kAlignmentBias =
