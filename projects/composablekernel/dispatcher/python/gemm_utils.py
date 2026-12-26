@@ -3031,15 +3031,21 @@ def streamk_budgets_arg(parser, args) -> List[int]:
         parser.error(str(exc))
 
 
-def streamk_work_units(problems, pairs, built_kernels, batch_size, budget_pcts, dims):
+def streamk_work_units(
+    problems, pairs, built_kernels, batch_size, budget_pcts, dims, optional_dims=()
+):
     """(problem index, problem, kernel batch, Stream-K budget) units of a
     full-benchmark driver: per problem, its kernels (``pairs``, indices into
     ``built_kernels`` = [(config, lib)]) in batches of ``batch_size``; a batch of
     Stream-K kernels once per budget in ``budget_pcts``, any other batch once with
-    budget None. The problem keeps the keys in ``dims``."""
+    budget None. The problem keeps the keys in ``dims``, and the keys in
+    ``optional_dims`` that it sets to a value other than None."""
     units = []
     for prob_idx, (prob, idx) in enumerate(zip(problems, pairs)):
         prob_dict = {k: int(prob[k]) for k in dims}
+        prob_dict.update(
+            {k: int(prob[k]) for k in optional_dims if prob.get(k) is not None}
+        )
         for budgets, streamk in ((budget_pcts, True), ([None], False)):
             kernels = [
                 i for i in idx if (built_kernels[i][0].variant == "stream_k") == streamk

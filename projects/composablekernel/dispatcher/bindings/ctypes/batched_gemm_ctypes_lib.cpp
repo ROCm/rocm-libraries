@@ -242,8 +242,11 @@ int dispatcher_get_kernel_count() { return 1; }
  *
  * Takes HOST pointers and manages GPU memory internally (hipMalloc/hipMemcpy/
  * hipFree), matching the single-problem GEMM ABI. The per-batch strides let the
- * caller lay out A/B/C as [batch_count, rows, cols] tensors; a stride argument
- * of 0 falls back to the packed/default stride.
+ * caller lay out A/B/C as [batch_count, rows, cols] tensors. A leading stride
+ * <= 0 falls back to the packed stride. A batch stride < 0 falls back to the
+ * packed slab; a batch stride of 0 shares one A or B matrix across the batch
+ * (the host buffer then holds a single slab) and is rejected for C when
+ * batch_count > 1, since batches must not write the same output.
  *
  * Returns: 0 on success; -1 on a HIP error or bad/guarded arguments (incl. an
  * out-of-range 32-bit index); -2 if the kernel launch throws.
@@ -292,16 +295,18 @@ int dispatcher_run_batched(const void* A,
     }
     const ck_tile::index_t kbatch = static_cast<ck_tile::index_t>(kbatch_i64);
 
-    // Resolve leading strides (<= 0 -> packed default), enforce non-overlapping
-    // batch strides derived from each operand's layout and leading stride, and
-    // size the device/copy buffers through the final batch's full element span
-    // ((batch_count - 1) * batch_stride + (outer - 1) * stride + inner) so a
-    // padded leading stride never under-allocates the final batch.
+    // Resolve leading strides (<= 0 -> packed default) and batch strides (< 0 ->
+    // packed slab; 0 -> shared, for the read-only A and B only), enforce
+    // non-overlapping batch strides derived from each operand's layout and
+    // leading stride, and size the device/copy buffers through the final batch's
+    // full element span ((batch_count - 1) * batch_stride + (outer - 1) * stride
+    // + inner) so a padded leading stride never under-allocates the final batch.
     auto resolve_operand = [&](std::int64_t rows,
                                std::int64_t cols,
                                std::int64_t stride_in,
                                std::int64_t batch_stride_in,
                                bool is_row,
+                               bool may_share,
                                std::size_t elem_bytes,
                                std::int64_t& stride_out,
                                std::int64_t& batch_stride_out,
@@ -315,8 +320,20 @@ int dispatcher_run_batched(const void* A,
         }
         const std::int64_t min_bs = (outer - 1) * s + inner;
         const std::int64_t slab   = outer * s;
-        const std::int64_t bs     = batch_stride_in > 0 ? batch_stride_in : slab;
-        if(batch_count > 1 && bs < min_bs)
+        std::int64_t bs           = batch_stride_in < 0 ? slab : batch_stride_in;
+        if(bs == 0)
+        {
+            if(batch_count == 1)
+            {
+                // One batch never reads a second slab, so its stride is irrelevant.
+                bs = slab;
+            }
+            else if(!may_share)
+            {
+                return false;
+            }
+        }
+        if(batch_count > 1 && bs != 0 && bs < min_bs)
         {
             return false;
         }
@@ -355,6 +372,7 @@ int dispatcher_run_batched(const void* A,
                         stride_A,
                         batch_stride_A,
                         operand_is_row_major(kLayoutA),
+                        /*may_share=*/true,
                         sizeof(ADataType),
                         sa,
                         bsa,
@@ -364,6 +382,7 @@ int dispatcher_run_batched(const void* A,
                         stride_B,
                         batch_stride_B,
                         operand_is_row_major(kLayoutB),
+                        /*may_share=*/true,
                         sizeof(BDataType),
                         sb,
                         bsb,
@@ -373,6 +392,7 @@ int dispatcher_run_batched(const void* A,
                         stride_C,
                         batch_stride_C,
                         operand_is_row_major(kLayoutC),
+                        /*may_share=*/false,
                         sizeof(CDataType),
                         sc,
                         bsc,

@@ -7,7 +7,7 @@ Batched counterpart of gemm_full_benchmark.py.
 
 Phases:
   Phase 1: Compile all batched kernels (parallel, returns .so paths -- no GPU)
-  Phase 2: Load batched problems (batch_count, M, N, K)
+  Phase 2: Load batched problems (batch_count, M, N, K, optional batch strides)
   Phase 3: Benchmark via subprocess isolation, fanned across all visible GPUs
 
 Tile Engine generates NO binaries here: it expands its sweep config into shared
@@ -78,6 +78,9 @@ from gemm_vector_fallback import VectorFallback, add_vector_fallback_arg  # noqa
 CONFIG_DIR = _THIS_DIR / "batched_gemm" / "configs"
 CI_CONFIG_NAME = "default_ci_config.json"
 DEFAULT_CONFIG_NAME = "default_config.json"
+
+# Optional problem keys passed to the worker; an empty CSV cell means packed.
+BATCH_STRIDE_KEYS = ("batch_stride_A", "batch_stride_B", "batch_stride_C")
 EXAMPLE_PROBLEMS_NAME = "example_problems.json"
 
 # Fallback batched problem set if none is supplied.
@@ -220,6 +223,7 @@ def _run_batch_on_device(device_id, unit, args, worker_path, base_env):
                         "M": M,
                         "N": N,
                         "K": K,
+                        **{k: prob_dict.get(k, "") for k in BATCH_STRIDE_KEYS},
                         "device": device_id,
                         "budget_pct": "" if budget_pct is None else budget_pct,
                         "latency_ms": result["ms"],
@@ -454,6 +458,7 @@ def main():
         "M",
         "N",
         "K",
+        *BATCH_STRIDE_KEYS,
         "device",
         "budget_pct",
         "latency_ms",
@@ -475,7 +480,7 @@ def main():
     work_q = queue.Queue()
     for unit in streamk_work_units(
         problems, pairs, built_kernels, args.batch_size, budget_pcts,
-        ("batch_count", "M", "N", "K"),
+        ("batch_count", "M", "N", "K"), BATCH_STRIDE_KEYS,
     ):
         work_q.put(unit)
 
