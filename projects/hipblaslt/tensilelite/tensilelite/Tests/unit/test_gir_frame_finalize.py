@@ -152,7 +152,7 @@ def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
     assert back == {(1, 1)}
     assert Finalize.loops(blocks, back) == [(1, frozenset({1}))]
     assert Finalize.anchorTransitions(blocks, back) \
-        == {(0, 2, False), (0, 1, False), (1, 1, True), (1, 2, False)}
+        == [(0, 1, False), (0, 2, False), (1, 1, True), (1, 2, False)]
 
 
 def _rotatingKernel():

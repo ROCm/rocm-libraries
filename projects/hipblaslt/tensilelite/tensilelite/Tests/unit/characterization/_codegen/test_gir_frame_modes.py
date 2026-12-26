@@ -31,6 +31,31 @@ def test_loop_model_kernels_come_out_of_observe_as_of_off():
     assert corpus.compareDigests(off, observe, asmOnly=True) == []
 
 
+def test_a_loop_model_contract_states_every_edge_the_kernel_branches_on(monkeypatch, capfd):
+    """StinkyTofu checks the emitted branches against the edges the contract states, so an edge the
+    loop model forgets is named: Observe warns, and Own refuses the kernel."""
+    from tensilelite.Lowering.gir import frame_contract
+    entries, edgesOf, dropped = corpus.configEntries(_ULM)[:1], frame_contract._cfg_edges_of, set()
+
+    def withoutTheBackEdges(prog, plans):
+        edges = edgesOf(prog, plans)
+        dropped.update((edge.src, edge.dst) for edge in edges if edge.back)
+        return [edge for edge in edges if not edge.back]
+
+    def undeclared():
+        assert not corpus.digestManifest(entries, tokens=False,
+                                         overrides=_mode("observe"))["failures"]
+        return [line.split("does not declare:")[1].split()
+                for line in capfd.readouterr().err.splitlines() if "does not declare:" in line]
+
+    assert undeclared() == []
+    monkeypatch.setattr(frame_contract, "_cfg_edges_of", withoutTheBackEdges)
+    named = undeclared()
+    assert named and dropped
+    assert {word for words in named for word in words if "->" in word} \
+        == {"%d->%d" % edge for edge in dropped}
+
+
 def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
     # Observe records no family yet, so it has nothing to import for a legacy kernel and must not
     # even change its token stream. The tdm3 entries change by design: a forced mode hands a kernel

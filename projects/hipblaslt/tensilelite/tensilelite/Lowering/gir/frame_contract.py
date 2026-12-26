@@ -19,7 +19,8 @@ from .nodes import (
     RelativePhase,
     successor_labels,
 )
-from .st_contract import FrameContract, Generation, Incoming, Requires, install_contract
+from .st_contract import (FrameContract, Generation, Incoming, Requires, cfg_edges,
+                          install_contract)
 
 
 # --- the facts ---------------------------------------------------------------
@@ -438,8 +439,16 @@ def _steady_copy_guard(prog, plans, gen_id):
     return {gen_id: Generation(gen_id, len(chain) + 1)}, incomings, requires
 
 
+def _cfg_edges_of(prog, plans):
+    """Every physical transition the emitter can make between two blocks with an action."""
+    back = {(edge.src, edge.header) for edge in AnalysisManager().get(BackEdges(), prog)}
+    return cfg_edges({label: actions[0].action_id for label, actions in plans.items() if actions},
+                     successors(prog), back)
+
+
 def build_contract(prog) -> ProgramFrame:
-    """The frame of `prog` and its contract, with no GIR CFG topology in them."""
+    """The frame of `prog` and its contract. The contract states the CFG only as `cfgEdges`, which
+    StinkyTofu checks the emitted branches against; no fact depends on a label or a block role."""
     analyses = AnalysisManager()
     storage = analyses.get(LdsBufferIds(), prog)
     if storage.unresolved:
@@ -483,6 +492,7 @@ def build_contract(prog) -> ProgramFrame:
     contract.generations.update(chain_gens)
     contract.incomings += chain_incomings
     contract.requires += chain_requires
+    contract.cfgEdges = _cfg_edges_of(prog, plans)
     return frame
 
 

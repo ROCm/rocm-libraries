@@ -58,9 +58,33 @@ class FrameContract:
     generations: dict = field(default_factory=dict)
     incomings: list = field(default_factory=list)
     requires: list = field(default_factory=list)
-    #: Every `CfgEdge` of the kernel, or none: StinkyTofu refuses a transition missing from a
+    #: Every `CfgEdge` of the kernel (`cfg_edges`). StinkyTofu refuses a transition missing from a
     #: contract that states any, and checks nothing for one that states none.
     cfgEdges: list = field(default_factory=list)
+
+
+def cfg_edges(anchors, successors, back):
+    """Every `CfgEdge` of a CFG, sorted: each way control passes from one anchored block to the
+    next, through blocks with no action. Under GirFrameMode Own, StinkyTofu's edge check refuses a
+    contract that does not state each of them.
+
+    `anchors` is `{block: anchor}` for the blocks with an action, `successors` is `{block: its
+    successor blocks}`, and `back` is the set of `(block, successor)` back edges."""
+    out = set()
+    for source, anchor in anchors.items():
+        work = [(successor, (source, successor) in back) for successor in successors[source]]
+        seen = set()
+        while work:
+            here, crossed = work.pop()
+            if (here, crossed) in seen:
+                continue
+            seen.add((here, crossed))
+            if here in anchors:
+                out.add(CfgEdge(anchor, anchors[here], crossed))
+                continue
+            work.extend((successor, crossed or (here, successor) in back)
+                        for successor in successors[here])
+    return sorted(out)
 
 
 def install_contract(stModule, contract):

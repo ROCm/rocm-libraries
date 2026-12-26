@@ -344,8 +344,8 @@ contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes ever
 physical anchor-to-anchor transition that is not declared fatal, and names it.
 Under GirFrameMode Observe, which drops the contract before anything reads it,
 the transition is a warning instead. A contract without `edge` records is not
-checked, and UseLoopModel contracts carry none. A declared edge with no physical
-transition is not an error.
+checked. TensileLite states them for UseLoopModel kernels and for the kernels its
+recorder frames. A declared edge with no physical transition is not an error.
 
 ---
 

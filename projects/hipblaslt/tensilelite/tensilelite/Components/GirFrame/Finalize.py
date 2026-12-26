@@ -26,7 +26,7 @@ does not record, and a kernel gets one of the two at most.
 
 from dataclasses import dataclass, field
 
-from ...Lowering.gir.st_contract import CfgEdge, FrameContract, Generation, Incoming
+from ...Lowering.gir.st_contract import FrameContract, Generation, Incoming, cfg_edges
 from .Recorder import (ACCESS, ANCHOR, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
                        WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams)
 
@@ -230,27 +230,10 @@ def backEdges(blocks):
 
 
 def anchorTransitions(blocks, back):
-    """`{(source anchor, destination anchor, crosses a back edge)}`: every way control passes
-    from one anchored block to the next, through blocks with no action. Under GirFrameMode Own,
-    StinkyTofu's edge check refuses a contract that does not declare each of them."""
-    out = set()
-    for block in blocks:
-        if block.anchor is None:
-            continue
-        work = [(successor, (block.index, successor.index) in back)
-                for successor in block.successors]
-        seen = set()
-        while work:
-            here, crossed = work.pop()
-            if (here.index, crossed) in seen:
-                continue
-            seen.add((here.index, crossed))
-            if here.anchor is not None:
-                out.add(CfgEdge(block.anchor, here.anchor, crossed))
-                continue
-            work.extend((successor, crossed or (here.index, successor.index) in back)
-                        for successor in here.successors)
-    return out
+    """Every `CfgEdge` between the anchored blocks of `blocks`, `back` being its `backEdges`."""
+    return cfg_edges({block.index: block.anchor for block in blocks if block.anchor is not None},
+                     {block.index: [successor.index for successor in block.successors]
+                      for block in blocks}, back)
 
 
 def loops(blocks, back):
@@ -643,7 +626,7 @@ def nameActions(writer, body):
             inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
 
     contract = frame.contract
-    contract.cfgEdges = sorted(anchorTransitions(blocks, back))
+    contract.cfgEdges = anchorTransitions(blocks, back)
     if not generations:
         return frame
     frame.streams = {generation.id: key for key, generation in generations.items()}

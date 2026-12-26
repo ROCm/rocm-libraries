@@ -156,6 +156,8 @@ def _contract_lines(prog):
             f"  requires dst={need.dst} src={need.src} "
             f"gen{need.gen} values={need.values}"
         )
+    for edge in contract.cfgEdges:
+        lines.append(f"  edge src={edge.src} dst={edge.dst} back={int(edge.back)}")
     return lines
 
 

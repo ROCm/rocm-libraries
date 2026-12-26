@@ -787,6 +787,11 @@ def test_three_copy_frame_contract_has_backedge_incoming_and_guard_requirements(
                    if edge.gen == chain[0] and edge.src == anchors[source]
                    and edge.dst == anchors[destination])
         assert required[(anchors[destination], anchors[source], chain[0])] == allowed
+    # The CFG edges cover every copy transition, and only the wrap is a back edge.
+    assert (anchors["steady"], anchors["steady1"], False) in contract.cfgEdges
+    assert (anchors["steady1"], anchors["steady2"], False) in contract.cfgEdges
+    assert [edge for edge in contract.cfgEdges if edge.back] \
+        == [(anchors["steady2"], anchors["steady"], True)]
     assert {
         gen.id for gen in prog.gens.values()
     } <= set(contract.generations)
@@ -2107,6 +2112,7 @@ def test_split_prefetch_guard_anchors_empty_prologue_join():
     keys = [(need.dst, need.src, need.gen) for need in contract.requires]
     assert len(keys) == len(set(keys)), "forwarding across prologue_join produced duplicate requires"
 
+    # The guard generation is the one the prologue sets on its way into the peel (not relative).
     peel_guard = next(
         incoming.gen for incoming in contract.incomings
         if not incoming.relative and incoming.src == anchors["prologue"]
@@ -3144,6 +3150,7 @@ def test_render_gir_shows_edge_attrs_when_populated():
     assert "Identity" in dump
     assert "\ncontract:\n" in dump
     assert "generation gen" in dump
+    assert "  edge src=" in dump
 
 
 def test_loopir_lower_check_plan_relower():
