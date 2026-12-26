@@ -70,8 +70,8 @@ inline bool isLibraryLoaded(const std::filesystem::path& libraryPath)
 /// and returns the child's exit code, so 0 when the child exits with status 0. On POSIX a child
 /// killed by a signal returns minus the signal number (a shell between the two may instead
 /// report 128 plus the signal number as its own exit code); on Windows a crash returns the
-/// exception code. The child inherits this process's environment; set what it needs before
-/// calling.
+/// exception code. The child inherits this process's environment except for GoogleTest shard
+/// variables; set what it needs before calling.
 inline int runCurrentTestInChild()
 {
     const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
@@ -79,8 +79,17 @@ inline int runCurrentTestInChild()
     {
         throw std::runtime_error("runCurrentTestInChild: no test is running");
     }
-    const std::string command = "\"" + currentExecutablePath().string() + "\" --gtest_filter="
+#ifdef _WIN32
+    const std::string command = "\"set \"GTEST_TOTAL_SHARDS=\" && set \"GTEST_SHARD_INDEX=\" && "
+                                "set \"GTEST_SHARD_STATUS_FILE=\" && \""
+                                + currentExecutablePath().string() + "\" --gtest_filter="
+                                + info->test_suite_name() + "." + info->name() + "\"";
+#else
+    const std::string command = "env -u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX "
+                                "-u GTEST_SHARD_STATUS_FILE \""
+                                + currentExecutablePath().string() + "\" --gtest_filter="
                                 + info->test_suite_name() + "." + info->name();
+#endif
     const int status = std::system(command.c_str());
 #ifdef _WIN32
     return status;
