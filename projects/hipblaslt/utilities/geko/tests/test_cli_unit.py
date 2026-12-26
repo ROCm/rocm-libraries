@@ -695,6 +695,139 @@ def test_dispatch_tune_runs_configure_and_optimize(monkeypatch: pytest.MonkeyPat
         assert "adaptive_benchmark" not in kwargs
 
 
+def test_parse_cli_args_deploy_flag(tmp_path: Path) -> None:
+    workload = tmp_path / "wkld.yaml"
+    workload.write_text("[]\n")
+    base = ["--workload-log", str(workload), "--devices", "0"]
+
+    assert cli.parse_cli_args(["--search", *base]).deploy is False
+    assert cli.parse_cli_args(["--search", "--deploy", *base]).deploy is True
+    assert cli.parse_cli_args(["--tune", "--arch", "gfx950", "--deploy", *base]).deploy is True
+
+    with pytest.raises(SystemExit):
+        cli.parse_cli_args(["--bench", "--deploy", *base])
+
+
+def _deploy_args(tmp_path: Path, *, tune: bool) -> cli.CliArgs:
+    workload = tmp_path / "wkld.yaml"
+    workload.write_text("[]\n")
+    return cli.CliArgs(
+        tune=tune,
+        bench=False,
+        search=not tune,
+        workload=str(workload),
+        gemm_config=None,
+        inline=None,
+        arch="gfx950",
+        hipblaslt=str(tmp_path),
+        verbose=1,
+        devices=[3, 1],
+        n_slots=1,
+        keep_thr=0.1,
+        backend="ductile",
+        search_space=None,
+        workdir=str(tmp_path / "run"),
+        up_thr=1.03,
+        benchmark_duration=0.5,
+        custom_lib_src=None,
+        custom_lib_dir=None,
+        retry=True,
+        bench_freq=False,
+        deploy=True,
+    )
+
+
+@pytest.mark.parametrize("tune", [True, False])
+def test_dispatch_deploys_final_libs_after_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tune: bool
+) -> None:
+    """--deploy checks before the run starts and deploys final_libs/ once it ends."""
+    run_root = tmp_path / "run"
+    order: list[str] = []
+    deployed = {}
+
+    def _run(*_args, **_kwargs):
+        order.append("run")
+        (run_root / "final_libs").mkdir(exist_ok=True)
+        (run_root / "final_libs" / "gfx950_lib.yaml").write_text("")
+
+    def _preflight(hip, deploy_dir):
+        order.append("preflight")
+        deployed["preflight"] = (hip, deploy_dir)
+
+    def _run_deploy(hip, lib_logic, deploy_dir, **kwargs):
+        order.append("deploy")
+        deployed["deploy"] = (hip, lib_logic, deploy_dir, kwargs)
+        return 7
+
+    monkeypatch.setattr(cli, "resolve_hipblaslt_path", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(cli, "run_search", _run)
+    monkeypatch.setattr(cli, "run_configure", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "run_optimize", _run)
+    monkeypatch.setattr(cli.deploy, "preflight", _preflight)
+    monkeypatch.setattr(cli, "run_deploy", _run_deploy)
+
+    rc = cli.dispatch(_deploy_args(tmp_path, tune=tune), anchor=str(tmp_path))
+
+    # The deployment's status is the run's.
+    assert rc == 7
+    assert order == ["preflight", "run", "deploy"]
+    assert deployed["preflight"] == (tmp_path, run_root / "deploy")
+    # Registered through the lowest of --devices.
+    assert deployed["deploy"] == (
+        tmp_path,
+        run_root / "final_libs",
+        run_root / "deploy",
+        {"device": 1, "verbose": 1},
+    )
+
+
+def test_dispatch_deploy_fails_before_the_run_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A run that cannot deploy must not spend hours tuning first."""
+
+    def _preflight(_hip, _deploy_dir):
+        raise cli.deploy.DeployError("built without local kernel support")
+
+    monkeypatch.setattr(cli, "resolve_hipblaslt_path", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(cli, "run_search", lambda *_a, **_k: pytest.fail("search ran"))
+    monkeypatch.setattr(cli.deploy, "preflight", _preflight)
+
+    assert cli.dispatch(_deploy_args(tmp_path, tune=False), anchor=str(tmp_path)) == 1
+
+
+def test_dispatch_deploy_without_final_libs_is_not_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No kernel beat the shipped library, so the run wrote no final_libs/."""
+    monkeypatch.setattr(cli, "resolve_hipblaslt_path", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(cli, "run_search", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli.deploy, "preflight", lambda _hip, _deploy_dir: None)
+    monkeypatch.setattr(cli, "run_deploy", lambda *_a, **_k: pytest.fail("deployed"))
+
+    assert cli.dispatch(_deploy_args(tmp_path, tune=False), anchor=str(tmp_path)) == 0
+
+
+def test_dispatch_without_deploy_flag_does_not_deploy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_root = tmp_path / "run"
+
+    def _run(*_args, **_kwargs):
+        (run_root / "final_libs").mkdir()
+        (run_root / "final_libs" / "gfx950_lib.yaml").write_text("")
+
+    monkeypatch.setattr(cli, "resolve_hipblaslt_path", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(cli, "run_search", _run)
+    monkeypatch.setattr(cli.deploy, "preflight", lambda *_a: pytest.fail("checked"))
+    monkeypatch.setattr(cli, "run_deploy", lambda *_a, **_k: pytest.fail("deployed"))
+
+    args = _deploy_args(tmp_path, tune=False)
+    args = cli.CliArgs(**{**args.__dict__, "deploy": False})
+    assert cli.dispatch(args, anchor=str(tmp_path)) == 0
+
+
 def test_main_maps_non_int_system_exit_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise_non_int(_argv):
         raise SystemExit("bad")
