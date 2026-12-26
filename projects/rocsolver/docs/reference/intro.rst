@@ -78,6 +78,7 @@ LAPACK auxiliary functions
     :ref:`rocsolver_orgql <orgql>`, x, x, ,
     :ref:`rocsolver_orgbr <orgbr>`, x, x, ,
     :ref:`rocsolver_orgtr <orgtr>`, x, x, ,
+    :ref:`rocsolver_orghr <orghr>`, x, x, ,
     :ref:`rocsolver_orm2r <orm2r>`, x, x, ,
     :ref:`rocsolver_ormqr <ormqr>`, x, x, ,
     :ref:`rocsolver_orml2 <orml2>`, x, x, ,
@@ -98,6 +99,7 @@ LAPACK auxiliary functions
     :ref:`rocsolver_ungql <ungql>`, , , x, x
     :ref:`rocsolver_ungbr <ungbr>`, , , x, x
     :ref:`rocsolver_ungtr <ungtr>`, , , x, x
+    :ref:`rocsolver_unghr <unghr>`, , , x, x
     :ref:`rocsolver_unm2r <unm2r>`, , , x, x
     :ref:`rocsolver_unmqr <unmqr>`, , , x, x
     :ref:`rocsolver_unml2 <unml2>`, , , x, x
