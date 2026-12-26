@@ -834,6 +834,18 @@ namespace
         return dynamic_cast<Holder*>(caching->library().get());
     }
 
+    /// The tree a placeholder publishes when it adopts the shard the master
+    /// loaded: the one inside the CachingLibrary that the shard's own file load
+    /// wrapped it in.
+    std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>>
+        handedOffTree(Master const& master)
+    {
+        auto tree = master.indexLoadedLibraries.at(kShardPrefix);
+        if(auto wrapped = std::dynamic_pointer_cast<Caching>(tree))
+            return wrapped->library();
+        return tree;
+    }
+
     // Pauses inside afterLibraryPublished(), which runs after the shard is
     // registered and the library member is stored.
     struct GatedPlaceholder : Holder
@@ -1244,7 +1256,7 @@ TEST_F(PlaceholderIndexedShardTest, FailedAdoptLeavesHandOffForRetry)
     ASSERT_NE(master->resolveSolutionByIndex(index), nullptr);
     ASSERT_EQ(master->indexLoadedLibraries.count(kShardPrefix), 1u);
     ASSERT_EQ(master->solutionSources.size(), 1u);
-    const auto masterTree  = master->indexLoadedLibraries.at(kShardPrefix);
+    const auto masterTree  = handedOffTree(*master);
     const auto masterCache = master->solutionSources.begin()->second;
 
     ThrowOncePlaceholder cold;
@@ -1513,6 +1525,61 @@ TEST_F(PlaceholderIndexedShardTest, ShardRegistersOnceWhenReachedFromBothSides)
 
     EXPECT_EQ(master->solutionSources.size(), 1u)
         << "a shard reached from both sides must still register exactly once";
+}
+
+// A shard file is loaded as a master of its own, so its library arrives wrapped
+// in a CachingLibrary. The queried master's CachingLibrary already caches every
+// lookup that reaches the placeholder, so the shard is published without the
+// second one, which would keep another copy of every problem
+// (rocm-libraries#18411).
+TEST_F(PlaceholderIndexedShardTest, PlaceholderPublishesShardWithoutSecondCache)
+{
+    if(!layOutLibrary())
+        GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
+
+    auto lib = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(masterPath().string());
+    ASSERT_NE(lib, nullptr);
+    auto* master = dynamic_cast<Master*>(lib.get());
+    ASSERT_NE(master, nullptr);
+
+    // placeholderOf() finds the placeholder under the master's CachingLibrary,
+    // so this also checks that the queried master keeps its cache.
+    auto* placeholder = placeholderOf(master);
+    ASSERT_NE(placeholder, nullptr) << "master's tree is not a cached placeholder";
+
+    auto shard = placeholder->loadPlaceholderLibrary();
+    ASSERT_NE(shard, nullptr);
+    EXPECT_EQ(std::dynamic_pointer_cast<Caching>(shard), nullptr)
+        << "the shard was published inside a second CachingLibrary";
+    EXPECT_EQ(placeholder->library, shard);
+}
+
+// The same when the master loaded the shard first and the placeholder adopts
+// that tree.
+TEST_F(PlaceholderIndexedShardTest, AdoptedShardIsPublishedWithoutSecondCache)
+{
+    if(!layOutLibrary())
+        GTEST_SKIP() << "legacy fixture unavailable or stale; see configs/SolutionLibraries/readme";
+
+    auto lib = LoadLibraryFile<ContractionProblemGemm, ContractionSolution>(masterPath().string());
+    ASSERT_NE(lib, nullptr);
+    auto* master = dynamic_cast<Master*>(lib.get());
+    ASSERT_NE(master, nullptr);
+    ASSERT_TRUE(master->initLibraryMapping(masterPath().string()));
+
+    ASSERT_NE(master->resolveSolutionByIndex(shardIndices.front()), nullptr);
+    ASSERT_EQ(master->indexLoadedLibraries.count(kShardPrefix), 1u)
+        << "the master did not keep the shard it loaded for the placeholder";
+    const auto masterTree = handedOffTree(*master);
+
+    auto* placeholder = placeholderOf(master);
+    ASSERT_NE(placeholder, nullptr);
+
+    auto shard = placeholder->loadPlaceholderLibrary();
+    ASSERT_NE(shard, nullptr);
+    EXPECT_EQ(std::dynamic_pointer_cast<Caching>(shard), nullptr)
+        << "the adopted shard was published inside a second CachingLibrary";
+    EXPECT_EQ(shard, masterTree) << "the placeholder did not adopt the master's tree";
 }
 
 namespace
