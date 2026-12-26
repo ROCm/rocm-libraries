@@ -78,6 +78,7 @@ namespace rocsparse
         J* nmaxiter;
         J* local_iter{};
         J* iter{};
+        J* rejected{};
 
         void* init(void* buffer_)
         {
@@ -92,13 +93,14 @@ namespace rocsparse
             nmaxiter   = jbase + 1;
             local_iter = jbase + 2;
             iter       = jbase + 3;
+            rejected   = jbase + 4;
 
             return static_cast<void*>(base + size());
         };
 
         static size_t size()
         {
-            return align_size<T>(3) + align_size<J>(4);
+            return align_size<T>(3) + align_size<J>(5);
         };
     };
 
