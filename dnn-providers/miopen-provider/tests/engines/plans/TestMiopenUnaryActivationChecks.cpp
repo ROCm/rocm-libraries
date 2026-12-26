@@ -35,7 +35,11 @@ using Strides = std::vector<int64_t>;
 constexpr int64_t INT32_MAX_COUNT = std::numeric_limits<int32_t>::max();
 constexpr int64_t INT64_MAX_VALUE = std::numeric_limits<int64_t>::max();
 
-constexpr std::array<PointwiseMode, 2> FLAT_MODES = {PointwiseMode::ABS, PointwiseMode::IDENTITY};
+constexpr std::array<PointwiseMode, 5> FLAT_MODES = {PointwiseMode::RELU_FWD,
+                                                     PointwiseMode::SIGMOID_FWD,
+                                                     PointwiseMode::TANH_FWD,
+                                                     PointwiseMode::ABS,
+                                                     PointwiseMode::IDENTITY};
 
 bool isSupported(const flatbuffers::FlatBufferBuilder& builder)
 {
@@ -103,15 +107,6 @@ constexpr int64_t OUTPUT_UID = 2;
 
 } // namespace
 
-TEST(TestMiopenUnaryActivationChecks, AcceptsMatchingPackedLayouts)
-{
-    EXPECT_TRUE(isSupported(reluGraph(
-        {1, 3, 4, 4}, std::vector<int64_t>{48, 16, 4, 1}, std::vector<int64_t>{48, 16, 4, 1})));
-    // Channels-last on both sides preserves every logical index.
-    EXPECT_TRUE(isSupported(reluGraph(
-        {1, 3, 4, 4}, std::vector<int64_t>{48, 1, 12, 3}, std::vector<int64_t>{48, 1, 12, 3})));
-}
-
 TEST(TestMiopenUnaryActivationChecks, DeclinesStandaloneEluForward)
 {
     const auto builder = createPointwiseGraph(PointwiseGraphSpec::unary(PointwiseMode::ELU_FWD));
@@ -126,14 +121,6 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesStandaloneSoftplusForward)
         spec.softplusBeta = beta;
         EXPECT_FALSE(isSupported(createPointwiseGraph(spec))) << (beta ? "beta 1" : "beta unset");
     }
-}
-
-TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentLayouts)
-{
-    // Same element count and both packed, but channel-first input against channel-last output:
-    // MIOpen walks both flat and would pair different logical elements.
-    EXPECT_FALSE(isSupported(reluGraph(
-        {1, 3, 4, 4}, std::vector<int64_t>{48, 16, 4, 1}, std::vector<int64_t>{48, 1, 12, 3})));
 }
 
 TEST(TestMiopenUnaryActivationChecks, DeclinesNonPackedTensorsWithDifferentStrides)
@@ -223,32 +210,6 @@ TEST(TestMiopenUnaryActivationChecks, AcceptsPackedTensorsWhoseUnitDimStridesDif
         {1, 3, 4, 4}, std::vector<int64_t>{48, 16, 4, 1}, std::vector<int64_t>{999, 16, 4, 1})));
 }
 
-TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentDims)
-{
-    const auto builder
-        = createPointwiseGraph(PointwiseGraphSpec::unary(PointwiseMode::RELU_FWD,
-                                                         {1, 3, 4, 4},
-                                                         std::vector<int64_t>{48, 16, 4, 1},
-                                                         {1, 3, 16, 1},
-                                                         std::vector<int64_t>{48, 16, 1, 1}));
-    EXPECT_FALSE(isSupported(builder));
-
-    // Both packed, with equal strides on the non-unit axes: only the equal-dims requirement
-    // declines it.
-    const auto flatBuilder
-        = createPointwiseGraph(PointwiseGraphSpec::unary(PointwiseMode::RELU_FWD,
-                                                         {1, 16},
-                                                         std::vector<int64_t>{16, 1},
-                                                         {16, 1},
-                                                         std::vector<int64_t>{1, 1}));
-    EXPECT_FALSE(isSupported(flatBuilder));
-}
-
-TEST(TestMiopenUnaryActivationChecks, AcceptsPackedRank1)
-{
-    EXPECT_TRUE(isSupported(reluGraph({16}, std::vector<int64_t>{1}, std::vector<int64_t>{1})));
-}
-
 TEST(TestMiopenUnaryActivationChecks, DeclinesNonPackedRank1)
 {
     // The strided side differs from the packed one, so this is also a layout mismatch; the
@@ -258,31 +219,8 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesNonPackedRank1)
     EXPECT_FALSE(isSupported(reluGraph({16}, std::vector<int64_t>{2}, std::vector<int64_t>{2})));
 }
 
-TEST(TestMiopenUnaryActivationChecks, DeclinesPassByValueBufferTensors)
-{
-    EXPECT_TRUE(isSupported(reluGraph({8}, std::vector<int64_t>{1}, std::vector<int64_t>{1})));
-
-    for(const bool markInput : {true, false})
-    {
-        const auto builder = mutateGraph(
-            reluGraph({8}, std::vector<int64_t>{1}, std::vector<int64_t>{1}),
-            [&](fb::GraphT& graph) {
-                const auto* attrs = graph.nodes.at(0)->attributes.AsPointwiseAttributes();
-                const auto uid = markInput ? attrs->in_0_tensor_uid : attrs->out_0_tensor_uid;
-                for(const auto& tensor : graph.tensors)
-                {
-                    if(tensor->uid == uid)
-                    {
-                        tensor->is_runtime_pass_by_value = true;
-                    }
-                }
-            });
-        EXPECT_FALSE(isSupported(builder)) << (markInput ? "input" : "output");
-    }
-}
-
 // ============================================================================
-// Flat-view modes (ABS, IDENTITY). Each declined case differs from an accepted control in the
+// Flat-view rules across all supported unary modes. Each declined case differs from an accepted
 // one property under test.
 // ============================================================================
 
@@ -303,12 +241,31 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesAcceptTransposedLayoutWithUnequal
     expectFlatModes(true, {2, 1, 3}, Strides{1, 7, 2}, Strides{1, INT64_MAX_VALUE, 2});
 }
 
-TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineNonPositiveSingletonStride)
+TEST(TestMiopenUnaryActivationChecks, FlatModesIgnoreSingletonAxisStride)
 {
-    for(const int64_t singletonStride : {int64_t{0}, int64_t{-1}})
+    // A unit axis never enters an offset, so its stride is accepted, as isTensorPacked accepts it
+    // for a packed tensor.
+    for(const int64_t singletonStride : {int64_t{0}, int64_t{-1}, int64_t{7}})
     {
-        expectFlatModes(false, {2, 1, 3}, Strides{1, singletonStride, 2}, Strides{1, 7, 2});
-        expectFlatModes(false, {2, 1, 3}, Strides{1, 7, 2}, Strides{1, singletonStride, 2});
+        expectFlatModes(true, {2, 1, 3}, Strides{1, singletonStride, 2}, Strides{1, 7, 2});
+        expectFlatModes(true, {2, 1, 3}, Strides{1, 7, 2}, Strides{1, singletonStride, 2});
+    }
+}
+
+TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineNegativeStride)
+{
+    // A negative stride on a non-unit axis is refused by isTensorPacked, so the pair is declined
+    // as not both packed.
+    for(const auto mode : FLAT_MODES)
+    {
+        for(const bool negateInput : {true, false})
+        {
+            const Strides negative{3, -1};
+            const Strides packed{2, 1};
+            const auto builder = unaryGraph(
+                mode, {3, 2}, negateInput ? negative : packed, negateInput ? packed : negative);
+            EXPECT_FALSE(isSupported(builder)) << EnumNamePointwiseMode(mode);
+        }
     }
 }
 
@@ -332,6 +289,8 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineSelfOverlappingLayout)
     expectFlatModes(false, {4, 4}, Strides{2, 3}, Strides{4, 1});
     expectFlatModes(false, {4, 4}, Strides{4, 1}, Strides{2, 3});
     expectFlatModes(false, {4, 4}, Strides{2, 3}, Strides{2, 3});
+    // Stride span overflow (non-unit extent * stride exceeds int64_t max) is also declined.
+    expectFlatModes(false, {2, 4}, Strides{INT64_MAX_VALUE, 1}, Strides{INT64_MAX_VALUE, 1});
 }
 
 TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineDifferentDenseOrders)

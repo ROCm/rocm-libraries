@@ -12,14 +12,14 @@
 namespace miopen_plugin::unary_activation_applicability
 {
 
-// N of a flat-view tensor (WORKAROUND_ISSUE_16023). Throws unless every dim is positive and the
-// product stays within INT32_MAX, which is checked before each multiply.
+// Element count N of a tensor. Throws unless every dim is positive and the product stays within
+// INT32_MAX, which is checked before each multiply.
 int32_t
     checkedFlatElementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor);
 
 // Applicability for every unary pointwise activation this provider supports:
 // single-node graph, only PointwiseAttributes, fp32 compute type, a supported
-// pointwise mode with valid parameters, then the IO-tensor checks of that mode.
+// pointwise mode with valid parameters, IO-tensor checks, and active workarounds.
 bool isSupported(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
 
 } // namespace miopen_plugin::unary_activation_applicability
