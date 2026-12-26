@@ -1456,8 +1456,8 @@ namespace FixedPointEmulation
         const bool tA = (opA != HIPBLAS_OP_N);
         const bool tB = (opB != HIPBLAS_OP_N);
 
-        /* sv_support is a bitmask (bit 0 = Inf, bit 1 = NaN); the descriptor
-         * accepts any 16-bit mask, so keep only the bits the kernels understand. */
+        /* sv_support is a bitmask (bit 0 = Inf, bit 1 = NaN); keep only the
+         * bits the kernels understand (the env-var mask may carry others).  */
         const uint32_t svmask = decision.sv_support & 0x3u;
 
         if(svmask != 0u)
@@ -2217,7 +2217,10 @@ FixedPointEmulationSettings fixedPointEmulationDecision(const _rocblaslt_handle*
     if(!emulEnabled)
         return result;
 
-    /* Device must have a chip row or an architecture row. */
+    /* Device must have a chip row or an architecture row.  Without a handle
+     * there is no device, so emulation does not apply.                     */
+    if(h == nullptr)
+        return result; /* apply=false */
     const int dev = h->device;
     if(!get_perf_model_params(dev))
         return result;
@@ -2305,26 +2308,37 @@ size_t fixedPointEmulationWorkspaceSize(const _rocblaslt_handle*           h,
     const size_t ldb8i  = lda8i;
     const size_t ldc32i = cola8i;
     const size_t padn   = pad(static_cast<size_t>(n));
-    const size_t szC32i = ldc32i * static_cast<size_t>(n);
     /* chunk_ws = num_moduli: optimal single-pass workspace (no budget constraint). */
-    const unsigned chunk_ws = num_moduli;
+    const size_t chunk_ws = num_moduli;
 
+    /* Saturating arithmetic: a size that does not fit in size_t is reported as
+     * SIZE_MAX rather than wrapping to a small, apparently sufficient value. */
+    auto mul = [](size_t a, size_t b) -> size_t {
+        return (a != 0 && b > SIZE_MAX / a) ? SIZE_MAX : a * b;
+    };
+    auto add = [](size_t a, size_t b) -> size_t { return (b > SIZE_MAX - a) ? SIZE_MAX : a + b; };
+    /* pad() itself wraps for sizes near SIZE_MAX: a padded size smaller than
+     * the unpadded one means it overflowed.                                */
+    if(lda8i < static_cast<size_t>(k) || cola8i < static_cast<size_t>(m)
+       || padn < static_cast<size_t>(n))
+        return decision.workspace_bytes; /* = min(SIZE_MAX, workspace_bytes) */
+
+    const size_t szC32i = mul(ldc32i, static_cast<size_t>(n));
     /* Zhi/Zlo accumulators are only needed when there are multiple passes
      * (chunk_ws < num_moduli).  Single-pass finalize writes D directly.  */
     const size_t szZhi_ws = (chunk_ws < num_moduli) ? szC32i : 0u;
 
+    size_t optimal = OZ2_INT8_WS_RESERVE; /* INT8 GEMM workspace (preliminary + batch) */
+    optimal        = add(optimal, mul(mul(chunk_ws, lda8i), cola8i)); /* A8i (int8)  */
+    optimal = add(optimal, mul(mul(chunk_ws, ldb8i), static_cast<size_t>(n))); /* B8i (int8) */
     /* C32i production slots: chunk_ws slots for the batched INT8 GEMMs. */
-    const size_t n_c32i_ws = static_cast<size_t>(chunk_ws);
-
-    const size_t optimal
-        = chunk_ws * lda8i * cola8i * sizeof(int8_t)
-          + chunk_ws * ldb8i * static_cast<size_t>(n) * sizeof(int8_t)
-          + n_c32i_ws * szC32i * sizeof(int32_t) + szZhi_ws * sizeof(double) * 2
-          + cola8i * sizeof(int16_t) + padn * sizeof(int16_t) + sizeof(uint32_t)
-          + cola8i * sizeof(int32_t) /* row_max[m] */
-          + padn * sizeof(int32_t) /* col_max[n] — precomputed by partial kernel */
-          + 2 * sizeof(float) /* ADP float buffer: adp_buf[0..1] (bias ±200) */
-          + OZ2_INT8_WS_RESERVE; /* INT8 GEMM workspace (preliminary + batch)  */
+    optimal = add(optimal, mul(mul(chunk_ws, szC32i), sizeof(int32_t)));
+    optimal = add(optimal, mul(szZhi_ws, 2 * sizeof(double))); /* Zhi + Zlo */
+    optimal = add(optimal, mul(add(cola8i, padn), sizeof(int16_t))); /* sftA, sftB */
+    optimal = add(optimal, sizeof(uint32_t)); /* nan_flag */
+    /* row_max[m], col_max[n] (precomputed by the partial kernel) */
+    optimal = add(optimal, mul(add(cola8i, padn), sizeof(int32_t)));
+    optimal = add(optimal, 2 * sizeof(float)); /* ADP float buffer: adp_buf[0..1] (bias ±200) */
     return std::min(optimal, decision.workspace_bytes);
 }
 

@@ -432,6 +432,23 @@ namespace
                   0u);
     }
 
+    // The size products must saturate instead of wrapping, so the reported
+    // size never shrinks as the problem grows.
+    TEST_F(FixedPointEmulationTest, PublicWorkspaceSizeSaturatesInsteadOfWrapping)
+    {
+        size_t prev = 0;
+        for(int e = 10; e <= 62; e += 2)
+        {
+            const int64_t s  = int64_t(1) << e;
+            const size_t  ws = hipblasLtEmulationWorkspaceSize(
+                m_handle, m_emul_desc, HIP_R_64F, s, s, s, 1);
+            EXPECT_GT(ws, 0u) << "m=n=k=2^" << e;
+            EXPECT_GE(ws, prev) << "m=n=k=2^" << e;
+            prev = ws;
+        }
+        EXPECT_EQ(prev, SIZE_MAX);
+    }
+
     // An attached emulation descriptor alone must NOT enable emulation: with a
     // plain 64F/32F compute type, emulation is only enabled through
     // HIPBLAS_EMULATE_{DOUBLE,SINGLE}_PRECISION=1.
@@ -4284,3 +4301,127 @@ namespace
 } // namespace
 
 #endif // HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+
+// These only use the hipBLASLt emulation API, which is declared whatever the
+// hipblas-common version, so they run on every build.
+namespace
+{
+    // A NULL handle has no device, so emulation does not apply and the query
+    // returns 0 (it used to dereference the handle and crash).
+    TEST(FixedPointEmulationApi, WorkspaceSizeNullHandleReturnsZero)
+    {
+        EXPECT_EQ(hipblasLtEmulationWorkspaceSize(nullptr, nullptr, HIP_R_64F, 512, 512, 512, 1),
+                  0u);
+        EXPECT_EQ(hipblasLtEmulationWorkspaceSize(nullptr, nullptr, HIP_R_32F, 512, 512, 512, 1),
+                  0u);
+    }
+
+    TEST(FixedPointEmulationApi, CreateNullIsInvalidValue)
+    {
+        EXPECT_EQ(hipblasLtEmulationDescCreate(nullptr), HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    TEST(FixedPointEmulationApi, SpecialValuesOnlyDocumentedMasks)
+    {
+        hipblasLtEmulationDesc_t ed = nullptr;
+        ASSERT_EQ(hipblasLtEmulationDescCreate(&ed), HIPBLAS_STATUS_SUCCESS);
+
+        auto get = [&]() {
+            int32_t got = -1;
+            EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
+                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &got, sizeof(got), nullptr),
+                      HIPBLAS_STATUS_SUCCESS);
+            return got;
+        };
+
+        for(int32_t v : {0, 1, 2, 3, 0xFFFF})
+        {
+            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
+                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &v, sizeof(v)),
+                      HIPBLAS_STATUS_SUCCESS)
+                << "mask " << v;
+            EXPECT_EQ(get(), v);
+        }
+
+        const int32_t before = 3;
+        ASSERT_EQ(hipblasLtEmulationDescSetAttribute(
+                      ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &before, sizeof(before)),
+                  HIPBLAS_STATUS_SUCCESS);
+        for(int32_t v : {4, 5, 8, 0xFFFE, 0x10000, -1})
+        {
+            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
+                          ed, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT, &v, sizeof(v)),
+                      HIPBLAS_STATUS_INVALID_VALUE)
+                << "mask " << v;
+            EXPECT_EQ(get(), before) << "rejected mask " << v << " must not be stored";
+        }
+        hipblasLtEmulationDescDestroy(ed);
+    }
+
+    TEST(FixedPointEmulationApi, SetRequiresExactSize)
+    {
+        hipblasLtEmulationDesc_t ed = nullptr;
+        ASSERT_EQ(hipblasLtEmulationDescCreate(&ed), HIPBLAS_STATUS_SUCCESS);
+
+        /* An 8-byte buffer for an int32_t attribute is rejected for every
+         * int32_t attribute. */
+        const int64_t wide = 1;
+        for(auto attr : {HIPBLASLT_EMULATION_DESC_STRATEGY,
+                         HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT,
+                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL,
+                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT,
+                         HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET})
+        {
+            EXPECT_EQ(hipblasLtEmulationDescSetAttribute(ed, attr, &wide, sizeof(wide)),
+                      HIPBLAS_STATUS_INVALID_VALUE)
+                << "attribute " << static_cast<int>(attr);
+        }
+
+        /* And a buffer larger than a pointer for the pointer attribute. */
+        struct
+        {
+            int32_t* p;
+            int32_t  pad;
+        } big{};
+        EXPECT_EQ(hipblasLtEmulationDescSetAttribute(
+                      ed, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, &big, sizeof(big)),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+
+        /* Strategy was never stored: still DEFAULT (0). */
+        int32_t strategy = -1;
+        EXPECT_EQ(hipblasLtEmulationDescGetAttribute(
+                      ed, HIPBLASLT_EMULATION_DESC_STRATEGY, &strategy, sizeof(strategy), nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(strategy, 0);
+
+        hipblasLtEmulationDescDestroy(ed);
+    }
+
+    // The internal size computation saturates at SIZE_MAX instead of wrapping,
+    // so it never shrinks as the problem grows (m=n=k=2^34 used to give 206 GB,
+    // 2^62 134 MB).  It does not touch the device, but needs a valid handle.
+    TEST(FixedPointEmulationApi, InternalWorkspaceSizeSaturates)
+    {
+        hipblasLtHandle_t handle = nullptr;
+        if(hipblasLtCreate(&handle) != HIPBLAS_STATUS_SUCCESS)
+            GTEST_SKIP() << "hipblasLtCreate failed (no device?)";
+        const auto* h = reinterpret_cast<const _rocblaslt_handle*>(handle);
+
+        FixedPointEmulationSettings d{};
+        d.workspace_bytes = ~size_t{0};
+        for(hipDataType t : {HIP_R_64F, HIP_R_32F})
+        {
+            size_t prev = 0;
+            for(int e = 10; e <= 62; e += 2)
+            {
+                const int64_t s = int64_t(1) << e;
+                const size_t  ws
+                    = fixedPointEmulationWorkspaceSize(h, t, HIPBLAS_OP_N, HIPBLAS_OP_N, s, s, s, d);
+                EXPECT_GE(ws, prev) << "type " << static_cast<int>(t) << " m=n=k=2^" << e;
+                prev = ws;
+            }
+            EXPECT_EQ(prev, SIZE_MAX) << "type " << static_cast<int>(t);
+        }
+        hipblasLtDestroy(handle);
+    }
+} // namespace

@@ -2076,8 +2076,8 @@ rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t
 
 hipblasStatus_t hipblasLtEmulationDescCreate(hipblasLtEmulationDesc_t* desc)
 {
-    auto st = rocblaslt_emulation_desc_create(desc);
-    return (st == rocblaslt_status_success) ? HIPBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_ALLOC_FAILED;
+    /* invalid_value (desc == NULL) -> INVALID_VALUE, memory_error -> ALLOC_FAILED. */
+    return RocBlasLtStatusToHIPStatus(rocblaslt_emulation_desc_create(desc));
 }
 
 hipblasStatus_t hipblasLtEmulationDescDestroy(hipblasLtEmulationDesc_t desc)
@@ -2117,6 +2117,8 @@ size_t hipblasLtEmulationWorkspaceSize(hipblasLtHandle_t     handle,
                                        int32_t               batch_count)
 try
 {
+    /* No handle means no device, so emulation is not applicable. */
+    if(handle == nullptr) return 0;
     if(m < 0 || n < 0 || k < 0) return 0;
     /* Only FP64/FP32 emulation is supported; reject any other input type. */
     if(computeInputType != HIP_R_64F && computeInputType != HIP_R_32F) return 0;
