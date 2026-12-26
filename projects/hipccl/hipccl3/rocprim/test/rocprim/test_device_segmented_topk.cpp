@@ -776,7 +776,7 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
 
-    unsigned int seed_value = seeds[1];
+    unsigned int seed_value = seeds[seed_size - 1];
     SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
     std::vector<size_in_type> sizes = {(size_in_type{1} << 30) - 1, (size_in_type{1} << 32) + 15};

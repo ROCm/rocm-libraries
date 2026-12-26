@@ -982,8 +982,9 @@ TYPED_TEST(HipcubBlockMergeSort, StableSortKeysValuesWithValidItems)
     HIP_CHECK(hipMalloc(&device_keys_input, sizeof(T) * size));
     HIP_CHECK(hipMalloc(&device_values_input, sizeof(T) * size));
 
-    std::random_device                     rd;
-    std::mt19937                           gen(rd());
+    const auto gen_seed = get_random_device_seed();
+    SCOPED_TRACE(testing::Message() << "with gen seed = " << gen_seed);
+    std::mt19937                           gen(gen_seed);
     std::uniform_real_distribution<double> dis(static_cast<double>(mini) + 2,
                                                static_cast<double>(maxi) - 2);
 

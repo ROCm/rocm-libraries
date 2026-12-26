@@ -38,6 +38,7 @@ Because engines and distributions are decoupled, `test/internal/` includes libra
   * `test/linkage/` — multiple-translation-unit linkage / ODR checks.
 * **Naming convention:** `test_rocrand_<engine>_prng.cpp` / `test_<distribution>_distribution.cpp` (e.g. `test_rocrand_threefry2x32_20_prng` tests the `threefry2x32_20` engine). GoogleTest suites use typed/parameterized suites per engine.
 * **How to run:** `ctest -L quick` (fast tier) or run a binary directly, e.g. `./test/test_rocrand_xorwow_prng`.
+* **Reproducibility / seeding:** host-API tests (`test_rocrand_host.cpp`) run with predefined and random seeds and report the seed on failure. Set `ROCRAND_FIXED_SEED` to a single unsigned 64-bit integer or a comma-delimited list (e.g. `ROCRAND_FIXED_SEED=12345,67890`) to override, without rebuilding, the random seeds and the host-side seeds of statistical tests (via `get_fixed_seeds()`, `get_fixed_seed_or()`, and `get_random_device_seed()` in `test/test_common.hpp`). Tests with a seed loop run once per listed seed; tests without one (`get_fixed_seed_or()`, `get_random_device_seed()`) use only the first seed. A warning is printed when the override is used. Seeds hard-coded inside kernels or used for reference-value comparisons are not affected.
 * **Not covered by unit tests:** on-device end-to-end throughput, cross-API behavior, and packaging.
 
 **What is unit-testable in rocRAND (hardware-independent / host-side):**

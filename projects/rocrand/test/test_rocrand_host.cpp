@@ -40,6 +40,11 @@ constexpr const size_t             random_seeds_count = 2;
 
 std::vector<unsigned long long> get_seeds()
 {
+    if(!get_fixed_seeds().empty())
+    {
+        return get_fixed_seeds();
+    }
+
     std::vector<unsigned long long> ret(seeds_count + random_seeds_count);
     std::copy_n(seeds, seeds_count, ret.begin());
     std::default_random_engine rng(std::random_device{}());
@@ -142,10 +147,15 @@ private:
 
 void test_int(rocrand_generator generator, const size_t test_size)
 {
-    std::vector<unsigned int> results(test_size);
-    for(size_t i = 0; i < seeds_count + random_seeds_count; ++i)
+    std::vector<unsigned int>              results(test_size);
+    const std::vector<unsigned long long>& fixed_seeds = get_fixed_seeds();
+    const size_t                           number_of_runs
+        = fixed_seeds.empty() ? seeds_count + random_seeds_count : fixed_seeds.size();
+    for(size_t i = 0; i < number_of_runs; ++i)
     {
-        const auto seed = i < seeds_count ? seeds[i] : rand();
+        const unsigned long long seed = !fixed_seeds.empty() ? fixed_seeds[i]
+                                        : i < seeds_count    ? seeds[i]
+                                                             : rand();
         SCOPED_TRACE(testing::Message() << "with seed = " << seed);
         ROCRAND_CHECK(rocrand_set_seed(generator, seed));
 
