@@ -235,6 +235,11 @@ namespace hipblaslt_bench
         return arg.a2a_extent / arg.a2a_world;
     }
 
+    inline hipblasOperation_t a2a_op_a(const Arguments& arg)
+    {
+        return arg.transA == 'N' ? HIPBLAS_OP_N : HIPBLAS_OP_T;
+    }
+
     // Integers in [-2, 2], a pure function of (rank, launch).
     inline std::vector<hipblasLtBfloat16>
         a2a_gemm_values(size_t count, uint32_t rank, int64_t launchIndex)
@@ -276,6 +281,56 @@ namespace hipblaslt_bench
         return true;
     }
 
+    // D must equal a plain GEMM of A with `b`, and the same C.
+    inline bool d_matches_plain_gemm(const LauncherEnv& env,
+                                     const Arguments&   arg,
+                                     RankResources&     res,
+                                     const void*        b,
+                                     int64_t            launchIndex)
+    {
+        const float alpha = 1.0f, beta = float(arg.beta);
+        CHECK_LT_RC(hipblasLtMatmul(res.handle,
+                                    res.plainMm,
+                                    &alpha,
+                                    res.dA,
+                                    res.lay[0],
+                                    b,
+                                    res.lay[1],
+                                    &beta,
+                                    beta != 0.0f ? res.dC : res.dRefD,
+                                    res.lay[2],
+                                    res.dRefD,
+                                    res.lay[3],
+                                    &res.plainHeur.algo,
+                                    res.workspace,
+                                    kWorkspaceSize,
+                                    res.stream));
+        CHECK_HIP_RC(hipStreamSynchronize(res.stream));
+
+        const size_t                   count = size_t(arg.M[0]) * arg.N[0];
+        std::vector<hipblasLtBfloat16> fused(count), reference(count);
+        CHECK_HIP_RC(
+            hipMemcpy(fused.data(), res.dD, count * sizeof(fused[0]), hipMemcpyDeviceToHost));
+        CHECK_HIP_RC(hipMemcpy(
+            reference.data(), res.dRefD, count * sizeof(reference[0]), hipMemcpyDeviceToHost));
+
+        size_t mismatches = 0, nonzero = 0;
+        for(size_t i = 0; i < count; ++i)
+        {
+            mismatches += std::memcmp(&fused[i], &reference[i], sizeof(fused[i])) != 0;
+            nonzero += float(reference[i]) != 0.0f;
+        }
+        if(nonzero == 0)
+        {
+            hipblaslt_cerr << "error: rank " << env.rank << " reference D is all zero\n";
+            return false;
+        }
+        if(mismatches != 0)
+            hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
+                           << mismatches << " of " << count << " D elements differ\n";
+        return mismatches == 0;
+    }
+
     // D must equal a plain GEMM of A with the gathered B, and the same C: K block s
     // of the gathered B is block `rank` of rank s's B. With stagingKeep the staging
     // buffer must hold the gathered B too.
@@ -315,47 +370,7 @@ namespace hipblaslt_bench
                                gathered.size() * sizeof(hipblasLtBfloat16),
                                hipMemcpyHostToDevice));
 
-        const float alpha = 1.0f, beta = float(arg.beta);
-        CHECK_LT_RC(hipblasLtMatmul(res.handle,
-                                    res.plainMm,
-                                    &alpha,
-                                    res.dA,
-                                    res.lay[0],
-                                    res.dRefB,
-                                    res.lay[1],
-                                    &beta,
-                                    beta != 0.0f ? res.dC : res.dRefD,
-                                    res.lay[2],
-                                    res.dRefD,
-                                    res.lay[3],
-                                    &res.plainHeur.algo,
-                                    res.workspace,
-                                    kWorkspaceSize,
-                                    res.stream));
-        CHECK_HIP_RC(hipStreamSynchronize(res.stream));
-
-        const size_t                   count = size_t(arg.M[0]) * n;
-        std::vector<hipblasLtBfloat16> fused(count), reference(count);
-        CHECK_HIP_RC(
-            hipMemcpy(fused.data(), res.dD, count * sizeof(fused[0]), hipMemcpyDeviceToHost));
-        CHECK_HIP_RC(hipMemcpy(
-            reference.data(), res.dRefD, count * sizeof(reference[0]), hipMemcpyDeviceToHost));
-
-        size_t mismatches = 0, nonzero = 0;
-        for(size_t i = 0; i < count; ++i)
-        {
-            mismatches += std::memcmp(&fused[i], &reference[i], sizeof(fused[i])) != 0;
-            nonzero += float(reference[i]) != 0.0f;
-        }
-        if(nonzero == 0)
-        {
-            hipblaslt_cerr << "error: rank " << env.rank << " reference D is all zero\n";
-            return false;
-        }
-        if(mismatches != 0)
-            hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
-                           << mismatches << " of " << count << " D elements differ\n";
-        return mismatches == 0 && keptMismatches == 0;
+        return d_matches_plain_gemm(env, arg, res, res.dRefB, launchIndex) && keptMismatches == 0;
     }
 
     inline bool fill_hpl(const LauncherEnv& env, const Arguments& arg, RankResources& res)
@@ -381,15 +396,18 @@ namespace hipblaslt_bench
 
     inline bool fill_operands(const LauncherEnv& env, const Arguments& arg, RankResources& res)
     {
-        if(res.collective == Collective::A2AGemm && (arg.norm_check || arg.allclose_check))
-        {
-            const std::vector<hipblasLtBfloat16> a
-                = a2a_gemm_values(size_t(arg.K[0]) * arg.M[0], env.rank, -1);
-            CHECK_HIP_RC(
-                hipMemcpy(res.dA, a.data(), a.size() * sizeof(a[0]), hipMemcpyHostToDevice));
+        if(!arg.norm_check && !arg.allclose_check)
+            return fill_hpl(env, arg, res);
+
+        const std::vector<hipblasLtBfloat16> a
+            = a2a_gemm_values(size_t(arg.K[0]) * arg.M[0], env.rank, -1);
+        CHECK_HIP_RC(hipMemcpy(res.dA, a.data(), a.size() * sizeof(a[0]), hipMemcpyHostToDevice));
+        if(res.collective == Collective::A2AGemm)
             return a2a_gemm_write_input(env, arg, res, 0);
-        }
-        return fill_hpl(env, arg, res);
+
+        const std::vector<hipblasLtBfloat16> b = a2a_gemm_b(arg, env.rank, 0);
+        CHECK_HIP_RC(hipMemcpy(res.dB, b.data(), b.size() * sizeof(b[0]), hipMemcpyHostToDevice));
+        return true;
     }
 
     // Rank s hands peer p the feature shard [p*shard, (p+1)*shard) of all its
@@ -469,6 +487,18 @@ namespace hipblaslt_bench
         return normError == 0.0 && allClose;
     }
 
+    // D must equal a plain GEMM of A and B, and each peer must hold its shard of D.
+    inline bool gemm_a2a_check(const LauncherEnv&              env,
+                               const Arguments&                arg,
+                               RankResources&                  res,
+                               int64_t                         launchIndex,
+                               std::vector<hipblasLtBfloat16>& gold,
+                               std::vector<hipblasLtBfloat16>& landed)
+    {
+        const bool computed = d_matches_plain_gemm(env, arg, res, res.dB, launchIndex);
+        return check_recv(env, arg, res, launchIndex, gold, landed) && computed;
+    }
+
     // Reports only the local outcome. directMask: that of TensileLite's sdmaQueuePlan.
     inline bool setup_rank_resources(const LauncherEnv& env,
                                      const Arguments&   arg,
@@ -490,14 +520,14 @@ namespace hipblaslt_bench
         CHECK_HIP_RC(hipMalloc(&res.dC, bytesD));
         CHECK_HIP_RC(hipMalloc(&res.dD, bytesD));
         CHECK_HIP_RC(hipMalloc(&res.workspace, kWorkspaceSize));
+        const bool verify = arg.norm_check || arg.allclose_check;
+        if(verify)
+            CHECK_HIP_RC(hipMalloc(&res.dRefD, bytesD));
         if(res.collective == Collective::A2AGemm)
         {
             CHECK_HIP_RC(hipMalloc(&res.dGather, bytesB));
-            if(arg.norm_check || arg.allclose_check)
-            {
+            if(verify)
                 CHECK_HIP_RC(hipMalloc(&res.dRefB, bytesB));
-                CHECK_HIP_RC(hipMalloc(&res.dRefD, bytesD));
-            }
         }
         else
         {
@@ -656,8 +686,13 @@ namespace hipblaslt_bench
             &res.completion,
             sizeof(res.completion)));
 
-        CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
-            &res.lay[0], HIP_R_16BF, arg.K[0], arg.M[0], arg.K[0]));
+        const hipblasOperation_t opA = a2a_op_a(arg);
+        if(opA == HIPBLAS_OP_N)
+            CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
+                &res.lay[0], HIP_R_16BF, arg.M[0], arg.K[0], arg.M[0]));
+        else
+            CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
+                &res.lay[0], HIP_R_16BF, arg.K[0], arg.M[0], arg.K[0]));
         CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
             &res.lay[1], HIP_R_16BF, arg.K[0], arg.N[0], arg.K[0]));
         CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
@@ -666,9 +701,9 @@ namespace hipblaslt_bench
             &res.lay[3], HIP_R_16BF, arg.M[0], arg.N[0], arg.M[0]));
 
         CHECK_LT_RC(hipblasLtMatmulDescCreate(&res.mm, HIPBLAS_COMPUTE_32F, HIP_R_32F));
-        const hipblasOperation_t opT = HIPBLAS_OP_T, opN = HIPBLAS_OP_N;
+        const hipblasOperation_t opN = HIPBLAS_OP_N;
         CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
-            res.mm, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)));
+            res.mm, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)));
         CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
             res.mm, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN)));
         CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
@@ -685,11 +720,11 @@ namespace hipblaslt_bench
             &kWorkspaceSize,
             sizeof(kWorkspaceSize)));
 
-        if(a2aGemm && (arg.norm_check || arg.allclose_check))
+        if(arg.norm_check || arg.allclose_check)
         {
             CHECK_LT_RC(hipblasLtMatmulDescCreate(&res.plainMm, HIPBLAS_COMPUTE_32F, HIP_R_32F));
             CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
-                res.plainMm, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)));
+                res.plainMm, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)));
             int plainCount = 0;
             CHECK_LT_RC(hipblasLtMatmulAlgoGetHeuristic(res.handle,
                                                         res.plainMm,
