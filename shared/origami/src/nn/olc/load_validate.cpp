@@ -167,11 +167,12 @@ std::shared_ptr<const corrector_t> corrector_t::create(std::shared_ptr<const ens
     return nullptr;
   }
   const std::string dtype = b->model_->head_string("dtype");
-  b->dtype_class_         = dtype == "bf16"   ? dtype_class_t::bf16
-                            : dtype == "tf32" ? dtype_class_t::tf32
-                            : dtype == "fp8"  ? dtype_class_t::fp8
-                            : dtype == "fp16" ? dtype_class_t::fp16
-                                              : dtype_class_t::unknown;
+  b->dtype_class_         = dtype == "bf16"    ? dtype_class_t::bf16
+                            : dtype == "tf32"  ? dtype_class_t::tf32
+                            : dtype == "fp8"   ? dtype_class_t::fp8
+                            : dtype == "fp16"  ? dtype_class_t::fp16
+                            : dtype == "mxfp4" ? dtype_class_t::mxfp4
+                                               : dtype_class_t::unknown;
   // The loader admits exactly M, N, K and batch, each once.
   for (const auto& rg : b->model_->ranges()) {
     const int dim = rg.name == "M" ? 0 : rg.name == "N" ? 1 : rg.name == "K" ? 2 : 3;
