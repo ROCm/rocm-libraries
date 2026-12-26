@@ -3,6 +3,7 @@
 
 """Batch prefill codegen: per-target kernel selection and the rendered dispatch (CPU only)."""
 
+import ast
 import itertools
 import re
 import subprocess
@@ -1054,6 +1055,126 @@ class BatchPrefillCodegenTest(unittest.TestCase):
                     prologue,
                 )
 
+
+    def test_bp_asm_headers_fresh_and_python38_guards(self):
+        """Pure-Python BP ASM generator freshness (--check), Python 3.8 AST, guard & CLI checks."""
+        asm_detail_dir = _CK_ROOT / "include" / "ck_tile" / "ops" / "fmha" / "detail"
+        pipeline_hdr = (
+            _CK_ROOT
+            / "include"
+            / "ck_tile"
+            / "ops"
+            / "fmha"
+            / "pipeline"
+            / "block_fmha_batch_prefill_pipeline_qr_ks_vs_tdm_sched_page_tile.hpp"
+        )
+        expected_guard = (
+            "defined(__HIP_DEVICE_COMPILE__) && defined(__gfx1250__) && "
+            "!defined(__gfx1250_strict__)"
+        )
+
+        generators = (
+            (
+                "gen_bp_d64_m256n64_occ2_asm.py",
+                (
+                    "block_fmha_batch_prefill_pipeline_d64_m256n64_occ2_asm.hpp",
+                    "block_fmha_batch_prefill_pipeline_d64_m256n64_occ2_qpre_asm.hpp",
+                ),
+                True,
+            ),
+            (
+                "gen_bp_d64_m256n64_occ2_nolm_asm.py",
+                ("block_fmha_batch_prefill_pipeline_d64_m256n64_occ2_nolm_asm.hpp",),
+                False,
+            ),
+            (
+                "gen_bp_d64_m128n64_occ4_asm.py",
+                ("block_fmha_batch_prefill_pipeline_d64_m128n64_occ4_asm.hpp",),
+                False,
+            ),
+        )
+
+        for gen_name, hdr_names, has_qpre_out in generators:
+            asm_gen = asm_detail_dir / gen_name
+            # 1. Committed headers must match the generator byte-for-byte.
+            subprocess.run(
+                [sys.executable, str(asm_gen), "--check"],
+                check=True,
+                timeout=60,
+            )
+
+            # 2. Python 3.8 compatibility: no runtime PEP 585 generic subscripts outside annotations.
+            tree = ast.parse(asm_gen.read_text(encoding="utf-8"), filename=gen_name)
+            ann_nodes = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.returns:
+                        ann_nodes.update(id(s) for s in ast.walk(node.returns))
+                    for arg in (
+                        node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                    ):
+                        if arg.annotation:
+                            ann_nodes.update(id(s) for s in ast.walk(arg.annotation))
+                elif isinstance(node, ast.AnnAssign):
+                    ann_nodes.update(id(s) for s in ast.walk(node.annotation))
+            runtime_pep585 = [
+                (node.lineno, node.value.id)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Subscript)
+                and id(node) not in ann_nodes
+                and isinstance(node.value, ast.Name)
+                and node.value.id
+                in ("dict", "list", "tuple", "set", "frozenset", "type")
+            ]
+            self.assertEqual(
+                runtime_pep585, [], f"{gen_name} runtime PEP 585 breaks Python 3.8"
+            )
+
+            # 3. Target-guard check on every generated header.
+            for hdr_name in hdr_names:
+                hdr_text = (asm_detail_dir / hdr_name).read_text(encoding="utf-8")
+                self.assertIn(expected_guard, hdr_text, hdr_name)
+                self.assertNotIn(
+                    "defined(__gfx1250__) || defined(__gfx1250_strict__)",
+                    hdr_text,
+                    hdr_name,
+                )
+
+            # 4. Bad-CLI invocations must fail closed without touching committed headers.
+            res = subprocess.run(
+                [sys.executable, str(asm_gen), "--unknown-invalid-flag"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(res.returncode, 0, f"{gen_name} --unknown-invalid-flag")
+            if not has_qpre_out and "m128n64" in gen_name:
+                with tempfile.TemporaryDirectory() as d:
+                    missing_hdr = Path(d) / "missing_header.hpp"
+                    res2 = subprocess.run(
+                        [sys.executable, str(asm_gen), "--check", "--output", str(missing_hdr)],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(res2.returncode, 0, f"{gen_name} missing --output")
+
+        # 5. PLAT-216123 LDS Write-Q flush-scratch contract across BP ASM headers & pipeline caller.
+        for hdr_name in (
+            "block_fmha_batch_prefill_pipeline_d64_m256n64_occ2_asm.hpp",
+            "block_fmha_batch_prefill_pipeline_d64_m128n64_occ4_asm.hpp",
+        ):
+            hdr_text = (asm_detail_dir / hdr_name).read_text(encoding="utf-8")
+            self.assertIn(
+                "inline constexpr std::uint32_t kBridgeFlushScratch = 368u;",
+                hdr_text,
+                hdr_name,
+            )
+        pipeline_text = pipeline_hdr.read_text(encoding="utf-8")
+        self.assertRegex(
+            pipeline_text,
+            r"amd_gfx1250_lds_flush_scratch_direct_copy\([^;]*kBridgeFlushScratch[^;]*\);\s*block_sync_lds<0>\(\);",
+        )
 
 if __name__ == "__main__":
     unittest.main()

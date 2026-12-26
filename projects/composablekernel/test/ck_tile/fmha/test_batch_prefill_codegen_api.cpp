@@ -6264,4 +6264,472 @@ TEST(BatchPrefillCodegenApi, D64M256N64DefaultNoLMAndGuardedMaxParity)
     }
 }
 
+TEST(BatchPrefillCodegenApi, D64AsmSwaLeftEdgePoisonKeyParity)
+{
+    using Layout    = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
+    constexpr int D = 64;
+    constexpr int P = 64;
+
+    auto run_swa_poison = [&](int Q,
+                              int K,
+                              int hq,
+                              int hk,
+                              Layout layout,
+                              int win_left,
+                              bool expect_m256,
+                              bool use_guarded_max,
+                              bool use_q_prescaled,
+                              const std::string& tag) {
+        const bool is_vec       = (layout == Layout::VECTORIZED_LAYOUT);
+        const int pages_per_seq = (K + P - 1) / P;
+        const int num_pages     = pages_per_seq;
+        const int bt_stride     = pages_per_seq;
+        const int offset        = K - Q;
+
+        // Place poison keys strictly at k_lo(q) - 1 on unaligned (non-64-multiple) left window
+        // edges inside active 64-token KV tiles:
+        //  - k_poison_all = k_lo(0) - 1: masked out for EVERY query row q >= 0, so extreme K/V
+        //    values must produce zero leakage into q = 0 (or any row).
+        //  - k_poison_q32 = k_lo(32) - 1 and k_poison_q128 = k_lo(128) - 1: valid & dominant for
+        //    q = 31 / q = 127, strictly masked out at k_lo - 1 for q = 32 / q = 128.
+        const int k_poison_all  = offset - win_left - 1;
+        const int k_poison_q32  = 32 + offset - win_left - 1;
+        const int k_poison_q128 = 128 + offset - win_left - 1;
+        ASSERT_GE(k_poison_all, 0) << tag;
+        ASSERT_NE((offset - win_left) % 64, 0) << "expected unaligned SWA left edge: " << tag;
+
+        std::vector<int32_t> h_sq{0, Q};
+        std::vector<int32_t> h_sk{K};
+        std::vector<int32_t> h_bt(num_pages);
+        for(int i = 0; i < num_pages; ++i)
+            h_bt[i] = (i * 19 + 5) % num_pages;
+
+        std::vector<int> phys_to_logical(num_pages, 0);
+        for(int lp = 0; lp < num_pages; ++lp)
+            phys_to_logical[h_bt[lp]] = lp;
+
+        std::mt19937 rng(20261226u + static_cast<unsigned>(Q + K + win_left + (is_vec ? 23 : 0)));
+        std::uniform_real_distribution<float> dist(-0.35f, 0.35f);
+        const float raw_scale   = 1.0f / std::sqrt(static_cast<float>(D));
+        const float qpre_factor = raw_scale * ck_tile::log2e_v<float>;
+
+        std::vector<ck_tile::bf16_t> h_q(static_cast<std::size_t>(Q) * hq * D);
+        std::vector<ck_tile::bf16_t> h_k_lin(static_cast<std::size_t>(num_pages) * P * hk * D);
+        std::vector<ck_tile::bf16_t> h_v_lin(h_k_lin.size());
+
+        for(int row = 0; row < Q; ++row)
+            for(int h = 0; h < hq; ++h)
+                for(int d = 0; d < D; ++d)
+                {
+                    const float qv = (d == 0) ? 8.0f : dist(rng);
+                    const float q_stored = use_q_prescaled ? (qv * qpre_factor) : qv;
+                    h_q[(static_cast<std::size_t>(row) * hq + h) * D + d] =
+                        ck_tile::type_convert<ck_tile::bf16_t>(q_stored);
+                }
+
+        for(int pp = 0; pp < num_pages; ++pp)
+        {
+            const int local_lp = phys_to_logical[pp];
+            for(int t = 0; t < P; ++t)
+            {
+                const int global_t = local_lp * P + t;
+                for(int h = 0; h < hk; ++h)
+                    for(int d = 0; d < D; ++d)
+                    {
+                        const std::size_t idx =
+                            ((static_cast<std::size_t>(pp) * P + t) * hk + h) * D + d;
+                        float kv = (d == 0) ? 0.0f : dist(rng);
+                        float vv = dist(rng);
+                        if(global_t == k_poison_all)
+                        {
+                            kv = (d == 0) ? 60.0f : 0.0f;
+                            vv = 80.0f;
+                        }
+                        else if(global_t == k_poison_q32 || global_t == k_poison_q128)
+                        {
+                            kv = (d == 0) ? 16.0f : 0.0f;
+                            vv = 6.0f;
+                        }
+                        h_k_lin[idx] = ck_tile::type_convert<ck_tile::bf16_t>(kv);
+                        h_v_lin[idx] = ck_tile::type_convert<ck_tile::bf16_t>(vv);
+                    }
+            }
+        }
+
+        const auto h_k_dev = is_vec ? VectorizePool(h_k_lin, num_pages, P, hk, D, true) : h_k_lin;
+        const auto h_v_dev = is_vec ? VectorizePool(h_v_lin, num_pages, P, hk, D, false) : h_v_lin;
+        ck_tile::DeviceMem d_q(h_q.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_k(h_k_dev.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_v(h_v_dev.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_sq(h_sq.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_sk(h_sk.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_bt(h_bt.size() * sizeof(int32_t));
+        d_q.ToDevice(h_q.data());
+        d_k.ToDevice(h_k_dev.data());
+        d_v.ToDevice(h_v_dev.data());
+        std::vector<ck_tile::bf16_t> h_nan(
+            h_q.size(),
+            ck_tile::type_convert<ck_tile::bf16_t>(std::numeric_limits<float>::quiet_NaN()));
+        d_o.ToDevice(h_nan.data());
+        d_sq.ToDevice(h_sq.data());
+        d_sk.ToDevice(h_sk.data());
+        d_bt.ToDevice(h_bt.data());
+
+        const auto t =
+            MakeBpTraits(D,
+                         "bf16",
+                         P,
+                         layout,
+                         ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D,
+                         mask_enum::mask_bottom_right);
+        fmha_batch_prefill_args a{};
+        a.q_ptr                    = d_q.GetDeviceBuffer();
+        a.k_ptr                    = d_k.GetDeviceBuffer();
+        a.v_ptr                    = d_v.GetDeviceBuffer();
+        a.o_ptr                    = d_o.GetDeviceBuffer();
+        a.seqstart_q_ptr           = d_sq.GetDeviceBuffer();
+        a.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+        a.kv_page_indices          = d_bt.GetDeviceBuffer();
+        a.batch                    = 1;
+        a.seqlen_q                 = Q;
+        a.seqlen_k                 = K;
+        a.max_seqlen_q             = Q;
+        a.hdim_q                   = D;
+        a.hdim_v                   = D;
+        a.nhead_q                  = hq;
+        a.nhead_k                  = hk;
+        a.num_total_pages          = num_pages;
+        a.page_block_size          = P;
+        a.kv_memory_layout         = layout;
+        a.kv_lookup_table          = t.kv_lookup_table;
+        a.batch_stride_block_table = bt_stride;
+        a.scale_s                  = raw_scale;
+        a.stride_q                 = hq * D;
+        a.stride_k                 = hk * D;
+        a.stride_v                 = hk * D;
+        a.stride_o                 = hq * D;
+        a.nhead_stride_q           = D;
+        a.nhead_stride_k           = is_vec ? P * D : D;
+        a.nhead_stride_v           = is_vec ? P * D : D;
+        a.nhead_stride_o           = D;
+        a.batch_stride_k           = P * hk * D;
+        a.batch_stride_v           = P * hk * D;
+        a.window_size_left         = win_left;
+        a.window_size_right        = 0;
+        a.mask_type                = static_cast<int>(mask_enum::mask_bottom_right);
+        a.num_splits               = 1;
+        a.guarded_max              = use_guarded_max;
+        a.q_prescaled              = use_q_prescaled;
+
+        std::string log_out;
+        {
+            ck_tile::ScopedFmhaFwdTestTopologyOverride ov(96u, 3u);
+            const std::size_t ws_bytes = fmha_batch_prefill_get_workspace_size(t, a);
+            ck_tile::DeviceMem d_ws(std::max<std::size_t>(ws_bytes, 16u));
+            if(ws_bytes > 0u)
+            {
+                a.o_acc_ptr   = d_ws.GetDeviceBuffer();
+                a.o_acc_bytes = ws_bytes;
+            }
+            testing::internal::CaptureStdout();
+            const ck_tile::stream_config sc{nullptr, false, 1, 0, 1};
+            ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f) << tag;
+            log_out = testing::internal::GetCapturedStdout();
+        }
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << tag;
+        const std::string expected_kernel =
+            expect_m256 ? "_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"
+                        : "_b128x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o4_";
+        EXPECT_NE(log_out.find(expected_kernel), std::string::npos) << tag << " log=" << log_out;
+
+        std::vector<ck_tile::bf16_t> h_o(h_q.size());
+        d_o.FromDevice(h_o.data());
+        for(std::size_t i = 0; i < h_o.size(); ++i)
+        {
+            const float fv = ck_tile::type_convert<float>(h_o[i]);
+            ASSERT_TRUE(std::isfinite(fv)) << "Non-finite output in " << tag << " idx=" << i;
+        }
+        VerifyPagedBatchAgainstReference(h_q,
+                                         h_k_lin,
+                                         h_v_lin,
+                                         h_o,
+                                         h_sq,
+                                         h_sk,
+                                         h_bt,
+                                         bt_stride,
+                                         P,
+                                         hq,
+                                         hk,
+                                         D,
+                                         hq * D,
+                                         D,
+                                         hq * D,
+                                         D,
+                                         use_q_prescaled ? ck_tile::log2e_rcp_v<float> : raw_scale,
+                                         true,
+                                         std::vector<std::size_t>{0u,
+                                                                  1u,
+                                                                  15u,
+                                                                  31u,
+                                                                  32u,
+                                                                  33u,
+                                                                  63u,
+                                                                  64u,
+                                                                  127u,
+                                                                  128u,
+                                                                  129u,
+                                                                  255u,
+                                                                  static_cast<std::size_t>(Q / 2),
+                                                                  static_cast<std::size_t>(Q / 2 + 1),
+                                                                  static_cast<std::size_t>(Q - 1)},
+                                         7,
+                                         1.0f,
+                                         1.0f,
+                                         1.0f,
+                                         std::nullopt,
+                                         0.0f,
+                                         {},
+                                         0,
+                                         0,
+                                         {},
+                                         nullptr,
+                                         win_left);
+    };
+
+    for(auto layout : {Layout::VECTORIZED_LAYOUT, Layout::LINEAR_LAYOUT})
+    {
+        for(int win_left : {301, 319})
+        {
+            // M256xN64 ASM: default nolm, guarded_max, and q_prescaled
+            run_swa_poison(2048, 4096, 32, 4, layout, win_left, true, false, false, "m256_nolm");
+            run_swa_poison(2048, 4096, 32, 4, layout, win_left, true, true, false, "m256_guarded");
+            run_swa_poison(2048, 4096, 32, 4, layout, win_left, true, false, true, "m256_qpre");
+            // M128xN64 ASM: Bank-0 occ=4 exact online softmax
+            run_swa_poison(512, 2048, 16, 2, layout, win_left, false, false, false, "m128_asm");
+        }
+    }
+}
+
+TEST(BatchPrefillCodegenApi, D64AsmTwoStageEscalatingRowMaxOverflowStress)
+{
+    using Layout    = ck_tile::BlockAttentionKVCacheMemoryLayoutEnum;
+    constexpr int D = 64;
+    constexpr int P = 64;
+
+    auto run_escalating = [&](int Q,
+                              int K,
+                              int hq,
+                              int hk,
+                              Layout layout,
+                              mask_enum mask_type,
+                              bool expect_m256,
+                              bool use_guarded_max,
+                              const std::string& tag) {
+        const bool is_vec       = (layout == Layout::VECTORIZED_LAYOUT);
+        const int pages_per_seq = (K + P - 1) / P;
+        const int num_pages     = pages_per_seq;
+        const int bt_stride     = pages_per_seq;
+
+        std::vector<int32_t> h_sq{0, Q};
+        std::vector<int32_t> h_sk{K};
+        std::vector<int32_t> h_bt(num_pages);
+        for(int i = 0; i < num_pages; ++i)
+            h_bt[i] = (i * 29 + 11) % num_pages;
+
+        std::vector<int> phys_to_logical(num_pages, 0);
+        for(int lp = 0; lp < num_pages; ++lp)
+            phys_to_logical[h_bt[lp]] = lp;
+
+        std::mt19937 rng(20261227u + static_cast<unsigned>(Q + K + (is_vec ? 37 : 0)));
+        std::uniform_real_distribution<float> tiny(-0.08f, 0.08f);
+        const float raw_scale = 1.0f / std::sqrt(static_cast<float>(D));
+
+        std::vector<ck_tile::bf16_t> h_q(static_cast<std::size_t>(Q) * hq * D);
+        std::vector<ck_tile::bf16_t> h_k_lin(static_cast<std::size_t>(num_pages) * P * hk * D);
+        std::vector<ck_tile::bf16_t> h_v_lin(h_k_lin.size());
+
+        // Q[d=0] = 8.0 => Q_0 * (1/sqrt(64)) * log2(e) = 1.44269504 per unit of K[d=0]:
+        //  - Early tiles [0, 512): K[d=0] = 0 -> S_log2 ~ 0
+        //  - Stage-1 distant tile [512, 576): K[d=0] = 62.5 -> S_log2 ~ +90.17 (< 127)
+        //  - Quiet gap [576, K-512): K[d=0] = 0 -> S_log2 ~ 0
+        //  - Stage-2 distant tile [K-512, K-448): K[d=0] = 125.0 / 124.5 -> S_log2 ~ +180.34 /
+        //    +179.62 (> 127; stale old_m ~ 0 overflows exp2 to +inf/NaN, and dual peaks force a
+        //    non-trivial ~62%/38% softmax blend at +180 log2 scale).
+        for(int row = 0; row < Q; ++row)
+            for(int h = 0; h < hq; ++h)
+                for(int d = 0; d < D; ++d)
+                {
+                    const float qv = (d == 0) ? 8.0f : tiny(rng);
+                    h_q[(static_cast<std::size_t>(row) * hq + h) * D + d] =
+                        ck_tile::type_convert<ck_tile::bf16_t>(qv);
+                }
+
+        for(int pp = 0; pp < num_pages; ++pp)
+        {
+            const int local_lp = phys_to_logical[pp];
+            for(int t = 0; t < P; ++t)
+            {
+                const int global_t = local_lp * P + t;
+                for(int h = 0; h < hk; ++h)
+                    for(int d = 0; d < D; ++d)
+                    {
+                        const std::size_t idx =
+                            ((static_cast<std::size_t>(pp) * P + t) * hk + h) * D + d;
+                        float kv = (d == 0) ? 0.0f : tiny(rng);
+                        float vv = -0.65f + tiny(rng);
+                        if(global_t >= 512 && global_t < 576)
+                        {
+                            kv = (d == 0) ? 62.5f : tiny(rng);
+                            vv = 0.25f + tiny(rng);
+                        }
+                        else if(global_t >= K - 512 && global_t < K - 448)
+                        {
+                            const bool even_tok = ((global_t & 1) == 0);
+                            kv                  = (d == 0) ? (even_tok ? 125.0f : 124.5f) : tiny(rng);
+                            vv                  = (even_tok ? 0.90f : -0.35f) + tiny(rng);
+                        }
+                        h_k_lin[idx] = ck_tile::type_convert<ck_tile::bf16_t>(kv);
+                        h_v_lin[idx] = ck_tile::type_convert<ck_tile::bf16_t>(vv);
+                    }
+            }
+        }
+
+        const auto h_k_dev = is_vec ? VectorizePool(h_k_lin, num_pages, P, hk, D, true) : h_k_lin;
+        const auto h_v_dev = is_vec ? VectorizePool(h_v_lin, num_pages, P, hk, D, false) : h_v_lin;
+        ck_tile::DeviceMem d_q(h_q.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_k(h_k_dev.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_v(h_v_dev.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_o(h_q.size() * sizeof(ck_tile::bf16_t));
+        ck_tile::DeviceMem d_sq(h_sq.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_sk(h_sk.size() * sizeof(int32_t));
+        ck_tile::DeviceMem d_bt(h_bt.size() * sizeof(int32_t));
+        d_q.ToDevice(h_q.data());
+        d_k.ToDevice(h_k_dev.data());
+        d_v.ToDevice(h_v_dev.data());
+        std::vector<ck_tile::bf16_t> h_nan(
+            h_q.size(),
+            ck_tile::type_convert<ck_tile::bf16_t>(std::numeric_limits<float>::quiet_NaN()));
+        d_o.ToDevice(h_nan.data());
+        d_sq.ToDevice(h_sq.data());
+        d_sk.ToDevice(h_sk.data());
+        d_bt.ToDevice(h_bt.data());
+
+        const auto t =
+            MakeBpTraits(D,
+                         "bf16",
+                         P,
+                         layout,
+                         ck_tile::BlockAttentionKVCacheLookupTableEnum::VLLM_BLOCK_TABLE_2D,
+                         mask_type);
+        fmha_batch_prefill_args a{};
+        a.q_ptr                    = d_q.GetDeviceBuffer();
+        a.k_ptr                    = d_k.GetDeviceBuffer();
+        a.v_ptr                    = d_v.GetDeviceBuffer();
+        a.o_ptr                    = d_o.GetDeviceBuffer();
+        a.seqstart_q_ptr           = d_sq.GetDeviceBuffer();
+        a.seqlen_k_ptr             = d_sk.GetDeviceBuffer();
+        a.kv_page_indices          = d_bt.GetDeviceBuffer();
+        a.batch                    = 1;
+        a.seqlen_q                 = Q;
+        a.seqlen_k                 = K;
+        a.max_seqlen_q             = Q;
+        a.hdim_q                   = D;
+        a.hdim_v                   = D;
+        a.nhead_q                  = hq;
+        a.nhead_k                  = hk;
+        a.num_total_pages          = num_pages;
+        a.page_block_size          = P;
+        a.kv_memory_layout         = layout;
+        a.kv_lookup_table          = t.kv_lookup_table;
+        a.batch_stride_block_table = bt_stride;
+        a.scale_s                  = raw_scale;
+        a.stride_q                 = hq * D;
+        a.stride_k                 = hk * D;
+        a.stride_v                 = hk * D;
+        a.stride_o                 = hq * D;
+        a.nhead_stride_q           = D;
+        a.nhead_stride_k           = is_vec ? P * D : D;
+        a.nhead_stride_v           = is_vec ? P * D : D;
+        a.nhead_stride_o           = D;
+        a.batch_stride_k           = P * hk * D;
+        a.batch_stride_v           = P * hk * D;
+        a.window_size_left         = -1;
+        a.window_size_right        = (mask_type == mask_enum::no_mask) ? -1 : 0;
+        a.mask_type                = static_cast<int>(mask_type);
+        a.num_splits               = 1;
+        a.guarded_max              = use_guarded_max;
+
+        std::string log_out;
+        {
+            ck_tile::ScopedFmhaFwdTestTopologyOverride ov(96u, 3u);
+            const std::size_t ws_bytes = fmha_batch_prefill_get_workspace_size(t, a);
+            ck_tile::DeviceMem d_ws(std::max<std::size_t>(ws_bytes, 16u));
+            if(ws_bytes > 0u)
+            {
+                a.o_acc_ptr   = d_ws.GetDeviceBuffer();
+                a.o_acc_bytes = ws_bytes;
+            }
+            testing::internal::CaptureStdout();
+            const ck_tile::stream_config sc{nullptr, false, 1, 0, 1};
+            ASSERT_GE(fmha_batch_prefill(t, a, sc), 0.0f) << tag;
+            log_out = testing::internal::GetCapturedStdout();
+        }
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << tag;
+        const std::string expected_kernel =
+            expect_m256 ? "_b256x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o2_"
+                        : "_b128x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o4_";
+        EXPECT_NE(log_out.find(expected_kernel), std::string::npos) << tag << " log=" << log_out;
+
+        std::vector<ck_tile::bf16_t> h_o(h_q.size());
+        d_o.FromDevice(h_o.data());
+        for(std::size_t i = 0; i < h_o.size(); ++i)
+        {
+            const float fv = ck_tile::type_convert<float>(h_o[i]);
+            ASSERT_TRUE(std::isfinite(fv)) << "Non-finite output in " << tag << " idx=" << i;
+        }
+        VerifyPagedBatchAgainstReference(h_q,
+                                         h_k_lin,
+                                         h_v_lin,
+                                         h_o,
+                                         h_sq,
+                                         h_sk,
+                                         h_bt,
+                                         bt_stride,
+                                         P,
+                                         hq,
+                                         hk,
+                                         D,
+                                         hq * D,
+                                         D,
+                                         hq * D,
+                                         D,
+                                         raw_scale,
+                                         mask_type != mask_enum::no_mask,
+                                         std::vector<std::size_t>{
+                                             0u,
+                                             1u,
+                                             63u,
+                                             127u,
+                                             255u,
+                                             static_cast<std::size_t>(Q / 2),
+                                             static_cast<std::size_t>((Q * 3) / 4),
+                                             static_cast<std::size_t>(Q - 65),
+                                             static_cast<std::size_t>(Q - 1)},
+                                         7);
+    };
+
+    for(auto layout : {Layout::VECTORIZED_LAYOUT, Layout::LINEAR_LAYOUT})
+    {
+        for(auto mask_type : {mask_enum::mask_bottom_right, mask_enum::no_mask})
+        {
+            // M256xN64 ASM default nolm & opt-in guarded_max (causal + dense)
+            run_escalating(2048, 4096, 32, 4, layout, mask_type, true, false, "m256_nolm");
+            run_escalating(2048, 4096, 32, 4, layout, mask_type, true, true, "m256_guarded");
+            // M128xN64 ASM (causal + dense)
+            run_escalating(512, 4096, 16, 2, layout, mask_type, false, false, "m128_asm");
+        }
+    }
+}
+
 } // namespace
