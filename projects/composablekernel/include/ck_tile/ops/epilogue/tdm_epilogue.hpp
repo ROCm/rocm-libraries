@@ -568,12 +568,14 @@ CK_TILE_HOST_DEVICE constexpr index_t tdm_stage_buffers_for_lds(index_t pipeline
 // TdmEpilogueStaged with as many slab buffers as fit in GemmPipeline_'s LDS.
 // Takes the pipeline type, not its GetSmemSize() value: that value differs between the host and
 // device passes, so a buffer count in the template arguments can give them different kernel names.
-template <typename Problem_, index_t MIterPerStage_, typename GemmPipeline_>
+template <typename Problem_, index_t MIterPerStage_, typename GemmPipeline_, bool RebaseE_ = false>
 struct TdmEpilogueStagedForPipeline
     : public TdmEpilogueStaged<Problem_,
                                MIterPerStage_,
                                tdm_stage_buffers_for_lds<Problem_, MIterPerStage_>(
-                                   GemmPipeline_::GetSmemSize())>
+                                   GemmPipeline_::GetSmemSize()),
+                               element_wise::PassThrough,
+                               RebaseE_>
 {
 };
 

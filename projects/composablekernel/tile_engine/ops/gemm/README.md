@@ -761,6 +761,34 @@ Node caveats:
   `gemm_universal` and `gemm_streamk` only), and the MX, batched, grouped and
   quant TDM kernels. The Stream-K TDM kernels are below.
 
+#### gfx1250: operands past 2^31 (`--shape-specialize`)
+
+A dense TDM kernel needs a wide trait for each of A, B and E that reaches 2^31
+elements or bytes (2^30 BF16 elements), and the dispatcher runs a kernel only on
+problems that need exactly its wide traits. A sweep lists the TDM pipelines whose
+wide traits are fitted to each problem in `pipeline_tuning_config`, as the MX
+sweep does for `comp_tdm_scheduled`; the sections are empty, because fitting sets
+the only keys (`wide_a`, `wide_b`, `wide_e`) and a sweep must not set them:
+
+```json
+"pipeline_tuning_config": {"comp_tdm": {}, "comp_tdm_v3": {}, "comp_tdm_ra": {}}
+```
+
+`--shape-specialize` fits each config of those pipelines to each problem: a normal
+problem runs the config as written, a large one runs a copy with its wide traits
+(`_widea`, `_wideae`, ...), problems that need the same traits share a kernel,
+and a config that cannot have them is dropped for that problem (not BF16, the
+wrong layout, a cshuffle epilogue for a large E, or one tile's span of A or B
+past the limit). A sweep with `pipeline_tuning_config` needs the flag.
+`configs/gfx1250_bf16_tdm_wide.json` is an example; the wide traits cover BF16
+standard GEMM with row-major A (`wide_a`), column-major B (`wide_b`) and a TDM
+epilogue writing row-major E (`wide_e`):
+
+```bash
+python gemm_full_benchmark.py configs/gfx1250_bf16_tdm_wide.json --shape-specialize \
+    --arch gfx1250 --dtype bf16 --layout rcr --problems problems.json --devices 0, --verify
+```
+
 #### Stream-K (`--variant gemm_streamk`)
 
 `--variant gemm_streamk` runs Stream-K kernels through this driver, so a

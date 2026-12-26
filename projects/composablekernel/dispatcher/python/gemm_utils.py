@@ -316,6 +316,27 @@ def output_numpy_dtype_for(dtype: str, use_ocp: Optional[bool] = None):
 # The shared contract: GemmKernelConfig
 # ============================================================================
 
+# sizeof the kernel element of each dtype token (GemmKernelConfig.with_wide_traits).
+_DTYPE_BYTES = {
+    "fp16": 2,
+    "bf16": 2,
+    "fp32": 4,
+    "tf32": 4,
+    "fp64": 8,
+    "fp8": 1,
+    "bf8": 1,
+    "int8": 1,
+    "int32": 4,
+}
+
+
+def large_operand(outer: int, inner: int, dtype: str) -> bool:
+    """Whether a packed outer x inner operand of dtype reaches 2^31 elements or
+    bytes, the limit a dense TDM kernel needs a wide trait past
+    (generated_gemm_is_large)."""
+    elems = outer * inner
+    return max(elems, elems * _DTYPE_BYTES.get(dtype, 1)) >= 1 << 31
+
 
 @dataclass
 class GemmKernelConfig:
@@ -368,6 +389,12 @@ class GemmKernelConfig:
     num_slots: int = 0
     publish_lag: int = 0
     run_ahead: int = 0
+    # BF16 TDM operands past 2^31 elements or bytes (codegen_common.
+    # gemm_wide_reject_reason). The dispatcher selects a wide kernel only for
+    # problems that need exactly its wide traits; with_wide_traits() fits them.
+    wide_a: bool = False
+    wide_b: bool = False
+    wide_e: bool = False
 
     # No silent default: the arch must be resolved (rocminfo-detected or passed
     # explicitly) before this config feeds the compiler. expand_sweep /
@@ -467,6 +494,35 @@ class GemmKernelConfig:
             self.pipeline, self.publish_lag, self.run_ahead
         )
 
+    @property
+    def wide_suffix(self) -> str:
+        """Kernel-name suffix of the wide traits ("_widea", "_wide"), else ""."""
+        return _codegen_common().gemm_wide_suffix(self.wide_a, self.wide_b, self.wide_e)
+
+    def with_wide_traits(self, M: int, N: int, K: int) -> "GemmKernelConfig":
+        """Copy with exactly the wide traits an M x N x K problem needs: A, B or
+        E reaching 2^31 elements or bytes (the dispatcher's packed operands)."""
+        return replace(
+            self,
+            wide_a=large_operand(M, K, self.dtype_a),
+            wide_b=large_operand(N, K, self.dtype_b),
+            wide_e=large_operand(M, N, self.dtype_c),
+        )
+
+    @property
+    def wide_reject_reason(self) -> str:
+        """Why the codegen rejects this config's wide traits, "" when accepted."""
+        return _codegen_common().gemm_wide_reject_reason(
+            self.wide_a,
+            self.wide_b,
+            self.wide_e,
+            pipeline=self.pipeline,
+            epilogue=self.epilogue,
+            datatype=self.dtype_a,
+            layout=self.layout,
+            variant=self.variant,
+        )
+
     def _vector_args(self) -> Dict[str, Any]:
         return dict(
             dtype_a=self.dtype_a,
@@ -557,6 +613,7 @@ class GemmKernelConfig:
         if any(self.vector_sizes):
             name += _codegen_common().gemm_vector_size_suffix(self.vector_sizes)
         name += self.ring_suffix
+        name += self.wide_suffix
         if self.variant == "preshuffle":
             name += "_preshuffle"
             if self.permute_n:
@@ -630,6 +687,9 @@ class GemmKernelConfig:
                 "vector_size_a": [self.vector_size_a],
                 "vector_size_b": [self.vector_size_b],
                 "vector_size_c": [self.vector_size_c],
+                "wide_a": [self.wide_a],
+                "wide_b": [self.wide_b],
+                "wide_e": [self.wide_e],
             },
             # Top-level knob read by unified_gemm_codegen for the preshuffle
             # variant (selects shuffle_b_permuteN vs shuffle_b_v0). Harmless for
@@ -680,6 +740,7 @@ class GemmKernelConfig:
             "vector_sizes": list(self.vector_sizes),
             # (num_slots, PublishLag / RunAhead), as split_pipeline_ring.
             "ring": [self.num_slots, self.ring_param],
+            "wide": [self.wide_a, self.wide_b, self.wide_e],
             "gfx_arch": self.gfx_arch,
             "variant": self.variant,
             "name": self.name,
@@ -2647,8 +2708,12 @@ def setup_multiple_gemm_dispatchers(
 
     # -- Step 1: parallel codegen (one header per unique config) -----------
     codegen_args = []
+    wide_rejects: Dict[int, str] = {}
     for i in unique:
         c = configs[i]
+        if c.wide_reject_reason:
+            wide_rejects[i] = c.wide_reject_reason
+            continue
         codegen_args.append(
             {
                 "index": i,
@@ -2680,7 +2745,7 @@ def setup_multiple_gemm_dispatchers(
     # not `errors` was passed: the cost is one short string per failure, and
     # deciding at the top which failures are worth remembering is exactly the
     # mistake `verbose` already made.
-    failures: Dict[int, str] = {}
+    failures: Dict[int, str] = dict(wide_rejects)
 
     headers: Dict[int, Path] = {}
     with ProcessPoolExecutor(max_workers=max_workers) as ex:

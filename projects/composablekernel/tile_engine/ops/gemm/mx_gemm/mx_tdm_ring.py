@@ -93,7 +93,7 @@ SHAPE_DEFAULTS: Dict[str, object] = {
 
 #: Keys that set several shape traits at once; an alias next to one of its traits is an error.
 SHAPE_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "wide": ("wide_a", "wide_b", "wide_e"),
+    "wide": _common.WIDE_KEYS,
 }
 
 #: The keys fitting a tuning to a problem sets (shape_tuning): the wide traits and their alias. A
@@ -389,11 +389,7 @@ def instance_name_suffix(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> 
     suffix = spec.tuning_name()
     if spec.has_tail:
         suffix += "_tail"
-    flags = {"wide_a": spec.wide_a, "wide_b": spec.wide_b, "wide_e": spec.wide_e}
-    wide = "".join(name[-1] for name in SHAPE_ALIASES["wide"] if flags[name])
-    if wide:
-        suffix += "_wide" if len(wide) == len(SHAPE_ALIASES["wide"]) else f"_wide{wide}"
-    return suffix
+    return suffix + _common.wide_suffix(spec.wide_a, spec.wide_b, spec.wide_e)
 
 
 def shape_tuning(spec: MxTdmRingSpec, tuning: Optional[Dict]) -> Dict[str, object]:

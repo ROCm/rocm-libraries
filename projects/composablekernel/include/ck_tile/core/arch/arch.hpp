@@ -15,6 +15,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <atomic>
 #include <cstdint>
 #include <stdio.h>
 #include <string>
@@ -1238,19 +1239,33 @@ using enable_if_all = std::enable_if_t<all_types_void<Enablers...>>;
 
 CK_TILE_HOST bool is_wave32()
 {
-    hipDeviceProp_t props{};
     int device;
-    auto status = hipGetDevice(&device);
-    if(status != hipSuccess)
+    if(hipGetDevice(&device) != hipSuccess || device < 0)
     {
         return false;
     }
-    status = hipGetDeviceProperties(&props, device);
-    if(status != hipSuccess)
+    // Cached per device: IsSupportedArgument calls this, and a dispatcher calls that for every
+    // candidate kernel, while hipGetDeviceProperties is slow. 0 is unknown, 1 wave64, 2 wave32.
+    constexpr int kMaxCachedDevices = 64;
+    static std::atomic<signed char> cache[kMaxCachedDevices];
+    if(device < kMaxCachedDevices)
+    {
+        if(const signed char known = cache[device].load(std::memory_order_relaxed))
+        {
+            return known == 2;
+        }
+    }
+    hipDeviceProp_t props{};
+    if(hipGetDeviceProperties(&props, device) != hipSuccess)
     {
         return false;
     }
-    return props.major > 9;
+    const bool wave32 = props.major > 9;
+    if(device < kMaxCachedDevices)
+    {
+        cache[device].store(wave32 ? 2 : 1, std::memory_order_relaxed);
+    }
+    return wave32;
 }
 
 /*! @brief Returns the amdgcn_wave_size of the current compiler pass

@@ -24,7 +24,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -337,6 +337,52 @@ def ocp_arch_defines(arch: Optional[str]) -> List[str]:
     if not fp8_uses_ocp(arch):
         return []
     return ["-DCK_USE_OCP_FP8", "-DCK_TILE_USE_OCP_FP8"]
+
+
+_Config = TypeVar("_Config")
+
+
+def problem_mnk(problem) -> Tuple[int, int, int]:
+    """M, N and K of a problem: a dict with "M", "N" and "K", or an object with M, N and K."""
+    if isinstance(problem, dict):
+        return int(problem["M"]), int(problem["N"]), int(problem["K"])
+    return problem.M, problem.N, problem.K
+
+
+def specialize_configs(
+    configs: List[_Config],
+    problems,
+    fit: Callable[[_Config, int, int, int], Optional[_Config]],
+    key: Callable[[_Config], str],
+) -> Tuple[List[_Config], List[List[int]], List[int]]:
+    """Fit each config to each problem: fit(cfg, M, N, K) is the config that runs the problem,
+    or None if cfg cannot run it, which drops cfg for that problem. Fitted configs with the same
+    key(cfg) build the same kernel, so problems that need the same traits share one config.
+
+    Returns (unique_configs, per_problem_indices, dropped): per_problem_indices[i] lists the
+    indexes into unique_configs that run problems[i] (problem_mnk's forms), and dropped[i]
+    counts the configs dropped for it.
+    """
+    unique: List[_Config] = []
+    index_of: Dict[str, int] = {}
+    per_problem: List[List[int]] = []
+    dropped: List[int] = []
+    for problem in problems:
+        M, N, K = problem_mnk(problem)
+        indices, n_dropped = [], 0
+        for cfg in configs:
+            fitted = fit(cfg, M, N, K)
+            if fitted is None:
+                n_dropped += 1
+                continue
+            index = index_of.setdefault(key(fitted), len(unique))
+            if index == len(unique):
+                unique.append(fitted)
+            if index not in indices:
+                indices.append(index)
+        per_problem.append(indices)
+        dropped.append(n_dropped)
+    return unique, per_problem, dropped
 
 
 def validate_configs_match_arch(configs, arch, bridge: str = "") -> None:

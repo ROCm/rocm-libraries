@@ -188,6 +188,12 @@ struct KernelKey
         std::uint8_t num_slots   = 0;
         std::uint8_t publish_lag = 0;
         std::uint8_t run_ahead   = 0;
+        // Dense TDM operands past 2^31: wide_a / wide_b rebase each A / B tile
+        // (TdmGemmTraits<Traits, WideA, WideB>), wide_e each E store (the TDM
+        // epilogue's RebaseE_)
+        bool wide_a = false;
+        bool wide_b = false;
+        bool wide_e = false;
 
         // Padding support flags (kPadM, kPadN, kPadK in generated kernels)
         bool pad_m = true; // Support arbitrary M dimensions via padding
@@ -255,7 +261,10 @@ struct KernelKey
                         algorithm.vector_size_c,
                         algorithm.num_slots,
                         algorithm.publish_lag,
-                        algorithm.run_ahead);
+                        algorithm.run_ahead,
+                        algorithm.wide_a,
+                        algorithm.wide_b,
+                        algorithm.wide_e);
     }
 
     /// Equality comparison
@@ -533,6 +542,15 @@ inline std::string KernelKey::encode_identifier() const
         const bool is_run_ahead = algorithm.pipeline == Pipeline::CompTDMRA;
         oss << "_s" << unsigned(algorithm.num_slots) << (is_run_ahead ? 'r' : 'l')
             << unsigned(is_run_ahead ? algorithm.run_ahead : algorithm.publish_lag);
+    }
+
+    // Must match gemm_wide_suffix() in codegen_common.py
+    if(algorithm.wide_a || algorithm.wide_b || algorithm.wide_e)
+    {
+        oss << "_wide";
+        if(!(algorithm.wide_a && algorithm.wide_b && algorithm.wide_e))
+            oss << (algorithm.wide_a ? "a" : "") << (algorithm.wide_b ? "b" : "")
+                << (algorithm.wide_e ? "e" : "");
     }
 
     if(signature.split_k > 1)

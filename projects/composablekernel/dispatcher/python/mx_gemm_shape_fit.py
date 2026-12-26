@@ -21,8 +21,9 @@ the wide traits), so a sweep fits each such config to each problem:
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
+from dispatcher_common import specialize_configs as _specialize_configs
 from mx_gemm_utils import MxGemmKernelConfig, mx_pipeline_extension, storage_k
 
 
@@ -77,12 +78,6 @@ def fit_to_problem(
     return replace(cfg, tuning=tuning, _name_cache=None)
 
 
-def _problem_mnk(problem) -> Tuple[int, int, int]:
-    if isinstance(problem, dict):
-        return problem["M"], problem["N"], problem["K"]
-    return problem.M, problem.N, problem.K
-
-
 def _config_key(cfg: MxGemmKernelConfig) -> str:
     """A key that two configs share iff they build the same kernel (cfg.name is a function of
     the fields, but costs a codegen call)."""
@@ -101,24 +96,4 @@ def specialize_configs(
     indexes into unique_configs that run problems[i] (dicts or objects with M, N and K), and
     dropped[i] counts the configs dropped for it.
     """
-    unique: List[MxGemmKernelConfig] = []
-    index_of: Dict[str, int] = {}
-    per_problem: List[List[int]] = []
-    dropped: List[int] = []
-    for problem in problems:
-        M, N, K = _problem_mnk(problem)
-        indices, n_dropped = [], 0
-        for cfg in configs:
-            fitted = fit_to_problem(cfg, M, N, K)
-            if fitted is None:
-                n_dropped += 1
-                continue
-            key = _config_key(fitted)
-            if key not in index_of:
-                index_of[key] = len(unique)
-                unique.append(fitted)
-            if index_of[key] not in indices:
-                indices.append(index_of[key])
-        per_problem.append(indices)
-        dropped.append(n_dropped)
-    return unique, per_problem, dropped
+    return _specialize_configs(configs, problems, fit_to_problem, _config_key)

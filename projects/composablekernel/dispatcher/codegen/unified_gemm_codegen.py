@@ -56,6 +56,8 @@ from codegen_common import (
     gemm_lockstep_vector_bytes,
     gemm_default_epilogue_vector_size,
     gemm_vector_size_suffix,
+    gemm_wide_reject_reason,
+    gemm_wide_suffix,
     pipeline_ring_fields,
     pipeline_ring_param,
     pipeline_ring_suffix,
@@ -149,10 +151,19 @@ class TraitConfig(TraitConfigBase):
     num_slots: int = 0
     publish_lag: int = 0
     run_ahead: int = 0
+    # Dense TDM operands past 2^31 (codegen_common.gemm_wide_reject_reason).
+    wide_a: bool = False
+    wide_b: bool = False
+    wide_e: bool = False
 
     @property
     def vector_sizes(self) -> Tuple[int, int, int]:
         return (self.vector_size_a, self.vector_size_b, self.vector_size_c)
+
+    @property
+    def wide_suffix(self) -> str:
+        """Kernel-name suffix of the wide traits, "" when none is on."""
+        return gemm_wide_suffix(self.wide_a, self.wide_b, self.wide_e)
 
     @property
     def ring_param(self) -> int:
@@ -231,6 +242,8 @@ class KernelConfig:
             parts.append("vec{}_{}_{}".format(*self.trait.vector_sizes))
         if self.trait.num_slots:
             parts.append(self.trait.ring_suffix[1:])
+        if self.trait.wide_suffix:
+            parts.append(self.trait.wide_suffix[1:])
 
         # Traits
         parts.append(f"pipe_{self.trait.pipeline}")
@@ -332,6 +345,7 @@ class KernelNaming:
         name += f"_{t.warp_tile_m}x{t.warp_tile_n}x{t.warp_tile_k}"
         name += gemm_vector_size_suffix(tr.vector_sizes)
         name += tr.ring_suffix
+        name += tr.wide_suffix
 
         # Add variant suffix
         if config.variant == GemmVariant.PRESHUFFLE:
@@ -744,6 +758,9 @@ using CLayout = {ns_name}::CLayout;
 #define GEMM_KEY_NUM_SLOTS {tr.num_slots}
 #define GEMM_KEY_PUBLISH_LAG {tr.publish_lag}
 #define GEMM_KEY_RUN_AHEAD {tr.run_ahead}
+#define GEMM_KEY_WIDE_A {int(tr.wide_a)}
+#define GEMM_KEY_WIDE_B {int(tr.wide_b)}
+#define GEMM_KEY_WIDE_E {int(tr.wide_e)}
 {self._multi_d_single_include(config)}#endif // CK_TILE_SINGLE_KERNEL_INCLUDE
 """
 
@@ -823,16 +840,20 @@ using CLayout = {ns_name}::CLayout;
 
     def _launch_function_standard(self, config: KernelConfig) -> str:
         """Generate launch function for standard GEMM"""
+        traits = self._wide_traits(
+            config,
+            f"""TileGemmUniversalTraits<kPadM, kPadN, kPadK, DoubleSmemBuffer,
+                                        ALayout, BLayout, CLayout, TransposeC,
+                                        UseStructuredSparsity, UsePersistentKernel,
+                                        NumWaveGroups, Preshuffle{self._vector_size_tails(config)[1]}>""",
+        )
         return f"""
     // Shared with the registry so support checks use the launched kernel's widths.
     static constexpr auto scheduler = {self.tm.SCHEDULER_TO_CK[config.trait.scheduler]};
 
     using UniversalGemmProblem = UniversalGemmPipelineProblem<
         ADataType, BDataType, AccDataType, TileShape,
-        TileGemmUniversalTraits<kPadM, kPadN, kPadK, DoubleSmemBuffer,
-                                        ALayout, BLayout, CLayout, TransposeC,
-                                        UseStructuredSparsity, UsePersistentKernel,
-                                        NumWaveGroups, Preshuffle{self._vector_size_tails(config)[1]}>,
+        {traits},
         scheduler{self._vector_size_tails(config)[0]}>;
 
     using GemmPipeline = {self._pipeline_type(config, "UniversalGemmProblem")};
@@ -1356,6 +1377,17 @@ using CLayout = {ns_name}::CLayout;
         return ave_time;
     }}"""
 
+    @staticmethod
+    def _wide_traits(config: KernelConfig, traits: str) -> str:
+        """``traits`` wrapped in TdmGemmTraits when wide_a or wide_b is on."""
+        tr = config.trait
+        if not (tr.wide_a or tr.wide_b):
+            return traits
+        return (
+            f"TdmGemmTraits<{traits}, "
+            f"{str(tr.wide_a).lower()}, {str(tr.wide_b).lower()}>"
+        )
+
     def _pipeline_type(self, config: KernelConfig, problem: str) -> str:
         """The GemmPipeline type for ``problem``, with a non-default comp_tdm_pc /
         comp_tdm_ra ring."""
@@ -1530,11 +1562,13 @@ using CLayout = {ns_name}::CLayout;
             raise ValueError(
                 f"epilogue={epilogue} is not supported for GEMM variant {config.variant.value}"
             )
-        gemm_epilogue = (
-            "TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline>"
-            if epilogue == TDM_STAGED_EPILOGUE
-            else "TdmEpilogue<EpilogueProblem>"
-        )
+        if epilogue == TDM_STAGED_EPILOGUE:
+            rebase_e = ", true" if config.trait.wide_e else ""
+            gemm_epilogue = f"TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline{rebase_e}>"
+        elif config.trait.wide_e:
+            gemm_epilogue = "TdmEpilogueRebaseE<EpilogueProblem>"
+        else:
+            gemm_epilogue = "TdmEpilogue<EpilogueProblem>"
         return f"""
         using EpilogueProblem = CShuffleEpilogueProblem<
             ADataType, BDataType, tuple<>, AccDataType, CDataType,
@@ -1666,7 +1700,10 @@ inline KernelInstancePtr make_{kernel_name}(const std::string& gfx_arch = "gfx94
     key.algorithm.vector_size_c = {config.trait.vector_size_c};
     key.algorithm.num_slots = {config.trait.num_slots};
     key.algorithm.publish_lag = {config.trait.publish_lag};
-    key.algorithm.run_ahead = {config.trait.run_ahead};{sk_fields}
+    key.algorithm.run_ahead = {config.trait.run_ahead};
+    key.algorithm.wide_a = {str(config.trait.wide_a).lower()};
+    key.algorithm.wide_b = {str(config.trait.wide_b).lower()};
+    key.algorithm.wide_e = {str(config.trait.wide_e).lower()};{sk_fields}
 
     key.gfx_arch = gfx_arch;
 
@@ -1937,6 +1974,16 @@ class UnifiedGemmCodegen:
                     trait.pipeline, variant == GemmVariant.PRESHUFFLE
                 )
                 or self._gfx1250_pipeline_reject_reason(tile, trait, variant)
+                or gemm_wide_reject_reason(
+                    trait.wide_a,
+                    trait.wide_b,
+                    trait.wide_e,
+                    pipeline=trait.pipeline,
+                    epilogue=trait.epilogue,
+                    datatype=self.datatype,
+                    layout=self.layout,
+                    variant=variant.value,
+                )
                 or gfx1250_fp32_tile_reject_reason(
                     self.gpu_target,
                     self.datatype,
@@ -2380,17 +2427,24 @@ class UnifiedGemmCodegen:
             tc.get("vector_size_a", [0]),
             tc.get("vector_size_b", [0]),
             tc.get("vector_size_c", [0]),
+            tc.get("wide_a", [False]),
+            tc.get("wide_b", [False]),
+            tc.get("wide_e", [False]),
         ):
             # JSON configs may spell the boolean traits as strings ("false").
             pads_persistent = tuple(is_true(v) for v in params[3:7])
+            wide_a, wide_b, wide_e = (is_true(v) for v in params[10:13])
             # "comp_tdm_pc_s{S}l{L}" / "comp_tdm_ra_s{S}r{R}" name a non-default ring.
             pipeline, num_slots, ring_param = split_pipeline_ring(params[0])
             trait = TraitConfig(
                 pipeline,
                 *params[1:3],
                 *pads_persistent,
-                *params[7:],
+                *params[7:10],
                 **pipeline_ring_fields(pipeline, num_slots, ring_param),
+                wide_a=wide_a,
+                wide_b=wide_b,
+                wide_e=wide_e,
             )
 
             # Basic trait validation (unsupported combinations)

@@ -332,6 +332,12 @@ int dispatcher_initialize()
     // So is a non-default comp_tdm_ra ring.
     key.algorithm.run_ahead = GEMM_KEY_RUN_AHEAD;
 #endif
+#ifdef GEMM_KEY_WIDE_A
+    // The wide traits select which problems the kernel supports.
+    key.algorithm.wide_a = (GEMM_KEY_WIDE_A != 0);
+    key.algorithm.wide_b = (GEMM_KEY_WIDE_B != 0);
+    key.algorithm.wide_e = (GEMM_KEY_WIDE_E != 0);
+#endif
     key.gfx_arch = GFX_ARCH;
 
     // Register kernel using types from force-included header

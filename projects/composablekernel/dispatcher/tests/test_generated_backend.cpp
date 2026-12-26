@@ -368,6 +368,80 @@ TEST(GeneratedBackendTest, TdmCShuffleEnforcesCTileWhilePreservingClippedAB)
     expect_tdm_cshuffle_and_split_k_gate<TdmKernelInstance>();
 }
 
+template <template <typename> class Instance>
+void expect_wide_gate()
+{
+    using Kernel =
+        TdmStubKernel<256, 256, false, false, 1, ck_tile::TdmEpilogue<StubEpilogueProblem>>;
+    auto make = [](bool wide_a, bool wide_b, bool wide_e, const char* name) {
+        KernelKey key        = make_tdm_key(256, 256, Pipeline::CompTDMV1, Epilogue::Tdm);
+        key.algorithm.wide_a = wide_a;
+        key.algorithm.wide_b = wide_b;
+        key.algorithm.wide_e = wide_e;
+        return std::make_shared<Instance<Kernel>>(key, name);
+    };
+    auto narrow  = make(false, false, false, "narrow");
+    auto wide_a  = make(true, false, false, "wide_a");
+    auto wide_b  = make(false, true, false, "wide_b");
+    auto wide_e  = make(false, false, true, "wide_e");
+    auto wide_ae = make(true, false, true, "wide_ae");
+
+    // The 2^31 limit holds for bytes as well as elements: 2^30 BF16 elements reach it.
+    constexpr std::int64_t Limit = std::int64_t{1} << 30;
+    constexpr std::int64_t K     = 4096;
+    constexpr std::int64_t Large = Limit / K;
+    const Problem normal(Large - 256, 256, K);
+    const Problem large_a(Large, 256, K);
+    const Problem large_b(256, Large, K);
+    const Problem large_e(46592, 46592, K);
+    const Problem large_a_e(Large, 4352, K);
+    // A single TileM-row span of A reaches the limit: no 64-bit tile base can fix that.
+    const Problem tile_too_large(Large, 128, Limit / 256);
+
+    // A kernel serves exactly the operands it rebases, so a narrow kernel never sees a
+    // problem it would reject at launch and a wide kernel never takes a narrow problem.
+    const std::pair<const Problem*, std::shared_ptr<Instance<Kernel>>> cases[] = {
+        {&normal, narrow},
+        {&large_a, wide_a},
+        {&large_b, wide_b},
+        {&large_e, wide_e},
+        {&large_a_e, wide_ae}};
+    for(const auto& [problem, owner] : cases)
+        for(const auto& kernel : {narrow, wide_a, wide_b, wide_e, wide_ae})
+            EXPECT_EQ(kernel->supports(*problem), kernel == owner)
+                << kernel->get_name() << " on " << problem->M << "x" << problem->N;
+    EXPECT_FALSE(wide_a->supports(tile_too_large));
+
+    Registry registry;
+    for(const auto& kernel : {narrow, wide_a, wide_b, wide_e, wide_ae})
+        ASSERT_TRUE(registry.register_kernel(kernel));
+    Dispatcher dispatcher(&registry);
+    for(const auto& [problem, owner] : cases)
+        EXPECT_EQ(dispatcher.select_kernel(*problem), owner);
+    EXPECT_EQ(dispatcher.select_kernel(tile_too_large), nullptr);
+}
+
+TEST(GeneratedBackendTest, WideKernelsServeExactlyTheLargeOperands)
+{
+    expect_wide_gate<TdmTileInstance>();
+    expect_wide_gate<TdmKernelInstance>();
+}
+
+TEST(GeneratedBackendTest, WideTraitsAreInTheIdentifier)
+{
+    KernelKey key             = make_tdm_key(256, 256, Pipeline::CompTDMV1, Epilogue::Tdm);
+    const std::string narrow  = key.encode_identifier();
+    key.algorithm.wide_a      = true;
+    key.algorithm.wide_e      = true;
+    const std::string wide_ae = key.encode_identifier();
+    key.algorithm.wide_b      = true;
+    const std::string wide    = key.encode_identifier();
+    EXPECT_EQ(narrow.find("_wide"), std::string::npos);
+    EXPECT_NE(wide_ae.find("_wideae"), std::string::npos);
+    EXPECT_NE(wide.find("_wide"), std::string::npos);
+    EXPECT_EQ(wide.find("_widea"), std::string::npos);
+}
+
 TEST(GeneratedBackendTest, GeneratedKernelInstanceDerivesStridesFromLayout)
 {
     const Problem prob(300, 512, 400);

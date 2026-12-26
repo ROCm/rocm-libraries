@@ -769,6 +769,28 @@ This matrix shows all CK Tile operations with per-data-type, per-layout, and per
 | gemm_preshuffle | preshufflev2; gfx1250 also comp_tdm, comp_tdm_v2, preshuffle_tdm, comp_async | default (packed B), intrawave (compute) | default, cshuffle; tdm or tdmstaged for compute TDM | PassThrough | Same as input (fp8/bf8 -> fp16) |
 | gemm_multi_d | mem, compv3, compv4 | intrawave, interwave | cshuffle, default | MultiDAdd, MultiDMultiply | Same as input (fp8/bf8 -> fp16) |
 
+#### Dense TDM Operands Past 2^31
+
+On gfx1250, a dense TDM kernel (`comp_tdm*` pipelines) addresses A, B and E with 32-bit offsets,
+so an operand reaching 2^31 elements or bytes (2^30 BF16 elements) needs a wide trait. The
+`trait_config` keys `wide_a`, `wide_b` and `wide_e` (default `false`) build them: `wide_a` and
+`wide_b` rebase each A or B tile at a 64-bit offset (`TdmGemmTraits`), and `wide_e` rebases each E
+store (`TdmEpilogueRebaseE`, or `TdmEpilogueStagedForPipeline` with `RebaseE_`). The codegen
+accepts them only for BF16 standard GEMM with row-major A (`wide_a`), column-major B (`wide_b`)
+and a `tdm` or `tdmstaged` epilogue storing row-major E (`wide_e`). `comp_tdm_v3` pairs only with
+`cshuffle`, so it has no `wide_e`.
+
+Wide kernels add `_wide` to their name and `KernelKey::encode_identifier()` when all three traits
+are on, else `_wide` and the operand letters (`_widea`, `_wideae`). The dispatcher selects a
+kernel only when its wide traits equal exactly the ones the problem needs, so normal problems keep
+the kernels without them and a large problem with no matching wide kernel is unsupported instead of
+failing at launch. A wide A or B also needs one tile's span (`tile_m` or `tile_n` rows of K) under
+the limit. In Python, `GemmKernelConfig.with_wide_traits(M, N, K)` returns a copy with exactly the
+traits an M x N x K problem needs. A Tile Engine sweep JSON does not set the traits: it lists the
+TDM pipelines to fit in `pipeline_tuning_config`, and `gemm_full_benchmark.py --shape-specialize`
+fits each of their configs to each problem (`gemm_shape_fit.py`; see the Tile Engine GEMM
+README).
+
 #### Warp Tile Combinations per GPU
 
 | GPU | fp16 | bf16 | fp8 | bf8 | int8 | pk_fp4 |
