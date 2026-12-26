@@ -88,10 +88,10 @@ void add_benchmarks(primbench::executor& executor, size_t bytes)
 
 int main(int argc, char* argv[])
 {
-    size_t bytes = 128 * primbench::MiB;
 
     primbench::settings settings;
-    settings.size = bytes;
+    settings.size = 512 * primbench::MiB;
+    size_t              bytes = settings.size;
     primbench::executor executor(argc, argv, settings, primbench::flags::sync);
 
 #ifndef BENCHMARK_CONFIG_TUNING

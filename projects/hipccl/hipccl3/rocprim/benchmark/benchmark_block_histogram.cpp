@@ -65,7 +65,6 @@
 int main(int argc, char* argv[])
 {
     primbench::settings settings;
-    settings.size = 512 * primbench::MiB;
     primbench::executor executor(argc, argv, settings);
 
 #ifndef BENCHMARK_CONFIG_TUNING
