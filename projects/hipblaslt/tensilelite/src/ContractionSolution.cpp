@@ -641,6 +641,37 @@ namespace TensileLite
             }
             return tiles > 0 ? launch.grid / tiles : 0;
         }
+
+        template <typename KA>
+        void appendActivationArgs(KA&                                 args,
+                                  std::vector<ConstantVariant> const& values,
+                                  rocisa::DataType                    type,
+                                  int                                 count,
+                                  bool                                packHalf)
+        {
+            const bool hasArgs = values.size() >= static_cast<size_t>(count);
+            for(int i = 0; i < count; ++i)
+            {
+                const std::string name = "activation_" + std::to_string(i);
+                if(type == rocisa::DataType::BFloat16)
+                {
+                    args.template append<float>(
+                        name, hasArgs ? static_cast<float>(std::get<BFloat16>(values[i])) : 0.0f);
+                    continue;
+                }
+
+                auto append = [&](std::string const& slot) {
+                    if(hasArgs)
+                        args.append(slot, values[i], type);
+                    else
+                        args.append(slot, 0.0f, type);
+                };
+                append(name);
+                // Assembly expects pkf16; the HIP conversion kernel has scalar Half fields.
+                if(packHalf && type == rocisa::DataType::Half)
+                    append(name + "_hi");
+            }
+        }
     }
 
     template <bool T_Debug, bool insertKernelArgs, typename KA>
@@ -1374,36 +1405,11 @@ namespace TensileLite
 
         if(runActivation)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/true);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {
@@ -4309,36 +4315,11 @@ namespace TensileLite
 
         if((problemType.activationType != ActivationType::None) && sizeMapping.activationFused)
         {
-            for(int i = 0; i < problemType.activationArgLength; i++)
-            {
-                std::string name = "activation_" + std::to_string(i);
-                if(inputs.activationArgs.size() < problemType.activationArgLength)
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name, 0.f);
-                    }
-                    else
-                    {
-                        args.append(name, 0, problemType.activationComputeDataType);
-                    }
-                }
-                else
-                {
-                    if(problemType.activationComputeDataType == rocisa::DataType::BFloat16)
-                    {
-                        args.template append<float>(name,
-                                                    static_cast<float>((*std::get_if<BFloat16>(
-                                                        &inputs.activationArgs[i]))));
-                    }
-                    else
-                    {
-                        args.append(name,
-                                    inputs.activationArgs[i],
-                                    problemType.activationComputeDataType);
-                    }
-                }
-            }
+            appendActivationArgs(args,
+                                 inputs.activationArgs,
+                                 problemType.activationComputeDataType,
+                                 problemType.activationArgLength,
+                                 /*packHalf=*/false);
             if(problemType.activationType == ActivationType::All
                || problemType.activationType == ActivationType::Hipblaslt_all)
             {

@@ -455,6 +455,15 @@ TEST(ReferenceActivationFormulas, DoubleAndInt32Activations)
     }
 }
 
+TEST(ReferenceActivationFormulas, Int32ClampPreservesInRangeValuesAndAppliesBothBounds)
+{
+    const std::vector<ConstantVariant> bounds = {int32_t(-3), int32_t(4)};
+    EXPECT_EQ(runActivation<int32_t>(ActivationType::Clamp, -5, 6, bounds),
+              (std::vector<double>{-3.0, 4.0}));
+    EXPECT_EQ(runActivation<int32_t>(ActivationType::Clamp, 0, 2, bounds),
+              (std::vector<double>{0.0, 2.0}));
+}
+
 // ---------------------------------------------------------------------------
 // DataInitialization enum streams
 // ---------------------------------------------------------------------------
