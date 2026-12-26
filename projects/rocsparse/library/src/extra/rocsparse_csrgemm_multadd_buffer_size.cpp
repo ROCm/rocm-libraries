@@ -70,6 +70,13 @@ rocsparse_status rocsparse::csrgemm_multadd_buffer_size_core(rocsparse_handle   
         handle, static_cast<I>(0), m + 1, &rocprim_size)));
     rocprim_max = rocsparse::max(rocprim_max, rocprim_size);
 
+    // csrgemm_nnz_calc reduces the per-row counts in int64_t to detect a
+    // result that does not fit in 32-bit row offsets, and stores that sum
+    // in the first 256 bytes of the rocprim region.
+    RETURN_IF_ROCSPARSE_ERROR(
+        (rocsparse::primitives::find_sum_buffer_size<I, int64_t>(handle, m, &rocprim_size)));
+    rocprim_max = rocsparse::max(rocprim_max, rocprim_size + 256);
+
     uint32_t startbit = 0;
     uint32_t endbit   = rocsparse::clz(CSRGEMM_MAXGROUPS);
 
