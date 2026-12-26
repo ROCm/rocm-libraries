@@ -139,10 +139,14 @@ namespace TensileLite
                 // CPX partitions can be recognised. All others are matched by CU count alone.
                 if(processor == AMDGPU::Processor::gfx942)
                 {
-                    int        pciChipId = 0;
-                    const bool known
+                    const hipError_t before    = hipPeekAtLastError();
+                    int              pciChipId = 0;
+                    const bool       known
                         = hipDeviceGetAttribute(&pciChipId, hipDeviceAttributePciChipId, deviceId)
                           == hipSuccess;
+                    // The ID is optional here, so a failed query must not leave its error behind.
+                    if(!known && before == hipSuccess)
+                        static_cast<void>(hipGetLastError());
                     // If the ID cannot be read: MI300A is the only gfx942 APU.
                     if(known ? pciChipId == AMDGPU::MI300AChipId : prop.integrated != 0)
                         return std::make_shared<HipAMDGPU>(prop, deviceId, AMDGPU::MI300AChipId);
