@@ -104,6 +104,26 @@ void potrs_checkBadArgs(const hipsolverHandle_t   handle,
         hipsolver_potrs(
             API, handle, uplo, n, nrhs, dA, lda, stA, dB, ldb, stB, dWork, lwork, (U) nullptr, bc),
         HIPSOLVER_STATUS_INVALID_VALUE);
+
+    // The compatibility function has no work argument, thus a workspace of more than INT_MAX bytes
+    // is not an error. The null pointer for A stops the call before it allocates memory.
+    if(API == API_COMPAT)
+        EXPECT_ROCBLAS_STATUS(hipsolver_potrs(API,
+                                              handle,
+                                              uplo,
+                                              32768,
+                                              32768,
+                                              (T) nullptr,
+                                              32768,
+                                              stA,
+                                              dB,
+                                              32768,
+                                              stB,
+                                              (V) nullptr,
+                                              0,
+                                              dInfo,
+                                              bc),
+                              HIPSOLVER_STATUS_INVALID_VALUE);
 #endif
 }
 
