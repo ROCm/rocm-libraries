@@ -600,8 +600,22 @@ typedef hipblasLtMatrixTransformDescOpaque_t* hipblasLtMatrixTransformDesc_t;
  *  The ``hipblasLtHandle_t`` type is a pointer type to an opaque structure holding the hipBLASLt library context.
  *  A handle encapsulates the execution state and manages device-side resources associated with the submitted operations.
  *
- *  A hipBLASLt handle is not safe for concurrent use across multiple HIP streams. Applications must ensure any previously submitted work associated with a handle has completed
+ *  By default, a hipBLASLt handle is not safe for concurrent use across multiple HIP streams. Applications must ensure any previously submitted work associated with a handle has completed
  *  before reusing that handle on a different stream. For multi-stream execution, create one handle per stream.  
+ *
+ *  One handle can be shared by GEMMs that run concurrently on different streams when all of the following hold:
+ *
+ *  - Each GEMM is a single, non-grouped GEMM issued through \ref hipblasLtMatmul() or ``hipblaslt_ext::Gemm``. It does not set
+ *    ``HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER``, does not use block scaling or a fused all-to-all prologue, and rocRoller is not
+ *    forced on with ``HIPBLASLT_USE_ROCROLLER=1``.
+ *  - Each GEMM that can be in flight together with another one has its own workspace, at least as large as the workspace size
+ *    reported for its algorithm. The reported size includes the flags that split-K kernels synchronize on, as long as the maximum
+ *    workspace given to the heuristic query has room for them. With a smaller workspace, the call falls back to flags shared by the
+ *    whole handle.
+ *  - Calls on the handle do not overlap on the host, for example because a mutex is held around each call.
+ *  - hipGraphs that can be replayed concurrently are captured on different streams, and each ``hipblaslt_ext::Gemm`` is initialized
+ *    on the stream it runs on. Stream-K kernels select their flags by that stream.
+ *  - The handle is used with at most 64 distinct streams. On a 65th distinct stream, \ref hipblasLtMatmul() returns an error.
  *
  *  Use the following functions to manipulate this library context:  
  *
