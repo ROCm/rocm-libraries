@@ -3119,6 +3119,23 @@ TEST_F(TestGraph, TensorLikeGraphAttributes)
     EXPECT_NE(tensor->get_uid(), tensorLikeNoName->get_uid());
 }
 
+TEST_F(TestGraph, TensorLikeNullIsRejectedAsRequiredInput)
+{
+    const auto tensor = Graph::tensor_like(nullptr, "missing");
+    ASSERT_EQ(tensor, nullptr);
+
+    Graph graph;
+    graph.set_io_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT);
+    PointwiseAttributes attributes;
+    attributes.set_mode(PointwiseMode::RELU_FWD);
+    graph.pointwise(tensor, attributes);
+
+    const auto result = graph.validate();
+    EXPECT_EQ(result.code, ErrorCode::ATTRIBUTE_NOT_SET) << result.get_message();
+}
+
 TEST_F(TestGraph, WillCorrectlyBuildOperationGraphDescriptor)
 {
     ::testing::FLAGS_gmock_verbose = "error";
@@ -6203,6 +6220,34 @@ TEST_F(TestGraph, GetKnobsForEngineFailsWhenGraphNotBuilt)
     const auto result = graph.get_knobs_for_engine(engineId, knobs);
     EXPECT_FALSE(result.is_good());
     EXPECT_NE(result.get_message().find("Graph has not been built"), std::string::npos);
+}
+
+TEST_F(TestGraph, KnobQueriesRejectSerializedOnlyGraph)
+{
+    Graph graph;
+    createBasicBatchnormGraph(graph);
+    ON_CALL(*_mockBackend, backendGetSerializedBinaryGraphExt(_, _, _, _))
+        .WillByDefault([](hipdnnBackendDescriptor_t, size_t size, size_t* byteSize, uint8_t* data) {
+            *byteSize = 1;
+            if(data != nullptr && size >= 1)
+            {
+                data[0] = 0xAB;
+            }
+            return HIPDNN_STATUS_SUCCESS;
+        });
+
+    std::vector<uint8_t> data;
+    const auto serialized = graph.serialize(data);
+    ASSERT_TRUE(serialized.is_good()) << serialized.get_message();
+    ASSERT_EQ(data, std::vector<uint8_t>({0xAB}));
+
+    std::vector<Knob> knobs;
+    const auto vectorResult = graph.get_knobs_for_engine(42, knobs);
+    EXPECT_EQ(vectorResult.code, ErrorCode::INVALID_VALUE) << vectorResult.get_message();
+
+    std::unordered_map<KnobType_t, Knob> knobMap;
+    const auto lookupResult = graph.get_knob_lookup_for_engine(42, knobMap);
+    EXPECT_EQ(lookupResult.code, ErrorCode::INVALID_VALUE) << lookupResult.get_message();
 }
 
 TEST_F(TestGraph, GetKnobsForEngineReturnsEmptyVectorWhenNoKnobs)

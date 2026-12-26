@@ -114,6 +114,13 @@ TEST(TestCudnnShimGraph, TensorLikeAndQueryByUid)
     EXPECT_TRUE(graph.query_tensor_attributes_of_uid(999, queried).is_bad());
 }
 
+TEST(TestCudnnShimGraph, TensorLikeNullDoesNotInvalidateGraph)
+{
+    fe::graph::Graph graph;
+    EXPECT_EQ(graph.tensor_like(nullptr), nullptr);
+    EXPECT_TRUE(graph.validate().is_good());
+}
+
 TEST(TestCudnnShimGraph, RequiredGraphSurfaceCompiles)
 {
     fe::graph::Graph graph;

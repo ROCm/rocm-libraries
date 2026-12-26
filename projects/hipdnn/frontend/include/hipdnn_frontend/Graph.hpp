@@ -849,7 +849,7 @@ private:
         createEngineDescriptorForKnobQuery(int64_t engineId,
                                            detail::ScopedHipdnnBackendDescriptor& engineDesc) const
     {
-        if(!hasValidGraphDesc())
+        if(!hasReadyGraphDesc())
         {
             return {ErrorCode::INVALID_VALUE,
                     "Graph has not been built, build the operation graph first. Cannot get knobs "
@@ -7535,7 +7535,7 @@ public:
      * @brief Create a new tensor with similar properties to an existing tensor
      * @param tensor The tensor to copy properties from
      * @param name Optional name for the new tensor
-     * @return Shared pointer to the newly created TensorAttributes
+     * @return Shared pointer to the newly created TensorAttributes, or nullptr if tensor is null
      *
      * Creates a new TensorAttributes object by copying properties from the provided
      * tensor, but clears the UID and optionally assigns a new name. This is useful
@@ -7555,6 +7555,11 @@ public:
         tensor_like(const std::shared_ptr<TensorAttributes>& tensor, const std::string& name = "")
     // NOLINTEND(readability-identifier-naming)
     {
+        if(!tensor)
+        {
+            return nullptr;
+        }
+
         auto newTensor = std::make_shared<TensorAttributes>(*tensor);
 
         newTensor->clear_uid();

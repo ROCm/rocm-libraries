@@ -744,13 +744,17 @@ public:
         return scalarTensor(scalar, scalarType);
     }
 
-    /// @brief Creates a tensor with the properties of `tensorAttributes` but no UID.
+    /// @brief Creates a tensor with the properties of `tensorAttributes` but no UID, or nullptr
+    /// if `tensorAttributes` is null.
     std::shared_ptr<Tensor_attributes>
         tensor_like(const std::shared_ptr<Tensor_attributes>& tensorAttributes,
                     const std::string& name = std::string{})
     {
         auto tensorPtr = hipdnn_frontend::graph::Graph::tensor_like(tensorAttributes, name);
-        _ownedTensors.emplace_back(tensorPtr);
+        if(tensorPtr)
+        {
+            _ownedTensors.emplace_back(tensorPtr);
+        }
         return tensorPtr;
     }
 
