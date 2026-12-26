@@ -26,6 +26,7 @@
 
 #include <hip/hip_complex.h>
 #include <hip/hip_runtime_api.h>
+#include <limits>
 #include <rocsparse/rocsparse.h>
 
 #include "../utility.h"
@@ -66,23 +67,27 @@ hipsparseStatus_t hipsparseScsrsv2_bufferSize(hipsparseHandle_t         handle,
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
-    size_t           buffer_size;
-    rocsparse_status status;
+    size_t buffer_size = 0;
 
-    status = rocsparse_scsrsv_buffer_size((rocsparse_handle)handle,
-                                          backend_transA,
-                                          m,
-                                          nnz,
-                                          (rocsparse_mat_descr)descrA,
-                                          csrSortedValA,
-                                          csrSortedRowPtrA,
-                                          csrSortedColIndA,
-                                          (rocsparse_mat_info)info,
-                                          &buffer_size);
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_scsrsv_buffer_size((rocsparse_handle)handle,
+                                                           backend_transA,
+                                                           m,
+                                                           nnz,
+                                                           (rocsparse_mat_descr)descrA,
+                                                           csrSortedValA,
+                                                           csrSortedRowPtrA,
+                                                           csrSortedColIndA,
+                                                           (rocsparse_mat_info)info,
+                                                           &buffer_size));
 
-    *pBufferSizeInBytes = (int)buffer_size;
+    if(buffer_size > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
 
-    return hipsparse::rocSPARSEStatusToHIPStatus(status);
+    *pBufferSizeInBytes = static_cast<int>(buffer_size);
+
+    return HIPSPARSE_STATUS_SUCCESS;
 }
 
 hipsparseStatus_t hipsparseDcsrsv2_bufferSize(hipsparseHandle_t         handle,
@@ -104,23 +109,27 @@ hipsparseStatus_t hipsparseDcsrsv2_bufferSize(hipsparseHandle_t         handle,
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
-    size_t           buffer_size;
-    rocsparse_status status;
+    size_t buffer_size = 0;
 
-    status = rocsparse_dcsrsv_buffer_size((rocsparse_handle)handle,
-                                          backend_transA,
-                                          m,
-                                          nnz,
-                                          (rocsparse_mat_descr)descrA,
-                                          csrSortedValA,
-                                          csrSortedRowPtrA,
-                                          csrSortedColIndA,
-                                          (rocsparse_mat_info)info,
-                                          &buffer_size);
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_dcsrsv_buffer_size((rocsparse_handle)handle,
+                                                           backend_transA,
+                                                           m,
+                                                           nnz,
+                                                           (rocsparse_mat_descr)descrA,
+                                                           csrSortedValA,
+                                                           csrSortedRowPtrA,
+                                                           csrSortedColIndA,
+                                                           (rocsparse_mat_info)info,
+                                                           &buffer_size));
 
-    *pBufferSizeInBytes = (int)buffer_size;
+    if(buffer_size > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
 
-    return hipsparse::rocSPARSEStatusToHIPStatus(status);
+    *pBufferSizeInBytes = static_cast<int>(buffer_size);
+
+    return HIPSPARSE_STATUS_SUCCESS;
 }
 
 hipsparseStatus_t hipsparseCcsrsv2_bufferSize(hipsparseHandle_t         handle,
@@ -142,23 +151,27 @@ hipsparseStatus_t hipsparseCcsrsv2_bufferSize(hipsparseHandle_t         handle,
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
-    size_t           buffer_size;
-    rocsparse_status status;
+    size_t buffer_size = 0;
 
-    status = rocsparse_ccsrsv_buffer_size((rocsparse_handle)handle,
-                                          backend_transA,
-                                          m,
-                                          nnz,
-                                          (rocsparse_mat_descr)descrA,
-                                          (rocsparse_float_complex*)csrSortedValA,
-                                          csrSortedRowPtrA,
-                                          csrSortedColIndA,
-                                          (rocsparse_mat_info)info,
-                                          &buffer_size);
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_ccsrsv_buffer_size((rocsparse_handle)handle,
+                                                           backend_transA,
+                                                           m,
+                                                           nnz,
+                                                           (rocsparse_mat_descr)descrA,
+                                                           (rocsparse_float_complex*)csrSortedValA,
+                                                           csrSortedRowPtrA,
+                                                           csrSortedColIndA,
+                                                           (rocsparse_mat_info)info,
+                                                           &buffer_size));
 
-    *pBufferSizeInBytes = (int)buffer_size;
+    if(buffer_size > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
 
-    return hipsparse::rocSPARSEStatusToHIPStatus(status);
+    *pBufferSizeInBytes = static_cast<int>(buffer_size);
+
+    return HIPSPARSE_STATUS_SUCCESS;
 }
 
 hipsparseStatus_t hipsparseZcsrsv2_bufferSize(hipsparseHandle_t         handle,
@@ -180,23 +193,27 @@ hipsparseStatus_t hipsparseZcsrsv2_bufferSize(hipsparseHandle_t         handle,
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
-    size_t           buffer_size;
-    rocsparse_status status;
+    size_t buffer_size = 0;
 
-    status = rocsparse_zcsrsv_buffer_size((rocsparse_handle)handle,
-                                          backend_transA,
-                                          m,
-                                          nnz,
-                                          (rocsparse_mat_descr)descrA,
-                                          (rocsparse_double_complex*)csrSortedValA,
-                                          csrSortedRowPtrA,
-                                          csrSortedColIndA,
-                                          (rocsparse_mat_info)info,
-                                          &buffer_size);
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_zcsrsv_buffer_size((rocsparse_handle)handle,
+                                                           backend_transA,
+                                                           m,
+                                                           nnz,
+                                                           (rocsparse_mat_descr)descrA,
+                                                           (rocsparse_double_complex*)csrSortedValA,
+                                                           csrSortedRowPtrA,
+                                                           csrSortedColIndA,
+                                                           (rocsparse_mat_info)info,
+                                                           &buffer_size));
 
-    *pBufferSizeInBytes = (int)buffer_size;
+    if(buffer_size > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
 
-    return hipsparse::rocSPARSEStatusToHIPStatus(status);
+    *pBufferSizeInBytes = static_cast<int>(buffer_size);
+
+    return HIPSPARSE_STATUS_SUCCESS;
 }
 
 hipsparseStatus_t hipsparseScsrsv2_bufferSizeExt(hipsparseHandle_t         handle,
