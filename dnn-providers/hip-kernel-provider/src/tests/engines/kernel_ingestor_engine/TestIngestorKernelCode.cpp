@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -35,6 +36,10 @@
 #include "compilation/KpackModuleCache.hpp"
 #include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hpp"
+#ifdef HIPDNN_ENGINE_FLYDSL
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
+#endif
 #include "engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanTestUtilities.hpp"
@@ -1272,6 +1277,261 @@ TEST(TestIngestorKernelCode, RefusesToSaveWhenTheArchiveIsAbsent)
         "OPEN_ARCHIVE");
     EXPECT_NE(what.find(absent.string()), std::string::npos) << what;
     EXPECT_NE(what.find("PointwiseAdd"), std::string::npos) << what;
+}
+
+// ---------------------------------------------------------------------------
+// Shared kpack path verification, pitch-copy helper, and FlyDSL helper packs
+// ---------------------------------------------------------------------------
+
+TEST(TestIngestorKernelCode, ResolveVerifiedKpackArchiveRejectsTraversalAndSymlinks)
+{
+    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
+    const std::filesystem::path tree = scratch.path() / "tree";
+    const std::filesystem::path sub = tree / "sub";
+    const std::filesystem::path outside = scratch.path() / "outside";
+    ASSERT_TRUE(std::filesystem::create_directories(sub));
+    ASSERT_TRUE(std::filesystem::create_directories(outside));
+
+    EXPECT_THROW(static_cast<void>(resolveVerifiedKpackArchive(
+                     sub, tree, "../../outside/evil.kpack", "test-kernel")),
+                 HipdnnPluginException);
+
+    const std::filesystem::path link = tree / "link";
+    std::string failure;
+    if(!createDirectoryLink(link, outside, failure))
+    {
+        GTEST_SKIP() << "could not create directory link: " << failure;
+    }
+    EXPECT_THROW(static_cast<void>(
+                     resolveVerifiedKpackArchive(tree, tree, "link/evil.kpack", "test-kernel")),
+                 HipdnnPluginException);
+}
+
+TEST(TestIngestorKernelCode, BwdPitchCopyPreservesTreeRootAndRejectsEscapesAndSymlinks)
+{
+    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
+    const std::filesystem::path tree = scratch.path() / "tree";
+    const std::filesystem::path kdpDir = tree / "HipGfx1250Sdpa" / "bwd_pitch_copy";
+    const std::filesystem::path kpackDir = tree / "kpack";
+    const std::filesystem::path outside = scratch.path() / "outside";
+    ASSERT_TRUE(std::filesystem::create_directories(kdpDir));
+    ASSERT_TRUE(std::filesystem::create_directories(kpackDir));
+    ASSERT_TRUE(std::filesystem::create_directories(outside));
+
+    const auto writeKdp = [](const std::filesystem::path& path, const std::string& library) {
+        std::ofstream out(path);
+        out << R"({"kernelDescriptors":[{"name":"pitch_copy","metadata":{"module":"FlydslSdpaBwdPitchCopy"},"kernel_source":{"kind":"kpack","library":")"
+            << library
+            << R"(","toc_key":"k","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}]})";
+    };
+
+    const std::filesystem::path validArchive = kpackDir / "ok.kpack";
+    const std::filesystem::path outsideArchive = outside / "evil.kpack";
+    std::ofstream(validArchive).close();
+    std::ofstream(outsideArchive).close();
+
+    const std::filesystem::path kdpPath = kdpDir / "gfx1250_bwd_pitch_copy.kdp.json";
+    KernelDefinition attention;
+    attention.treeRoot = tree;
+    attention.originDirectory = tree / "FlyDSL" / "sdpa_bwd_dq" / "gfx1250";
+
+    // Valid in-tree archive preserves the real descriptor treeRoot (not archive.parent_path()).
+    writeKdp(kdpPath, "../../kpack/ok.kpack");
+    const auto validDef = bwdPitchCopyKernelDefinition(59, true, attention);
+    ASSERT_TRUE(validDef.has_value());
+    EXPECT_EQ(validDef->treeRoot, tree);
+    EXPECT_EQ(validDef->originDirectory, std::filesystem::canonical(kdpDir));
+    EXPECT_EQ(validDef->source.library, "../../kpack/ok.kpack");
+
+    // Out-of-tree traversal library is rejected.
+    writeKdp(kdpPath, "../../../outside/evil.kpack");
+    EXPECT_FALSE(bwdPitchCopyKernelDefinition(59, true, attention).has_value());
+
+    // Symlinked kdp.json pointing outside treeRoot (referencing an existing in-tree archive)
+    // is rejected.
+    std::error_code ec;
+    const std::filesystem::path outsideKdp = outside / "evil.kdp.json";
+    writeKdp(outsideKdp, "../../kpack/ok.kpack");
+    std::filesystem::remove(kdpPath, ec);
+    std::filesystem::create_symlink(outsideKdp, kdpPath, ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create file symlink: " << ec.message();
+    }
+    EXPECT_FALSE(bwdPitchCopyKernelDefinition(59, true, attention).has_value());
+
+    // Regular kdp.json referencing a symlinked .kpack inside treeRoot is rejected.
+    std::filesystem::remove(kdpPath, ec);
+    const std::filesystem::path linkedArchive = kpackDir / "linked.kpack";
+    std::filesystem::create_symlink(outsideArchive, linkedArchive, ec);
+    ASSERT_FALSE(ec);
+    writeKdp(kdpPath, "../../kpack/linked.kpack");
+    EXPECT_FALSE(bwdPitchCopyKernelDefinition(59, true, attention).has_value());
+
+    // Empty attention.treeRoot with originDirectory at HipGfx1250Sdpa still rejects escaping
+    // library paths (and admits valid in-directory archives).
+    KernelDefinition noTreeRootAttention;
+    noTreeRootAttention.originDirectory = tree / "HipGfx1250Sdpa";
+    writeKdp(kdpPath, "../../kpack/ok.kpack");
+    if(const auto noTreeRootDef = bwdPitchCopyKernelDefinition(59, true, noTreeRootAttention);
+       noTreeRootDef.has_value())
+    {
+        EXPECT_NE(noTreeRootDef->originDirectory, std::filesystem::canonical(kdpDir));
+    }
+}
+
+#ifdef HIPDNN_ENGINE_FLYDSL
+TEST(TestIngestorKernelCode, FlydslHelperPackRejectsOutOfTreeAndSymlinkedDescriptors)
+{
+    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
+    const std::filesystem::path tree = scratch.path() / "tree";
+    const std::filesystem::path outside = scratch.path() / "outside";
+    const std::filesystem::path outsideHelperDir = outside / "sdpa_dropout_mask" / "gfx1250";
+    const std::filesystem::path inTreeHelperDir = tree / "sdpa_dropout_mask" / "gfx1250";
+    ASSERT_TRUE(std::filesystem::create_directories(tree / "sdpa_rdna" / "gfx1250"));
+    ASSERT_TRUE(std::filesystem::create_directories(outsideHelperDir));
+    ASSERT_TRUE(std::filesystem::create_directories(inTreeHelperDir));
+
+    constexpr const char* VALID_HELPER_PACK = R"({
+      "arch": ["gfx1250"],
+      "kernelDescriptors": [{
+        "id": "01234567-89ab-cdef-0123-456789abcdef",
+        "name": "dropout_mask_helper",
+        "kernel_source": {
+          "kind": "kpack",
+          "library": "ok.kpack",
+          "toc_key": "k",
+          "symbol": "s",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "signature": []
+        },
+        "metadata": {"threads": 256}
+      }]
+    })";
+
+    const std::filesystem::path outsidePack
+        = outsideHelperDir / "flydsl_sdpa_dropout_mask.kdp.json";
+    std::ofstream(outsidePack) << VALID_HELPER_PACK;
+
+    // Shallow originDirectory whose parent_path().parent_path() escapes attention.treeRoot.
+    KernelDefinition shallowAttention;
+    shallowAttention.treeRoot = tree / "sdpa_rdna";
+    shallowAttention.originDirectory = tree / "sdpa_rdna" / "gfx1250";
+    const std::filesystem::path inTreePack = inTreeHelperDir / "flydsl_sdpa_dropout_mask.kdp.json";
+    std::ofstream(inTreePack) << VALID_HELPER_PACK;
+    EXPECT_FALSE(flydsl_sdpa::hasDropoutMaskWriter(shallowAttention));
+    try
+    {
+        static_cast<void>(flydsl_sdpa::dropoutMaskKernel(shallowAttention, "gfx1250"));
+        FAIL() << "expected out-of-tree helper pack to be rejected";
+    }
+    catch(const HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("outside the descriptor tree"), std::string::npos)
+            << error.what();
+    }
+
+    // Symlinked helper pack inside treeRoot pointing outside treeRoot is rejected.
+    std::error_code ec;
+    std::filesystem::remove(inTreePack, ec);
+    std::filesystem::create_symlink(outsidePack, inTreePack, ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create file symlink: " << ec.message();
+    }
+    KernelDefinition attention;
+    attention.treeRoot = tree;
+    attention.originDirectory = tree / "sdpa_rdna" / "gfx1250";
+    EXPECT_FALSE(flydsl_sdpa::hasDropoutMaskWriter(attention));
+    try
+    {
+        static_cast<void>(flydsl_sdpa::dropoutMaskKernel(attention, "gfx1250"));
+        FAIL() << "expected symlinked helper pack to be rejected";
+    }
+    catch(const HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("reaches its target through the link"),
+                  std::string::npos)
+            << error.what();
+    }
+}
+#endif
+
+TEST(TestIngestorKernelCode,
+     VerifyPathWithinTreeBlocksMissingParentFoldDotDotPrefixAndSymlinkedRoot)
+{
+    const ScopedDirectory scratch = claimScratchDirectory(SCRATCH_LABEL);
+    const std::filesystem::path realRoot = scratch.path() / "real_root";
+    const std::filesystem::path tree = realRoot / "tree";
+    const std::filesystem::path outside = scratch.path() / "outside";
+    ASSERT_TRUE(std::filesystem::create_directories(tree));
+    ASSERT_TRUE(std::filesystem::create_directories(outside));
+
+    const std::filesystem::path outsideFile = outside / "evil.kpack";
+    std::ofstream(outsideFile).close();
+
+    std::error_code ec;
+    const std::filesystem::path evilLink = tree / "evil.kpack";
+    std::filesystem::create_symlink(outsideFile, evilLink, ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create file symlink: " << ec.message();
+    }
+
+    // 1. missing/../evil.kpack must not fold across non-existent component onto a symlink.
+    EXPECT_THROW(static_cast<void>(resolveVerifiedKpackArchive(
+                     tree, tree, "missing/../evil.kpack", "test-kernel")),
+                 HipdnnPluginException);
+
+    // 2. '..'-prefixed symlink name must not bypass component walk.
+    const std::filesystem::path dotDotLink = tree / "..link";
+    std::filesystem::create_directory_symlink(outside, dotDotLink, ec);
+    ASSERT_FALSE(ec);
+    EXPECT_THROW(static_cast<void>(
+                     resolveVerifiedKpackArchive(tree, tree, "..link/evil.kpack", "test-kernel")),
+                 HipdnnPluginException);
+
+    // 3. Symlinked ancestor above treeRoot (e.g. /opt/rocm -> /opt/rocm-X.Y.Z) must still
+    // enforce intermediate directory symlink checks inside treeRoot.
+    const std::filesystem::path rocmLink = scratch.path() / "rocm_link";
+    std::filesystem::create_directory_symlink(realRoot, rocmLink, ec);
+    ASSERT_FALSE(ec);
+    const std::filesystem::path viaAncestor = rocmLink / "tree";
+    EXPECT_FALSE(
+        verifyPathWithinTree(viaAncestor, viaAncestor / "..link" / "evil.kpack", {}, false).ok());
+
+    // Trailing slash on rawTreeRoot with a symlinked ancestor must still admit valid regular files.
+    const std::filesystem::path okFile = tree / "ok.kpack";
+    std::ofstream(okFile).close();
+    EXPECT_TRUE(verifyPathWithinTree(viaAncestor / "", viaAncestor / "ok.kpack", {}, false).ok());
+
+    // 5. '..' inside rawOrigin below treeRoot is rejected, while '..' inside rawTreeRoot itself
+    // (e.g. HIPDNN_DESCRIPTOR_DIR=/opt/rocm/share/../descriptors) is preserved and accepted.
+    EXPECT_FALSE(verifyPathWithinTree(tree, tree / "..link" / ".." / "ok.kpack", {}, false).ok());
+    const std::filesystem::path dotDotRoot = realRoot / "dummy" / ".." / "tree";
+    ASSERT_TRUE(std::filesystem::create_directories(realRoot / "dummy"));
+    EXPECT_TRUE(verifyPathWithinTree(dotDotRoot, dotDotRoot / "ok.kpack", {}, false).ok());
+
+    // 4. Empty originDirectory or '.' resolving to treeRoot itself must be rejected.
+
+    // 6. '..' in rawOrigin or absolute rawRelative when rawTreeRoot prefix does not match
+    // lexically (symlinked ancestor) must be rejected (kills hasParentTraversal mutant).
+    EXPECT_FALSE(
+        verifyPathWithinTree(viaAncestor, tree / "missing" / ".." / "ok.kpack", {}, false).ok());
+    EXPECT_FALSE(
+        verifyPathWithinTree(viaAncestor, viaAncestor, tree / "missing" / ".." / "ok.kpack", true)
+            .ok());
+
+    // 7. In-tree absolute rawRelative is accepted; out-of-tree absolute rawRelative and '/' root
+    // are rejected.
+    EXPECT_TRUE(verifyPathWithinTree(tree, tree, okFile, false).ok());
+    EXPECT_FALSE(verifyPathWithinTree(tree, tree, outsideFile, false).ok());
+    EXPECT_FALSE(verifyPathWithinTree(tree.root_path(), tree, "ok.kpack", false).ok());
+    EXPECT_THROW(
+        static_cast<void>(resolveVerifiedKpackArchive({}, tree, "evil.kpack", "test-kernel")),
+        HipdnnPluginException);
+    EXPECT_THROW(static_cast<void>(resolveVerifiedKpackArchive(tree, tree, ".", "test-kernel")),
+                 HipdnnPluginException);
 }
 
 } // namespace

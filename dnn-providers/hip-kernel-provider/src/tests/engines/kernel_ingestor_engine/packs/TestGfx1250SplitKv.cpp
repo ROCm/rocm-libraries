@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 #include <cstddef>
+#include <filesystem>
 #include <gtest/gtest.h>
 #include <optional>
 
 #include "engines/gfx1250_sdpa_engine/AlgorithmPlans.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -224,6 +227,71 @@ TEST(TestGfx1250SplitKv, RejectsInvalidPagedBlockTableAndTokenCount)
     EXPECT_FALSE(check(2, 4, 16, {2, 1, 4, 1}, {4, 4, 0, 1}, 64));
     // Block table negative stride.
     EXPECT_FALSE(check(2, 4, 16, {2, 1, 4, 1}, {-4, 4, 1, 1}, 64));
+}
+
+TEST(TestGfx1250SplitKv, DispatchPrepareRejectsOutOfTreeAndSymlinkedKpack)
+{
+    const auto scratch
+        = hipdnn_test_sdk::utilities::claimScratchDirectory("gfx1250_split_kv_kpack_guard");
+    const std::filesystem::path tree = scratch.path() / "tree";
+    const std::filesystem::path outside = scratch.path() / "outside";
+    ASSERT_TRUE(std::filesystem::create_directories(tree));
+    ASSERT_TRUE(std::filesystem::create_directories(outside));
+
+    hipdnn_plugin_sdk::ingestor::DeviceProperties properties{};
+    properties.gcnArchName = "gfx1250";
+    properties.warpSize = 32;
+    const GraphFixture graph(buildFlydslSdpaRdnaGraph(qualifiedSpec()), properties);
+
+    registerNativeIngestorSymbols();
+    const auto* handler = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::resolve(
+        "hipkernel.gfx1250_sdpa_split_kv.dispatch");
+    ASSERT_NE(handler, nullptr);
+
+    hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;
+    kernel.name = "gfx1250_sdpa_split_kv.split_kv.s1";
+    kernel.originDirectory = tree;
+    kernel.treeRoot = tree;
+    kernel.metadata["module"] = std::string("Gfx1250SplitKv");
+    kernel.metadata["splits"] = int64_t{1};
+    kernel.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+    kernel.source.tocKey = "Gfx1250SplitKv/gfx1250";
+    kernel.source.symbol = "hkp_splitkv_merge_bf16_128";
+    kernel.source.sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    kernel.source.library = "../outside/evil.kpack";
+
+    try
+    {
+        static_cast<void>(handler->prepare(graph.context(), {}, kernel));
+        FAIL() << "expected out-of-tree kpack to be rejected";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+        EXPECT_NE(std::string(error.what()).find("outside the descriptor tree"), std::string::npos)
+            << error.what();
+    }
+
+    std::error_code ec;
+    const std::filesystem::path link = tree / "link";
+    std::filesystem::create_directory_symlink(outside, link, ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create directory symlink: " << ec.message();
+    }
+    kernel.source.library = "link/evil.kpack";
+    try
+    {
+        static_cast<void>(handler->prepare(graph.context(), {}, kernel));
+        FAIL() << "expected symlinked kpack to be rejected";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+        EXPECT_NE(std::string(error.what()).find("reaches its target through the link"),
+                  std::string::npos)
+            << error.what();
+    }
 }
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
