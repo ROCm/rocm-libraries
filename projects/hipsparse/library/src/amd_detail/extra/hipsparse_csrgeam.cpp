@@ -230,6 +230,37 @@ hipsparseStatus_t hipsparseZcsrgeam(hipsparseHandle_t         handle,
                            csrColIndC));
 }
 
+namespace
+{
+    hipsparseStatus_t csrgeam2_bufferSizeExt_impl(hipsparseHandle_t         handle,
+                                                  int                       m,
+                                                  int                       n,
+                                                  const void*               alpha,
+                                                  const hipsparseMatDescr_t descrA,
+                                                  int                       nnzA,
+                                                  const void*               beta,
+                                                  const hipsparseMatDescr_t descrB,
+                                                  int                       nnzB,
+                                                  const hipsparseMatDescr_t descrC,
+                                                  size_t*                   pBufferSizeInBytes)
+    {
+        if(handle == nullptr || descrA == nullptr || descrB == nullptr || descrC == nullptr
+           || alpha == nullptr || beta == nullptr || pBufferSizeInBytes == nullptr)
+        {
+            return HIPSPARSE_STATUS_INVALID_VALUE;
+        }
+
+        if(m < 0 || n < 0 || nnzA < 0 || nnzB < 0)
+        {
+            return HIPSPARSE_STATUS_INVALID_VALUE;
+        }
+
+        *pBufferSizeInBytes = 4;
+
+        return HIPSPARSE_STATUS_SUCCESS;
+    }
+} // namespace
+
 hipsparseStatus_t hipsparseScsrgeam2_bufferSizeExt(hipsparseHandle_t         handle,
                                                    int                       m,
                                                    int                       n,
@@ -251,9 +282,8 @@ hipsparseStatus_t hipsparseScsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
-    *pBufferSizeInBytes = 4;
-
-    return HIPSPARSE_STATUS_SUCCESS;
+    return csrgeam2_bufferSizeExt_impl(
+        handle, m, n, alpha, descrA, nnzA, beta, descrB, nnzB, descrC, pBufferSizeInBytes);
 }
 
 hipsparseStatus_t hipsparseDcsrgeam2_bufferSizeExt(hipsparseHandle_t         handle,
@@ -277,9 +307,8 @@ hipsparseStatus_t hipsparseDcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
-    *pBufferSizeInBytes = 4;
-
-    return HIPSPARSE_STATUS_SUCCESS;
+    return csrgeam2_bufferSizeExt_impl(
+        handle, m, n, alpha, descrA, nnzA, beta, descrB, nnzB, descrC, pBufferSizeInBytes);
 }
 
 hipsparseStatus_t hipsparseCcsrgeam2_bufferSizeExt(hipsparseHandle_t         handle,
@@ -303,9 +332,8 @@ hipsparseStatus_t hipsparseCcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
-    *pBufferSizeInBytes = 4;
-
-    return HIPSPARSE_STATUS_SUCCESS;
+    return csrgeam2_bufferSizeExt_impl(
+        handle, m, n, alpha, descrA, nnzA, beta, descrB, nnzB, descrC, pBufferSizeInBytes);
 }
 
 hipsparseStatus_t hipsparseZcsrgeam2_bufferSizeExt(hipsparseHandle_t         handle,
@@ -329,9 +357,8 @@ hipsparseStatus_t hipsparseZcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
-    *pBufferSizeInBytes = 4;
-
-    return HIPSPARSE_STATUS_SUCCESS;
+    return csrgeam2_bufferSizeExt_impl(
+        handle, m, n, alpha, descrA, nnzA, beta, descrB, nnzB, descrC, pBufferSizeInBytes);
 }
 
 hipsparseStatus_t hipsparseXcsrgeam2Nnz(hipsparseHandle_t         handle,
