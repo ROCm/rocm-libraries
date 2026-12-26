@@ -6,6 +6,16 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
 ### Resolved Issues
+* [Conv] Fixed out-of-memory failures from the `GemmFwdRest` workspace on large 2D and 3D NCHW
+  problems. The solver built the Im2Col of the whole output, so its workspace grew with the output
+  (4.5 GiB for a 1024x1024 bf16 3x3 VAE decoder layer, 14.3 GiB for an fp32 3D VAE encoder tile),
+  and callers that allocate the reported size, such as PyTorch, ran out of memory. When the full
+  Im2Col exceeds `MIOPEN_DEBUG_CONV_GEMM_FWD_REST_CHUNK_MAX_BYTES` (default 512 MiB), the solver
+  now runs Im2Col and GEMM in pieces of the output (depth slices, rows, or columns of one row,
+  e.g. Conv1d) and reports one piece as its workspace. This also lets dilated problems whose full
+  Im2Col exceeds the free-memory budget use `GemmFwdRest` instead of the naive solver. Results
+  differ from the unsplit path only in GEMM accumulation order. Set the variable to 0 to disable
+  splitting.
 * [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
   runtime when the host C++ standard library could not be parsed by the device compiler.
   Runtime-compiled kernels no longer include the host STL headers.
