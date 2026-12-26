@@ -539,6 +539,11 @@ rocsparse_status rocsparse_zcsritilu0_compute_ex(rocsparse_handle               
 *  \endcode
 *
 *  \note
+*  The \ref rocsparse_itilu0_alg_async_inplace and \ref rocsparse_itilu0_alg_default
+*  algorithms don't compute the correction norm: the query returns the number of
+*  iterations and leaves the correction entries of \p data untouched.
+*
+*  \note
 *  The sparse CSR matrix has to be sorted. This can be achieved by calling
 *  rocsparse_csrsort().
 *

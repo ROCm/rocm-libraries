@@ -156,6 +156,7 @@ namespace rocsparse
         ROCSPARSE_CHECKARG_ENUM(1, alg);
         ROCSPARSE_CHECKARG(2, options, (options < 0), rocsparse_status_invalid_value);
         ROCSPARSE_CHECKARG_POINTER(3, nmaxiter);
+        ROCSPARSE_CHECKARG(3, nmaxiter, (nmaxiter[0] < 0), rocsparse_status_invalid_value);
         ROCSPARSE_CHECKARG(4, tol, (tol < 0), rocsparse_status_invalid_value);
         ROCSPARSE_CHECKARG_SIZE(5, m);
         ROCSPARSE_CHECKARG_SIZE(6, nnz);
