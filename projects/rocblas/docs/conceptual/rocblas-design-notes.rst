@@ -53,7 +53,7 @@ the data type, and the problem. The architectures which default to hipBLASLt, an
         ``gemm_ex`` forms. All other data types default to Tensile.
 
     * - gfx942 (MI300A partitions: TPX with 76 CUs, CPX with 38 CUs)
-      - ``f64_r``. All other data types default to Tensile.
+      - All data types.
 
     * - All others
       - None. Tensile is always the default.

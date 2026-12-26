@@ -12,7 +12,7 @@ rocBLAS documentation is available at
 
 ### Changed
 
-* On MI300A in TPX or CPX mode, Level 3 `gemm`, `gemm_ex`, and the functions that internally use GEMM now default to the hipBLASLt backend for `f64_r` data. hipBLASLt loads larger kernel files than Tensile, so each process uses more host memory. `ROCBLAS_USE_HIPBLASLT=0` restores Tensile.
+* On MI300A in TPX or CPX mode, Level 3 `gemm`, `gemm_ex`, and the functions that internally use GEMM now default to the hipBLASLt backend for all data types, as in SPX mode. hipBLASLt loads larger kernel files than Tensile, so each process uses more host memory. `ROCBLAS_USE_HIPBLASLT=0` restores Tensile.
 
 ### Optimized
 
