@@ -160,6 +160,9 @@ struct CDNA5ReadyQueueTestPeer {
     static void setQueueDepth(CDNA5ReadyQueue& q, const HwInstDesc& desc) {
         q.hardwareWmmaQueueDepth_ = std::max(1, static_cast<int>(desc.wmmaQueueDepth));
     }
+    static std::vector<int> dsReadResiduals(const CDNA5ReadyQueue& q) {
+        return q.dsReadInflight_.residuals();
+    }
     static constexpr uint8_t kBlocked = CDNA5ReadyQueue::kBlockedSlot;
 };
 
@@ -531,6 +534,42 @@ TEST_F(CDNA5ReadyQueueTest, FullDsCreditQueueStillIssuesEveryDsLoad) {
         ASSERT_NE(queue.pickOne(), nullptr);
         EXPECT_GE(CDNA5ReadyQueueTestPeer::clock(queue), lastClock);
         lastClock = CDNA5ReadyQueueTestPeer::clock(queue);
+    }
+}
+
+// Between two predecessors with as many ds_load credits in flight each credit of a loop block
+// keeps the longer residual, whatever their order.
+TEST_F(CDNA5ReadyQueueTest, LoopDsCreditsDoNotDependOnThePredecessorOrder) {
+    PassContext ctx;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};
+    ctx.setGemmTileConfig(config);
+    PassFeatureConfig pfc;
+    pfc.loopConfig.unrollGemm = true;
+    pfc.dagFeatures.dsReadQueueDepth = 4;
+    ctx.setPassFeatureConfig(pfc);
+
+    BasicBlock* first = func.createBasicBlock("first");
+    BasicBlock* second = func.createBasicBlock("second");
+    ScheduleAnalysisCache cache;
+    BBScheduleState state;
+    state.dsReadResiduals = {5, 40};
+    cache.store(first, state);
+    state.dsReadResiduals = {20, 30};
+    cache.store(second, state);
+
+    for (bool swapped : {false, true}) {
+        BasicBlock* body = func.createBasicBlock(swapped ? "body_swapped" : "body");
+        createDsReadB128InBlock(body, GfxArchID::Gfx1250, /*destReg=*/100, 80);
+        func.addEdge(swapped ? second : first, body);
+        func.addEdge(swapped ? first : second, body);
+        Loop loop{body, body, {body}};
+
+        CDNA5ReadyQueue queue(ctx);
+        queue.setAnalysisCache(&cache);
+        queue.setLoopContext(&loop);
+        queue.onInit(body->begin(), body->end());
+        EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadResiduals(queue), (std::vector<int>{20, 40}));
     }
 }
 
