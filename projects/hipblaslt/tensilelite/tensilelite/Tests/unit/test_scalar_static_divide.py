@@ -9,6 +9,11 @@ constant. Each test assembles the emitted sequences into a single-wave kernel
 that loops over a buffer of dividends, runs it on the device, and compares
 every result against Python integer division.
 
+The helpers must be exact for every 32-bit dividend. A fixed 33-bit shift was
+exact only up to about 2^26 for divisor 160, so ceil(2^31 / 160) came out as
+13421774 and a Stream-K GEMM ran a tile past the end of B
+(ROCm/rocm-libraries#16672).
+
 Usage:
     pytest test_scalar_static_divide.py -v
     python test_scalar_static_divide.py
@@ -42,7 +47,7 @@ U32 = 0xFFFFFFFF
 # take the shift/AND fast path.
 NON_POW2_DIVISORS = [
     3, 5, 7, 11, 13,
-    96, 160, 192, 272, 320,
+    96, 112, 160, 192, 224, 272, 320,
     97, 1009, 1023,
     65537, 100003,
 ]
@@ -75,64 +80,25 @@ CALLS = [
 NUM_COLUMNS = len(CALLS)
 
 
-def _magic(divisor):
-    """Magic constant and shift used by the helpers for ``divisor``."""
-    shift = 33
-    return ((1 << shift) // divisor) + 1, shift
-
-
-def _low_half_overflow_threshold(divisor):
-    """Smallest dividend whose product with the low 16 bits of magic exceeds 32 bits."""
-    magic, _ = _magic(divisor)
-    magic_lo = magic & 0xFFFF
-    return -(-(1 << 32) // magic_lo)  # ceil division
-
-
-def _exactness_limit(divisor):
-    """Largest dividend for which magic division is guaranteed exact."""
-    magic, shift = _magic(divisor)
-    return ((1 << shift) - 1) // (magic * divisor - (1 << shift))
-
-
 def _is_pow2(divisor):
     return divisor & (divisor - 1) == 0
 
 
 def _dividends(divisor):
-    """Dividends bracketing the low-half overflow threshold, the exactness
-    limit, and a seeded sample of the exact range."""
+    """Edge values across the whole 32-bit range, the dividends next to the
+    multiples of the divisor where the quotient steps, and a seeded sample."""
     rng = np.random.default_rng(divisor)
-    if _is_pow2(divisor):
-        values = [0, 1, divisor - 1, divisor, divisor + 1, 109227, 1 << 30, 1 << 31, U32]
-        values += rng.integers(0, U32, 256, endpoint=True).tolist()
-        return np.array(sorted(set(values)), dtype=np.uint32)
-
-    threshold = _low_half_overflow_threshold(divisor)
-    limit = min(_exactness_limit(divisor), U32)
-    assert threshold + 1 <= limit, f"overflow threshold not testable for {divisor}"
-    values = [
-        0,
-        1,
-        divisor - 1,
-        divisor,
-        divisor + 1,
-        # Exact multiples of the divisor above the threshold: these are the
-        # cases where a too-low quotient aliases the remainder onto 0.
-        (threshold // divisor + 1) * divisor,
-        (threshold // divisor + 1) * divisor - 1,
-        (threshold // divisor + 1) * divisor + 1,
-        4 * threshold,
-        4 * threshold + divisor - 1,
-        1 << 31,
-        U32 - 1,
-        U32,
-        limit - divisor,
-        limit - 1,
-        limit,
-    ]
-    values += range(threshold - 2 * divisor, threshold + 2 * divisor)
-    values += rng.integers(0, limit, 256, endpoint=True).tolist()
-    return np.array(sorted({v for v in values if 0 <= v <= limit}), dtype=np.uint32)
+    values = [0, 1, divisor - 1, divisor, divisor + 1, 109227, U32 - 1, U32]
+    for x in (1 << 16, 1 << 24, 1 << 26, 1 << 30, 1 << 31):
+        values += [x - 1, x, x + 1]
+    # The quotient steps at multiples of the divisor; an inexact magic is off
+    # by one just below the multiples near the top of the range.
+    for top in ((1 << 31) // divisor * divisor, U32 // divisor * divisor):
+        for k in range(4):
+            base = top - k * divisor
+            values += [base - 1, base, base + 1]
+    values += rng.integers(0, U32, 256, endpoint=True).tolist()
+    return np.array(sorted({v for v in values if 0 <= v <= U32}), dtype=np.uint32)
 
 
 def _expected(divisor, dividends):
