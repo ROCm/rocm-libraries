@@ -291,6 +291,30 @@ namespace DGen
         }
     };
 
+    // MAF2.1 block-scaled data: each element is x ~ U[dataMin, dataMax] drawn in double and
+    // rounded once to the element format at a scale of one (nearest even, saturating, sign kept),
+    // so the values are uniform and the encodings are not. Each block scale is drawn
+    // independently of the data. E8M0 scales are 2^e with the integer e uniform over
+    // [round(log2(max(scaleMin, smallest scale))), round(log2(scaleMax))] ([0, 1] gives
+    // 2^-127 .. 2^0); the other scale formats take y ~ U[scaleMin, scaleMax] rounded to the
+    // nearest finite scale (ties to even, saturating, so small draws can give a zero scale).
+    // Scaled DTYPEs only; min/max, clampToF32, includeNaN/Inf, forceDenorm and scaleInitMode are
+    // ignored.
+    struct Maf2_1
+    {
+        double dataMin  = -1.0;
+        double dataMax  = 1.0;
+        double scaleMin = 0.0;
+        double scaleMax = 1.0;
+
+        std::string toString() const
+        {
+            return "Maf2_1(data U[" + std::to_string(dataMin) + ", " + std::to_string(dataMax)
+                   + "], scale U[" + std::to_string(scaleMin) + ", " + std::to_string(scaleMax)
+                   + "])";
+        }
+    };
+
     using DataInitMode = std::variant<Bounded,
                                       BoundedAlternatingSign,
                                       Unbounded,
@@ -313,7 +337,8 @@ namespace DGen
                                       Infs,
                                       RandInt,
                                       Maf1_0,
-                                      Maf2_0>;
+                                      Maf2_0,
+                                      Maf2_1>;
 
     inline std::string toString(DataInitMode const& initMode)
     {
@@ -329,6 +354,13 @@ namespace DGen
 
     inline bool dataInitModesEqual(DataInitMode const& a, DataInitMode const& b)
     {
+        // toString prints six decimals (scaleMin 0 and 2^-30 both print 0.000000), so Maf2_1
+        // compares its bounds numerically.
+        auto const* x = std::get_if<Maf2_1>(&a);
+        auto const* y = std::get_if<Maf2_1>(&b);
+        if(x && y)
+            return x->dataMin == y->dataMin && x->dataMax == y->dataMax
+                   && x->scaleMin == y->scaleMin && x->scaleMax == y->scaleMax;
         return toString(a) == toString(b);
     }
 
@@ -466,13 +498,22 @@ namespace DGen
             return layout().dataIndex(scale_i, block_i);
         }
 
+        // Elements of scale block scale_i within the returned data (a Maf2_1 block that runs into
+        // the internal padding is cut at the end of getDataBytes()).
         index_t scaleBlockElementCount(index_t scale_i) const
         {
-            return layout().scaleBlockElementCount(scale_i);
+            const index_t count = layout().scaleBlockElementCount(scale_i);
+            const index_t first = layout().dataIndex(scale_i, 0);
+            if(first >= m_returnedArraySize)
+                return 0;
+            return std::min(count, m_returnedArraySize - first);
         }
 
+        // The scales getScaleBytes() returns (Maf2_1 padding excluded).
         index_t numScaleBlocks() const
         {
+            if constexpr(isScaled<DTYPE>())
+                return m_returnedScaleSize;
             return layout().numScaleBlocks(m_dataDesc.array_size);
         }
 
@@ -502,6 +543,16 @@ namespace DGen
 
         BufferDesc m_dataDesc;
         BufferDesc m_scaleDesc;
+
+        // Elements the getters return: the largest stride times its size, and the scales those
+        // elements use. Maf2_1 may pad m_dataDesc.array_size past it to a whole number of runs
+        // (and m_scaleDesc.array_size with it); the padding stays internal.
+        index_t m_returnedArraySize = 0;
+        index_t m_returnedScaleSize = 0;
+
+        // The first `count` elements of `src` (described by `desc`), packed.
+        static std::vector<uint8_t>
+            packPrefix(BufferDesc desc, const std::vector<uint8_t>& src, index_t count);
 
         std::vector<uint8_t> m_dataBytes;
         std::vector<uint8_t> m_scaleBytes;
@@ -574,6 +625,7 @@ namespace DGen
                                   const std::vector<index_t>& size,
                                   const std::vector<index_t>& stride);
         void generate_data_maf2_0(Maf2_0 const& mode);
+        void generate_data_maf2_1(Maf2_1 const& mode);
 
         uint32_t scale_block_mean(const std::vector<uint32_t>& scales,
                                   std::vector<uint64_t>&       data,
@@ -741,6 +793,107 @@ namespace DGen
         }
     }
 
+    // Checks a Maf2_1 layout before generate() allocates the buffers; size and stride are sorted
+    // by stride (dimension 0 is the contiguous one, stride 1). Maf2_1 draws each scale block's
+    // elements in memory order, with the blocks tiling memory in runs of the contiguous
+    // dimension. Returns the data buffer size in elements: the largest stride times its size,
+    // rounded up to a whole number of runs, so that every element has a scale (sizes {32, 3},
+    // strides {1, 48}, block 16: 144 elements are 4.5 runs, so the buffer gets 160 and the scales
+    // 10). The padding stays internal: getDataBytes and getReferenceFloat still return 144
+    // elements, and getScaleBytes the 9 scales they use.
+    // Throws std::invalid_argument when
+    // - that buffer size, or the last element's offset (sum of (size - 1) * stride), overflows;
+    // - the strides are not nested: a dimension larger than one has a stride no larger than the
+    //   last offset of the dimensions below it, so two elements would share an offset (sizes
+    //   {32, 4, 2}, strides {1, 16, 128}) or the buffer would miss the last element (sizes
+    //   {6, 3, 2}, strides {1, 12, 18}: offset 47 in a 36-element buffer);
+    // - a row would start partway through a scale block (sizes {6, 6}, strides {1, 7}, block 2:
+    //   offsets 7 and 8, one logical block, would get different scales). When the contiguous
+    //   dimension is a multiple of the block size, the blocks lie at multiples of the block size
+    //   in memory, so every other stride of a dimension larger than one must be a multiple of
+    //   the block size (sizes {32, 32}, strides {1, 48}, block 16 is accepted); otherwise each
+    //   run ends in a partial block and the strides must be multiples of the contiguous
+    //   dimension.
+    inline index_t maf2_1CheckLayout(const std::vector<index_t>& size,
+                                     const std::vector<index_t>& stride,
+                                     index_t                     blockSize)
+    {
+        auto fail = [](const char* what) {
+            throw std::invalid_argument(std::string("Maf2_1 layout: ") + what);
+        };
+        index_t last = 0;
+        for(size_t d = 0; d < size.size(); d++)
+        {
+            if(size[d] > 1 && d > 0 && stride[d] <= last)
+                fail("the strides are not nested: a stride does not clear the dimensions below it");
+            index_t step = 0;
+            if(__builtin_mul_overflow(size[d] - 1, stride[d], &step)
+               || __builtin_add_overflow(last, step, &last))
+                fail("the offset of the last element overflows");
+        }
+        index_t buffer = 0;
+        if(__builtin_mul_overflow(stride.back(), size.back(), &buffer))
+            fail("the buffer size overflows");
+        // The nesting check above skips size-1 dimensions, so a trailing one (sizes {32, 4, 1},
+        // strides {1, 32, 64}: offset 127 in a 64-element buffer) is caught only here.
+        if(last >= buffer)
+            fail("the buffer (largest stride times its size) does not reach the last element");
+        const index_t run    = size[0];
+        const index_t rem    = buffer % run;
+        index_t       padded = buffer;
+        if(rem != 0 && __builtin_add_overflow(buffer, run - rem, &padded))
+            fail("the buffer size overflows");
+        const bool    wholeBlocks = run % blockSize == 0;
+        const index_t align       = wholeBlocks ? blockSize : run;
+        for(size_t d = 1; d < size.size(); d++)
+        {
+            if(size[d] > 1 && stride[d] % align != 0)
+                fail(wholeBlocks ? "each stride other than the contiguous one must be a multiple "
+                                   "of the block size"
+                                 : "each stride other than the contiguous one must be a multiple "
+                                   "of the contiguous dimension (which is not a multiple of the "
+                                   "block size)");
+        }
+        return padded;
+    }
+
+    // x rounded to the nearest integer, ties to even, whatever the caller's rounding mode
+    // (std::nearbyint follows it: under FE_UPWARD it moved the Maf2_1 scale range by one).
+    // x - floor(x) is exact except for x in (-0.5, 0), where it is at least 0.5 in every mode
+    // and rounds up either way. |x| < 2^31. The log2 that feeds it may still differ by an ulp
+    // between modes, which matters only within an ulp of a tie.
+    inline int maf2_1RoundHalfEven(double x)
+    {
+        const double e  = std::floor(x);
+        const double r  = x - e;
+        const bool   up = r > 0.5 || (r == 0.5 && std::fmod(e, 2.0) != 0.0);
+        return static_cast<int>(up ? e + 1.0 : e);
+    }
+
+    // Scale bytes a Maf2_1 power-of-two (E8M0) scale is drawn from, uniformly: 2^e for every
+    // integer e from round(log2(max(lo, smallest scale))) to round(log2(hi)), clamped to the
+    // format's exponents ([0, 1] gives 2^-127 .. 2^0 for E8M0). `scales` is
+    // sortedFiniteScales<DTYPE>() of a power-of-two scale format; tables holding a zero scale
+    // (UE4M3, UE5M3) are refused.
+    inline std::vector<uint8_t> maf2_1PowerOfTwoScaleBytes(
+        double lo, double hi, std::vector<std::pair<double, uint8_t>> const& scales)
+    {
+        if(scales.empty() || !(scales.front().first > 0.0))
+            throw std::invalid_argument("maf2_1PowerOfTwoScaleBytes: needs a power-of-two scale "
+                                        "table with no zero scale");
+        const int formatMin = static_cast<int>(std::log2(scales.front().first));
+        const int formatMax = static_cast<int>(std::log2(scales.back().first));
+        auto      exponent  = [&](double v) {
+            return std::clamp(maf2_1RoundHalfEven(std::log2(v)), formatMin, formatMax);
+        };
+        const int            eMin = exponent(std::max(lo, scales.front().first));
+        const int            eMax = std::max(eMin, exponent(hi));
+        std::vector<uint8_t> table;
+        for(int e = eMin; e <= eMax; e++)
+            table.push_back(nearestScaleByteRne(scales, std::ldexp(1.0, e)));
+        return table;
+    }
+
     // Non-negative finite element encodings of DTYPE under a scale of one, as (value, code)
     // in ascending value order, and the element's sign bit.
     template <typename DTYPE>
@@ -805,7 +958,8 @@ namespace DGen
                             [&](const Infs&) { generate_data_infs(); },
                             [&](const RandInt& r) { generate_data_rand_int(r.lo, r.hi); },
                             [&](const Maf1_0& m) { generate_data_maf1_0(m, size, stride); },
-                            [&](const Maf2_0& m) { generate_data_maf2_0(m); }},
+                            [&](const Maf2_0& m) { generate_data_maf2_0(m); },
+                            [&](const Maf2_1& m) { generate_data_maf2_1(m); }},
                    m_options.initMode);
     }
 
@@ -864,6 +1018,8 @@ namespace DGen
         m_dataDesc.byte_size   = (m_dataDesc.bit_size + 7) / 8;
         m_dataDesc.buffer_size = m_dataDesc.byte_size * m_dataDesc.array_size;
 
+        const index_t returnedArraySize = m_dataDesc.array_size;
+
         m_scaleDesc = {0, 0, 0, 0};
         if constexpr(isScaled<DTYPE>())
         {
@@ -873,12 +1029,26 @@ namespace DGen
                 throw std::invalid_argument("Invalid block scaling: block size must be greater "
                                             "than 0 for this data type.");
             }
+            // Before anything is allocated.
+            if(std::holds_alternative<Maf2_1>(options.initMode))
+            {
+                m_dataDesc.array_size
+                    = maf2_1CheckLayout(sorted_size, sorted_stride, options.blockScaling);
+                m_dataDesc.buffer_size = m_dataDesc.byte_size * m_dataDesc.array_size;
+            }
             m_scaleDesc.array_size = numScaleBlocks(options.blockScaling);
             m_scaleDesc.bit_size   = getScaleSignBits<DTYPE>() + getScaleExponentBits<DTYPE>()
                                    + getScaleMantissaBits<DTYPE>();
             m_scaleDesc.byte_size   = (m_scaleDesc.bit_size + 7) / 8;
             m_scaleDesc.buffer_size = m_scaleDesc.byte_size * m_scaleDesc.array_size;
         }
+
+        // Every check has passed.
+        m_returnedArraySize = returnedArraySize;
+        m_returnedScaleSize = m_scaleDesc.array_size;
+        if(isScaled<DTYPE>() && returnedArraySize < m_dataDesc.array_size)
+            m_returnedScaleSize
+                = scaleIndexForData(returnedArraySize - 1, options.blockScaling) + 1;
 
         // resize byte array
         m_dataBytes.resize(m_dataDesc.buffer_size, 0x00);
@@ -1037,24 +1207,39 @@ namespace DGen
     template <typename DTYPE>
     std::vector<uint8_t> DataGenerator<DTYPE>::getDataBytes() const
     {
-        return DataGenerator::packArray(m_dataDesc, m_dataBytes);
+        return packPrefix(m_dataDesc, m_dataBytes, m_returnedArraySize);
+    }
+
+    template <typename DTYPE>
+    std::vector<uint8_t> DataGenerator<DTYPE>::packPrefix(BufferDesc                  desc,
+                                                          const std::vector<uint8_t>& src,
+                                                          index_t                     count)
+    {
+        if(count == desc.array_size)
+            return DataGenerator::packArray(desc, src);
+        desc.array_size  = count;
+        desc.buffer_size = desc.byte_size * count;
+        return DataGenerator::packArray(
+            desc,
+            std::vector<uint8_t>(src.begin(),
+                                 src.begin() + static_cast<std::ptrdiff_t>(desc.buffer_size)));
     }
 
     template <typename DTYPE>
     std::vector<uint8_t> DataGenerator<DTYPE>::getScaleBytes() const
     {
-        return DataGenerator::packArray(m_scaleDesc, m_scaleBytes);
+        return packPrefix(m_scaleDesc, m_scaleBytes, m_returnedScaleSize);
     }
 
     template <typename DTYPE>
     std::vector<double> DataGenerator<DTYPE>::getReferenceDouble() const
     {
-        std::vector<double> ret(m_dataDesc.array_size);
+        std::vector<double> ret(m_returnedArraySize);
 
         const auto block_size = (isScaled<DTYPE>() ? m_options.blockScaling : 1);
 
 #pragma omp parallel for num_threads(m_num_threads)
-        for(index_t i = 0; i < m_dataDesc.array_size; i++)
+        for(index_t i = 0; i < m_returnedArraySize; i++)
         {
             const auto scale_idx = scaleIndexForData(i, block_size);
             ret[i] = toDouble<DTYPE>(m_scaleBytes.data(), m_dataBytes.data(), scale_idx, i);
@@ -1066,12 +1251,12 @@ namespace DGen
     template <typename DTYPE>
     std::vector<float> DataGenerator<DTYPE>::getReferenceFloat() const
     {
-        std::vector<float> ret(m_dataDesc.array_size);
+        std::vector<float> ret(m_returnedArraySize);
 
         const auto block_size = (isScaled<DTYPE>() ? m_options.blockScaling : 1);
 
 #pragma omp parallel for num_threads(m_num_threads)
-        for(index_t i = 0; i < m_dataDesc.array_size; i++)
+        for(index_t i = 0; i < m_returnedArraySize; i++)
         {
             const auto scale_idx = scaleIndexForData(i, block_size);
             ret[i] = toFloat<DTYPE>(m_scaleBytes.data(), m_dataBytes.data(), scale_idx, i);
@@ -2194,6 +2379,75 @@ namespace DGen
                         = mode.unitScaleNormalData
                               ? maf2_0ElementCode(normal_dist[tid](m_gen[tid]), magnitudes, signBit)
                               : codes[code_dist(m_gen[tid])];
+                    std::memcpy(
+                        &m_dataBytes[data_i * m_dataDesc.byte_size], &code, m_dataDesc.byte_size);
+                }
+            }
+        }
+    }
+
+    template <typename DTYPE>
+    inline void DataGenerator<DTYPE>::generate_data_maf2_1(Maf2_1 const& mode)
+    {
+        if constexpr(!isScaled<DTYPE>())
+        {
+            throw std::invalid_argument(
+                "DataGenerator::generate_data_maf2_1: Maf2_1 needs a block-scaled data type");
+        }
+        else
+        {
+            // uniform_real_distribution also needs a finite span dataMax - dataMin.
+            if(!std::isfinite(mode.dataMin) || !std::isfinite(mode.dataMax)
+               || !(mode.dataMin < mode.dataMax) || !std::isfinite(mode.dataMax - mode.dataMin))
+                throw std::invalid_argument("DataGenerator::generate_data_maf2_1: dataMin and "
+                                            "dataMax must be finite with dataMin < dataMax and a "
+                                            "finite dataMax - dataMin");
+            if(!std::isfinite(mode.scaleMax) || !(mode.scaleMin >= 0.0)
+               || !(mode.scaleMin < mode.scaleMax))
+                throw std::invalid_argument("DataGenerator::generate_data_maf2_1: scaleMin and "
+                                            "scaleMax must be finite with 0 <= scaleMin < "
+                                            "scaleMax");
+            // generate() already ran maf2_1CheckLayout on the layout.
+
+            constexpr bool powerOfTwoScale = scale_info_t<DTYPE>::mantissaBits == 0;
+            const auto     scales          = sortedFiniteScales<DTYPE>();
+            const auto     pow2Scales
+                = powerOfTwoScale ? maf2_1PowerOfTwoScaleBytes(mode.scaleMin, mode.scaleMax, scales)
+                                  : std::vector<uint8_t>{};
+            const auto block_size = m_options.blockScaling;
+            const auto numBlocks  = numScaleBlocks(block_size);
+
+            // Element magnitudes under a scale of one, for rounding each draw.
+            std::vector<uint8_t> s_one(m_scaleDesc.byte_size, 0x00);
+            std::vector<uint8_t> d_dummy(m_dataDesc.byte_size, 0x00);
+            setOne<DTYPE>(s_one.data(), d_dummy.data(), 0, 0, /*subNormal=*/false);
+            const uint8_t signBit = static_cast<uint8_t>(
+                1u << (DTYPE::dataInfo.exponentBits + DTYPE::dataInfo.mantissaBits));
+            const auto magnitudes = sortedNonNegativeCodes<DTYPE>(s_one[0], signBit);
+
+            // The distributions keep no state between draws, so each thread can use a copy.
+            std::uniform_real_distribution<double> data_dist(mode.dataMin, mode.dataMax);
+            std::uniform_real_distribution<double> scale_dist(mode.scaleMin, mode.scaleMax);
+            std::uniform_int_distribution<size_t>  pow2_dist(
+                0, pow2Scales.empty() ? 0 : pow2Scales.size() - 1);
+
+            // Per block: the scale draw, then the block's elements in order.
+#pragma omp parallel for num_threads(m_num_threads) firstprivate(data_dist, scale_dist, pow2_dist)
+            for(index_t scale_i = 0; scale_i < numBlocks; scale_i++)
+            {
+                const auto    tid   = omp_get_thread_num();
+                const uint8_t scale = powerOfTwoScale
+                                          ? pow2Scales[pow2_dist(m_gen[tid])]
+                                          : nearestScaleByteRne(scales, scale_dist(m_gen[tid]));
+                std::memcpy(
+                    &m_scaleBytes[scale_i * m_scaleDesc.byte_size], &scale, m_scaleDesc.byte_size);
+
+                for(index_t block_i = 0; block_i < scaleBlockElementCount(scale_i, block_size);
+                    block_i++)
+                {
+                    const auto    data_i = dataIndex(scale_i, block_i, block_size);
+                    const uint8_t code
+                        = maf2_0ElementCode(data_dist(m_gen[tid]), magnitudes, signBit);
                     std::memcpy(
                         &m_dataBytes[data_i * m_dataDesc.byte_size], &code, m_dataDesc.byte_size);
                 }
