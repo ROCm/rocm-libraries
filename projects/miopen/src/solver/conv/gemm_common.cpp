@@ -29,6 +29,10 @@
 #include <miopen/env.hpp>
 #include <miopen/solver/gemm_common.hpp>
 
+#include <algorithm>
+#include <iterator>
+#include <string_view>
+
 // Set to 0 to disable the small-batch NHWC backward GEMM exclusion.
 MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_DEBUG_CONV_GEMM_NHWC_BACKWARD_SMALL_BATCH)
 
@@ -36,6 +40,18 @@ namespace miopen {
 namespace solver {
 namespace conv {
 namespace gemm {
+
+bool IsArchitectureQualified(const Handle& handle)
+{
+    // Explicit convolution GEMM is opt-in. Use exact targets, not architecture families
+    // or the availability of a backend kernel for the current problem.
+    static constexpr std::string_view qualified[] = {
+        "gfx900",  "gfx906",  "gfx908",  "gfx90a",  "gfx942",        "gfx950",
+        "gfx1030", "gfx1031", "gfx1032", "gfx1100", "gfx1101",       "gfx1102",
+        "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153",       "gfx1170",
+        "gfx1171", "gfx1200", "gfx1201", "gfx1250", "gfx1250-strict"};
+    return std::ranges::find(qualified, handle.GetDeviceName()) != std::end(qualified);
+}
 
 bool IsAnyBufferBf16(const TensorDescriptor& xDesc,
                      const TensorDescriptor& yDesc,

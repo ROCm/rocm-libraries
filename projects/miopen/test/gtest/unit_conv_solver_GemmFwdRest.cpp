@@ -24,8 +24,13 @@
  *
  *******************************************************************************/
 
+#include <miopen/solver/gemm_common.hpp>
+#include <miopen/solver_id.hpp>
+
 #include "unit_conv_solver.hpp"
 #include "get_handle.hpp"
+#include "find_db.hpp"
+#include "../workspace.hpp"
 
 namespace {
 
@@ -224,6 +229,110 @@ TEST_P(CPU_UnitTestConvSolverGemmFwdRestFwd_NONE, RejectsNonInt8WeightsForInt8In
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_UnitTestConvSolverGemmFwdRestFwd_NONE, testing::Values(0));
+
+using GPU_UnitTestConvSolverSelection_FP32 = testing::TestWithParam<miopen::conv::Direction>;
+
+TEST_P(GPU_UnitTestConvSolverSelection_FP32, RunsWithoutExplicitGemmOnUnqualifiedTarget)
+{
+    auto&& handle = get_handle();
+    if(miopen::solver::conv::gemm::IsArchitectureQualified(handle))
+        GTEST_SKIP() << "Requires a target not qualified for explicit convolution GEMM";
+
+    const miopen::ScopedFindDb no_find_db;
+    const auto direction = GetParam();
+
+    using TestCase     = miopen::unit_tests::ConvTestCase;
+    const auto config  = TestCase{{1, 4, 3, 3}, {8, 4, 3, 3}, {0, 0}, {3, 3}, {1, 1}, miopenFloat};
+    const auto problem = config.GetProblemDescription(direction);
+    const auto& conv   = problem.GetConv();
+    auto ctx           = miopen::ExecutionContext{&handle};
+    problem.SetupFloats(ctx);
+    problem.SetupComputeType(ctx);
+
+    const auto count = conv.GetSolutionCount(ctx, problem);
+    ASSERT_GT(count, 0);
+    auto fallback        = miopen::FallbackPath::None;
+    const auto solutions = conv.GetSolutions(ctx, problem, count, &fallback);
+    ASSERT_TRUE(fallback != miopen::FallbackPath::None);
+    ASSERT_FALSE(solutions.empty());
+    for(const auto& solution : solutions)
+        ASSERT_NE(solution.algorithm, miopenConvolutionAlgoGEMM);
+
+    const auto& selected = solutions.front();
+    const Workspace workspace{selected.workspace_size};
+    const auto solver_id = miopen::solver::Id{selected.solution_id};
+
+    if(direction == miopen::conv::Direction::Forward)
+    {
+        const auto& x = problem.GetIn();
+        const auto& w = problem.GetWeights();
+        const auto& y = problem.GetOut();
+        auto x_dev    = handle.Write(std::vector<float>(x.GetElementSize(), 2.0f));
+        auto w_dev    = handle.Write(std::vector<float>(w.GetElementSize(), 0.5f));
+        auto y_dev    = handle.Write(std::vector<float>(y.GetElementSize(), 0.0f));
+        conv.ConvolutionForwardImmediate(handle,
+                                         w,
+                                         w_dev.get(),
+                                         x,
+                                         x_dev.get(),
+                                         y,
+                                         y_dev.get(),
+                                         workspace.ptr(),
+                                         workspace.size(),
+                                         solver_id);
+        EXPECT_EQ(handle.Read<float>(y_dev, y.GetElementSize()),
+                  std::vector<float>(y.GetElementSize(), 36.0f));
+    }
+    else if(direction == miopen::conv::Direction::BackwardData)
+    {
+        const auto& dy = problem.GetIn();
+        const auto& w  = problem.GetWeights();
+        const auto& dx = problem.GetOut();
+        auto dy_dev    = handle.Write(std::vector<float>(dy.GetElementSize(), 2.0f));
+        auto w_dev     = handle.Write(std::vector<float>(w.GetElementSize(), 0.5f));
+        auto dx_dev    = handle.Write(std::vector<float>(dx.GetElementSize(), 0.0f));
+        conv.ConvolutionBackwardImmediate(handle,
+                                          dy,
+                                          dy_dev.get(),
+                                          w,
+                                          w_dev.get(),
+                                          dx,
+                                          dx_dev.get(),
+                                          workspace.ptr(),
+                                          workspace.size(),
+                                          solver_id);
+        EXPECT_EQ(handle.Read<float>(dx_dev, dx.GetElementSize()),
+                  std::vector<float>(dx.GetElementSize(), 8.0f));
+    }
+    else
+    {
+        ASSERT_EQ(direction, miopen::conv::Direction::BackwardWeights);
+        const auto& dy = problem.GetIn();
+        const auto& dw = problem.GetWeights();
+        const auto& x  = problem.GetOut();
+        auto dy_dev    = handle.Write(std::vector<float>(dy.GetElementSize(), 2.0f));
+        auto x_dev     = handle.Write(std::vector<float>(x.GetElementSize(), 0.5f));
+        auto dw_dev    = handle.Write(std::vector<float>(dw.GetElementSize(), 0.0f));
+        conv.ConvolutionWrwImmediate(handle,
+                                     dy,
+                                     dy_dev.get(),
+                                     x,
+                                     x_dev.get(),
+                                     dw,
+                                     dw_dev.get(),
+                                     workspace.ptr(),
+                                     workspace.size(),
+                                     solver_id);
+        EXPECT_EQ(handle.Read<float>(dw_dev, dw.GetElementSize()),
+                  std::vector<float>(dw.GetElementSize(), 1.0f));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_UnitTestConvSolverSelection_FP32,
+                         testing::Values(miopen::conv::Direction::Forward,
+                                         miopen::conv::Direction::BackwardData,
+                                         miopen::conv::Direction::BackwardWeights));
 
 // Quick and Standard tests
 INSTANTIATE_TEST_SUITE_P(Quick,

@@ -25,6 +25,7 @@
 #include <miopen/find_db.hpp>
 #include <miopen/handle.hpp>
 #include <miopen/miopen.h>
+#include <miopen/solver/gemm_common.hpp>
 #include <miopen/solver_id.hpp>
 
 #include "get_handle.hpp"
@@ -284,6 +285,13 @@ constexpr double BoundaryMargin = 4096;
 
 class GPU_ConvDilatedGemmWorkspaceBudget_FP32 : public ::testing::TestWithParam<Direction>
 {
+protected:
+    void SetUp() override
+    {
+        if(!miopen::solver::conv::gemm::IsArchitectureQualified(get_handle()))
+            GTEST_SKIP() << "Explicit convolution GEMM is not qualified for "
+                         << get_handle().GetDeviceName();
+    }
 };
 
 // Just inside the budget, the dilated GEMM workspace is reported.
@@ -354,7 +362,16 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          Direction::BackwardWeights),
                          [](const auto& info) { return DirectionName(info.param); });
 
-using GPU_ConvDilatedGemmWorkspace_FP32 = ::testing::TestWithParam<int>;
+class GPU_ConvDilatedGemmWorkspace_FP32 : public ::testing::TestWithParam<int>
+{
+protected:
+    void SetUp() override
+    {
+        if(!miopen::solver::conv::gemm::IsArchitectureQualified(get_handle()))
+            GTEST_SKIP() << "Explicit convolution GEMM is not qualified for "
+                         << get_handle().GetDeviceName();
+    }
+};
 
 // Dilated GEMM is the alternative to the naive solvers only: where another solver applies, no GEMM
 // workspace is reported, so Find does not benchmark GEMM as well. The query then matches the one
