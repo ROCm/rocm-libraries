@@ -78,8 +78,9 @@ raw-fence at=loop:2 tensor=1 action=11
 ```
 
 It only reads the analyses and records no `GirFenceCoverage`, so the drop still
-leaves the kernel exactly as with Off. An uncovered cross-agent hazard means the
-frame and the kernel's own barriers disagree.
+leaves the kernel exactly as with Off. For a kernel written without the loop
+model, TensileLite's `FrameDiff` reads these records: an uncovered cross-agent
+hazard means the frame and the kernel's own barriers disagree.
 
 Fence placement runs before wait insertion. `StinkyWaitCntInsertionPass` then
 emits register def-use waits and, with `girFrameWaits`, adds the GIR waits last
@@ -111,8 +112,12 @@ of three modes:
 
 TensileLite sets Own for UseLoopModel kernels and for the legacy 3-LDS TDM
 kernels its `GirContract.py` orders, and Off for the others; its
-`StinkyTofuGirFrameMode` global forces Off or Observe, under which a legacy
-kernel keeps two LDS buffers.
+`StinkyTofuGirFrameMode` global forces Off or Observe, either of which hands
+`GirContract.py` no kernel. Under Observe it also hands a contract for the
+kernels written without the loop model that its GIR frame recorder describes
+(the families `RECORDED_FAMILIES` names, none yet), derived from the LDS-address
+swaps the recorder marked; see
+[Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
 three hold:

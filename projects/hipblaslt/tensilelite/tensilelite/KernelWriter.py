@@ -72,14 +72,15 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, LdsStorageMap, LdsTokenState,
-                                            recorderOf)
+from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
+from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
+                                            LdsTokenState, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
-from .Components.LoopModel.Program import (
-    attachFrameContract, early_exit_label)
+from .Components.LoopModel.Program import early_exit_label
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
 from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
@@ -718,6 +719,8 @@ class StateValues:
   unrollLoopCopies: int                  = 1
   IncLdsBufSwitch: bool                  = False
   ldsTokens: LdsTokenState               = field(default_factory=LdsTokenState)
+  girRecording: bool                     = False
+  girRegionOpen: bool                    = False
   oneBufferScheduling: bool              = False
   doPackPreSchedulingThisLoop: bool      = False
   doPackPreSchedulingNextLoop: bool      = False
@@ -6561,6 +6564,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # named "loopBody", so an extra level of nesting would hide it.
   ##############################################################################
   def _persistentComputeSection(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM):
+    recorderOf(self).beginRegion()
     module.add(self.setupNewTile(kernel, tensorParametersA, tensorParametersB, isOptNLL=False))
 
     if self.do["executeToPrefetchEnd"]:
@@ -7329,6 +7333,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               deepCopyPackPre = deepcopy(packPre)
             module.add(self.noLoadLoop(kernel, tensorParametersA, tensorParametersB, isOptNLL=False, isNGLL=False, pack=deepCopyPack, packPre=deepCopyPackPre, NLLindex=NLLindex, NLLnum=NLLnum))
             self.restoreLocalPointers(kernel, tensorParametersA, tensorParametersB)
+    recorderOf(self).endRegion()
     return pack
 
   ##############################################################################
@@ -8945,16 +8950,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - runOptimizationPipeline() optimizes the instruction body
       # - emitAssembly() outputs complete kernel: signature + optimized instructions
       t1a_start = time.perf_counter()
+      girFrameDump = frameDumpPaths(kernel, self.debugConfig.splitGSU, stinky_module_options)
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
         writeTokenDump(memTokenDump, moduleKernelBody.body)
+      # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
+      # kernel's actions are named first.
+      legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
+      # GirContract.py authors the contract of a legacy 3-LDS TDM kernel the recorder does not record.
       if girContract is not None:
         stModule.setGirFrameContract(girContract)
-      elif stinky_module_options["GirFrameMode"] != GirFrameMode.OFF and kernel.get("UseLoopModel"):
-        attachFrameContract(self, stModule, kernel)
+      else:
+        attachGirFrame(self, kernel, stModule, stinky_module_options, girFrameDump, legacyFrame)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
@@ -9593,6 +9603,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                               self.states.ldsTokens.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
     self.girEdges = []
+    self.girActions = ActionLog()
 
     # NamedTuple is immutable
     class intermediateTPValues(NamedTuple):
