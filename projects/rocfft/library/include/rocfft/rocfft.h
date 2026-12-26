@@ -491,6 +491,12 @@ ROCFFT_EXPORT rocfft_status
  * is inclusive (contained within the brick) and the upper coordinate
  * is exclusive (first index past the end of the brick).
  *
+ * On every axis, the upper coordinate must be strictly greater than
+ * the lower coordinate.  Empty bricks (where the coordinates are
+ * equal on any axis) and bricks whose upper coordinate is below the
+ * lower coordinate on any axis are rejected with
+ * rocfft_status_invalid_arg_value.
+ *
  * One must also provide a stride for the brick data which specifies
  * how the brick's data is arranged in memory.
  *

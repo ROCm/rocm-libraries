@@ -437,6 +437,13 @@ try
     if(!field_lower || !field_upper || !brick_stride)
         return rocfft_status_invalid_arg_value;
 
+    // reject empty bricks and reversed coordinate ranges
+    for(size_t i = 0; i < dim; ++i)
+    {
+        if(field_lower[i] >= field_upper[i])
+            return rocfft_status_invalid_arg_value;
+    }
+
     // Assume comm rank 0, as we don't have a communicator at
     // this point.  If this is actually an MPI transform, these
     // bricks will be recreated with correct rank when we gather all
