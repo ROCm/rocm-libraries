@@ -94,7 +94,7 @@ from the standard library plus the packages above.
 | `pr-merge-sync-patches-manual.yml` | `pr_detect_changed_subtrees.py`, `pr_merge_sync_patches.py`, `mirror_git.py` |
 | `pr-merge-sync-reconcile.yml` | `pr_merge_sync_reconcile.py`, `pr_merge_sync_push_range.py`, `mirror_git.py`, `mirror_state.py`, `verified_mirror.py` |
 | `component-ci.yml` | `component_ci.py` |
-| `hipdnn-superbuild-ci.yml` | `check_wheel_freshness.py` |
+| `component-ci-hipdnn-superbuild.yml` | `check_wheel_freshness.py` |
 | `labeler.yml` / `pr-org-label.yml` | `apply-labels.py`, `collect-labels.py`, `pr_category_label.py` |
 | `pr-import.yml` / `multiple_pr_import.yml` | `import_subrepo_prs.py` |
 
