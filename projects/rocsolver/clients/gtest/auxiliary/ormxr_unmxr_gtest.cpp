@@ -89,14 +89,17 @@ const vector<vector<int>> size_range = {
 const vector<vector<int>> large_size_range
     = {{100, 100, 100}, {150, 100, 80}, {300, 400, 300}, {1024, 1000, 950}, {1500, 1500, 1000}};
 
-// for identity matrix tests: {M, N, K} with side=L and K=M so Q spans all columns
-// {lda, ldc, side, trans} pairs kept in identity_ormqr_range tuples
+// Identity matrix tests: {{M, N, K}, {lda, ldc, side, trans}}
+// 70x80 size exercises blocked algorithm.
 const vector<ormqr_tuple> identity_ormqr_range = {
-    {{4, 4, 4}, {0, 0, 0, 0}},       // 4x4, side=L, trans=N
-    {{4, 4, 4}, {0, 0, 0, 2}},       // 4x4, side=L, trans=C
-    {{30, 20, 30}, {0, 0, 0, 0}},    // rectangular C, all reflectors
-    {{64, 64, 64}, {0, 0, 0, 0}},    // blocked ormqr
-    {{130, 100, 130}, {0, 0, 0, 0}}, // tall, exercises multi-block ormqr
+    {{4, 4, 4}, {0, 0, 0, 0}}, // 4x4, side=L, trans=N
+    {{4, 4, 4}, {0, 0, 0, 2}}, // 4x4, side=L, trans=C
+    {{4, 4, 4}, {0, 0, 1, 0}}, // 4x4, side=R, trans=N
+    {{4, 4, 4}, {0, 0, 1, 2}}, // 4x4, side=R, trans=C
+    {{80, 70, 65}, {0, 0, 0, 0}}, // tall C, side=L, trans=N, M >= K
+    {{80, 70, 65}, {0, 0, 0, 2}}, // tall C, side=L, trans=C, M >= K
+    {{70, 80, 65}, {0, 0, 1, 0}}, // wide C, side=R, trans=N, N >= K
+    {{70, 80, 65}, {0, 0, 1, 2}}, // wide C, side=R, trans=C, N >= K
 };
 
 Arguments ormqr_setup_arguments(ormqr_tuple tup)

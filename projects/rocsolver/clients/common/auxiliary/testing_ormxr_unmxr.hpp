@@ -164,9 +164,9 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
             rocblas_init<T>(hC, true);
 
             // scale to avoid singularities
-            for(int i = 0; i < nq; ++i)
+            for(int j = 0; j < k; ++j)
             {
-                for(int j = 0; j < k; ++j)
+                for(int i = 0; i < nq; ++i)
                 {
                     if(i == j)
                         hA[0][i + j * lda] += 400;
@@ -174,10 +174,19 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
                         hA[0][i + j * lda] -= 4;
                 }
             }
-
-            // compute QR factorization
-            cpu_geqrf(nq, k, hA[0], lda, hIpiv[0], hW.data(), size_W);
         }
+
+        // compute QR factorization
+        // Use rocSolver to factor, instead of LAPACK, so that geqrf uses the
+        // same alg_mode and sets tau correctly for unmqr.
+        CHECK_HIP_ERROR(dA.transfer_from(hA));
+        rocblas_int stA = 0, stP = 0, bc = 1;
+        CHECK_ROCBLAS_ERROR(rocsolver_geqr2_geqrf(false, true, handle, nq, k, dA.data(), lda, stA,
+                                                  dIpiv.data(), stP, bc));
+
+        // Copy data back to CPU.
+        CHECK_HIP_ERROR(hA.transfer_from(dA));
+        CHECK_HIP_ERROR(hIpiv.transfer_from(dIpiv));
     }
 
     if(GPU)
@@ -223,6 +232,7 @@ void ormxr_unmxr_getError(const rocblas_handle handle,
     CHECK_HIP_ERROR(hCr.transfer_from(dC));
 
     // CPU lapack
+    // Note LAPACK's unmqr can handle both tau=0 and tau=2.
     MQR ? cpu_ormqr_unmqr(side, trans, m, n, k, hA[0], lda, hIpiv[0], hC[0], ldc, hW.data(), size_W)
         : cpu_orm2r_unm2r(side, trans, m, n, k, hA[0], lda, hIpiv[0], hC[0], ldc, hW.data());
 
