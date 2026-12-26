@@ -122,3 +122,141 @@ S snorm(char norm_type, rocblas_int m, rocblas_int n, T* A, rocblas_int lda)
 {
     return cpu_lange(norm_type, m, n, A, lda, (S*)nullptr);
 }
+
+template <typename T>
+double norm_error_sy(char norm_type, char uplo, rocblas_int n, rocblas_int lda, T* gold, T* comp)
+{
+    using DoublePrecisionType
+        = std::conditional_t<rocblas_is_complex<T>, rocblas_double_complex, double>;
+
+    bool const use_lower = (uplo == 'L') || (uplo == 'l');
+    bool const use_upper = (uplo == 'U') || (uplo == 'u');
+    bool const use_full = (!use_lower) && (!use_upper);
+
+    std::vector<double> rwork(2 * n);
+
+    auto const nan_value = std::numeric_limits<double>::quiet_NaN();
+
+    DoublePrecisionType nan_T{};
+
+    if constexpr(rocblas_is_complex<T>)
+    {
+        nan_T = DoublePrecisionType{nan_value, nan_value};
+    }
+    else
+    {
+        nan_T = nan_value;
+    }
+    std::vector<DoublePrecisionType> temp(size_t(lda) * n, nan_T);
+
+    double gold_norm = 0;
+    {
+        for(rocblas_int j = 0; j < n; j++)
+        {
+            for(rocblas_int i = 0; i < n; i++)
+            {
+                bool const is_lower = (i >= j);
+                bool const is_upper = (i <= j);
+                bool const do_action = (is_lower && use_lower) || (is_upper && use_upper) || use_full;
+                if(do_action)
+                {
+                    auto const ij = i + j * int64_t(lda);
+                    temp[ij] = gold[ij];
+                }
+            }
+        }
+
+        gold_norm = cpu_lansy(norm_type, uplo, n, &(temp[0]), lda, rwork);
+    }
+
+    for(rocblas_int j = 0; j < n; j++)
+    {
+        for(rocblas_int i = 0; i < n; i++)
+        {
+            bool const is_lower = (i >= j);
+            bool const is_upper = (i <= j);
+            bool const do_action = (is_lower && use_lower) || (is_upper && use_upper) || use_full;
+            if(do_action)
+            {
+                auto const ij = i + j * int64_t(lda);
+                DoublePrecisionType const gold_ij = gold[ij];
+                DoublePrecisionType const comp_ij = comp[ij];
+                temp[ij] = gold_ij - comp_ij;
+            }
+        }
+    }
+    double error = cpu_lansy(norm_type, uplo, n, &(temp[0]), lda, rwork);
+    if(gold_norm > 0)
+        error /= gold_norm;
+
+    return error;
+}
+
+template <typename T>
+double norm_error_he(char norm_type, char uplo, rocblas_int n, rocblas_int lda, T* gold, T* comp)
+{
+    using DoublePrecisionType
+        = std::conditional_t<rocblas_is_complex<T>, rocblas_double_complex, double>;
+
+    bool const use_lower = (uplo == 'L') || (uplo == 'l');
+    bool const use_upper = (uplo == 'U') || (uplo == 'u');
+    bool const use_full = (!use_lower) && (!use_upper);
+
+    std::vector<double> rwork(2 * n);
+
+    auto const nan_value = std::numeric_limits<double>::quiet_NaN();
+
+    DoublePrecisionType nan_T{};
+
+    if constexpr(rocblas_is_complex<T>)
+    {
+        nan_T = DoublePrecisionType{nan_value, nan_value};
+    }
+    else
+    {
+        nan_T = nan_value;
+    }
+    std::vector<DoublePrecisionType> temp(size_t(lda) * n, nan_T);
+
+    double gold_norm = 0;
+    {
+        for(rocblas_int j = 0; j < n; j++)
+        {
+            for(rocblas_int i = 0; i < n; i++)
+            {
+                bool const is_lower = (i >= j);
+                bool const is_upper = (i <= j);
+                bool const do_action = (is_lower && use_lower) || (is_upper && use_upper) || use_full;
+                if(do_action)
+                {
+                    auto const ij = i + j * int64_t(lda);
+                    temp[ij] = gold[ij];
+                }
+            }
+        }
+
+        gold_norm = cpu_lanhe(norm_type, uplo, n, &(temp[0]), lda, rwork);
+    }
+
+    for(rocblas_int j = 0; j < n; j++)
+    {
+        for(rocblas_int i = 0; i < n; i++)
+        {
+            bool const is_lower = (i >= j);
+            bool const is_upper = (i <= j);
+            bool const do_action = (is_lower && use_lower) || (is_upper && use_upper) || use_full;
+            if(do_action)
+            {
+                auto const ij = i + j * int64_t(lda);
+                DoublePrecisionType const gold_ij = gold[ij];
+                DoublePrecisionType const comp_ij = comp[ij];
+                temp[ij] = gold_ij - comp_ij;
+            }
+        }
+    }
+    double error = cpu_lanhe(norm_type, uplo, n, &(temp[0]), lda, rwork);
+    if(gold_norm > 0)
+        error /= gold_norm;
+
+    return error;
+}
