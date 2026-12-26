@@ -426,3 +426,20 @@ macro(_mark_targets_as_system _dirs)
         endforeach()
     endforeach()
 endmacro()
+
+# ONNX Runtime for the UHD `onnx` adapter (HIPDNN_ENABLE_UHD_ONNX). Not one of the managed
+# dependencies above: it is never fetched or built here, only found where it is installed.
+if(HIPDNN_ENABLE_UHD_ONNX)
+    set(_hipdnn_saved_module_path "${CMAKE_MODULE_PATH}")
+    list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+    find_package(onnxruntime MODULE)
+    set(CMAKE_MODULE_PATH "${_hipdnn_saved_module_path}")
+    unset(_hipdnn_saved_module_path)
+    if(NOT TARGET onnxruntime::onnxruntime)
+        message(FATAL_ERROR
+            "HIPDNN_ENABLE_UHD_ONNX=ON needs an installed ONNX Runtime, which hipDNN never "
+            "fetches (ALLOW_FETCH_DEPS does not apply); put its install prefix on "
+            "CMAKE_PREFIX_PATH")
+    endif()
+    message(STATUS "hipDNN: UHD onnx adapter enabled")
+endif()

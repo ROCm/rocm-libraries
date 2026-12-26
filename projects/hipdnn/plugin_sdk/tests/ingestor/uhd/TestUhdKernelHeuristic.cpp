@@ -16,6 +16,7 @@
 #include <cmath>
 #include <optional>
 
+#include "../../TestResourcePaths.hpp"
 #include "../KernelIngestorTestFixtures.hpp"
 
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineConfigWrapper.hpp>
@@ -2590,6 +2591,88 @@ TEST(TestIngestorUhdKernelHeuristic, TheOutOfRangeReportCountsOnlyFullyScoredCan
     EXPECT_EQ(scored[1].kernelId, testId(0x02));
 }
 
+#ifdef HIPDNN_UHD_ENABLE_ONNX
+namespace
+{
+
+/// An `onnx` descriptor over a copy of the staged fixture @p fixture (none when empty), whose
+/// single tree scores tile_m 64 as 1 and tile_m 128 as 9 over SIGNATURE.
+HeuristicDescriptor onnxDescriptor(const std::filesystem::path& dir, const std::string& fixture)
+{
+    if(!fixture.empty())
+    {
+        std::filesystem::copy_file(hipdnn_plugin_sdk::test::onnxFixtureDir() / fixture,
+                                   dir / "model.onnx");
+    }
+    auto descriptor = modelDescriptor(dir, "model.onnx");
+    descriptor.adapter = UhdAdapter::ONNX;
+    return descriptor;
+}
+
+/// The kernel ranked first over catalogAgainstPriority() by @p descriptor's heuristic.
+DescriptorId firstRankedBy(const HeuristicDescriptor& descriptor)
+{
+    const auto heuristic = makeKernelHeuristic(descriptor, {}, KNOBS, FIELDS);
+    if(heuristic == nullptr)
+    {
+        ADD_FAILURE() << "no heuristic";
+        return {};
+    }
+    const testing::TestGraph graph;
+    const auto properties = gfx942();
+    const MatchContext context{graph, 0, properties};
+    const auto ranked = heuristic->rank(catalogAgainstPriority(2048), context);
+    if(ranked.size() != 2U)
+    {
+        ADD_FAILURE() << "ranked " << ranked.size() << " kernels";
+        return {};
+    }
+    return ranked.front()->kernelId;
+}
+
+} // namespace
+
+TEST(TestIngestorUhdKernelHeuristic, AnOnnxModelRanksKernels)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_onnx_good"));
+    // The large tile is last by priority and first by the model's score.
+    EXPECT_EQ(firstRankedBy(onnxDescriptor(dir.path(), "good.onnx")), testId(0x02));
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AMissingOnnxModelKeepsDeclaredOrder)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_onnx_missing"));
+    EXPECT_EQ(firstRankedBy(onnxDescriptor(dir.path(), "")), testId(0x01));
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AnOnnxModelForOtherFeaturesKeepsDeclaredOrder)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_onnx_hash"));
+    EXPECT_EQ(firstRankedBy(onnxDescriptor(dir.path(), "wrong_features_hash.onnx")), testId(0x01));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "features hash mismatch"))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AnOnnxModelWithOtherBytesKeepsDeclaredOrder)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_onnx_digest"));
+    auto descriptor = onnxDescriptor(dir.path(), "good.onnx");
+    descriptor.modelHash = std::string(64, '0');
+    EXPECT_EQ(firstRankedBy(descriptor), testId(0x01));
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AnOnnxModelOfAnotherWidthIsRefused)
+{
+    // RFC 0019 §6.3: a model whose input width differs from the signature cannot score it.
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_onnx_width"));
+    EXPECT_EQ(UhdKernelHeuristic::tryCreate(
+                  onnxDescriptor(dir.path(), "wrong_width.onnx"), "test", KNOBS, FIELDS),
+              nullptr);
+}
+#endif // HIPDNN_UHD_ENABLE_ONNX
+
 /// The adapter name a descriptor reaches the adapter factory as: makeUhdAdapter dispatches on this
 /// string, so an adapter mapped to another's name is built as that adapter.
 TEST(TestUhdKernelHeuristic, EveryAdapterReachesTheFactoryUnderItsOwnName)
@@ -2602,6 +2685,7 @@ TEST(TestUhdKernelHeuristic, EveryAdapterReachesTheFactoryUnderItsOwnName)
         {UhdAdapter::CUSTOM_LIBRARY, "custom_library"},
         {UhdAdapter::LINEAR_DATA, "linear_data"},
         {UhdAdapter::MLP_DATA, "mlp_data"},
+        {UhdAdapter::ONNX, "onnx"},
     };
     for(const auto& [adapter, name] : names)
     {
@@ -2623,6 +2707,7 @@ TEST(TestUhdKernelHeuristic, EveryAdapterHasItsOwnFixedSelectorCode)
         {UhdAdapter::CUSTOM_LIBRARY, 4},
         {UhdAdapter::LINEAR_DATA, 5},
         {UhdAdapter::MLP_DATA, 6},
+        {UhdAdapter::ONNX, 7},
     };
     std::set<int> distinct;
     for(const auto& [adapter, code] : codes)
