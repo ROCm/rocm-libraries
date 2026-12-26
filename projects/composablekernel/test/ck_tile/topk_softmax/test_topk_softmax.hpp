@@ -157,8 +157,11 @@ bool test_topk_softmax(ck_tile::ArgParser args)
 
     // tokens already considered batch size
     ck_tile::HostTensor<InputType> x_host({tokens, experts}, {stride_input, 1});
-    ck_tile::HostTensor<WeightType> value_host({tokens, topk}, {stride_output, 1});
-    ck_tile::HostTensor<IndexType> index_host({tokens, topk}, {stride_output, 1});
+    constexpr int guard_rows = 64;
+    ck_tile::HostTensor<WeightType> value_host({tokens + guard_rows, topk}, {stride_output, 1});
+    ck_tile::HostTensor<IndexType> index_host({tokens + guard_rows, topk}, {stride_output, 1});
+    std::fill(value_host.begin(), value_host.end(), WeightType{-1});
+    std::fill(index_host.begin(), index_host.end(), IndexType{-1});
 
     {
         // random require per-row unique
@@ -179,6 +182,8 @@ bool test_topk_softmax(ck_tile::ArgParser args)
     ck_tile::DeviceMem index_dev(index_host.get_element_space_size_in_bytes());
 
     x_dev.ToDevice(x_host.data());
+    value_dev.ToDevice(value_host.data());
+    index_dev.ToDevice(index_host.data());
 
     topk_softmax_trait trait{input_prec, weight_prec, experts, activation};
 
@@ -222,6 +227,19 @@ bool test_topk_softmax(ck_tile::ArgParser args)
     bool rtn = true;
     if(validate)
     {
+        for(int i_t = tokens; i_t < tokens + guard_rows; i_t++)
+        {
+            for(int i_k = 0; i_k < topk; i_k++)
+            {
+                if(value_host(i_t, i_k) != WeightType{-1} || index_host(i_t, i_k) != IndexType{-1})
+                {
+                    printf("[%d] written past the last row\n", i_t);
+                    rtn = false;
+                    break;
+                }
+            }
+        }
+
         ck_tile::HostTensor<WeightType> value_ref({tokens, topk}, {stride_output, 1});
         ck_tile::HostTensor<IndexType> index_ref({tokens, topk}, {stride_output, 1});
 
@@ -292,6 +310,7 @@ int run_gemm_combinations(std::string const& data_type)
         {"-t=1", "-e=1", "-k=1"},
         {"-t=99", "-e=2", "-k=1", "-st_i=11", "-st_o=5"},
         {"-t=333", "-e=99", "-k=13", "-st_i=191", "-st_o=17"},
+        {"-t=64", "-e=64", "-k=4", "-st_o=7"},
         {"-t=20", "-e=5", "-k=2", "-activation=sigmoid"},
         {"-t=220", "-e=9", "-k=3", "-activation=sigmoid"},
         {"-t=500", "-e=21", "-k=13", "-activation=sigmoid"}};
