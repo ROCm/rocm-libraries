@@ -280,7 +280,11 @@ endif()
 # (tests/library/tests, where their pytest.ini is), the form --deselect matches.
 set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
     "test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
-    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg"
+    # Host-only, and the only CPU gate on the gfx942 dense kernarg list: its
+    # fp8 arm fails if k_scale/v_scale go missing from the signature, which
+    # mis-binds every kernarg after them and otherwise shows up on GPU only.
+    "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_signature_matches_the_built_kernels_params")
 # The compile-backed test of test_attention_dense_gfx942_lds.py (the qk_lookahead code
 # object's LDS against the budget): it needs comgr and the HSACO tools, so it runs in
 # the builds entry below, which has the compiler environment, and the CPU entry
@@ -374,6 +378,11 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
     "test_attention_combo_sweep_fp8.py"
+    # The shared fp8 KV sync-dequant loader both dense kernels call: the
+    # host-side chunk deal and the emitted op mix of its loop. Host unit
+    # and IR structure (TESTING.md 5.0.3 levels 1 and 2), no GPU, so it
+    # joins this standard CPU lane rather than taking an entry of its own.
+    "test_attention_fp8_kv_load_helper.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
     "test_selector_parity.py"
@@ -513,6 +522,16 @@ if(TARGET rocke_gfx950_dense_parity_emit)
     ARGUMENTS -v -rs --timeout=30
     LABELS ckc python attention host standard
     ENVIRONMENT "ROCKE_GFX950_DENSE_EMITTER=${_dense_emit_path}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
+if(TARGET rocke_gfx942_dense_parity_emit)
+  rocke_cxx_test_installed_name(_dense_942_emit_name rocke_gfx942_dense_parity_emit)
+  set(_dense_942_emit_path "${ROCKE_CXX_TEST_CTEST_REL}${_dense_942_emit_name}${CMAKE_EXECUTABLE_SUFFIX}")
+  rocke_library_pytest_entry(rocke_library_gfx942_dense_builder_pytest WORKERS
+    TESTS test_attention_dense_gfx942_builder.py
+    ARGUMENTS -v -rs --timeout=30
+    LABELS ckc python attention host standard
+    ENVIRONMENT "ROCKE_GFX942_DENSE_EMITTER=${_dense_942_emit_path}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -747,8 +766,11 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # rocke_golden_static). Same staged-library PYTHONPATH as the conv lane. The on-GPU numeric tests are enrolled in the GPU lane below.
 set(_ROCKE_LIBRARY_DSA_TESTS
     "test_dsa_indexer_gfx942_spec.py"
+    "test_dsa_topk_spec.py"
+    "test_dsa_topk_golden.py"
     "dispatch/dsa/test_gfx942_wiring.py"
-    "dispatch/dsa/test_gfx950_wiring.py")
+    "dispatch/dsa/test_gfx950_wiring.py"
+    "dispatch/dsa/test_topk_wiring.py")
 rocke_library_pytest_entry(rocke_library_dsa_pytest
   TESTS ${_ROCKE_LIBRARY_DSA_TESTS}
   ARGUMENTS -v -rs --timeout=30
@@ -912,16 +934,16 @@ endif()
 # C++ paths:
 #
 #   test_attention_ir_cpp_parity.py and test_gdn_decode_ir_cpp_parity.py lower
-#   the attention, lightning-indexer, MLA prefill and GDN/KDA decode kernels
-#   with both engines and compare the LLVM IR byte for byte. Their C++ side is
-#   the shared engine (librocke, through rocke.core.native_engine), which a
-#   Linux provider build installs beside the rocke package, so they run in CI.
+#   attention, lightning-indexer, MLA prefill and GDN/KDA kernels through the
+#   shared engine (librocke) and compare LLVM bytes. The additional gfx942 dense
+#   builder check needs the optional rocke_library_engine pybind module too;
+#   it is not a librocke-only CI check.
 #
 #   test_selector_cpp_parity.py checks the gfx950 tiled-2D selector through
-#   rocke_engine. test_attention_dense_gfx950_binding.py checks the dense
-#   builder and its input refusals through rocke_library_engine. So do the
-#   unified-attention selector, routing, spec and 4-warp GQA twins, the
-#   binding's spec fields, and the backward kernels' IR
+#   rocke_engine. Both gfx950 and gfx942 dense binding tests exercise native
+#   builders and refusals through rocke_library_engine. The unified selector,
+#   routing, spec and 4-warp GQA twins, binding spec fields and backward IR
+#   checks similarly need their optional engine modules
 #   (test_attention_*_cpp_parity.py, test_attention_binding_spec_fields.py)
 #   through rocke_engine. Only a build with ROCKE_BUILD_PYBIND=ON provides these
 #   modules; otherwise the cases skip.
@@ -938,6 +960,7 @@ endif()
 set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_selector_cpp_parity.py"
     "test_attention_dense_gfx950_binding.py"
+    "test_attention_dense_gfx942_binding.py"
     "test_attention_selector_cpp_parity.py"
     "test_attention_routing_cpp_parity.py"
     "test_attention_spec_cpp_parity.py"
@@ -1152,7 +1175,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fmha_paged_guard.py"
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
-    "test_dsa_indexer_numeric.py")
+    "test_dsa_indexer_numeric.py"
+    "test_dsa_topk_numeric.py")
 # The exhaustive items of these files (the conv dgrad sweep's full sample and
 # the direct dgrad cases its standard sample leaves out) run in
 # rocke_library_conv_dgrad_sweep_gpu_pytest below instead.

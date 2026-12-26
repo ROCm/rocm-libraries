@@ -182,12 +182,19 @@ inline auto scan_impl(void*               temporary_storage,
                                 std::cout << "items_per_block " << items_per_block << '\n';
                             }
 
-                            init_lookback_scan_state_kernel<<<dim3(grid_size),
-                                                              dim3(block_size),
-                                                              0,
-                                                              stream>>>(scan_state,
-                                                                        number_of_blocks,
-                                                                        block_id);
+                            auto init_scan_state_kernel = [=](auto) {
+                                init_lookback_scan_state_kernel_impl(scan_state,
+                                                                     number_of_blocks,
+                                                                     block_id,
+                                                                     0,
+                                                                     nullptr);
+                            };
+                            ROCPRIM_RETURN_ON_ERROR(launcher.template execute_launch_plan<Selector>(
+                                init_scan_state_kernel,
+                                dim3(grid_size),
+                                dim3(block_size),
+                                0,
+                                stream));
                             ROCPRIM_DETAIL_HIP_SYNC_AND_RETURN_ON_ERROR(
                                 "init_lookback_scan_state_kernel",
                                 number_of_blocks,

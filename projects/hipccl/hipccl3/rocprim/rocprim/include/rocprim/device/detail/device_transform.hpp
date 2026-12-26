@@ -105,6 +105,32 @@ struct nary_result_type<false, F, Arg>
     using type = std::decay_t<decltype(std::declval<F>()(std::declval<Arg&>()))>;
 };
 
+// Wrapper marking a function object as nullary, so the transform kernels call it without
+// loading any input. This is needed because the arity cannot be deduced from the function
+// object itself. For example, a function object with a variadic operator() is invocable
+// without arguments.
+template<class Function>
+struct nullary_op
+{
+    ROCPRIM_HOST_DEVICE inline explicit nullary_op(Function op) : op_(op) {}
+
+    ROCPRIM_HOST_DEVICE
+    inline typename ::rocprim::invoke_result<Function>::type operator()() const
+    {
+        return op_();
+    }
+
+private:
+    // Accept non-const Function::operator(), as we don't document restrictions on that.
+    mutable Function op_;
+};
+
+template<class F>
+inline constexpr bool is_nullary_op_v = false;
+
+template<class Function>
+inline constexpr bool is_nullary_op_v<nullary_op<Function>> = true;
+
 // Wrapper for unpacking tuple to be used with BinaryFunction.
 // See transform function which accepts two input iterators.
 template<class T1, class T2, class BinaryFunction>
@@ -139,7 +165,7 @@ auto transform_kernel_impl(InputIterator  input,
     typename std::enable_if<VectorLoadStore && std::is_same_v<Predicate, always_true_predicate>,
                             void>::type
 {
-    constexpr bool is_nullary_op = ::rocprim::is_invocable_v<UnaryFunction>;
+    constexpr bool is_nullary_op = is_nullary_op_v<UnaryFunction>;
     using _input_type            = typename std::iterator_traits<InputIterator>::value_type;
     using op_result_type =
         typename nary_result_type<is_nullary_op, UnaryFunction, _input_type>::type;
@@ -246,7 +272,7 @@ auto transform_kernel_impl(InputIterator  input,
     typename std::enable_if<!VectorLoadStore && std::is_same_v<Predicate, always_true_predicate>,
                             void>::type
 {
-    constexpr bool is_nullary_op = ::rocprim::is_invocable_v<UnaryFunction>;
+    constexpr bool is_nullary_op = is_nullary_op_v<UnaryFunction>;
     using _input_type            = typename std::iterator_traits<InputIterator>::value_type;
     using op_result_type =
         typename nary_result_type<is_nullary_op, UnaryFunction, _input_type>::type;
@@ -347,7 +373,7 @@ auto transform_kernel_impl(InputIterator  input,
     typename std::enable_if<!std::is_same_v<Predicate, always_true_predicate>, void>::type
 {
     // Predicated transform should not be invoked with a nullary operator
-    constexpr bool is_nullary_op = ::rocprim::is_invocable_v<UnaryFunction>;
+    constexpr bool is_nullary_op = is_nullary_op_v<UnaryFunction>;
     static_assert(!is_nullary_op);
 
     using _input_type = typename std::iterator_traits<InputIterator>::value_type;

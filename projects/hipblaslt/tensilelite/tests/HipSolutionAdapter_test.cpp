@@ -19,6 +19,8 @@
 
 #include <gtest/gtest.h>
 
+#include "DeviceTestUtils.hpp"
+
 #include <hip/hip_runtime.h>
 #include <hip/hiprtc.h>
 
@@ -225,22 +227,23 @@ extern "C" __global__ void test_other(int* out, int value)
     protected:
         static inline bool              s_ready = false;
         static inline std::string       s_skipReason;
+        static inline std::string       s_deviceError;
         static inline std::string       s_arch;
         static inline std::vector<char> s_fill;
         static inline std::vector<char> s_other;
 
         static void SetUpTestSuite()
         {
+            // SetUp applies the shared no-device rule (SKIP_IF_NO_DEVICE); with no device there
+            // is nothing to prepare here.
             int count = 0;
             if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
-            {
-                s_skipReason = "no GPU";
                 return;
-            }
             hipDeviceProp_t prop;
             if(hipGetDeviceProperties(&prop, 0) != hipSuccess)
             {
-                s_skipReason = "cannot query the GPU";
+                // A device that HIP lists but cannot describe is broken: fail, don't skip.
+                s_deviceError = "hipGetDeviceProperties failed for device 0";
                 return;
             }
             std::string full = prop.gcnArchName;
@@ -268,6 +271,9 @@ extern "C" __global__ void test_other(int* out, int value)
 
         void SetUp() override
         {
+            SKIP_IF_NO_DEVICE();
+            if(!s_deviceError.empty())
+                FAIL() << s_deviceError;
             if(!s_ready)
                 GTEST_SKIP() << s_skipReason;
             dir = makeTempDir("dev");

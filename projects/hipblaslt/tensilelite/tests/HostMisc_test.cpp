@@ -267,7 +267,7 @@ TEST(DataTypeHelpers, ConstantVariantToStringAndCompare)
               "(" + std::to_string(0.25) + ", " + std::to_string(4.0) + ")");
     EXPECT_EQ(ToString(ConstantVariant(int32_t(-7))), "-7");
 
-    // The alternatives used for alpha and beta today compare by value.
+    // Every scalar alternative compares by value.
     EXPECT_TRUE(CompareValue(ConstantVariant(2.0f), 2.0));
     EXPECT_FALSE(CompareValue(ConstantVariant(2.0f), 3.0));
     EXPECT_TRUE(CompareValue(ConstantVariant(2.5), 2.5));
@@ -281,8 +281,83 @@ TEST(DataTypeHelpers, ConstantVariantToStringAndCompare)
     EXPECT_FALSE(CompareValue(ConstantVariant(int32_t(9)), 8.0));
     EXPECT_TRUE(CompareValue(ConstantVariant(Float8_fnuz(1.0f)), 1.0));
     EXPECT_TRUE(CompareValue(ConstantVariant(BFloat8_fnuz(2.0f)), 2.0));
-    // A packed alternative holds several values: there is no single value to compare.
+
+    // Alternatives whose variant index differs from their rocisa::DataType value (these used
+    // to dereference a null pointer or throw).
+    EXPECT_TRUE(CompareValue(ConstantVariant(int64_t(-7)), -7.0));
+    EXPECT_FALSE(CompareValue(ConstantVariant(int64_t(-7)), 7.0));
+    EXPECT_TRUE(CompareValue(ConstantVariant(BFloat16(1.5f)), 1.5));
+    EXPECT_FALSE(CompareValue(ConstantVariant(BFloat16(1.5f)), 0.0));
+    EXPECT_TRUE(CompareValue(ConstantVariant(Float8(0.5f)), 0.5));
+    EXPECT_FALSE(CompareValue(ConstantVariant(Float8(0.5f)), 0.0));
+    EXPECT_TRUE(CompareValue(ConstantVariant(BFloat8(-2.0f)), -2.0));
+    EXPECT_TRUE(CompareValue(ConstantVariant(int8_t(-3)), -3.0));
+    EXPECT_FALSE(CompareValue(ConstantVariant(int8_t(-3)), 0.0));
+    EXPECT_TRUE(CompareValue(ConstantVariant(E8(4.0f)), 4.0));
+    EXPECT_FALSE(CompareValue(ConstantVariant(E8(4.0f)), 0.0));
+
+    // Packed alternatives hold several values: there is no single value to compare.
     EXPECT_THROW(CompareValue(ConstantVariant(Int8x4(1, 1, 1, 1)), 1.0), std::runtime_error);
+#ifndef _WIN32
+    EXPECT_THROW(CompareValue(ConstantVariant(Float4x2()), 0.0), std::runtime_error);
+#endif
+}
+
+TEST(DataTypeHelpers, ConstVariantCastConvertsFromTheHeldType)
+{
+    // Alternatives whose variant index equals their rocisa::DataType value.
+    EXPECT_EQ(constVariantCast<double>(ConstantVariant(2.5f)), 2.5);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(0.25)), 0.25f);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(Half(0.5f))), 0.5f);
+    EXPECT_EQ(constVariantCast<double>(ConstantVariant(int32_t(-9))), -9.0);
+    EXPECT_EQ(static_cast<float>(constVariantCast<Half>(ConstantVariant(1.5f))), 1.5f);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(Float8_fnuz(1.0f))), 1.0f);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(BFloat8_fnuz(2.0f))), 2.0f);
+
+    // Alternatives whose index differs from their rocisa::DataType value (these used to
+    // dereference a null pointer or throw).
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(BFloat16(1.5f))), 1.5f);
+    EXPECT_EQ(constVariantCast<double>(ConstantVariant(BFloat16(-3.0f))), -3.0);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(int8_t(-3))), -3.0f);
+    EXPECT_EQ(constVariantCast<int32_t>(ConstantVariant(int8_t(7))), 7);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(Float8(0.5f))), 0.5f);
+    EXPECT_EQ(constVariantCast<float>(ConstantVariant(BFloat8(-2.0f))), -2.0f);
+    EXPECT_EQ(static_cast<float>(constVariantCast<BFloat16>(ConstantVariant(4.0f))), 4.0f);
+
+    // Types with no scalar conversion are refused, not misread.
+    EXPECT_THROW(constVariantCast<float>(ConstantVariant(int64_t(1))), std::runtime_error);
+    EXPECT_THROW(constVariantCast<float>(ConstantVariant(std::complex<float>(1.0f, 0.0f))),
+                 std::runtime_error);
+    EXPECT_THROW(constVariantCast<float>(ConstantVariant(Int8x4(1, 1, 1, 1))),
+                 std::runtime_error);
+    EXPECT_THROW(constVariantCast<float>(ConstantVariant(E8(4.0f))), std::runtime_error);
+
+    // Complex targets take real and complex values.
+    EXPECT_EQ(constVariantCast<std::complex<float>>(ConstantVariant(2.0)),
+              std::complex<float>(2.0f, 0.0f));
+    EXPECT_EQ(constVariantCast<std::complex<double>>(
+                  ConstantVariant(std::complex<float>(1.0f, -2.0f))),
+              std::complex<double>(1.0, -2.0));
+    EXPECT_THROW(constVariantCast<std::complex<float>>(ConstantVariant(Half(1.0f))),
+                 std::runtime_error);
+
+    // Packed targets convert only from themselves.
+    auto i8x4 = constVariantCast<Int8x4>(ConstantVariant(Int8x4(1, 2, 3, 4)));
+    EXPECT_EQ(i8x4, Int8x4(1, 2, 3, 4));
+    EXPECT_THROW(constVariantCast<Int8x4>(ConstantVariant(1.0f)), std::runtime_error);
+#ifndef _WIN32
+    auto f4 = constVariantCast<Float4x2>(ConstantVariant(Float4x2(1.0f, 2.0f)));
+    EXPECT_EQ(f4.getElement(0), 1.0f);
+    EXPECT_EQ(f4.getElement(1), 2.0f);
+    auto f6 = constVariantCast<Float6x32>(ConstantVariant(Float6x32(1.5f)));
+    EXPECT_EQ(f6.getElement(0), 1.5f);
+    EXPECT_EQ(f6.getElement(31), 1.5f);
+    auto bf6 = constVariantCast<BFloat6x32>(ConstantVariant(BFloat6x32(3.0f)));
+    EXPECT_EQ(bf6.getElement(5), 3.0f);
+    EXPECT_THROW(constVariantCast<Float4x2>(ConstantVariant(1.0f)), std::runtime_error);
+    EXPECT_THROW(constVariantCast<Float6x32>(ConstantVariant(BFloat6x32(1.0f))),
+                 std::runtime_error);
+#endif
 }
 
 TEST(DataTypeHelpers, CustomArgTypeStreams)
