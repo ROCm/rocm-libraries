@@ -48,6 +48,7 @@ from .axes import (
 from .common import (
     ATTENTION_ABI_VERSION,
     DEFAULT_OFF_REDUCE_OPTIONS,
+    OPT_IN_SWITCH_FIELDS,
     AttentionRequest,
     AttentionTuningSpec,
     attention_problem,
@@ -161,6 +162,7 @@ def _variant_axes(variant: AttentionGeometryVariant):
 
 
 _LSE_OUTPUT_FIELDS = frozenset({"emit_lse", "lse_layout"})
+_KEY_NEUTRAL_FIELDS = _LSE_OUTPUT_FIELDS | OPT_IN_SWITCH_FIELDS
 
 
 @lru_cache(maxsize=None)
@@ -373,7 +375,7 @@ class UnifiedSpace(WavesPerEuSpace):
             "kernel": {
                 name: value
                 for name, value in _declared_defaults(type(kernel.kernel_spec))
-                if name not in recorded and name not in _LSE_OUTPUT_FIELDS
+                if name not in recorded and name not in _KEY_NEUTRAL_FIELDS
             },
             "reduce": (
                 None
@@ -381,7 +383,7 @@ class UnifiedSpace(WavesPerEuSpace):
                 else {
                     name: value
                     for name, value in _declared_defaults(type(reduce))
-                    if name not in _LSE_OUTPUT_FIELDS
+                    if name not in _KEY_NEUTRAL_FIELDS
                     and not (name in DEFAULT_OFF_REDUCE_OPTIONS and value is False)
                 }
             ),

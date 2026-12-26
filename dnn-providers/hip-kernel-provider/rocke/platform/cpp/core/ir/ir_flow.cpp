@@ -2895,6 +2895,84 @@ rocke_if_else_t rocke_b_scf_if_else_results(rocke_ir_builder_t* b,
     return out;
 }
 
+rocke_index_switch_t rocke_b_scf_index_switch(rocke_ir_builder_t* b,
+                                              rocke_value_t* index,
+                                              int num_cases,
+                                              const rocke_type_t* const* result_types,
+                                              int num_results,
+                                              bool has_default)
+{
+    rocke_index_switch_t out;
+    rocke_attr_map_t attrs;
+    rocke_region_t** regions = NULL;
+    rocke_op_t* op;
+
+    memset(&out, 0, sizeof(out));
+    if(!rocke_i_live(b))
+        return out;
+    if(!index)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "scf_index_switch: NULL index");
+        return out;
+    }
+    if(num_results < 0 || (num_results > 0 && !result_types))
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "scf_index_switch: NULL result types");
+        return out;
+    }
+    /* A negative count gets no case regions; the attribute keeps the count as given,
+     * and the checker refuses it. */
+    const int num_case_regions = num_cases > 0 ? num_cases : 0;
+    const int num_regions = num_case_regions + (has_default ? 1 : 0);
+    if(num_regions > 0)
+    {
+        regions = (rocke_region_t**)rocke_arena_alloc(
+            &b->arena, sizeof(rocke_region_t*) * (size_t)num_regions);
+        if(!regions)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_OOM, "scf_index_switch: OOM regions");
+            return out;
+        }
+    }
+    for(int i = 0; i < num_case_regions; i++)
+    {
+        char label[32];
+        snprintf(label, sizeof label, "case%d", i);
+        regions[i] = rocke_i_new_region(b, label);
+        if(!regions[i])
+            return out;
+    }
+    if(has_default)
+    {
+        regions[num_case_regions] = rocke_i_new_region(b, "default");
+        if(!regions[num_case_regions])
+            return out;
+    }
+    attrs = rocke_i_attrs(b);
+    rocke_attr_set_int(b, &attrs, "num_cases", num_cases);
+    rocke_attr_set_bool(b, &attrs, "default", has_default);
+    /* Python names the results self._fresh("switch"); a switch without results
+     * names nothing. */
+    op = rocke_i_op(b,
+                    ROCKE_OP_SCF_INDEX_SWITCH,
+                    &index,
+                    1,
+                    result_types,
+                    num_results,
+                    &attrs,
+                    regions,
+                    num_regions,
+                    num_results > 0 ? "switch" : "v",
+                    NULL);
+    if(!op)
+        return out;
+    out.op = op;
+    out.cases = regions;
+    out.num_cases = num_case_regions;
+    out.default_region = has_default ? regions[num_case_regions] : NULL;
+    return out;
+}
+
 const char* const ROCKE_ORPHAN_YIELD_ERROR = "scf.yield must be directly in an scf.for body or in "
                                              "a branch of an scf.if_else with results";
 
@@ -2920,11 +2998,12 @@ const rocke_op_t* rocke_i_orphan_yield(const rocke_op_t* const* ops, int num_ops
 
 /* Python core/ir.py::_nested_orphan_yield: the first scf.yield in a region of
  * `op` that takes no yields, searched through every such region nested in it;
- * NULL when there is none or `op` (an scf.for or scf.if_else, whose own rule
- * covers its regions) takes its regions' yields. A NULL region holds no op. */
+ * NULL when there is none or `op` (an scf.for, scf.if_else or scf.index_switch, whose
+ * own rule covers its regions) takes its regions' yields. A NULL region holds no op. */
 static const rocke_op_t* nested_orphan_yield(const rocke_op_t* op)
 {
-    if(op->opcode == ROCKE_OP_SCF_FOR || op->opcode == ROCKE_OP_SCF_IF_ELSE)
+    if(op->opcode == ROCKE_OP_SCF_FOR || op->opcode == ROCKE_OP_SCF_IF_ELSE
+       || op->opcode == ROCKE_OP_SCF_INDEX_SWITCH)
         return NULL;
     for(int r = 0; r < op->num_regions; r++)
     {
@@ -3214,6 +3293,87 @@ rocke_status_t rocke_i_scf_for_error(const rocke_op_t* op, char* buf, size_t cap
     return ROCKE_OK;
 }
 
+/* Python core/ir.py::_index_switch_check: the refusal for a malformed scf.index_switch,
+ * written into `err`, or ROCKE_OK; on success *out_cases is its case count and
+ * *out_default says whether it has a default region. Its attributes are read as the
+ * Python checker does: num_cases an int of at least 1, default a bool when present. */
+rocke_status_t rocke_i_index_switch_check(
+    const rocke_op_t* op, int* out_cases, bool* out_default, char* err, size_t err_cap)
+{
+    int64_t cases = 0;
+    bool has_default = false;
+    const rocke_attr_value_t* default_attr = rocke_attr_get(&op->attrs, "default");
+    if(!rocke_attr_get_int(&op->attrs, "num_cases", &cases) || cases < 1
+       || (default_attr && default_attr->kind != ROCKE_ATTR_BOOL))
+    {
+        snprintf(
+            err,
+            err_cap,
+            "scf.index_switch needs num_cases (an integer of at least 1) and default (a bool)");
+        return ROCKE_ERR_VALUE;
+    }
+    if(default_attr)
+        has_default = default_attr->u.b;
+    if(op->num_operands != 1 || !rocke_type_eq(op->operands[0]->type, rocke_i32()))
+    {
+        snprintf(err, err_cap, "scf.index_switch takes one i32 index");
+        return ROCKE_ERR_VALUE;
+    }
+    if((int64_t)op->num_regions != cases + (has_default ? 1 : 0))
+    {
+        snprintf(err,
+                 err_cap,
+                 "scf.index_switch with %lld case(s) and default %s has %d region(s)",
+                 (long long)cases,
+                 has_default ? "True" : "False",
+                 op->num_regions);
+        return ROCKE_ERR_VALUE;
+    }
+    for(int r = 0; r < op->num_regions; r++)
+    {
+        const rocke_region_t* region = op->regions[r];
+        const rocke_op_t* last
+            = region && region->num_ops > 0 ? region->ops[region->num_ops - 1] : NULL;
+        const bool yields_here = last && last->opcode == ROCKE_OP_SCF_YIELD;
+        if(op->num_results == 0)
+        {
+            if(yields_here)
+            {
+                snprintf(err, err_cap, "scf.index_switch without results: a region yields a value");
+                return ROCKE_ERR_VALUE;
+            }
+            continue;
+        }
+        if(!yields_here || last->num_operands != op->num_results)
+        {
+            snprintf(err,
+                     err_cap,
+                     "scf.index_switch region %d must end in an scf.yield of %d value(s)",
+                     r,
+                     op->num_results);
+            return ROCKE_ERR_VALUE;
+        }
+        for(int k = 0; k < op->num_results; k++)
+        {
+            const rocke_type_t* value_type = last->operands[k]->type;
+            const rocke_type_t* result_type = op->results[k]->type;
+            if(!rocke_type_eq(value_type, result_type))
+            {
+                snprintf(err,
+                         err_cap,
+                         "scf.index_switch region %d yields %s for a %s result",
+                         r,
+                         value_type->name,
+                         result_type->name);
+                return ROCKE_ERR_VALUE;
+            }
+        }
+    }
+    *out_cases = (int)cases;
+    *out_default = has_default;
+    return ROCKE_OK;
+}
+
 rocke_status_t rocke_i_check_control_flow(const rocke_region_t* region, char* err, size_t err_cap)
 {
     if(!region)
@@ -3236,6 +3396,15 @@ rocke_status_t rocke_i_check_control_flow(const rocke_region_t* region, char* er
         {
             const rocke_op_t* yields[2];
             const rocke_status_t status = rocke_i_if_else_yields(op, yields, err, err_cap);
+            if(status != ROCKE_OK)
+                return status;
+        }
+        else if(op->opcode == ROCKE_OP_SCF_INDEX_SWITCH)
+        {
+            int cases;
+            bool has_default;
+            const rocke_status_t status
+                = rocke_i_index_switch_check(op, &cases, &has_default, err, err_cap);
             if(status != ROCKE_OK)
                 return status;
         }

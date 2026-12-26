@@ -2608,6 +2608,103 @@ static void _op_scf_if_else(rocke_lower_t* L, const rocke_op_t* op)
     }
 }
 
+/* Python _op_scf_index_switch: lower scf.index_switch to one LLVM switch on the i32
+ * index, an arm per region and one join block.
+ *
+ *     switch i32 %idx, label %sw.caseD [ i32 0, label %sw.case0.N ... ]
+ *   sw.case0.N:
+ *     [region 0]
+ *     br label %sw.end.M
+ *   ...
+ *   sw.end.M:
+ *     %switchK = phi float [ %a, %sw.case0.N ], [ %b, %sw.case1.N ]
+ *
+ * The arm blocks are numbered in region order and the join after them, as Python
+ * numbers them. Without a default region the last case is the default arm (the
+ * index is clamped to the table; rocke_i_index_switch_check). The switch line and
+ * each arm's br are written once the arms and the join exist: they land in the
+ * blocks Python writes them to, in the same order. */
+static void _op_scf_index_switch(rocke_lower_t* L, const rocke_op_t* op)
+{
+    if(!rocke_ll_live(L))
+        return;
+    int cases = 0;
+    bool has_default = false;
+    char err[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t status
+        = rocke_i_index_switch_check(op, &cases, &has_default, err, sizeof(err));
+    if(status != ROCKE_OK)
+        rocke_ll_fail(L, status, "%s", err);
+
+    typedef struct ll_switch_arm
+    {
+        rocke_ll_block_t* start;
+        rocke_ll_block_t* last;
+        const char* const* values;
+    } ll_switch_arm_t;
+
+    const int num_arms = op->num_regions;
+    rocke_ll_block_t* cur = rocke_ll_current(L);
+    const char* index = rocke_ll_operand(L, op->operands[0]);
+    ll_switch_arm_t* arms = (ll_switch_arm_t*)rocke_arena_alloc(
+        &L->arena, sizeof(ll_switch_arm_t) * (size_t)num_arms);
+    if(!arms)
+        rocke_ll_fail(L, ROCKE_ERR_OOM, "scf.index_switch: arena OOM");
+    for(int i = 0; i < num_arms; i++)
+    {
+        int num_values = 0;
+        arms[i].start = rocke_ll_new_block(L, rocke_arena_printf(&L->arena, "sw.case%d", i));
+        ll_lower_if_else_branch(L, op, op->regions[i], &arms[i].values, &num_values);
+        arms[i].last = rocke_ll_current(L);
+    }
+    rocke_ll_block_t* end_blk = rocke_ll_new_block(L, "sw.end");
+    for(int i = 0; i < num_arms; i++)
+    {
+        rocke_ll_block_t* last = arms[i].last;
+        if(last && !last->terminated)
+        {
+            rocke_ll_block_emitf(L, last, "  br label %%%s", end_blk->label);
+            last->terminated = true;
+        }
+    }
+    /* One phi per result, with an incoming pair from every arm (Python zips the
+     * arms' yields). */
+    for(int k = 0; k < op->num_results; k++)
+    {
+        const char* incoming = "";
+        for(int i = 0; i < num_arms; i++)
+        {
+            incoming = rocke_arena_printf(&L->arena,
+                                          "%s%s[ %s, %%%s ]",
+                                          incoming,
+                                          i ? ", " : "",
+                                          arms[i].values[k],
+                                          arms[i].last->label);
+        }
+        rocke_ll_block_emitf(L,
+                             end_blk,
+                             "  %s = phi %s %s",
+                             op->results[k]->name,
+                             rocke_ll_llvm_type(L, op->results[k]->type),
+                             incoming);
+    }
+    /* The default arm is the default region when there is one, else the last case. */
+    rocke_ll_block_t* default_blk = has_default ? arms[cases].start : arms[cases - 1].start;
+    const int table_len = has_default ? cases : cases - 1;
+    const char* table = "";
+    for(int i = 0; i < table_len; i++)
+    {
+        table = rocke_arena_printf(
+            &L->arena, "%s%si32 %d, label %%%s", table, i ? " " : "", i, arms[i].start->label);
+    }
+    if(cur)
+    {
+        rocke_ll_block_emitf(
+            L, cur, "  switch i32 %s, label %%%s [ %s ]", index, default_blk->label, table);
+        cur->terminated = true;
+    }
+}
+
 /* Python _op_scf_yield: record yielded operand strings into the top frame,
  * which an scf.for or an scf.if_else with results pushed. */
 static void _op_scf_yield(rocke_lower_t* L, const rocke_op_t* op)
@@ -2729,6 +2826,7 @@ void rocke_ll_register_vector(void)
     rocke_ll_set_handler(ROCKE_OP_SCF_FOR, _op_scf_for);
     rocke_ll_set_handler(ROCKE_OP_SCF_IF, _op_scf_if);
     rocke_ll_set_handler(ROCKE_OP_SCF_IF_ELSE, _op_scf_if_else);
+    rocke_ll_set_handler(ROCKE_OP_SCF_INDEX_SWITCH, _op_scf_index_switch);
     rocke_ll_set_handler(ROCKE_OP_SCF_YIELD, _op_scf_yield);
     rocke_ll_set_handler(ROCKE_OP_CF_RETURN, _op_cf_return);
 }

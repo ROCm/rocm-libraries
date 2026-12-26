@@ -550,13 +550,21 @@ const char* rocke_i_scf_if_error(const rocke_op_t* op, char* buf, size_t cap);
 rocke_status_t rocke_i_scf_for_error(const rocke_op_t* op, char* buf, size_t cap);
 
 /* Apply the rule of every scf.for (rocke_i_scf_for_error), every scf.if
- * (rocke_i_scf_if_error) and every scf.if_else
- * (rocke_i_if_else_yields) in `region` and nested in it (Python
+ * (rocke_i_scf_if_error), every scf.if_else (rocke_i_if_else_yields) and every
+ * scf.index_switch (rocke_i_index_switch_check) in `region` and nested in it (Python
  * core/ir.py::_refuse_malformed_control_flow). Returns ROCKE_OK, or the status
  * of the Python engine's exception with its refusal written to `err`. The LLVM
  * lowering calls it on a loop body it does not lower (an unrolled loop of zero
  * trips). NULL-safe. */
 rocke_status_t rocke_i_check_control_flow(const rocke_region_t* region, char* err, size_t err_cap);
+
+/* Python core/ir.py::_index_switch_check: the refusal for a malformed
+ * scf.index_switch (its num_cases and default attributes, its one i32 index, its
+ * region count, and the scf.yield that ends each region when it has results),
+ * written into `err`, or ROCKE_OK. On success `*out_cases` is the case count and
+ * `*out_default` says whether a default region follows the cases. */
+rocke_status_t rocke_i_index_switch_check(
+    const rocke_op_t* op, int* out_cases, bool* out_default, char* err, size_t err_cap);
 
 /* Refuse a bitcast of a `source` value to `target` unless both are values of
  * the same bit width (Python core/ir.py::_check_bitcast_width). `verb` names
