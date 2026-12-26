@@ -53,7 +53,14 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Solve(const VectorType& rhs, VectorType* x);
 
-        /** \brief Set order, min and max eigenvalues; the series has degree p + 1 */
+        /** \brief Set order, min and max eigenvalues; the series has degree p + 1.
+          * \details Call Set() with a positive order before the first Build(). The bounds
+          * must be finite and distinct, and the segment between them must not contain zero.
+          * Real bounds must be nonzero and of the same sign.
+          * For square roots \f$u, v\f$ of the bounds taken on one continuous branch along
+          * the segment, the inverse coefficient \f$1/(uv)\f$ and the recurrence scale
+          * \f$-4/(u+v)^2\f$ must both be finite in ValueType.
+          */
         ROCALUTION_EXPORT
         void Set(int p, ValueType lambda_min, ValueType lambda_max);
         ROCALUTION_EXPORT

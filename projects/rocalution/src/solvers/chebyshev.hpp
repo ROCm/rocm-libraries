@@ -60,10 +60,11 @@ namespace rocalution
         * replaced by the upper bound / 30. This assumes that the operator is positive
         * definite. For a negative definite operator, an upper bound of 0 with a negative lower
         * bound is replaced by the lower bound / 30. Bounds with a nonzero imaginary part are
-        * used as they are. The program is terminated if a bound is not finite or if the
-        * segment between the bounds then still contains 0. The number of iterations grows
-        * with the ratio of the bounds, and the iteration can diverge if the spectrum extends
-        * beyond the bound that is farther from 0.
+        * used as they are. The program is terminated if a bound is not finite, if the
+        * segment between the bounds then still contains 0, or if the computed midpoint
+        * or its reciprocal is not finite. The number of iterations grows with the ratio
+        * of the bounds, and the iteration can diverge if the spectrum extends beyond the
+        * bound that is farther from 0.
         *
         * ReBuildNumeric() keeps the eigenvalues. When new values of the operator change
         * them, call Set() again; this needs no Build(). Clear() and a Build() of a built

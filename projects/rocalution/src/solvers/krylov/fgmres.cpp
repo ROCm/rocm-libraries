@@ -120,6 +120,10 @@ namespace rocalution
         }
 
         assert(this->build_ == false);
+        assert(this->op_ != NULL);
+        assert(this->op_->GetM() > 0);
+        assert(this->op_->GetM() == this->op_->GetN());
+        assert(this->size_basis_ > 0);
 
         if(this->res_norm_type_ != 2)
         {

@@ -34,16 +34,35 @@
 
 #include "../utils/log.hpp"
 #include "../utils/math_functions.hpp"
-#include "../utils/type_traits.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <math.h>
 #include <utility>
 
 namespace rocalution
 {
+    // Subtract first to preserve small differences, unless the full width could overflow.
+    template <typename T>
+    static T chebyshev_half_width(T a, T b)
+    {
+        const T half_max = std::numeric_limits<T>::max() / 2;
+        return std::abs(a) > half_max || std::abs(b) > half_max ? b / 2 - a / 2 : (b - a) / 2;
+    }
+
+    template <typename T>
+    static std::complex<T> chebyshev_half_width(std::complex<T> a, std::complex<T> b)
+    {
+        return {chebyshev_half_width(a.real(), b.real()), chebyshev_half_width(a.imag(), b.imag())};
+    }
+
+    template <typename T>
+    static T chebyshev_midpoint(T a, T b)
+    {
+        // (b - (-a)) / 2 uses the same component-wise overflow guard as the half-width.
+        return chebyshev_half_width(-a, b);
+    }
 
     template <class OperatorType, class VectorType, typename ValueType>
     Chebyshev<OperatorType, VectorType, ValueType>::Chebyshev()
@@ -67,8 +86,7 @@ namespace rocalution
     {
         log_debug(this, "Chebyshev::Set()", lambda_min, lambda_max);
 
-        if(!std::isfinite(std::real(lambda_min)) || !std::isfinite(std::imag(lambda_min))
-           || !std::isfinite(std::real(lambda_max)) || !std::isfinite(std::imag(lambda_max)))
+        if(!rocalution_is_finite(lambda_min) || !rocalution_is_finite(lambda_max))
         {
             LOG_INFO("Chebyshev::Set() the bounds " << lambda_min << " and " << lambda_max
                                                     << " are not finite");
@@ -80,7 +98,6 @@ namespace rocalution
         // between them contains 0, such as for the bounds of LocalMatrix::Gershgorin(), whose
         // lower bound is at most 0 and whose upper bound is at least 0. Only real bounds are
         // replaced; complex bounds can have real parts of both signs without containing 0.
-        bool contains_zero;
         if(std::imag(lambda_min) == 0 && std::imag(lambda_max) == 0)
         {
             if(std::real(lambda_min) > std::real(lambda_max))
@@ -110,36 +127,23 @@ namespace rocalution
 
                 lambda_max = upper;
             }
-
-            contains_zero = !(std::real(lambda_min) > 0 || std::real(lambda_max) < 0);
-        }
-        else
-        {
-            using RealType = numeric_traits_t<ValueType>;
-
-            // Scaling by a power of 2 is exact and keeps the product from underflowing or
-            // overflowing
-            auto scaled = [](ValueType z) {
-                int exponent;
-                std::frexp(std::max(std::abs(std::real(z)), std::abs(std::imag(z))), &exponent);
-                return std::complex<RealType>(std::ldexp(std::real(z), -exponent),
-                                              std::ldexp(std::imag(z), -exponent));
-            };
-
-            const std::complex<RealType> a       = scaled(lambda_min);
-            const std::complex<RealType> b       = scaled(lambda_max);
-            const std::complex<RealType> product = std::conj(a) * b;
-
-            // The sum catches bounds that are opposite up to a power of 2, whose product is not
-            // exact with FMA
-            contains_zero = a + b == static_cast<RealType>(0)
-                            || (std::imag(product) == 0 && std::real(product) <= 0);
         }
 
-        if(contains_zero)
+        if(rocalution_segment_contains_zero(lambda_min, lambda_max))
         {
             LOG_INFO("Chebyshev::Set() the segment between the bounds "
                      << lambda_min << " and " << lambda_max << " contains 0");
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
+
+        // Both solve paths start with alpha = 1 / d. Even a segment that misses
+        // zero can have a midpoint that rounds to zero or is too small to invert.
+        const ValueType d = chebyshev_midpoint(lambda_min, lambda_max);
+        if(d == static_cast<ValueType>(0) || !rocalution_is_finite(d)
+           || !rocalution_is_finite(static_cast<ValueType>(1) / d))
+        {
+            LOG_INFO("Chebyshev::Set() cannot invert the midpoint of the bounds "
+                     << lambda_min << " and " << lambda_max);
             FATAL_ERROR(__FILE__, __LINE__);
         }
 
@@ -328,8 +332,8 @@ namespace rocalution
 
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
-        ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
-        ValueType c = (this->lambda_max_ - this->lambda_min_) / two;
+        ValueType d = chebyshev_midpoint(this->lambda_min_, this->lambda_max_);
+        ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
         op->Apply(*x, r);
@@ -401,8 +405,8 @@ namespace rocalution
 
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
-        ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
-        ValueType c = (this->lambda_max_ - this->lambda_min_) / two;
+        ValueType d = chebyshev_midpoint(this->lambda_min_, this->lambda_max_);
+        ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
         op->Apply(*x, r);

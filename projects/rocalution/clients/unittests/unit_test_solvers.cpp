@@ -1163,6 +1163,20 @@ TYPED_TEST(solvers, cr_iterates_minimise_the_residual_over_the_krylov_space)
     }
 }
 
+TEST(solvers_DeathTest, fgmres_needs_a_nonempty_square_operator)
+{
+    FGMRES<double> solver;
+    EXPECT_ASSERT_DEATH(solver.Build(), "op_ != NULL");
+
+    Matrix<double> empty;
+    solver.SetOperator(empty);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM\\(\\) > 0");
+
+    auto rectangular = make_local_matrix(Backend::Host, from_dense<double>(1, 2, {1, 2}));
+    solver.SetOperator(*rectangular);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM\\(\\) == .*GetN\\(\\)");
+}
+
 // GMRES is left and FGMRES right preconditioned. With a fixed preconditioner both search
 // the same space, but GMRES minimises the preconditioned residual.
 TYPED_TEST(solvers, gmres_and_fgmres_iterates_minimise_the_residual_over_the_krylov_space)
@@ -1419,6 +1433,47 @@ TYPED_TEST(solvers, krylov_methods_converge_in_as_many_iterations_as_there_are_d
             }
         }
     }
+}
+
+TYPED_TEST(solvers, idr_sizes_the_default_shadow_space_for_each_operator)
+{
+    using T = typename TypeParam::value_type;
+    IDR<T> solver;
+    solver.SetRandomSeed(12345ULL);
+    for(int n : {1, 2, 3, 5})
+    {
+        SCOPED_TRACE(n);
+        const Csr<T> ref = spd<T>(n);
+        auto         A   = this->make(ref);
+        Vec<T>       b(n);
+        std::iota(b.begin(), b.end(), T(1));
+
+        solver.Init(0.0, solver_tol<T>(1e-10), 1e8, 100);
+        set_up(solver, method<IDR<T>>("IDR"), *A, nullptr);
+        const std::string name = "IDR(" + std::to_string(std::min(4, n)) + ")";
+        EXPECT_NE(logged([&] { solver.Print(); }).find(name), std::string::npos);
+        const Outcome<T> out = solve(solver, *A, b, Vec<T>(n, 0));
+        EXPECT_TRUE(out.status == 1 || out.status == 2) << "status " << out.status;
+        expect_near(out.x, dense_solve(dense(ref), b), loose_tol<T>(1e-9));
+        solver.Clear();
+    }
+}
+
+TEST(solvers_DeathTest, idr_rejects_an_explicit_shadow_space_larger_than_the_operator)
+{
+    auto        A = make_local_matrix(Backend::Host, spd<double>(3));
+    auto        B = make_local_matrix(Backend::Host, spd<double>(4));
+    IDR<double> solver;
+    solver.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(solver.SetShadowSpace(4), "GetM");
+
+    // Even a dimension equal to the default is fixed once explicitly requested.
+    solver.SetOperator(*B);
+    solver.SetShadowSpace(4);
+    solver.Build();
+    solver.Clear();
+    solver.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(solver.Build(), "GetM");
 }
 
 // On an operator with k distinct eigenvalues, BiCGStab(l) with l >= k and IDR(s) with
@@ -3303,6 +3358,45 @@ TYPED_TEST(solvers, chebyshev_rejects_bounds_that_are_not_finite_or_whose_segmen
     }
 }
 
+TEST(solvers_DeathTest, chebyshev_checks_the_midpoint_and_its_reciprocal)
+{
+    const double      m     = std::numeric_limits<double>::min();
+    const double      small = std::numeric_limits<double>::denorm_min();
+    Chebyshev<double> solver;
+    // Halving each bound first would round the midpoint down to m/4, whose inverse overflows.
+    solver.Set(small, m / 2 + small);
+    EXPECT_LOGGED_EXIT(solver.Set(small, 3 * small), "cannot invert the midpoint");
+}
+
+TEST(solvers_host, chebyshev_does_not_need_a_representable_sum_of_bounds)
+{
+    for_each_type<FloatingTypes>([](auto type) {
+        using T   = typename decltype(type)::type;
+        using R   = real_t<T>;
+        const R M = std::numeric_limits<R>::max();
+        T       b = M;
+        if constexpr(is_complex_v<T>)
+        {
+            b = T(0, M);
+        }
+
+        auto A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {b}));
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            Chebyshev<T>  solver;
+            solver.Set(b / R(2), b);
+            solver.Init(0.0, 0.0, 1e8, 1);
+            set_up(solver, method<Chebyshev<T>>("Chebyshev"), *A, precond ? &identity : nullptr);
+            const auto out = solve(solver, *A, Vec<T>{1}, Vec<T>{0});
+            EXPECT_EQ(out.iterations, 1);
+            // The first step is 1/(3b/4). Scale it back up so zero cannot pass the tolerance.
+            expect_near(out.x[0] * b, T(4) / R(3));
+        }
+    });
+}
+
 TYPED_TEST(solvers, chebyshev_iterates_follow_the_chebyshev_recurrence)
 {
     using T          = typename TypeParam::value_type;
@@ -3848,6 +3942,40 @@ namespace
 
 TYPED_TEST_SUITE(solvers_stencil, HostOnly<RealTypes>, TypedName);
 
+TYPED_TEST(solvers_stencil, default_idr_solves_a_one_point_laplace_stencil)
+{
+    using T       = typename TypeParam::value_type;
+    using Stencil = rocalution::LocalStencil<T>;
+    Stencil L(rocalution::Laplace2D);
+    L.SetGrid(1);
+    auto b = make_local_vector(L, Vec<T>{8});
+    auto x = make_local_vector(L, Vec<T>{1});
+
+    rocalution::IDR<Stencil, Vector<T>, T> solver;
+    solver.SetOperator(L);
+    solver.SetRandomSeed(12345ULL);
+    solver.Build();
+    solver.Solve(*b, x.get());
+    expect_near(values_of(*x), Vec<T>{2});
+
+    L.ApplyAdd(*b, T(-0.5), x.get());
+    expect_near(values_of(*x), Vec<T>{-14});
+
+    // Rebuild without Clear(): release the previous basis before resizing it.
+    for(int grid : {2, 1})
+    {
+        const int rows = grid * grid;
+        L.SetGrid(grid);
+        solver.Build();
+        const std::string name = "IDR(" + std::to_string(rows) + ")";
+        EXPECT_NE(logged([&] { solver.Print(); }).find(name), std::string::npos);
+        b = make_local_vector(L, Vec<T>(rows, grid == 2 ? 2 : 4));
+        x = make_local_vector(L, Vec<T>(rows, 0));
+        solver.Solve(*b, x.get());
+        expect_near(values_of(*x), Vec<T>(rows, 1));
+    }
+}
+
 TYPED_TEST(solvers_stencil, krylov_solvers_and_chebyshev_solve_the_laplace_stencil)
 {
     using T             = typename TypeParam::value_type;
@@ -4064,5 +4192,43 @@ TYPED_TEST(solvers_complex, chebyshev_rejects_complex_bounds_whose_segment_conta
     Chebyshev<T> solver;
     EXPECT_FATAL_ERROR(solver.Set(a, b), "chebyshev\\.cpp");
     EXPECT_FATAL_ERROR(solver.Set(T(0), c), "chebyshev\\.cpp");
+}
+
+TYPED_TEST(solvers_complex, chebyshev_rejects_an_unrepresentable_first_step)
+{
+    using T        = typename TypeParam::value_type;
+    using R        = real_t<T>;
+    const R      m = std::numeric_limits<R>::min();
+    const R      u = std::numeric_limits<R>::denorm_min();
+    Chebyshev<T> solver;
+    // Neither segment contains zero. The first midpoint rounds to zero;
+    // the second is nonzero but its reciprocal overflows.
+    EXPECT_LOGGED_EXIT(solver.Set(T(1, m), T(-1, -(m + u))), "cannot invert the midpoint");
+    EXPECT_LOGGED_EXIT(solver.Set(T(1, m), T(-1, -(m + 2 * u))), "cannot invert the midpoint");
+}
+
+TYPED_TEST(solvers_complex, chebyshev_does_not_need_a_representable_full_width)
+{
+    using T   = typename TypeParam::value_type;
+    using R   = real_t<T>;
+    const R M = std::numeric_limits<R>::max();
+    const R m = std::numeric_limits<R>::min();
+    const T a(-R(0.75) * M, m), b(R(0.375) * M, m);
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        Chebyshev<T>  solver;
+        solver.Set(a, b);
+        solver.Init(0.0, 0.0, 1e8, 2);
+        set_up(solver, method<Chebyshev<T>>("Chebyshev"), *A, precond ? &identity : nullptr);
+        const auto out = solve(solver, *A, Vec<T>{1, 1}, Vec<T>{0, 0});
+        EXPECT_EQ(out.iterations, 2);
+        // In units of M the midpoint is -3/16 and the half-width is 9/16.
+        // beta = 9/2, and the two step sizes times M are -16/3 and 32/21.
+        expect_near(out.x[0] * M, T(-64) / R(21));
+        expect_near(out.x[1] * M, T(128) / R(21));
+    }
 }
 #endif

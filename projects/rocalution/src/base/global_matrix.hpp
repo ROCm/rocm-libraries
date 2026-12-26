@@ -36,6 +36,8 @@ namespace rocalution
     class GlobalVector;
     template <typename ValueType>
     class LocalMatrix;
+    template <class OperatorType, class VectorType, typename ValueType>
+    class IDR;
 
     /** \ingroup op_vec_module
   * \class GlobalMatrix
@@ -466,6 +468,7 @@ namespace rocalution
         LocalMatrix<ValueType> matrix_ghost_;
 
         friend class GlobalVector<ValueType>;
+        friend class IDR<GlobalMatrix<ValueType>, GlobalVector<ValueType>, ValueType>;
         friend class LocalMatrix<ValueType>;
         friend class LocalVector<ValueType>;
     };

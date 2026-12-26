@@ -281,9 +281,9 @@ variables do not apply to them.
 `global_*` and `parallel_manager` suites (`SUPPORT_MPI`).
 
 **What requires an MPI launcher:** the `global_matrix/*` and `global_amg/*` parameterized cases call
-MPI and skip themselves unless `mpirun` started the process; `global_amg/*` and the `ghost_order`
-cases of `global_matrix/*` also skip unless they run on exactly 2 ranks. All ranks must run the same
-tests in the same order, so start them with a filter. CTest registers this run as
+MPI and skip themselves unless `mpirun` started the process. All `global_amg/*` cases and the
+`ghost_order` and `idr` cases of `global_matrix/*` require exactly 2 ranks. All ranks must run
+the same tests in the same order, so start them with a filter. CTest registers this run as
 `rocalution-test-mpi-np2`, with the `standard`, `comprehensive` and `full` labels:
 
 ```bash
@@ -386,6 +386,14 @@ and host (`--host`) and MPI (`--host --mpi=on --no-openmp`), which are CPU-only,
 whichever of those agents is free. The host build keeps OpenMP with `omp_get_max_threads()` threads,
 so its thread count depends on the agent it lands on, and a failure that depends on the thread count
 can look intermittent.
+
+The Jenkins precheckin host job also runs `ctest -R '^rocalution-bench-invalid-' --no-tests=error`
+in `build/release`. These build-tree tests check that `rocalution-bench` reports invalid Chebyshev
+bounds and MCGS relaxation parameters and exits with status 1 instead of aborting. They require
+both `BUILD_CLIENTS_TESTS` and `BUILD_CLIENTS_BENCHMARKS`.
+
+The Jenkins precheckin MPI job runs the `rocalution-test-mpi-np2` CTest entry in addition to
+the single-process binaries. This runs the distributed IDR regression with two ranks.
 
 > **Important nuance:** the Jenkins `runTestCommand` GTest filter is commented out, so those
 > lanes run the **full** `rocalution-test` suite (no emulation subset), after

@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -2036,6 +2038,255 @@ TYPED_TEST(preconditioners, approximate_inverses_move_to_the_other_backend)
     }
 }
 
+TEST(preconditioners_DeathTest, aichebyshev_needs_distinct_finite_bounds_on_one_side_of_zero)
+{
+    using T = double;
+    auto A  = make_local_matrix(Backend::Host, toeplitz<T>(3));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.SetOperator(*A);
+    EXPECT_ASSERT_DEATH(p.Build(), "p_ > 0");
+
+    p.Set(3, -4, -1);
+    EXPECT_ASSERT_DEATH(p.Set(3, 2, 2), "lambda_min != lambda_max");
+    EXPECT_ASSERT_DEATH(p.Set(3, -1, 2), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 2, -1), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 0, 2), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, 1, std::numeric_limits<T>::infinity()), "finite");
+    EXPECT_ASSERT_DEATH(p.Set(3, std::numeric_limits<T>::quiet_NaN(), 2), "finite");
+}
+
+TEST(preconditioners_DeathTest, aichebyshev_rejects_unrepresentable_coefficients)
+{
+    for_each_type<FloatingTypes>([](auto type) {
+        using T   = typename decltype(type)::type;
+        using R   = real_t<T>;
+        const R m = std::numeric_limits<R>::min();
+        const R u = std::numeric_limits<R>::denorm_min();
+
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        EXPECT_ASSERT_DEATH(p.Set(3, T(u), T(2 * u)), "finite");
+        // Only c overflows: sqrt(32)/m exceeds max, but the scale of D is below 4/m.
+        EXPECT_ASSERT_DEATH(p.Set(3, T(m / 32), T(m)), "finite");
+        EXPECT_ASSERT_DEATH(p.Set(3, T(-m), T(-m / 32)), "finite");
+        if constexpr(is_complex_v<T>)
+        {
+            // Only the scale of D overflows: |c| = 8/(sqrt(5)m), |scale| = 16/((1+sqrt(5))m).
+            const T a(m / 8, m / 4);
+            EXPECT_ASSERT_DEATH(p.Set(3, a, std::conj(a)), "finite");
+        }
+    });
+}
+
+TEST(preconditioners_host, aichebyshev_keeps_the_linear_term_for_adjacent_bounds)
+{
+    using T   = double;
+    const T b = std::nextafter(1.0, 2.0);
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {1, 1, 0, b}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(1, 1, b);
+    p.SetOperator(*A);
+    p.Build();
+    // sqrt(b) rounds to 1, but the off-diagonal of Z amplifies q by 2^53.
+    expect_near(apply(p, *A, {0, 1}), std::vector<T>{-1 / b, 1 / b}, 1e-14);
+}
+
+TEST(preconditioners_host, aichebyshev_does_not_double_the_inverse_before_weighting)
+{
+    auto check = [](auto m) {
+        using T   = decltype(m);
+        const T a = 9 * m / 32;
+        const T b = m / 2;
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        // c = 8/(3m) is finite but 2c is not. At b, Z = 1 and q = 1/7,
+        // so the degree-two result times m is (8/3)(1 - 2/7 + 2/49).
+        const auto x = apply(p, *A, {0, 1});
+        expect_near(m * x[1], T(296) / 147);
+    };
+    check(std::numeric_limits<float>::min());
+    check(std::numeric_limits<double>::min());
+}
+
+TEST(preconditioners_host, aichebyshev_preserves_the_second_superdiagonal)
+{
+    // Only the quadratic term contributes to (0,2) for an upper bidiagonal A.
+    auto entry = [](double a, double b, double off) {
+        const double mid = (a + b) / 2;
+        auto         A   = make_local_matrix(Backend::Host,
+                                   from_dense<double>(3, 3, {a, off, 0, 0, mid, off, 0, 0, b}));
+        rocalution::AIChebyshev<Matrix<double>, Vector<double>, double> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        return apply(p, *A, {0, 0, 1})[0];
+    };
+    // With Y = -qZ, the entry is 4c Y(0,1)^2. Here 4Y(0,1)^2 overflows,
+    // but c = 1/15 brings the result back into range.
+    expect_near(std::ldexp(entry(1, 225, 0x1p518), -1024), 1.0 / 15);
+    // Conversely Y(0,1)^2 = 2^-1076 underflows before c = 2^480/3 is applied.
+    expect_near(std::ldexp(entry(0x1p-480, 9 * 0x1p-480, 0x1p-1015), 594), 1.0 / 3);
+}
+
+TEST(preconditioners_host, aichebyshev_keeps_small_products_for_the_next_degree)
+{
+    using T   = float;
+    const T h = 0x1p-72f;
+    auto    A = make_local_matrix(
+        Backend::Host,
+        from_dense<T>(4, 4, {1, 0x1p100f, 0, 0, 0, 5, h, 0, 0, 0, 5, h, 0, 0, 0, 9}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(2, 1, 9);
+    p.SetOperator(*A);
+    p.Build();
+    // The quadratic term at (1,3) is 2^-149. The cubic term multiplies
+    // it by -2^98, so dropping that product changes the result by 128/3.
+    expect_near(apply(p, *A, {0, 0, 0, 0x1p57f})[0], -128.0f / 3);
+}
+
+TEST(preconditioners_host, aichebyshev_handles_extreme_real_bounds_in_either_order)
+{
+    using T   = float;
+    const T a = std::numeric_limits<T>::denorm_min();
+    const T b = 0x1p126f;
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {1}));
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, reverse ? b : a, reverse ? a : b);
+        p.SetOperator(*A);
+        p.Build();
+        // q and Z round to opposite signs of 1; the degree-two series is c (1 + 2 + 2).
+        expect_near(apply(p, *A, {1}), std::vector<T>{5 / std::sqrt(a * b)}, 1e-6);
+    }
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(preconditioners_DeathTest, aichebyshev_checks_the_segment_between_complex_bounds)
+{
+    using T = std::complex<double>;
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(3, T(-1, 1), T(2, 1));
+    // Scaling the first bound by its largest component would lose the imaginary part.
+    p.Set(3, T(0x1p900, 0x1p-200), T(-1, 0));
+    // Equal rounded double products, but the exact determinant is one.
+    const double n = 0x1p27;
+    p.Set(3, T(n, n + 1), T(-n - 1, -n - 2));
+    EXPECT_ASSERT_DEATH(p.Set(3, T(-1, 1), T(2, -2)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(1, 3), T(-1.5, -4.5)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(0, 2), T(0, -1)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(0), T(1, 1)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(1, 1), T(1, 1)), "lambda_min != lambda_max");
+
+    using F = std::complex<float>;
+    rocalution::AIChebyshev<Matrix<F>, Vector<F>, F> pf;
+    // The cross products differ by one, but round to the same float.
+    pf.Set(3, F(4096, 4097), F(-4097, -4098));
+    EXPECT_ASSERT_DEATH(pf.Set(3, F(4097, 4097), F(-12291, -12291)), "contains_zero");
+}
+
+TEST(preconditioners_complex, aichebyshev_uses_the_inverse_on_the_left_half_plane)
+{
+    using T = std::complex<double>;
+    // The segment crosses the branch cut of the principal square root.
+    auto A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(-2, 0)}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(12, T(-2, -1), T(-2, 1));
+    p.SetOperator(*A);
+    p.Build();
+    expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(-0.5)}, 1e-8);
+}
+
+TEST(preconditioners_complex, aichebyshev_normalizes_subnormal_widths)
+{
+    auto check = [](auto m) {
+        using R   = decltype(m);
+        using T   = std::complex<R>;
+        const R u = std::numeric_limits<R>::denorm_min();
+        const T a(1, m);
+        // For the first interval 2/(b-a) is finite but 1/half_width overflows.
+        // For the second, even the full width's reciprocal is unrepresentable.
+        for(T b : {T(1, R(1.5) * m + u), T(1, m + u)})
+        {
+            SCOPED_TRACE(b);
+            auto A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+            rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+            p.Set(1, a, b);
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, {1, 1}), std::vector<T>{T(1) / a, T(1) / b});
+        }
+
+        // For this triangular matrix Z(0,1) overflows and q rounds to zero,
+        // but qZ(0,1) is approximately 1/2 and the inverse entry is about -1.
+        const T b(1, m + u);
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 1, 0, b}));
+        for(int order : {1, 3})
+        {
+            rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+            p.Set(order, a, b);
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, {0, 1}), std::vector<T>{-T(1) / (a * b), T(1) / b});
+        }
+    };
+    check(std::numeric_limits<float>::min());
+    check(std::numeric_limits<double>::min());
+}
+
+TEST(preconditioners_complex, aichebyshev_does_not_need_the_ratio_of_bounds_to_be_representable)
+{
+    using T   = std::complex<double>;
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(0, 1)}));
+    const T a(0, 0x1p-600), b(0, 0x1p600);
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, reverse ? b : a, reverse ? a : b);
+        p.SetOperator(*A);
+        p.Build();
+        // In either order the degree-two series gives -i (1 + 2 + 2).
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(0, -5)}, 1e-12);
+    }
+}
+
+TEST(preconditioners_complex, aichebyshev_selects_the_branch_on_either_side_of_zero)
+{
+    using T        = std::complex<double>;
+    const double d = 0x1p-54;
+    for(double side : {-1.0, 1.0})
+    {
+        // The segment crosses the real axis at side * d / 3.
+        const T a(-d, 1), b((2 + side) * d, -2);
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {(a + b) / 2.0}));
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        // At the midpoint Z = 0, so the series is c (1 - 2 q^2) with c near ±1/sqrt(2).
+        const T expected(side * 23 / (9 * std::sqrt(2.0)), 8.0 / 9);
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{expected}, 1e-13);
+    }
+}
+#endif
+
+TYPED_TEST(preconditioners, aichebyshev_preserves_the_sign_of_a_negative_inverse)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense<T>(1, 1, {-2}));
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(3, reverse ? -1 : -4, reverse ? -4 : -1);
+        p.SetOperator(*A);
+        p.Build();
+        // |q| = 1/3, so the tail after degree 4 is at most (1/3)^5 / (1 - 1/3).
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(-0.5)}, 1.0 / 162);
+    }
+}
+
 // The series of degree p + 1 approximates 1 / x on [2, 6] to within
 // 2 / sqrt(12) q^(p + 2) / (1 - q) = 2.1e-5 for p = 6, with
 // q = (1 - sqrt(1/3)) / (1 + sqrt(1/3)), so |z - A^-1 r| <= 2.1e-5 |r|_2 < 1e-4
@@ -2414,6 +2665,31 @@ TYPED_TEST(preconditioners, multicolored_gs_without_decomposition_is_not_impleme
         },
         "preconditioner_multicolored_gs\\.cpp");
 }
+
+TEST(preconditioners_DeathTest, multicolored_relaxation_must_be_between_zero_and_two)
+{
+    using T = double;
+    rocalution::MultiColoredSGS<Matrix<T>, Vector<T>, T> sgs;
+    rocalution::MultiColoredGS<Matrix<T>, Vector<T>, T>  gs;
+    EXPECT_ASSERT_DEATH(gs.SetRelaxation(0), "omega");
+    EXPECT_ASSERT_DEATH(gs.SetRelaxation(2), "omega");
+    for(T omega : {-0.5, 0.0, 2.0, 2.5, std::numeric_limits<T>::quiet_NaN()})
+    {
+        SCOPED_TRACE(omega);
+        EXPECT_ASSERT_DEATH(sgs.SetRelaxation(omega), "omega");
+    }
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(preconditioners_DeathTest, multicolored_relaxation_checks_real_values_of_complex_type)
+{
+    using T = std::complex<double>;
+    rocalution::MultiColoredSGS<Matrix<T>, Vector<T>, T> sgs;
+    sgs.SetRelaxation(T(1, 0.5));
+    EXPECT_ASSERT_DEATH(sgs.SetRelaxation(T(2, 0)), "omega");
+    EXPECT_ASSERT_DEATH(sgs.SetRelaxation(T(1, std::numeric_limits<double>::infinity())), "finite");
+}
+#endif
 
 // Without decomposition, the build applies the relaxation to the matrix
 TYPED_TEST(preconditioners, multicolored_relaxation_without_decomposition_is_set_before_the_build)

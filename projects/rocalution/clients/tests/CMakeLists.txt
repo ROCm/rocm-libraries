@@ -287,6 +287,18 @@ else()
   add_test(rocalution-test rocalution-test)
 endif()
 
+if(TARGET rocalution-bench)
+  foreach(preconditioner IN ITEMS chebyshev MCGS)
+    add_test(NAME rocalution-bench-invalid-${preconditioner}
+             COMMAND "${CMAKE_COMMAND}" "-DBENCH=$<TARGET_FILE:rocalution-bench>"
+                     "-DPRECONDITIONER=${preconditioner}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_invalid.cmake")
+    set_tests_properties(rocalution-bench-invalid-${preconditioner} PROPERTIES
+      LABELS "standard;pr;comprehensive;nightly;full;weekly"
+    )
+  endforeach()
+endif()
+
 # Multi-rank tests skip themselves unless they are started on exactly 2 ranks
 if(SUPPORT_MPI AND MPIEXEC_EXECUTABLE)
   set(ROCALUTION_MPI_NP2_FILTER "--gtest_filter=global_amg/*:global_matrix/*")
