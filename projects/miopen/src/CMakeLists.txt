@@ -268,6 +268,7 @@ set( MIOpen_Source
     solver/conv/conv_bin_winoRxS.cpp
     solver/conv/conv_direct_depthwise_fwd_2d.cpp
     solver/conv/conv_direct_naive_conv.cpp
+    solver/conv/conv_hip_implicit_gemm_fma_bwd_data_3d.cpp
     solver/conv/conv_direct_naive_conv_bwd.cpp
     solver/conv/conv_direct_naive_conv_fwd.cpp
     solver/conv/conv_direct_naive_conv_wrw.cpp
@@ -628,6 +629,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/MIOpenBatchNormFwdInferPerAct.cpp
         kernels/MIOpenBatchNormBwdSpatial.cpp
         kernels/MIOpenBatchNormBwdPerAct.cpp
+        kernels/MIOpenConvDgrad3dFmaHip.cpp
         kernels/MIOpenConvDirUniHip.cpp
         kernels/MIOpenConvDirBatchNormActivHip.cpp
         kernels/MIOpenGLU.cpp
