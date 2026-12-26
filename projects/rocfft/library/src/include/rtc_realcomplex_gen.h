@@ -42,7 +42,8 @@ struct RealComplexSpecs
     CallbackType            cbtype;
     std::optional<LoadOps>  loadOps;
     std::optional<StoreOps> storeOps;
-    bool                    grid3D;
+    bool                    grid3D    = false;
+    bool                    splitGrid = false;
 };
 
 struct RealComplexEvenSpecs : public RealComplexSpecs

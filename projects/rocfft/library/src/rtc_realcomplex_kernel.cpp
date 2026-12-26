@@ -40,16 +40,13 @@ RTCKernel::RTCGenerator RTCKernelRealComplex::generate_from_node(const LeafNode&
     }
 
     // input_size is the innermost dimension
-    unsigned int input_size = node.length[0];
+    size_t input_size = node.length[0];
     // hermitian size is used for hermitian->complex copy
     if(node.scheme == CS_KERNEL_COPY_HERM_TO_CMPLX)
         input_size = node.outputLength[0] / 2 + 1;
 
     size_t elems = product(node.length.begin() + 1, node.length.end()) * input_size * node.batch;
-    generator.gridDim
-        = {static_cast<unsigned int>(DivRoundingUp<size_t>(elems, LAUNCH_BOUNDS_R2C_C2R_KERNEL)),
-           1,
-           1};
+    generator.gridDim  = flat_grid_dim(elems, LAUNCH_BOUNDS_R2C_C2R_KERNEL, node.deviceProp);
     generator.blockDim = {LAUNCH_BOUNDS_R2C_C2R_KERNEL, 1, 1};
 
     const KIntType itype = node.GetKIntType();
@@ -63,8 +60,9 @@ RTCKernel::RTCGenerator RTCKernelRealComplex::generate_from_node(const LeafNode&
                            node.outArrayType,
                            cbtype,
                            node.loadOps,
-                           node.storeOps};
-
+                           node.storeOps,
+                           false,
+                           generator.gridDim.y > 1};
     generator.generate_name = [=]() { return realcomplex_rtc_kernel_name(specs); };
 
     generator.generate_src
@@ -161,11 +159,7 @@ RTCKernel::RTCGenerator RTCKernelRealComplexEven::generate_from_node(const LeafN
 
     size_t elems = std::accumulate(
         node.length.begin() + 1, node.length.end(), half_N * node.batch, std::multiplies<size_t>());
-    generator.gridDim
-        = {static_cast<unsigned int>(DivRoundingUp<size_t>(elems, LAUNCH_BOUNDS_R2C_C2R_KERNEL)),
-           1,
-           1};
-
+    generator.gridDim  = flat_grid_dim(elems, LAUNCH_BOUNDS_R2C_C2R_KERNEL, node.deviceProp);
     generator.blockDim = {LAUNCH_BOUNDS_R2C_C2R_KERNEL, 1, 1};
 
     const KIntType itype = node.GetKIntType();
@@ -179,9 +173,10 @@ RTCKernel::RTCGenerator RTCKernelRealComplexEven::generate_from_node(const LeafN
                                 node.outArrayType,
                                 cbtype,
                                 node.loadOps,
-                                node.storeOps},
+                                node.storeOps,
+                                false,
+                                generator.gridDim.y > 1},
                                Ndiv4};
-
     generator.generate_name = [=]() { return realcomplex_even_rtc_kernel_name(specs); };
 
     generator.generate_src

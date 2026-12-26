@@ -38,7 +38,9 @@ Documentation for rocFFT is available at
   situation, though performance will still be better if the required work memory is allocated and set on the
   execution info.
 * Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
-  batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
+  batch 128, or 1D real 49152 with batch 688297) whose Stockham, real/complex copy or
+  pre/post-processing, or single-kernel Bluestein launch exceeded 2^32 work items in one grid
+  dimension.
 * Fixed `rocfft_plan_create` failures when the same SPIR-V module was given as both the load and the
   store JIT callback, for transforms that run the load and store callbacks in the same kernel.
 * Fixed `rocfft_plan_create` hanging for extremely large transform lengths that require the Bluestein algorithm.
@@ -47,12 +49,6 @@ Documentation for rocFFT is available at
   `rocfft_status_invalid_arg_value`.
 * Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
   and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
-
-### Known issues
-
-* Very large real-to-complex and complex-to-real transforms (for example, a 1D real transform of
-  length 49152 with batch 688297) can still fail in `rocfft_execute`, because some of their
-  internal kernels can exceed 2^32 work items in one grid dimension.
 
 ## rocFFT 1.0.42 for ROCm 10.3
 
