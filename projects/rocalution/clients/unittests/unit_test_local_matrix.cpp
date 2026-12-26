@@ -3870,6 +3870,46 @@ TYPED_TEST(local_matrix, read_file_mtx_reads_a_hand_written_file)
     EXPECT_EQ(A->GetNnz(), 4);
 }
 
+TEST(local_matrix_DeathTest, read_file_mtx_rejects_an_invalid_column_at_import)
+{
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real general\n"
+           "2 2 1\n"
+           "1 3 1\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    LocalMatrix<double> A;
+    EXPECT_LOGGED_EXIT(A.ReadFileMTX(file), "ReadFileMTX: invalid matrix data.*Fatal error");
+    std::remove(file.c_str());
+}
+
+TYPED_TEST(local_matrix, read_file_mtx_expands_a_symmetric_file)
+{
+    using T = typename TypeParam::value_type;
+
+    const std::string file = temp_file("mtx");
+    std::ofstream     out(file);
+    out << "%%MatrixMarket matrix coordinate real symmetric\n"
+           "3 3 5\n"
+           "1 1 2\n"
+           "2 1 -1\n"
+           "2 2 3\n"
+           "3 2 -1\n"
+           "3 3 4\n";
+    out.close();
+    ASSERT_TRUE(out);
+
+    auto A = empty_local_matrix<T>(this->backend());
+    A->ReadFileMTX(file);
+    std::remove(file.c_str());
+
+    const auto ref = from_dense<T>(3, 3, {2, -1, 0, -1, 3, -1, 0, -1, 4});
+    expect_matrix(*A, ref, csr_format, this->backend());
+    EXPECT_EQ(A->GetNnz(), 7);
+}
+
 // The AMG setup of a matrix in another format runs on a CSR copy, with a warning,
 // and gives the results of that copy
 TEST_P(local_matrix_formats, amg_setup_runs_on_a_csr_copy)

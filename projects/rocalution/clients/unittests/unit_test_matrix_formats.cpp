@@ -598,6 +598,136 @@ TEST(host_matrix_coo, write_and_read_matrix_market_files)
     });
 }
 
+namespace
+{
+    template <typename T>
+    bool read_matrix_market(BaseMatrix<T>& A, const char* data)
+    {
+        const std::string file = temp_file("mtx");
+        std::ofstream     out(file);
+        out << "%%MatrixMarket matrix coordinate " << data;
+        out.close();
+        EXPECT_TRUE(out);
+
+        const bool read = out && A.ReadFileMTX(file);
+        std::remove(file.c_str());
+        return read;
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_rejects_invalid_data_before_replacing_the_matrix)
+{
+    const Csr<double> ref = banded_with_gaps<double>(12);
+    for(const char* data : {"real general\n2 2 -1\n",
+                            "real general\n-3 -3 0\n",
+                            "real general\n-3 2 0\n",
+                            "real general\n2 -3 0\n",
+                            "real general\n0 3 1\n1 1 1\n",
+                            "real general\n2147483648 5 0\n",
+                            "real general\n2 2147483648 0\n",
+                            "real general\n4294967298 4294967299 1\n2 3 7\n",
+                            "real general\n2 3 9223372036854775808\n",
+                            "real general\n2 3 9223372036854775807\n",
+                            "real symmetric\n2 2 -4611686018427387905\n",
+                            "real general\n2+3 0\n",
+                            "real general\n2 3 0.5\n",
+                            "real general\n2 3\n1 1 0\n",
+                            "real general\n2 3 1\n1 1\n",
+                            "complex general\n2 3 1\n1 1 1\n",
+                            "real general\n2 3 2\n1 1 1\n0 2 1\n",
+                            "real general\n2 3 1\n3 1 1\n",
+                            "real general\n2 3 1\n1 4 1\n",
+                            "integer general\n2 3 1\n1 0 1\n",
+                            "integer general\n2 3 1\n-1 2 1\n",
+                            "complex general\n2 3 1\n1 4 1 0\n",
+                            "pattern general\n2 3 1\n1 -1\n",
+                            "pattern general\n2 3 1\n1 4294967297\n",
+                            "pattern general\n2 3 1\n1 1.5\n",
+                            "pattern general\n2 3 1\n1",
+                            "real symmetric\n2 3 1\n1 3 1\n",
+                            "real symmetric\n2 3 1\n1 1 1\n",
+                            "complex hermitian\n1 1 1\n1 1 1 2\n",
+                            "complex hermitian\n3 2 0\n",
+                            "complex hermitian\n3 2 1\n3 1 1 0\n"})
+    {
+        SCOPED_TRACE(data);
+        auto A = make_matrix(Backend::Host, Format{rocalution::COO, 1}, *ref.host_csr());
+        ASSERT_IN_LOOP(A != nullptr);
+        ASSERT_IN_LOOP(!read_matrix_market(*A, data));
+        expect_csr_eq(*host_csr_of(*A), ref, false);
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_preserves_empty_dimensions)
+{
+    rocalution::HostMatrixCOO<double> A(descriptor());
+    ASSERT_TRUE(read_matrix_market(A, "real general\n% empty rows\n\n +0\t03 0\r\n"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 3);
+    EXPECT_EQ(A.GetNnz(), 0);
+
+    ASSERT_TRUE(read_matrix_market(A, "real symmetric\n0 0 0"));
+    EXPECT_EQ(A.GetM(), 0);
+    EXPECT_EQ(A.GetN(), 0);
+    EXPECT_EQ(A.GetNnz(), 0);
+}
+
+TEST(host_matrix_coo, matrix_market_accepts_both_ends_of_rectangular_dimensions)
+{
+    for(const char* data : {"real general\n2 3 2\n1 1 1.0\n2 3 1.0\n",
+                            "integer general\n2 3 2\n1 1 1\n2 3 1\n",
+                            "complex general\n2 3 2\n1 1 1 0\n2 3 1 0\n",
+                            // Preserve +, leading zeros and whitespace accepted by fscanf("%d").
+                            "pattern general\n2 3 2\n  +1\t1\r\n02 3"})
+    {
+        SCOPED_TRACE(data);
+        rocalution::HostMatrixCOO<double> A(descriptor());
+        ASSERT_IN_LOOP(read_matrix_market(A, data));
+        Csr<double> ref(2, 3);
+        ref.add(0, 1);
+        ref.end_row();
+        ref.add(2, 1);
+        ref.end_row();
+        expect_csr_eq(*host_csr_of(A), ref, false);
+    }
+}
+
+#ifdef SUPPORT_COMPLEX
+TEST(host_matrix_coo, matrix_market_reads_real_and_integer_values_with_zero_imaginary_part)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T = typename decltype(type)::type;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "real general\n1 1 1\n1 1 2.5\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(2.5, 0)}}));
+
+        ASSERT_TRUE(read_matrix_market(A, "integer general\n1 1 1\n1 1 -4\n"));
+        EXPECT_EQ(coo_entries(A), (std::vector<Entry<T>>{{0, 0, T(-4, 0)}}));
+    });
+}
+
+TEST(host_matrix_coo, matrix_market_conjugates_only_hermitian_mirrors)
+{
+    for_each_type<ComplexTypes>([](auto type) {
+        using T       = typename decltype(type)::type;
+        using Entries = std::vector<Entry<T>>;
+
+        rocalution::HostMatrixCOO<T> A(descriptor());
+        ASSERT_TRUE(read_matrix_market(A, "complex hermitian\n2 2 2\n1 1 2 0\n2 1 3 4\n"));
+        const Entries hermitian = {{0, 0, T(2, 0)}, {1, 0, T(3, 4)}, {0, 1, T(3, -4)}};
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_FALSE(read_matrix_market(A, "complex hermitian\n1 1 1\n1 1 1 2\n"));
+        EXPECT_EQ(coo_entries(A), hermitian);
+
+        ASSERT_TRUE(read_matrix_market(A, "complex symmetric\n2 2 2\n1 1 2 1\n2 1 3 4\n"));
+        const Entries symmetric = {{0, 0, T(2, 1)}, {1, 0, T(3, 4)}, {0, 1, T(3, 4)}};
+        EXPECT_EQ(coo_entries(A), symmetric);
+    });
+}
+#endif
+
 TEST(host_matrix_coo, writing_a_matrix_market_file_into_a_missing_directory_fails)
 {
     const Csr<double> ref = banded_with_gaps<double>(12);
