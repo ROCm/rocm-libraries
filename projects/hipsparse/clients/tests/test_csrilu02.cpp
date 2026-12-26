@@ -36,3 +36,65 @@ TEST_ROUTINE(csrilu02,
              arg.solve_policy,
              arg.baseA);
 #endif
+
+#if(!defined(CUDART_VERSION))
+namespace
+{
+    template <typename T>
+    void verify_csrilu02_buffer_size_error_preserves_output()
+    {
+        hipsparseLocalHandle_t handle;
+        descr_struct           descr;
+        csrilu02_struct        info;
+        constexpr int          sentinel = 0x12345678;
+
+        // Failed query (null handle) must return an error without overwriting sentinel
+        int buffer_size = sentinel;
+        EXPECT_NE(hipsparseXcsrilu02_bufferSize(nullptr,
+                                                1,
+                                                1,
+                                                descr.descr,
+                                                (T*)nullptr,
+                                                (const int*)nullptr,
+                                                (const int*)nullptr,
+                                                info.info,
+                                                &buffer_size),
+                  HIPSPARSE_STATUS_SUCCESS);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Failed query (null descriptor) must return INVALID_VALUE without overwriting sentinel
+        buffer_size = sentinel;
+        EXPECT_EQ(hipsparseXcsrilu02_bufferSize(handle,
+                                                1,
+                                                1,
+                                                nullptr,
+                                                (T*)nullptr,
+                                                (const int*)nullptr,
+                                                (const int*)nullptr,
+                                                info.info,
+                                                &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Null output pointer must return INVALID_VALUE
+        EXPECT_EQ(hipsparseXcsrilu02_bufferSize(handle,
+                                                1,
+                                                1,
+                                                descr.descr,
+                                                (T*)nullptr,
+                                                (const int*)nullptr,
+                                                (const int*)nullptr,
+                                                info.info,
+                                                (int*)nullptr),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+    }
+} // namespace
+
+TEST(csrilu02_bufferSize, error_preserves_sentinel_and_checks_null_output)
+{
+    verify_csrilu02_buffer_size_error_preserves_output<float>();
+    verify_csrilu02_buffer_size_error_preserves_output<double>();
+    verify_csrilu02_buffer_size_error_preserves_output<hipComplex>();
+    verify_csrilu02_buffer_size_error_preserves_output<hipDoubleComplex>();
+}
+#endif
