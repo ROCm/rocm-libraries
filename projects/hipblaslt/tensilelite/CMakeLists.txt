@@ -129,6 +129,8 @@ endif()
 if(TENSILELITE_ENABLE_HOST)
     find_package(ZLIB REQUIRED)
 
+    # OrigamiOLC.cpp uses std::thread; on glibc < 2.34 that needs libpthread.
+    find_package(Threads REQUIRED)
     add_library(tensilelite-host)
     add_library(roc::tensilelite-host ALIAS tensilelite-host)
 
@@ -210,6 +212,7 @@ if(TENSILELITE_ENABLE_HOST)
         PRIVATE
             hip::device
             ZLIB::ZLIB
+            Threads::Threads
     )
 
     if(TENSILELITE_ENABLE_MXDATAGENERATOR)
