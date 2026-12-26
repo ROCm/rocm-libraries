@@ -106,6 +106,7 @@ target_link_libraries(hipblaslt-tuning-store
 if(HIPBLASLT_ENABLE_COVERAGE)
     target_compile_options(hipblaslt-tuning-store PRIVATE -g -O0 -fprofile-instr-generate -fcoverage-mapping)
     target_link_options(hipblaslt-tuning-store PUBLIC -fprofile-instr-generate)
+    target_link_libraries(hipblaslt-tuning-store PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 if(HIPBLASLT_ENABLE_ASAN OR HIPBLASLT_ENABLE_TSAN)
     hipblaslt_target_configure_sanitizers(hipblaslt-tuning-store PUBLIC)
