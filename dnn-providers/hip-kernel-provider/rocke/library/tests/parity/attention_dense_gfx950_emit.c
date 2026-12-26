@@ -174,31 +174,44 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
         ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
-        ROW(111, PAGED_VARLEN);
-        ROW(112, PAGED_VARLEN; b->block_size = 64; b->num_kv_blocks = 16);
-        ROW(113, PAGED_VARLEN; b->causal_bottom_right = true);
-        ROW(114, b->varlen = true; b->batch = 2; b->causal_bottom_right = true);
-        ROW(115, b->varlen = true; b->batch = 2; b->causal_bottom_right = true; s->emit_lse = true);
-        ROW(116, PAGED; b->sliding_window = 256; I64);
-        ROW(117, PAGED_VARLEN; I64);
-        ROW(118, PAGED);
-        ROW(119, PAGED; LENGTHS(500, 512); b->ragged = true);
-        ROW(120, PAGED; LENGTHS(500, 512); b->ragged = true; I64);
-        ROW(121, PAGED_VARLEN; b->head_size = 64);
-        ROW(122, PAGED_VARLEN; b->use_sinks = true);
-        ROW(123, PAGED_VARLEN; b->dtype = "fp16");
-        ROW(124, PAGED_VARLEN; b->sliding_window = 256);
-        ROW(125, PAGED_VARLEN; b->causal_bottom_right = true; s->scalar_mask_key = true);
-        ROW(126, PAGED; PERSIST(256));
-        ROW(127, PAGED; b->sliding_window = 256; PERSIST(256));
-        ROW(128, PAGED; I64; PERSIST(256));
-        ROW(129, PAGED; LENGTHS(500, 512); b->ragged = true; PERSIST(256));
-        ROW(130, PAGED; LENGTHS(500, 512); b->ragged = true; I64; PERSIST(256));
-        ROW(131, PAGED; b->block_size = 64; b->num_kv_blocks = 16; PERSIST(256));
-        ROW(132, PAGED; b->block_size = 64; b->num_kv_blocks = 16; WIDE);
-        ROW(133, PAGED; b->block_size = 64; b->num_kv_blocks = 16; I64; WIDE);
-        ROW(134, PAGED; b->head_size = 64; PERSIST(256));
-        ROW(135, PAGED; b->dtype = "fp16"; b->use_sinks = true; s->emit_lse = true; PERSIST(256));
+        /* fp8 K/V away from the D128 bf16 point rows 73/77/78 all sit on: D64
+         * changes the loader's chunk count and brings the K group pad in under
+         * fp8, fp16 changes the dtype the dequant packs into. */
+        ROW(111, b->head_size = 64; s->kv_storage_dtype = "fp8e4m3");
+        ROW(112, b->dtype = "fp16"; s->kv_storage_dtype = "fp8e4m3");
+        /* Rows 73/77/78/111/112 all take the default block_m=256, so every fp8
+         * row above deals its tile across 512 threads. The thread count sets
+         * the loader's per-thread chunk count, so the multi-chunk loop (and the
+         * packed-K column term under it) was built by no config in either
+         * engine. These are the 256-thread deal: D64 is 2 chunks per thread
+         * with the K group pad on, D128 is 4. */
+        ROW(113, b->head_size = 64; b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
+        ROW(114, b->block_m = 128; s->kv_storage_dtype = "fp8e4m3");
+        ROW(115, PAGED_VARLEN);
+        ROW(116, PAGED_VARLEN; b->block_size = 64; b->num_kv_blocks = 16);
+        ROW(117, PAGED_VARLEN; b->causal_bottom_right = true);
+        ROW(118, b->varlen = true; b->batch = 2; b->causal_bottom_right = true);
+        ROW(119, b->varlen = true; b->batch = 2; b->causal_bottom_right = true; s->emit_lse = true);
+        ROW(120, PAGED; b->sliding_window = 256; I64);
+        ROW(121, PAGED_VARLEN; I64);
+        ROW(122, PAGED);
+        ROW(123, PAGED; LENGTHS(500, 512); b->ragged = true);
+        ROW(124, PAGED; LENGTHS(500, 512); b->ragged = true; I64);
+        ROW(125, PAGED_VARLEN; b->head_size = 64);
+        ROW(126, PAGED_VARLEN; b->use_sinks = true);
+        ROW(127, PAGED_VARLEN; b->dtype = "fp16");
+        ROW(128, PAGED_VARLEN; b->sliding_window = 256);
+        ROW(129, PAGED_VARLEN; b->causal_bottom_right = true; s->scalar_mask_key = true);
+        ROW(130, PAGED; PERSIST(256));
+        ROW(131, PAGED; b->sliding_window = 256; PERSIST(256));
+        ROW(132, PAGED; I64; PERSIST(256));
+        ROW(133, PAGED; LENGTHS(500, 512); b->ragged = true; PERSIST(256));
+        ROW(134, PAGED; LENGTHS(500, 512); b->ragged = true; I64; PERSIST(256));
+        ROW(135, PAGED; b->block_size = 64; b->num_kv_blocks = 16; PERSIST(256));
+        ROW(136, PAGED; b->block_size = 64; b->num_kv_blocks = 16; WIDE);
+        ROW(137, PAGED; b->block_size = 64; b->num_kv_blocks = 16; I64; WIDE);
+        ROW(138, PAGED; b->head_size = 64; PERSIST(256));
+        ROW(139, PAGED; b->dtype = "fp16"; b->use_sinks = true; s->emit_lse = true; PERSIST(256));
     default:
         return -1;
     }

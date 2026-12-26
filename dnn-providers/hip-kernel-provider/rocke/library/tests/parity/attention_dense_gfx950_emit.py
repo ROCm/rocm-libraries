@@ -201,38 +201,53 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # fp8 K/V away from the D128 bf16 point configs 73/77/78 all sit on. D64
+    # changes the loader's chunk count AND brings the K group pad in under fp8
+    # (kpad8 in the symbol); fp16 changes the dtype the dequant packs into.
+    dict(head_size=64, kv_storage_dtype="fp8e4m3"),  # 111: fp8 at D64, K group pad
+    dict(dtype="fp16", kv_storage_dtype="fp8e4m3"),  # 112: fp8 dequantised to fp16
+    # Every fp8 row above takes the default block_m=256, so all of them deal the
+    # tile across 512 threads. The thread count is what sets the loader's
+    # per-thread chunk count, and at 512 the D64 tile is one chunk per thread,
+    # so the multi-chunk loop and its interaction with the packed-K column term
+    # were built by no config in either engine. These two are the 256-thread
+    # deal: D64 is 2 chunks per thread WITH the K group pad on, D128 is 4.
+    dict(
+        head_size=64, block_m=128, kv_storage_dtype="fp8e4m3"
+    ),  # 113: fp8 D64, 256 threads, multi-chunk packed K
+    dict(block_m=128, kv_storage_dtype="fp8e4m3"),  # 114: fp8 D128, 256 threads
     # ---- grid body: paged varlen, varlen bottom-right, i64 pages ----
-    dict(_PAGED_VARLEN),  # 111: top-left, KV-tail clamp
-    dict(_PAGED_VARLEN, block_size=64, num_kv_blocks=16),  # 112
-    dict(_PAGED_VARLEN, causal_bottom_right=True),  # 113: per-sequence diagonal
-    dict(varlen=True, batch=2, causal_bottom_right=True),  # 114: contiguous
-    dict(varlen=True, batch=2, causal_bottom_right=True, emit_lse=True),  # 115
-    dict(_PAGED, **_I64),  # 116: one resource per page
-    dict(_PAGED_VARLEN, **_I64),  # 117
-    dict(_PAGED, sliding_window=0),  # 118: runtime shape, plain causal
-    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True),  # 119: baked cache size
-    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_I64),  # 120
-    dict(_PAGED_VARLEN, head_size=64),  # 121
-    dict(_PAGED_VARLEN, use_sinks=True),  # 122
-    dict(_PAGED_VARLEN, dtype="fp16"),  # 123
-    dict(_PAGED_VARLEN, sliding_window=256),  # 124: start-tile clamp at kv_len 0
-    dict(_PAGED_VARLEN, causal_bottom_right=True, scalar_mask_key=True),  # 125
+    dict(_PAGED_VARLEN),  # 115: top-left, KV-tail clamp
+    dict(_PAGED_VARLEN, block_size=64, num_kv_blocks=16),  # 116
+    dict(_PAGED_VARLEN, causal_bottom_right=True),  # 117: per-sequence diagonal
+    dict(varlen=True, batch=2, causal_bottom_right=True),  # 118: contiguous
+    dict(varlen=True, batch=2, causal_bottom_right=True, emit_lse=True),  # 119
+    dict(_PAGED, **_I64),  # 120: one resource per page
+    dict(_PAGED_VARLEN, **_I64),  # 121
+    dict(_PAGED, sliding_window=0),  # 122: runtime shape, plain causal
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True),  # 123: baked cache size
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_I64),  # 124
+    dict(_PAGED_VARLEN, head_size=64),  # 125
+    dict(_PAGED_VARLEN, use_sinks=True),  # 126
+    dict(_PAGED_VARLEN, dtype="fp16"),  # 127
+    dict(_PAGED_VARLEN, sliding_window=256),  # 128: start-tile clamp at kv_len 0
+    dict(_PAGED_VARLEN, causal_bottom_right=True, scalar_mask_key=True),  # 129
     # ---- persistent body: paged K/V (single sequence; varlen is grid-only) ----
-    dict(_PAGED, sliding_window=0, **_PERSIST),  # 126: runtime shape, plain causal
-    dict(_PAGED, **_PERSIST),  # 127: window
-    dict(_PAGED, sliding_window=0, **_I64, **_PERSIST),  # 128: one resource per page
-    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_PERSIST),  # 129: baked
+    dict(_PAGED, sliding_window=0, **_PERSIST),  # 130: runtime shape, plain causal
+    dict(_PAGED, **_PERSIST),  # 131: window
+    dict(_PAGED, sliding_window=0, **_I64, **_PERSIST),  # 132: one resource per page
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_PERSIST),  # 133: baked
     dict(
         _PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_I64, **_PERSIST
-    ),  # 130
-    dict(_PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_PERSIST),  # 131
+    ),  # 134
+    dict(_PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_PERSIST),  # 135
     dict(
         _PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_WIDE
-    ),  # 132: wide DMA
+    ),  # 136: wide DMA
     dict(
         _PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_I64, **_WIDE
-    ),  # 133
-    dict(_PAGED, sliding_window=0, head_size=64, **_PERSIST),  # 134: D64 packed rows
+    ),  # 137
+    dict(_PAGED, sliding_window=0, head_size=64, **_PERSIST),  # 138: D64 packed rows
     dict(
         _PAGED,
         sliding_window=0,
@@ -240,7 +255,7 @@ _CONFIGS = (
         use_sinks=True,
         emit_lse=True,
         **_PERSIST,
-    ),  # 135
+    ),  # 139
 )
 
 

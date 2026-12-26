@@ -111,10 +111,27 @@ class TestQPosBaseGuard(unittest.TestCase):
 
     def test_rejects_wrapping_last_row(self):
         with self.assertRaises(ValueError):
-            self._validate(2**31 - 1, seqlen_q=8)  # +7 wraps past INT32_MAX
+            self._validate(2**31 - 1, seqlen_q=8)
 
     def test_accepts_max_safe_base(self):
-        self._validate(2**31 - 8, seqlen_q=8)  # +7 == INT32_MAX, still fits
+        # The bound is on the largest position the kernel forms, which is the
+        # tile's, not the last real row's: the MFMA body computes
+        # q_pos_base + q_tile_base + 15 and the grid ceils, so seqlen_q=8 still
+        # reaches +15. 2**31 - 16 puts that exactly on INT32_MAX.
+        self._validate(2**31 - 16, seqlen_q=8)
+
+    def test_rejects_a_base_the_tile_rounding_pushes_over(self):
+        """The 15 rows past the end that an unaligned seqlen_q still forms.
+
+        This is what the old bound missed. ``2**31 - 8`` leaves room for
+        ``q_pos_base + 7``, the last real row, and was admitted, but the kernel
+        forms ``q_pos_base + 15`` for the same launch and that overflows. The
+        add is ``add nsw``, so the result is poison rather than merely wrong.
+        """
+        with self.assertRaises(ValueError):
+            self._validate(2**31 - 8, seqlen_q=8)
+        # An aligned seqlen_q has no gap, so the same base is fine at 16.
+        self._validate(2**31 - 16, seqlen_q=16)
 
     def test_rejects_negative(self):
         with self.assertRaises(ValueError):

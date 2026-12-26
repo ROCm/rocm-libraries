@@ -139,6 +139,11 @@ _BODIES = {
     ("gfx942", "paged"): _PAGED,
     ("gfx942", "paged_varlen"): _PAGED_VARLEN,
     ("gfx942", "paged_persistent"): {**_PAGED, **_PERSIST_942},
+    # The fp8 sync-dequant loader reads K/V off the raw pointer at a flat
+    # packed element offset, k_base + row * (num_kv_heads * head_size) + d,
+    # which is not the stride_k_token launch argument it ignores. So this body
+    # keeps packed addressing like gfx950's.
+    ("gfx942", "fp8_kv"): {"kv_storage_dtype": "fp8e4m3", "head_size": 64},
 }
 
 _DEF = re.compile(r"^\s+(%[-\w.]+) = (.+)$")

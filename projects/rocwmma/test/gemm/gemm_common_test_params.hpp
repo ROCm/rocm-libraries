@@ -281,6 +281,12 @@ namespace rocwmma
         using TestBlockSizes16x16 = TestBlockSizes16x16HugeBlockK;
         using TestBlockSizes32x32 = TestBlockSizes32x32HugeBlockK;
 
+        // Aggregate combinations BlockK < 16.
+        // 32 x 32 fragments decompose into 16 x 16 mma blocks, which may require K padding.
+        using TestBlockSizes32x32LowBlockK = std::tuple<std::tuple<I<32>, I<32>, I<2>>,
+                                                        std::tuple<I<32>, I<32>, I<4>>,
+                                                        std::tuple<I<32>, I<32>, I<8>>>;
+
         ///
         /// Per-wave output block coverage
         ///

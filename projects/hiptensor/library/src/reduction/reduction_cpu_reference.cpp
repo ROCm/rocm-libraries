@@ -27,10 +27,115 @@
 #include <cstring>
 #include <vector>
 
-#include "../elementwise/elementwise_cpu_reference.hpp"
+#include <ck/utility/type_convert.hpp>
+
+#include "hiptensor_element_wise_operation.hpp"
 #include "reduction_cpu_reference.hpp"
 #include "reduction_cpu_reference_impl.hpp"
 #include "reduction_cpu_reference_instances.hpp"
+#include "reduction_epilogue.hpp"
+
+namespace
+{
+    // D = alpha * opA(A) + beta * opC(C) at every index of D, as the reduction epilogue kernel
+    // computes a reduction that keeps every mode of A. C is not read when beta is 0.
+    template <typename T, typename ComputeT>
+    void computeKeepAllModes(std::vector<std::size_t> const& lengths,
+                             std::vector<std::size_t> const& stridesD,
+                             T*                              D,
+                             std::vector<std::size_t> const& stridesA,
+                             T const*                        A,
+                             hiptensorOperator_t             opA,
+                             ComputeT                        alpha,
+                             std::vector<std::size_t> const& stridesC,
+                             T const*                        C,
+                             hiptensorOperator_t             opC,
+                             ComputeT                        beta)
+    {
+        using ck::tensor_operation::element_wise::HiptensorUnaryOp;
+
+        auto const count = hiptensor::elementsFromLengths(lengths);
+        for(std::size_t i = 0; i < count; i++)
+        {
+            std::size_t rest = i, offsetD = 0, offsetA = 0, offsetC = 0;
+            for(std::size_t d = 0; d < lengths.size(); d++)
+            {
+                auto const index = rest % lengths[d];
+                rest /= lengths[d];
+                offsetD += index * stridesD[d];
+                offsetA += index * stridesA[d];
+                offsetC += index * stridesC[d];
+            }
+
+            ComputeT valueA;
+            HiptensorUnaryOp{opA}(valueA, ck::type_convert<ComputeT>(A[offsetA]));
+            ComputeT result = alpha * valueA;
+            if(beta != ComputeT(0))
+            {
+                ComputeT valueC;
+                HiptensorUnaryOp{opC}(valueC, ck::type_convert<ComputeT>(C[offsetC]));
+                result += beta * valueC;
+            }
+            D[offsetD] = ck::type_convert<T>(result);
+        }
+    }
+
+    hiptensorStatus_t keepAllModesReference(double                            alpha,
+                                            const void*                       A,
+                                            const hiptensorTensorDescriptor_t descA,
+                                            const int32_t                     modeA[],
+                                            const hiptensorOperator_t         opA,
+                                            double                            beta,
+                                            const void*                       C,
+                                            const hiptensorTensorDescriptor_t descC,
+                                            const int32_t                     modeC[],
+                                            const hiptensorOperator_t         opC,
+                                            void*                             D,
+                                            const hiptensorTensorDescriptor_t descD,
+                                            const int32_t                     modeD[])
+    {
+        // As hiptensorReduce: A and C must carry every mode of D with D's extents.
+        std::vector<int32_t> const modesD(modeD, modeD + descD->mLengths.size());
+        std::vector<std::size_t>   stridesA;
+        std::vector<std::size_t>   stridesC;
+        if(!hiptensor::stridesAlongModes(*descA, modeA, modesD, descD->mLengths, stridesA)
+           || !hiptensor::stridesAlongModes(*descC, modeC, modesD, descD->mLengths, stridesC))
+        {
+            return HIPTENSOR_STATUS_INVALID_VALUE;
+        }
+
+        auto const run = [&](auto typeTag, auto computeTag) {
+            using T        = decltype(typeTag);
+            using ComputeT = decltype(computeTag);
+            computeKeepAllModes<T, ComputeT>(descD->mLengths,
+                                             descD->mStrides,
+                                             static_cast<T*>(D),
+                                             stridesA,
+                                             static_cast<T const*>(A),
+                                             opA,
+                                             static_cast<ComputeT>(alpha),
+                                             stridesC,
+                                             static_cast<T const*>(C),
+                                             opC,
+                                             static_cast<ComputeT>(beta));
+            return HIPTENSOR_STATUS_SUCCESS;
+        };
+
+        switch(descD->mType)
+        {
+        case HIPTENSOR_R_16F:
+            return run(ck::half_t{}, float{});
+        case HIPTENSOR_R_16BF:
+            return run(ck::bhalf_t{}, float{});
+        case HIPTENSOR_R_32F:
+            return run(float{}, float{});
+        case HIPTENSOR_R_64F:
+            return run(double{}, double{});
+        default:
+            return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        }
+    }
+} // namespace
 
 hiptensorStatus_t hiptensorReductionReference(const void*                       alpha,
                                               const void*                       A,
@@ -63,26 +168,21 @@ hiptensorStatus_t hiptensorReductionReference(const void*                       
 
     if(descA->mLengths.size() == descD->mLengths.size())
     {
-        // Composable Kernels (CK) does not handle reductions where the input and
-        // output tensors maintain the same rank. For those scenarios, employ
-        // elementwise binary operations.
-        return hiptensorElementwiseBinaryOpReference(
-            alpha,
+        // The output keeps every mode of A: there is nothing to reduce, whatever the rank.
+        return keepAllModesReference(
+            alpha != nullptr ? hiptensor::readVal<double>(alpha, typeCompute) : 0.0,
             A,
             descA,
             modeA,
             opA,
-            beta,
+            beta != nullptr ? hiptensor::readVal<double>(beta, typeCompute) : 0.0,
             C,
             descC,
             modeC,
             opC,
             D,
             descD,
-            modeD,
-            HIPTENSOR_OP_ADD,
-            *hiptensor::convertToHipTensorDataType(typeCompute),
-            stream);
+            modeD);
     }
 
     auto& instances = hiptensor::ReductionCpuReferenceInstances::instance();

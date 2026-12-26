@@ -13,6 +13,7 @@ rocBLAS documentation is available at
 ### Optimized
 
 * On gfx90c, GEMM now uses Tensile assembly kernels instead of the generic source kernels. gfx90c has its own logic name and selection tables, re-measured on that GPU from the gfx900 (vega10) kernels. A build that does not include the gfx90c logic still falls back to the source kernels.
+* Reduced the host time of GEMMs that run on the hipBLASLt backend when a problem repeats on a handle. This applies to `gemm_ex`, `gemm_grouped_batched_ex`, and `syrk_ex`, and, when rocBLAS is built with Tensile (the default), also to `gemm`, `gemm_grouped_batched`, `symm`, `hemm`, `syrk`, `herk`, `syrkx`, `herkx`, `syr2k`, `her2k`, `trmm`, `trsm`, `trsm_ex`, and `trtri`, including their batched and strided-batched forms. rocBLAS created the hipBLASLt matrix layouts, matmul descriptor, and preference, and queried the hipBLASLt heuristic, on every call. A handle now keeps them for up to 64 problems, replacing the least recently used, and reuses them when a call has the same sizes, leading dimensions, batch strides, batch count, transposes, data types, and workspace limit. An explicit solution index and hipBLASLt runtime tuning (`HIPBLASLT_TUNING_MODE`) do not use the kept objects. `ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE=1` turns the reuse off.
 
 ### Resolved issues
 
@@ -28,6 +29,7 @@ rocBLAS documentation is available at
 * Fix `rocblas-bench` command lines written by bench logging (`ROCBLAS_LAYER` bit 1) for `gemmt`, for `rot` and `rot_ex` including batched and strided-batched forms, for `axpy_batched` and `axpy_strided_batched`, and for ILP64 `dot_ex` and `dotc_ex` including batched and strided-batched forms. `gemmt` wrote the unexpanded text `ROCBLAS_API_BENCH` and dropped `--api 1` on the ILP64 API. `rot` had no space before `-f`. `axpy_batched` logged `--batch`, which `rocblas-bench` rejects. ILP64 `dot_ex` logged `-f dot_ex_64`, and `rocblas-bench` has no function by that name. Replaying the logged line now runs the same call.
 * Fix incorrect results and GPU memory faults from `rocblas_syrk_ex` with `f32_r` compute when `n` is greater than 46340. The kernel that copies the triangle of `C` the operation must preserve computed its packed index in a 32-bit `int`, which overflows at that order. The index is now 64-bit. `syrk`, `herk`, and `herk_ex` do not reach this kernel for those sizes.
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
+* Fix a leak of hipBLASLt matrix layouts, matmul descriptor, and preference on each `gemm_ex` solution query (`rocblas_gemm_flags_check_solution_index`) routed to hipBLASLt.
 
 ## (Unreleased) rocBLAS 5.9.0
 

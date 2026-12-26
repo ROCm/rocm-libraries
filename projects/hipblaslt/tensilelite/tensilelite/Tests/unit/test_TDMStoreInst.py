@@ -768,6 +768,24 @@ def test_optnll_store_goes_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assemb
   assert bool(optNLL["buffer"]) == (not tdm), optNLL
 
 
+def test_optnll_reuses_global_read_sgprs(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Both store paths can reuse GlobalReadIncsB for ActivationType before allocating SrdScaleAlphaVec."""
+  sol, asm = _emit_asm(
+    gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], DepthU=128,
+    VectorWidthA=2, VectorWidthB=4, LDSSegmentInterleave=1, ClusterDim=[4, 4],
+    TDMStoreInst=True, OptNoLoadLoop=1,
+    ProblemType={"UseBias": 1, "UseScaleAlphaVec": 1, "Activation": True,
+                 "ActivationType": "hipblaslt_all", "SupportUserArgs": True})
+  assert sol.get("Valid") and asm, capsys.readouterr().out
+  opt, ordinary = asm.split("label_OptNLL_End:", 1)
+  assert "label_Summation_End_OptNLL:" in opt
+  # Restoring the SGPR pool after OptNLL must also restore the pending releases for the ordinary path.
+  for path in (opt, ordinary):
+    assert "tensor_store_from_lds" in path
+    release = path.find(".set sgprGlobalReadIncsB, UNDEF")
+    assert 0 <= release < path.find(".set sgprActivationType,")
+
+
 def test_turning_it_on_collapses_only_the_direct_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
   """In a kernel without MultipleBufferSingleKernel, TDMStoreInst replaces the store-width cascade of each beta of the
   direct store with one TDM block: the NonEdge, EdgeN and EdgeM blocks, their labels and the edge checks that branch
@@ -2862,17 +2880,51 @@ def _isaGateProblems(raw, gate, policy):
 
 @pytest.mark.parametrize("version", [(12, 5, 0), (12, 5, 1), (12, 6, 0), (11, 5, 0), (9, 5, 0)],
                          ids=["isa_12_5_0", "isa_12_5_1", "isa_12_6_0", "isa_11_5_0", "isa_9_5_0"])
-def test_noop_atomic_only_on_isa_12_5(version):
+def test_noop_atomic_only_on_isa_12_5(version, assembler):
   """The LDS no-op atomic is emitted only on ISA 12.5 (gfx125x): isLdsNoopAtomicIsa, which the TDM store and C-load
   placements check, holds for 12.5.0 and 12.5.1 and for no other ISA, and so do isTensorLoadNoopAtomic (wave start,
   tile handoff) and the mailbox check of a DynamicWorkQueue TDMStoreInst kernel with tensor loads."""
   import tensilelite.Components.WorkAssignment as workAssignment
   from tensilelite.AsmMemoryHelpers import isLdsNoopAtomicIsa, isTensorLoadNoopAtomic
+  from rocisa import rocIsa
+  from rocisa_test_state import preserve_rocisa_kernel_state
 
   kernel = {"ISA": version, "TDMStoreInst": True, "enableTDMA": True, "enableTDMB": True,
             "WorkAssignment": "DynamicWorkQueue"}
-  checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
+  # isLdsNoopAtomicIsa now reads NeedsLdsNoopAtomic from the active kernel's archCaps
+  # (hardware_caps.hpp initArchCaps), so point rocisa at this ISA before the checks.
+  with preserve_rocisa_kernel_state():
+    ti = rocIsa.getInstance()
+    ti.init(version, str(assembler.path), False)
+    ti.setKernel(version, 32)
+    checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
   assert checks == (version[:2] == (12, 5),) * 3, checks
+
+
+@pytest.mark.parametrize(
+    "active, kernel_isa, expected",
+    [((12, 5, 0), (9, 5, 0), True),    # active 12.5 (cap set) wins, even though kernel is gfx950
+     ((9, 5, 0), (12, 5, 0), False)],  # active gfx950 (cap unset) wins, even though kernel is 12.5
+    ids=["active_12_5_kernel_9_5", "active_9_5_kernel_12_5"],
+)
+def test_noop_atomic_follows_active_caps_not_kernel_isa(active, kernel_isa, expected, assembler):
+  """isLdsNoopAtomicIsa is single-sourced on the NeedsLdsNoopAtomic archCap, so it follows the
+  ACTIVE rocisa ISA -- which production sets to the kernel being built -- NOT kernel["ISA"]. This
+  pins that design: active and kernel["ISA"] are deliberately put on different major/minor ISAs
+  (12.5 vs 9.5), so a stepping-only collision cannot mask a regression and the gate's verdict can
+  only come from the active cap. Anyone who re-couples this gate to an ISA-version check of
+  kernel["ISA"] breaks this test -- the caps are the single source of truth, not the ISA tuple."""
+  from tensilelite.AsmMemoryHelpers import isLdsNoopAtomicIsa
+  from rocisa import rocIsa
+  from rocisa_test_state import preserve_rocisa_kernel_state
+
+  kernel = {"ISA": kernel_isa}
+  with preserve_rocisa_kernel_state():
+    ti = rocIsa.getInstance()
+    ti.init(active, str(assembler.path), False)
+    ti.setKernel(active, 32)
+    result = isLdsNoopAtomicIsa(kernel)
+  assert result == expected, (result, active, kernel_isa)
 
 
 @pytest.mark.parametrize("gate", [True, False], ids=["open", "closed"])

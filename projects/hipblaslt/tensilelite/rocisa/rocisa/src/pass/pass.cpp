@@ -39,15 +39,13 @@ namespace rocisa
 
         macroToInstruction(kernel->body);
         compositeToInstruction(kernel->body);
-        // Convert text variables to registers
-        convertTextVariablesToRegisters(kernel->body);
 
         if(option.doOpt())
         {
             auto vgprMax = kernel->totalVgprs;
             auto sgprMax = kernel->totalSgprs;
-            auto graph   = buildGraph(kernel->body, vgprMax, sgprMax);
-            if(option.removeDupAssign)
+            auto graph   = resolveRegistersAndBuildGraph(kernel->body, vgprMax, sgprMax);
+            if(option.removeDupAssign && !option.deferDupAssign)
             {
                 removeDuplicateAssignment(graph);
             }
@@ -60,6 +58,7 @@ namespace rocisa
         }
         else
         {
+            convertTextVariablesToRegisters(kernel->body);
             // doOpt() is false (e.g. ActivationType=="all"): the graph is not
             // built, so conservatively return the pool estimate.  Python will
             // see max_vgpr == vgprPool.size() and skip the update.
@@ -92,6 +91,7 @@ void init_pass(nb::module_ m)
         .def_rw("insertDelayAlu", &rocisa::rocIsaPassOption::insertDelayAlu)
         .def_rw("removeDupFunc", &rocisa::rocIsaPassOption::removeDupFunc)
         .def_rw("removeDupAssign", &rocisa::rocIsaPassOption::removeDupAssign)
+        .def_rw("deferDupAssign", &rocisa::rocIsaPassOption::deferDupAssign)
         .def_rw("getCycles", &rocisa::rocIsaPassOption::getCycles)
         .def_rw("numWaves", &rocisa::rocIsaPassOption::numWaves);
 

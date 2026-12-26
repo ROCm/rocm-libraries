@@ -3,34 +3,20 @@
 #ifndef ROCKE_GFX950_DENSE_BUILD_INTERNAL_HPP
 #define ROCKE_GFX950_DENSE_BUILD_INTERNAL_HPP
 
+#include "../common/attention_dense_common.hpp"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_gfx950_attention_dense.h"
-#include <array>
-#include <span>
-#include <tuple>
-#include <utility>
 
 namespace rocke_dense_gfx950
 {
-using V = rocke_value_t*;
-using Builder = rocke_ir_builder_t;
 using Spec = rocke_gfx950_attention_dense_spec_t;
-using Type = const rocke_type_t*;
-inline constexpr double log2e = 1.4426950408889634;
+inline constexpr const char* arch_name = "gfx950";
+#include "../common/attention_dense_arch_imports.hpp"
 
-// Both builders size their score/P arrays from block_n and their O/Q arrays
-// from head_size. Check the raw dimensions before deriving any loop bounds.
-inline constexpr int max_block_n = 256, max_head_size = 128;
-const Spec& checked_native_tile(Builder* b, const Spec& spec);
-
-// LDS-DMA widths of the K / V feeds, in dwords, from the attention capability
-// table: the default path issues the narrowest gfx950 width, the wide_lds_dma
-// path the widest. The lane addressing is written for (1, 4); any other table
-// entry is refused, as the Python module refuses it at import.
-struct LdsDmaDwords
-{
-    int narrow, wide;
-};
+// LDS-DMA widths of the K / V feeds: the default path issues the narrowest
+// gfx950 width, the wide_lds_dma path the widest. The lane addressing is written
+// for (1, 4); any other capability-table entry is refused, as the Python module
+// refuses it at import.
 LdsDmaDwords lds_dma_dwords(Builder* b);
 
 // _DmaLanePosition: where one lane's elements sit within the K/V rows of one
@@ -84,23 +70,6 @@ KvLaneOffsets dense_kv_lane_voffsets_in_wave(
 // _rebased_dma_rsrc: the descriptor of one scalar_dma_offset DMA, base_ptr moved by
 // soff_bytes (a plain offset) and bounded by the bytes left past it.
 V rebased_dma_rsrc(Builder* b, V base_ptr, V num_records, V soff_bytes);
-
-inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)
-{
-    rocke_param_opts_t opts{};
-    opts.noalias = opts.noalias_set = true;
-    if(writing)
-        opts.writeonly = opts.writeonly_set = true;
-    else
-        opts.readonly = opts.readonly_set = true;
-    opts.align_set = true;
-    opts.align = align;
-    return rocke_b_param(b, name, rocke_ptr_type(b, type, "global"), &opts);
-}
-
-// A braced tuple evaluates builder operands from left to right, like Python.
-// Nested ordinary function arguments have unspecified evaluation order in C++.
-#define DENSE_OP(op, ...) std::apply(rocke_b_##op, std::tuple{b __VA_OPT__(, ) __VA_ARGS__})
 
 // _rebased_dmas: the DMA issues of one scalar_dma_offset K/V tile load. Issue i of
 // n_issue reads the wave-uniform bytes from first_byte + i * issue_bytes of base_ptr
@@ -184,83 +153,20 @@ inline auto lds_group_destination(Builder* b, V lds_base, V buf_off, V first_gro
     };
 }
 
-// Paged K/V helpers (kernels/common/_attention_dense_paged.py), one per Python
-// helper with its name.
-int64_t page_bytes_of(int block_size, int num_kv_heads, int head_size, int kv_elem_bytes);
-int64_t paged_page_bytes(const Spec& spec);
-struct PagedSeq
+inline Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V by, V bz)
 {
-    V seq_base, n_pages, kv_len;
-};
-PagedSeq paged_seq_setup(Builder* b, V bt, V kv_lens, V bt_stride, int block_size);
-V paged_wave_block_id(
-    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
-V paged_wave_row_base(
-    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
-V paged_page_bytes_ir(Builder* b, int block_size, V kv_row_bytes);
-// page_bounds of paged_kv_rsrcs: both null on the i32 (whole-cache resource) form.
-struct PageBounds
+    return rocke_dense_common::decode_grid(b, s.base, s.right_bound != 0, rt, bx, by, bz);
+}
+inline Decoded decode_persistent(Builder* b, const Spec& s, const DecodeRuntime& rt, V wi)
 {
-    V num_kv_blocks = nullptr, page_bytes = nullptr;
-};
-struct PagedKvRsrcs
+    return rocke_dense_common::decode_persistent(b, s.base, s.right_bound != 0, rt, wi);
+}
+inline V decode_hkv(Builder* b, const Spec& s, const DecodeRuntime& rt, V hq)
 {
-    V k_rsrc, v_rsrc;
-    PageBounds page_bounds;
-};
-PagedKvRsrcs paged_kv_rsrcs(Builder* b, V k, V v, V num_kv_blocks, V page_bytes, bool use_i64);
-V paged_page_rsrc(Builder* b, V base_ptr, V block_id, V num_kv_blocks, V page_bytes);
-V paged_wave_page_rsrc(Builder* b,
-                       V base_ptr,
-                       V block_tables,
-                       V seq_base,
-                       V n_pages,
-                       V wave_key0,
-                       int block_size,
-                       const PageBounds& bounds);
-V paged_in_page_row(Builder* b, V key, int block_size);
-V paged_kv_row(Builder* b, V row_base, V key, int block_size);
-// paged_wave_view's (rsrc, row_of): row_of emits the key's row at each call, a
-// cache row (row_base set) or a row within the page's own resource (i64).
-struct PagedWaveView
-{
-    V rsrc, row_base;
-    int block_size;
-    V row_of(Builder* b, V key) const;
-};
-PagedWaveView paged_wave_view(Builder* b,
-                              V src,
-                              V rsrc,
-                              V block_tables,
-                              V seq_base,
-                              V n_pages,
-                              V wave_key0,
-                              int block_size,
-                              const PageBounds& bounds);
-V paged_ceil_tiles(Builder* b, V kv_len, int block_n);
-V paged_kv_tail_tile(Builder* b, V tile, V kv_len, int block_n);
+    return rocke_dense_common::decode_hkv(b, s.base, rt, hq);
+}
 
-// Unset extents are emitted as fresh constants at each use, as in DecodeShape.
-struct FastDivPair
-{
-    V magic = nullptr, shift = nullptr;
-};
-struct DecodeRuntime
-{
-    V batch = nullptr, seqlen_q = nullptr, seqlen_kv = nullptr;
-    V num_query_heads = nullptr, num_kv_heads = nullptr, gqa = nullptr;
-    V nqb = nullptr, w = nullptr;
-    FastDivPair batch_div, heads_div, gqa_div, nqb_div;
-};
-struct Decoded
-{
-    V qb, hq, bt, hkv;
-};
-Decoded decode_grid(Builder* b, const Spec& s, const DecodeRuntime& rt, V bx, V by, V bz);
-Decoded decode_persistent(Builder* b, const Spec& s, const DecodeRuntime& rt, V wi);
-V decode_hkv(Builder* b, const Spec& s, const DecodeRuntime& rt, V hq);
-
-// Shared output sequences in kernels/gfx950/attention_dense.py.
+// gfx950-specific LSE output sequence in kernels/gfx950/attention_dense.py.
 void dense_lse_output(Builder* b,
                       V dst,
                       V index,
@@ -272,30 +178,6 @@ void dense_lse_output(Builder* b,
                       V sinks,
                       V head,
                       Type dtype);
-void emit_o_store(Builder* b,
-                  V o,
-                  V q_row_byte,
-                  V d_half,
-                  std::span<const V> o_acc,
-                  V rcp_l,
-                  Type dtype,
-                  int width,
-                  V row_has_key);
-std::array<V, 3> segment_params(Builder* b);
-std::pair<V, V> segment_tile_range(Builder* b, V seg, V lo, V hi, int segments);
-void emit_segment_store(Builder* b,
-                        const std::array<V, 3>& params,
-                        V token,
-                        V head,
-                        V num_heads,
-                        V seg,
-                        int segments,
-                        int head_size,
-                        std::span<const V> o_acc,
-                        V m,
-                        V denom,
-                        V lane_h);
-
 // Called only after concrete admission, on a builder initialized to the spec name.
 void build_grid(Builder* b, const Spec& s);
 void build_persistent(Builder* b, const Spec& s);

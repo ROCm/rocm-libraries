@@ -45,6 +45,12 @@ for _p in (os.path.join(_RK, "platform", "python"), os.path.join(_RK, "library")
         sys.path.insert(0, _p)
 
 from rocke.helpers.compile import compile_kernel  # noqa: E402
+
+from benchmarks.common.dsa.bench_common import (  # noqa: E402
+    add_arch_argument,
+    ints,
+    resolve_arch,
+)
 from rocke.run_manifest import run_manifest  # noqa: E402
 
 from builders.common.dsa.manifest import make_lightning_indexer_manifest  # noqa: E402
@@ -55,10 +61,6 @@ from kernels.common.lightning_indexer import (  # noqa: E402
 )
 
 _ARCH = "gfx942"
-
-
-def _ints(s: str) -> list[int]:
-    return [int(x) for x in s.split(",") if x.strip()]
 
 
 def _measure(spec, arch, q_pos_base, verify, reps):
@@ -112,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-index-heads", default="32")
     ap.add_argument("--index-head-dim", type=int, default=128)
     ap.add_argument("--body", default="both", choices=["scalar", "mfma", "both"])
-    ap.add_argument("--arch", default="gfx942", choices=["gfx942", "gfx950"])
+    add_arch_argument(ap)
     ap.add_argument(
         "--q-pos-base",
         type=int,
@@ -136,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         "reported so a single noisy mean cannot mislead",
     )
     ns = ap.parse_args(argv)
+    resolve_arch(ap, ns)
 
     wanted = {"scalar", "mfma"} if ns.body == "both" else {ns.body}
     print(
@@ -143,8 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         f"reps={ns.reps}"
     )
     print("# body    seqlen_k  H_I  D_I   med_ms     spread_ms  GB/s      verify")
-    for hi in _ints(ns.n_index_heads):
-        for sk in _ints(ns.seqlen_k):
+    for hi in ints(ns.n_index_heads):
+        for sk in ints(ns.seqlen_k):
             req = IndexerRequest(
                 seqlen_q=ns.seqlen_q,
                 seqlen_k=sk,

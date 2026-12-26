@@ -519,6 +519,112 @@ class ComparatorTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("cannot be shown to be current", err)
 
+    def test_all_skipped_shard_exits_77_when_allowed(self):
+        xml = suite(("A", "gtest_skipped"), ("B", "gtest_skipped"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, cmp.SKIP_RETURN_CODE)
+        self.assertIn("skipped identically under both modes", out.getvalue())
+        self.assertEqual(err.getvalue(), "")
+
+    def test_zero_reported_tests_still_fails_even_when_all_skipped_allowed(self):
+        xml = suite()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", xml),
+                self.write("enabled.xml", xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_vs_passed_still_fails_even_when_all_skipped_allowed(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suite(("A", "gtest_skipped"))),
+                self.write("enabled.xml", suite(("A", "passed"))),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("disabled=skipped enabled=passed", err.getvalue())
+
+    def test_suppressed_only_xml_fails_even_when_all_skipped_allowed(self):
+        suppressed = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="DISABLED_A" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("disabled.xml", suppressed),
+                self.write("enabled.xml", suppressed),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+    def test_skipped_with_parity_property_is_not_counted_as_executed(self):
+        skipped_with_prop = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped">'
+            '<properties><property name="parity_x" value="y"/></properties>'
+            "<skipped/></testcase>"
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc_unsharded = cmp.main(
+                self.write("d1.xml", skipped_with_prop),
+                self.write("e1.xml", skipped_with_prop),
+                allow_all_skipped=False,
+            )
+        self.assertEqual(rc_unsharded, 1)
+        self.assertIn("neither run executed a test", err.getvalue())
+
+        out2, err2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+            rc_sharded = cmp.main(
+                self.write("d2.xml", skipped_with_prop),
+                self.write("e2.xml", skipped_with_prop),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc_sharded, cmp.SKIP_RETURN_CODE)
+
+    def test_swapped_runtime_skip_and_suppressed_fails_even_when_all_skipped_allowed(
+        self,
+    ):
+        disabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped"><skipped/></testcase>'
+            '<testcase classname="S" name="B" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        enabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="notrun" result="suppressed"/>'
+            '<testcase classname="S" name="B" status="run" result="skipped"><skipped/></testcase>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("swap_d.xml", disabled_xml),
+                self.write("swap_e.xml", enabled_xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("S.A", err.getvalue())
+        self.assertIn("S.B", err.getvalue())
+        self.assertIn("suppressed vs runtime-skipped mismatch", err.getvalue())
+
 
 GTEST_DIR = Path(__file__).resolve().parents[1] / "test" / "gtest"
 

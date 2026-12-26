@@ -1,0 +1,91 @@
+# MIOpen hipDNN Wrapper Test Categories Configuration
+# Time-based tier organization for forwarding parity runs against miopen_wrapper_gtest.
+#
+# Tiers select shim-surface tests by gtest prefix. Parameterized shim suites carry the
+# tier prefix that first runs them: Quick/, Standard/, Comprehensive/, Full/. Plain
+# TEST/TEST_F shim suites carry no prefix (GPU_HipdnnShim*) and run starting at
+# standard. Tiers are cumulative: each runs its own prefix and every lower one.
+#
+# Invoked through script/run_forwarding_parity.py (which accepts --gtest_filter as an
+# alias for --filter), so every tier suite replays the matching shim surface with
+# MIOPEN_HIPDNN_FORWARDING=disabled and =enabled and compares the two runs test for test.
+
+test_categories:
+  quick:
+    description: "Fast shim forwarding parity checks (target: < 5 min)"
+    test_patterns:
+      - "Quick*/*HipdnnShim*"
+
+    exclude_windows: []
+    exclude_linux: []
+
+    labels:
+      - "quick"
+      - "pre-commit"
+      - "smoke"
+      - "wrapper"
+
+  standard:
+    description: "Core shim forwarding parity - Run on every PR (target: < 30 min)"
+    test_patterns:
+      - "Quick*/*HipdnnShim*"
+      - "Standard*/*HipdnnShim*"
+      - "GPU_HipdnnShim*"
+
+    exclude_windows: []
+    exclude_linux: []
+
+    labels:
+      - "standard"
+      - "pr"
+      - "wrapper"
+
+  comprehensive:
+    description: "Extended shim forwarding parity - Run nightly (target: < 2 hours)"
+    test_patterns:
+      - "Quick*/*HipdnnShim*"
+      - "Standard*/*HipdnnShim*"
+      - "Comprehensive*/*HipdnnShim*"
+      - "GPU_HipdnnShim*"
+
+    exclude:
+      - "*DISABLED*"
+
+    exclude_windows: []
+    exclude_linux: []
+
+    labels:
+      - "comprehensive"
+      - "nightly"
+      - "wrapper"
+
+  full:
+    description: "Complete shim forwarding parity suite"
+    test_patterns:
+      - "*HipdnnShim*"
+
+    exclude:
+      - "*DISABLED*"
+
+    exclude_windows: []
+    exclude_linux: []
+
+    labels:
+      - "full"
+      - "weekly"
+      - "all"
+      - "wrapper"
+
+# Per-GPU-architecture exclusions for shim forwarding parity. When an entry is added
+# here, parse_test_categories.py emits ex_gpu_<arch> suites and CMake mirrors the
+# sibling wrapper checks onto the same ex_gpu_<arch> labels.
+exclude_gpu: {}
+
+execution_settings:
+  default_timeout: 300
+  timeout_multiplier: 1
+  category_timeouts:
+    quick: 600          # 10 minutes
+    standard: 1800      # 30 minutes
+    comprehensive: 3600 # 1 hour
+    full: 3600          # 1 hour
