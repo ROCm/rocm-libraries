@@ -299,6 +299,8 @@
       'ProblemType',
       'ReuseAcrossPersistent',
       'SFCWGM',
+      'ScalarLoadB',
+      'ScalarLoadBPrefetch',
       'ScheduleGROverBarrier',
       'ScheduleGlobalRead',
       'ScheduleIterAlg',
