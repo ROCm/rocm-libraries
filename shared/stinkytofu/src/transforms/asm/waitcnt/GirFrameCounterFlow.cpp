@@ -457,6 +457,7 @@ SpanResult countAcrossSpan(const GirFrameAnalysis::Result& frames, const Decisio
 RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& frames,
                         const PotentialMap& potentials, const DecisionMap& decisions,
                         const TailDecisionMap& tailDecisions) {
+    ++girPlannerWork().simulations;
     RequirementMap requirements;
 
     // A `(block, frame)` pair can name several nodes, which differ only by the action that entered
@@ -897,6 +898,11 @@ void removeObservedDsWaitsRedundantWithPlan(Function& function, const WaitInsert
     }
 }
 
+GirPlannerWork& girPlannerWork() {
+    thread_local GirPlannerWork work;
+    return work;
+}
+
 int girFrameIssuesAcrossSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                              const GirFrameNode& producerNode, size_t producerIndex, int span,
                              const GirFrameNode& anchorNode, size_t anchorIndex) {
@@ -1023,8 +1029,8 @@ WaitInsertionPlan buildGirFrameWaitPlan(
 
     std::set<StaticSite> removedSites;
     std::set<StaticSite> rejectedSites;
+    // `requirements` always belongs to `decisions` here: the closure that settled them returned it.
     for (;;) {
-        requirements = simulate(function, frames, potentials, decisions, tailDecisions);
         bool accepted = false;
         for (const StaticSite& site : sites) {
             if (removedSites.contains(site) || rejectedSites.contains(site)) continue;
@@ -1061,7 +1067,6 @@ WaitInsertionPlan buildGirFrameWaitPlan(
 
     // kUnused is "emit nothing", which is weaker than any count -- never a pass for a site the
     // final state still constrains.
-    requirements = simulate(function, frames, potentials, decisions, tailDecisions);
     for (const auto& [site, summary] : requirements) {
         if (summary.strictest == WaitCountSpec::kUnused) continue;
         auto decision = decisions.find(site);
