@@ -1139,10 +1139,11 @@ flatbuffers::FlatBufferBuilder makeGraphWithExtras(SdpaAttributesT attrs,
 
 } // namespace
 
-// Philox dropout with an rng_dump output (SEM-015): the plan accepts it and applies the dumped
-// keep mask with scale 1 / (1 - p), so it matches the CPU executor run on the same graph and the
-// same dumped mask.
-TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask)
+// Philox dropout with an rng_dump output (SEM-015): the plan accepts it, draws the mask from the
+// seed, offset and probability, writes it into the dump whatever the dump held, and applies it
+// with scale 1 / (1 - p), so it matches the CPU executor run on the same graph, and its dump
+// equals the CPU executor's, bit for bit.
+TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuAndWritesTheSameDump)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -1169,10 +1170,12 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask
     fillWithRandomValues(q, -1.0f, 1.0f, /*seed=*/11);
     fillWithRandomValues(k, -1.0f, 1.0f, /*seed=*/22);
     fillWithRandomValues(v, -1.0f, 1.0f, /*seed=*/33);
-    Tensor<float> dumpedMask(DROPOUT_DIMS);
-    for(size_t i = 0; i < dumpedMask.elementCount(); ++i)
+    Tensor<float> cpuDump(DROPOUT_DIMS);
+    Tensor<float> gpuDump(DROPOUT_DIMS);
+    for(size_t i = 0; i < cpuDump.elementCount(); ++i)
     {
-        dumpedMask.memory().hostData()[i] = ((i * 5 + i / 8) % 4 == 1) ? 0.0f : 1.0f;
+        cpuDump.memory().hostData()[i] = 7.0f;
+        gpuDump.memory().hostData()[i] = 7.0f;
     }
     Tensor<int64_t> seed({1});
     Tensor<int64_t> offset({1});
@@ -1188,7 +1191,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask
         {O_UID, oCpu.memory().hostData()},
         {SEED_UID, seed.memory().hostData()},
         {OFFSET_UID, offset.memory().hostData()},
-        {RNG_DUMP_UID, dumpedMask.memory().hostData()},
+        {RNG_DUMP_UID, cpuDump.memory().hostData()},
     };
     hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor().execute(
         graph.GetBufferPointer(), graph.GetSize(), hostVariantPack);
@@ -1201,16 +1204,22 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask
         {O_UID, oPlan.memory().deviceData()},
         {SEED_UID, seed.memory().deviceData()},
         {OFFSET_UID, offset.memory().deviceData()},
-        {RNG_DUMP_UID, dumpedMask.memory().deviceData()},
+        {RNG_DUMP_UID, gpuDump.memory().deviceData()},
     };
     plan->execute(variantPack);
     oPlan.markDeviceModified();
+    gpuDump.markDeviceModified();
+    for(size_t i = 0; i < cpuDump.elementCount(); ++i)
+    {
+        ASSERT_EQ(cpuDump.memory().hostData()[i], gpuDump.memory().hostData()[i])
+            << "rng_dump element " << i;
+    }
 
     const float tolerance = 2e-5f;
     const hipdnn_test_sdk::utilities::CpuFpReferenceValidation<float> validation(tolerance,
                                                                                  tolerance);
     EXPECT_TRUE(validation.allClose(oCpu, oPlan))
-        << "Plan output differs from the CPU executor on the same dumped keep mask";
+        << "Plan output differs from the CPU executor on the same drawn keep mask";
 }
 
 // Attention sink: FLOAT [1, H, 1, 1] (cuDNN), the same rule as the CPU plan. DIMS has H = 2.

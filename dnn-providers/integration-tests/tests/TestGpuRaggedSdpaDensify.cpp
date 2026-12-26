@@ -307,23 +307,44 @@ TEST(TestGpuRaggedSdpaDensifyDevice, ForwardWithBiasMatchesCpu)
         1e-5F);
 }
 
-// Philox dropout over packed operands, validated through the dense RNG dump (SEM-015): both
-// executors apply the dump through the dense rewrite.
+// Philox dropout over packed operands with a dense RNG dump (SEM-015): both executors draw the
+// mask of the padded twin from the seed and offset through the dense rewrite and write it into
+// the dump, so the outputs and the dump are equal.
 TEST(TestGpuRaggedSdpaDensifyDevice, PhiloxDropoutWithItsDumpMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();
-    std::vector<float> dump(static_cast<size_t>(B * H * SQ * SKV));
-    for(size_t i = 0; i < dump.size(); ++i)
-    {
-        dump[i] = (i * 7U + i / 5U) % 4U == 0U ? 0.0F : 1.0F;
-    }
-    // The INT64 seed and offset, each as two INT32 words (little-endian): bound, not read.
+    // The INT64 seed and offset, each as two INT32 words (little-endian).
+    expectGpuMatchesCpu(withPhiloxDropout(raggedGraph(false, false), 0.25F),
+                        {{Q, packedValues(10, H * D, 51)},
+                         {K, packedValues(13, H * D, 52)},
+                         {V, packedValues(13, H * D, 53)}},
+                        {{O, static_cast<size_t>(10 * H * D)},
+                         {STATS, static_cast<size_t>(10 * H)},
+                         {RNG_DUMP, static_cast<size_t>(B * H * SQ * SKV)}},
+                        1e-5F,
+                        {{SEED, {1234, 0}}, {OFFSET, {8, 0}}});
+}
+
+// Philox dropout over packed operands without a dump: the GPU executor draws the mask of the
+// padded twin from the seed and offset, and equals the CPU executor.
+TEST(TestGpuRaggedSdpaDensifyDevice, PhiloxDropoutWithoutADumpMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto graph
+        = editGraph(withPhiloxDropout(raggedGraph(false, false), 0.25F), [](GraphT& g) {
+              g.nodes.front()->attributes.AsSdpaAttributes()->rng_dump_tensor_uid.reset();
+              g.tensors.erase(std::remove_if(g.tensors.begin(),
+                                             g.tensors.end(),
+                                             [](const auto& t) {
+                                                 return t->uid == static_cast<int64_t>(RNG_DUMP);
+                                             }),
+                              g.tensors.end());
+          });
     expectGpuMatchesCpu(
-        withPhiloxDropout(raggedGraph(false, false), 0.25F),
-        {{Q, packedValues(10, H * D, 51)},
-         {K, packedValues(13, H * D, 52)},
-         {V, packedValues(13, H * D, 53)},
-         {RNG_DUMP, dump}},
+        graph,
+        {{Q, packedValues(10, H * D, 61)},
+         {K, packedValues(13, H * D, 62)},
+         {V, packedValues(13, H * D, 63)}},
         {{O, static_cast<size_t>(10 * H * D)}, {STATS, static_cast<size_t>(10 * H)}},
         1e-5F,
         {{SEED, {1234, 0}}, {OFFSET, {8, 0}}});

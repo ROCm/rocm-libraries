@@ -865,7 +865,7 @@ VerificationOutcome
         const bool lastResort = i + 1 == chain.candidates.size();
 
         OutputTensors refOutputs;
-        const RefRunResult result = runReferenceCapturingOutputs(*ref, engineOutputs, refOutputs);
+        const RefRunResult result = runReferenceCapturingOutputs(*ref, refOutputs);
         const std::string label = refLabel(ref->type);
         switch(result.status)
         {
@@ -1507,8 +1507,8 @@ VerificationOutcome IntegrationBundleVerificationHarness::runReferenceModeViaFir
 }
 
 IntegrationBundleVerificationHarness::RefRunResult
-    IntegrationBundleVerificationHarness::runReferenceCapturingOutputs(
-        const ResolvedReference& ref, const OutputTensors& engineOutputs, OutputTensors& refOutputs)
+    IntegrationBundleVerificationHarness::runReferenceCapturingOutputs(const ResolvedReference& ref,
+                                                                       OutputTensors& refOutputs)
 {
     // Only an executor that asks for device pointers gets them. Handing host memory
     // to an executor that wants device memory — or the reverse — is a silent crash,
@@ -1525,11 +1525,6 @@ IntegrationBundleVerificationHarness::RefRunResult
         measureReference(&ReferenceBenchmarkResult::prepareMs, [&] {
             useDevice = _deps.policy.useDevice() && executor.requiresDeviceMemory();
             refOutputs = allocateSentinelOutputs(useDevice);
-            // Philox dropout: the reference runs on the engine's dumped keep mask (SEM-015).
-            for(const auto& dump : bundle::findSdpaRngDumps(_bundle->graphWrapper()))
-            {
-                bundle::copyRngDump(*engineOutputs.at(dump.uid), *refOutputs.at(dump.uid));
-            }
             try
             {
                 variantPack = buildVariantPack(refOutputs, useDevice);
@@ -1884,16 +1879,63 @@ VerificationOutcome
             currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
     };
 
-    // A Philox rng_dump is the oracle's input, not a result: sanity-check it, do not compare it.
+    const auto finishComparison = [&](bool passed) {
+        if(_deps.policy.benchmarkReference)
+        {
+            _referenceBenchmarks.back().status
+                = passed ? ReferenceBenchmarkStatus::VERIFIED : ReferenceBenchmarkStatus::MISMATCH;
+        }
+        return comparisonOutcome(passed, verifier);
+    };
+
+    // A Philox rng_dump is sanity-checked and, against a reference, compared with the
+    // reference's own dump over the live positions; it stays out of the tolerance comparison.
     const auto dumps = bundle::findSdpaRngDumps(wrapper);
     for(const auto& dump : dumps)
     {
-        const auto problem
-            = bundle::checkRngDump(*engineOutputs.at(dump.uid), dump.dropoutProbability);
-        if(!problem.empty())
+        std::vector<int64_t> qLengths;
+        std::vector<int64_t> kvLengths;
+        try
         {
-            ADD_FAILURE() << "Bundle: " << _bundlePath.string() << ": " << problem;
-            return comparisonOutcome(false, verifier);
+            const auto& tensorAttributes = wrapper.getTensorMap();
+            const auto& lengthUids = cachedRaggedLengthUids();
+            qLengths = bundle::liveLengthsOf(_inputs,
+                                             tensorAttributes,
+                                             lengthUids,
+                                             dump.lengths.seqLenQUid,
+                                             dump.lengths.cuSeqLenQUid,
+                                             dump.lengths.qUid);
+            kvLengths = bundle::liveLengthsOf(_inputs,
+                                              tensorAttributes,
+                                              lengthUids,
+                                              dump.lengths.seqLenKvUid,
+                                              dump.lengths.cuSeqLenKvUid,
+                                              dump.lengths.kUid);
+        }
+        catch(const std::exception& e)
+        {
+            return VerificationOutcome::failed(VerificationDepth::EXECUTED,
+                                               FailureOrigin::HARNESS,
+                                               std::string("rng_dump live positions cannot be "
+                                                           "resolved: ")
+                                                   + e.what() + " (" + _bundlePath.string() + ")");
+        }
+        const auto checkProblem = bundle::checkRngDump(
+            *engineOutputs.at(dump.uid), dump.dropoutProbability, qLengths, kvLengths);
+        if(!checkProblem.empty())
+        {
+            ADD_FAILURE() << "Bundle: " << _bundlePath.string() << ": " << checkProblem;
+            return finishComparison(false);
+        }
+        if(verifier != Verifier::GOLDEN)
+        {
+            const auto compareProblem = bundle::compareRngDumps(
+                *engineOutputs.at(dump.uid), expectedFor(dump.uid), qLengths, kvLengths);
+            if(!compareProblem.empty())
+            {
+                ADD_FAILURE() << "Bundle: " << _bundlePath.string() << ": " << compareProblem;
+                return finishComparison(false);
+            }
         }
     }
     LiveRowMap liveRows;
@@ -1946,13 +1988,7 @@ VerificationOutcome
         ADD_FAILURE() << mismatch.report;
     }
 
-    if(_deps.policy.benchmarkReference)
-    {
-        _referenceBenchmarks.back().status = mismatches.empty()
-                                                 ? ReferenceBenchmarkStatus::VERIFIED
-                                                 : ReferenceBenchmarkStatus::MISMATCH;
-    }
-    return comparisonOutcome(mismatches.empty(), verifier);
+    return finishComparison(mismatches.empty());
 }
 
 // ---- reporting helpers -----------------------------------------------------

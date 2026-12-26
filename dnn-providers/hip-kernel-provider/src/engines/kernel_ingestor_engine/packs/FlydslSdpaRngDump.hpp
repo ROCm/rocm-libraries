@@ -39,7 +39,8 @@
 /**
  * @file FlydslSdpaRngDump.hpp
  * @brief The RNG dump (`rng_dump`): the dropout keep mask a dropping FlyDSL SDPA engine writes
- *        out, for hipDNN's references to apply as the explicit mask and check the keep rate of.
+ *        out, for hipDNN's harness to check the keep rate of and compare with the reference's own
+ *        dump.
  *
  * The dump is FLOAT `[B, Hq, Sq, Skv]`, packed row-major, 1 where a key's probability is kept
  * and 0 where it is dropped, holding exactly the bits the attention kernel applied. Every

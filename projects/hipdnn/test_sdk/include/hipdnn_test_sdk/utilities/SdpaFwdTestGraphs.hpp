@@ -46,9 +46,9 @@ enum Uid : int64_t
     RNG_DUMP = 62,
 };
 
-// Q [1, 2, 4, 8] in fp8Type with bf16 (or oType) O and `descales` scalar Q/K/V descales (K's dims
-// descaleKDims), stored as descaleStorage says (a baked descale holds bakedDescale). The softmax /
-// output scaling fields add one-element tensors of scalingType.
+// Q [1, heads, 4, 8] (2 heads by default) in fp8Type with bf16 (or oType) O and `descales` scalar
+// Q/K/V descales (K's dims descaleKDims), stored as descaleStorage says (a baked descale holds
+// bakedDescale). The softmax / output scaling fields add one-element tensors of scalingType.
 // pagedK pages K through a [1, 1, 2, 1] table over [2, 2, 4, 8] blocks with seq_len tensors (V
 // dense at the 8-key extent). dropout adds an explicit dropout mask and scale. blockMaskType adds a
 // block mask of that dtype and blockMaskDims (cuDNN's shape for these graphs is [1, 2, 1, 1]).
@@ -73,6 +73,14 @@ struct SdpaGraphSpec
     bool dropout = false;
     std::optional<float> dropoutProbability;
     bool rngDump = false;
+    // Query heads, and the heads of K and V (below the query heads for grouped-query attention).
+    int64_t heads = 2;
+    int64_t kvHeads = 2;
+    // How the Philox seed and offset are stored: an INT64 tensor, a value baked into the graph
+    // (seedValue and offsetValue) or a runtime pass-by-value scalar.
+    OperandStorage seedStorage = OperandStorage::TENSOR;
+    int64_t seedValue = 0;
+    int64_t offsetValue = 0;
     std::optional<DataType> blockMaskType;
     std::vector<int64_t> blockMaskDims = {1, 2, 1, 1};
 
@@ -87,14 +95,15 @@ struct SdpaGraphSpec
 inline flatbuffers::FlatBufferBuilder makeSdpaGraph(const SdpaGraphSpec& spec)
 {
     using hipdnn_data_sdk::utilities::generateStrides;
-    const std::vector<int64_t> qDims = {1, 2, 4, 8};
-    const auto kDims = spec.pagedK ? std::vector<int64_t>{2, 2, 4, 8} : qDims;
-    const auto vDims = spec.pagedK ? std::vector<int64_t>{1, 2, 8, 8} : qDims;
+    const std::vector<int64_t> qDims = {1, spec.heads, 4, 8};
+    const std::vector<int64_t> kvDims = {1, spec.kvHeads, 4, 8};
+    const auto kDims = spec.pagedK ? std::vector<int64_t>{2, 2, 4, 8} : kvDims;
+    const auto vDims = spec.pagedK ? std::vector<int64_t>{1, 2, 8, 8} : kvDims;
     const auto skv = vDims[2];
     const std::vector<int64_t> scalarDims = {1};
     const std::vector<int64_t> lenDims = {1, 1, 1, 1};
     const std::vector<int64_t> tableDims = {1, 1, 2, 1};
-    const std::vector<int64_t> dropoutDims = {1, 2, 4, skv};
+    const std::vector<int64_t> dropoutDims = {1, spec.heads, 4, skv};
 
     SdpaAttributesT attrs;
     attrs.q_tensor_uid = Q;
@@ -110,6 +119,25 @@ inline flatbuffers::FlatBufferBuilder makeSdpaGraph(const SdpaGraphSpec& spec)
               tensors.push_back(
                   CreateTensorAttributesDirect(builder, uid, name, type, &strides, &dims));
           };
+    const auto addInt64Operand = [&](int64_t uid, const char* name, int64_t value) {
+        const auto strides = generateStrides(scalarDims);
+        const bool baked = spec.seedStorage == OperandStorage::BAKED;
+        const Int64Value bakedValue(value);
+        const flatbuffers::Offset<void> operand
+            = baked ? builder.CreateStruct(bakedValue).Union() : flatbuffers::Offset<void>();
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder,
+                                         uid,
+                                         name,
+                                         DataType::INT64,
+                                         &strides,
+                                         &scalarDims,
+                                         /*virtual_=*/false,
+                                         baked ? TensorValue::Int64Value : TensorValue::NONE,
+                                         operand,
+                                         /*is_runtime_pass_by_value=*/spec.seedStorage
+                                             == OperandStorage::RUNTIME_PASS_BY_VALUE));
+    };
     add(Q, "Q", spec.fp8Type, qDims);
     add(K, "K", spec.fp8Type, kDims);
     add(V, "V", spec.fp8Type, vDims);
@@ -168,8 +196,8 @@ inline flatbuffers::FlatBufferBuilder makeSdpaGraph(const SdpaGraphSpec& spec)
     }
     if(spec.dropoutProbability.has_value())
     {
-        add(SEED, "Seed", DataType::INT64, scalarDims);
-        add(OFFSET, "Offset", DataType::INT64, scalarDims);
+        addInt64Operand(SEED, "Seed", spec.seedValue);
+        addInt64Operand(OFFSET, "Offset", spec.offsetValue);
         attrs.dropout_probability = spec.dropoutProbability;
         attrs.seed_tensor_uid = SEED;
         attrs.offset_tensor_uid = OFFSET;

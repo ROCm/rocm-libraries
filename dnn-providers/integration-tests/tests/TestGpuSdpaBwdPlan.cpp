@@ -14,7 +14,6 @@
 #include <functional>
 #include <limits>
 #include <optional>
-#include <random>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -27,6 +26,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdPlan.hpp>
@@ -898,10 +898,12 @@ TEST(TestGpuSdpaBwdSinkQDtypeDevice, RoundsFloatResultOnce)
           [](float x) { return static_cast<float>(half(x)); });
 }
 
-// Philox dropout checked through the backward rng_dump: the plan uses the dumped keep mask M as
-// the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p), so it equals the explicit-mask
-// graph given those operands (bit for bit: the same kernels run) and differs from no dropout.
-TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
+// Philox dropout with the backward rng_dump: the plan draws the mask from the seed, offset and
+// probability, writes it into the dump whatever the dump held, and uses it as the explicit mask
+// with scale 1 / (1 - p) and scale_inv (1 - p), so it equals the explicit-mask graph given the
+// same mask (bit for bit: the same kernels run), differs from no dropout, and its dump equals the
+// CPU draw.
+TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpWritesTheDrawnMask)
 {
     SKIP_IF_NO_DEVICES();
     constexpr float P = 0.25F;
@@ -912,14 +914,14 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
     const std::vector<int64_t> kvDims = {1, base.heads, base.seqKv, EXEC_HEAD_DIM};
     const std::vector<int64_t> maskDims = {1, base.heads, base.seqQ, base.seqKv};
 
-    // A host-generated keep mask, and the forward that applied it.
+    // The keep mask of the seed and offset below, and the forward that applied it.
     Tensor<float> mask(maskDims);
-    std::mt19937 generator(7);
-    std::bernoulli_distribution keep(1.0 - static_cast<double>(P));
-    for(size_t i = 0; i < mask.elementCount(); ++i)
-    {
-        mask.memory().hostData()[i] = keep(generator) ? 1.0F : 0.0F;
-    }
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        mask.memory().hostData(),
+        42U,
+        0U,
+        P,
+        hipdnn_test_sdk::utilities::PhiloxMaskShape{1, base.heads, base.seqQ, base.seqKv});
     Tensor<float> qF(qDims);
     Tensor<float> kF(kvDims);
     Tensor<float> vF(kvDims);
@@ -993,10 +995,116 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
     auto philoxSpec = base;
     philoxSpec.dropout = P;
     philoxSpec.rngDump = true;
+    Tensor<float> dump(maskDims);
+    dump.fillWithValue(7.0F);
     const auto philox = run(philoxSpec,
                             {{18, seed.memory().deviceData()},
                              {19, offset.memory().deviceData()},
-                             {22, mask.memory().deviceData()}});
+                             {22, dump.memory().deviceData()}});
+    dump.memory().markDeviceModified();
+
+    auto explicitSpec = base;
+    explicitSpec.dropoutMask = true;
+    explicitSpec.dropoutScaleInvDims = std::vector<int64_t>{1};
+    const auto explicitMask = run(explicitSpec,
+                                  {{12, mask.memory().deviceData()},
+                                   {13, scale.memory().deviceData()},
+                                   {14, scaleInv.memory().deviceData()}});
+    const auto noDropout = run(base, {});
+
+    EXPECT_EQ(philox, explicitMask);
+    EXPECT_NE(philox, noDropout);
+    for(size_t i = 0; i < mask.elementCount(); ++i)
+    {
+        ASSERT_EQ(dump.memory().hostData()[i], mask.memory().hostData()[i])
+            << "rng_dump element " << i;
+    }
+}
+
+// A graph with a seed and offset and no rng_dump equals the explicit-mask graph given the CPU
+// generator's mask, scale 1 / (1 - p) and scale_inv (1 - p), bit for bit. The key extent 9 is not
+// a multiple of 4, so a row holds three counters and a mask drawn with another row stride differs.
+TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithASeedEqualsTheExplicitMaskOfTheCpuGenerator)
+{
+    SKIP_IF_NO_DEVICES();
+    constexpr float P = 0.25F;
+    constexpr uint64_t SEED = 1234;
+    constexpr uint64_t OFFSET = 12;
+    constexpr int64_t HEAD_DIM = 8;
+    RawBwdSpec base;
+    base.io = DataType::FLOAT;
+    base.bias = false;
+    base.dBias = false;
+    const std::vector<int64_t> qDims = {1, base.heads, base.seqQ, HEAD_DIM};
+    const std::vector<int64_t> kvDims = {1, base.heads, base.seqKv, HEAD_DIM};
+    const std::vector<int64_t> maskDims = {1, base.heads, base.seqQ, base.seqKv};
+
+    Tensor<float> q(qDims);
+    Tensor<float> k(kvDims);
+    Tensor<float> v(kvDims);
+    Tensor<float> o(qDims);
+    Tensor<float> dO(qDims);
+    Tensor<float> stats({1, base.heads, base.seqQ});
+    q.fillWithRandomValues(-1.0F, 1.0F, 81);
+    k.fillWithRandomValues(-1.0F, 1.0F, 82);
+    v.fillWithRandomValues(-1.0F, 1.0F, 83);
+    o.fillWithRandomValues(-1.0F, 1.0F, 84);
+    dO.fillWithRandomValues(-1.0F, 1.0F, 85);
+    stats.fillWithRandomValues(0.5F, 1.5F, 86);
+
+    Tensor<float> mask(maskDims);
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        mask.memory().hostData(),
+        SEED,
+        OFFSET,
+        P,
+        hipdnn_test_sdk::utilities::PhiloxMaskShape{1, base.heads, base.seqQ, base.seqKv});
+    Tensor<float> scale({1});
+    Tensor<float> scaleInv({1});
+    scale.fillWithValue(1.0F / (1.0F - P));
+    scaleInv.fillWithValue(1.0F - P);
+    Tensor<int64_t> seed({1});
+    Tensor<int64_t> offset({1});
+    seed.fillWithValue(static_cast<int64_t>(SEED));
+    offset.fillWithValue(static_cast<int64_t>(OFFSET));
+
+    const auto run = [&](const RawBwdSpec& spec, const std::unordered_map<int64_t, void*>& extras) {
+        const auto graph = makeRawSdpaBwdGraph(spec);
+        Tensor<float> dQ(qDims);
+        Tensor<float> dK(kvDims);
+        Tensor<float> dV(kvDims);
+        for(auto* t : {&dQ, &dK, &dV})
+        {
+            t->fillWithValue(std::numeric_limits<float>::quiet_NaN());
+        }
+        std::unordered_map<int64_t, void*> variantPack{{1, q.memory().deviceData()},
+                                                       {2, k.memory().deviceData()},
+                                                       {3, v.memory().deviceData()},
+                                                       {4, o.memory().deviceData()},
+                                                       {5, dO.memory().deviceData()},
+                                                       {6, stats.memory().deviceData()},
+                                                       {7, dQ.memory().deviceData()},
+                                                       {8, dK.memory().deviceData()},
+                                                       {9, dV.memory().deviceData()}};
+        variantPack.insert(extras.begin(), extras.end());
+        hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+        EXPECT_TRUE(executor.isApplicable(graph.GetBufferPointer(), graph.GetSize()));
+        executor.execute(graph.GetBufferPointer(), graph.GetSize(), variantPack);
+        std::vector<float> gradients;
+        for(auto* t : {&dQ, &dK, &dV})
+        {
+            t->memory().markDeviceModified();
+            const auto values = hostFloats(*t);
+            gradients.insert(gradients.end(), values.begin(), values.end());
+        }
+        return gradients;
+    };
+
+    auto philoxSpec = base;
+    philoxSpec.dropout = P;
+    philoxSpec.seedAndOffset = true;
+    const auto philox
+        = run(philoxSpec, {{18, seed.memory().deviceData()}, {19, offset.memory().deviceData()}});
 
     auto explicitSpec = base;
     explicitSpec.dropoutMask = true;

@@ -9,10 +9,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -937,7 +939,45 @@ public:
         }
     }
 
+    /// The Philox keep mask FLOAT [batch, heads, seqQ, seqKv] of drop probability @p probability
+    /// (in (0, 1)) under @p seed and @p offset, drawn on the device (SEM-015). @p heads are the
+    /// query heads; @p seqQ and @p seqKv are the graph's declared extents. Elements are 1 for kept
+    /// and 0 for dropped; the data is marked as modified on the device.
+    static std::unique_ptr<hipdnn_data_sdk::utilities::Tensor<float>>
+        drawPhiloxKeepMask(uint64_t seed,
+                           uint64_t offset,
+                           float probability,
+                           int64_t batch,
+                           int64_t heads,
+                           int64_t seqQ,
+                           int64_t seqKv)
+    {
+        if(batch <= 0 || heads <= 0 || seqQ <= 0 || seqKv <= 0)
+        {
+            throw std::invalid_argument(
+                "GpuFpReferenceSdpa: the Philox mask extents must be positive");
+        }
+        if(std::isnan(probability) || probability <= 0.0F || probability >= 1.0F)
+        {
+            throw std::invalid_argument(
+                "GpuFpReferenceSdpa: the Philox drop probability must be in (0, 1)");
+        }
+        auto mask = std::make_unique<hipdnn_data_sdk::utilities::Tensor<float>>(
+            std::vector<int64_t>{batch, heads, seqQ, seqKv});
+        // Marked first so deviceData() allocates without uploading the uninitialized host buffer.
+        mask->memory().markDeviceModified();
+        launchSdpaPhiloxMask(static_cast<float*>(mask->memory().deviceData()),
+                             seed,
+                             offset,
+                             hipdnn_test_sdk::utilities::philoxDropoutThreshold(probability),
+                             batch * heads * seqQ,
+                             seqKv);
+        return mask;
+    }
+
 private:
+    friend struct TestGpuFpReferenceSdpaPhiloxAccess;
+
     // Host-side description of one backward launch (device pointers, strides and sizes).
     struct SdpaBwdLaunch
     {
@@ -1312,6 +1352,16 @@ private:
                                    float scale,
                                    float* amax,
                                    const char* outType);
+
+    // Fills the packed float keep mask [rows, seqKv] on the device from the Philox stream of
+    // SEM-015 (rows = B * H_q * Sq); `threshold` is the int32 an element's word must exceed.
+    static void launchSdpaPhiloxMask(float* mask,
+                                     uint64_t seed,
+                                     uint64_t offset,
+                                     int32_t threshold,
+                                     int64_t rows,
+                                     int64_t seqKv,
+                                     int64_t maxThreads = 0);
 
     /// The fp8 format of an fp8 data type, NONE for any other type.
     static SdpaFp8Format fp8FormatOf(hipdnn_flatbuffers_sdk::data_objects::DataType type)

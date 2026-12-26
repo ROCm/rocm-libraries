@@ -39,6 +39,7 @@
 #include "mocks/MockReferenceExecutors.hpp"
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -754,8 +755,15 @@ struct SdpaBwdOptions
     bool alibi = false;
     bool padding = false; // padding_mask with seq_len_q and seq_len_kv
     bool dropoutMask = false; // explicit dropout mask and scale
+    bool dropoutScaleOnly = false; // dropout_scale without dropout_mask
     bool seed = false;
     bool offset = false;
+    DataType seedType = DataType::INT64;
+    DataType offsetType = DataType::INT64;
+    std::vector<int64_t> seedDims = {1};
+    std::vector<int64_t> offsetDims = {1};
+    std::optional<int64_t> bakedSeed;
+    std::optional<int64_t> bakedOffset;
     // Q, K, V and O ragged (RFC-0014), each laid out as the dense tensor: one batch,
     // head-major, whose offsets the test fills.
     bool ragged = false;
@@ -836,15 +844,51 @@ GraphResult buildSdpaBwdGraph(const SdpaBwdOptions& opts)
         tensors.push_back(
             CreateTensorAttributesDirect(b, 20, "sink", *opts.sinkType, &sinkStrides, &sinkDims));
     }
+    const auto seedTensorStrides = generateStrides(opts.seedDims);
+    const auto offsetTensorStrides = generateStrides(opts.offsetDims);
     if(opts.seed)
     {
-        tensors.push_back(
-            CreateTensorAttributesDirect(b, 18, "seed", DataType::INT64, &scalarDims, &scalarDims));
+        if(opts.bakedSeed.has_value())
+        {
+            tensors.push_back(
+                CreateTensorAttributesDirect(b,
+                                             18,
+                                             "seed",
+                                             opts.seedType,
+                                             &seedTensorStrides,
+                                             &opts.seedDims,
+                                             /*virtual_=*/false,
+                                             TensorValue::Int64Value,
+                                             b.CreateStruct(Int64Value(*opts.bakedSeed)).Union(),
+                                             /*is_runtime_pass_by_value=*/false));
+        }
+        else
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                b, 18, "seed", opts.seedType, &seedTensorStrides, &opts.seedDims));
+        }
     }
     if(opts.offset)
     {
-        tensors.push_back(CreateTensorAttributesDirect(
-            b, 19, "offset", DataType::INT64, &scalarDims, &scalarDims));
+        if(opts.bakedOffset.has_value())
+        {
+            tensors.push_back(
+                CreateTensorAttributesDirect(b,
+                                             19,
+                                             "offset",
+                                             opts.offsetType,
+                                             &offsetTensorStrides,
+                                             &opts.offsetDims,
+                                             /*virtual_=*/false,
+                                             TensorValue::Int64Value,
+                                             b.CreateStruct(Int64Value(*opts.bakedOffset)).Union(),
+                                             /*is_runtime_pass_by_value=*/false));
+        }
+        else
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                b, 19, "offset", opts.offsetType, &offsetTensorStrides, &opts.offsetDims));
+        }
     }
     const std::vector<int64_t> lenDims = {1, 1, 1, 1};
     if(opts.padding)
@@ -860,6 +904,11 @@ GraphResult buildSdpaBwdGraph(const SdpaBwdOptions& opts)
     {
         tensors.push_back(CreateTensorAttributesDirect(
             b, 14, "dropout_mask", DataType::FLOAT, &dropStrides, &dropDims));
+        tensors.push_back(CreateTensorAttributesDirect(
+            b, 15, "dropout_scale", DataType::FLOAT, &scalarDims, &scalarDims));
+    }
+    if(opts.dropoutScaleOnly)
+    {
         tensors.push_back(CreateTensorAttributesDirect(
             b, 15, "dropout_scale", DataType::FLOAT, &scalarDims, &scalarDims));
     }
@@ -928,6 +977,10 @@ GraphResult buildSdpaBwdGraph(const SdpaBwdOptions& opts)
     if(opts.dropoutMask)
     {
         attrs.add_dropout_mask_tensor_uid(14);
+        attrs.add_dropout_scale_tensor_uid(15);
+    }
+    if(opts.dropoutScaleOnly)
+    {
         attrs.add_dropout_scale_tensor_uid(15);
     }
     const auto bwd = attrs.Finish();
@@ -1037,7 +1090,7 @@ void expectOAndStatsAreForwardOfQkv(InputTensorMap& inputs,
 }
 
 // Runs the CPU forward reference directly on the filled float Q, K and V under the
-// node's attributes (scale, band, ALiBi, sequence lengths, explicit dropout) and
+// node's attributes (scale, band, ALiBi, sequence lengths, explicit or seeded dropout) and
 // expects the derived O and stats to match it.
 void expectMatchesDirectForward(const GraphResult& gr, InputTensorMap& inputs, float tolerance)
 {
@@ -1079,6 +1132,35 @@ void expectMatchesDirectForward(const GraphResult& gr, InputTensorMap& inputs, f
     {
         dropMask.emplace(view(14));
         opts.setDropout(&*dropMask, scalarValue(inputs, 15));
+    }
+    std::optional<hipdnn_data_sdk::utilities::Tensor<float>> drawnMask;
+    if(!dropMask.has_value() && a.dropout_probability().value_or(0.f) != 0.f)
+    {
+        const float p = *a.dropout_probability();
+        drawnMask.emplace(std::vector<int64_t>{1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+        const auto resolveInt64 = [&](int64_t uid) -> uint64_t {
+            const auto it = inputs.find(uid);
+            if(it != inputs.end())
+            {
+                return static_cast<uint64_t>(
+                    *static_cast<const int64_t*>(it->second->rawHostData()));
+            }
+            for(const auto* t : *gr.graph->tensors())
+            {
+                if(t->uid() == uid && t->value_type() == TensorValue::Int64Value)
+                {
+                    return static_cast<uint64_t>(t->value_as_Int64Value()->value());
+                }
+            }
+            ADD_FAILURE() << "Missing int64 scalar uid " << uid;
+            return 0;
+        };
+        hipdnn_test_sdk::utilities::fillPhiloxKeepMask(drawnMask->memory().hostData(),
+                                                       resolveInt64(18),
+                                                       resolveInt64(19),
+                                                       p,
+                                                       {1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+        opts.setDropout(&*drawnMask, 1.0f / (1.0f - p));
     }
     hipdnn_test_sdk::utilities::CpuFpReferenceSdpa::forward<float, float, float, float>(
         q, k, v, oView, opts);
@@ -1351,6 +1433,50 @@ TEST(TestFillInputs, SdpaBwdDerivationAddsTheAttnMask)
                                           static_cast<const float*>(inputs.at(11)->rawHostData()));
 }
 
+// O and stats of a seeded graph are the forward with the same seed, offset and probability.
+TEST(TestFillInputs, SdpaBwdDerivationDrawsTheSeededDropout)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.5f;
+    opts.seed = true;
+    opts.offset = true;
+    const auto gr = buildSdpaBwdGraph(opts);
+    InputFillRecipes recipes;
+    recipes.set(18, FillRecipe::values(std::vector<int64_t>{1234}, /*repeat=*/true));
+    recipes.set(19, FillRecipe::values(std::vector<int64_t>{0}, /*repeat=*/true));
+    auto inputs = fillSdpaBwdWithFixedOAndStats(gr, recipes);
+
+    expectMatchesDirectForward(gr, inputs, 1e-6f);
+
+    std::vector<float> keep(static_cast<size_t>(kSdpaHeads * kSdpaSeqQ * kSdpaSeqKv));
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        keep.data(), 1234, 0, 0.5f, {1, kSdpaHeads, kSdpaSeqQ, kSdpaSeqKv});
+    EXPECT_NE(std::count(keep.begin(), keep.end(), 0.f), 0);
+    EXPECT_NE(std::count(keep.begin(), keep.end(), 1.f), 0);
+}
+
+// Another seed or offset draws another mask, so O changes.
+TEST(TestFillInputs, SdpaBwdDerivationOfSeededDropoutFollowsTheSeed)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.5f;
+    opts.seed = true;
+    opts.offset = true;
+    const auto gr = buildSdpaBwdGraph(opts);
+    const auto oWith = [&gr](int64_t seed, int64_t offset) {
+        InputFillRecipes recipes;
+        recipes.set(18, FillRecipe::values(std::vector<int64_t>{seed}, /*repeat=*/true));
+        recipes.set(19, FillRecipe::values(std::vector<int64_t>{offset}, /*repeat=*/true));
+        auto inputs = fillSdpaBwdWithFixedOAndStats(gr, recipes);
+        const auto* o = static_cast<const float*>(inputs.at(4)->rawHostData());
+        return std::vector<float>(o, o + inputs.at(4)->elementSpace());
+    };
+
+    EXPECT_EQ(oWith(1234, 0), oWith(1234, 0));
+    EXPECT_NE(oWith(1234, 0), oWith(99, 0));
+    EXPECT_NE(oWith(1234, 0), oWith(1234, 7));
+}
+
 TEST(TestFillInputs, SdpaBwdWithDropoutIsRefused)
 {
     SdpaBwdOptions opts;
@@ -1362,7 +1488,11 @@ TEST(TestFillInputs, SdpaBwdWithDropoutIsRefused)
     const auto result = fillSdpaBwd(gr, inputs, leafUids);
 
     EXPECT_FALSE(result.filled);
-    EXPECT_NE(result.reason.find("dropout"), std::string::npos) << result.reason;
+    EXPECT_NE(
+        result.reason.find(
+            "dropout with a probability needs both a seed and an offset (or an explicit mask)"),
+        std::string::npos)
+        << result.reason;
 }
 
 // A zero dropout probability is no dropout, so O and stats are still derived.
@@ -1418,7 +1548,9 @@ TEST(TestFillInputs, SdpaBwdWithSeedOffsetAndNoProbabilityIsRefused)
     const auto result = fillSdpaBwd(gr, inputs, gr.leafInputUids({7, 8, 9}));
 
     EXPECT_FALSE(result.filled);
-    EXPECT_NE(result.reason.find("dropout"), std::string::npos) << result.reason;
+    EXPECT_NE(result.reason.find("a dropout seed or offset without a dropout probability"),
+              std::string::npos)
+        << result.reason;
 }
 
 // Each of a seed and an offset alone keeps the dropout refusal when there is no probability.
@@ -1436,8 +1568,144 @@ TEST(TestFillInputs, SdpaBwdWithOneOfSeedOrOffsetAndNoProbabilityIsRefused)
         const auto result = fillSdpaBwd(gr, inputs, gr.leafInputUids({7, 8, 9}));
 
         EXPECT_FALSE(result.filled);
-        EXPECT_NE(result.reason.find("dropout"), std::string::npos) << result.reason;
+        EXPECT_NE(result.reason.find("a dropout seed or offset without a dropout probability"),
+                  std::string::npos)
+            << result.reason;
     }
+}
+
+TEST(TestFillInputs, SdpaBwdWithDropoutAndOneOfSeedOrOffsetIsRefused)
+{
+    for(const bool seed : {true, false})
+    {
+        SCOPED_TRACE(seed ? "seed only" : "offset only");
+        SdpaBwdOptions opts;
+        opts.dropoutProbability = 0.2f;
+        opts.seed = seed;
+        opts.offset = !seed;
+        const auto gr = buildSdpaBwdGraph(opts);
+        const auto leafUids = gr.leafInputUids({7, 8, 9});
+        auto inputs = makeTensorsFromGraph(gr, leafUids);
+
+        const auto result = fillSdpaBwd(gr, inputs, leafUids);
+
+        EXPECT_FALSE(result.filled);
+        EXPECT_NE(
+            result.reason.find(
+                "dropout with a probability needs both a seed and an offset (or an explicit mask)"),
+            std::string::npos)
+            << result.reason;
+    }
+}
+
+TEST(TestFillInputs, SdpaBwdWithDropoutSeedOffsetAndScaleIsRefused)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.2f;
+    opts.seed = true;
+    opts.offset = true;
+    opts.dropoutScaleOnly = true;
+    const auto gr = buildSdpaBwdGraph(opts);
+    const auto leafUids = gr.leafInputUids({7, 8, 9});
+    auto inputs = makeTensorsFromGraph(gr, leafUids);
+
+    const auto result = fillSdpaBwd(gr, inputs, leafUids);
+
+    EXPECT_FALSE(result.filled);
+    EXPECT_NE(result.reason.find("no reference executor models its forward graph"),
+              std::string::npos)
+        << result.reason;
+}
+
+TEST(TestFillInputs, SdpaBwdWithDropoutNonIntOrMultiElementSeedOffsetIsRefused)
+{
+    struct BadCase
+    {
+        const char* name;
+        DataType seedType;
+        DataType offsetType;
+        std::vector<int64_t> seedDims;
+        std::vector<int64_t> offsetDims;
+    };
+    const std::vector<BadCase> cases = {
+        {"FLOAT seed", DataType::FLOAT, DataType::INT64, {1}, {1}},
+        {"FLOAT offset", DataType::INT64, DataType::FLOAT, {1}, {1}},
+        {"multi-element seed", DataType::INT64, DataType::INT64, {2}, {1}},
+        {"multi-element offset", DataType::INT64, DataType::INT64, {1}, {2}},
+    };
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        SdpaBwdOptions opts;
+        opts.dropoutProbability = 0.2f;
+        opts.seed = true;
+        opts.offset = true;
+        opts.seedType = c.seedType;
+        opts.offsetType = c.offsetType;
+        opts.seedDims = c.seedDims;
+        opts.offsetDims = c.offsetDims;
+        const auto gr = buildSdpaBwdGraph(opts);
+        const auto leafUids = gr.leafInputUids({7, 8, 9});
+        auto inputs = makeTensorsFromGraph(gr, leafUids);
+
+        const auto result = fillSdpaBwd(gr, inputs, leafUids);
+
+        EXPECT_FALSE(result.filled);
+        EXPECT_NE(result.reason.find("no reference executor models its forward graph"),
+                  std::string::npos)
+            << result.reason;
+    }
+}
+
+TEST(TestFillInputs, SdpaBwdWithComputedSeedOrOffsetIsRefused)
+{
+    struct ComputedCase
+    {
+        int64_t missingUid;
+        const char* expectedReason;
+    };
+    const std::vector<ComputedCase> cases = {
+        {18, "the dropout seed is computed by the graph"},
+        {19, "the dropout offset is computed by the graph"},
+    };
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.expectedReason);
+        SdpaBwdOptions opts;
+        opts.dropoutProbability = 0.2f;
+        opts.seed = true;
+        opts.offset = true;
+        const auto gr = buildSdpaBwdGraph(opts);
+        auto ownedUids = gr.leafInputUids({7, 8, 9});
+        ownedUids.erase(std::remove(ownedUids.begin(), ownedUids.end(), c.missingUid),
+                        ownedUids.end());
+        auto inputs = makeTensorsFromGraph(gr, ownedUids);
+
+        const auto result = fillSdpaBwd(gr, inputs, ownedUids);
+
+        EXPECT_FALSE(result.filled);
+        EXPECT_NE(result.reason.find(c.expectedReason), std::string::npos) << result.reason;
+    }
+}
+
+TEST(TestFillInputs, SdpaBwdWithBakedSeedAndOffsetOmittedFromOwnedUidsIsDerived)
+{
+    SdpaBwdOptions opts;
+    opts.dropoutProbability = 0.2f;
+    opts.seed = true;
+    opts.offset = true;
+    opts.bakedSeed = 42;
+    opts.bakedOffset = 7;
+    const auto gr = buildSdpaBwdGraph(opts);
+    auto ownedUids = gr.leafInputUids({7, 8, 9});
+    ownedUids.erase(std::remove(ownedUids.begin(), ownedUids.end(), 18), ownedUids.end());
+    ownedUids.erase(std::remove(ownedUids.begin(), ownedUids.end(), 19), ownedUids.end());
+    auto inputs = makeTensorsFromGraph(gr, ownedUids);
+
+    const auto result = fillSdpaBwd(gr, inputs, ownedUids);
+
+    ASSERT_TRUE(result.filled) << result.reason;
+    expectMatchesDirectForward(gr, inputs, 1e-6f);
 }
 
 // Unlike a fused graph, where neither O nor stats is an input, owning O and stats

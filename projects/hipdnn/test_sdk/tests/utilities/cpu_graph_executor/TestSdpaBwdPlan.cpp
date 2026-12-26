@@ -20,6 +20,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/Seeds.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdPlan.hpp>
@@ -1492,7 +1493,11 @@ flatbuffers::FlatBufferBuilder philoxGraph(bool withDump = true,
                                            bool withOffset = true,
                                            DataType dumpType = DataType::FLOAT,
                                            const std::vector<int64_t>& dumpDims = {1, 2, 4, 4},
-                                           bool withExplicitMask = false)
+                                           bool withExplicitMask = false,
+                                           DataType seedType = DataType::INT64,
+                                           DataType offsetType = DataType::INT64,
+                                           const std::vector<int64_t>& seedDims = {1},
+                                           const std::vector<int64_t>& offsetDims = {1})
 {
     SdpaBackwardAttributesT attrs;
     std::vector<RawBwdExtraTensor> extras;
@@ -1505,12 +1510,12 @@ flatbuffers::FlatBufferBuilder philoxGraph(bool withDump = true,
     if(withSeed)
     {
         attrs.seed_tensor_uid = BWD_SEED_UID;
-        extras.push_back({BWD_SEED_UID, DataType::INT64, {1}});
+        extras.push_back({BWD_SEED_UID, seedType, seedDims});
     }
     if(withOffset)
     {
         attrs.offset_tensor_uid = BWD_OFFSET_UID;
-        extras.push_back({BWD_OFFSET_UID, DataType::INT64, {1}});
+        extras.push_back({BWD_OFFSET_UID, offsetType, offsetDims});
     }
     if(withExplicitMask)
     {
@@ -1523,35 +1528,131 @@ flatbuffers::FlatBufferBuilder philoxGraph(bool withDump = true,
         attrs, std::nullopt, std::nullopt, {1, 2, 4, 1}, DataType::FLOAT, extras);
 }
 
-// A dropout_scale_inv tensor needs an explicit dropout mask, so a Philox-with-dump node that also
-// carries one is declined: the references derive scale_inv from p and would not read it.
-flatbuffers::FlatBufferBuilder philoxGraphWithScaleInv()
+// A dropout_scale_inv tensor needs an explicit dropout mask, so a Philox node that also carries
+// one is declined: the references derive scale_inv from p and would not read it.
+flatbuffers::FlatBufferBuilder philoxGraphWithScaleInv(bool withDump = true)
 {
     SdpaBackwardAttributesT attrs;
     attrs.dropout_probability = PHILOX_P;
-    attrs.rng_dump_tensor_uid = BWD_RNG_DUMP_UID;
     attrs.seed_tensor_uid = BWD_SEED_UID;
     attrs.offset_tensor_uid = BWD_OFFSET_UID;
     attrs.dropout_scale_inv_tensor_uid = BWD_DROPOUT_SCALE_INV_UID;
-    const std::vector<RawBwdExtraTensor> extras
-        = {{BWD_RNG_DUMP_UID, DataType::FLOAT, {1, 2, 4, 4}},
-           {BWD_SEED_UID, DataType::INT64, {1}},
+    std::vector<RawBwdExtraTensor> extras
+        = {{BWD_SEED_UID, DataType::INT64, {1}},
            {BWD_OFFSET_UID, DataType::INT64, {1}},
            {BWD_DROPOUT_SCALE_INV_UID, DataType::FLOAT, {1, 1, 1, 1}}};
+    if(withDump)
+    {
+        attrs.rng_dump_tensor_uid = BWD_RNG_DUMP_UID;
+        extras.push_back({BWD_RNG_DUMP_UID, DataType::FLOAT, {1, 2, 4, 4}});
+    }
     return makeRawSdpaBwdGraph(
         attrs, std::nullopt, std::nullopt, {1, 2, 4, 1}, DataType::FLOAT, extras);
 }
 } // namespace
 
-// The references have no oracle for a kernel's random stream, so Philox dropout is served only
-// when the engine hands over the keep mask it applied (rng_dump), with p in [0, 1) and a
-// [B, H, Sq, Skv] FLOAT dump, and never together with an explicit mask.
-TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
+// Philox dropout is served when the reference can draw the mask (INT32 or INT64 single-element seed
+// and offset, p in (0, 1)), or, with an rng_dump (p in [0, 1), a [B, H, Sq, Skv] FLOAT dump), when
+// it draws the mask and writes it into the dump; never together with an explicit mask.
+TEST(TestSdpaBwdPlanDropout, PhiloxIsServedWithOrWithoutAnRngDump)
 {
     EXPECT_TRUE(isApplicableRaw(philoxGraph()));
     EXPECT_TRUE(isApplicableRaw(philoxGraph(true, 0.0F)));
 
-    EXPECT_FALSE(isApplicableRaw(philoxGraph(/*withDump=*/false)));
+    // Without an rng_dump the graph is accepted when it names a seed and an offset and its
+    // probability is in (0, 1).
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(/*withDump=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, PHILOX_P, /*withSeed=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, PHILOX_P, true, /*withOffset=*/false)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, 1.0F)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, -0.1F)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false, std::numeric_limits<float>::quiet_NaN())));
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(
+        false, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::INT32)));
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(
+        true, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::INT32)));
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(false,
+                                            PHILOX_P,
+                                            true,
+                                            true,
+                                            DataType::FLOAT,
+                                            {1, 2, 4, 4},
+                                            false,
+                                            DataType::INT64,
+                                            DataType::INT32)));
+    EXPECT_TRUE(isApplicableRaw(philoxGraph(true,
+                                            PHILOX_P,
+                                            true,
+                                            true,
+                                            DataType::FLOAT,
+                                            {1, 2, 4, 4},
+                                            false,
+                                            DataType::INT64,
+                                            DataType::INT32)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(
+        false, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::FLOAT)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(
+        true, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::FLOAT)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::FLOAT)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(true,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::FLOAT)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::INT64,
+                                             {2})));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(true,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::INT64,
+                                             {2})));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(false,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::INT64,
+                                             {1},
+                                             {2})));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(true,
+                                             PHILOX_P,
+                                             true,
+                                             true,
+                                             DataType::FLOAT,
+                                             {1, 2, 4, 4},
+                                             false,
+                                             DataType::INT64,
+                                             DataType::INT64,
+                                             {1},
+                                             {2})));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, /*withSeed=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, true, /*withOffset=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, 1.0F)));
@@ -1566,24 +1667,19 @@ TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
     EXPECT_FALSE(isApplicableRaw(philoxGraph(
         true, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, /*withExplicitMask=*/true)));
     EXPECT_FALSE(isApplicableRaw(philoxGraphWithScaleInv()));
+    EXPECT_FALSE(isApplicableRaw(philoxGraphWithScaleInv(/*withDump=*/false)));
 }
 
-// The engine's dumped keep mask is the explicit mask with scale 1 / (1 - p) and scale_inv 1 - p
-// (cuDNN's composition): the Philox-with-dump plan equals the explicit-mask plan fed the same mask
-// and those two scales, exactly.
-TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+namespace
 {
-    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
-    for(int64_t h = 0; h < 2; ++h)
-    {
-        for(int64_t sq = 0; sq < 4; ++sq)
-        {
-            for(int64_t skv = 0; skv < 4; ++skv)
-            {
-                keepMask.setHostValue(((h + sq + skv) % 3 == 0) ? 0.0F : 1.0F, 0, h, sq, skv);
-            }
-        }
-    }
+
+// Runs the Philox graph and the explicit-mask graph fed @p keepMask with scale 1 / (1 - p) and
+// scale_inv 1 - p on the same data, and expects equal gradients, exactly. @p philoxInputs are the
+// extra variant-pack entries the Philox graph reads.
+void expectPhiloxEqualsExplicitMask(const flatbuffers::FlatBufferBuilder& philoxBuilder,
+                                    hipdnn_data_sdk::utilities::Tensor<float>& keepMask,
+                                    const std::unordered_map<int64_t, void*>& philoxInputs)
+{
     const float scale = 1.0F / (1.0F - PHILOX_P);
     const float scaleInv = 1.0F - PHILOX_P;
     hipdnn_data_sdk::utilities::Tensor<float> scaleTensor({1, 1, 1, 1});
@@ -1606,8 +1702,8 @@ TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
     }
 
     auto philoxPack = philox.pack();
-    philoxPack[BWD_RNG_DUMP_UID] = keepMask.memory().hostData();
-    executeRaw(philoxGraph(), philoxPack);
+    philoxPack.insert(philoxInputs.begin(), philoxInputs.end());
+    executeRaw(philoxBuilder, philoxPack);
 
     SdpaBackwardAttributesT attrs;
     attrs.dropout_mask_tensor_uid = BWD_DROPOUT_MASK_UID;
@@ -1635,4 +1731,136 @@ TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
     const CpuFpReferenceValidation<float> exact(0.0F, 0.0F);
     EXPECT_FALSE(exact.allClose(noDropout.dV, philox.dV));
     EXPECT_FALSE(exact.allClose(noDropout.dQ, philox.dQ));
+}
+
+} // namespace
+
+// With an rng_dump the reference draws the mask from the seed, the offset and the probability,
+// writes it into the dump whatever the dump held, and applies it: the gradients equal the
+// explicit-mask plan fed the same mask, and the dump holds that mask.
+TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpWritesTheDrawnMask)
+{
+    int64_t seed = 1234;
+    int64_t offset = 5;
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(seed),
+                                               static_cast<uint64_t>(offset),
+                                               PHILOX_P,
+                                               shape,
+                                               0,
+                                               h,
+                                               sq,
+                                               skv);
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, sq, skv);
+            }
+        }
+    }
+    hipdnn_data_sdk::utilities::Tensor<float> dump({1, 2, 4, 4});
+    dump.fillWithValue(7.0F);
+    expectPhiloxEqualsExplicitMask(philoxGraph(),
+                                   keepMask,
+                                   {{BWD_RNG_DUMP_UID, dump.memory().hostData()},
+                                    {BWD_SEED_UID, &seed},
+                                    {BWD_OFFSET_UID, &offset}});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                EXPECT_EQ(dump.getHostValue(0, h, sq, skv), keepMask.getHostValue(0, h, sq, skv))
+                    << "dump element (" << h << ", " << sq << ", " << skv << ")";
+            }
+        }
+    }
+}
+
+// Without an rng_dump the reference draws the mask from the seed, the offset and the probability
+// (SEM-015): the plan equals the explicit-mask plan fed the mask element by element.
+TEST(TestSdpaBwdPlanDropout, PhiloxWithoutRngDumpDrawsTheMask)
+{
+    int64_t seed = 1234;
+    int64_t offset = 5;
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(seed),
+                                               static_cast<uint64_t>(offset),
+                                               PHILOX_P,
+                                               shape,
+                                               0,
+                                               h,
+                                               sq,
+                                               skv);
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, sq, skv);
+            }
+        }
+    }
+    expectPhiloxEqualsExplicitMask(philoxGraph(/*withDump=*/false),
+                                   keepMask,
+                                   {{BWD_SEED_UID, &seed}, {BWD_OFFSET_UID, &offset}});
+}
+
+TEST(TestSdpaBwdPlanDropout, PhiloxInt32SeedAndOffsetMatchInt64SignExtended)
+{
+    int32_t seed = -3;
+    int32_t offset = -7;
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(static_cast<int64_t>(seed)),
+                                               static_cast<uint64_t>(static_cast<int64_t>(offset)),
+                                               PHILOX_P,
+                                               shape,
+                                               0,
+                                               h,
+                                               sq,
+                                               skv);
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, sq, skv);
+            }
+        }
+    }
+    hipdnn_data_sdk::utilities::Tensor<float> dump({1, 2, 4, 4});
+    dump.fillWithValue(7.0F);
+    expectPhiloxEqualsExplicitMask(philoxGraph(true,
+                                               PHILOX_P,
+                                               true,
+                                               true,
+                                               DataType::FLOAT,
+                                               {1, 2, 4, 4},
+                                               false,
+                                               DataType::INT32,
+                                               DataType::INT32),
+                                   keepMask,
+                                   {{BWD_RNG_DUMP_UID, dump.memory().hostData()},
+                                    {BWD_SEED_UID, &seed},
+                                    {BWD_OFFSET_UID, &offset}});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                EXPECT_EQ(dump.getHostValue(0, h, sq, skv), keepMask.getHostValue(0, h, sq, skv))
+                    << "dump element (" << h << ", " << sq << ", " << skv << ")";
+            }
+        }
+    }
 }

@@ -101,10 +101,11 @@ struct SdpaBwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutMaskTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutScaleTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dropoutScaleInvTensor;
-    // Philox dropout checked through RNG_DUMP: dropoutMaskTensor is the rng_dump tensor, and these
-    // are 1 / (1 - p) and (1 - p).
+    // Philox dropout: the plan draws the mask (and writes it to the rng_dump when the graph has
+    // one); philoxDropoutScale and philoxDropoutScaleInv are 1 / (1 - p) and (1 - p).
     std::optional<float> philoxDropoutScale;
     std::optional<float> philoxDropoutScaleInv;
+    std::optional<PhiloxDrawParams> philoxDraw;
     // Attention sink (input) and its gradient (output): FLOAT or the Q dtype [1, H, 1, 1].
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> sinkTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dSinkTensor;
@@ -175,10 +176,10 @@ public:
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>> shallowDropoutMask;
         std::optional<float> dropoutScale;
         std::optional<float> dropoutScaleInv;
-        if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
+        if(_params.philoxDraw.has_value())
         {
-            shallowDropoutMask = createShallowTensor<float>(
-                *_params.dropoutMaskTensor, variantPack.at(_params.dropoutMaskTensor->uid));
+            shallowDropoutMask = drawPhiloxKeepMask(
+                _params.qTensor, _params.kTensor, *_params.philoxDraw, variantPack);
             dropoutScale = _params.philoxDropoutScale;
             dropoutScaleInv = _params.philoxDropoutScaleInv;
         }
@@ -355,13 +356,16 @@ public:
                 *field = unpackTensorAttributes(*tensorMap.at(uid.value()));
             }
         }
-        // Philox dropout checked through the engine's backward RNG_DUMP: the dump is the explicit
-        // mask, with scale 1 / (1 - p) and scale_inv (1 - p) (cuDNN's composition).
-        if(isSdpaBwdPhiloxDropoutWithDump(*nodeAttributes, tensorMap))
+        // Philox dropout, with or without the backward RNG_DUMP: the plan draws the mask, writes
+        // it to the dump if there is one, and applies it with scale 1 / (1 - p) and scale_inv
+        // (1 - p) (cuDNN's composition).
+        if(isSdpaBwdPhiloxDropoutWithDump(*nodeAttributes, tensorMap)
+           || isSdpaBwdPhiloxDropoutDrawn(*nodeAttributes, tensorMap))
         {
             const auto keep = 1.0F - nodeAttributes->dropout_probability().value();
-            params.dropoutMaskTensor = unpackTensorAttributes(
-                *tensorMap.at(nodeAttributes->rng_dump_tensor_uid().value()));
+            params.philoxDraw = makePhiloxDrawParams(*nodeAttributes, [&tensorMap](int64_t uid) {
+                return unpackTensorAttributes(*tensorMap.at(uid));
+            });
             params.philoxDropoutScale = 1.0F / keep;
             params.philoxDropoutScaleInv = keep;
         }

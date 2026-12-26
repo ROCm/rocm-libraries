@@ -3,9 +3,10 @@
 
 #pragma once
 
-// TEST-LOCAL ORACLE: replace with hipDNN's reference once it serves dropout. Kept afterwards
-// only as the known-answer pin of the mask's bits (see FlydslSdpaDropout.hpp), and kept whole
-// if that reference adopts another RNG mapping, since then nothing else checks the bits.
+// TEST-LOCAL ORACLE: the known-answer pin of the mask's bits (see FlydslSdpaDropout.hpp),
+// independent of hipDNN's references, which draw the same mask themselves from the seed, the
+// offset and the probability (PhiloxDropoutMask.hpp). Kept whole if they adopt another RNG
+// mapping, since then nothing else checks the bits.
 
 #include <array>
 #include <cstdint>

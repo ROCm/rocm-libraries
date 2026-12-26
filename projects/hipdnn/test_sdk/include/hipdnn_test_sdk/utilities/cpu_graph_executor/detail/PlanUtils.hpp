@@ -4,8 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -15,11 +19,13 @@
 #include <utility>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_backward_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/ApplicabilityUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
+#include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 
 /// Result of extracting diagonal band mask parameters from SDPA node attributes.
 struct DiagonalBandParams
@@ -438,9 +444,9 @@ bool isSupportedSdpaScaleOperand(const SdpaAttributesType& attrs, const TensorMa
 
 /// Whether an SDPA node's dropout is one the references implement: none, or cuDNN's custom
 /// dropout with an explicit FLOAT mask [B or 1, H or 1, Sq, Skv] and a single-element FLOAT
-/// dropout_scale. Philox dropout (dropout_probability / seed / offset) is declined: the
-/// references cannot reproduce a kernel's random stream. Works for forward and backward
-/// attributes; the backward's dropout_scale_inv is checked by the caller.
+/// dropout_scale. Philox dropout (dropout_probability / seed / offset) is not this form; see
+/// isSdpaPhiloxDropoutDrawn. Works for forward and backward attributes; the backward's
+/// dropout_scale_inv is checked by the caller.
 template <typename SdpaAttributesType, typename TensorMap>
 bool isSupportedSdpaDropout(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
@@ -609,7 +615,148 @@ inline float
     return *static_cast<const float*>(it->second);
 }
 
-/// The Philox-with-RNG_DUMP dropout test shared by forward and backward attributes.
+/// Whether the seed and offset tensors a Philox node names are in the graph, INT32 or INT64, one
+/// element.
+template <typename SdpaAttributesType, typename TensorMap>
+bool isPhiloxSeedOffsetIntScalars(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    for(const auto uid : {attrs.seed_tensor_uid().value(), attrs.offset_tensor_uid().value()})
+    {
+        const auto it = tensorMap.find(uid);
+        if(it == tensorMap.end() || it->second == nullptr || it->second->dims() == nullptr)
+        {
+            return false;
+        }
+        const auto dataType = it->second->data_type();
+        if(dataType != DataType::INT64 && dataType != DataType::INT32)
+        {
+            return false;
+        }
+        int64_t count = 1;
+        for(const auto d : *it->second->dims())
+        {
+            count *= d;
+        }
+        if(count != 1)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether @p dims and @p strides describe a valid rank-4 non-overlapping strided layout: positive
+/// extents, non-negative strides (positive on every axis with extent > 1), no two distinct indices
+/// aliasing the same offset, and a total element span that fits in int64_t.
+inline bool isValidNonOverlappingRank4Layout(const std::array<int64_t, 4>& dims,
+                                             const std::array<int64_t, 4>& strides)
+{
+    std::array<size_t, 4> active{};
+    size_t activeCount = 0;
+    for(size_t i = 0; i < 4; ++i)
+    {
+        if(dims[i] <= 0 || strides[i] < 0)
+        {
+            return false;
+        }
+        if(dims[i] > 1)
+        {
+            if(strides[i] <= 0)
+            {
+                return false;
+            }
+            active[activeCount++] = i;
+        }
+    }
+    std::sort(active.begin(),
+              active.begin() + static_cast<std::ptrdiff_t>(activeCount),
+              [&strides](size_t a, size_t b) { return strides[a] < strides[b]; });
+    int64_t span = 1;
+    for(size_t i = 0; i < activeCount; ++i)
+    {
+        const size_t axis = active[i];
+        if(strides[axis] < span)
+        {
+            return false;
+        }
+        if((dims[axis] - 1) > (std::numeric_limits<int64_t>::max() - span) / strides[axis])
+        {
+            return false;
+        }
+        span += (dims[axis] - 1) * strides[axis];
+    }
+    return true;
+}
+
+inline bool isValidNonOverlappingRank4Layout(const std::vector<int64_t>& dims,
+                                             const std::vector<int64_t>& strides)
+{
+    if(dims.size() != 4 || strides.size() != 4)
+    {
+        return false;
+    }
+    return isValidNonOverlappingRank4Layout(
+        std::array<int64_t, 4>{dims[0], dims[1], dims[2], dims[3]},
+        std::array<int64_t, 4>{strides[0], strides[1], strides[2], strides[3]});
+}
+
+inline bool isValidNonOverlappingRank4Layout(const flatbuffers::Vector<int64_t>* dims,
+                                             const flatbuffers::Vector<int64_t>* strides)
+{
+    if(dims == nullptr || strides == nullptr || dims->size() != 4 || strides->size() != 4)
+    {
+        return false;
+    }
+    return isValidNonOverlappingRank4Layout(
+        std::array<int64_t, 4>{dims->Get(0), dims->Get(1), dims->Get(2), dims->Get(3)},
+        std::array<int64_t, 4>{strides->Get(0), strides->Get(1), strides->Get(2), strides->Get(3)});
+}
+
+/// Copies a packed row-major rank-4 float buffer into @p dst using @p dims and @p strides.
+/// Caller must have validated @p dims and @p strides with isValidNonOverlappingRank4Layout.
+inline void copyPackedFloatToStridedRank4(const float* src,
+                                          float* dst,
+                                          const std::vector<int64_t>& dims,
+                                          const std::vector<int64_t>& strides)
+{
+    bool isPacked = true;
+    int64_t packed = 1;
+    for(size_t i = 4; i-- > 0;)
+    {
+        isPacked = isPacked && (dims[i] == 1 || strides[i] == packed);
+        packed *= dims[i];
+    }
+    if(isPacked)
+    {
+        std::memcpy(dst, src, static_cast<size_t>(packed) * sizeof(float));
+        return;
+    }
+    const int64_t s0 = strides[0];
+    const int64_t s1 = strides[1];
+    const int64_t s2 = strides[2];
+    const int64_t s3 = strides[3];
+    size_t at = 0;
+    for(int64_t b = 0; b < dims[0]; ++b)
+    {
+        const int64_t bOff = b * s0;
+        for(int64_t h = 0; h < dims[1]; ++h)
+        {
+            const int64_t hOff = bOff + (h * s1);
+            for(int64_t i = 0; i < dims[2]; ++i)
+            {
+                const int64_t iOff = hOff + (i * s2);
+                for(int64_t j = 0; j < dims[3]; ++j)
+                {
+                    dst[iOff + (j * s3)] = src[at++];
+                }
+            }
+        }
+    }
+}
+
+/// The Philox-with-RNG_DUMP dropout test shared by forward and backward attributes: the plan draws
+/// the mask from the seed, offset and probability and writes it into the dump.
 template <typename SdpaAttributesType, typename TensorMap>
 bool isPhiloxDropoutWithDump(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
 {
@@ -626,42 +773,205 @@ bool isPhiloxDropoutWithDump(const SdpaAttributesType& attrs, const TensorMap& t
     {
         return false;
     }
+    if(!isPhiloxSeedOffsetIntScalars(attrs, tensorMap))
+    {
+        return false;
+    }
     const auto dumpIt = tensorMap.find(attrs.rng_dump_tensor_uid().value());
     const auto qIt = tensorMap.find(attrs.q_tensor_uid());
     const auto kIt = tensorMap.find(attrs.k_tensor_uid());
     if(dumpIt == tensorMap.end() || qIt == tensorMap.end() || kIt == tensorMap.end()
-       || dumpIt->second->dims() == nullptr || qIt->second->dims() == nullptr
-       || kIt->second->dims() == nullptr || dumpIt->second->data_type() != DataType::FLOAT)
+       || dumpIt->second->dims() == nullptr || dumpIt->second->strides() == nullptr
+       || qIt->second->dims() == nullptr || kIt->second->dims() == nullptr
+       || dumpIt->second->data_type() != DataType::FLOAT)
     {
         return false;
     }
     const auto* d = dumpIt->second->dims();
     const auto* q = qIt->second->dims();
     const auto* k = kIt->second->dims();
-    return d->size() == 4 && q->size() == 4 && k->size() == 4 && d->Get(0) == q->Get(0)
-           && d->Get(1) == q->Get(1) && d->Get(2) == q->Get(2) && d->Get(3) == k->Get(2);
+    return isValidNonOverlappingRank4Layout(d, dumpIt->second->strides()) && q->size() == 4
+           && k->size() == 4 && d->Get(0) == q->Get(0) && d->Get(1) == q->Get(1)
+           && d->Get(2) == q->Get(2) && d->Get(3) == k->Get(2);
 }
 
-/// Whether an SDPA forward node is Philox dropout that the references can check through
-/// RNG_DUMP: dropout_probability in [0, 1), seed and offset given, no explicit mask, and an
-/// rng_dump output FLOAT [B, H_q, Sq, Skv]. The engine writes its keep mask to rng_dump; the
-/// references read it back as the explicit mask with scale 1 / (1 - p) (cuDNN's composition).
+/// Whether an SDPA forward node is Philox dropout with an RNG_DUMP: dropout_probability in
+/// [0, 1), seed and offset given, no explicit mask, K and V not paged, and an rng_dump output FLOAT
+/// [B, H_q, Sq, Skv]. The references draw the mask from the seed, offset and probability, write it
+/// to rng_dump and apply it with scale 1 / (1 - p).
 template <typename TensorMap>
 bool isSdpaPhiloxDropoutWithDump(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
                                  const TensorMap& tensorMap)
 {
-    return isPhiloxDropoutWithDump(attrs, tensorMap);
+    return isPhiloxDropoutWithDump(attrs, tensorMap) && sdpaPagedMaxSeqKv(attrs, tensorMap) == 0;
 }
 
-/// The backward counterpart: the engine's backward rng_dump holds the keep mask it applied, and
-/// the references read it as the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p).
-/// Philox without an rng_dump has no oracle and is not this case.
+/// The backward counterpart: the references write the keep mask they draw to the backward
+/// rng_dump and apply it with scale 1 / (1 - p) and scale_inv (1 - p).
+/// Philox without an rng_dump is isSdpaBwdPhiloxDropoutDrawn's case.
 template <typename TensorMap>
 bool isSdpaBwdPhiloxDropoutWithDump(
     const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
     const TensorMap& tensorMap)
 {
     return isPhiloxDropoutWithDump(attrs, tensorMap);
+}
+
+/// The Philox dropout test shared by forward and backward attributes when the reference draws
+/// the mask itself: dropout_probability in (0, 1), seed and offset tensors that are INT32 or INT64
+/// single elements, and neither an explicit mask, a dropout_scale nor an rng_dump.
+template <typename SdpaAttributesType, typename TensorMap>
+bool isPhiloxDropoutDrawn(const SdpaAttributesType& attrs, const TensorMap& tensorMap)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(!attrs.dropout_probability().has_value() || !attrs.seed_tensor_uid().has_value()
+       || !attrs.offset_tensor_uid().has_value() || attrs.rng_dump_tensor_uid().has_value()
+       || attrs.dropout_mask_tensor_uid().has_value()
+       || attrs.dropout_scale_tensor_uid().has_value())
+    {
+        return false;
+    }
+    const auto p = attrs.dropout_probability().value();
+    if(std::isnan(p) || p <= 0.0F || p >= 1.0F)
+    {
+        return false;
+    }
+    if(!isPhiloxSeedOffsetIntScalars(attrs, tensorMap))
+    {
+        return false;
+    }
+    const auto qIt = tensorMap.find(attrs.q_tensor_uid());
+    const auto kIt = tensorMap.find(attrs.k_tensor_uid());
+    return qIt != tensorMap.end() && kIt != tensorMap.end() && qIt->second->dims() != nullptr
+           && kIt->second->dims() != nullptr && qIt->second->dims()->size() == 4
+           && kIt->second->dims()->size() == 4;
+}
+
+/// Whether an SDPA forward node is Philox dropout whose mask the references draw from the seed
+/// and offset (SEM-015), without an rng_dump. K and V are not paged: the mask's key extent is
+/// the graph's declared extent.
+template <typename TensorMap>
+bool isSdpaPhiloxDropoutDrawn(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttributes& attrs,
+                              const TensorMap& tensorMap)
+{
+    return isPhiloxDropoutDrawn(attrs, tensorMap) && sdpaPagedMaxSeqKv(attrs, tensorMap) == 0;
+}
+
+/// The backward counterpart; dropout_scale_inv must be absent.
+template <typename TensorMap>
+bool isSdpaBwdPhiloxDropoutDrawn(
+    const hipdnn_flatbuffers_sdk::data_objects::SdpaBackwardAttributes& attrs,
+    const TensorMap& tensorMap)
+{
+    return !attrs.dropout_scale_inv_tensor_uid().has_value()
+           && isPhiloxDropoutDrawn(attrs, tensorMap);
+}
+
+/// A seed or offset of a Philox graph as 64 bits (INT32 sign-extended, or INT64): the baked value
+/// of a scalar that has one, else the host value in the variant pack (a pass-by-value scalar or an
+/// ordinary tensor).
+inline uint64_t
+    resolveHostInt64Operand(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& attrs,
+                            const std::unordered_map<int64_t, void*>& variantPack,
+                            const char* name)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(attrs.data_type != DataType::INT64 && attrs.data_type != DataType::INT32)
+    {
+        throw std::invalid_argument(std::string(name) + " tensor must be INT32 or INT64");
+    }
+    if(attrs.value.value != nullptr)
+    {
+        if(attrs.data_type == DataType::INT32)
+        {
+            const auto value
+                = hipdnn_flatbuffers_sdk::utilities::extractValueFromTensorValue<int32_t>(attrs,
+                                                                                          name);
+            return static_cast<uint64_t>(static_cast<int64_t>(value));
+        }
+        return static_cast<uint64_t>(
+            hipdnn_flatbuffers_sdk::utilities::extractValueFromTensorValue<int64_t>(attrs, name));
+    }
+    const auto it = variantPack.find(attrs.uid);
+    if(it == variantPack.end() || it->second == nullptr)
+    {
+        throw std::runtime_error(std::string(name) + " tensor missing from the variant pack");
+    }
+    if(attrs.data_type == DataType::INT32)
+    {
+        const auto value = *static_cast<const int32_t*>(it->second);
+        return static_cast<uint64_t>(static_cast<int64_t>(value));
+    }
+    return static_cast<uint64_t>(*static_cast<const int64_t*>(it->second));
+}
+
+/// What a plan keeps of a Philox graph whose mask it draws: the seed and offset tensors, the
+/// drop probability and the rng_dump tensor if the graph has one.
+struct PhiloxDrawParams
+{
+    hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT seed;
+    hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT offset;
+    float probability;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
+};
+
+/// The draw parameters of an SDPA node (forward or backward attributes) with Philox dropout;
+/// @p unpack maps a tensor uid to its TensorAttributesT.
+template <typename Attrs, typename Unpack>
+PhiloxDrawParams makePhiloxDrawParams(const Attrs& attrs, const Unpack& unpack)
+{
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
+    if(attrs.rng_dump_tensor_uid().has_value())
+    {
+        dump = unpack(attrs.rng_dump_tensor_uid().value());
+    }
+    return PhiloxDrawParams{unpack(attrs.seed_tensor_uid().value()),
+                            unpack(attrs.offset_tensor_uid().value()),
+                            attrs.dropout_probability().value(),
+                            std::move(dump)};
+}
+
+/// The keep mask FLOAT [B, H_q, Sq, Skv] of a Philox graph (SEM-015), drawn at the extents
+/// (dims[2]) of @p q and @p k. A graph with an rng_dump gets the mask written into the dump
+/// buffer, whatever it held; probability 0 drops nothing, so its mask is all ones.
+inline std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<float>>
+    drawPhiloxKeepMask(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& q,
+                       const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& k,
+                       const PhiloxDrawParams& draw,
+                       const std::unordered_map<int64_t, void*>& variantPack)
+{
+    const hipdnn_test_sdk::utilities::PhiloxMaskShape shape{
+        q.dims[0], q.dims[1], q.dims[2], k.dims[2]};
+    auto mask = std::make_unique<hipdnn_data_sdk::utilities::Tensor<float>>(
+        std::vector<int64_t>{shape.batch, shape.heads, shape.seqLenQ, shape.seqLenKv});
+    if(draw.probability == 0.0F)
+    {
+        mask->fillWithValue(1.0F);
+    }
+    else
+    {
+        hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+            mask->memory().hostData(),
+            resolveHostInt64Operand(draw.seed, variantPack, "SDPA dropout seed"),
+            resolveHostInt64Operand(draw.offset, variantPack, "SDPA dropout offset"),
+            draw.probability,
+            shape);
+    }
+    if(draw.dump.has_value())
+    {
+        if(!isValidNonOverlappingRank4Layout(draw.dump->dims, draw.dump->strides)
+           || draw.dump->dims[0] != shape.batch || draw.dump->dims[1] != shape.heads
+           || draw.dump->dims[2] != shape.seqLenQ || draw.dump->dims[3] != shape.seqLenKv)
+        {
+            throw std::invalid_argument(
+                "SDPA rng_dump needs positive extents and non-overlapping positive strides");
+        }
+        copyPackedFloatToStridedRank4(mask->memory().hostData(),
+                                      static_cast<float*>(variantPack.at(draw.dump->uid)),
+                                      draw.dump->dims,
+                                      draw.dump->strides);
+    }
+    return mask;
 }
 
 /// Whether a seed or offset an SDPA node names is in the graph; an absent one is fine because
@@ -837,11 +1147,13 @@ bool isSupportedSdpaFwdNode(const hipdnn_flatbuffers_sdk::data_objects::SdpaAttr
         return false;
     }
 
-    // Dropout: cuDNN's explicit-mask form, or Philox dropout checked through the engine's
-    // RNG_DUMP keep mask. Philox without RNG_DUMP has no exact oracle and is declined, except at
-    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout).
+    // Dropout: cuDNN's explicit-mask form, Philox dropout with an RNG_DUMP (the plan draws the
+    // mask and writes it to the dump), or Philox dropout whose mask the plan draws from the seed
+    // and offset. Other Philox forms are declined, except at probability 0, which is no dropout
+    // (isSdpaZeroProbabilityDropout).
     const bool philoxWithDump = isSdpaPhiloxDropoutWithDump(attrs, tensorMap);
-    if(!philoxWithDump && !isSdpaZeroProbabilityDropout(attrs, tensorMap)
+    const bool drawnFromSeed = isSdpaPhiloxDropoutDrawn(attrs, tensorMap);
+    if(!philoxWithDump && !drawnFromSeed && !isSdpaZeroProbabilityDropout(attrs, tensorMap)
        && (!isSupportedSdpaDropout(attrs, tensorMap) || attrs.rng_dump_tensor_uid().has_value()))
     {
         return false;
@@ -1014,11 +1326,12 @@ bool isSupportedSdpaBwdNode(
     }
 
     // Dropout: cuDNN's explicit-mask form (dropout_scale_inv must be one FLOAT element),
-    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout), or Philox dropout
-    // checked through the engine's backward RNG_DUMP keep mask. Philox without RNG_DUMP has no
-    // exact oracle and is declined; an rng_dump alongside anything else is declined (it would be
-    // read as nothing).
+    // probability 0, which is no dropout (isSdpaZeroProbabilityDropout), Philox dropout with the
+    // backward RNG_DUMP (the plan draws the mask and writes it to the dump), or Philox dropout
+    // whose mask the plan draws from the seed and offset. Other Philox forms are declined; an
+    // rng_dump alongside anything else is declined (it would be read as nothing).
     if(!isSdpaBwdPhiloxDropoutWithDump(attrs, tensorMap)
+       && !isSdpaBwdPhiloxDropoutDrawn(attrs, tensorMap)
        && (attrs.rng_dump_tensor_uid().has_value()
            || (!isSdpaZeroProbabilityDropout(attrs, tensorMap)
                && !isSupportedSdpaDropout(attrs, tensorMap))))
