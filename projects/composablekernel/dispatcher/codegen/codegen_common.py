@@ -822,7 +822,15 @@ VECTOR_SIZE_PIPELINES: FrozenSet[str] = frozenset(
     {"mem", "compv3", "compv4", "compv5", "comp_async"}
 )
 VECTOR_SIZE_VARIANTS: FrozenSet[str] = frozenset(
-    {"standard", "batched", "grouped", "multi_d", "multi_abd", "stream_k"}
+    {
+        "standard",
+        "batched",
+        "grouped",
+        "multi_d",
+        "multi_abd",
+        "stream_k",
+        "grouped_stream_k",
+    }
 )
 
 _VEC_ELEMENT_BYTES = {
@@ -1223,7 +1231,7 @@ def resolve_gemm_vector_sizes(
                     f"comp_async async copy cannot move {width * elem} bytes "
                     f"(vector_size_{name}={width})",
                 )
-    if variant == "stream_k":
+    if variant in ("stream_k", "grouped_stream_k"):
         c_reason = streamk_c_reject_reason(
             reduction_strategy, eff[2], dtype_c, layout[2]
         )
@@ -1733,12 +1741,11 @@ def comp_tdm_v3_reject_reason(
     pair = {dtype_a, dtype_b} - {""}
     is_8bit = bool(pair) and pair <= set(COMP_TDM_V3_8BIT_DTYPES)
     if pair and not (is_8bit or pair <= set(COMP_TDM_V3_16BIT_DTYPES)):
-        return (
-            f"comp_tdm_v3 requires fp8/bf8 or fp16/bf16 A and B, got {dtype_a}/{dtype_b}"
-        )
+        return f"comp_tdm_v3 requires fp8/bf8 or fp16/bf16 A and B, got {dtype_a}/{dtype_b}"
     if waves is not None and tuple(waves) not in COMP_TDM_V3_WAVES:
-        return "comp_tdm_v3 supports the 2x2x1 and 4x4x1 wave maps only, got " + "x".join(
-            map(str, waves)
+        return (
+            "comp_tdm_v3 supports the 2x2x1 and 4x4x1 wave maps only, got "
+            + "x".join(map(str, waves))
         )
     # The pipeline splits a K tile into 1, 2 or 4 sub-tiles of whole warp-tile K
     # steps, so tile_k / warp_tile_k must be a power of two (e.g. no 192 with 32).
@@ -1758,14 +1765,20 @@ def comp_tdm_v3_reject_reason(
         return "comp_tdm_v3 supports row-major C only"
     return ""
 
+
 # Stream-K (StreamKKernel). Atomic reduction adds every workgroup's partial tile into C
 # through the epilogue, so it needs an epilogue that accumulates (CShuffle); the TDM
 # epilogue overwrites C. Linear and tree reduction sum the partials in a workspace and
 # store C once, so either epilogue works; the TDM one also clips a ragged N/M tile.
-# comp_tdm, comp_tdm_v2, comp_tdm_pc and comp_tdm_v3 are the gfx1250-only pipelines
-# StreamKKernel has been validated with.
 STREAMK_REDUCTION_STRATEGIES = ("atomic", "linear", "tree")
-STREAMK_GFX1250_PIPELINES = ("comp_tdm", "comp_tdm_v2", "comp_tdm_pc", COMP_TDM_V3)
+STREAMK_GFX1250_PIPELINES = (
+    "comp_async",
+    "comp_tdm",
+    "comp_tdm_v2",
+    "comp_tdm_pc",
+    COMP_TDM_V3,
+)
+GROUPED_STREAMK_GFX1250_PIPELINES = (*STREAMK_GFX1250_PIPELINES, COMP_TDM_RA)
 # StreamKKernel static_asserts a row-major C for these pipelines, and the
 # CShuffle epilogue stores nothing else (streamk_c_reject_reason).
 STREAMK_TDM_C_LAYOUT_REJECT_REASON = (
@@ -1784,6 +1797,8 @@ def streamk_trait_reject_reason(
     epilogue: str,
     reduction_strategy: str,
     pads: Optional[Tuple[bool, bool, bool]] = None,
+    *,
+    grouped: bool = False,
 ) -> str:
     """Why a Stream-K (pipeline, epilogue, reduction strategy) is rejected ("" when accepted).
 
@@ -1796,8 +1811,16 @@ def streamk_trait_reject_reason(
             f"stream_k reduction_strategy={reduction_strategy} is not one of "
             f"{STREAMK_REDUCTION_STRATEGIES}"
         )
-    if pipeline in GFX1250_ONLY_PIPELINES and pipeline not in STREAMK_GFX1250_PIPELINES:
+    supported = (
+        GROUPED_STREAMK_GFX1250_PIPELINES if grouped else STREAMK_GFX1250_PIPELINES
+    )
+    if pipeline in GFX1250_ONLY_PIPELINES and pipeline not in supported:
         return f"pipeline={pipeline} is not supported for stream_k"
+    if pipeline == "comp_async":
+        if epilogue != "cshuffle":
+            return "stream_k comp_async requires epilogue=cshuffle"
+        if pads is not None and not all(pads):
+            return GFX1250_COMP_ASYNC_PAD_REJECT_REASON
     if reduction_strategy == "atomic":
         if epilogue != "cshuffle":
             return (
@@ -1938,6 +1961,7 @@ def gfx1250_pipeline_reject_reason(
     waves: Optional[Sequence[int]] = None,
     tile_k: Optional[int] = None,
     ring: Tuple[int, int] = (0, 0),
+    grouped: bool = False,
 ) -> str:
     """Why a comp_async / comp_tdm* / TDM-epilogue (or gfx1250 compv5) GEMM config is rejected.
 
@@ -1947,8 +1971,7 @@ def gfx1250_pipeline_reject_reason(
     immediately, so existing kernel sets are unchanged.
 
     ``variant_supported`` is False for GEMM variants the pipelines do not
-    support (only plain, batched and preshuffle GEMM are, and Stream-K GEMM for
-    STREAMK_GFX1250_PIPELINES). ``pads``
+    support. ``grouped`` marks the list ABI, with or without Stream-K. ``pads``
     is (pad_m, pad_n, pad_k); None means unknown and skips the pad rules.
     ``batched`` marks the batched GEMM variant, which does not take the cshuffle
     pairing below nor comp_tdm_ra, and ``tile_mn`` (tile_m, tile_n) enables the
@@ -1963,10 +1986,10 @@ def gfx1250_pipeline_reject_reason(
     PublishLag or the comp_tdm_ra RunAhead. (0, 0) is the default ring; a
     non-default ring is checked by pipeline_ring_reject_reason, which rejects it
     on any pipeline outside RING_PIPELINES.
-    ``streamk`` marks the Stream-K variant: only STREAMK_GFX1250_PIPELINES are
+    ``streamk`` marks Stream-K: only STREAMK_GFX1250_PIPELINES (plus RA for grouped) are
     accepted, with a row-major C and warp_k=1, and the epilogue rules are
     streamk_trait_reject_reason's (they depend on the reduction strategy); Stream-K
-    has no persistence restriction.
+    has no persistence restriction except on the grouped entry.
     An empty ``layout`` skips the comp_async layout and tdmstaged row-major C
     rules, and empty dtypes skip the 8-bit warp_tile_k and warp_tile_m/n rules.
     ``warp_tile_m``/``warp_tile_n`` of 0 (unknown) skip the 8-bit
@@ -1979,6 +2002,35 @@ def gfx1250_pipeline_reject_reason(
         return ring_reason
     if pipeline == "compv5" and normalize_gfx_arch(gpu_target).lower() == GFX1250_ARCH:
         return GFX1250_COMPV5_REJECT_REASON
+    # Grouped Stream-K uses a non-persistent grid and a separate FP32 reduction
+    # pass. Its entry point and output layout apply to the legacy pipelines too.
+    grouped_gfx1250 = grouped and normalize_gfx_arch(gpu_target).lower() == GFX1250_ARCH
+    if grouped_gfx1250 and (
+        persistent or scheduler != "intrawave" or warp_k not in (None, 1)
+    ):
+        return f"{variant_name} with {pipeline} requires non-persistent intrawave and warp_k=1"
+    if grouped and (streamk or pipeline in GFX1250_ONLY_PIPELINES):
+        if not grouped_gfx1250:
+            return f"{variant_name} with {pipeline} requires {GFX1250_ARCH}"
+        if layout and layout[2:3] != "r":
+            return f"{variant_name} with {pipeline} requires row-major C"
+        if any(
+            dt and dt not in ("fp16", "bf16", "fp8", "bf8") for dt in (dtype_a, dtype_b)
+        ):
+            return f"{variant_name} with {pipeline} requires fp16, bf16, fp8 or bf8"
+        if streamk and pipeline not in (
+            "mem",
+            "compv3",
+            "compv4",
+            *GROUPED_STREAMK_GFX1250_PIPELINES,
+        ):
+            return f"pipeline={pipeline} is not supported for grouped_stream_k"
+        if streamk and epilogue not in (
+            ("tdm", "cshuffle") if is_tdm else ("cshuffle",)
+        ):
+            return f"epilogue={epilogue} is not supported for grouped_stream_k with {pipeline}"
+        if is_tdm and not streamk and epilogue == TDM_STAGED_EPILOGUE:
+            return "grouped GEMM does not support tdmstaged"
     if pipeline not in GFX1250_ONLY_PIPELINES and not is_tdm_epilogue:
         return ""
     if is_tdm_epilogue and not is_tdm:
@@ -1987,7 +2039,7 @@ def gfx1250_pipeline_reject_reason(
         return f"pipeline={pipeline} requires {GFX1250_ARCH}, got {gpu_target}"
     if scheduler != "intrawave":
         return f"pipeline={pipeline} requires scheduler=intrawave"
-    if streamk and pipeline not in STREAMK_GFX1250_PIPELINES:
+    if streamk and not grouped and pipeline not in STREAMK_GFX1250_PIPELINES:
         return f"pipeline={pipeline} is not supported for stream_k"
     if not variant_supported:
         return f"pipeline={pipeline} is not supported for {variant_name}"
@@ -2002,7 +2054,10 @@ def gfx1250_pipeline_reject_reason(
         want_epilogues = tdm_pipeline_epilogues(pipeline)
         cshuffle_ok = (
             epilogue == "cshuffle"
-            and pipeline in GEMM_TDM_CSHUFFLE_PIPELINES
+            and (
+                pipeline in GEMM_TDM_CSHUFFLE_PIPELINES
+                or (grouped and pipeline == COMP_TDM_RA)
+            )
             and not batched
         )
         if not streamk and epilogue not in want_epilogues and not cshuffle_ok:
@@ -2042,6 +2097,12 @@ def gfx1250_pipeline_reject_reason(
         return ""
     # Only the cshuffle epilogue carries DoubleSmemBuffer, matching the Tile
     # Engine trait rules.
+    if streamk and "int8" in (dtype_a, dtype_b):
+        return "stream_k comp_async does not support int8 on gfx1250"
+    if streamk and layout and layout != "rcr":
+        return "stream_k comp_async requires layout=rcr"
+    if streamk and warp_k not in (None, 1):
+        return "stream_k comp_async requires warp_k=1"
     if epilogue != "cshuffle":
         return f"pipeline={pipeline} requires epilogue=cshuffle"
     if layout and layout[:2] != "rc":

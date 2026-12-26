@@ -123,7 +123,7 @@ def _expected(pipeline, epilogue, reduction, pads, num_waves, c_row=True, warp_k
 class TestStreamKTdmGate(unittest.TestCase):
     def test_enabled_pipelines(self):
         self.assertLessEqual(set(SK_TDM_PIPELINES), set(STREAMK_GFX1250_PIPELINES))
-        self.assertIn("comp_async", SK_REJECTED_PIPELINES)
+        self.assertIn("comp_tdm_ra", SK_REJECTED_PIPELINES)
         self.assertEqual(STREAMK_REDUCTION_STRATEGIES, ("atomic", "linear", "tree"))
 
     def test_trait_matrix(self):
@@ -211,8 +211,6 @@ class TestStreamKTdmGate(unittest.TestCase):
         for pipeline, epilogue, reduction in itertools.product(
             SK_REJECTED_PIPELINES, EPILOGUES, STREAMK_REDUCTION_STRATEGIES
         ):
-            if pipeline == "comp_async" and epilogue == "tdm":
-                continue  # rejected earlier: the tdm epilogue needs a TDM pipeline
             with self.subTest(
                 pipeline=pipeline, epilogue=epilogue, reduction=reduction
             ):
@@ -378,7 +376,8 @@ class TestStreamKTdmGateEquivalence(unittest.TestCase):
         return combos
 
     def test_codegen_matches_rules(self):
-        # comp_async is never built; a listed comp_tdm_pc follows its own rules.
+        # The CRR layout and unpadded K of this sweep both exclude comp_async.
+        self.assertFalse(any(c[0] == "comp_async" for c in self._parsed()))
         checked = SK_TDM_PIPELINES + ("compv3",)
         self.assertFalse(
             any(c[0] in SK_REJECTED_PIPELINES for c in self._parsed()),

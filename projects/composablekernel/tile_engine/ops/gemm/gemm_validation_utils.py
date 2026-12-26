@@ -48,6 +48,10 @@ GEMM_ASYNC_PIPELINES = ["comp_async"]
 GEMM_PIPELINES_BY_ARCH = {
     "gfx1250": GEMM_PIPELINES + GEMM_ASYNC_PIPELINES + GEMM_TDM_PIPELINES,
 }
+# Direct grouped GEMM has one dense A/B pair, row-major C and no D tensors.
+GROUPED_GEMM_LAYOUTS = ("rcr", "rrr", "crr", "ccr")
+GROUPED_GEMM_DTYPES = ("fp16", "bf16", "fp8", "bf8")
+
 # comp_tdm_v3 (GemmPipelineAgBgCrCompTDMV3, the 4/16-wave TDM pipeline)
 # differs from the other TDM pipelines in four opt-in ways, all scoped to it:
 # - it writes C through the CShuffle epilogue, not a TDM epilogue
@@ -56,17 +60,17 @@ GEMM_PIPELINES_BY_ARCH = {
 #   (PIPELINE_EXTRA_WARP_COMBINATIONS; the shared table is unchanged);
 # - its wave maps are the two it is tested with, 2x2x1 and 4x4x1; its A/B are
 #   fp8/bf8 (layout rcr only) or fp16/bf16 (any A/B layout, row-major C);
-# - it is registered for gemm_universal and batched_gemm only.
-# No default or CI config lists it; gemm_universal/configs/
-# gfx1250_fp8_comp_tdm_v3.json and gfx1250_bf16_comp_tdm_v3.json hold its instances
-# (batched_gemm/configs/tdm_config_gfx1250.json for batched GEMM).
+# - it is registered for gemm_universal, batched_gemm and grouped_gemm only.
+# The universal and batched defaults do not list it; their V3 instances are in
+# gemm_universal/configs/gfx1250_{fp8,bf16}_comp_tdm_v3.json and
+# batched_gemm/configs/tdm_config_gfx1250.json.
 GEMM_TDM_V3_PIPELINE = "comp_tdm_v3"
 TDM_PIPELINE_EPILOGUE = {GEMM_TDM_V3_PIPELINE: "cshuffle"}
 PIPELINE_EXTRA_WARP_COMBINATIONS = {GEMM_TDM_V3_PIPELINE: {"gfx1250": [[4, 4, 1]]}}
 GFX1250_TDM_V3_WARPS = ([2, 2, 1], [4, 4, 1])
 GFX1250_TDM_V3_8BIT_DTYPES = ("fp8", "bf8")
 GFX1250_TDM_V3_16BIT_DTYPES = ("fp16", "bf16")
-GFX1250_TDM_V3_OPS = ("gemm_universal", "batched_gemm")
+GFX1250_TDM_V3_OPS = ("gemm_universal", "batched_gemm", "grouped_gemm")
 # 8-bit A/B: A row-major, B column-major, C row-major, the only layout the
 # pipeline accepts for them (other A/B layouts spill VGPRs in the K loop at the
 # 16-wave tile). 16-bit A/B: any A/B layout with row-major C.
@@ -77,13 +81,12 @@ GFX1250_TDM_V3_8BIT_LAYOUT = "rcr"
 
 # comp_tdm_ra (GemmPipelineAgBgCrCompTDMRunAhead): the TDM pipeline whose math waves
 # fill an LDS ring themselves, RunAhead K steps ahead of the step they multiply, with
-# no producer waves and no named barriers. It writes C through a TDM epilogue (tdm or
-# tdmstaged), like the other TDM pipelines but comp_tdm_v3. It is registered for
-# gemm_universal only (the kernel its gtests cover) and needs warp_k=1 (they cover
-# 2x2x1 and 1x1x1 only). It is built for large per-wave C tiles, one wave per SIMD,
-# so comp_tdm_pc's accumulator cap (MAX_ACC_VGPRS_PER_LANE) does not apply to it.
+# no producer waves and no named barriers. It writes C through tdm or tdmstaged on
+# gemm_universal, tdm or cshuffle on grouped_gemm, and needs warp_k=1. It is built
+# for large per-wave C tiles, one wave per SIMD, so comp_tdm_pc's accumulator cap
+# (MAX_ACC_VGPRS_PER_LANE) does not apply to it.
 GEMM_TDM_RA_PIPELINE = "comp_tdm_ra"
-GFX1250_TDM_RA_OPS = ("gemm_universal",)
+GFX1250_TDM_RA_OPS = ("gemm_universal", "grouped_gemm")
 # gfx1250 pipelines that only some ops may emit; every other op rejects them.
 GFX1250_PIPELINE_ONLY_OPS = {
     GEMM_TDM_V3_PIPELINE: GFX1250_TDM_V3_OPS,
@@ -112,11 +115,16 @@ TDM_STAGED_LAYOUT_REJECT_REASON = (
 )
 
 
-def tdm_pipeline_epilogues(pipeline):
-    """The epilogues a TDM pipeline accepts: "cshuffle" for comp_tdm_v3, either
-    TDM epilogue for every other TDM pipeline."""
+def tdm_pipeline_epilogues(pipeline, kernel_name_prefix=""):
+    """Native epilogues for a TDM pipeline, independent of split-K support."""
     if pipeline in TDM_PIPELINE_EPILOGUE:
         return (TDM_PIPELINE_EPILOGUE[pipeline],)
+    if kernel_name_prefix == "grouped_gemm":
+        # Grouped GEMM has no staged TDM store. PC and run-ahead can also use
+        # CShuffle here; that does not opt other ops into split-K.
+        if pipeline in ("comp_tdm_pc", GEMM_TDM_RA_PIPELINE):
+            return ("tdm", "cshuffle")
+        return ("tdm",)
     return TDM_EPILOGUES
 
 
@@ -270,7 +278,7 @@ def tdm_epilogue_allowed(pipeline, epilogue, kernel_name_prefix):
     """Whether a TDM pipeline may be paired with this epilogue on this op: one of its
     own epilogues (tdm_pipeline_epilogues), or cshuffle for the split-K capable
     pipelines."""
-    if epilogue in tdm_pipeline_epilogues(pipeline):
+    if epilogue in tdm_pipeline_epilogues(pipeline, kernel_name_prefix):
         return True
     return (
         epilogue == "cshuffle"
@@ -970,6 +978,24 @@ def is_trait_combination_valid(
     if pipeline_ring_reject_reason(pipeline):
         return False
     pipeline = split_pipeline_ring(pipeline)[0]
+    if kernel_name_prefix == "grouped_gemm":
+        if layout and layout not in GROUPED_GEMM_LAYOUTS:
+            return False
+        if pipeline in GEMM_PIPELINES:
+            if epilogue not in ("default", "cshuffle"):
+                return False
+        elif pipeline in GEMM_ASYNC_PIPELINES:
+            if epilogue != "cshuffle" or gfx1250_comp_async_layout_reject_reason(
+                pipeline, layout
+            ):
+                return False
+        elif pipeline not in GEMM_TDM_PIPELINES:
+            return False
+        if pipeline not in GEMM_PIPELINES or _base_gfx_arch(gpu_target) == "gfx1250":
+            if scheduler != "intrawave" or _is_true(persistent_or_preshuffle_quant):
+                return False
+            if gpu_target and ";" in gpu_target:
+                return False
     if kernel_name_prefix == "mx_gemm":
         extension = mx_pipeline_extension(pipeline)
         if extension is not None:
@@ -1755,11 +1781,55 @@ def is_tile_config_valid(
     Comprehensive tile configuration validation.
     Returns True if configuration is valid, False otherwise.
     """
+    if kernel_name_prefix == "grouped_gemm" and gpu_target and ";" in gpu_target:
+        targets = gpu_target.split(";")
+        if any(_base_gfx_arch(t) == GFX1250_ONLY_PIPELINE_ARCH for t in targets):
+            return False
+        return all(
+            is_tile_config_valid(
+                tile_m,
+                tile_n,
+                tile_k,
+                warp_m,
+                warp_n,
+                warp_k,
+                warp_tile_m,
+                warp_tile_n,
+                warp_tile_k,
+                a_datatype,
+                b_datatype,
+                c_datatype,
+                pipeline,
+                layout,
+                target,
+                kernel_name_prefix,
+                group_size_k,
+            )
+            for target in targets
+        )
+
     # A comp_tdm_pc / comp_tdm_ra ring variant only changes the LDS slot count.
     if pipeline_ring_reject_reason(pipeline):
         return False
     ring_pipeline = pipeline
     pipeline = split_pipeline_ring(pipeline)[0]
+    grouped_gfx1250 = (
+        kernel_name_prefix == "grouped_gemm"
+        and _base_gfx_arch(gpu_target) == GFX1250_ONLY_PIPELINE_ARCH
+    )
+    if kernel_name_prefix == "grouped_gemm":
+        if layout not in GROUPED_GEMM_LAYOUTS:
+            return False
+        if pipeline not in get_pipelines_for_arch(gpu_target):
+            return False
+        if grouped_gfx1250:
+            if warp_k != 1 or ";" in gpu_target:
+                return False
+            if pipeline not in GEMM_PIPELINES and any(
+                dtype not in GROUPED_GEMM_DTYPES
+                for dtype in (a_datatype, b_datatype, c_datatype)
+            ):
+                return False
     # Basic sanity checks
     if tile_m <= 0 or tile_n <= 0 or tile_k <= 0:
         return False
@@ -1835,6 +1905,7 @@ def is_tile_config_valid(
         return False
 
     # Validate LDS capacity
+    gfx1250_pipeline = _uses_gfx1250_gemm_pipeline(pipeline, kernel_name_prefix)
     lds_valid, lds_error = validate_lds_capacity(
         tile_m,
         tile_n,
@@ -1843,7 +1914,7 @@ def is_tile_config_valid(
         b_datatype,
         ring_pipeline,
         gpu_target,
-        _uses_gfx1250_gemm_pipeline(pipeline, kernel_name_prefix),
+        gfx1250_pipeline,
         layout,
     )
     if not lds_valid:
@@ -1879,7 +1950,7 @@ def is_tile_config_valid(
             logging.debug(f"GEMM Preshuffle validation failed: {reason}")
             return False
 
-    if _uses_gfx1250_gemm_pipeline(pipeline, kernel_name_prefix):
+    if gfx1250_pipeline:
         # Non-MX comp_async / comp_tdm*: route on the op, not on the pipeline
         # string, so these never reach the MX-only validate_gemm_mx rules.
         gfx1250_error = gfx1250_gemm_pipeline_reject_reason(
@@ -1904,6 +1975,7 @@ def is_tile_config_valid(
             logging.debug(f"gfx1250 pipeline validation failed: {gfx1250_error}")
             return False
 
+    if gfx1250_pipeline or (pipeline in GEMM_PIPELINES and not is_preshuffle):
         gemm_valid, gemm_valid_error = validate_gemm(
             tile_m,
             tile_n,
@@ -1926,9 +1998,8 @@ def is_tile_config_valid(
             return False
 
         # The plain table has no gfx1250 entry. The preshuffle compute pipelines
-        # read ordinary B, so they use the ordinary gfx1250 rows (as the
-        # dispatcher's listed_warp_tiles does), not the packed-B whitelist.
-        if is_preshuffle:
+        # and all grouped GEMM pipelines on gfx1250 use the dense WMMA rows.
+        if is_preshuffle or grouped_gfx1250:
             warp_tile = [warp_tile_m, warp_tile_n, warp_tile_k]
             warp_tile_valid = op_warp_tile_allowed(gpu_target, a_datatype, warp_tile)
             warp_tile_error = (
@@ -1944,42 +2015,6 @@ def is_tile_config_valid(
                 c_datatype,
                 gpu_target,
             )
-        if not warp_tile_valid:
-            logging.debug(f"Warp tile validation failed: {warp_tile_error}")
-            return False
-
-    elif pipeline in GEMM_PIPELINES and not is_preshuffle:
-        gemm_valid, gemm_valid_error = validate_gemm(
-            tile_m,
-            tile_n,
-            tile_k,
-            warp_m,
-            warp_n,
-            warp_k,
-            warp_tile_m,
-            warp_tile_n,
-            warp_tile_k,
-            a_datatype,
-            b_datatype,
-            c_datatype,
-            pipeline,
-            layout,
-            gpu_target,
-        )
-        if not gemm_valid:
-            logging.debug(f"GEMM validation failed: {gemm_valid_error}")
-            return False
-
-        # Validate warp tile combination
-        warp_tile_valid, warp_tile_error = validate_gemm_warp_tile_combination(
-            warp_tile_m,
-            warp_tile_n,
-            warp_tile_k,
-            a_datatype,
-            b_datatype,
-            c_datatype,
-            gpu_target,
-        )
         if not warp_tile_valid:
             logging.debug(f"Warp tile validation failed: {warp_tile_error}")
             return False

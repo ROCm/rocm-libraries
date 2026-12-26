@@ -9,6 +9,14 @@ option(ENABLE_CCACHE_GROUPED_GEMM "Enable ccache for Grouped GEMM ops compilatio
 
 # Store the directory path for use in functions
 set(GROUPED_GEMM_SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR})
+include(${GROUPED_GEMM_SOURCE_DIR}/../gemm_trait_parse.cmake)
+
+set(GROUPED_GEMM_CODEGEN_DEPENDS
+    ${GROUPED_GEMM_SOURCE_DIR}/grouped_gemm_instance_builder.py
+    ${GROUPED_GEMM_SOURCE_DIR}/../gemm_instance_builder.py
+    ${GROUPED_GEMM_SOURCE_DIR}/../gemm_validation_utils.py
+    ${GROUPED_GEMM_SOURCE_DIR}/../trait_parse.py
+)
 
 # Function to create individual Grouped GEMM targets
 function(create_individual_grouped_gemm_target datatype layout trait tile_config config_json)
@@ -62,8 +70,9 @@ function(create_individual_grouped_gemm_target datatype layout trait tile_config
                 --tile_config "${tile_config}"
                 --trait_combo "${trait}"
                 --gpu_target "${GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL}"
-        DEPENDS ${GROUPED_GEMM_SOURCE_DIR}/grouped_gemm_instance_builder.py ${config_json}
+        DEPENDS ${GROUPED_GEMM_CODEGEN_DEPENDS} ${config_json}
         COMMENT "Generating ${instance_header}"
+        VERBATIM
     )
 
     # Create the executable
@@ -102,12 +111,11 @@ function(create_individual_grouped_gemm_target datatype layout trait tile_config
     add_dependencies(benchmark_grouped_gemm_${datatype}_${layout} ${target_name})
 
     # Add to trait-specific targets
-    string(REPLACE "_" ";" trait_parts ${trait})
-    list(GET trait_parts 0 pipeline)
-    list(GET trait_parts 1 epilogue)
-    list(GET trait_parts 2 scheduler)
+    ck_tile_gemm_split_trait("${trait}" pipeline epilogue scheduler)
+    ck_tile_gemm_pipeline_compile_options(${target_name} "${pipeline}")
+    ck_tile_gemm_pipeline_group("${pipeline}" pipeline_group)
 
-    add_dependencies(benchmark_grouped_gemm_${pipeline}_pipeline ${target_name})
+    add_dependencies(benchmark_grouped_gemm_${pipeline_group}_pipeline ${target_name})
     add_dependencies(benchmark_grouped_gemm_${epilogue}_epilogue ${target_name})
     add_dependencies(benchmark_grouped_gemm_${scheduler}_scheduler ${target_name})
 endfunction()
@@ -120,7 +128,7 @@ function(build_individual_grouped_gemm_targets datatype layout)
     # Priority order:
     # 1. Environment variable GROUPED_GEMM_CONFIG_FILE
     # 2. CMake variable GROUPED_GEMM_CONFIG_FILE
-    # 3. Default based on layout
+    # 3. Default based on architecture and datatype
 
     # Check environment variable first
     if(DEFINED ENV{GROUPED_GEMM_CONFIG_FILE} AND NOT "$ENV{GROUPED_GEMM_CONFIG_FILE}" STREQUAL "")
@@ -131,6 +139,13 @@ function(build_individual_grouped_gemm_targets datatype layout)
         # Use CMake variable if set
         set(json_blob "${CMAKE_CURRENT_LIST_DIR}/configs/${GROUPED_GEMM_CONFIG_FILE}")
         message(VERBOSE "  Using custom config: ${GROUPED_GEMM_CONFIG_FILE}")
+    elseif(GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL MATCHES "^gfx1250(:|$)")
+        # fp16/bf16 and fp8/bf8 each share a set of WMMA warp tiles.
+        if(datatype MATCHES "^(fp8|bf8)$")
+            set(json_blob "${GROUPED_GEMM_SOURCE_DIR}/configs/gfx1250_fp8.json")
+        else()
+            set(json_blob "${GROUPED_GEMM_SOURCE_DIR}/configs/gfx1250_bf16.json")
+        endif()
     else()
         # Use default config for all layouts
         set(json_blob "${CMAKE_CURRENT_LIST_DIR}/configs/default_config.json")
@@ -141,6 +156,7 @@ function(build_individual_grouped_gemm_targets datatype layout)
     if(NOT EXISTS ${json_blob})
         message(FATAL_ERROR "Config file not found: ${json_blob}")
     endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${json_blob}")
 
     # Determine number of workers for parallel generation
     if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
@@ -193,7 +209,7 @@ function(build_individual_grouped_gemm_targets datatype layout)
                 --datatype ${datatype}
                 --layout ${layout}
                 --config_json ${json_blob}
-                --gpu_target ${GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL}
+                --gpu_target "${GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL}"
                 --list_kernels
                 ${extra_list_args}
         WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
@@ -239,22 +255,39 @@ message(VERBOSE "GROUPED_GEMM_DATATYPE: ${GROUPED_GEMM_DATATYPE}")
 message(VERBOSE "GROUPED_GEMM_LAYOUT: ${GROUPED_GEMM_LAYOUT}")
 message(VERBOSE "SUPPORTED_GPU_TARGETS: ${SUPPORTED_GPU_TARGETS}")
 
-# Filter GPU targets to only gfx942, gfx950
+# gfx1250 uses a different config and must not share instances with other targets.
 set(GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL "")
+set(_gg_gfx1250_targets "")
 set(DESIRED_TARGETS "gfx942;gfx950;gfx12-generic")
 
 foreach(target IN LISTS SUPPORTED_GPU_TARGETS)
     if(target IN_LIST DESIRED_TARGETS)
         list(APPEND GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL ${target})
         message(VERBOSE "  Adding GPU target: ${target}")
+    elseif(target MATCHES "^gfx1250(:|$)")
+        list(APPEND _gg_gfx1250_targets "${target}")
     endif()
 endforeach()
+list(REMOVE_DUPLICATES _gg_gfx1250_targets)
+list(LENGTH _gg_gfx1250_targets _gg_n_gfx1250)
+if(_gg_n_gfx1250 GREATER 0)
+    if(NOT GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL AND _gg_n_gfx1250 EQUAL 1)
+        set(GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL "${_gg_gfx1250_targets}")
+    else()
+        message(WARNING "Skipping gfx1250 for Tile Engine Grouped GEMM: gfx1250 must be the only supported target (found ${SUPPORTED_GPU_TARGETS})")
+    endif()
+endif()
 
 # Skip build if no matching targets found
 if(NOT GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL)
-    message(WARNING "Skipping Tile Engine Grouped GEMM build: No supported GPU targets (gfx942, gfx950, gfx12-generic) found in SUPPORTED_GPU_TARGETS: ${SUPPORTED_GPU_TARGETS}")
+    message(WARNING "Skipping Tile Engine Grouped GEMM build: No supported GPU targets (gfx942, gfx950, gfx12-generic, gfx1250) found in SUPPORTED_GPU_TARGETS: ${SUPPORTED_GPU_TARGETS}")
 else()
     message(VERBOSE "Building individual Grouped GEMM targets for GPU targets: ${GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GROUPED_GEMM_CODEGEN_DEPENDS})
+    set_source_files_properties(
+        "${GROUPED_GEMM_SOURCE_DIR}/grouped_gemm_benchmark_single.cpp"
+        PROPERTIES LANGUAGE HIP)
+    set(CMAKE_HIP_STANDARD "${CMAKE_CXX_STANDARD}")
 
     # Enable parallel compilation optimizations
     # Set up job pools for better parallel compilation control
@@ -268,7 +301,7 @@ else()
     if(ENABLE_CCACHE_GROUPED_GEMM)
         find_program(CCACHE_PROGRAM ccache)
         if(CCACHE_PROGRAM)
-            set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM})
+            set(CMAKE_HIP_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
             message(VERBOSE "Using ccache for faster compilation")
         else()
             message(WARNING "ccache requested but not found")
@@ -302,6 +335,10 @@ else()
     set(GROUPED_GEMM_PIPELINES "mem;compv3;compv4")
     set(GROUPED_GEMM_EPILOGUES "default;cshuffle")
     set(GROUPED_GEMM_SCHEDULERS "intrawave;interwave")
+    if(GROUPED_GEMM_GPU_TARGETS_INDIVIDUAL MATCHES "^gfx1250(:|$)")
+        list(APPEND GROUPED_GEMM_PIPELINES "comp_async;comp_tdm;comp_tdm_v2;comp_tdm_pc;comp_tdm_v3;comp_tdm_ra")
+        list(APPEND GROUPED_GEMM_EPILOGUES "tdm")
+    endif()
 
     foreach(pipeline IN LISTS GROUPED_GEMM_PIPELINES)
         add_custom_target(benchmark_grouped_gemm_${pipeline}_pipeline)
@@ -318,6 +355,7 @@ else()
     # Divide MAX_INSTANCES budget across all active (dtype, layout) combos so that
     # sampling fires per-combo rather than being a single cap larger than any combo's
     # feasible set (which would make sampling a no-op for most combos).
+    # Keep the divided value local so reconfiguration starts from the same budget.
     # NOTE: This division must happen before the foreach loop below so that all calls
     # to build_individual_grouped_gemm_targets see the per-combo value.
     if(NOT "${GROUPED_GEMM_MAX_INSTANCES}" STREQUAL "")
@@ -327,7 +365,6 @@ else()
         if(_gg_n_combos GREATER 0)
             math(EXPR GROUPED_GEMM_MAX_INSTANCES
                 "${GROUPED_GEMM_MAX_INSTANCES} / ${_gg_n_combos}")
-            set(GROUPED_GEMM_MAX_INSTANCES "${GROUPED_GEMM_MAX_INSTANCES}" CACHE STRING "" FORCE)
             message(STATUS "  grouped_gemm: per-combo budget = ${GROUPED_GEMM_MAX_INSTANCES} (${_gg_n_combos} combos)")
         endif()
     endif()

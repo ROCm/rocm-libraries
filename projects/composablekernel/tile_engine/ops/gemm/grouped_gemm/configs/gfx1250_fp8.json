@@ -1,0 +1,27 @@
+{
+    "tile_config": {
+        "tile_m": {"values": [128, 256]},
+        "tile_n": {"values": [128, 256]},
+        "tile_k": {"values": [128]},
+        "warp_m": {"values": [2, 4]},
+        "warp_n": {"values": [2, 4]},
+        "warp_k": {"values": [1]},
+        "warp_tile_m": {"values": [16, 32]},
+        "warp_tile_n": {"values": [16, 32]},
+        "warp_tile_k": {"values": [128]}
+    },
+    "trait_config": {
+        "pipeline": {"values": [
+            "mem", "compv3", "compv4", "comp_async", "comp_tdm", "comp_tdm_v2",
+            "comp_tdm_v3", "comp_tdm_pc", "comp_tdm_pc_s3l1", "comp_tdm_ra",
+            "comp_tdm_ra_s2r1", "comp_tdm_ra_s3r2", "comp_tdm_ra_s4r2"
+        ]},
+        "epilogue": {"values": ["cshuffle", "tdm"]},
+        "scheduler": {"values": ["intrawave"]},
+        "pad_m": {"values": [false, true]},
+        "pad_n": {"values": [false, true]},
+        "pad_k": {"values": [false, true]},
+        "persistent": {"values": [false]}
+    },
+    "k_block_per_cu": 1
+}

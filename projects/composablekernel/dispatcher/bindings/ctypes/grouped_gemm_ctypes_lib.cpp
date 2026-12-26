@@ -32,9 +32,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
+
+#include "streamk_budget_env.hpp"
 
 // Kernel header included via -include compiler flag (with CK_TILE_SINGLE_KERNEL_INCLUDE).
 // Defines: ADataType, BDataType, CDataType, AccDataType, SelectedKernel, KERNEL_NAME
@@ -94,7 +97,7 @@ int dispatcher_init() { return dispatcher_initialize(); }
  * Layout contract: A is MxK, B is KxN, C is MxN; leading dimensions follow each
  * operand's row/col-major layout (CLayout is always RowMajor for grouped).
  *
- * Returns: 0 on success, -1 on HIP error / generic throw, -2 if the kernel reports
+ * Returns: 0 on success, -1 on HIP error / generic throw, -3 if the kernel reports
  * the arguments are unsupported.
  */
 int dispatcher_run_grouped_gemm(int group_count,
@@ -136,7 +139,9 @@ int dispatcher_run_grouped_gemm(int group_count,
         const int64_t N = Ns[g];
         const int64_t K = Ks[g];
 
-        if(M <= 0 || N <= 0 || K <= 0 || !A_ptrs[g] || !B_ptrs[g] || !C_ptrs[g])
+        constexpr int64_t limit = std::numeric_limits<ck_tile::index_t>::max();
+        if(M <= 0 || N <= 0 || K <= 0 || M > limit || N > limit || K > limit || !A_ptrs[g] ||
+           !B_ptrs[g] || !C_ptrs[g])
         {
             cleanup_gpu_mem();
             return -1;
@@ -217,7 +222,17 @@ int dispatcher_run_grouped_gemm(int group_count,
     float exec_time = 0.0f;
     try
     {
+#if defined(GEMM_KEY_GROUPED_STREAMK) && GEMM_KEY_GROUPED_STREAMK
+        int budget_pct;
+        if(!parse_streamk_budget_pct(budget_pct))
+        {
+            cleanup_gpu_mem();
+            return -1;
+        }
+        exec_time = SelectedKernel::launch(descs, stream_cfg, budget_pct);
+#else
         exec_time = SelectedKernel::launch(descs, stream_cfg);
+#endif
     }
     catch(const std::exception& e)
     {

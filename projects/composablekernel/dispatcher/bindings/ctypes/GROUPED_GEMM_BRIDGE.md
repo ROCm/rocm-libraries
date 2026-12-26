@@ -70,7 +70,7 @@ int dispatcher_run_grouped_gemm(
     const void**   B_ptrs,                 // host B buffers, one per group
     void**         C_ptrs,                 // host C out buffers, one per group
     float*         time_ms);               // out: average kernel time
-// returns 0 ok, -1 HIP/throw, -2 arguments unsupported by the kernel
+// returns 0 on success, -3 for unsupported group lists, -1 for other errors
 ```
 
 The lib `hipMalloc`s A/B/C per group, copies A and B host->device, memsets C,
@@ -82,8 +82,8 @@ numpy codecs.
 
 ## Coverage
 
-The bridge runnable set is exactly the Old-TE grouped_gemm runnable set on
-`develop` — no more, no less:
+The direct bridge supports these dense layouts and data types, subject to the
+architecture, tile and pipeline restrictions:
 
 | Layout \ Dtype | fp16 | bf16 | fp8 (E4M3) | bf8 (E5M2) |
 |---|---|---|---|---|
@@ -97,7 +97,47 @@ The bridge runnable set is exactly the Old-TE grouped_gemm runnable set on
 - **Excluded:** `int8` (rejected by the TE grouped builder), `fp32`/`fp64`
   (no MFMA warp tiles). These are excluded on both sides.
 - fp8/bf8 use the **FNUZ** encoding on gfx942 (matches the regular #8887 path);
-  the Python codecs require `ml_dtypes`.
+  gfx1250 uses **OCP**. The Python codecs require `ml_dtypes`.
+
+### gfx1250 direct and Stream-K variants
+
+The `grouped` and `grouped_stream_k` variants use the same ordered list ABI and
+the same ctypes source. Neither needs the single-GEMM dispatcher registry. Use
+the [grouped benchmark driver](../../../tile_engine/ops/gemm/README.md#grouped-gemm-verified-sweeps-and-adaptive-search)
+to generate, verify and compare kernels. The new paths are nonpersistent,
+intrawave, with one K wave, no cluster multicast, no D tensors and `k_batch=1`.
+All groups must fit the same compiled kernel, but may have different M, N, K,
+leading dimensions and pointers.
+
+| Pipeline | Direct store | Stream-K store |
+| --- | --- | --- |
+| `mem`, `compv3`, `compv4` | default or CShuffle | CShuffle |
+| `comp_async` | CShuffle, RCR, all pads enabled | CShuffle, RCR, all pads enabled |
+| `comp_tdm`, `comp_tdm_v2` | TDM | TDM or CShuffle |
+| `comp_tdm_v3` | CShuffle | TDM or CShuffle |
+| `comp_tdm_pc`, `comp_tdm_ra` | TDM or CShuffle | TDM or CShuffle |
+
+TDM inputs run unpadded. With CShuffle, **every group's N must be a
+multiple of the block N**; the TDM store clips ragged edges. V2 needs four
+waves. V3 uses 2x2x1 or 4x4x1 waves and requires RCR for 8-bit inputs.
+Use 16x16x128 warp tiles for FP8 async. Before running PC, check the
+[named-barrier test prerequisite](../../../test/ck_tile/gemm_streamk/test_gemm_streamk_pc_gfx1250_fixture.hpp)
+on automatic NUMA balancing and the target driver.
+
+`GroupedStreamKKernel` divides one launch-wide occupancy budget among nonempty
+groups. `CK_TILE_STREAMK_BUDGET_PCT` (1 to 100, default 100) changes the
+allocation, not the binary. Each workgroup finds its group before remapping its
+local ID. A group without enough K work can run entirely data-parallel.
+
+- **Atomic** uses CShuffle and clears each affected C before every repetition.
+- **Linear / tree** write split tiles to disjoint FP32 slots. A second kernel
+  on the same stream sums the contributors in CTA order or by an eight-lane
+  tree, then casts once to C. Full tiles use the selected epilogue directly.
+  No workgroup polls another, and the fixup is omitted if no tile is split.
+  Workspace is two FP32 block tiles per Stream-K workgroup plus descriptors.
+
+Timing includes the repeated resets or both passes, not allocation and descriptor
+upload. Grouped Stream-K is not batched GEMM, nor a `k_batch` split.
 
 ## Building and running
 

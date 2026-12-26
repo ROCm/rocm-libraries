@@ -41,7 +41,7 @@ TDM_STAGED_EPILOGUE = _validation_utils.TDM_STAGED_EPILOGUE
 TDM_PIPELINES = ("comp_tdm", "comp_tdm_v2", "comp_tdm_pc", "comp_tdm_v3", "comp_tdm_ra")
 ASYNC_PIPELINES = ("comp_async",)
 GFX1250_PIPELINES = TDM_PIPELINES + ASYNC_PIPELINES
-GFX1250_PIPELINE_OPS = ("gemm_universal", "batched_gemm")
+GFX1250_PIPELINE_OPS = ("gemm_universal", "batched_gemm", "grouped_gemm")
 # Pipelines whose CShuffle epilogue problem receives DoubleSmemBuffer.
 DOUBLE_SMEM_EPILOGUE_PIPELINES = ("comp_async",) + TDM_PIPELINES
 # Pipelines whose LDS A/B staging is double-buffered in the emitted instance.
@@ -57,13 +57,14 @@ DOUBLE_SMEM_BUFFER_PIPELINES = (
 
 def _check_tdm_epilogue(pipeline, epilogue, kernel_name_prefix):
     """Raise unless a TDM pipeline gets an epilogue it accepts on this op (one of its
-    own: tdm or tdmstaged, or cshuffle for comp_tdm_v3; cshuffle also for the split-K
-    capable pipelines, see tdm_epilogue_allowed) and a TDM epilogue gets a TDM
-    pipeline that writes through it."""
+    own or a split-K pairing, see tdm_epilogue_allowed) and a TDM epilogue gets
+    a TDM pipeline that writes through it."""
     if pipeline in TDM_PIPELINES and not _validation_utils.tdm_epilogue_allowed(
         pipeline, epilogue, kernel_name_prefix
     ):
-        accepted = _validation_utils.tdm_pipeline_epilogues(pipeline)
+        accepted = _validation_utils.tdm_pipeline_epilogues(
+            pipeline, kernel_name_prefix
+        )
         raise ValueError(
             f"{pipeline} pipeline requires the {' or '.join(accepted)} epilogue, "
             f"got '{epilogue}'"
@@ -71,7 +72,7 @@ def _check_tdm_epilogue(pipeline, epilogue, kernel_name_prefix):
     tdm_epilogue_pipelines = tuple(
         p
         for p in TDM_PIPELINES
-        if epilogue in _validation_utils.tdm_pipeline_epilogues(p)
+        if epilogue in _validation_utils.tdm_pipeline_epilogues(p, kernel_name_prefix)
     )
     if epilogue in TDM_EPILOGUES and pipeline not in tdm_epilogue_pipelines:
         raise ValueError(
@@ -813,7 +814,9 @@ class GemmKernelBuilder:
             gfx1250_reason = self.gfx1250_instance_reject_reason(tile_config, pipeline)
             if gfx1250_reason:
                 raise ValueError(gfx1250_reason)
-            if validate:
+            # Grouped kernels must also check the original ring's LDS budget
+            # and the non-persistent launch contract on direct generation.
+            if validate or self.kernel_name_prefix == "grouped_gemm":
                 self._check_instance_valid(tile_config, trait_combo)
         elif self.kernel_name_prefix == "gemm_preshuffle":
             # Map pipeline names to the correct pipeline implementation
@@ -946,8 +949,11 @@ using {alias} = {pipeline_impl}<
 #include "ck_tile/ops/gemm/pipeline/wp_pipeline_agmem_bgmem_creg_tdm.hpp"
 """
         elif self.kernel_name_prefix == "grouped_gemm":
-            instance_code += """#include <vector>
+            instance_code += """#include <iostream>
+#include <stdexcept>
+#include <vector>
 #include <hip/hip_runtime.h>
+#include "ck_tile/host/hip_check_error.hpp"
 #include "ck_tile/ops/gemm/kernel/grouped_gemm_kernel.hpp"
 """
         elif self.kernel_name_prefix == "mx_gemm":
@@ -1586,19 +1592,27 @@ struct SelectedKernel {{
 """
 
         elif self.kernel_name_prefix == "grouped_gemm":
+            grid = (
+                "Kernel::MaxOccupancyGridSize(stream)"
+                if persistent_or_preshuffle_quant in [True, "true"]
+                else "dim3(kargs.back().block_end, 1, 1)"
+            )
             instance_code += f"""
 
         // Kernel type
         using Kernel = ck_tile::GroupedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
 
-        // Kernel arguments
+        // MakeKargs drops groups with zero M, N or K.
         auto kargs = Kernel::MakeKargs(gemm_descs);
+        if(kargs.empty()) {{
+            return 0.0f;
+        }}
         if(!Kernel::IsSupportedArgument(kargs)) {{
             throw std::runtime_error("Wrong! Arguments not supported! Skipping grouped gemm!");
         }}
 
         // Get grid and block sizes
-        const dim3 grids = {"Kernel::MaxOccupancyGridSize(stream)" if persistent_or_preshuffle_quant in [True, "true"] else "dim3(kargs.empty() ? 0 : kargs.back().block_end, 1, 1)"};
+        const dim3 grids = {grid};
         const dim3 blocks = Kernel::BlockSize();
 
         HIP_CHECK_ERROR(hipMemcpyWithStream(kargs_ptr,
@@ -1620,7 +1634,7 @@ struct SelectedKernel {{
             stream,
             ck_tile::make_kernel<kBlockPerCu>(Kernel{{}}, grids, blocks, 0,
                 ck_tile::cast_pointer_to_constant_address_space(kargs_ptr),
-                kargs.size()));
+                static_cast<ck_tile::index_t>(kargs.size())));
 
         return ave_time;
     }}
@@ -1856,6 +1870,7 @@ struct SelectedKernel {{
         if epilogue in TDM_EPILOGUES and self.kernel_name_prefix in [
             "gemm_universal",
             "gemm_preshuffle",
+            "grouped_gemm",
         ]:
             instance_code += self.populate_tdm_gemm_universal(staged)
         elif epilogue in TDM_EPILOGUES and self.kernel_name_prefix == "batched_gemm":
@@ -2367,18 +2382,23 @@ struct SelectedKernel {{
             using GemmEpilogue = ck_tile::CShuffleEpilogue<EpilogueProblem>;"""
         return instance_code
 
-    def _generate_cmake_individual_targets(self, kernel_list):
+    def _generate_cmake_individual_targets(self, kernel_list, config_json=None):
         """Generate CMake include file that creates individual targets"""
         cmake_code = f"""# Generated CMake file for individual {self.kernel_name_prefix} targets
         # Datatype: {self.datatype}, Layout: {self.layout}
         """
 
+        config_arg = f' "{Path(config_json).resolve()}"' if config_json else ""
         for kernel_name, trait_combo, tile_config in kernel_list:
             # Format tile config for CMake function
             tile_str = self._format_tile_config_string(tile_config)
             trait_str = self._format_trait_combo_string(trait_combo)
 
-            cmake_code += f'create_individual_{self.kernel_name_prefix}_target("{self.datatype}" "{self.layout}" "{trait_str}" "{tile_str}")\n'
+            cmake_code += (
+                f"create_individual_{self.kernel_name_prefix}_target("
+                f'"{self.datatype}" "{self.layout}" "{trait_str}" "{tile_str}"'
+                f"{config_arg})\n"
+            )
 
         # Write CMake include file
         with open(
