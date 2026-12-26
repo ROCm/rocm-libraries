@@ -650,7 +650,13 @@ def _signature(spec: ConvInstanceSpec) -> tuple[dict, ...]:
         or direct_dgrad_kernarg_direction(spec.identity.algorithm) == "fwd"
         else spec.direction
     )
-    return tuple(conv_direct_args_signature(spec.dtype, direction=direction))
+    return tuple(
+        conv_direct_args_signature(
+            spec.dtype,
+            direction=direction,
+            runtime_pad=direction == "fwd" and spec.identity.runtime_pad,
+        )
+    )
 
 
 @functools.lru_cache(maxsize=4096)
@@ -826,9 +832,13 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         # adapter's copy of this same decision.
         if direct_dgrad_kernarg_direction(ident.algorithm) == "fwd":
             launch_spec, _ = _direct_launch_spec(ident, req)
-            args = ConvArgs.from_problem(launch_spec.problem, direction="fwd")
+            args = ConvArgs.from_problem(
+                launch_spec.problem, direction="fwd", runtime_pad=ident.runtime_pad
+            )
         else:
-            args = ConvArgs.from_problem(problem, direction=spec.direction)
+            args = ConvArgs.from_problem(
+                problem, direction=spec.direction, runtime_pad=ident.runtime_pad
+            )
         return ConvLaunchPlan((step(args),))
     split_c = _split_c(ident)
     if split_c > 1:
@@ -840,7 +850,9 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         reduce_spec = make_direct_spec(
             reduce_id.algorithm, problem, {"split_c": split_c}
         )
-        args = ConvArgs.from_problem(problem, direction="fwd")
+        args = ConvArgs.from_problem(
+            problem, direction="fwd", runtime_pad=ident.runtime_pad
+        )
         conv = dataclasses.replace(step(args), buffers=("x", "w", "ws_split"))
         fold = ConvLaunchStep(
             reduce_id,

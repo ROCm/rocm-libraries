@@ -137,6 +137,9 @@ typedef struct rocke_direct_conv_nongrouped_spec
     int split_c; /* default 1 */
     bool grouped; /* default false */
     int group_merge; /* default 1 */
+    /* Read the padding from the p_pH / p_pW kernargs instead of baking PAD
+     * (Python DirectNongroupedConvSpec.runtime_pad). default false */
+    bool runtime_pad;
 } rocke_direct_conv_nongrouped_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default() with

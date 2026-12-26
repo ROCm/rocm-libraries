@@ -426,6 +426,9 @@ class ConvArgs:
     # wgrad, and the fwd split-K binary: the granularity the split-K slice
     # width is rounded to.
     tile_k: int = 0
+    # Direct forward only: the binary reads its padding from the p_pH / p_pW
+    # kernargs (DirectNongroupedConvSpec.runtime_pad), so they are launch values.
+    runtime_pad: bool = False
 
     def __post_init__(self) -> None:
         allowed = _DIRECTIONS.get(self.algorithm)
@@ -442,7 +445,11 @@ class ConvArgs:
                 raise ValueError(
                     "direct conv has no GEMM tile; tile_m/tile_n/tile_k must be 0"
                 )
+            if self.runtime_pad and self.direction != "fwd":
+                raise ValueError("runtime_pad is a forward-only direct ABI")
             return
+        if self.runtime_pad:
+            raise ValueError("runtime_pad is a direct-conv launch option")
         if self.tile_m <= 0 or self.tile_n <= 0:
             raise ValueError(
                 "implicit-GEMM launch args need the kernel's tile_m and tile_n: "
@@ -464,6 +471,7 @@ class ConvArgs:
         tile_m: int = 0,
         tile_n: int = 0,
         tile_k: int = 0,
+        runtime_pad: bool = False,
     ) -> "ConvArgs":
         """Build from a ``ConvProblem`` or a ``DirectConvProblem``.
 
@@ -475,7 +483,7 @@ class ConvArgs:
             geom, algorithm = ConvGeometry.from_direct_problem(problem), "direct"
         else:
             geom, algorithm = ConvGeometry.from_problem(problem), "implicit_gemm"
-        return cls(geom, direction, algorithm, tile_m, tile_n, tile_k)
+        return cls(geom, direction, algorithm, tile_m, tile_n, tile_k, runtime_pad)
 
     # ---- the ABI ----
 
@@ -489,7 +497,9 @@ class ConvArgs:
         if self.algorithm == "direct":
             if two_stage or streamk is not None:
                 raise ValueError("direct conv has no two-stage or stream-K variant")
-            return conv_direct_arg_names(direction=self.direction)
+            return conv_direct_arg_names(
+                direction=self.direction, runtime_pad=self.runtime_pad
+            )
         return conv_arg_names(
             direction=self.direction,
             is_3d=self.geom.is_3d,

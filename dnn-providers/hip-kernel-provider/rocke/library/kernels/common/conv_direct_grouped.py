@@ -108,13 +108,15 @@ from rocke.helpers.transforms import (
 
 
 def emit_direct_params(
-    b: IRBuilder, *, direction: str = "fwd", io_type=F16
+    b: IRBuilder, *, direction: str = "fwd", io_type=F16, runtime_pad: bool = False
 ) -> Dict[str, Value]:
     """Declare the direct-conv kernarg block in :mod:`conv_abi` order.
 
     Kernargs are packed positionally from the launch signature, so emitting
     them from the same ordered list the signature is built from is what keeps
     the two from drifting. See ``library/tests/test_conv_abi.py``.
+
+    ``runtime_pad`` appends the ``p_pH``/``p_pW`` kernargs (forward only).
 
     ``direction="dgrad"`` selects the variant whose A/D stride triples follow
     the reversed tensor layouts. ``io_type`` is the element type of the
@@ -125,7 +127,9 @@ def emit_direct_params(
     not ``writeonly``, and a scalar f32 atomic only needs dword alignment.
     """
     out: Dict[str, Value] = {}
-    for name, kind in conv_direct_arg_names(direction=direction):
+    for name, kind in conv_direct_arg_names(
+        direction=direction, runtime_pad=runtime_pad
+    ):
         if kind == "i32":
             out[name] = b.param(name, I32)
         elif kind == "d" and direction == "wgrad":

@@ -117,6 +117,18 @@ def identity_label(identity: dict) -> str:
     return KernelIdentity.from_dict(identity).label()
 
 
+def runtime_pad_form(identity):
+    """The runtime-pad form of a non-grouped direct ``KernelIdentity``: the one
+    binary that reads the padding from kernargs, so it serves every padding of the
+    identity's filter, stride, dilation and knobs. Its ``pad_h``/``pad_w`` are
+    spelled 0, as ``KernelIdentity.runtime_pad`` requires."""
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    knobs["runtime_pad"] = True
+    return dataclasses.replace(
+        identity, pad_h=0, pad_w=0, knobs=json.dumps(knobs, sort_keys=True)
+    )
+
+
 def compact_identity(identity: dict) -> dict:
     """``identity`` without the fields that hold their ``KernelIdentity`` default.
 
