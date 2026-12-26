@@ -217,7 +217,11 @@ hipError_t lower_bound(void * temporary_storage,
                        bool debug_synchronous = false)
 {
     using value_type  = typename std::iterator_traits<NeedlesIterator>::value_type;
-    using output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    // Output iterators such as tabulate_output_iterator have a void value_type. In that case, base the
+    // config selection on the type that is actually written.
+    using raw_output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    using output_type
+        = std::conditional_t<std::is_void<raw_output_type>::value, size_t, raw_output_type>;
     using selector    = detail::lower_bound_config_selector<value_type, output_type>;
 
     return detail::binary_search<Config, selector>(temporary_storage,
@@ -348,7 +352,11 @@ hipError_t upper_bound(void * temporary_storage,
                        bool debug_synchronous = false)
 {
     using value_type  = typename std::iterator_traits<NeedlesIterator>::value_type;
-    using output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    // Output iterators such as tabulate_output_iterator have a void value_type. In that case, base the
+    // config selection on the type that is actually written.
+    using raw_output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    using output_type
+        = std::conditional_t<std::is_void<raw_output_type>::value, size_t, raw_output_type>;
     using selector    = detail::upper_bound_config_selector<value_type, output_type>;
 
     return detail::binary_search<Config, selector>(temporary_storage,
@@ -474,7 +482,11 @@ hipError_t binary_search(void * temporary_storage,
                          bool debug_synchronous = false)
 {
     using value_type  = typename std::iterator_traits<NeedlesIterator>::value_type;
-    using output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    // Output iterators such as tabulate_output_iterator have a void value_type. In that case, base the
+    // config selection on the type that is actually written.
+    using raw_output_type = typename std::iterator_traits<OutputIterator>::value_type;
+    using output_type
+        = std::conditional_t<std::is_void<raw_output_type>::value, bool, raw_output_type>;
     using selector    = detail::binary_search_config_selector<value_type, output_type>;
 
     return detail::binary_search<Config, selector>(temporary_storage,
