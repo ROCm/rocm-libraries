@@ -9,6 +9,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Changed
 ### Removed
 ### Optimized
+
+* Improved the performance of STEQR (and the SYEV/HEEV and SYGV/HEGV routines that use it) when computing
+  eigenvectors, by applying the plane rotations with a full thread-block instead of a single wavefront.
+
 ### Resolved issues
 ### Known issues
 ### Upcoming changes
