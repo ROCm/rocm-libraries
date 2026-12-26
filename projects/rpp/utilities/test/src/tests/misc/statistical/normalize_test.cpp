@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -94,10 +95,11 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
 
     std::vector<Tin> input(count);
     std::vector<Tout> golden(count), actual(count);
+    std::vector<Rpp32f> goldenStdDev;
     fill_input_nd<Tin>(input.data(), *srcDesc, cfg.dtypeIn);
     normalize_reference<Tin, Tout>(input.data(), golden.data(), *srcDesc, *dstDesc, cfg.dtypeOut,
                                    p.axisMask, mean.data(), stdDev.data(), p.computeMode, kScale,
-                                   kShift);
+                                   kShift, &goldenStdDev);
 
     DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
     src.write(input.data(), srcBytes);
@@ -113,6 +115,19 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
 
     EXPECT_TRUE(compare_nd<Tout>(actual.data(), golden.data(), *dstDesc,
                                  normalize_tolerance(cfg.dtypeOut)));
+
+    // A computed stddev is written back to the caller's buffer as the raw value, not as the
+    // internal scale / stddev multiplier.
+    if (p.computeMode & 2) {
+        std::size_t wrongStdDev = 0;
+        for (std::size_t i = 0; i < paramCount; ++i) {
+            const double diff = std::abs(static_cast<double>(stdDev[i]) - goldenStdDev[i]);
+            const double tolerance = 1e-4 + 1e-3 * std::abs(static_cast<double>(goldenStdDev[i]));
+            // Written so that a NaN on either side counts as a mismatch.
+            if (!(diff <= tolerance)) ++wrongStdDev;
+        }
+        EXPECT_EQ(wrongStdDev, 0u) << "stdDevTensor does not hold the computed stddev";
+    }
 }
 
 // Representative reduction masks per rank: innermost axis only, every axis, and one mixed
@@ -149,6 +164,158 @@ std::vector<NdWithParams<NormalizeParams>> normalize_grid() {
     return grid;
 }
 
+// Which axes the ROI leaves at full extent. The fold decision is per axis pair: axes 0,1 fold only
+// when axis 1 is full, axes 1,2 only when axis 2 is. This selects the folded or strided reduction.
+enum class RoiAxes {
+    All,        // every axis cropped: neither pair folds
+    InnerFull,  // innermost axis full: axes 1,2 fold, axes 0,1 do not
+    MidFull,    // middle axis full: axes 0,1 fold, axes 1,2 do not
+    OuterOnly,  // only the outermost axis cropped: both pairs fold, begin still applies
+};
+
+const char* roi_axes_name(RoiAxes variant) {
+    switch (variant) {
+        case RoiAxes::All:
+            return "_CropAll";
+        case RoiAxes::InnerFull:
+            return "_InnerFull";
+        case RoiAxes::MidFull:
+            return "_MidFull";
+        case RoiAxes::OuterOnly:
+            return "_OuterOnly";
+    }
+    return "";
+}
+
+bool axis_is_full(Rpp32u axis, Rpp32u nDim, RoiAxes variant) {
+    switch (variant) {
+        case RoiAxes::All:
+            return false;
+        case RoiAxes::InnerFull:
+            return axis == nDim - 1;
+        case RoiAxes::MidFull:
+            return axis == 1;
+        case RoiAxes::OuterOnly:
+            return axis >= 1;
+    }
+    return false;
+}
+
+struct NormalizeRoiParams {
+    Rpp32u axisMask;
+    RpptLayout layout;
+    bool offset;  // ROI starts inside the tensor rather than at the origin
+    RoiAxes variant;
+    std::string name() const {
+        return "axis" + std::to_string(axisMask) +
+               (layout == RpptLayout::NHWC ? "_NHWC" : "_NCHW") +
+               (offset ? "_OffsetRoi" : "_OriginRoi") + roi_axes_name(variant);
+    }
+};
+
+// A ROI smaller than the tensor on the axes the variant crops. An axis left at full extent makes
+// its pair foldable and starts at 0, so begin + length stays in bounds.
+void partial_roi(const NdDims& dims, bool offset, RoiAxes variant, std::vector<Rpp32u>& begin,
+                 std::vector<Rpp32u>& length) {
+    const Rpp32u nDim = nd_rank(dims);
+    begin.assign(nDim, 0);
+    length.assign(nDim, 0);
+    for (Rpp32u a = 0; a < nDim; ++a) {
+        const bool full = axis_is_full(a, nDim, variant);
+        begin[a] = (full || !offset) ? 0 : 1;
+        length[a] = full ? dims[a + 1] : dims[a + 1] - 2;
+    }
+}
+
+// The kernel writes the ROI's output at the destination origin. The reference normalizes the
+// cropped ROI as a tensor of its own.
+void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p) {
+    constexpr Rpp8u kComputeMeanStddev = 3;
+    const NdDims dims = nd_extents(cfg);
+    const Rpp32u nDim = nd_rank(dims);
+    std::vector<Rpp32u> begin, length;
+    partial_roi(dims, p.offset, p.variant, begin, length);
+    NdDims roiDims{dims[0]};
+    roiDims.insert(roiDims.end(), length.begin(), length.end());
+
+    GenericDescriptor srcDesc(cfg.backend, dims, DType::F32, p.layout);
+    GenericDescriptor dstDesc(cfg.backend, dims, DType::F32, p.layout);
+    GenericDescriptor roiDesc(cfg.backend, roiDims, DType::F32, p.layout);
+    const std::size_t count = generic_element_count(*srcDesc);
+    const std::size_t roiCount = generic_element_count(*roiDesc);
+
+    std::vector<Rpp32f> input(count), cropped(roiCount), golden(roiCount), actual(count),
+        actualRoi(roiCount);
+    fill_input_nd<Rpp32f>(input.data(), *srcDesc, DType::F32);
+    for_each_nd_coord(*roiDesc, [&](const NdDims& coord) {
+        NdDims srcCoord = coord;
+        for (Rpp32u a = 0; a < nDim; ++a) srcCoord[a + 1] += begin[a];
+        cropped[nd_offset(*roiDesc, coord)] = input[nd_offset(*srcDesc, srcCoord)];
+    });
+
+    const std::size_t paramCount =
+        static_cast<std::size_t>(normalize_param_size(normalize_param_dims(roiDims, p.axisMask))) *
+        dims[0];
+    PinnedArray<Rpp32f> mean(cfg.backend, paramCount), stdDev(cfg.backend, paramCount);
+    std::vector<Rpp32f> refMean(paramCount), refStdDev(paramCount);
+    normalize_reference<Rpp32f, Rpp32f>(cropped.data(), golden.data(), *roiDesc, *roiDesc,
+                                        DType::F32, p.axisMask, refMean.data(), refStdDev.data(),
+                                        kComputeMeanStddev, kScale, kShift);
+
+    std::vector<Rpp32u> roiVec;
+    for (Rpp32u n = 0; n < dims[0]; ++n) {
+        roiVec.insert(roiVec.end(), begin.begin(), begin.end());
+        roiVec.insert(roiVec.end(), length.begin(), length.end());
+    }
+    PinnedArray<Rpp32u> roi(cfg.backend, roiVec.size());
+    for (std::size_t i = 0; i < roiVec.size(); ++i) roi[i] = roiVec[i];
+
+    DeviceTensor src(cfg.backend, count * sizeof(Rpp32f)), dst(cfg.backend, count * sizeof(Rpp32f));
+    src.write(input.data(), count * sizeof(Rpp32f));
+    RppHandle handle(cfg.backend, dims[0]);
+    ASSERT_EQ(rppt_normalize(src.ptr(), srcDesc.get(), dst.ptr(), dstDesc.get(), p.axisMask,
+                             mean.data(), stdDev.data(), kComputeMeanStddev, kScale, kShift,
+                             roi.data(), handle.get(), cfg.backend),
+              RPP_SUCCESS);
+    handle.sync();
+    dst.read(actual.data(), count * sizeof(Rpp32f));
+    for_each_nd_coord(*roiDesc, [&](const NdDims& coord) {
+        actualRoi[nd_offset(*roiDesc, coord)] = actual[nd_offset(*dstDesc, coord)];
+    });
+
+    EXPECT_TRUE(compare_nd<Rpp32f>(actualRoi.data(), golden.data(), *roiDesc,
+                                   normalize_tolerance(DType::F32)));
+}
+
+// HOST F32 2D and 3D. Every reduction mask runs with every axis cropped; the variants that leave an
+// axis at full extent run only for the masks that read the fold flags (2D: 3, 3D: 3, 6 and 7). 2D
+// ROIs start at the origin: the 2D path does not apply the ROI begin.
+std::vector<NdWithParams<NormalizeRoiParams>> normalize_partial_roi_grid() {
+    std::vector<NdWithParams<NormalizeRoiParams>> grid;
+    for (Rpp32u nDim : {2u, 3u})
+        for (NdShape shape : {NdShape::VectorAligned, NdShape::Tail}) {
+            const NdConfig cfg{RPP_HOST_BACKEND, DType::F32, DType::F32, nDim, shape};
+            for (Rpp32u axisMask = 1; axisMask < (1u << nDim); ++axisMask)
+                for (RpptLayout layout : {RpptLayout::NCHW, RpptLayout::NHWC})
+                    for (bool offset : {false, true})
+                        for (RoiAxes variant : {RoiAxes::All, RoiAxes::InnerFull, RoiAxes::MidFull,
+                                                RoiAxes::OuterOnly}) {
+                            if (nDim == 2 && (offset || layout == RpptLayout::NHWC)) continue;
+                            if (variant != RoiAxes::All && axisMask != 3 && axisMask != 6 &&
+                                axisMask != 7)
+                                continue;
+                            // At rank 2 only axis 1 drives the fold, so MidFull and OuterOnly are
+                            // the same ROI as InnerFull.
+                            if (nDim == 2 &&
+                                (variant == RoiAxes::MidFull || variant == RoiAxes::OuterOnly))
+                                continue;
+                            grid.push_back(
+                                {cfg, NormalizeRoiParams{axisMask, layout, offset, variant}});
+                        }
+        }
+    return grid;
+}
+
 }  // namespace
 
 // Full name:
@@ -172,3 +339,15 @@ TEST_P(NormalizeTest, Correctness) {
 
 INSTANTIATE_TEST_SUITE_P(Misc_Statistical, NormalizeTest, ::testing::ValuesIn(normalize_grid()),
                          nd_op_config_name<NormalizeParams>);
+
+// Full name:
+// Misc_Statistical/NormalizePartialRoiTest.Correctness/HOST_F32toF32_<Rank>_axis<M>_<Layout>_<Roi>_<Shape>
+class NormalizePartialRoiTest : public SkipListTest<NdWithParams<NormalizeRoiParams>> {};
+
+TEST_P(NormalizePartialRoiTest, Correctness) {
+    run_normalize_partial_roi(GetParam().cfg, GetParam().op);
+}
+
+INSTANTIATE_TEST_SUITE_P(Misc_Statistical, NormalizePartialRoiTest,
+                         ::testing::ValuesIn(normalize_partial_roi_grid()),
+                         nd_op_config_name<NormalizeRoiParams>);
