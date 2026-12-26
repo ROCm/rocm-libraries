@@ -198,8 +198,8 @@ def _gfx1250Switches(state):
   switch only when it is on, so a kernel without its code keeps its name. A logic file's raw solution (merge_library,
   geko) may still hold -1, or no key: it is resolved on a copy with the switch's auto rule, as the library build
   does."""
-  from ..Components import GL2EntryPrefetch  # not at the top: Components import SolutionStructs
-  autoRules = {"PrefetchGL2Entry": GL2EntryPrefetch.autoRule}
+  from ..Components import GL2EntryPrefetch, GL2WritePrefetch  # not at the top: Components import SolutionStructs
+  autoRules = {"PrefetchGL2Entry": GL2EntryPrefetch.autoRule, "PrefetchGL2Write": GL2WritePrefetch.autoRule}
   if tuple(state.get("ISA", ())) != (12, 5, 0):
     return dict.fromkeys(autoRules, False)
   on = {key: state.get(key, -1) == 1 for key in autoRules}

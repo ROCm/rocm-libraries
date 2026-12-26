@@ -4,6 +4,7 @@ TestParameters:
 # Functional test for the gfx1250 LDS segment-conflict interleave. Each problem runs baseline
 # (LDSSegmentInterleave=0) and interleaved (=1) vs the CPU reference; both oracle branches are
 # covered (tight fA+fB>=64KiB, aligned <64KiB). bf16=[2,2] no-scale; mxf8=asym+MX scales; mxf4=fp4 + VWA=WaveTileA/2.
+# The bf16 kernels without the loop model run PrefetchGL2Write (auto): it touches D for an LDD of a multiple of 256 B.
 
 GlobalParameters:
   PrintSolutionRejectionReason: True
@@ -96,6 +97,9 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [1032, 1032, 1, 576]
           - Exact: [1024, 1024, 1, 512]
+          - Exact: [1032, 1032, 1, 576, 1152, 1152, 576, 576]
+          - Exact: [1151, 517, 2, 256, 1152, 1152, 256, 256]
+          - Exact: [1025, 300, 1, 100, 1152, 1152, 100, 100]
         - ActivationArgs:
           - [Enum: none]
   # mxf8 (block-32 e8): [4,1]/[1,4] + [2,2] with MX-scale relocation; B unrestricted (VWB = WaveTileB and WaveTileB/2).
