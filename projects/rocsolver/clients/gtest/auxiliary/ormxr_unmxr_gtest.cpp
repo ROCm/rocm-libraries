@@ -89,6 +89,16 @@ const vector<vector<int>> size_range = {
 const vector<vector<int>> large_size_range
     = {{100, 100, 100}, {150, 100, 80}, {300, 400, 300}, {1024, 1000, 950}, {1500, 1500, 1000}};
 
+// for identity matrix tests: {M, N, K} with side=L and K=M so Q spans all columns
+// {lda, ldc, side, trans} pairs kept in identity_ormqr_range tuples
+const vector<ormqr_tuple> identity_ormqr_range = {
+    {{4, 4, 4}, {0, 0, 0, 0}},       // 4x4, side=L, trans=N
+    {{4, 4, 4}, {0, 0, 0, 2}},       // 4x4, side=L, trans=C
+    {{30, 20, 30}, {0, 0, 0, 0}},    // rectangular C, all reflectors
+    {{64, 64, 64}, {0, 0, 0, 0}},    // blocked ormqr
+    {{130, 100, 130}, {0, 0, 0, 0}}, // tall, exercises multi-block ormqr
+};
+
 Arguments ormqr_setup_arguments(ormqr_tuple tup)
 {
     vector<int> size = std::get<0>(tup);
@@ -160,6 +170,33 @@ class ORMQR_TRSM : public ORMXR_UNMXR<true, 1>
 };
 
 class UNMQR_TRSM : public ORMXR_UNMXR<true, 1>
+{
+};
+
+// identity matrix tests: Combine over (ormqr_tuple, alg_mode)
+class ORMQR_IDENTITY_ALG : public ::TestWithParam<std::tuple<ormqr_tuple, int>>
+{
+protected:
+    void TearDown() override
+    {
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    template <typename T>
+    void run_tests()
+    {
+        Arguments arg = ormqr_setup_arguments(std::get<0>(this->GetParam()));
+        arg.alg_mode = std::get<1>(this->GetParam());
+        arg.set<std::string>("matrix", "identity");
+        testing_ormxr_unmxr<T, true>(arg);
+    }
+};
+
+class ORMQR_IDENTITY : public ORMQR_IDENTITY_ALG
+{
+};
+
+class UNMQR_IDENTITY : public ORMQR_IDENTITY_ALG
 {
 };
 
@@ -258,3 +295,33 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          UNMQR_TRSM,
                          Combine(ValuesIn(size_range), ValuesIn(op_range)));
+
+// identity matrix tests (both alg_modes)
+
+TEST_P(ORMQR_IDENTITY, __float)
+{
+    run_tests<float>();
+}
+
+TEST_P(ORMQR_IDENTITY, __double)
+{
+    run_tests<double>();
+}
+
+TEST_P(UNMQR_IDENTITY, __float_complex)
+{
+    run_tests<rocblas_float_complex>();
+}
+
+TEST_P(UNMQR_IDENTITY, __double_complex)
+{
+    run_tests<rocblas_double_complex>();
+}
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         ORMQR_IDENTITY,
+                         Combine(ValuesIn(identity_ormqr_range), Values(0, 1)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         UNMQR_IDENTITY,
+                         Combine(ValuesIn(identity_ormqr_range), Values(0, 1)));

@@ -136,30 +136,48 @@ void ormxr_unmxr_initData(const rocblas_handle handle,
                           Th& hIpiv,
                           Th& hC,
                           std::vector<T>& hW,
-                          size_t size_W)
+                          size_t size_W,
+                          const std::string& matrix = "random",
+                          const int alg_mode = 0)
 {
     if(CPU)
     {
         rocblas_int nq = (side == rocblas_side_left) ? m : n;
 
-        rocblas_init<T>(hA, true);
-        rocblas_init<T>(hIpiv, true);
-        rocblas_init<T>(hC, true);
-
-        // scale to avoid singularities
-        for(int i = 0; i < nq; ++i)
+        if(matrix == "identity")
         {
+            // Householder representation of Q=I: upper triangle is R=I,
+            // lower triangle is v=0 (no actual reflection), tau=0 (trmm) or 2 (trsm).
+            rocblas_int min_nqk = std::min(nq, k);
             for(int j = 0; j < k; ++j)
-            {
-                if(i == j)
-                    hA[0][i + j * lda] += 400;
-                else
-                    hA[0][i + j * lda] -= 4;
-            }
+                for(int i = 0; i < nq; ++i)
+                    hA[0][i + j * lda] = T(i == j ? 1 : 0);
+            T tau = T(alg_mode == 1 ? 2 : 0);
+            for(int j = 0; j < min_nqk; ++j)
+                hIpiv[0][j] = tau;
+            rocblas_init<T>(hC, true);
         }
+        else
+        {
+            rocblas_init<T>(hA, true);
+            rocblas_init<T>(hIpiv, true);
+            rocblas_init<T>(hC, true);
 
-        // compute QR factorization
-        cpu_geqrf(nq, k, hA[0], lda, hIpiv[0], hW.data(), size_W);
+            // scale to avoid singularities
+            for(int i = 0; i < nq; ++i)
+            {
+                for(int j = 0; j < k; ++j)
+                {
+                    if(i == j)
+                        hA[0][i + j * lda] += 400;
+                    else
+                        hA[0][i + j * lda] -= 4;
+                }
+            }
+
+            // compute QR factorization
+            cpu_geqrf(nq, k, hA[0], lda, hIpiv[0], hW.data(), size_W);
+        }
     }
 
     if(GPU)
@@ -187,14 +205,16 @@ void ormxr_unmxr_getError(const rocblas_handle handle,
                           Th& hIpiv,
                           Th& hC,
                           Th& hCr,
-                          double* max_err)
+                          double* max_err,
+                          const std::string& matrix = "random",
+                          const int alg_mode = 0)
 {
     size_t size_W = std::max(std::max(m, n), k);
     std::vector<T> hW(size_W);
 
     // initialize data
     ormxr_unmxr_initData<true, true, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                        hIpiv, hC, hW, size_W);
+                                        hIpiv, hC, hW, size_W, matrix, alg_mode);
 
     // execute computations
     // GPU lapack
@@ -309,6 +329,7 @@ void testing_ormxr_unmxr(Arguments& argus)
         EXPECT_EQ(alg_mode, rocsolver_alg_mode_qr_trsm);
     }
 
+    std::string matrix = argus.get<std::string>("matrix", "random");
     char sideC = argus.get<char>("side");
     char transC = argus.get<char>("trans");
     rocblas_int m, n, k;
@@ -416,7 +437,7 @@ void testing_ormxr_unmxr(Arguments& argus)
     // check computations
     if(argus.unit_check || argus.norm_check)
         ormxr_unmxr_getError<MQR, T>(handle, side, trans, m, n, k, dA, lda, dIpiv, dC, ldc, hA,
-                                     hIpiv, hC, hCr, &max_error);
+                                     hIpiv, hC, hCr, &max_error, matrix, argus.alg_mode);
 
     // collect performance data
     if(argus.timing && hot_calls > 0)
