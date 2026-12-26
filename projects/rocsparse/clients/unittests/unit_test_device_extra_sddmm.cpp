@@ -631,7 +631,8 @@ TEST_F(ExtraSddmm, argument_errors)
     EXPECT_EQ(buffer_size.set<LAST>(nullptr)(), rocsparse_status_invalid_pointer);
 
     // Compute type different from the type of the operands, invalid algorithm.
-    EXPECT_EQ(sddmm.set<COMPUTE_TYPE>(rocsparse_datatype_f64_r)(), rocsparse_status_invalid_value);
+    EXPECT_EQ(sddmm.set<COMPUTE_TYPE>(rocsparse_datatype_f64_r)(),
+              rocsparse_status_not_implemented);
     EXPECT_EQ(sddmm.set<ALGORITHM>(static_cast<rocsparse_sddmm_alg>(99))(),
               rocsparse_status_invalid_value);
 }

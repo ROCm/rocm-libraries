@@ -31,6 +31,13 @@ namespace rocsparse
 
     rocsparse_status check_spmv_alg(rocsparse_format format, rocsparse_spmv_alg alg);
 
+    // Returns rocsparse_status_not_implemented if the compute stage has no kernel for the
+    // types. The other stages use it to reject the same types as the compute stage.
+    rocsparse_status spmv_check_types(rocsparse_const_spmat_descr mat,
+                                      rocsparse_const_dnvec_descr x,
+                                      rocsparse_const_dnvec_descr y,
+                                      rocsparse_datatype          compute_datatype);
+
     rocsparse_status spmv_alg2csrmv_alg(rocsparse_spmv_alg spmv_alg, rocsparse::csrmv_alg& target);
 
     rocsparse_status spmv_alg2coomv_alg(rocsparse_spmv_alg   spmv_alg,

@@ -115,6 +115,8 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p mat_A, \p mat_B, or \p buffer_size
 *               pointer is invalid.
+*  \retval      rocsparse_status_not_implemented the data types of \p mat_A and \p mat_B differ, or
+*               the data or index types of \p mat_A are currently not supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_sparse_to_dense.cpp doc example

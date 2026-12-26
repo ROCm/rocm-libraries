@@ -256,4 +256,12 @@ namespace rocsparse
                            const rocsparse::spmm_default_alg_info* alg_info,
                            void*                                   temp_buffer,
                            bool                                    force_conj_A);
+
+    // Returns rocsparse_status_not_implemented if csrmm does not support the types.
+    rocsparse_status csrmm_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype csr_row_ptr_indextype,
+                                       rocsparse_indextype csr_col_ind_indextype,
+                                       rocsparse_datatype  csr_val_datatype,
+                                       rocsparse_datatype  dense_B_datatype,
+                                       rocsparse_datatype  dense_C_datatype);
 }

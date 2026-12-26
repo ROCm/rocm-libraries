@@ -111,6 +111,14 @@ namespace rocsparse
                                     int64_t                   block_dim,
                                     rocsparse_bsrmv_info*     p_bsrmv_info);
 
+    // Returns rocsparse_status_not_implemented if bsrmv does not support the types.
+    rocsparse_status bsrmv_check_types(rocsparse_datatype  compute_datatype,
+                                       rocsparse_indextype bsr_row_ptr_indextype,
+                                       rocsparse_indextype bsr_col_ind_indextype,
+                                       rocsparse_datatype  bsr_val_datatype,
+                                       rocsparse_datatype  x_datatype,
+                                       rocsparse_datatype  y_datatype);
+
     rocsparse_status bsrmv(rocsparse_handle          handle,
                            rocsparse_direction       dir,
                            rocsparse_operation       trans,

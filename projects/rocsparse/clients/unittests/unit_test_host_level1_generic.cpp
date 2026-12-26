@@ -664,7 +664,7 @@ TEST_F(HostLevel1, spvv_transpose_complex_not_implemented)
 // (compute_type, index_type, x_type, y_type) tuple is not present in the
 // dispatch map (here x is f32_r but y is f64_r, a combination the map does not
 // contain), so spvv_find takes the else branch, builds the error message and
-// returns rocsparse_status_invalid_value. Covers rocsparse_spvv.cpp L244-279.
+// returns rocsparse_status_not_implemented. Covers rocsparse_spvv.cpp L244-279.
 // ---------------------------------------------------------------------------
 TEST_F(HostLevel1, spvv_invalid_precision_config)
 {
@@ -682,5 +682,5 @@ TEST_F(HostLevel1, spvv_invalid_precision_config)
                                  rocsparse_datatype_f32_r,
                                  &buffer_size,
                                  nullptr),
-                  rocsparse_status_invalid_value);
+                  rocsparse_status_not_implemented);
 }

@@ -330,13 +330,33 @@ namespace rocsparse
                  << ", b_type: " << rocsparse::enum_utils::to_string(b_type_)
                  << ", c_type: " << rocsparse::enum_utils::to_string(c_type_);
 
-            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented,
                                                    sstr.str().c_str());
         }
         // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }
+}
+
+rocsparse_status rocsparse::cscmm_check_types(rocsparse_datatype  compute_datatype,
+                                              rocsparse_indextype csc_col_ptr_indextype,
+                                              rocsparse_indextype csc_row_ind_indextype,
+                                              rocsparse_datatype  csc_val_datatype,
+                                              rocsparse_datatype  dense_B_datatype,
+                                              rocsparse_datatype  dense_C_datatype)
+{
+    ROCSPARSE_ROUTINE_TRACE;
+
+    rocsparse::cscmm_t f;
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscmm_find(&f,
+                                                    compute_datatype,
+                                                    csc_col_ptr_indextype,
+                                                    csc_row_ind_indextype,
+                                                    csc_val_datatype,
+                                                    dense_B_datatype,
+                                                    dense_C_datatype));
+    return rocsparse_status_success;
 }
 
 rocsparse_status rocsparse::cscmm(rocsparse_handle          handle,
