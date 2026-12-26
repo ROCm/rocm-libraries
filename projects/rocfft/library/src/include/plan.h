@@ -306,7 +306,7 @@ private:
 
     inline void require_finalized() const
     {
-        if(!global_data_range.has_array_type())
+        if(global_data_range.array_type == rocfft_array_type_unset)
             throw std::logic_error("Operation requires a finalized rocfft_field_t.");
     }
 

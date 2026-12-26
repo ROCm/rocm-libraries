@@ -150,15 +150,37 @@ data_set_t::data_set_t(const std::vector<size_t>& lower,
     }
 }
 
+data_set_t::data_set_t(const std::vector<size_t>& lower,
+                       const std::vector<size_t>& upper,
+                       const std::vector<size_t>& strides,
+                       rocfft_array_type          array_type,
+                       rocfft_precision           precision,
+                       size_t                     batch_rank,
+                       std::array<size_t, 2>      offsets)
+    : data_set_t(lower, upper, strides, batch_rank)
+{
+    if(array_type == rocfft_array_type_unset)
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    set_array_type(array_type);
+    set_precision(precision);
+    set_offsets(offsets);
+}
+
 data_set_t data_set_t::full_range(const std::vector<size_t>& lengths,
                                   const std::vector<size_t>& strides,
                                   size_t                     batch,
-                                  size_t                     distance)
+                                  size_t                     distance,
+                                  rocfft_array_type          array_type,
+                                  rocfft_precision           precision,
+                                  std::array<size_t, 2>      offsets)
 {
     return data_set_t{std::vector<size_t>(lengths.size() + 1, 0),
                       concatenate(lengths, batch),
                       concatenate(strides, distance),
-                      1};
+                      array_type,
+                      precision,
+                      1,
+                      offsets};
 }
 
 size_t data_set_t::get_len_rank() const
@@ -177,34 +199,14 @@ size_t data_set_t::get_full_rank() const
 
 rocfft_array_type data_set_t::get_array_type() const
 {
-    if(!has_array_type())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
-                               + " called on a data set without array type.");
-    }
-
+    assert_typed();
     return array_type;
-}
-
-bool data_set_t::has_array_type() const
-{
-    return array_type != rocfft_array_type_unset;
 }
 
 rocfft_precision data_set_t::get_precision() const
 {
-    if(!has_precision())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
-                               + " called on a data set without precision.");
-    }
-
+    assert_typed();
     return static_cast<rocfft_precision>(precision);
-}
-
-bool data_set_t::has_precision() const
-{
-    return precision != precision_unset;
 }
 
 void data_set_t::set_precision(rocfft_precision p)
@@ -238,15 +240,13 @@ void data_set_t::set_offset(size_t new_offset)
 
 size_t data_set_t::num_planes() const
 {
-    if(!has_array_type())
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    assert_typed();
     return array_type_is_planar(array_type) ? 2 : 1;
 }
 
 size_t data_set_t::get_offset(data_part part) const
 {
-    if(!has_array_type())
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    assert_typed();
     if(array_type_is_planar(array_type) == (part == data_part::ALL))
         throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                     + " requires data_part::ALL for non-planar data sets, and"
@@ -256,8 +256,7 @@ size_t data_set_t::get_offset(data_part part) const
 
 std::array<size_t, 2> data_set_t::get_offsets() const
 {
-    if(!has_array_type())
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
+    assert_typed();
     return offsets;
 }
 
@@ -448,8 +447,9 @@ bool data_set_t::has_representable_buffer_size() const
 
 data_set_t data_set_t::reinterpret_as(rocfft_array_type new_array_type) const
 {
-    if(array_type == rocfft_array_type_unset || new_array_type == rocfft_array_type_unset)
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " requires set array types.");
+    assert_typed();
+    if(new_array_type == rocfft_array_type_unset)
+        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
     if(array_type_is_real(array_type) != array_type_is_real(new_array_type))
         throw std::logic_error(ROCFFT_CURRENT_FUNCTION
                                + ": reinterpreting real data as complex data (or vice versa)"
@@ -550,10 +550,7 @@ data_set_t data_set_t::make_contiguous_intersection_of(const data_set_t& first,
 
 bool data_set_t::must_pin_innermost_length_axis() const
 {
-    if(!has_array_type())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
-    }
+    assert_typed();
     return array_type == rocfft_array_type_real || array_type_is_hermitian(array_type);
 }
 
@@ -703,7 +700,8 @@ std::string data_set_t::str() const
     }
 
     ret += " precision ";
-    ret += has_precision() ? PrintPrecision(get_precision()) : "unset";
+    ret += precision != precision_unset ? PrintPrecision(static_cast<rocfft_precision>(precision))
+                                        : "unset";
     ret += " array type ";
     ret += PrintArrayType(array_type);
     ret += " offsets";
@@ -803,10 +801,7 @@ std::optional<data_set_t>
             + " is assuming full length axes, non-zero lower bounds are rejected for length axes.");
     }
 
-    if(!has_array_type())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " requires a set array type.");
-    }
+    assert_typed();
     if(array_type == rocfft_array_type_hermitian_planar)
     {
         return std::nullopt;

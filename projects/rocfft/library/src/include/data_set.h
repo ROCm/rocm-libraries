@@ -24,6 +24,7 @@
 #include "rocfft/rocfft.h"
 
 #include <array>
+#include <cassert>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -77,9 +78,6 @@ constexpr bool is_hermitian_domain(rocfft_transform_type fft_type, io_data_label
            || (fft_type == rocfft_transform_type_real_inverse && io == io_data_label::INPUT);
 }
 
-struct NodeMetaData;
-class CC1DNode;
-
 /**
  * @brief Describes a data set in a buffer: a hyper-rectangular logical index range
  * (full or partial) and the locations ("offsets") of its elements within the data
@@ -97,52 +95,71 @@ struct data_set_t
 {
     /**
      * @brief Constructs a new `data_set_t` object with explicit member values.
-     * 
+     *
      * @param[in] lower lower bounds along all axes of the logical index range
      * (lower bounds are included).
      * @param[in] upper upper bounds along all axes of the logical index range
      * (upper bounds are excluded).
      * @param[in] strides in-buffer strides associated with all axes of the
      * logical index range.
+     * @param[in] array_type array type of the data set's elements (must not be
+     * `rocfft_array_type_unset`).
+     * @param[in] precision precision of the data set's elements.
      * @param[in] batch_rank number of batch axes in the logical index range.
      * Default value is `1`.
-     * 
+     * @param[in] offsets in-buffer offsets of the data set's planes (second entry
+     * must be `0` for non-planar array types). Default value is `{0, 0}`.
+     *
      * @note All vector arguments implicitly consider that length axes are listed
      * first followed by `batch_rank` batch axes.
-     * 
+     *
      * @throw An `std::invalid_argument` is thrown if any of the following is detected:
-     * 
+     *
      * - the number of batch axes, i.e., `batch_rank`, or the (deduced) number of
-     * length axes is `0`;
-     * 
+     *   length axes is `0`;
+     *
      * - `lower`, `upper`, and/or `strides` do not have the same size;
-     * 
+     *
      * - any element of `lower` is found strictly larger than the corresponding
-     *   element of `upper`.
-     * 
+     *   element of `upper`;
+     *
+     * - `array_type` is `rocfft_array_type_unset`;
+     *
+     * - `offsets[1]` is non-zero while `array_type` is not planar.
      */
     data_set_t(const std::vector<size_t>& lower,
                const std::vector<size_t>& upper,
                const std::vector<size_t>& strides,
-               size_t                     batch_rank = 1);
+               rocfft_array_type          array_type,
+               rocfft_precision           precision,
+               size_t                     batch_rank = 1,
+               std::array<size_t, 2>      offsets    = {0, 0});
 
     /**
      * @brief Constructs a new `data_set_t` object capturing a full range of logical
      * indices with one batch axis.
-     * 
+     *
      * @param[in] lengths spans of the logical index range along all length axes.
      * @param[in] strides in-buffer strides associated with all length axes.
      * @param[in] batch span of the logical index range along its batch axis.
      * @param[in] distance in-buffer stride associated with the batch axis.
-     * 
+     * @param[in] array_type array type of the data set's elements (must not be
+     * `rocfft_array_type_unset`).
+     * @param[in] precision precision of the data set's elements.
+     * @param[in] offsets in-buffer offsets of the data set's planes (second entry
+     * must be `0` for non-planar array types). Default value is `{0, 0}`.
+     *
      * @throw An `std::invalid_argument` is thrown if `lengths` or `strides`
-     * are empty or have different sizes.
+     * are empty or have different sizes, if `array_type` is unset, or if
+     * `offsets[1]` is non-zero for a non-planar array type.
      */
     static data_set_t full_range(const std::vector<size_t>& lengths,
                                  const std::vector<size_t>& strides,
                                  size_t                     batch,
-                                 size_t                     distance);
-
+                                 size_t                     distance,
+                                 rocfft_array_type          array_type,
+                                 rocfft_precision           precision,
+                                 std::array<size_t, 2>      offsets = {0, 0});
     /**
      * @return The number of length axes.
      */
@@ -157,26 +174,15 @@ struct data_set_t
     size_t get_full_rank() const;
     /**
      * @return The array type of the data set.
-     * @throw std::logic_error if no array type was provided (see `has_array_type`).
      */
     rocfft_array_type get_array_type() const;
     /**
-     * @return Whether an array type was provided for the data set.
-     */
-    bool has_array_type() const;
-    /**
      * @return The precision of the data set.
-     * @throw std::logic_error if no precision was provided (see `has_precision`).
      */
     rocfft_precision get_precision() const;
     /**
-     * @return Whether a precision was provided for the data set.
-     */
-    bool has_precision() const;
-    /**
      * @return The number of planes of the data set: `2` for planar array types,
      * `1` otherwise.
-     * @throw std::logic_error if the array type is unset.
      */
     size_t num_planes() const;
     /**
@@ -185,7 +191,6 @@ struct data_set_t
      * @return The in-buffer offset of `part` in the buffer holding it. Offsets are counted
      * in elements of the data set's array type and precision (see `element_byte_size`),
      * not in bytes.
-     * @throw std::logic_error if the array type is unset.
      * @throw std::invalid_argument if `part` does not suit the array type.
      */
     size_t get_offset(data_part part = data_part::ALL) const;
@@ -193,7 +198,6 @@ struct data_set_t
      * @return The in-buffer offsets of both planes (second entry is `0` for non-planar
      * array types). Offsets are counted in elements of the data set's array type and
      * precision (see `element_byte_size`), not in bytes.
-     * @throw std::logic_error if the array type is unset.
      */
     std::array<size_t, 2> get_offsets() const;
     /**
@@ -259,8 +263,7 @@ struct data_set_t
     /**
      * @param[in] other data set which must be dimensionally consistent with this one
      * (same number of length and batch axes), must logically contain this data set's
-     * very first element, and must have the same precision and array type (an unset
-     * value only matches an unset value).
+     * very first element, and must have the same precision and array type.
      * @param[in] part part of the stored data: `data_part::ALL` (default) for non-planar
      * data sets, `data_part::REAL` or `data_part::IMAGINARY` for planar ones.
      * 
@@ -269,7 +272,6 @@ struct data_set_t
      * `other` data set, i.e., `other.get_offset(part)` plus the relative offset from
      * `other`'s first element.
      * 
-     * @throw An `std::logic_error` is thrown if `other`'s array type is unset.
      * @throw An `std::invalid_argument` is thrown if `other` is not dimensionally consistent
      * with this object, does not contain its very first element, has a different
      * precision or array type, or if `part` does not suit `other`'s array type.
@@ -279,7 +281,7 @@ struct data_set_t
     /**
      * @param[in] other data set which must be dimensionally consistent with this one
      * (same number of length and batch axes) and must have the same precision and array
-     * type (an unset value only matches an unset value).
+     * type.
      * 
      * @return `true` iff this data set represents a continuous chunk of `other`, i.e., iff
      * - both data sets have identical strides along all axes that have non-unit logical spans;
@@ -315,8 +317,7 @@ struct data_set_t
      * data sets, `data_part::REAL` or `data_part::IMAGINARY` for planar ones.
      * @return The (minimum) number of elements the buffer holding `part` must hold to
      * store it, its offset included (see `get_offset` and `inbuffer_span`).
-     * @throw An `std::logic_error` is thrown if the array type is unset, and an
-     * `std::invalid_argument` if `part` does not suit the array type.
+     * @throw An `std::invalid_argument` is thrown if `part` does not suit the array type.
      */
     size_t buffer_element_count(data_part part = data_part::ALL) const;
 
@@ -326,7 +327,7 @@ struct data_set_t
      * array types. For planar array types, this is the size of one real component
      * (elements are split across two planes).
      * @throw An `std::logic_error` is thrown if the precision or the array type
-     * is unset or out of range.
+     * is out of range.
      */
     size_t element_byte_size() const;
 
@@ -334,8 +335,7 @@ struct data_set_t
      * @param[in] part see `buffer_element_count`.
      * @return The (minimum) number of bytes required in the buffer holding `part`, i.e.,
      * `buffer_element_count(part) * element_byte_size()`.
-     * @throw An `std::logic_error` is thrown if the precision or the array type
-     * is unset, and an `std::invalid_argument` if `part` does not suit the array type.
+     * @throw An `std::invalid_argument` is thrown if `part` does not suit the array type.
      */
     size_t buffer_size_bytes(data_part part = data_part::ALL) const;
 
@@ -344,8 +344,6 @@ struct data_set_t
      * `buffer_size_bytes(part)` for any `part` suiting the array type, can be represented
      * as a `size_t` value. No such buffer can exist otherwise, and members returning
      * in-buffer counts or sizes may overflow.
-     * @throw An `std::logic_error` is thrown if this data set is not empty and its
-     * precision or array type is unset.
      */
     bool has_representable_buffer_size() const;
 
@@ -361,10 +359,10 @@ struct data_set_t
      * describes or is part of), the rest being implied by the symmetry (e.g., after the
      * last complex transform of a multi-dimensional real forward transform). This
      * structure cannot verify it: that is the caller's responsibility.
-     * @throw An `std::invalid_argument` is thrown if this object's array type or
-     * `new_array_type` is unset, or if the request switches between interleaved and
-     * planar formats. An `std::logic_error` is thrown for requests between real and
-     * complex/Hermitian array types (not implemented yet).
+     * @throw An `std::invalid_argument` is thrown if `new_array_type` is unset, or if the
+     * request switches between interleaved and planar formats. An `std::logic_error` is
+     * thrown for requests between real and complex/Hermitian array types (not implemented
+     * yet).
      */
     data_set_t reinterpret_as(rocfft_array_type new_array_type) const;
 
@@ -389,8 +387,7 @@ struct data_set_t
     /**
      * @param[in] other data set to be compared to this one.
      * @return `true` iff this object and `other` are strictly identical, including
-     * their precisions, array types (an unset value only equals an unset value) and
-     * offsets.
+     * their precisions, array types, and offsets.
      */
     bool operator==(const data_set_t& other) const;
 
@@ -433,9 +430,8 @@ struct data_set_t
      * 
      * @throw An `std::invalid_argument` is thrown if `first` and `second` are not
      * dimensionally consistent, have different embeddings (if any), or have different
-     * precisions or array types (an unset value only matches an unset value). Both
-     * describe the same data: reinterpret either one (see `reinterpret_as`) beforehand
-     * if needed.
+     * precisions or array types. Both describe the same data: reinterpret either one
+     * (see `reinterpret_as`) beforehand if needed.
      */
     static data_set_t make_contiguous_intersection_of(const data_set_t& first,
                                                       const data_set_t& second);
@@ -450,7 +446,6 @@ struct data_set_t
      * @return A permutation of the length axis indices sorted by increasing
      * in-buffer stride. For real and Hermitian data, axis 0 stays first regardless
      * of its stride, and the remaining axes are sorted by stride.
-     * @throw std::logic_error if the array type is unset.
      */
     std::vector<size_t> length_axes_by_increasing_strides() const;
 
@@ -474,8 +469,8 @@ struct data_set_t
      * @warning Should not be used for distributed data sets, unless length axes are
      * all undistributed.
      * 
-     * @throw std::logic_error if the data set is empty, has a nonzero length-axis
-     * lower bound, or has an unset array type.
+     * @throw std::logic_error if the data set is empty or has a nonzero length-axis
+     * lower bound.
      * @throw std::invalid_argument if an even real innermost length is requested
      * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
@@ -580,6 +575,20 @@ private:
     };
 
     data_set_t() = default;
+
+    // Untyped constructor for friends that build layouts before the array type
+    // and precision are known (C API brick creation / tests).
+    data_set_t(const std::vector<size_t>& lower,
+               const std::vector<size_t>& upper,
+               const std::vector<size_t>& strides,
+               size_t                     batch_rank = 1);
+
+    // Asserts that array type and precision are set (invariant for all data sets
+    // exposed outside friend staging paths).
+    inline void assert_typed() const
+    {
+        assert(array_type != rocfft_array_type_unset && precision != precision_unset);
+    }
 
     // Storing length and batch axes in two vectors is an internal representation
     // detail (hidden behind semantic accessors). It's preferred over a single flat
@@ -727,7 +736,6 @@ private:
 
     /**
      * @return `true` iff length axis 0 must stay in place (real and Hermitian data).
-     * @throw std::logic_error if the array type is unset.
      */
     bool must_pin_innermost_length_axis() const;
 
@@ -750,13 +758,11 @@ private:
     // - remove trivial axes (of unit logical range) from full and partial layouts upon finalization;
     // - possibly re-order relevant layouts' length axes by increasing in-buffer strides.
     friend struct rocfft_plan_description_t;
-    // Fields need access to private members to erase or reorder length axes in their bricks'
-    // layouts and to compare individual axes for undistributed-dimension detection.
+    // Bricks and fields need access to private members to build untyped C-API bricks,
+    // erase or reorder length axes in their bricks' layouts, and compare individual axes
+    // for undistributed-dimension detection.
+    friend struct rocfft_brick_t;
     friend struct rocfft_field_t;
-    // Node metadata supplies the array type and precision of its I/O layouts.
-    friend struct NodeMetaData;
-    // Temporary friend so Bluestein convolution-buffer layouts are typed.
-    friend class CC1DNode;
     // rocfft-internal-test drives private members directly (see tests/data_set_test_access.h),
     // e.g., reorder_length_axes, or setting array types and precisions as friends do.
     friend struct data_set_test_access;
