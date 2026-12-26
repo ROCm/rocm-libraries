@@ -45,4 +45,18 @@ Tests:
   api: C
   use_hipblaslt: 0
 
+# Forces hipBLASLt on and checks that strided-batched and pointer-array-batched
+# (hipBLASLt "grouped") SGEMM/ZGEMM actually select the hipBLASLt backend rather than
+# silently falling back to Tensile, which is what a workspace-sizing regression in the
+# grouped-GEMM path would otherwise hide.
+- name: logging_kernel_select_hipblaslt_grouped
+  category: quick
+  function:
+    - kernel_select_hipblaslt_grouped: *single_precision
+    - kernel_select_hipblaslt_grouped: *double_precision_complex
+  api: C
+  use_hipblaslt: 1
+  os_flags: LINUX
+  gpu_arch: ['942']
+
 ...
