@@ -25,6 +25,7 @@
  *******************************************************************************/
 
 #include "unit_conv_solver.hpp"
+#include <miopen/conv/solvers.hpp>
 
 // The ASM-GTC NHWC solvers ConvAsmImplicitGemmGTCDynamic{Fwd,Bwd,Wrw}XdlopsNHWC index
 // global tensor memory with 32-bit BYTE offsets. The bound is on bytes, not elements:
@@ -34,9 +35,9 @@
 // the base pointer per batch-split, so activations of any size are handled by the split
 // mechanism. Only the per-group weight size has to fit the window. Backward-weights never
 // splits, because 292 of its 900 kernels ignore the batch-split dimension
-// (ROCm/rocm-libraries#11805). On gfx942 and gfx950 its FP32 activations in a uniform NCHW or
-// NHWC layout may use the whole 4 GiB window. Mixed layouts, FP16/BF16 and other devices keep
-// the int32 bound.
+// (ROCm/rocm-libraries#11805). On gfx942 and gfx950 its FP32 and FP16 activations in a uniform
+// NCHW or NHWC layout may use the whole 4 GiB window (FP16 above INT_MAX forces FP32 atomic
+// reduction). Mixed layouts, BF16 and other devices keep the int32 bound.
 //
 // The first two cases share geometry and differ only in batch size N, so the byte
 // count crosses the INT_MAX boundary and isolates the gate. The gate checks the
@@ -236,6 +237,44 @@ auto GetBatchPaddingFitsConvCase()
                         {{1, 1}, {1, 1}, {1, 1}}};
 }
 
+auto GetFp16OverWindowConvCase()
+{
+    using miopen::unit_tests::ConvTestCase;
+    // N=141: 141 * 1024 * 162 * 92 * 2 = 4,303,798,272 B (> 4 GiB).
+    return ConvTestCase{{miopenHalf, miopenTensorNHWC, {141, 1024, 162, 92}},
+                        {miopenHalf, miopenTensorNHWC, {1024, 1024, 3, 3}},
+                        miopenHalf,
+                        {{1, 1}, {1, 1}, {1, 1}}};
+}
+
+auto GetFp16NchwInWindowConvCase()
+{
+    using miopen::unit_tests::ConvTestCase;
+    // VGG conv2: in = 1.53 GiB, out = 3.06 GiB (within 4 GiB window).
+    return ConvTestCase{{miopenHalf, miopenTensorNCHW, {1024, 64, 112, 112}},
+                        {miopenHalf, miopenTensorNCHW, {128, 64, 3, 3}},
+                        miopenHalf,
+                        {{1, 1}, {1, 1}, {1, 1}}};
+}
+
+auto GetFp16MixedLayoutOverInt32ConvCase()
+{
+    using miopen::unit_tests::ConvTestCase;
+    return ConvTestCase{{miopenHalf, miopenTensorNCHW, {1024, 64, 112, 112}},
+                        {miopenHalf, miopenTensorNHWC, {128, 64, 3, 3}},
+                        miopenHalf,
+                        {{1, 1}, {1, 1}, {1, 1}}};
+}
+
+auto GetBf16OverInt32ConvCase()
+{
+    using miopen::unit_tests::ConvTestCase;
+    return ConvTestCase{{miopenBFloat16, miopenTensorNHWC, {71, 1024, 162, 92}},
+                        {miopenBFloat16, miopenTensorNHWC, {1024, 1024, 3, 3}},
+                        miopenBFloat16,
+                        {{1, 1}, {1, 1}, {1, 1}}};
+}
+
 // int32-safe shape: the solver keeps its usual device applicability (regression guard).
 auto GetInRangeParams()
 {
@@ -255,7 +294,7 @@ auto GetGatedParams()
 
 // within the 4 GiB window but above INT_MAX: backward-weights is applicable on gfx942 and gfx950
 // only.
-auto GetFp32WindowParams()
+auto GetWrw4GibWindowParams()
 {
     auto p = miopen::unit_tests::UnitTestConvSolverParams(Gpu::gfx94X | Gpu::gfx950);
     p.CheckXnackDisabled();
@@ -334,12 +373,32 @@ INSTANTIATE_TEST_SUITE_P(StandardInt32Safe,
 
 INSTANTIATE_TEST_SUITE_P(StandardOverInt32,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
-                         testing::Combine(testing::Values(GetGatedParams()),
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
                                           testing::Values(GetOverInt32ConvCase())));
+
+INSTANTIATE_TEST_SUITE_P(StandardFp16OverWindow,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
+                         testing::Combine(testing::Values(GetGatedParams()),
+                                          testing::Values(GetFp16OverWindowConvCase())));
+
+INSTANTIATE_TEST_SUITE_P(StandardFp16NchwInWindow,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
+                                          testing::Values(GetFp16NchwInWindowConvCase())));
+
+INSTANTIATE_TEST_SUITE_P(StandardFp16MixedLayoutOverInt32,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
+                         testing::Combine(testing::Values(GetGatedParams()),
+                                          testing::Values(GetFp16MixedLayoutOverInt32ConvCase())));
+
+INSTANTIATE_TEST_SUITE_P(StandardBf16OverInt32,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
+                         testing::Combine(testing::Values(GetGatedParams()),
+                                          testing::Values(GetBf16OverInt32ConvCase())));
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32InWindow,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
-                         testing::Combine(testing::Values(GetFp32WindowParams()),
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
                                           testing::Values(GetFp32InWindowConvCase())));
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32OverWindow,
@@ -349,7 +408,7 @@ INSTANTIATE_TEST_SUITE_P(StandardFp32OverWindow,
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32NchwInWindow,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
-                         testing::Combine(testing::Values(GetFp32WindowParams()),
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
                                           testing::Values(GetFp32NchwInWindowConvCase())));
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32NchwOverWindow,
@@ -359,7 +418,7 @@ INSTANTIATE_TEST_SUITE_P(StandardFp32NchwOverWindow,
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32NchwResNetLayer,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
-                         testing::Combine(testing::Values(GetFp32WindowParams()),
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
                                           testing::Values(GetFp32NchwResNetLayerConvCase())));
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32MixedLayoutOverInt32,
@@ -390,10 +449,45 @@ INSTANTIATE_TEST_SUITE_P(StandardFp32NchwBatchPaddingWraps,
 
 INSTANTIATE_TEST_SUITE_P(StandardFp32NchwPaddingFallback,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
-                         testing::Combine(testing::Values(GetFp32WindowParams()),
+                         testing::Combine(testing::Values(GetWrw4GibWindowParams()),
                                           testing::Values(GetFp32NchwPaddingFallbackConvCase())));
 
 INSTANTIATE_TEST_SUITE_P(StandardBatchPaddingFits,
                          CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensorDevApplicability_NONE,
                          testing::Combine(testing::Values(GetInRangeParams()),
                                           testing::Values(GetBatchPaddingFitsConvCase())));
+
+struct CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE
+    : public ::testing::TestWithParam<DevDescription>
+{
+};
+
+TEST_P(CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE, Fp16OverInt32ForcesFp32AtomicReduction)
+{
+    const auto conv_case = GetFp16NchwInWindowConvCase();
+    auto problem = conv_case.GetProblemDescription(miopen::conv::Direction::BackwardWeights);
+
+    MockHandle handle(GetParam(), true);
+    miopen::ExecutionContext ctx(&handle);
+    problem.SetupFloats(ctx);
+    problem.SetupComputeType(ctx);
+
+    const auto solver = miopen::solver::conv::ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC{};
+    ASSERT_TRUE(solver.IsApplicable(ctx, problem));
+
+    auto cfg = solver.GetDefaultPerformanceConfig(ctx, problem);
+    EXPECT_TRUE(solver.IsValidPerformanceConfig(ctx, problem, cfg));
+    ASSERT_NE(cfg.gemm_k_global_split, 0);
+    EXPECT_EQ(cfg.vector_store, 1);
+
+    // A perf-config with gemm_k_global_split > 0, tensor_b_thread_lengths[3] != 1, and
+    // vector_store == 0 (packed FP16 atomic add) must be rejected on > INT_MAX FP16 activations.
+    ASSERT_NE(cfg.tensor_b_thread_lengths[3], 1);
+    cfg.vector_store = 0;
+    EXPECT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, cfg));
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         CPU_UnitTestConvSolverAsmGTCWrwNHWCLargeTensor_NONE,
+                         ::testing::Values(DevDescription{"gfx942", 304, 64},
+                                           DevDescription{"gfx950", 256, 64}));
