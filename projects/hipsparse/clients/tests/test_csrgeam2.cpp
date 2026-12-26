@@ -36,4 +36,244 @@ TEST_ROUTINE(csrgeam2,
              arg.baseA,
              arg.baseB,
              arg.baseC);
+
+namespace
+{
+    template <typename T>
+    void verify_csrgeam2_buffer_size_ext_bad_arg()
+    {
+        hipsparseLocalHandle_t handle;
+        descr_struct           descr_A;
+        descr_struct           descr_B;
+        descr_struct           descr_C;
+
+        const T      alpha    = make_DataType<T>(1.0);
+        const T      beta     = make_DataType<T>(1.0);
+        const size_t sentinel = 0x12345678;
+
+        auto call_query = [&](hipsparseHandle_t         h,
+                              int                       m,
+                              int                       n,
+                              const T*                  a,
+                              const hipsparseMatDescr_t dA,
+                              int                       nnzA,
+                              const T*                  b,
+                              const hipsparseMatDescr_t dB,
+                              int                       nnzB,
+                              const hipsparseMatDescr_t dC,
+                              size_t*                   out) {
+            return hipsparseXcsrgeam2_bufferSizeExt(h,
+                                                    m,
+                                                    n,
+                                                    a,
+                                                    dA,
+                                                    nnzA,
+                                                    (const T*)nullptr,
+                                                    (const int*)nullptr,
+                                                    (const int*)nullptr,
+                                                    b,
+                                                    dB,
+                                                    nnzB,
+                                                    (const T*)nullptr,
+                                                    (const int*)nullptr,
+                                                    (const int*)nullptr,
+                                                    dC,
+                                                    (const T*)nullptr,
+                                                    (const int*)nullptr,
+                                                    (const int*)nullptr,
+                                                    out);
+        };
+
+        size_t buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_SUCCESS);
+        EXPECT_EQ(buffer_size, static_cast<size_t>(4));
+
+        // Null handle
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(nullptr,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Null output pointer (must not crash)
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             nullptr),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+
+        // Null descriptors
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             nullptr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             nullptr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             nullptr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Null scalars
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             nullptr,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             nullptr,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        // Negative dimensions / nnz counts
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             -1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             -1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             -1,
+                             &beta,
+                             descr_B.descr,
+                             1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+
+        buffer_size = sentinel;
+        EXPECT_EQ(call_query(handle,
+                             1,
+                             1,
+                             &alpha,
+                             descr_A.descr,
+                             1,
+                             &beta,
+                             descr_B.descr,
+                             -1,
+                             descr_C.descr,
+                             &buffer_size),
+                  HIPSPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(buffer_size, sentinel);
+    }
+} // namespace
+
+TEST(csrgeam2_bufferSizeExt, bad_arg_validation)
+{
+    verify_csrgeam2_buffer_size_ext_bad_arg<float>();
+    verify_csrgeam2_buffer_size_ext_bad_arg<double>();
+    verify_csrgeam2_buffer_size_ext_bad_arg<hipComplex>();
+    verify_csrgeam2_buffer_size_ext_bad_arg<hipDoubleComplex>();
+}
 #endif
