@@ -3,6 +3,7 @@
 
 #include <array>
 #include <functional>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -17,6 +18,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "GraphTestHelpers.hpp"
+#include "HipdnnEnginePluginExecutionContext.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
 #include "engines/plans/HipblasltMatmulPlanBuilder.hpp"
@@ -131,6 +133,36 @@ protected:
     HipblasltMatmulPlanBuilder _planBuilder;
     HipdnnEnginePluginHandle _handle{};
 };
+
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, RejectsOversizedBatchCounts)
+{
+    const std::vector<std::vector<int64_t>> invalidDims = {
+        {(int64_t{1} << 32) + 1, 1, 1, 1},
+        {int64_t{1} << 32, int64_t{1} << 32, 1, 1},
+        {int64_t{std::numeric_limits<int32_t>::max()}, 2, 1, 1},
+    };
+    const std::vector<int64_t> dims = {1, 1, 1, 1};
+    const std::vector<int64_t> strides = {1, 1, 1, 1};
+    for(const auto& invalid : invalidDims)
+    {
+        const auto builder = mutateGraph(
+            createValidMatmulGraph(dims, strides, dims, strides, dims, strides), [&](auto& graph) {
+                for(const auto& tensor : graph.tensors)
+                {
+                    if(tensor->name == "A")
+                    {
+                        tensor->dims = invalid;
+                    }
+                }
+            });
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        expectQuietDecline(_planBuilder, _handle, graph, {"Matmul batch count"});
+        EXPECT_THROW(_planBuilder.getWorkspaceSize(_handle, graph), HipdnnPluginException);
+        HipdnnEnginePluginExecutionContext context;
+        EXPECT_THROW(_planBuilder.buildPlan(_handle, graph, context), HipdnnPluginException);
+        EXPECT_FALSE(context.hasValidPlan());
+    }
+}
 
 // One fusion shape and the tensors whose virtual flag is flipped, one per case,
 // with the role the decline message names.
