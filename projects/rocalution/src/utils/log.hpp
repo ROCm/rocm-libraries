@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -122,6 +122,12 @@ namespace rocalution
 
 #endif
 
+// A failure local to one rank cannot be reported by the designated logging rank.
+#define LOG_INFO_ALL_RANKS(stream)                                                               \
+    {                                                                                            \
+        LOG_STREAM << "[rank:" << _get_backend_descriptor()->rank << "]" << stream << std::endl; \
+    }
+
 #ifdef LOG_MPI_RANK
 
 #define LOG_INFO(stream)                                    \
@@ -132,10 +138,7 @@ namespace rocalution
 
 #else // LOG_MPI_RANK
 
-#define LOG_INFO(stream)                                                                         \
-    {                                                                                            \
-        LOG_STREAM << "[rank:" << _get_backend_descriptor()->rank << "]" << stream << std::endl; \
-    }
+#define LOG_INFO(stream) LOG_INFO_ALL_RANKS(stream)
 
 #endif // LOG_MPI_RANK
 

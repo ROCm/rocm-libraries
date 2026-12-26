@@ -524,7 +524,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         void LUSolve(const LocalVector<ValueType>& in, LocalVector<ValueType>* out) const;
 
-        /** \brief Perform IC(0) factorization */
+        /** \brief Perform IC(0) factorization
+      *
+      * The CSR factorization terminates the program if a diagonal entry is missing
+      * or a computed pivot is zero. A matrix with no stored entries is left unchanged.
+      */
         ROCALUTION_EXPORT
         void ICFactorize(LocalVector<ValueType>* inv_diag);
 
