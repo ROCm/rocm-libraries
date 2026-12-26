@@ -41,6 +41,19 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
 
+// Raw staged rows bypass the state manager, which fills in KMD defaults before matching.
+inline void fillStagedMetadataDefaults(hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                       const hipdnn_plugin_sdk::ingestor::MetadataSchema& schema)
+{
+    for(const auto& field : schema.fields)
+    {
+        if(field.defaultValue)
+        {
+            kernel.metadata.try_emplace(field.name, *field.defaultValue);
+        }
+    }
+}
+
 /// A split launch's workspace as a caller allocates it: exactly the bytes the engine's
 /// workspaceBytes() reports, then a guard band holding a canary. The workspace comes from
 /// the caller, so a launch that writes past the size the engine reported writes into the
@@ -462,6 +475,8 @@ enum class RdnaObjectEngine
     PREFILL,
     DECODE,
     AIW,
+    GFX1250,
+    GFX1250_PREFILL,
 };
 
 /// Runs @p kernel, an object of @p engine, on the graph @p spec describes and checks it
@@ -469,7 +484,8 @@ enum class RdnaObjectEngine
 /// Defined in TestFlydslSdpaRdnaEngine.cpp.
 void expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
                                       RdnaObjectEngine engine,
-                                      const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+                                      const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                      bool captureReplay = false);
 
 /// Runs @p kernel, an object of any of the three CDNA engines, on the graph @p spec
 /// describes and checks it against the CDNA harness's reference. Defined in

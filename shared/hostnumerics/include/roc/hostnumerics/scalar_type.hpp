@@ -33,6 +33,7 @@ enum class ScalarType : uint16_t {
     Int16,
     Int32,
     Int64,
+    UInt4,  // Two unsigned integers per byte, each in [0, 15].
     UInt8,
     UInt16,
     UInt32,
@@ -68,7 +69,7 @@ enum class ScalarType : uint16_t {
 struct ScalarTypeInfo {
     std::string_view name;
     ScalarCategory category;
-    // Bits per element in tensor storage: 4 for Int4, 6 for Float6, 8 for Boolean
+    // Bits per element in tensor storage: 4 for Int4 and UInt4, 6 for Float6, 8 for Boolean
     // and E4M3, and 64 for ComplexFloat32 (two 32-bit components).
     uint16_t storageBits;
     // Exponent and fraction widths are per real component; zero for integers and Boolean.
@@ -140,6 +141,7 @@ inline constexpr std::array<ScalarTypeInfo, scalarTypeCount> scalarTypeInfos{{
     detail::getSignedInteger("i16", 16),
     detail::getSignedInteger("i32", 32),
     detail::getSignedInteger("i64", 64),
+    detail::getUnsignedInteger("u4", 4),
     detail::getUnsignedInteger("u8", 8),
     detail::getUnsignedInteger("u16", 16),
     detail::getUnsignedInteger("u32", 32),
@@ -323,6 +325,8 @@ decltype(auto) visitScalarType(ScalarType type, Visitor&& visitor, Args&&... arg
             return dispatch.template operator()<ScalarType::Int32>();
         case ScalarType::Int64:
             return dispatch.template operator()<ScalarType::Int64>();
+        case ScalarType::UInt4:
+            return dispatch.template operator()<ScalarType::UInt4>();
         case ScalarType::UInt8:
             return dispatch.template operator()<ScalarType::UInt8>();
         case ScalarType::UInt16:

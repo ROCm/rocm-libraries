@@ -27,12 +27,23 @@ jobs:
       group: pr-merge-sync-plan-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      - name: Generate a token
+        id: generate-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: composable_kernel
+          permission-contents: read
+
       - name: Checkout mirror tooling and pushed history
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: .github
           sparse-checkout-cone-mode: true
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -55,11 +66,13 @@ jobs:
           sparse-checkout-cone-mode: true
           ref: ${{ steps.source.outputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Plan independent destination queues
         id: plan
         env:
           ACTIONS_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_TIP: ${{ steps.source.outputs.sha }}
           MATRIX_FILE: ${{ runner.temp }}/mirror-plan.json
@@ -98,6 +111,16 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Report unavailable verified destination
+        if: ${{ matrix.mode == 'blocked' || matrix.mode == 'state_error' }}
+        env:
+          MODE: ${{ matrix.mode }}
+          STATE_MESSAGE: ${{ matrix.message }}
+          SUBTREE: ${{ matrix.subtree }}
+        run: |
+          echo "$SUBTREE cannot run automatically ($MODE): $STATE_MESSAGE" >&2
+          exit 1
+
       - name: Generate a token
         id: generate-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -105,6 +128,11 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: |
+            rocm-libraries
+            ${{ matrix.repository }}
+          permission-contents: write
+          permission-pull-requests: read
 
       - name: Checkout mirror tooling and pushed history
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -114,6 +142,7 @@ jobs:
           token: ${{ steps.generate-token.outputs.token }}
           ref: ${{ matrix.after }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -133,13 +162,24 @@ jobs:
           AFTER_SHA: ${{ matrix.after }}
           BEFORE_SHA: ${{ matrix.start }}
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          MODE: ${{ matrix.mode }}
           REPOSITORY: ${{ github.repository }}
           SUBTREE: ${{ matrix.subtree }}
         run: |
-          python .github/scripts/pr_merge_sync_push_range.py \
-            --repo "$REPOSITORY" \
-            --before "$BEFORE_SHA" \
-            --after "$AFTER_SHA" \
-            --subtree "$SUBTREE" \
-            --config ".github/repos-config.json" \
-            --debug
+          if [[ "$MODE" == "bootstrap" ]]; then
+            python .github/scripts/pr_merge_sync_reconcile.py \
+              --repo "$REPOSITORY" \
+              --subtree "$SUBTREE" \
+              --source-tip "$AFTER_SHA" \
+              --bootstrap-start "$BEFORE_SHA" \
+              --config ".github/repos-config.json" \
+              --debug
+          else
+            python .github/scripts/pr_merge_sync_push_range.py \
+              --repo "$REPOSITORY" \
+              --before "$BEFORE_SHA" \
+              --after "$AFTER_SHA" \
+              --subtree "$SUBTREE" \
+              --config ".github/repos-config.json" \
+              --debug
+          fi
