@@ -925,10 +925,21 @@ namespace rocsparse
             {
             case rocsparse_format_csr:
             {
+                // csrgeam_nnz writes a host count of the row offset type, even in device mode.
+                int32_t nnz_C32{};
+                void*   nnz_C = nullptr;
                 if(mat_C == nullptr)
                 {
                     RETURN_IF_ROCSPARSE_ERROR(descr->csrgeam_allocate_descr_memory(
                         handle, mat_A->rows, mat_B->cols, mat_A->nnz, mat_B->nnz));
+                }
+                else if(mat_C->row_type == rocsparse_indextype_i32)
+                {
+                    nnz_C = &nnz_C32;
+                }
+                else
+                {
+                    nnz_C = &mat_C->nnz;
                 }
 
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrgeam_nnz(
@@ -953,15 +964,13 @@ namespace rocsparse
                     mat_C != nullptr ? mat_C->descr : nullptr,
                     mat_C != nullptr ? mat_C->row_type : ((rocsparse_indextype)-1),
                     mat_C != nullptr ? mat_C->row_data : nullptr,
-                    mat_C != nullptr ? &mat_C->nnz : nullptr,
+                    nnz_C,
                     temp_buffer,
                     true));
 
                 if(mat_C != nullptr && mat_C->row_type == rocsparse_indextype_i32)
                 {
-                    // Temporary hack to handle the fact that we pass mat_C->nnz as an int64_t* but internally in order to match
-                    // the legacy API we handle nnz_C using int32_t* when csr_row_ptr_C is int32_t*
-                    mat_C->nnz = *reinterpret_cast<const int32_t*>(&mat_C->nnz);
+                    mat_C->nnz = nnz_C32;
                 }
 
                 return rocsparse_status_success;

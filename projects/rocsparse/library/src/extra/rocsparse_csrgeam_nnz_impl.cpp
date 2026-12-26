@@ -410,6 +410,12 @@ namespace rocsparse
                 // Adjust index base of nnz_C
                 *nnz_C -= descr_C->base;
             }
+
+            // SpGEAM also exposes this count through get_output when C was supplied.
+            if(called_from_spgeam && descr != nullptr)
+            {
+                descr->nnz_C = *nnz_C;
+            }
         }
         else
         {
@@ -535,7 +541,7 @@ namespace rocsparse
             // nnz_C is null when the caller has not supplied C.
             if(nnz_C != nullptr)
             {
-                // spgeam passes &mat_C->nnz, a host field, even in device pointer mode.
+                // SpGEAM always passes host storage for the count.
                 if(handle->pointer_mode == rocsparse_pointer_mode_host || called_from_spgeam)
                 {
                     *nnz_C = 0;

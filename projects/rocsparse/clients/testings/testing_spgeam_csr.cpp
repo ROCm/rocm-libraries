@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -606,11 +606,14 @@ static void testing_spgeam_csr_extra_expected_overflow(const Arguments& arg)
 
     int64_t nnz_C;
     CHECK_ROCSPARSE_ERROR(rocsparse_spmat_get_nnz(C, &nnz_C));
+    int64_t descr_nnz = 0;
+    CHECK_ROCSPARSE_ERROR(rocsparse_spgeam_get_output(
+        handle, descr, rocsparse_spgeam_output_nnz, &descr_nnz, sizeof(descr_nnz), nullptr));
 
     CHECK_ROCSPARSE_ERROR(rocsparse_destroy_spgeam_descr(descr));
 
-    EXPECT_ROCSPARSE_STATUS((nnz_C == -1) ? rocsparse_status_success
-                                          : rocsparse_status_internal_error,
+    EXPECT_ROCSPARSE_STATUS((nnz_C == -1 && descr_nnz == -1) ? rocsparse_status_success
+                                                             : rocsparse_status_internal_error,
                             rocsparse_status_success);
 }
 
