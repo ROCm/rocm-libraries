@@ -387,6 +387,10 @@ whichever of those agents is free. The host build keeps OpenMP with `omp_get_max
 so its thread count depends on the agent it lands on, and a failure that depends on the thread count
 can look intermittent.
 
+Before the host build, `precheckin` runs `bash scripts/test_install_build_type.sh` from
+`projects/rocalution`. It runs `install.sh` in a temporary directory with stubs for CMake and
+Make and checks the build type passed to CMake for the default, `-g`, `-k` and `--relwithdebinfo`.
+
 > **Important nuance:** the Jenkins `runTestCommand` GTest filter is commented out, so those
 > lanes run the **full** `rocalution-test` suite (no emulation subset), after
 > `rocalution-unit-test` and `rocalution-unit-test-lifecycle`, which run unfiltered. The intended

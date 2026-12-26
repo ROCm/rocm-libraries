@@ -6,6 +6,7 @@ Documentation for rocSPARSE is available at
 ## (Unreleased) rocSPARSE 5.4.0
 
 ### Changed
+* Linux `Release` builds now strip the host symbol table (`.symtab`) and any host DWARF debug sections from the shared library by default. Dynamic exports (`.dynsym`) are unchanged. To keep the symbols and debug information, pass `-DROCSPARSE_STRIP_SYMBOLS=OFF` to CMake. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip stripping.
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
 
 ### Resolved issues
