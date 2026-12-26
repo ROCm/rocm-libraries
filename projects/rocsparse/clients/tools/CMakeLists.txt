@@ -50,7 +50,13 @@ foreach(app ${ROCSPARSEIO_TOOLS_SOURCES})
   if(WIN32)
     rocm_install(PROGRAMS $<TARGET_FILE:${app}> DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT clients)
   else()
-    rocm_install(PROGRAMS $<TARGET_FILE:${app}> DESTINATION ${CMAKE_INSTALL_LIBDIR}/rocsparse COMPONENT clients)
+    # Install the target, not the built file, so the build RPATH is replaced.
+    # The tools live in lib/rocsparse/: $ORIGIN/.. reaches lib/, and TheRock's
+    # RPATH hook is told the real directory.
+    set_target_properties(${app} PROPERTIES
+      INSTALL_RPATH "$ORIGIN/.."
+      THEROCK_INSTALL_RPATH_ORIGIN "${CMAKE_INSTALL_LIBDIR}/rocsparse")
+    install(TARGETS ${app} RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/rocsparse COMPONENT clients)
   endif()
 
 endforeach()
