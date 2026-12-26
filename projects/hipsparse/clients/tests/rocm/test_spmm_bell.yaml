@@ -30,6 +30,19 @@ Known bugs:
 
 Tests:
 # Quick
+- name: spmm_bell_padded
+  category: quick
+  function: spmm_bell
+  indextype: *i32
+  precision: *single_only_precisions
+  M: 64
+  N: 48
+  K: 32
+  ld_multiplier_B: 2
+  ld_multiplier_C: 2
+  spmm_alg: HIPSPARSE_SPMM_BLOCKED_ELL_ALG1
+  call_preprocess: true
+
 - name: spmm_bell
   category: quick
   function: spmm_bell

@@ -221,8 +221,20 @@ void testing_spmv_sell(Arguments argus)
     srand(12345ULL);
 
     I nnz;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcsr_col_ind, hcsr_val, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(filename,
+                                                    m,
+                                                    n,
+                                                    nnz,
+                                                    hcsr_row_ptr,
+                                                    hcsr_col_ind,
+                                                    hcsr_val,
+                                                    idx_base,
+                                                    HIPSPARSE_ACTION_SYMBOLIC));
+
+    // A file can replace the requested dimensions. Check before padding the slices.
+    if(slice_size > m)
+        throw std::invalid_argument("--slice_size exceeds the SELL matrix row count ("
+                                    + std::to_string(m) + ")");
 
     // Redefine sparse matrix values
     hipsparseInit<A>(hcsr_val, hcsr_val.size(), 1);
@@ -347,8 +359,8 @@ void testing_spmv_sell(Arguments argus)
                                       hy_gold.data(),
                                       idx_base);
 
-        unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)
@@ -383,26 +395,19 @@ void testing_spmv_sell(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::transA,
-                            transA,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_spmvalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::sellmv,
+            {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -272,12 +272,15 @@ void testing_coosort(Arguments argus)
         }
 
         // Unit check
-        unit_check_general(1, nnz, 1, hcoo_row_ind.data(), hcoo_row_ind_unsorted.data());
-        unit_check_general(1, nnz, 1, hcoo_col_ind.data(), hcoo_col_ind_unsorted.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_row_ind.data(), hcoo_row_ind_unsorted.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_col_ind.data(), hcoo_col_ind_unsorted.data()));
 
         if(permute)
         {
-            unit_check_general(1, nnz, 1, hcoo_val.data(), hcoo_val_unsorted.data());
+            CHECK_UNIT_ERROR(
+                unit_check_general(1, nnz, 1, hcoo_val.data(), hcoo_val_unsorted.data()));
         }
     }
 

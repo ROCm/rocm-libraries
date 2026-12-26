@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,6 +25,5 @@
 #include "testing_csrgemm.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
-TEST_ROUTINE(
-    csrgemm, extra, arg.N, arg.N, arg.K, arg.transA, arg.transB, arg.baseA, arg.baseB, arg.baseC);
+TEST_ROUTINE(csrgemm, extra, arg, hipsparse_parameters::csrgemm.fields);
 #endif

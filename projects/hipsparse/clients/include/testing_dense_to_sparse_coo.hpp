@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -267,9 +267,11 @@ void testing_dense_to_sparse_coo(Arguments argus)
             }
         }
 
-        unit_check_general(1, nnz, 1, hcoo_row_ind_cpu.data(), hcoo_row_ind.data());
-        unit_check_general(1, nnz, 1, hcoo_col_ind_cpu.data(), hcoo_col_ind.data());
-        unit_check_general(1, nnz, 1, hcoo_val_cpu.data(), hcoo_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_row_ind_cpu.data(), hcoo_row_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_col_ind_cpu.data(), hcoo_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcoo_val_cpu.data(), hcoo_val.data()));
     }
 
     if(argus.timing)
@@ -295,20 +297,16 @@ void testing_dense_to_sparse_coo(Arguments argus)
         double gbyte_count = dense2coo_gbyte_count<T>(m, n, (I)nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::order,
-                            order,
-                            display_key_t::algorithm,
-                            hipsparse_densetosparsealg2string(alg),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::dense2coo,
+                                            {},
+                                            display_key_t::nnz,
+                                            nnz,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

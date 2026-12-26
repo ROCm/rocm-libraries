@@ -34,7 +34,11 @@ struct hipsparse_test_dispatch_enum
         gather,
         axpby,
         spvv,
-        ijabct_spmv,
-        iabct_spmv
+        ijaxyt_spmv,
+        iaxyt_spmv,
+        ijabct_spmm,
+        iabct_spmm,
+        ijabct_sddmm,
+        iabct_sddmm
     } value_type;
 };

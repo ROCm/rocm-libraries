@@ -148,7 +148,7 @@ void testing_axpby(Arguments argus)
             size, nnz, alpha, hx_val.data(), hx_ind.data(), beta, hy_gold.data(), idxBase);
 
         // Verify results against host
-        unit_check_general(1, size, 1, hy_gold.data(), hy.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, size, 1, hy_gold.data(), hy.data()));
     }
 
     if(argus.timing)

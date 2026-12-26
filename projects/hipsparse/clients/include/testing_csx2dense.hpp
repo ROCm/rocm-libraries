@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -35,9 +35,9 @@
 #include "unit.hpp"
 #include "utility.hpp"
 
-#include <algorithm>
 #include <hipsparse.h>
 #include <string>
+#include <vector>
 
 using namespace hipsparse;
 using namespace hipsparse_test;
@@ -230,12 +230,13 @@ void testing_csx2dense(const Arguments& argus, FUNC1& csx2dense, FUNC2& dense2cs
                       d_dense_val,
                       LD));
 
-        void* buffer = malloc(sizeof(T) * LD * N);
-        CHECK_HIP_ERROR(hipMemcpy(buffer, d_dense_val, sizeof(T) * LD * N, hipMemcpyDeviceToHost));
-        unit_check_general(M, N, LD, h_dense_val.data(), (T*)buffer);
-        unit_check_general(M, N, LD, h_dense_val.data(), h_dense_val_ref.data());
-        free(buffer);
-        buffer = nullptr;
+        std::vector<T> h_dense_result(h_dense_val.size());
+        CHECK_HIP_ERROR(hipMemcpy(h_dense_result.data(),
+                                  d_dense_val,
+                                  sizeof(T) * h_dense_result.size(),
+                                  hipMemcpyDeviceToHost));
+        CHECK_UNIT_ERROR(unit_check_general(M, N, LD, h_dense_val.data(), h_dense_result.data()));
+        CHECK_UNIT_ERROR(unit_check_general(M, N, LD, h_dense_val.data(), h_dense_val_ref.data()));
     }
 
     if(argus.timing)

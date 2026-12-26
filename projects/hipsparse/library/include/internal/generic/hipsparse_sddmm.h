@@ -229,8 +229,9 @@ hipsparseStatus_t hipsparseSDDMM_preprocess(hipsparseHandle_t           handle,
 *  <tr><td>HIPSPARSE_SDDMM_ALG_DEFAULT</td>
 *  </table>
 *
-*  Currently, \p hipsparseSDDMM only supports the uniform precisions indicated in the table below. For the sparse matrix
-*  \f$C\f$, \p hipsparseSDDMM supports the index types \ref HIPSPARSE_INDEX_32I and \ref HIPSPARSE_INDEX_64I.
+*  \p hipsparseSDDMM supports the uniform and mixed precisions listed below.
+*  For the sparse matrix \f$C\f$, the supported index types are \ref HIPSPARSE_INDEX_32I
+*  and \ref HIPSPARSE_INDEX_64I.
 *
 *  \par Uniform Precisions:
 *  <table>

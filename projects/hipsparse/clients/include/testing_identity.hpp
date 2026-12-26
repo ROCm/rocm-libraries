@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -91,7 +91,7 @@ void testing_identity(Arguments argus)
         CHECK_HIP_ERROR(hipMemcpy(hp.data(), dp, sizeof(int) * n, hipMemcpyDeviceToHost));
 
         // Unit check
-        unit_check_general(1, n, 1, hp_gold.data(), hp.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, n, 1, hp_gold.data(), hp.data()));
     }
 
     if(argus.timing)

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -92,17 +92,17 @@ struct gpu_config
 class hipsparse_bench
 {
 private:
-    void parse(int& argc, char**& argv, hipsparse_arguments_config& config);
-
-    options_description        desc;
-    hipsparse_arguments_config config{};
-    hipsparse_routine          routine{};
+    Arguments         config{};
+    hipsparse_routine routine{};
+    int               device_id{};
+    bool              help_requested{};
 
 public:
-    hipsparse_bench();
-    hipsparse_bench(int& argc, char**& argv);
-    hipsparse_bench&  operator()(int& argc, char**& argv);
-    hipsparseStatus_t run();
+    hipsparseStatus_t preflight(int& argc, char**& argv);
+    void              print_help_if_requested() const;
+    hipsparseStatus_t check_backend() const;
+    void              select_device() const;
+    hipsparseStatus_t run() const;
     int               get_device_id() const;
     void              info_devices(std::ostream& out_) const;
 };

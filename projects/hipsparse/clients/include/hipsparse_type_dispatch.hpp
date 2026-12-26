@@ -398,135 +398,197 @@ auto hipsparse_spvv_dispatch(const Arguments& arg)
     return TEST<void>{}(arg);
 }
 
-#define HIPSPARSE_UNPACK(...) __VA_ARGS__
+// Each operation defines its own precision combinations for both I and I,J formats.
+template <template <typename...> class TEST, typename... Indices>
+auto hipsparse_spmv_numeric_dispatch(const Arguments& arg)
+{
+    const auto A = arg.a_type;
+    const auto X = arg.x_type;
+    const auto Y = arg.y_type;
+    const auto T = arg.compute_type;
 
-// Shared per-numeric-type expansion for SPMV-style dispatches. The IDX_PACK
-// argument is a parenthesized list of one or more index types that prefix the
-// data-type pack passed to TEST. e.g. for ijabct dispatch, IDX_PACK is
-// (int32_t, int32_t); for iabct it is (int32_t).
-#define HIPSPARSE_SPMV_NUMERIC_DISPATCH(IDX_PACK)                                                \
-    do                                                                                           \
-    {                                                                                            \
-        /* Uniform precisions: A == X == Y == T */                                               \
-        if(A == HIP_R_32F && X == HIP_R_32F && Y == HIP_R_32F && T == HIP_R_32F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, float, float, float, float>{}(arg);           \
-        if(A == HIP_R_64F && X == HIP_R_64F && Y == HIP_R_64F && T == HIP_R_64F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, double, double, double, double>{}(arg);       \
-        if(A == HIP_C_32F && X == HIP_C_32F && Y == HIP_C_32F && T == HIP_C_32F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipComplex,                                                              \
-                        hipComplex,                                                              \
-                        hipComplex,                                                              \
-                        hipComplex>{}(arg);                                                      \
-        if(A == HIP_C_64F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex>{}(arg);                                                \
-        /* Basic mixed precisions: A == X, Y / T may differ */                                   \
-        if(A == HIP_R_8I && X == HIP_R_8I && Y == HIP_R_32I && T == HIP_R_32I)                   \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, int8_t, int8_t, int32_t, int32_t>{}(arg);     \
-        if(A == HIP_R_8I && X == HIP_R_8I && Y == HIP_R_32F && T == HIP_R_32F)                   \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, int8_t, int8_t, float, float>{}(arg);         \
-        if(A == HIP_R_16F && X == HIP_R_16F && Y == HIP_R_32F && T == HIP_R_32F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipsparseFloat16,                                                        \
-                        hipsparseFloat16,                                                        \
-                        float,                                                                   \
-                        float>{}(arg);                                                           \
-        if(A == HIP_R_16F && X == HIP_R_16F && Y == HIP_R_16F && T == HIP_R_32F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipsparseFloat16,                                                        \
-                        hipsparseFloat16,                                                        \
-                        hipsparseFloat16,                                                        \
-                        float>{}(arg);                                                           \
-        if(A == HIP_R_16BF && X == HIP_R_16BF && Y == HIP_R_32F && T == HIP_R_32F)               \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipsparseBfloat16,                                                       \
-                        hipsparseBfloat16,                                                       \
-                        float,                                                                   \
-                        float>{}(arg);                                                           \
-        if(A == HIP_R_16BF && X == HIP_R_16BF && Y == HIP_R_16BF && T == HIP_R_32F)              \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipsparseBfloat16,                                                       \
-                        hipsparseBfloat16,                                                       \
-                        hipsparseBfloat16,                                                       \
-                        float>{}(arg);                                                           \
-        if(A == HIP_R_32F && X == HIP_R_64F && Y == HIP_R_64F && T == HIP_R_64F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, float, double, double, double>{}(arg);        \
-        if(A == HIP_C_32F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        hipComplex,                                                              \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex>{}(arg);                                                \
-        if(A == HIP_R_32F && X == HIP_C_32F && Y == HIP_C_32F && T == HIP_C_32F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK, float, hipComplex, hipComplex, hipComplex>{}( \
-                arg);                                                                            \
-        if(A == HIP_R_64F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)                 \
-            return TEST<HIPSPARSE_UNPACK IDX_PACK,                                               \
-                        double,                                                                  \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex,                                                        \
-                        hipDoubleComplex>{}(arg);                                                \
-        return TEST<void>{}(arg);                                                                \
-    } while(0)
+    if(A == HIP_R_32F && X == HIP_R_32F && Y == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., float, float, float, float>{}(arg);
+    if(A == HIP_R_64F && X == HIP_R_64F && Y == HIP_R_64F && T == HIP_R_64F)
+        return TEST<Indices..., double, double, double, double>{}(arg);
+    if(A == HIP_C_32F && X == HIP_C_32F && Y == HIP_C_32F && T == HIP_C_32F)
+        return TEST<Indices..., hipComplex, hipComplex, hipComplex, hipComplex>{}(arg);
+    if(A == HIP_C_64F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)
+        return TEST<Indices...,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex>{}(arg);
 
-// SPMV dispatch for routines whose matrix has two distinct index types
-// (row pointer / column index), e.g. CSR. Iterates over the supported (I, J)
-// combinations and passes <I, J, A, X, Y, T> to TEST.
+    if(A == HIP_R_8I && X == HIP_R_8I && Y == HIP_R_32I && T == HIP_R_32I)
+        return TEST<Indices..., int8_t, int8_t, int32_t, int32_t>{}(arg);
+    if(A == HIP_R_8I && X == HIP_R_8I && Y == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., int8_t, int8_t, float, float>{}(arg);
+    if(A == HIP_R_16F && X == HIP_R_16F && Y == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, float, float>{}(arg);
+    if(A == HIP_R_16F && X == HIP_R_16F && Y == HIP_R_16F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, hipsparseFloat16, float>{}(arg);
+    if(A == HIP_R_16BF && X == HIP_R_16BF && Y == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, float, float>{}(arg);
+    if(A == HIP_R_16BF && X == HIP_R_16BF && Y == HIP_R_16BF && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, hipsparseBfloat16, float>{}(
+            arg);
+    if(A == HIP_R_32F && X == HIP_R_64F && Y == HIP_R_64F && T == HIP_R_64F)
+        return TEST<Indices..., float, double, double, double>{}(arg);
+    if(A == HIP_C_32F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)
+        return TEST<Indices..., hipComplex, hipDoubleComplex, hipDoubleComplex, hipDoubleComplex>{}(
+            arg);
+    if(A == HIP_R_32F && X == HIP_C_32F && Y == HIP_C_32F && T == HIP_C_32F)
+        return TEST<Indices..., float, hipComplex, hipComplex, hipComplex>{}(arg);
+    if(A == HIP_R_64F && X == HIP_C_64F && Y == HIP_C_64F && T == HIP_C_64F)
+        return TEST<Indices..., double, hipDoubleComplex, hipDoubleComplex, hipDoubleComplex>{}(
+            arg);
+
+    return TEST<void>{}(arg);
+}
+
 template <template <typename...> class TEST>
-auto hipsparse_ijabct_spmv_dispatch(const Arguments& arg)
+auto hipsparse_ijaxyt_spmv_dispatch(const Arguments& arg)
 {
     const auto I = arg.index_type_I;
     const auto J = arg.index_type_J;
+    if(I == HIPSPARSE_INDEX_32I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmv_numeric_dispatch<TEST, int32_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmv_numeric_dispatch<TEST, int64_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_64I)
+        return hipsparse_spmv_numeric_dispatch<TEST, int64_t, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
+
+template <template <typename...> class TEST>
+auto hipsparse_iaxyt_spmv_dispatch(const Arguments& arg)
+{
+    if(arg.index_type_I == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmv_numeric_dispatch<TEST, int32_t>(arg);
+    if(arg.index_type_I == HIPSPARSE_INDEX_64I)
+        return hipsparse_spmv_numeric_dispatch<TEST, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
+
+template <template <typename...> class TEST, typename... Indices>
+auto hipsparse_spmm_numeric_dispatch(const Arguments& arg)
+{
     const auto A = arg.a_type;
-    const auto X = arg.x_type;
-    const auto Y = arg.y_type;
+    const auto B = arg.b_type;
+    const auto C = arg.c_type;
     const auto T = arg.compute_type;
 
-    if(I == HIPSPARSE_INDEX_32I && J == HIPSPARSE_INDEX_32I)
-    {
-        HIPSPARSE_SPMV_NUMERIC_DISPATCH((int32_t, int32_t));
-    }
-    else if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_32I)
-    {
-        HIPSPARSE_SPMV_NUMERIC_DISPATCH((int64_t, int32_t));
-    }
-    else if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_64I)
-    {
-        HIPSPARSE_SPMV_NUMERIC_DISPATCH((int64_t, int64_t));
-    }
+    if(A == HIP_R_32F && B == HIP_R_32F && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., float, float, float, float>{}(arg);
+    if(A == HIP_R_64F && B == HIP_R_64F && C == HIP_R_64F && T == HIP_R_64F)
+        return TEST<Indices..., double, double, double, double>{}(arg);
+    if(A == HIP_C_32F && B == HIP_C_32F && C == HIP_C_32F && T == HIP_C_32F)
+        return TEST<Indices..., hipComplex, hipComplex, hipComplex, hipComplex>{}(arg);
+    if(A == HIP_C_64F && B == HIP_C_64F && C == HIP_C_64F && T == HIP_C_64F)
+        return TEST<Indices...,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex>{}(arg);
+
+    if(A == HIP_R_8I && B == HIP_R_8I && C == HIP_R_32I && T == HIP_R_32I)
+        return TEST<Indices..., int8_t, int8_t, int32_t, int32_t>{}(arg);
+    if(A == HIP_R_8I && B == HIP_R_8I && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., int8_t, int8_t, float, float>{}(arg);
+    if(A == HIP_R_16F && B == HIP_R_16F && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, float, float>{}(arg);
+    if(A == HIP_R_16F && B == HIP_R_16F && C == HIP_R_16F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, hipsparseFloat16, float>{}(arg);
+    if(A == HIP_R_16BF && B == HIP_R_16BF && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, float, float>{}(arg);
+    if(A == HIP_R_16BF && B == HIP_R_16BF && C == HIP_R_16BF && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, hipsparseBfloat16, float>{}(
+            arg);
 
     return TEST<void>{}(arg);
 }
 
-// SPMV dispatch for routines whose matrix has a single index type (I == J),
-// e.g. COO. Iterates only over the supported I types and passes
-// <I, A, X, Y, T> to TEST.
 template <template <typename...> class TEST>
-auto hipsparse_iabct_spmv_dispatch(const Arguments& arg)
+auto hipsparse_ijabct_spmm_dispatch(const Arguments& arg)
 {
     const auto I = arg.index_type_I;
+    const auto J = arg.index_type_J;
+    if(I == HIPSPARSE_INDEX_32I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmm_numeric_dispatch<TEST, int32_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmm_numeric_dispatch<TEST, int64_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_64I)
+        return hipsparse_spmm_numeric_dispatch<TEST, int64_t, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
+
+template <template <typename...> class TEST>
+auto hipsparse_iabct_spmm_dispatch(const Arguments& arg)
+{
+    if(arg.index_type_I == HIPSPARSE_INDEX_32I)
+        return hipsparse_spmm_numeric_dispatch<TEST, int32_t>(arg);
+    if(arg.index_type_I == HIPSPARSE_INDEX_64I)
+        return hipsparse_spmm_numeric_dispatch<TEST, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
+
+template <template <typename...> class TEST, typename... Indices>
+auto hipsparse_sddmm_numeric_dispatch(const Arguments& arg)
+{
     const auto A = arg.a_type;
-    const auto X = arg.x_type;
-    const auto Y = arg.y_type;
+    const auto B = arg.b_type;
+    const auto C = arg.c_type;
     const auto T = arg.compute_type;
 
-    if(I == HIPSPARSE_INDEX_32I)
-    {
-        HIPSPARSE_SPMV_NUMERIC_DISPATCH((int32_t));
-    }
-    else if(I == HIPSPARSE_INDEX_64I)
-    {
-        HIPSPARSE_SPMV_NUMERIC_DISPATCH((int64_t));
-    }
+    if(A == HIP_R_32F && B == HIP_R_32F && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., float, float, float, float>{}(arg);
+    if(A == HIP_R_64F && B == HIP_R_64F && C == HIP_R_64F && T == HIP_R_64F)
+        return TEST<Indices..., double, double, double, double>{}(arg);
+    if(A == HIP_C_32F && B == HIP_C_32F && C == HIP_C_32F && T == HIP_C_32F)
+        return TEST<Indices..., hipComplex, hipComplex, hipComplex, hipComplex>{}(arg);
+    if(A == HIP_C_64F && B == HIP_C_64F && C == HIP_C_64F && T == HIP_C_64F)
+        return TEST<Indices...,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex,
+                    hipDoubleComplex>{}(arg);
+
+    if(A == HIP_R_16F && B == HIP_R_16F && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, float, float>{}(arg);
+    if(A == HIP_R_16F && B == HIP_R_16F && C == HIP_R_16F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseFloat16, hipsparseFloat16, hipsparseFloat16, float>{}(arg);
+    if(A == HIP_R_16BF && B == HIP_R_16BF && C == HIP_R_32F && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, float, float>{}(arg);
+    if(A == HIP_R_16BF && B == HIP_R_16BF && C == HIP_R_16BF && T == HIP_R_32F)
+        return TEST<Indices..., hipsparseBfloat16, hipsparseBfloat16, hipsparseBfloat16, float>{}(
+            arg);
 
     return TEST<void>{}(arg);
 }
 
-#undef HIPSPARSE_SPMV_NUMERIC_DISPATCH
-#undef HIPSPARSE_UNPACK
+template <template <typename...> class TEST>
+auto hipsparse_ijabct_sddmm_dispatch(const Arguments& arg)
+{
+    const auto I = arg.index_type_I;
+    const auto J = arg.index_type_J;
+    if(I == HIPSPARSE_INDEX_32I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_sddmm_numeric_dispatch<TEST, int32_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_32I)
+        return hipsparse_sddmm_numeric_dispatch<TEST, int64_t, int32_t>(arg);
+    if(I == HIPSPARSE_INDEX_64I && J == HIPSPARSE_INDEX_64I)
+        return hipsparse_sddmm_numeric_dispatch<TEST, int64_t, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
+
+template <template <typename...> class TEST>
+auto hipsparse_iabct_sddmm_dispatch(const Arguments& arg)
+{
+    if(arg.index_type_I == HIPSPARSE_INDEX_32I)
+        return hipsparse_sddmm_numeric_dispatch<TEST, int32_t>(arg);
+    if(arg.index_type_I == HIPSPARSE_INDEX_64I)
+        return hipsparse_sddmm_numeric_dispatch<TEST, int64_t>(arg);
+    return TEST<void>{}(arg);
+}
 
 #endif // TYPE_DISPATCH_HPP

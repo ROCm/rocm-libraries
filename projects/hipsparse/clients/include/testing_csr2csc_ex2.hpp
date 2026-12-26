@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2022-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -399,13 +399,15 @@ void testing_csr2csc_ex2(Arguments argus)
                      idx_base);
 
         // Unit check
-        unit_check_general(1, nnz, 1, hcsc_row_ind_gold.data(), hcsc_row_ind.data());
-        unit_check_general(1, n + 1, 1, hcsc_col_ptr_gold.data(), hcsc_col_ptr.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcsc_row_ind_gold.data(), hcsc_row_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, n + 1, 1, hcsc_col_ptr_gold.data(), hcsc_col_ptr.data()));
 
         // If action == HIPSPARSE_ACTION_NUMERIC also check values
         if(action == HIPSPARSE_ACTION_NUMERIC)
         {
-            unit_check_general(1, nnz, 1, hcsc_val_gold.data(), hcsc_val.data());
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsc_val_gold.data(), hcsc_val.data()));
         }
     }
 

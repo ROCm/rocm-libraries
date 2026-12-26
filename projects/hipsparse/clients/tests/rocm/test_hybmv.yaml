@@ -58,6 +58,32 @@ Tests:
   baseA: [HIPSPARSE_INDEX_BASE_ZERO, HIPSPARSE_INDEX_BASE_ONE]
 
 - name: hybmv
+  category: quick
+  function: hybmv
+  precision: *single_double_precisions_complex_real
+  M: 128
+  N: 128
+  transA: [HIPSPARSE_OPERATION_TRANSPOSE, HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE]
+  alpha: 1.0
+  beta: 0.0
+  part: HIPSPARSE_HYB_PARTITION_AUTO
+
+- name: hybmv
+  category: pre_checkin
+  function: hybmv
+  precision: *single_double_precisions_complex_real
+  M: 96
+  N: 160
+  transA: [HIPSPARSE_OPERATION_TRANSPOSE, HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE]
+  ell_width: [0, 1]
+  alpha: 3.0
+  alphai: -0.2
+  beta: 0.67
+  betai: 1.7
+  part: HIPSPARSE_HYB_PARTITION_USER
+  baseA: [HIPSPARSE_INDEX_BASE_ZERO, HIPSPARSE_INDEX_BASE_ONE]
+
+- name: hybmv
   category: pre_checkin
   function: hybmv
   precision: *single_double_precisions

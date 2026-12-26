@@ -21,9 +21,9 @@ target_include_directories(hipsparse-clients-common PUBLIC
 
 target_compile_options(hipsparse-clients-common PUBLIC -Wall)
 
-target_compile_definitions(hipsparse-clients-common PRIVATE GOOGLE_TEST)
+set_property(SOURCE arg_check.cpp APPEND PROPERTY COMPILE_DEFINITIONS GOOGLE_TEST)
 
-# GTest is required for arg_check.cpp and unit.cpp
+# GTest is required for arg_check.cpp
 target_link_libraries(hipsparse-clients-common 
     PUBLIC 
         roc::hipsparse

@@ -37,6 +37,7 @@ Tests:
   precision: *single_double_precisions_complex_real
   M: [512]
   N: [512]
+  ld_multiplier_A: 2
 
 - name: gtsv2
   category: pre_checkin
@@ -44,3 +45,4 @@ Tests:
   precision: *single_double_precisions_complex_real
   M: [100000]
   N: [10]
+  ld_multiplier_A: 2

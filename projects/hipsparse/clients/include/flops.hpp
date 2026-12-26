@@ -36,7 +36,8 @@
 // Compute gflops
 inline double get_gpu_gflops(double gpu_time_used, double gflop_count)
 {
-    return gflop_count / gpu_time_used * 1e6;
+    // A quick return can finish within a single timer tick.
+    return gpu_time_used > 0.0 ? gflop_count / gpu_time_used * 1e6 : 0.0;
 }
 
 template <typename F, typename... Ts>

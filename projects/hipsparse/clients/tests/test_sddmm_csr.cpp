@@ -21,23 +21,12 @@
  *
  * ************************************************************************ */
 
+#include "hipsparse_routine_parameters.hpp"
 #include "test.hpp"
 #include "testing_sddmm_csr.hpp"
 
 TEST_ROUTINE_WITH_CONFIG(sddmm_csr,
                          generic,
-                         hipsparse_test_config_ijt,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.beta,
-                         arg.betai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderA,
-                         arg.orderB,
-                         arg.baseC,
-                         arg.sddmm_alg,
-                         arg.graph_test);
+                         hipsparse_test_config_ijabct_sddmm,
+                         arg,
+                         hipsparse_parameters::sddmm_csr.fields);

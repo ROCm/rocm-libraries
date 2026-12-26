@@ -44,17 +44,21 @@ extern "C" {
 *  \f[
 *    op(A) = \left\{
 *    \begin{array}{ll}
-*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE}
+*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE} \\
+*        A^T, & \text{if transA == HIPSPARSE_OPERATION_TRANSPOSE} \\
+*        A^H, & \text{if transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE}
 *    \end{array}
 *    \right.
 *  \f]
 *
 *  \note
-*  This function is non-blocking and executed asynchronously with respect to the host.
-*  It can return before the actual computation has finished.
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
-*  Currently, only \p transA == \ref HIPSPARSE_OPERATION_NON_TRANSPOSE is supported.
+*  This function is non-blocking and executed asynchronously with respect to the host.
+*  It can return before the actual computation has finished.
 *
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
@@ -82,13 +86,13 @@ extern "C" {
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, \p beta, or \p hybA is nullptr,
-*          or \p x or \p y is nullptr, or \p transA is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE a required pointer is null, \p hybA has invalid
+*          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
-*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE
-*          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
+*          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
 /**@{*/
 DEPRECATED_CUDA_10000("The routine will be removed in CUDA 11")
@@ -116,17 +120,21 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *  \f[
 *    op(A) = \left\{
 *    \begin{array}{ll}
-*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE}
+*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE} \\
+*        A^T, & \text{if transA == HIPSPARSE_OPERATION_TRANSPOSE} \\
+*        A^H, & \text{if transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE}
 *    \end{array}
 *    \right.
 *  \f]
 *
 *  \note
-*  This function is non-blocking and executed asynchronously with respect to the host.
-*  It can return before the actual computation has finished.
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
-*  Currently, only \p transA == \ref HIPSPARSE_OPERATION_NON_TRANSPOSE is supported.
+*  This function is non-blocking and executed asynchronously with respect to the host.
+*  It can return before the actual computation has finished.
 *
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
@@ -154,13 +162,13 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, \p beta, or \p hybA is nullptr,
-*          or \p x or \p y is nullptr, or \p transA is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE a required pointer is null, \p hybA has invalid
+*          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
-*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE
-*          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
+*          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
 DEPRECATED_CUDA_10000("The routine will be removed in CUDA 11")
 HIPSPARSE_EXPORT
@@ -187,17 +195,21 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  \f[
 *    op(A) = \left\{
 *    \begin{array}{ll}
-*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE}
+*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE} \\
+*        A^T, & \text{if transA == HIPSPARSE_OPERATION_TRANSPOSE} \\
+*        A^H, & \text{if transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE}
 *    \end{array}
 *    \right.
 *  \f]
 *
 *  \note
-*  This function is non-blocking and executed asynchronously with respect to the host.
-*  It can return before the actual computation has finished.
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
-*  Currently, only \p transA == \ref HIPSPARSE_OPERATION_NON_TRANSPOSE is supported.
+*  This function is non-blocking and executed asynchronously with respect to the host.
+*  It can return before the actual computation has finished.
 *
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
@@ -225,13 +237,13 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, \p beta, or \p hybA is nullptr,
-*          or \p x or \p y is nullptr, or \p transA is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE a required pointer is null, \p hybA has invalid
+*          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
-*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE
-*          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
+*          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
 DEPRECATED_CUDA_10000("The routine will be removed in CUDA 11")
 HIPSPARSE_EXPORT
@@ -258,17 +270,21 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *  \f[
 *    op(A) = \left\{
 *    \begin{array}{ll}
-*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE}
+*        A,   & \text{if transA == HIPSPARSE_OPERATION_NON_TRANSPOSE} \\
+*        A^T, & \text{if transA == HIPSPARSE_OPERATION_TRANSPOSE} \\
+*        A^H, & \text{if transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE}
 *    \end{array}
 *    \right.
 *  \f]
 *
 *  \note
-*  This function is non-blocking and executed asynchronously with respect to the host.
-*  It can return before the actual computation has finished.
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
-*  Currently, only \p transA == \ref HIPSPARSE_OPERATION_NON_TRANSPOSE is supported.
+*  This function is non-blocking and executed asynchronously with respect to the host.
+*  It can return before the actual computation has finished.
 *
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
@@ -296,13 +312,13 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, \p beta, or \p hybA is nullptr,
-*          or \p x or \p y is nullptr, or \p transA is not a valid value of its enumeration type.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE a required pointer is null, \p hybA has invalid
+*          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
-*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE
-*          or \ref hipsparseMatrixType_t is not \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
+*  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
+*          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
 DEPRECATED_CUDA_10000("The routine will be removed in CUDA 11")
 HIPSPARSE_EXPORT

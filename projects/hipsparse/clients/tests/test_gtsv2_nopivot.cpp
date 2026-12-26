@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_gtsv2_nopivot.hpp"
 
-TEST_ROUTINE(gtsv2_nopivot, precond, arg.M, arg.N);
+TEST_ROUTINE(gtsv2_nopivot, precond, arg, hipsparse_parameters::gtsv2_nopivot.fields);

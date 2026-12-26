@@ -826,16 +826,16 @@ void testing_csrsm2(Arguments argus)
                     &h_solve_pivot_gold);
 
         // Check pivots
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1);
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2));
 
         // Check solution matrix if no pivot has been found
         if(h_analysis_pivot_gold == -1 && h_solve_pivot_gold == -1)
         {
-            unit_check_near(1, m * nrhs, 1, hB_gold.data(), hB_1.data());
-            unit_check_near(1, m * nrhs, 1, hB_gold.data(), hB_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(1, m * nrhs, 1, hB_gold.data(), hB_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, m * nrhs, 1, hB_gold.data(), hB_2.data()));
         }
     }
 

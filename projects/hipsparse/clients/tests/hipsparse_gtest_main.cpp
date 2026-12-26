@@ -250,6 +250,11 @@ hipsparseStatus_t hipsparse_record_timing(double msec, double gflops, double gbs
     return HIPSPARSE_STATUS_SUCCESS;
 }
 
+bool display_timing_info_record_rawdata()
+{
+    return false;
+}
+
 bool display_timing_info_is_stdout_disabled()
 {
     return false;

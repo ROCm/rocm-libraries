@@ -303,12 +303,12 @@ def instantiate(test):
     try:
         setdefaults(test)
 
-        # If no enum arguments are complex, clear alphai and betai
+        # Clear imaginary scalar components for real test cases.
         for typename in enum_args:
             if COMPLEX_RE.match(test[typename]):
                 break
         else:
-            for name in ('alphai', 'betai', 'boostvali'):
+            for name in ('alphai', 'betai', 'toli', 'boostvali'):
                 if name in test:
                     test[name] = 0.0
 

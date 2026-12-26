@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,18 +24,4 @@
 #include "test.hpp"
 #include "testing_bsrmm.hpp"
 
-TEST_ROUTINE(bsrmm,
-             level3,
-             arg.M,
-             arg.N,
-             arg.K,
-             arg.block_dim,
-             arg.alpha,
-             arg.alphai,
-             arg.beta,
-             arg.betai,
-             arg.transA,
-             arg.transB,
-             arg.dirA,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(bsrmm, level3, arg, hipsparse_parameters::bsrmm.fields);

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,14 +25,5 @@
 #include "testing_csrilu02.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(csrilu02,
-             precond,
-             arg.M,
-             arg.numericboost,
-             arg.boosttol,
-             arg.boostval,
-             arg.boostvali,
-             arg.dirA,
-             arg.solve_policy,
-             arg.baseA);
+TEST_ROUTINE(csrilu02, precond, arg, hipsparse_parameters::csrilu02.fields);
 #endif

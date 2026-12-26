@@ -26,18 +26,6 @@
 
 TEST_ROUTINE_WITH_CONFIG(sddmm_coo_aos,
                          generic,
-                         hipsparse_test_config_it,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.beta,
-                         arg.betai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderA,
-                         arg.orderB,
-                         arg.baseC,
-                         arg.sddmm_alg,
-                         arg.graph_test);
+                         hipsparse_test_config_iabct_sddmm,
+                         arg,
+                         hipsparse_parameters::sddmm_coo_aos.fields);

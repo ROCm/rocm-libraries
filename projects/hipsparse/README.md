@@ -168,6 +168,64 @@ The `install.sh` script builds and installs hipSPARSE on Ubuntu with a single co
 * `example_*` - Sample executables (when `HIPSPARSE_ENABLE_SAMPLES=ON`)
 * `coverage` - Code coverage target (when `HIPSPARSE_ENABLE_COVERAGE=ON`)
 
+## Benchmark arguments
+
+Use `hipsparse-bench --help` for all options. `--precision` (`-r`) sets **all** matrix,
+vector, and compute types to the same precision. For example, `-r d` selects FP64
+throughout. `-r h` requests FP16 computation as well as FP16 storage, so routines
+such as CSR SpMM that require FP32 computation for FP16 inputs reject it.
+`hipsparse-bench -f sddmm_csr -r h` also fails, but this is a benchmark limitation:
+`hipsparseSDDMM` supports uniform FP16. To benchmark FP16 storage with
+FP32 computation, use `-f sddmm_csr --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r`.
+
+Use `hipsparse-bench -f <function> --help` to list the options for one routine.
+An explicitly supplied option that the routine does not use is an error, even
+if its value matches the default. For sweeps, every sample is checked before
+the first benchmark runs. Omitting `-f` selects `axpyi`.
+
+For example, CSR SDDMM uses dense A and B and sparse C, whereas CSR SpMM uses
+sparse A and dense B and C:
+
+```bash
+hipsparse-bench -f sddmm_csr --orderA 1 --orderB 0 --indexbaseC 1
+hipsparse-bench -f csrmm --indexbaseA 1 --orderB 0 --orderC 1
+```
+
+For mixed precision, omit `--precision` and set the individual types. Unspecified
+types default to `f32_r`. SpMM and SDDMM use `--a_type`, `--b_type`, and `--c_type`;
+SpMV uses `--a_type`, `--x_type`, and `--y_type`. `--compute_type` sets the precision
+of the computation and scalars. These examples use FP16 inputs with FP32 output and
+computation:
+
+```bash
+hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f32_r --compute_type f32_r -v 1
+hipsparse-bench -f csrmv --index_type_I i64 --index_type_J i32 \
+    --a_type f16_r --x_type f16_r --y_type f32_r --compute_type f32_r -v 1
+```
+
+Supported combinations depend on the routine. SpMM requires matching
+A and B types. Individual index types override `--indextype` in any order. COO uses
+a single index type (`--index_type_I`).
+
+Timing output and sweep exports report the routine's inputs and measured results.
+Read columns by name: only applicable index and storage types are included.
+For example, COO has `itype` but no `jtype`, and uniform-precision routines
+report `compute_type` without separate operand types. Scripts that read the
+former `ctype` column should use `compute_type`. A reported column is not
+necessarily an input: for example, CSR SpMV computes `nnz` from its matrix,
+so it does not accept `--sizennz`.
+
+* `--alphai` and `--betai` set the imaginary parts of the scalars. `--c` and `--s` set the rotation parameters for `roti`.
+* `--numericboost 1` enables ILU boosting with `--boosttol`, `--boostval` and `--boostvali`.
+* `-f sellmv --slice_size 8` uses eight rows per sliced ELL slice.
+* Timing is always enabled. Use `-v 1` to verify results in addition to benchmarking.
+* `--graph_test 1` enables graph testing for routines that support it.
+* `--call_preprocess 1` (the default) calls preprocessing for SpMV, SpMM and SDDMM.
+  SpMM and SDDMM applications must query the buffer size, allocate the required
+  workspace, call preprocessing, and then call compute. For these two routines,
+  `--call_preprocess 0` is for testing only. Applications must not rely on
+  computation working without preprocessing.
+
 ## Supported functions
 
 See the hipSPARSE documentation for a list of

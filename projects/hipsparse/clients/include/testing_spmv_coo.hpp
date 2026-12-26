@@ -179,8 +179,8 @@ void testing_spmv_coo(Arguments argus)
     srand(12345ULL);
 
     I nnz;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hrow_ptr, hcol_ind, hval, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(
+        filename, m, n, nnz, hrow_ptr, hcol_ind, hval, idx_base, HIPSPARSE_ACTION_SYMBOLIC));
 
     // Redefine sparse matrix values
     hipsparseInit<A>(hval, hval.size(), 1);
@@ -196,25 +196,25 @@ void testing_spmv_coo(Arguments argus)
         }
     }
 
-    std::vector<X> hx(n);
-    std::vector<Y> hy_1(m);
-    std::vector<Y> hy_2(m);
-    std::vector<Y> hy_gold(m);
+    const I x_size = (transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? n : m;
+    const I y_size = (transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? m : n;
 
-    hipsparseInit<X>(hx, 1, n);
-    hipsparseInit<Y>(hy_1, 1, m);
+    std::vector<X> hx(x_size);
+    std::vector<Y> hy_1(y_size);
 
-    // copy vector is easy in STL; hy_gold = hx: save a copy in hy_gold which will be output of CPU
-    hy_2    = hy_1;
-    hy_gold = hy_1;
+    hipsparseInit<X>(hx, 1, x_size);
+    hipsparseInit<Y>(hy_1, 1, y_size);
+
+    std::vector<Y> hy_2    = hy_1;
+    std::vector<Y> hy_gold = hy_1;
 
     // allocate memory on device
     auto drow_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz), device_free};
     auto dcol_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz), device_free};
     auto dval_managed    = hipsparse_unique_ptr{device_malloc(sizeof(A) * nnz), device_free};
-    auto dx_managed      = hipsparse_unique_ptr{device_malloc(sizeof(X) * n), device_free};
-    auto dy_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(Y) * m), device_free};
-    auto dy_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(Y) * m), device_free};
+    auto dx_managed      = hipsparse_unique_ptr{device_malloc(sizeof(X) * x_size), device_free};
+    auto dy_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(Y) * y_size), device_free};
+    auto dy_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(Y) * y_size), device_free};
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
@@ -231,9 +231,9 @@ void testing_spmv_coo(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(drow, hrow_ind.data(), sizeof(I) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dcol, hcol_ind.data(), sizeof(I) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dval, hval.data(), sizeof(A) * nnz, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dx, hx.data(), sizeof(X) * n, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dy_1, hy_1.data(), sizeof(Y) * m, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dy_2, hy_2.data(), sizeof(Y) * m, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dx, hx.data(), sizeof(X) * x_size, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dy_1, hy_1.data(), sizeof(Y) * y_size, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dy_2, hy_2.data(), sizeof(Y) * y_size, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
@@ -241,9 +241,9 @@ void testing_spmv_coo(Arguments argus)
     hipsparseLocalCoo matA(m, n, nnz, drow, dcol, dval, typeI, idx_base, aType);
 
     // Create dense vectors
-    hipsparseLocalDnVec x(n, dx, xType);
-    hipsparseLocalDnVec y1(m, dy_1, yType);
-    hipsparseLocalDnVec y2(m, dy_2, yType);
+    hipsparseLocalDnVec x(x_size, dx, xType);
+    hipsparseLocalDnVec y1(y_size, dy_1, yType);
+    hipsparseLocalDnVec y2(y_size, dy_2, yType);
 
     // Query SpMV buffer
     size_t bufferSize;
@@ -273,11 +273,13 @@ void testing_spmv_coo(Arguments argus)
             hipsparseSpMV(handle, transA, d_alpha, matA, x, d_beta, y2, computeType, alg, buffer));
 
         // copy output from device to CPU
-        CHECK_HIP_ERROR(hipMemcpy(hy_1.data(), dy_1, sizeof(Y) * m, hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(hipMemcpy(hy_2.data(), dy_2, sizeof(Y) * m, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hy_1.data(), dy_1, sizeof(Y) * y_size, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hy_2.data(), dy_2, sizeof(Y) * y_size, hipMemcpyDeviceToHost));
 
         // Host SpMV
-        host_coomv<I, A, X, Y, T>(m,
+        host_coomv<I, A, X, Y, T>(transA,
+                                  m,
+                                  n,
                                   nnz,
                                   h_alpha,
                                   hrow_ind.data(),
@@ -288,8 +290,8 @@ void testing_spmv_coo(Arguments argus)
                                   hy_gold.data(),
                                   idx_base);
 
-        unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)
@@ -317,33 +319,26 @@ void testing_spmv_coo(Arguments argus)
 
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
-        double gflop_count = spmv_gflop_count(m, nnz, h_beta != make_DataType<T>(0.0));
+        double gflop_count = spmv_gflop_count(y_size, nnz, h_beta != make_DataType<T>(0.0));
         double gbyte_count
-            = coomv_gbyte_count<A, X, Y, I>(m, n, nnz, h_beta != make_DataType<T>(0.0));
+            = coomv_gbyte_count<A, X, Y, I>(y_size, x_size, nnz, h_beta != make_DataType<T>(0.0));
 
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::transA,
-                            transA,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_spmvalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::coomv,
+            {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

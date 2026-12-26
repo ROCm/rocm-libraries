@@ -201,10 +201,7 @@ void testing_spsm_csc(Arguments argus)
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
-    // Host structures. A CSC matrix stores A^T in CSR layout, i.e.
-    //   csc_col_ptr == csr_row_ptr(A^T), csc_row_ind == csr_col_ind(A^T).
-    // We therefore generate a square CSR matrix and feed its arrays directly to
-    // hipsparseCreateCsc.
+    // File inputs must keep their original triangle when converted to CSC.
     std::vector<I> hcsc_col_ptr;
     std::vector<J> hcsc_row_ind;
     std::vector<T> hcsc_val;
@@ -214,11 +211,12 @@ void testing_spsm_csc(Arguments argus)
 
     I nnz;
     CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
+        generate_csc_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
 
     if(m != n)
     {
-        // Skip non-square matrices
+        if(argus.timing)
+            throw std::invalid_argument("Triangular solve requires a square matrix");
         return;
     }
 
@@ -228,8 +226,8 @@ void testing_spsm_csc(Arguments argus)
     J C_m = m;
     J C_n = k;
 
-    int ld_multiplier_B = 1;
-    int ld_multiplier_C = 1;
+    const int ld_multiplier_B = argus.ld_multiplier_B;
+    const int ld_multiplier_C = argus.ld_multiplier_C;
 
     int64_t ldb
         = (orderB == HIPSPARSE_ORDER_COL)
@@ -248,6 +246,10 @@ void testing_spsm_csc(Arguments argus)
     int64_t nrowC = (orderC == HIPSPARSE_ORDER_COL) ? ldc : C_m;
     int64_t ncolC = (orderC == HIPSPARSE_ORDER_COL) ? C_n : ldc;
 
+    if((nrowB > 0 && ncolB > std::numeric_limits<J>::max() / nrowB)
+       || (nrowC > 0 && ncolC > std::numeric_limits<J>::max() / nrowC))
+        throw std::invalid_argument("Padded dense matrix exceeds the host index range");
+
     int64_t nnz_B = nrowB * ncolB;
     int64_t nnz_C = nrowC * ncolC;
 
@@ -256,11 +258,7 @@ void testing_spsm_csc(Arguments argus)
     std::vector<T> hC_2(nnz_C);
     std::vector<T> hC_gold(nnz_C);
 
-    hipsparseInit<T>(hB, 1, nnz_B);
-
-    hC_1    = hB;
-    hC_2    = hC_1;
-    hC_gold = hC_1;
+    hipsparseInit(hB);
 
     // allocate memory on device
     auto dptr_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * (m + 1)), device_free};
@@ -323,6 +321,7 @@ void testing_spsm_csc(Arguments argus)
     CHECK_HIPSPARSE_ERROR(hipsparseSpSM_analysis(
         handle, transA, transB, d_alpha, A, B, C2, typeT, alg, descr, buffer));
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // HIPSPARSE pointer mode host
@@ -389,8 +388,9 @@ void testing_spsm_csc(Arguments argus)
 
         if(struct_pivot == -1 && numeric_pivot == -1)
         {
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
+            verified = true;
         }
     }
 
@@ -425,24 +425,20 @@ void testing_spsm_csc(Arguments argus)
         double gbyte_count = csrsv_gbyte_count<T>(m, nnz) * k;
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::algorithm,
-                            hipsparse_spsmalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(
+            argus,
+            verified,
+            p::cscsm,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}},
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

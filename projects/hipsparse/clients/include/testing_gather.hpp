@@ -130,7 +130,7 @@ void testing_gather(Arguments argus)
         host_gthr(nnz, hy.data(), hx_val_gold.data(), hx_ind.data(), idxBase);
 
         // Verify results against host
-        unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hx_val_gold.data(), hx_val.data()));
     }
 
     if(argus.timing)

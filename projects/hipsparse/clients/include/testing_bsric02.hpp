@@ -489,6 +489,7 @@ void testing_bsric02(Arguments argus)
     hipsparseStatus_t status_solve_1;
     hipsparseStatus_t status_solve_2;
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // bsric02 analysis - host mode
@@ -615,16 +616,19 @@ void testing_bsric02(Arguments argus)
 
 #ifndef __HIP_PLATFORM_NVIDIA__
         // Do not check pivots in cusparse
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1);
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2));
 #endif
 
         if(h_analysis_pivot_gold == -1 && h_solve_pivot_gold == -1)
         {
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data());
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data()));
+            verified = true;
         }
     }
 
@@ -701,20 +705,19 @@ void testing_bsric02(Arguments argus)
         double gbyte_count = bsric0_gbyte_count<T>(mb, block_dim, nnzb);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::Mb,
-                            mb,
-                            display_key_t::nnzb,
-                            nnzb,
-                            display_key_t::block_dim,
-                            block_dim,
-                            display_key_t::direction,
-                            hipsparse_direction2string(dir),
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::bsric02,
+                                              {{p::M, m}},
+                                              display_key_t::Mb,
+                                              mb,
+                                              display_key_t::nnzb,
+                                              nnzb,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

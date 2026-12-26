@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,34 +25,44 @@
 #ifndef UNIT_HPP
 #define UNIT_HPP
 
+#include <cstdint>
 #include <hipsparse.h>
+#include <string>
 
-/* =====================================================================
+// An empty message indicates success. Otherwise it describes the first mismatch.
+struct [[nodiscard]] unit_check_result
+{
+    std::string message;
 
-    Google Unit check: ASSERT_EQ( elementof(A), elementof(B))
+    explicit operator bool() const
+    {
+        return message.empty();
+    }
+};
 
-   =================================================================== */
+void throw_if_unit_error(const char*              call,
+                         const unit_check_result& result,
+                         const char*              file,
+                         int                      line);
 
-/*!\file
- * \brief compares two results (usually, CPU and GPU results); provides Google Unit check.
- */
+#define CHECK_UNIT_ERROR(CHECK) throw_if_unit_error(#CHECK, (CHECK), __FILE__, __LINE__)
 
-/* ========================================Gtest Unit Check
- * ==================================================== */
-
-/*! \brief Template: gtest unit compare two matrices float/double/complex */
-// Do not put a wrapper over ASSERT_FLOAT_EQ, since assert exit the current function NOT the test
-// case
-// a wrapper will cause the loop keep going
+// Exact integer and 16-bit storage comparisons; up to four ULPs per float/double component.
 template <typename T>
-void unit_check_general(int64_t M, int64_t N, int64_t lda, T* hCPU, T* hGPU);
+unit_check_result
+    unit_check_general(int64_t M, int64_t N, int64_t lda, const T* hCPU, const T* hGPU);
 
 // Element-wise "approximately equal" check:
 // |hCPU - hGPU| <= max(atol, rtol * |hCPU|)
 //
 // A negative rtol or atol selects that type's built-in default tolerance.
 template <typename T>
-void unit_check_near(
-    int64_t M, int64_t N, int64_t lda, T* hCPU, T* hGPU, double rtol = -1.0, double atol = -1.0);
+unit_check_result unit_check_near(int64_t  M,
+                                  int64_t  N,
+                                  int64_t  lda,
+                                  const T* hCPU,
+                                  const T* hGPU,
+                                  double   rtol = -1.0,
+                                  double   atol = -1.0);
 
 #endif // UNIT_HPP

@@ -101,21 +101,61 @@ struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::spvv>
 };
 
 template <>
-struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::ijabct_spmv>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::ijaxyt_spmv>
 {
     template <template <typename...> class TEST>
     static auto dispatch(const Arguments& arg)
     {
-        return hipsparse_ijabct_spmv_dispatch<TEST>(arg);
+        return hipsparse_ijaxyt_spmv_dispatch<TEST>(arg);
     }
 };
 
 template <>
-struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::iabct_spmv>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::iaxyt_spmv>
 {
     template <template <typename...> class TEST>
     static auto dispatch(const Arguments& arg)
     {
-        return hipsparse_iabct_spmv_dispatch<TEST>(arg);
+        return hipsparse_iaxyt_spmv_dispatch<TEST>(arg);
+    }
+};
+
+template <>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::ijabct_spmm>
+{
+    template <template <typename...> class TEST>
+    static auto dispatch(const Arguments& arg)
+    {
+        return hipsparse_ijabct_spmm_dispatch<TEST>(arg);
+    }
+};
+
+template <>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::iabct_spmm>
+{
+    template <template <typename...> class TEST>
+    static auto dispatch(const Arguments& arg)
+    {
+        return hipsparse_iabct_spmm_dispatch<TEST>(arg);
+    }
+};
+
+template <>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::ijabct_sddmm>
+{
+    template <template <typename...> class TEST>
+    static auto dispatch(const Arguments& arg)
+    {
+        return hipsparse_ijabct_sddmm_dispatch<TEST>(arg);
+    }
+};
+
+template <>
+struct hipsparse_test_dispatch<hipsparse_test_dispatch_enum::iabct_sddmm>
+{
+    template <template <typename...> class TEST>
+    static auto dispatch(const Arguments& arg)
+    {
+        return hipsparse_iabct_sddmm_dispatch<TEST>(arg);
     }
 };

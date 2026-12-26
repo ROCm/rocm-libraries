@@ -26,11 +26,35 @@ include: hipsparse_common.yaml
 
 
 Tests:
+- name: spmm_csc_padded
+  category: quick
+  function: spmm_csc
+  indextype: *i32
+  precision: *single_only_precisions
+  M: 64
+  N: 48
+  K: 32
+  ld_multiplier_B: 2
+  ld_multiplier_C: 2
+  call_preprocess: true
+
 - name: spmm_csc_bad_arg
   category: pre_checkin
   function: spmm_csc_bad_arg
   indextype: *i32_i64
   precision: *single_double_precisions_complex_real
+
+- name: spmm_csc_mixed
+  category: quick
+  function: spmm_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *spmm_mixed_precisions
+  M: 64
+  N: 48
+  K: 32
+  alpha: 2.0
+  beta: 1.0
+  call_preprocess: true
 
 - name: spmm_csc
   category: quick

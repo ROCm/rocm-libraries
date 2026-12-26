@@ -24,18 +24,5 @@
 #include "test.hpp"
 #include "testing_spsv_csr.hpp"
 
-TEST_ROUTINE_WITH_CONFIG(spsv_csr,
-                         generic,
-                         hipsparse_test_config_ijt,
-                         arg.M,
-                         arg.N,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderB,
-                         arg.orderC,
-                         arg.diag_type,
-                         arg.fill_mode,
-                         arg.baseA,
-                         arg.spsv_alg);
+TEST_ROUTINE_WITH_CONFIG(
+    spsv_csr, generic, hipsparse_test_config_ijt, arg, hipsparse_parameters::csrsv.fields);

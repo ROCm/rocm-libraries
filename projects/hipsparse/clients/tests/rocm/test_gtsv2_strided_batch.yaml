@@ -37,6 +37,7 @@ Tests:
   precision: *single_double_precisions_complex_real
   M: [512]
   batch_count: [512]
+  ld_multiplier_A: 2
 
 - name: gtsv2_strided_batch
   category: pre_checkin
@@ -44,3 +45,4 @@ Tests:
   precision: *single_double_precisions_complex_real
   M: [100000]
   batch_count: [10]
+  ld_multiplier_A: 2

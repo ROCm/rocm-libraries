@@ -152,8 +152,8 @@ void testing_csrilusv(Arguments argus)
                                      make_DataType<T>(0.0, 0.0));
 
     // Check zero pivot results
-    unit_check_general(1, 1, 1, &position_gold, &hposition_1);
-    unit_check_general(1, 1, 1, &position_gold, &hposition_2);
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
     // If zero pivot was found, do not go further
     if(hposition_1 != -1 || hposition_2 != -1)
@@ -163,9 +163,9 @@ void testing_csrilusv(Arguments argus)
 
 // Check csrilu0 factorization
 #if defined(__HIP_PLATFORM_AMD__)
-    unit_check_general(1, nnz, 1, hcsr_val.data(), iluresult.data());
+    CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), iluresult.data()));
 #elif defined(__HIP_PLATFORM_NVIDIA__)
-    unit_check_near(1, nnz, 1, hcsr_val.data(), iluresult.data());
+    CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), iluresult.data()));
 #endif
 
     // Create info structs for lower and upper part
@@ -336,8 +336,8 @@ void testing_csrilusv(Arguments argus)
                                prop.warpSize);
 
     // Check zero pivot results
-    unit_check_general(1, 1, 1, &position_gold, &hposition_1);
-    unit_check_general(1, 1, 1, &position_gold, &hposition_2);
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
     // If zero pivot was found, do not go further
     if(hposition_1 != -1 || hposition_2 != -1)
@@ -354,11 +354,11 @@ void testing_csrilusv(Arguments argus)
 
 // Check z
 #if defined(__HIP_PLATFORM_AMD__)
-    unit_check_general(1, m, 1, hz_gold.data(), hz_1.data());
-    unit_check_general(1, m, 1, hz_gold.data(), hz_2.data());
+    CHECK_UNIT_ERROR(unit_check_general(1, m, 1, hz_gold.data(), hz_1.data()));
+    CHECK_UNIT_ERROR(unit_check_general(1, m, 1, hz_gold.data(), hz_2.data()));
 #elif defined(__HIP_PLATFORM_NVIDIA__)
-    unit_check_near(1, m, 1, hz_gold.data(), hz_1.data());
-    unit_check_near(1, m, 1, hz_gold.data(), hz_2.data());
+    CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hz_gold.data(), hz_1.data()));
+    CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hz_gold.data(), hz_2.data()));
 #endif
 
     // Solve Uy = z
@@ -420,8 +420,8 @@ void testing_csrilusv(Arguments argus)
                                prop.warpSize);
 
     // Check zero pivot results
-    unit_check_general(1, 1, 1, &position_gold, &hposition_1);
-    unit_check_general(1, 1, 1, &position_gold, &hposition_2);
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
     // If zero pivot was found, do not go further
     if(hposition_1 != -1 || hposition_2 != -1)
@@ -437,8 +437,8 @@ void testing_csrilusv(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(hy_2.data(), dy_2, sizeof(T) * m, hipMemcpyDeviceToHost));
 
     // Check z
-    unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-    unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+    CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
+    CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
 #endif
 }
 

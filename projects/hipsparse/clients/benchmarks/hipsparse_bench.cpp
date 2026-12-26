@@ -23,8 +23,8 @@
 * ************************************************************************ */
 
 #include "hipsparse_bench.hpp"
-#include "hipsparse_bench_cmdlines.hpp"
 #include "utility.hpp"
+#include <fstream>
 
 // Return version.
 std::string hipsparse_get_version()
@@ -66,68 +66,68 @@ std::string hipsparse_get_version()
     return os.str();
 }
 
-void hipsparse_bench::parse(int& argc, char**& argv, hipsparse_arguments_config& config)
+namespace
 {
-    config.set_description(this->desc);
-    config.unit_check = 0;
-    config.timing     = 1;
+    void validate_matrix_file(const std::string& file)
+    {
+        if(file.empty() || file == "*")
+            return;
 
-    int i = config.parse(argc, argv, this->desc);
-    if(i == -1)
-    {
-        throw_hipsparse_error("hipsparse_bench::parse", HIPSPARSE_STATUS_INTERNAL_ERROR);
+        const auto path = resolve_matrix_path(file);
+        if(path.extension() != ".bin" && path.extension() != ".mtx")
+            throw std::invalid_argument("Invalid --file '" + file + "': expected .bin or .mtx");
+
+        std::error_code ec;
+        if(!fs::is_regular_file(path, ec) || !std::ifstream(path))
+            throw std::invalid_argument("Cannot read --file '" + path.string() + "'");
     }
-    else if(i == -2)
+}
+
+hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
+{
+    hipsparse_arguments_config args;
+    options_description        desc("hipsparse client command line options");
+    args.set_description(desc);
+    help_requested = args.parse(argc, argv, desc) == -2;
+    config         = args;
+    if(help_requested)
+        return HIPSPARSE_STATUS_SUCCESS;
+
+    validate_matrix_file(args.filename);
+    routine(args.function_name.c_str());
+    device_id = args.device_id;
+    return routine.dispatch(config, hipsparse_routine::dispatch_mode::preflight);
+}
+
+void hipsparse_bench::print_help_if_requested() const
+{
+    if(help_requested)
     {
-        // Help.
-        hipsparse_bench_cmdlines::help(std::cout);
+        hipsparse_arguments_config::print_help(config.function);
         exit(0);
     }
 }
 
-hipsparse_bench::hipsparse_bench()
-    : desc("hipsparse client command line options")
+hipsparseStatus_t hipsparse_bench::check_backend() const
 {
+    return routine.check_backend(config);
 }
 
-hipsparse_bench::hipsparse_bench(int& argc, char**& argv)
-    : desc("hipsparse client command line options")
+void hipsparse_bench::select_device() const
 {
-    this->parse(argc, argv, this->config);
-    routine(this->config.function_name.c_str());
-
-    // Device query
-    int devs;
-    if(hipGetDeviceCount(&devs) != hipSuccess)
-    {
-        std::cerr << "hipsparse_bench error: cannot get device count" << std::endl;
-        exit(-1);
-    }
-    auto device_id = this->config.device_id;
-
-    // Set device
-    if(hipSetDevice(device_id) != hipSuccess || device_id >= devs)
-    {
-        std::cerr << "hipsparse_bench error: cannot set device ID " << device_id << std::endl;
-        exit(-1);
-    }
+    if(hipSetDevice(device_id) != hipSuccess)
+        throw std::runtime_error("hipsparse_bench error: cannot set device ID "
+                                 + std::to_string(device_id));
 }
 
-hipsparse_bench& hipsparse_bench::operator()(int& argc, char**& argv)
+hipsparseStatus_t hipsparse_bench::run() const
 {
-    this->parse(argc, argv, this->config);
-    routine(this->config.function_name.c_str());
-    return *this;
-}
-
-hipsparseStatus_t hipsparse_bench::run()
-{
-    return this->routine.dispatch(this->config.precision, this->config.indextype, this->config);
+    return routine.dispatch(config, hipsparse_routine::dispatch_mode::run);
 }
 
 int hipsparse_bench::get_device_id() const
 {
-    return this->config.device_id;
+    return device_id;
 }
 
 // This is used for backward compatibility.

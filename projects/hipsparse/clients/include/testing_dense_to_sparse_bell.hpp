@@ -383,8 +383,10 @@ void testing_dense_to_sparse_bell(Arguments argus)
                            hbell_val_cpu,
                            hbell_col_ind_cpu);
 
-        unit_check_general(1, bell_col_ind_size, 1, hbell_col_ind_cpu.data(), hbell_col_ind.data());
-        unit_check_general(1, bell_val_size, 1, hbell_val_cpu.data(), hbell_val.data());
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, bell_col_ind_size, 1, hbell_col_ind_cpu.data(), hbell_col_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, bell_val_size, 1, hbell_val_cpu.data(), hbell_val.data()));
     }
 
 #endif

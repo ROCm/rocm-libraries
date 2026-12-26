@@ -49,6 +49,12 @@ def runCI =
         def gfilter = "*checkin*"
 
         commonGroovy.runTestCommand(platform, project, gfilter)
+
+        // install.sh -c builds hipsparse-bench too. These CUDA-only CLI tests are not GTests.
+        platform.runCommand(this, """#!/usr/bin/env bash
+            ctest --test-dir "${project.paths.project_build_prefix}/build/release" \
+                --output-on-failure --no-tests=error -R '^hipsparse-bench-preflight-(backend-|cuda-)'
+        """)
     }
 
     buildProject(prj, formatCheck, nodes.dockerArray, compileCommand, testCommand, packageCommand)

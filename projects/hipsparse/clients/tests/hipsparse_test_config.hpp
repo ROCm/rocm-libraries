@@ -112,14 +112,38 @@ struct hipsparse_test_config_spvv
 {
 };
 
-struct hipsparse_test_config_ijabct_spmv
-    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::ijabct_spmv,
+struct hipsparse_test_config_ijaxyt_spmv
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::ijaxyt_spmv,
                                      hipsparse_test_numeric_types_enum::spmv>
 {
 };
 
-struct hipsparse_test_config_iabct_spmv
-    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::iabct_spmv,
+struct hipsparse_test_config_iaxyt_spmv
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::iaxyt_spmv,
                                      hipsparse_test_numeric_types_enum::spmv>
+{
+};
+
+struct hipsparse_test_config_ijabct_spmm
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::ijabct_spmm,
+                                     hipsparse_test_numeric_types_enum::spmm>
+{
+};
+
+struct hipsparse_test_config_iabct_spmm
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::iabct_spmm,
+                                     hipsparse_test_numeric_types_enum::spmm>
+{
+};
+
+struct hipsparse_test_config_ijabct_sddmm
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::ijabct_sddmm,
+                                     hipsparse_test_numeric_types_enum::sddmm>
+{
+};
+
+struct hipsparse_test_config_iabct_sddmm
+    : hipsparse_test_config_template<hipsparse_test_dispatch_enum::iabct_sddmm,
+                                     hipsparse_test_numeric_types_enum::sddmm>
 {
 };
