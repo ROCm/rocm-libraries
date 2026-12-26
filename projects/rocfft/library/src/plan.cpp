@@ -227,9 +227,7 @@ try
         return rocfft_status_invalid_arg_value;
     }
 
-    description->comm_type = comm_type;
-
-    switch(description->comm_type)
+    switch(comm_type)
     {
     case rocfft_comm_none:
     {
@@ -242,17 +240,21 @@ try
     case rocfft_comm_mpi:
     {
         // duplicate the user-provided MPI communicator and set
-        // our own error policy on it
-        description->mpi_comm.duplicate(*static_cast<MPI_Comm*>(comm_handle));
-        auto mpiret = MPI_Comm_set_errhandler(description->mpi_comm, MPI_ERRORS_RETURN);
+        // our own error policy on it before modifying description
+        MPI_Comm_wrapper_t tmp_comm;
+        tmp_comm.duplicate(*static_cast<MPI_Comm*>(comm_handle));
+        auto mpiret = MPI_Comm_set_errhandler(tmp_comm, MPI_ERRORS_RETURN);
         if(mpiret != MPI_SUCCESS)
             return rocfft_status_failure;
+        description->mpi_comm = std::move(tmp_comm);
         break;
     }
 #endif
     default:
         return rocfft_status_failure;
     }
+
+    description->comm_type = comm_type;
     return rocfft_status_success;
 }
 catch(...)
