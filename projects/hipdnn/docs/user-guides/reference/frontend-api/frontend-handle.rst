@@ -1,4 +1,4 @@
-.. :meta::
+.. meta::
   :description: Learn about the hipDNN frontend handle C++ API.
   :keywords: hipDNN, ROCm, API
 

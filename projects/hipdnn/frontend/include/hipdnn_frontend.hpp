@@ -13,10 +13,13 @@
  *
  * The hipDNN Frontend provides a graph-based API for constructing deep learning
  * operations including:
- * - Convolution operations (forward, data gradient, weight gradient)
- * - Batch normalization (forward, backward, inference)
- * - Pointwise/element-wise operations
- * - Matrix multiplication
+ * - Convolution (forward, data gradient, weight gradient)
+ * - Normalization (batch normalization, layer normalization, RMSNorm — forward and backward)
+ * - Scaled dot-product attention (SDPA — forward and backward, dense, ragged, and paged KV)
+ * - Matrix multiplication and MoE grouped matrix multiplication
+ * - Block-scale quantization and dequantization (MX FP8/FP6/FP4)
+ * - Pointwise / element-wise operations, reduction, and resampling (pooling)
+ * - Custom operations and multi-operation fused graphs
  *
  * @section usage Basic Usage
  *

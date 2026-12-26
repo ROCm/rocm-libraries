@@ -8,10 +8,20 @@
 MIOpen provider operation support
 *********************************
 
-The MIOpen provider adds a number of MIOpen operations to hipDNN.
+The MIOpen provider plugin (component version ``0.2.0``) adds MIOpen operations to hipDNN.
 `MIOpen <https://rocm.docs.amd.com/projects/MIOpen/en/latest/index.html>`_ is an AMD ROCm deep-learning primitives library for GPUs.
-It implements fusion to optimize memory bandwidth and GPU launch overheads.
-It also implements different algorithms to optimize convolutions for different filter and input sizes.
+It implements fusion to optimize memory bandwidth and GPU launch overheads, and provides multiple algorithms to optimize convolutions for different filter and input sizes.
+
+The provider registers two engines:
+
+- ``MIOPEN_ENGINE``: Default (non-deterministic) engine supporting all operations listed below.
+- ``MIOPEN_ENGINE_DETERMINISTIC``: Guarantees bit-reproducible results across executions with the same inputs. Supports convolution (Forward, Dgrad, Wgrad, and fused Convolution Forward + (Bias) + Activation), standalone pointwise activation, standalone binary pointwise, and standalone resample forward (pooling). Batchnorm operations, standalone reduction, and 4/5-node Convolution Forward + Residual Add + Bias + ReLU are available only through ``MIOPEN_ENGINE``.
+
+.. code:: cpp
+
+  #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+
+  graph.set_preferred_engine_id_ext(MIOPEN_ENGINE_DETERMINISTIC_NAME);
 
 .. _operation-support:
 
@@ -43,10 +53,22 @@ This table lists all operations supported in hipDNN:
      - Datatypes
      - Layouts
      - Notes
+   * - Batchnorm Inference
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Spatial mode only¹
+   * - Batchnorm Inference + Activation
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Fused graph³
    * - Batchnorm Inference with Variance
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
      - Spatial mode only¹
+   * - Batchnorm Inference with Variance + Activation
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Fused graph³
    * - Batchnorm Inference + DRelu + Backward
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
@@ -85,7 +107,7 @@ This table lists all operations supported in hipDNN:
      - Cross-correlation only², explicit ``dw`` dimensions⁶, applicability limits⁹
    * - Pointwise Activation (standalone)
      - ``FP16``, ``FP32``
-     - NCHW, NHWC
+     - Rank 1–4, any dimension order
      - Single-node graph
    * - Pointwise Unary Elementwise (standalone)
      - ``FP16``, ``FP32``
@@ -106,8 +128,7 @@ This table lists all operations supported in hipDNN:
 
 .. note::
 
-  - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
-  - For annotation ⁵, see :ref:`detailed` for more information.
+  For annotations ¹ through ¹⁰, see :ref:`operations` (annotation ⁵ refers to :ref:`detailed`).
 
 .. _detailed:
 
@@ -174,16 +195,19 @@ Operation notes
 - ² **Convolution Operations**: Only cross-correlation convolutions are supported. True mathematical convolution (with kernel flipping) is not yet implemented. In practice, cross-correlation is the standard operation used in modern deep learning frameworks.
 - ³ **Fused Operations**: Fused graph patterns combine multiple operations.
 
+  - **Batchnorm Inference + Activation**: Combines batchnorm inference (using ``inv_variance``) with forward activation (ReLU).
+  - **Batchnorm Inference with Variance + Activation**: Combines batchnorm inference (using ``variance``) with forward activation (ReLU).
   - **Batchnorm Inference + DReLU + Backward**: Combines batchnorm inference, activation backward (DReLU), and batchnorm backward.
   - **Batchnorm Training + Activation**: Combines batchnorm training with forward activation.
   - **Convolution Forward + (Bias) + Activation**: Combines convolution forward, optional bias addition, and forward activation.
   - **Convolution Forward + Residual Add + Bias + ReLU**: Combines 2D NHWC or 3D NDHWC convolution forward, optional compile-time scalar residual scaling (``MUL(z, alpha2)``), residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation.
 
 - ⁴ **Batchnorm Training Running Statistics**: Batchnorm training can update running statistics. Supply the previous running mean and variance (read-only inputs), the momentum and the next running mean and variance (write-only outputs). All five must be present together; hipDNN rejects a partial set of running statistics, or running statistics without the momentum, when the graph is built. A momentum given without the running statistics is ignored, as in cuDNN. Training that updates running statistics also requires the saved mean and inverse variance as non-virtual outputs, and so does Batchnorm Training + Activation. Training without running statistics or a fused activation can leave both saved statistics virtual, and then they are not computed, or make both non-virtual outputs; the plugin declines a graph that outputs only one of them.
+- ⁵ **Detailed Requirements**: See :ref:`detailed` for node, tensor, bias, and fusion requirements for ``Convolution Forward + (Bias) + Activation`` and ``Convolution Forward + Residual Add + Bias + ReLU``.
 - ⁶ **Convolution Backward Output Dimensions**: Convolution Dgrad requires explicit ``dx`` dimensions matching the original forward input tensor. Convolution Wgrad requires explicit ``dw`` dimensions matching the original forward weights tensor. These dimensions aren't inferred from ``dy`` and the other convolution tensors because floor division in the forward spatial formula can make multiple input or kernel shapes map to the same output-gradient shape. Output strides may still be inferred once explicit dimensions are present.
 
 - **Activation Functions (fused)**: Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see ReLU Parameters). Leaky ReLU (non-zero ``relu_lower_clip_slope``), Sigmoid and Tanh are not supported when fused onto a producer op; use a standalone activation node for those.
-- **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh.
+- **Standalone Activation**: A single-node pointwise graph supports ReLU, Clipped ReLU (configurable upper clip), CLAMP (configurable lower clip and optional upper clip), Leaky ReLU (configurable negative slope), Sigmoid and Tanh. Tensors have rank 1–4; ``x`` and ``y`` have identical dims and are both packed with the same layout in any dimension order (strides of unit dimensions are ignored). Padded, sliced, broadcast, or otherwise non-packed tensors are declined because of `MIOpen issue 16024 <https://github.com/ROCm/rocm-libraries/issues/16024>`_.
   Standalone ELU and Softplus forward are not supported: MIOpen produces incorrect results for negative inputs.
 - **Standalone Unary Elementwise**: A single-node pointwise graph supports ABS and IDENTITY. ``x`` and ``y`` are both FP16 or both FP32 with FP32 compute, have rank 1-5 and identical dims, share one dense dimension order with positive strides, and hold at most ``INT32_MAX`` elements.
 - **ReLU Parameters**: An unset ``relu_lower_clip`` is treated as 0, an unset ``relu_upper_clip`` as no upper bound, and an unset ``relu_lower_clip_slope`` or a slope of exactly 0 as no leaky slope, so equivalent encodings select the same MIOpen activation. A non-zero ``relu_lower_clip`` without an upper clip runs as CLAMP with the float maximum as its upper bound, as the hipDNN reference does, in a standalone activation and in a convolution + (bias) + activation fusion. A batchnorm fusion (training, inference and backward) declines it because of `MIOpen issue 16803 <https://github.com/ROCm/rocm-libraries/issues/16803>`_: MIOpen reuses a cached fused batchnorm kernel without comparing the activation clips, so a later graph can run with an earlier graph's clips. Leaky ReLU with a non-zero ``relu_lower_clip`` is not supported.
@@ -209,8 +233,7 @@ The MIOpen provider plugin supports :ref:`knobs` that control kernel selection, 
 The MIOpen provider plugin supports two types of knobs:
 
 - **Global Knobs**: Standard knobs available for all engines (namespace: ``global.*``)
-- **Custom Knobs**: Operation-specific knobs provided dynamically based on the graph (there are no custom knobs yet)
-.. Is custom knob support not operational yet?
+- **Custom Knobs**: The MIOpen provider currently exposes only global knobs; custom engine knobs are supported by the knob API and used by providers such as the :ref:`hip-kernel-provider`.
 
 This table lists all configuration knobs supported by the MIOpen Provider plugin:
 
@@ -250,10 +273,19 @@ Knob benchmarking
 
 The MIOpen Provider plugin uses the ``global.benchmarking`` knob to control whether MIOpen performs kernel benchmarking to find the optimal solver for a given operation. It's an int64 integer-type knob and has these values:
 
-- ``0`` (Benchmarking disabled (default)): MIOpen uses heuristics to select a kernel. The first execution is relatively fast, but it may not use the optimal kernel for your specific configuration.
-- ``1`` (Benchmarking enabled): MIOpen benchmarks multiple solver candidates. The first execution is slower, but subsequent executions use the cached optimal solver which provides the best performance for production workloads. It has minimal overhead and typically results in a 10-50% performance improvement over the default heuristic selection.
+- ``0`` (Benchmarking disabled (default)): MIOpen uses its default find mode (``DYNAMIC_HYBRID`` for convolutions) to select a kernel. First execution is faster, though it may not select the optimal solver for every shape.
+- ``1`` (Benchmarking enabled): MIOpen benchmarks multiple solver candidates (using Normal find mode with exhaustive search for convolutions). Subsequent executions reuse the cached solver, which can improve kernel execution time at the cost of a one-time benchmarking step on first execution.
 
 The ``HIPDNN_FORCE_BENCHMARKING`` environment variable overrides this knob for the whole process. See :ref:`engine-selection-variables`.
+
+MIOpen environment variables
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Standard MIOpen find-mode environment variables also apply to the MIOpen provider:
+
+- ``MIOPEN_FIND_MODE``: Sets the convolution find mode when ``global.benchmarking`` is disabled (default ``DYNAMIC_HYBRID``). Enabling ``global.benchmarking`` overrides it with ``NORMAL``.
+- ``MIOPEN_FIND_ENFORCE``: Enforcing values (``DB_UPDATE``, ``SEARCH``, ``SEARCH_DB_UPDATE``, ``DB_CLEAN``, or ``2``–``5``) apply for every operation regardless of ``global.benchmarking``.
+- ``MIOPEN_FIND_MODE_FUSION``: Sets the find mode for fused convolution plans (default ``FAST``), which ``global.benchmarking`` does not change.
 
 The MIOpen provider does not report ``SUPPORTS_GRAPH_CAPTURE``. Benchmarking inside HIP stream capture fails. For a conditional workaround for convolutions, see :ref:`capture-miopen`.
 

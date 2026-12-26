@@ -56,7 +56,7 @@ This table provides a high-level overview of the differences between cuDNN and h
      - ``hipdnnDestroy(handle)``
    * - Heuristics modes
      - All cuDNN heuristic modes
-     - ``HeuristicMode::A``, ``HeuristicMode::B``, and ``HeuristicMode::FALLBACK``
+     - ``HeuristicMode::A``, ``HeuristicMode::B``, ``HeuristicMode::FALLBACK``, and ``HeuristicMode::OPENSOURCE`` (runs as ``FALLBACK``)
    * - Operation support
      - All cuDNN operations
      - See :ref:`plugin-support` for more information.
@@ -67,7 +67,7 @@ This table provides a high-level overview of the differences between cuDNN and h
      - ``Surface<type>::devPtr``
      - ``MigratableMemory<type>::deviceData()``
 
-See the :ref:`dimension-layouts` section of the Operation Support doccument for operation-specifc hipDNN tensor layout details.
+See the :ref:`dimension-layouts` section of the Operation Support document for operation-specific hipDNN tensor layout details.
 
 Ragged (variable-length) tensors
 ================================
@@ -114,7 +114,7 @@ them:
     find_package(hipdnn_frontend 0.5 CONFIG REQUIRED COMPONENTS cudnn_compatibility)
     target_link_libraries(my_app PRIVATE hipdnn_frontend)
 
-The v0.x builders were introduced in ``hipdnn_frontend`` 0.5; code that uses only the v9 graph API
+The v0.x builders were introduced in ``hipdnn_frontend`` 0.5 (the current release is ``0.7.0``); code that uses only the v9 graph API
 can request an earlier version.
 
 The compatibility layer is source compatible only: rebuild your code against it. Its C entry points take HIP types
