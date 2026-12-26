@@ -40,9 +40,9 @@ namespace rocsparse
     ROCSPARSE_KERNEL(BLOCKSIZE)
     void bsrgemm_copy_scale(I size,
                             ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
-                            const T* __restrict__ in,
-                            T* __restrict__ out,
-                            bool is_host_mode)
+                            const T* in,
+                            T*       out,
+                            bool     is_host_mode)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(beta);
         rocsparse::bsrgemm_copy_scale_device<BLOCKSIZE, GRID_STRIDE>(size, beta, in, out);

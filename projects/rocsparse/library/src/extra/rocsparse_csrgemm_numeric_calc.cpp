@@ -59,10 +59,10 @@ namespace rocsparse
                                                 ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                                 const I* __restrict__ csr_row_ptr_D,
                                                 const J* __restrict__ csr_col_ind_D,
-                                                const T* __restrict__ csr_val_D,
+                                                const T* csr_val_D,
                                                 const I* __restrict__ csr_row_ptr_C,
                                                 const J* __restrict__ csr_col_ind_C,
-                                                T* __restrict__ csr_val_C,
+                                                T*                   csr_val_C,
                                                 rocsparse_index_base idx_base_A,
                                                 rocsparse_index_base idx_base_B,
                                                 rocsparse_index_base idx_base_C,
@@ -119,6 +119,14 @@ namespace rocsparse
         return ((sizeof(J) + sizeof(T)) * HASHSIZE + sizeof(J) * (1024 / 32 + 1));
     }
 
+    template <uint32_t HASHSIZE, typename J, typename T>
+    constexpr bool csrgemm_numeric_uses_bitmap(uint32_t shared_mem_optin)
+    {
+        return shared_memory_is_too_small(
+            csrgemm_numeric_fill_block_per_row_kernel_shared_memory_size<HASHSIZE, J, T>(),
+            shared_mem_optin);
+    }
+
     template <uint32_t BLOCKSIZE,
               uint32_t WFSIZE,
               uint32_t HASHSIZE,
@@ -143,10 +151,10 @@ namespace rocsparse
                                                    ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                                    const I* __restrict__ csr_row_ptr_D,
                                                    const J* __restrict__ csr_col_ind_D,
-                                                   const T* __restrict__ csr_val_D,
+                                                   const T* csr_val_D,
                                                    const I* __restrict__ csr_row_ptr_C,
                                                    const J* __restrict__ csr_col_ind_C,
-                                                   T* __restrict__ csr_val_C,
+                                                   T*                   csr_val_C,
                                                    rocsparse_index_base idx_base_A,
                                                    rocsparse_index_base idx_base_B,
                                                    rocsparse_index_base idx_base_C,
@@ -219,16 +227,13 @@ namespace rocsparse
                                  const I*                                   csr_row_ptr_A,
                                  const J*                                   csr_col_ind_A,
                                  const T*                                   csr_val_A,
-                                 const rocsparse_mat_descr                  descr_B,
                                  const I*                                   csr_row_ptr_B,
                                  const J*                                   csr_col_ind_B,
                                  const T*                                   csr_val_B,
                                  const T*                                   beta_device_host,
-                                 const rocsparse_mat_descr                  descr_D,
                                  const I*                                   csr_row_ptr_D,
                                  const J*                                   csr_col_ind_D,
                                  const T*                                   csr_val_D,
-                                 const rocsparse_mat_descr                  descr_C,
                                  const I*                                   csr_row_ptr_C,
                                  const J*                                   csr_col_ind_C,
                                  T*                                         csr_val_C,
@@ -241,8 +246,7 @@ namespace rocsparse
     {
         ROCSPARSE_ROUTINE_TRACE;
 
-        if(csrgemm_numeric_fill_block_per_row_kernel_shared_memory_size<CSRGEMM_HASHSIZE, J, T>()
-           < handle->shared_mem_per_block_optin)
+        if(!csrgemm_numeric_uses_bitmap<CSRGEMM_HASHSIZE, J, T>(handle->shared_mem_per_block_optin))
         {
 #define CSRGEMM_DIM 1024
 #define CSRGEMM_SUB 64
@@ -327,14 +331,6 @@ namespace rocsparse
         }
         else
         {
-            // Matrices B, D and C must be sorted in order to run this path
-            if(descr_B->storage_mode == rocsparse_storage_mode_unsorted
-               || (add ? descr_D->storage_mode == rocsparse_storage_mode_unsorted : false)
-               || descr_C->storage_mode == rocsparse_storage_mode_unsorted)
-            {
-                return rocsparse_status_requires_sorted_storage;
-            }
-
             // The hash table of this group does not fit in LDS for a value type this wide
             RETURN_IF_ROCSPARSE_ERROR((rocsparse::csrgemm_numeric_bitmap<I, J, T>(handle,
                                                                                   workspace,
@@ -418,6 +414,26 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
                                                  handle->stream));
     // Wait for host transfer to finish
     RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle->stream));
+
+    // The symbolic hash tables only hold column indices. Adding values can
+    // force groups 6-9 onto the bitmap path too. Check sorted storage before
+    // any group writes C, which may share its values with D.
+    constexpr uint32_t hash6 = 4096, hash7 = 8192, hash8 = 16384, hash9 = 32768;
+    const uint32_t     limit = handle->shared_mem_per_block_optin;
+    const bool         needs_bitmap
+        = h_group_size[10] > 0
+          || (h_group_size[6] > 0 && csrgemm_numeric_uses_bitmap<hash6, J, T>(limit))
+          || (h_group_size[7] > 0 && csrgemm_numeric_uses_bitmap<hash7, J, T>(limit))
+          || (h_group_size[8] > 0 && csrgemm_numeric_uses_bitmap<hash8, J, T>(limit))
+          || (h_group_size[9] > 0 && csrgemm_numeric_uses_bitmap<hash9, J, T>(limit));
+    if(needs_bitmap
+       && (descr_B->storage_mode == rocsparse_storage_mode_unsorted
+           || (info_C->csrgemm_info->add
+               && descr_D->storage_mode == rocsparse_storage_mode_unsorted)
+           || descr_C->storage_mode == rocsparse_storage_mode_unsorted))
+    {
+        return rocsparse_status_requires_sorted_storage;
+    }
 
     J nnz_max = h_group_size[CSRGEMM_MAXGROUPS];
     if(nnz_max > 16)
@@ -514,16 +530,13 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
             csr_row_ptr_A,                                                          \
             csr_col_ind_A,                                                          \
             csr_val_A,                                                              \
-            descr_B,                                                                \
             csr_row_ptr_B,                                                          \
             csr_col_ind_B,                                                          \
             csr_val_B,                                                              \
             beta_device_host,                                                       \
-            descr_D,                                                                \
             csr_row_ptr_D,                                                          \
             csr_col_ind_D,                                                          \
             csr_val_D,                                                              \
-            descr_C,                                                                \
             csr_row_ptr_C,                                                          \
             csr_col_ind_C,                                                          \
             csr_val_C,                                                              \
@@ -723,11 +736,11 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
     {
         if(handle->wavefront_size == 32)
         {
-            CSRGEMM_NUMERIC_LAUNCHER(6, 4096, 32)
+            CSRGEMM_NUMERIC_LAUNCHER(6, hash6, 32)
         }
         else
         {
-            CSRGEMM_NUMERIC_LAUNCHER(6, 4096, 64)
+            CSRGEMM_NUMERIC_LAUNCHER(6, hash6, 64)
         }
     }
 
@@ -736,11 +749,11 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
     {
         if(handle->wavefront_size == 32)
         {
-            CSRGEMM_NUMERIC_LAUNCHER(7, 8192, 32)
+            CSRGEMM_NUMERIC_LAUNCHER(7, hash7, 32)
         }
         else
         {
-            CSRGEMM_NUMERIC_LAUNCHER(7, 8192, 64)
+            CSRGEMM_NUMERIC_LAUNCHER(7, hash7, 64)
         }
     }
 
@@ -749,11 +762,11 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
     {
         if(handle->wavefront_size == 32)
         {
-            CSRGEMM_NUMERIC_LAUNCHER(8, 16384, 32)
+            CSRGEMM_NUMERIC_LAUNCHER(8, hash8, 32)
         }
         else
         {
-            CSRGEMM_NUMERIC_LAUNCHER(8, 16384, 64)
+            CSRGEMM_NUMERIC_LAUNCHER(8, hash8, 64)
         }
     }
 
@@ -762,26 +775,17 @@ rocsparse_status rocsparse::csrgemm_numeric_calc_template(rocsparse_handle    ha
     {
         if(handle->wavefront_size == 32)
         {
-            CSRGEMM_NUMERIC_LAUNCHER(9, 32768, 32)
+            CSRGEMM_NUMERIC_LAUNCHER(9, hash9, 32)
         }
         else
         {
-            CSRGEMM_NUMERIC_LAUNCHER(9, 32768, 64)
+            CSRGEMM_NUMERIC_LAUNCHER(9, hash9, 64)
         }
     }
 
     // Group 10: more than 32768 non-zeros per row or shared memory exceeded
     if(h_group_size[10] > 0)
     {
-        // Matrices B, D and C must be sorted in order to run this path
-        if(descr_B->storage_mode == rocsparse_storage_mode_unsorted
-           || (info_C->csrgemm_info->add ? descr_D->storage_mode == rocsparse_storage_mode_unsorted
-                                         : false)
-           || descr_C->storage_mode == rocsparse_storage_mode_unsorted)
-        {
-            return rocsparse_status_requires_sorted_storage;
-        }
-
         RETURN_IF_ROCSPARSE_ERROR(
             (rocsparse::csrgemm_numeric_bitmap<I, J, T>(handle,
                                                         bitmap_workspace,

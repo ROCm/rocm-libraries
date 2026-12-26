@@ -58,11 +58,11 @@ namespace rocsparse
                                  const T* __restrict__ csr_val_B,
                                  ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                  const I* __restrict__ csr_row_ptr_D,
-                                 const J* __restrict__ csr_col_ind_D,
-                                 const T* __restrict__ csr_val_D,
+                                 const J* csr_col_ind_D,
+                                 const T* csr_val_D,
                                  const I* __restrict__ csr_row_ptr_C,
-                                 J* __restrict__ csr_col_ind_C,
-                                 T* __restrict__ csr_val_C,
+                                 J*                   csr_col_ind_C,
+                                 T*                   csr_val_C,
                                  rocsparse_index_base idx_base_A,
                                  rocsparse_index_base idx_base_B,
                                  rocsparse_index_base idx_base_C,
@@ -143,11 +143,11 @@ namespace rocsparse
                                     const T* __restrict__ csr_val_B,
                                     ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                     const I* __restrict__ csr_row_ptr_D,
-                                    const J* __restrict__ csr_col_ind_D,
-                                    const T* __restrict__ csr_val_D,
+                                    const J* csr_col_ind_D,
+                                    const T* csr_val_D,
                                     const I* __restrict__ csr_row_ptr_C,
-                                    J* __restrict__ csr_col_ind_C,
-                                    T* __restrict__ csr_val_C,
+                                    J*                   csr_col_ind_C,
+                                    T*                   csr_val_C,
                                     rocsparse_index_base idx_base_A,
                                     rocsparse_index_base idx_base_B,
                                     rocsparse_index_base idx_base_C,
@@ -390,6 +390,16 @@ rocsparse_status rocsparse::csrgemm_calc_template(rocsparse_handle          hand
         // First group processes all rows
         h_group_size[0] = m;
         RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(d_group_offset, 0, sizeof(J), stream));
+    }
+
+    // Matrices B and D must be sorted for the rows of group 10. Checked before
+    // any group writes C, which may be D.
+    if(h_group_size[10] > 0
+       && (descr_B->storage_mode == rocsparse_storage_mode_unsorted
+           || (info_C->csrgemm_info->add ? descr_D->storage_mode == rocsparse_storage_mode_unsorted
+                                         : false)))
+    {
+        return rocsparse_status_requires_sorted_storage;
     }
 
     // Compute columns and accumulate values for each group
@@ -694,14 +704,6 @@ rocsparse_status rocsparse::csrgemm_calc_template(rocsparse_handle          hand
     // Group 10: more than 32768 non-zeros per row or shared memory was exceeded
     if(h_group_size[10] > 0)
     {
-        // Matrices B and D must be sorted in order to run this path
-        if(descr_B->storage_mode == rocsparse_storage_mode_unsorted
-           || (info_C->csrgemm_info->add ? descr_D->storage_mode == rocsparse_storage_mode_unsorted
-                                         : false))
-        {
-            return rocsparse_status_requires_sorted_storage;
-        }
-
         rocsparse::csrgemm_bitmap_workspace<I, J> workspace(handle);
 
         RETURN_IF_ROCSPARSE_ERROR(

@@ -134,7 +134,7 @@ rocsparse_status rocsparse::csrgemm_scal_nnz_core(rocsparse_handle          hand
             dim3(CSRGEMM_DIM),
             0,
             stream,
-            m + 1,
+            static_cast<int64_t>(m) + 1,
             csr_row_ptr_D,
             csr_row_ptr_C,
             descr_D->base,

@@ -61,6 +61,7 @@
 // get_grid_size_x clamps grid.x against.
 #include "unit_test_grid_clamp.hpp"
 
+#include "../../library/src/extra/rocsparse_csrgemm.hpp"
 #include "rocsparse.h"
 
 #include <algorithm>
@@ -75,6 +76,9 @@ using namespace rocsparse_ut;
 
 namespace
 {
+    // Check the nnz workspace and scan length without allocating 2^31 offsets.
+    static_assert(rocsparse::csrgemm_row_ptr_count(INT32_MAX) == (size_t{1} << 31));
+
     // grid.x limits the tests shrink maxGridSize[0] to. 0 means the device limit.
     constexpr int clamped_limits[] = {1, 3, 7, 64};
 

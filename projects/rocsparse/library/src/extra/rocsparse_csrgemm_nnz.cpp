@@ -157,6 +157,12 @@ namespace rocsparse
                                (trans_B != rocsparse_operation_none),
                                rocsparse_status_not_implemented);
             ROCSPARSE_CHECKARG_POINTER(22, temp_buffer);
+
+            // Only rocsparse_spgemm supports C and D sharing their row pointer.
+            ROCSPARSE_CHECKARG(19,
+                               csr_row_ptr_C,
+                               (csr_row_ptr_C != nullptr && csr_row_ptr_C == csr_row_ptr_D),
+                               rocsparse_status_invalid_value);
             return rocsparse_status_continue;
         }
         else if(mul == true && add == false)
@@ -423,8 +429,8 @@ rocsparse_status rocsparse::csrgemm_nnz_template(rocsparse_handle          handl
         }
         if(csr_row_ptr_C != nullptr)
         {
-            RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::valset(handle, m + 1, static_cast<I>(descr_C->base), csr_row_ptr_C));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::valset(
+                handle, static_cast<int64_t>(m) + 1, static_cast<I>(descr_C->base), csr_row_ptr_C));
         }
         return rocsparse_status_success;
     }
