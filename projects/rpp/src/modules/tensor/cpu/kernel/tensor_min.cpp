@@ -769,7 +769,7 @@ RppStatus tensor_min_i8_i8_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* mi
                 int vectorLoopCount = 0;
 #if __AVX2__
                 for (; vectorLoopCount < alignedLength; vectorLoopCount += vectorIncrement) {
-                    __m256i p1 = _mm256_load_si256((__m256i*)srcPtrTemp);
+                    __m256i p1 = _mm256_loadu_si256((__m256i*)srcPtrTemp);
                     pMin = _mm256_min_epi8(
                         p1, pMin);  // compare and store min of 32 values into global min
 
