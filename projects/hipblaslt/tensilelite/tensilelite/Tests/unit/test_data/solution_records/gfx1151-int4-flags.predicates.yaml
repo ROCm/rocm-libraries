@@ -67,6 +67,8 @@ problem:
     value: 0
   - type: Sparse
     value: 1
+  - type: MetadataLayout
+    value: 1
   - type: F32XdlMathOp
     value: XFloat32
   - type: SupportDeviceUserArguments

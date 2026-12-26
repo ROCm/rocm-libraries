@@ -3392,6 +3392,39 @@ namespace TensileLite
                 }
             };
 
+            struct MetadataLayout : public Predicate_CRTP<MetadataLayout, ContractionProblemGemm>
+            {
+                enum
+                {
+                    HasIndex = false,
+                    HasValue = true
+                };
+                int value;
+
+                MetadataLayout() = default;
+                MetadataLayout(int value)
+                    : value(value)
+                {
+                }
+
+                static std::string Type()
+                {
+                    return "MetadataLayout";
+                }
+
+                virtual bool operator()(ContractionProblemGemm const& problem) const override
+                {
+                    return problem.metadataLayout() == value;
+                }
+
+                virtual bool debugEval(ContractionProblemGemm const& problem,
+                                       std::ostream&                 stream) const override
+                {
+                    return debugEvalCmp(
+                        problem, stream, "prob", problem.metadataLayout(), "==", "sol", value);
+                }
+            };
+
             struct SwizzleTensorA : public Predicate_CRTP<SwizzleTensorA, ContractionProblemGemm>
             {
                 enum
