@@ -188,8 +188,8 @@ TYPED_TEST(QrTdmSchedConfig, SelectedScheduleAndInvalidCounts)
     EXPECT_EQ((P::template UseEarlyLdsBases<MaskedProblem>()),
               !(G::kHeadDimQK == 64 && G::kN == 64));
     EXPECT_EQ(Mode::kStreamOutputRescale, (std::is_same_v<G, FmhaTdmSchedBf16D192N128Geometry>));
-    // 3-barrier deferred-V fusion applies to every bias-free, sink-free deferred-ready problem
-    // (D128 and unmasked BF16 D192 N64) and disables on bias/sink problems.
+    // 3-barrier deferred-V fusion applies to every bias-free deferred-ready problem (D128 and
+    // unmasked BF16 D192 N64) and disables on bias / masked-sink problems.
     constexpr bool expected_fuse_unmasked =
         G::kHeadDimQK == 128 || std::is_same_v<G, FmhaTdmSchedBf16D192N64Geometry>;
     constexpr bool expected_fuse_masked = G::kHeadDimQK == 128;
@@ -198,7 +198,13 @@ TYPED_TEST(QrTdmSchedConfig, SelectedScheduleAndInvalidCounts)
     EXPECT_EQ((P::template FuseNextKBarrier<MaskedProblem>()), expected_fuse_masked);
     EXPECT_FALSE((P::template FuseNextKBarrier<
                   BiasProblem<Problem, BlockAttentionBiasEnum::ELEMENTWISE_BIAS>>()));
-    EXPECT_FALSE((P::template FuseNextKBarrier<SinkProblem<Problem, true>>()));
+    // A dense sink has no sink prefix and keeps the nsink schedule; a masked sink (sink prefix)
+    // turns the fusion and the countdown loop off.
+    EXPECT_EQ((P::template FuseNextKBarrier<SinkProblem<Problem, true>>()), expected_fuse_unmasked);
+    EXPECT_FALSE((P::template FuseNextKBarrier<SinkProblem<MaskedProblem, true>>()));
+    EXPECT_TRUE((P::template UseCountdownLoop<Problem>()));
+    EXPECT_TRUE((P::template UseCountdownLoop<SinkProblem<Problem, true>>()));
+    EXPECT_FALSE((P::template UseCountdownLoop<SinkProblem<MaskedProblem, true>>()));
     EXPECT_EQ(P::kTrackRescaleSkip, (G::kHeadDimQK == 128 && G::kM == 128));
     // Only D128 M64xN256 (256 * 144 * 2 = 73,728 B V footprint) exceeds 65,535 B; D64 M64xN256 is
     // 40,960 B and all N<=128 tiles are <= 36,864 B.

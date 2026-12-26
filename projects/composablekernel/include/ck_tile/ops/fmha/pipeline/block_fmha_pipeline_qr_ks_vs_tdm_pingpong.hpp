@@ -5,6 +5,7 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
+#include "ck_tile/ops/fmha/block/block_fmha_packed_gqa_sink.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_pingpong_policy.hpp"
 
@@ -83,6 +84,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     static constexpr index_t kRebaseThreshold = kFp8P ? 0 : 8;
     static_assert(kFp8P == (kRebaseThreshold == 0), "fp8 P overflows unless p <= 1");
     static_assert(!kFp8P || !kRowSumOnMatrixUnit, "the matrix-unit row sum would sum kPScale * p");
+    // The sink seed of m carries scale_s where the scores do: the bias paths of qr_tdm and fp8 P.
+    static constexpr bool kSeedScaledMax = Base::kScaledMax || kFp8P;
 
     // Dynamic Q (see detail::problem_dynamic_q_v): bf16 Q is quantized per row to fp8 before the
     // loop, and the row's dequant scale joins scale_s on the scores (see ApplyScaleAndBias).
@@ -213,32 +216,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         return config;
     }
 
-    // Initial row max and row sum: a finite sink pre-seeds them.
-    template <typename RowTile>
-    CK_TILE_DEVICE static void InitRowMaxSum(RowTile& m, RowTile& l, float sink_v, float scale_s)
-    {
-        if(__builtin_isinf_sign(sink_v) >= 0)
-        {
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-            if constexpr(BiasEnum == BlockAttentionBiasEnum::ALIBI ||
-                         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                         kHasLogitsSoftCap || kFp8P)
-                set_tile(m, sink_v * scale_s * C_LOG2E);
-            else
-                set_tile(m, sink_v * C_LOG2E);
-#else
-            ignore = scale_s;
-            set_tile(m, sink_v);
-#endif
-            set_tile(l, SMPLComputeDataType{1.0f});
-        }
-        else
-        {
-            set_tile(m, -numeric<SMPLComputeDataType>::infinity());
-            clear_tile(l);
-        }
-    }
-
     // Sink-aware K tile range of the block's rows: (sink_seq_end, seqlen_k_start,
     // seqlen_k_end). For non-sink, sink_seq_end is always 0.
     template <typename QOrigin>
@@ -255,17 +232,15 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
     }
 
     // LSE of a block with no K tile to visit: the sink alone, or -inf.
-    template <typename LSEaccDramBlockWindowTmp, typename RowTile>
+    template <typename LSEaccDramBlockWindowTmp, typename RowTile, typename SinkValue>
     CK_TILE_DEVICE static void StoreLseOfEmptyRows(LSEaccDramBlockWindowTmp& lse_acc_dram_window,
                                                    const RowTile& m,
-                                                   float sink_v,
-                                                   float scale_s)
+                                                   SinkValue sink_v,
+                                                   float scale_s,
+                                                   index_t q_row0)
     {
         auto lse_acc = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-        if(__builtin_isinf_sign(sink_v) >= 0)
-            set_tile(lse_acc, SMPLComputeDataType{sink_v * scale_s});
-        else
-            set_tile(lse_acc, -numeric<SMPLComputeDataType>::infinity());
+        FmhaFillEmptyRowLse<SMPLComputeDataType>(lse_acc, sink_v, scale_s, [&] { return q_row0; });
         store_tile(lse_acc_dram_window, lse_acc);
     }
 
@@ -547,7 +522,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename SinkValue>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -557,7 +533,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                                         PositionEncoding position_encoding,
                                         float scale_s,
                                         void* smem_arena,
-                                        float sink_v) const
+                                        SinkValue sink_v) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
         static_assert(!kDynamicQ || Layout::kQBytes <= Layout::kVBytes,
@@ -612,7 +588,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
         auto m_base = MLBlockTileType{};
 
         clear_tile(o_acc);
-        InitRowMaxSum(m, l, sink_v, scale_s);
+        FmhaSeedRowMaxSum<kSeedScaledMax, /*kDeferSink=*/false>(m, l, sink_v, scale_s, [&] {
+            return q_dram_block_window_tmp.get_window_origin().at(I0);
+        });
         m_base = m;
         if constexpr(kSeparateLseSum)
             l_lse = l;
@@ -635,7 +613,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
             if(logical_num_total_loop <= 0)
             {
                 if constexpr(kStoreLSE)
-                    StoreLseOfEmptyRows(lse_acc_dram_window_tmp, m, sink_v, scale_s);
+                    StoreLseOfEmptyRows(lse_acc_dram_window_tmp,
+                                        m,
+                                        sink_v,
+                                        scale_s,
+                                        q_dram_block_window_tmp.get_window_origin().at(I0));
 
                 // Note: here occ are all cleard, return it
                 // Note: q loaded but no fence, ignore it.
@@ -1086,7 +1068,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
               typename VDramBlockWindowTmp,
               typename BiasDramBlockWindowTmp,
               typename LSEaccDramBlockWindowTmp,
-              typename PositionEncoding>
+              typename PositionEncoding,
+              typename SinkValue>
     CK_TILE_HOST_DEVICE auto operator()(const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                         const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                         const VDramBlockWindowTmp& v_dram_block_window_tmp,
@@ -1095,7 +1078,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong : BlockFmhaPipelineQRKSVSTdm<Problem_,
                                         FmhaMask mask,
                                         PositionEncoding position_encoding,
                                         float scale_s,
-                                        float sink_v,
+                                        SinkValue sink_v,
                                         void* smem_arena) const
     {
         return (*this)(q_dram_block_window_tmp,
