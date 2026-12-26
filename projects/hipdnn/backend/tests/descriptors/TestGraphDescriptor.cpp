@@ -22,6 +22,8 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -297,6 +299,32 @@ TEST_F(TestGraphDescriptor, GetSerializedGraphWithoutPopulationThrows)
     // getSerializedGraph requires the buffer to be populated by finalize() or
     // buildSerializedGraph(). Without either call, the getter throws.
     ASSERT_THROW_HIPDNN_STATUS(descriptor.getSerializedGraph(), HIPDNN_STATUS_BAD_PARAM);
+}
+
+// API entry logging prints a descriptor with toString(), so it runs while another thread
+// serializes the same graph. The race itself is visible only in a ThreadSanitizer build.
+TEST_F(TestGraphDescriptor, ToStringDuringConcurrentSerialization)
+{
+    auto builder = createValidGraph();
+    const auto serializedGraph = builder.Release();
+
+    GraphDescriptor descriptor;
+    descriptor.deserializeGraph(serializedGraph.data(), serializedGraph.size());
+    const std::string before = descriptor.toString();
+    EXPECT_NE(before.find("serializedGraphSize=0}"), std::string::npos) << before;
+
+    std::string during;
+    std::thread printer([&]() { during = descriptor.toString(); });
+    std::thread serializer([&]() { descriptor.buildSerializedGraph(); });
+    printer.join();
+    serializer.join();
+
+    const std::string after = descriptor.toString();
+    EXPECT_NE(after.find("serializedGraphSize="
+                         + std::to_string(descriptor.getSerializedGraph().size) + "}"),
+              std::string::npos)
+        << after;
+    EXPECT_TRUE(during == before || during == after) << during;
 }
 
 TEST_F(TestGraphDescriptor, GetSerializedGraphEmptyOperationsThrows)

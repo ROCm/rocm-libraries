@@ -394,6 +394,9 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeGraph_ext(
  * required — if operations are set but the graph is not finalized, serialization builds from
  * operations directly. An empty operations list produces a valid (but empty) serialized graph.
  *
+ * Several threads may serialize the same graph at once, finalized or not. Modifying or finalizing
+ * the graph while another thread serializes it is undefined behavior.
+ *
  * @param [in]  descriptor        An operation graph descriptor.
  * @param [in]  requestedByteSize Size of the caller-allocated buffer in bytes.
  *                                Ignored when @p serializedGraph is @c nullptr.
@@ -423,6 +426,9 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  * query the required buffer size, then call again with a caller-allocated buffer to receive the
  * data. The descriptor must be of type HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR. An empty
  * operations list produces a valid (but empty) serialized JSON graph.
+ *
+ * Several threads may serialize the same graph at once, finalized or not. Modifying or finalizing
+ * the graph while another thread serializes it is undefined behavior.
  *
  * @param [in]  descriptor          An operation graph descriptor.
  * @param [in]  requestedByteSize   Size of the caller-allocated buffer in bytes.
@@ -537,6 +543,9 @@ typedef enum
  * Uses the standard two-call pattern: call first with @p serializedBlob set to
  * @c nullptr to query the required buffer size, then call again with a
  * caller-allocated buffer to receive the data.
+ *
+ * Several threads may serialize the same graph at once, finalized or not. Modifying or finalizing
+ * the graph while another thread serializes it is undefined behavior.
  *
  * @param [in]  graphDescriptor         An operation graph descriptor (required).
  * @param [in]  executionPlanDescriptor A finalized execution plan descriptor to embed,

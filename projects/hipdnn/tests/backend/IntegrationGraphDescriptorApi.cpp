@@ -2,8 +2,10 @@
 // SPDX-License-Identifier:  MIT
 
 #include "BackendTestHelpers.hpp"
+#include "ScopedBackendDescriptor.hpp"
 #include "hipdnn_backend.h"
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
@@ -13,11 +15,15 @@
 #include <hipdnn_test_sdk/constants/ConvFpropConstants.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <mutex>
+#include <string>
 #include <test_plugins/TestPluginConstants.hpp>
+#include <thread>
 #include <vector>
 
 using namespace backend_test;
 using namespace hipdnn_tests::constants;
+using hipdnn_backend::test_utilities::ScopedBackendDescriptor;
 using DataTypeSdk = hipdnn_flatbuffers_sdk::data_objects::DataType;
 
 class IntegrationGraphDescriptorApi : public ::testing::Test
@@ -865,4 +871,227 @@ TEST_F(IntegrationGraphDescriptorApi, DeserializedGraphRestoresTensorRuntimePass
     EXPECT_TRUE(restoredFlag);
 
     cleanup();
+}
+
+namespace
+{
+// The three C API getters that serialize a graph on demand.
+enum class GraphGetter
+{
+    BINARY,
+    JSON,
+    GRAPH_AND_PLAN
+};
+
+constexpr std::array<GraphGetter, 3> ALL_GRAPH_GETTERS
+    = {GraphGetter::BINARY, GraphGetter::JSON, GraphGetter::GRAPH_AND_PLAN};
+
+struct SerializedOutput
+{
+    hipdnnStatus_t status = HIPDNN_STATUS_INTERNAL_ERROR;
+    std::vector<uint8_t> bytes;
+};
+
+hipdnnStatus_t callGraphGetter(GraphGetter getter,
+                               hipdnnBackendDescriptor_t graph,
+                               size_t requestedByteSize,
+                               size_t* byteSize,
+                               uint8_t* output)
+{
+    switch(getter)
+    {
+    case GraphGetter::BINARY:
+        return hipdnnBackendGetSerializedBinaryGraph_ext(
+            graph, requestedByteSize, byteSize, output);
+    case GraphGetter::JSON:
+        return hipdnnBackendGetSerializedJsonGraph_ext(
+            graph, requestedByteSize, byteSize, reinterpret_cast<char*>(output));
+    case GraphGetter::GRAPH_AND_PLAN:
+        return hipdnnBackendGetSerializedBinaryGraphAndPlan_ext(
+            graph, nullptr, requestedByteSize, byteSize, output);
+    default:
+        return HIPDNN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+// The two-call pattern: query the size, then copy.
+SerializedOutput serializeWith(GraphGetter getter, hipdnnBackendDescriptor_t graph)
+{
+    SerializedOutput output;
+    size_t byteSize = 0;
+    output.status = callGraphGetter(getter, graph, 0, &byteSize, nullptr);
+    if(output.status == HIPDNN_STATUS_SUCCESS)
+    {
+        output.bytes.resize(byteSize);
+        output.status = callGraphGetter(getter, graph, byteSize, &byteSize, output.bytes.data());
+    }
+    return output;
+}
+
+// Calls the getters on one graph from several threads released together. Entry i was
+// produced by ALL_GRAPH_GETTERS[i % ALL_GRAPH_GETTERS.size()].
+std::vector<SerializedOutput> serializeConcurrently(hipdnnBackendDescriptor_t graph)
+{
+    constexpr size_t THREAD_COUNT = 3 * ALL_GRAPH_GETTERS.size();
+    std::mutex gateMutex;
+    std::condition_variable gateCondition;
+    size_t checkedIn = 0;
+    bool released = false;
+
+    std::vector<SerializedOutput> outputs(THREAD_COUNT);
+    std::vector<std::thread> threads;
+    threads.reserve(THREAD_COUNT);
+    for(size_t i = 0; i < THREAD_COUNT; ++i)
+    {
+        threads.emplace_back([&, i]() {
+            {
+                std::unique_lock<std::mutex> lock(gateMutex);
+                ++checkedIn;
+                gateCondition.notify_all();
+                gateCondition.wait(lock, [&released]() { return released; });
+            }
+            outputs[i] = serializeWith(ALL_GRAPH_GETTERS.at(i % ALL_GRAPH_GETTERS.size()), graph);
+        });
+    }
+
+    {
+        std::unique_lock<std::mutex> lock(gateMutex);
+        gateCondition.wait(lock, [&checkedIn]() { return checkedIn == THREAD_COUNT; });
+        released = true;
+    }
+    gateCondition.notify_all();
+
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+    return outputs;
+}
+
+hipdnnBackendDescriptor_t deserializeReductionGraph()
+{
+    auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
+    const flatbuffers::DetachedBuffer blob = builder.Release();
+    hipdnnBackendDescriptor_t graph = nullptr;
+    EXPECT_EQ(hipdnnBackendCreateAndDeserializeGraph_ext(&graph, blob.data(), blob.size()),
+              HIPDNN_STATUS_SUCCESS);
+    return graph;
+}
+
+// Appends the operation of a separately deserialized reduction graph to graph. Each call
+// brings its own tensor descriptors, all with the same UIDs.
+void appendReductionOperation(hipdnnBackendDescriptor_t graph)
+{
+    const ScopedBackendDescriptor source(deserializeReductionGraph());
+    hipdnnBackendDescriptor_t rawOperation = nullptr;
+    int64_t count = 0;
+    ASSERT_EQ(hipdnnBackendGetAttribute(source.get(),
+                                        HIPDNN_ATTR_OPERATIONGRAPH_OPS,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        &count,
+                                        static_cast<void*>(&rawOperation)),
+              HIPDNN_STATUS_SUCCESS);
+    const ScopedBackendDescriptor operation(rawOperation);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(hipdnnBackendSetAttribute(graph,
+                                        HIPDNN_ATTR_OPERATIONGRAPH_OPS,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        static_cast<const void*>(&rawOperation)),
+              HIPDNN_STATUS_SUCCESS);
+}
+
+hipdnnBackendDescriptor_t createGraphFromOperations(size_t operationCount)
+{
+    hipdnnBackendDescriptor_t graph = nullptr;
+    EXPECT_EQ(hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR, &graph),
+              HIPDNN_STATUS_SUCCESS);
+    for(size_t i = 0; i < operationCount; ++i)
+    {
+        appendReductionOperation(graph);
+    }
+    return graph;
+}
+
+// Every thread must get exactly the bytes that a single thread gets from an equal graph. Each
+// round uses a new graph, because only the first calls on a graph build its cached buffer.
+template <typename CreateGraph>
+void expectConcurrentGettersMatchSingleThread(const CreateGraph& createGraph)
+{
+    std::vector<SerializedOutput> expected;
+    for(const auto getter : ALL_GRAPH_GETTERS)
+    {
+        const ScopedBackendDescriptor reference(createGraph());
+        expected.push_back(serializeWith(getter, reference.get()));
+        ASSERT_EQ(expected.back().status, HIPDNN_STATUS_SUCCESS);
+        ASSERT_FALSE(expected.back().bytes.empty());
+    }
+
+    constexpr int ROUNDS = 50;
+    for(int round = 0; round < ROUNDS; ++round)
+    {
+        const ScopedBackendDescriptor graph(createGraph());
+        const auto outputs = serializeConcurrently(graph.get());
+        for(size_t i = 0; i < outputs.size(); ++i)
+        {
+            ASSERT_EQ(outputs[i].status, HIPDNN_STATUS_SUCCESS)
+                << "Round " << round << ", thread " << i;
+            ASSERT_EQ(outputs[i].bytes, expected.at(i % expected.size()).bytes)
+                << "Round " << round << ", thread " << i;
+        }
+    }
+}
+} // namespace
+
+// Test: The getters may run concurrently on a deserialized graph that is not finalized
+TEST_F(IntegrationGraphDescriptorApi, ConcurrentGettersOnUnfinalizedDeserializedGraph)
+{
+    expectConcurrentGettersMatchSingleThread([] { return deserializeReductionGraph(); });
+}
+
+// Test: The getters may run concurrently on a graph built from operations and not finalized
+TEST_F(IntegrationGraphDescriptorApi, ConcurrentGettersOnUnfinalizedOperationsGraph)
+{
+    expectConcurrentGettersMatchSingleThread([] { return createGraphFromOperations(1); });
+}
+
+// Test: A graph that cannot be serialized fails for every concurrent caller, and again later
+TEST_F(IntegrationGraphDescriptorApi, ConcurrentGettersAllFailOnInvalidGraph)
+{
+    // Two operations whose tensors share UIDs but are different descriptor objects
+    const ScopedBackendDescriptor graph(createGraphFromOperations(2));
+
+    for(const auto& output : serializeConcurrently(graph.get()))
+    {
+        EXPECT_EQ(output.status, HIPDNN_STATUS_BAD_PARAM);
+    }
+    for(const auto getter : ALL_GRAPH_GETTERS)
+    {
+        EXPECT_EQ(serializeWith(getter, graph.get()).status, HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+// Test: A change made after concurrent serialization appears in the next serialization
+TEST_F(IntegrationGraphDescriptorApi, AttributeChangeAfterConcurrentGettersIsSerialized)
+{
+    const ScopedBackendDescriptor graph(deserializeReductionGraph());
+    for(const auto& output : serializeConcurrently(graph.get()))
+    {
+        ASSERT_EQ(output.status, HIPDNN_STATUS_SUCCESS);
+    }
+
+    const std::string newName = "renamed_after_serialization";
+    ASSERT_EQ(hipdnnBackendSetAttribute(graph.get(),
+                                        HIPDNN_ATTR_OPERATIONGRAPH_NAME_EXT,
+                                        HIPDNN_TYPE_CHAR,
+                                        static_cast<int64_t>(newName.size()),
+                                        newName.c_str()),
+              HIPDNN_STATUS_SUCCESS);
+
+    const auto output = serializeWith(GraphGetter::BINARY, graph.get());
+    ASSERT_EQ(output.status, HIPDNN_STATUS_SUCCESS);
+    const auto* graphFb = hipdnn_flatbuffers_sdk::data_objects::GetGraph(output.bytes.data());
+    ASSERT_NE(graphFb->name(), nullptr);
+    EXPECT_EQ(graphFb->name()->str(), newName);
 }

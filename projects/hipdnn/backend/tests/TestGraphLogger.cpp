@@ -18,6 +18,7 @@
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <limits>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <system_error>
 #include <thread>
@@ -97,25 +98,27 @@ protected:
         }
     }
 
-    static GraphDescriptor createAndFinalizeGraph(HipdnnBackendDescriptor* operation)
+    static std::unique_ptr<GraphDescriptor>
+        createAndFinalizeGraph(HipdnnBackendDescriptor* operation)
     {
-        GraphDescriptor descriptor;
+        auto descriptor = std::make_unique<GraphDescriptor>();
         const std::array<HipdnnBackendDescriptor*, 1> ops = {operation};
-        descriptor.setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
-                                HIPDNN_TYPE_BACKEND_DESCRIPTOR,
-                                1,
-                                static_cast<const void*>(ops.data()));
+        descriptor->setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
+                                 HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                 1,
+                                 static_cast<const void*>(ops.data()));
 
         auto handle = reinterpret_cast<hipdnnHandle_t>(0x12345678);
-        descriptor.setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_HANDLE,
-                                HIPDNN_TYPE_HANDLE,
-                                1,
-                                static_cast<const void*>(&handle));
-        descriptor.finalize();
+        descriptor->setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_HANDLE,
+                                 HIPDNN_TYPE_HANDLE,
+                                 1,
+                                 static_cast<const void*>(&handle));
+        descriptor->finalize();
         return descriptor;
     }
 
-    static GraphDescriptor createAndFinalizeGraph(hipdnnDataType_t computeType = HIPDNN_DATA_FLOAT)
+    static std::unique_ptr<GraphDescriptor> createAndFinalizeGraph(hipdnnDataType_t computeType
+                                                                   = HIPDNN_DATA_FLOAT)
     {
         const auto bundle = test_utilities::createDefaultConvOp(computeType);
         return createAndFinalizeGraph(bundle.convOp.get());
@@ -193,7 +196,7 @@ TEST_F(TestGraphLogger, ReLoggingSameFinalizedGraphIsDeduplicated)
     hipdnn_backend::logging::loggerShutdown();
 
     const auto descriptor = createAndFinalizeGraph();
-    const auto serialized = descriptor.getSerializedGraph();
+    const auto serialized = descriptor->getSerializedGraph();
     logging::GraphLogger::logGraph(static_cast<const uint8_t*>(serialized.ptr), serialized.size);
 
     EXPECT_EQ(getJsonFilesInDir(_tempDir).size(), 1u);
@@ -302,7 +305,7 @@ TEST_F(TestGraphLogger, FinalizeSucceedsWithoutLoggingNonFinitePointwiseValue)
 
     const auto descriptor = createAndFinalizeGraph(pointwise.get());
 
-    EXPECT_TRUE(descriptor.isFinalized());
+    EXPECT_TRUE(descriptor->isFinalized());
     EXPECT_TRUE(getJsonFilesInDir(_tempDir).empty());
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "non-finite JSON number at $.nodes[0]"))
         << recorder.getRecordedLogsAsString();
