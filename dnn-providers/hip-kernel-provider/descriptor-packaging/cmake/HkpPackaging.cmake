@@ -86,7 +86,7 @@ function(hkp_is_concrete_arch out_var arch)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# hkp_selected_arches(<out_var> <out_source_var>)
+# hkp_selected_arches(<out_var> <out_source_var> <out_rejected_var>)
 #   Normalize GPU_TARGETS (or AMDGPU_TARGETS) into a bare gfx arch list,
 #   stripping feature suffixes (gfx942:xnack-) and dropping anything that is not
 #   a concrete gfx target name.
@@ -103,9 +103,10 @@ endfunction()
 #
 #   <out_source_var> receives the name of the variable the
 #   targets came from, or empty when neither is set, so a caller can name it in a
-#   diagnostic. No intersection with a fixed fixture set: the tool compiles from
-#   authored sources for whatever arch is requested. Only the fixed-arch slotted fixture
-#   roots intersect, in _hkp_wire_fixed_arch_root().
+#   diagnostic. <out_rejected_var> receives the dropped entries, so a caller left with
+#   no architecture can say which spellings caused it. No intersection with a fixed
+#   fixture set: the tool compiles from authored sources for whatever arch is requested.
+#   Only the fixed-arch slotted fixture roots intersect, in _hkp_wire_fixed_arch_root().
 #
 #   The only consumer of GPU_TARGETS in dnn-providers/. The sibling kpack
 #   producer, src/engines/asm_sdpa_engine/CMakeLists.txt, declares an explicit
@@ -118,7 +119,7 @@ endfunction()
 #   where a family name is unusable rather than coarse. Hence
 #   drop-with-warning, not passthrough, and no family-to-arch expansion table.
 # ---------------------------------------------------------------------------
-function(hkp_selected_arches out_var out_source_var)
+function(hkp_selected_arches out_var out_source_var out_rejected_var)
     set(_targets "")
     set(_source "")
     if(DEFINED GPU_TARGETS AND GPU_TARGETS)
@@ -130,6 +131,7 @@ function(hkp_selected_arches out_var out_source_var)
     endif()
 
     set(_selected "")
+    set(_rejected "")
     foreach(_arch IN LISTS _targets)
         string(REGEX REPLACE ":.*$" "" _bare "${_arch}")
         if(NOT _bare)
@@ -142,6 +144,7 @@ function(hkp_selected_arches out_var out_source_var)
                 "target name (a TheRock family, a generic target, or an unrecognised "
                 "spelling), so no device can select it. Nothing is packed for it. "
                 "Name concrete gfx targets in ${_source} to pack for them.")
+            list(APPEND _rejected "${_arch}")
             continue()
         endif()
         list(APPEND _selected "${_bare}")
@@ -149,6 +152,7 @@ function(hkp_selected_arches out_var out_source_var)
     list(REMOVE_DUPLICATES _selected)
     set(${out_var} "${_selected}" PARENT_SCOPE)
     set(${out_source_var} "${_source}" PARENT_SCOPE)
+    set(${out_rejected_var} "${_rejected}" PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -1280,10 +1284,21 @@ function(hkp_require_ingestor_toolchain out_arches)
         endif()
     endif()
 
-    hkp_selected_arches(_arches _arch_source)
+    hkp_selected_arches(_arches _arch_source _rejected)
     if(_arches)
         set(${out_arches} "${_arches}" PARENT_SCOPE)
         return()
+    endif()
+    if(_rejected)
+        list(JOIN _rejected ", " _rejected_csv)
+        message(FATAL_ERROR
+            "hkp: HIPDNN_ENABLE_KERNEL_INGESTOR is ON and requires at least one "
+            "concrete gfx architecture to pack for, but every target in "
+            "${_arch_source} was unusable: ${_rejected_csv}. These are not concrete "
+            "gfx architectures and cannot reach hipcc --offload-arch, so packaging "
+            "would produce an EMPTY descriptor tree. Name real gfx architectures "
+            "(e.g. gfx942) in ${_arch_source}. A family name like gfx94X-dcgpu is "
+            "valid only for the ROCm wheel extra, never for ${_arch_source}.")
     endif()
     if(_arch_source)
         message(FATAL_ERROR
@@ -2198,6 +2213,116 @@ function(_hkp_wire_fixed_arch_root)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# _hkp_wire_pointwise_model_pack(<arches> <rocm_kpack_dir> <unit_root> <root args>...)
+#   Stage the pointwise_model set (authored descriptors plus the UHD and model that
+#   uhd_model_gen generates), pack it into <unit_root>, and place the model beside the
+#   packed descriptor for every arch. Trailing arguments are the per-root arguments
+#   every root is wired with (ENABLE_ROCKE, the rocKE keywords, EXCLUDE_FOLDERS last).
+#
+#   Wired through hkp_wire_pack_target() directly rather than _hkp_wire_root(): the
+#   build fills the source root, so the configure-time probe would find no descriptor
+#   in it and leave the set dormant.
+# ---------------------------------------------------------------------------
+function(_hkp_wire_pointwise_model_pack arches rocm_kpack_dir unit_root)
+    # Created at configure time because hkp_wire_pack_target refuses a SOURCE_ROOT that is
+    # not a directory; the build fills it.
+    file(MAKE_DIRECTORY "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}")
+
+    # Staged at configure time: kernel embedding file(READ)s it while configuring, and
+    # hkp_verify_embedded_sources() requires it inside SOURCE_ROOT. Edits need a
+    # reconfigure.
+    file(COPY "${HIPKERNELPROVIDER_POINTWISE_MODEL_AUTHORED_DIR}/kernels"
+         DESTINATION "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}")
+
+    set(_pointwise_model_staged)
+    # Listed rather than globbed, so a missing descriptor fails the pack as an unresolved
+    # reference instead of silently not shipping.
+    foreach(_authored_file IN ITEMS
+            pointwise_model.kmd.json
+            pointwise_model.ued.json
+            pointwise_model.udd.json
+            pointwise_model_add.kdp.json
+            operation_is_add.umd.json
+            kernel_dtype_matches_graph.umd.json)
+        # copy_if_different does not create the parent directory.
+        get_filename_component(_authored_subdir "${_authored_file}" DIRECTORY)
+        add_custom_command(
+            OUTPUT "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/${_authored_file}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory
+                    "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/${_authored_subdir}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${HIPKERNELPROVIDER_POINTWISE_MODEL_AUTHORED_DIR}/${_authored_file}"
+                    "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/${_authored_file}"
+            DEPENDS "${HIPKERNELPROVIDER_POINTWISE_MODEL_AUTHORED_DIR}/${_authored_file}"
+            COMMENT "hkp: staging authored ${_authored_file}"
+            VERBATIM)
+        list(APPEND _pointwise_model_staged
+             "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/${_authored_file}")
+    endforeach()
+
+    # uhd_model_gen <out_dir> <descriptor roots>: it resolves the UED/KMD/UMD provenance
+    # from the staged authored copies, so those are file-level inputs, not just siblings.
+    set(_pointwise_model_generated
+        "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/pointwise_model.uhd.json"
+        "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/pointwise_model.bin")
+    add_custom_command(
+        OUTPUT ${_pointwise_model_generated}
+        COMMAND uhd_model_gen "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}"
+                "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}"
+        DEPENDS uhd_model_gen ${_pointwise_model_staged}
+        COMMENT "hkp: generating the pointwise_model UHD and model artifact"
+        VERBATIM)
+
+    add_custom_target(hkp_pointwise_model_source
+        DEPENDS ${_pointwise_model_staged} ${_pointwise_model_generated}
+        COMMENT "hkp: staging and generating the pointwise_model source root")
+
+    # PACK_JOBS precedes the root arguments, whose last keyword is multi-valued.
+    hkp_wire_pack_target(
+        NAME ${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}
+        SOURCE_ROOT "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}"
+        ARCHES "${arches}"
+        HIP_COMPILER "${HKP_HIP_COMPILER}"
+        HIP_PATH "${HKP_HIP_PATH}"
+        DEVICE_LIB_PATH "${HKP_DEVICE_LIB_PATH}"
+        ROCM_KPACK_DIR "${rocm_kpack_dir}"
+        OUT_ROOT "${unit_root}/${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}"
+        PACK_JOBS 1
+        ${ARGN})
+
+    # The configure-time glob sees an empty root, so it cannot order the pack after the
+    # root is filled; without this the pack could run first and pack nothing.
+    add_dependencies(hkp_packaging_${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}
+                     hkp_pointwise_model_source)
+
+    # The packer does not move model files, so place the model beside its descriptor per
+    # arch, after the pack: the pack wipes OUT_ROOT, and a missing model silently falls
+    # back to declared order (§5 step 7).
+    set(_pointwise_model_artifacts)
+    foreach(_arch IN LISTS arches)
+        add_custom_command(
+            OUTPUT "${unit_root}/${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}/${_arch}/pointwise_model.bin"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/pointwise_model.bin"
+                    "${unit_root}/${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}/${_arch}/pointwise_model.bin"
+            DEPENDS "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/pointwise_model.bin"
+            COMMENT "hkp: placing the pointwise_model artifact for ${_arch}"
+            VERBATIM)
+        list(APPEND _pointwise_model_artifacts
+             "${unit_root}/${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}/${_arch}/pointwise_model.bin")
+    endforeach()
+
+    add_custom_target(hkp_pointwise_model_artifact ALL
+        DEPENDS ${_pointwise_model_artifacts}
+        COMMENT "hkp: placing the pointwise_model artifact beside its descriptor")
+
+    # Ordered on the packaging TARGET, not its stamp: depending on the stamp would copy
+    # that rule chain into this target's build.make, and make would run it twice at once.
+    add_dependencies(hkp_pointwise_model_artifact
+                     hkp_packaging_${HIPKERNELPROVIDER_POINTWISE_MODEL_SET})
+endfunction()
+
+# ---------------------------------------------------------------------------
 # hkp_add_packaging()
 #   Gate production packaging on ONE source root; producer selection is per-UKD on
 #   kernel_source.kind, so every enabled producer is available to every root. Runs only
@@ -2216,7 +2341,8 @@ endfunction()
 #   is empty, or when the packer, asked at configure with the same filters, would ship
 #   nothing for any architecture this build packs for -- a clean skip, not an error,
 #   whether the root was named or inherited. Production root set but not a directory =
-#   fatal.
+#   fatal. The one exception is pointwise_model, whose root the build fills
+#   (_hkp_wire_pointwise_model_pack).
 #
 #   HIPKERNELPROVIDER_PRODUCT_STAGE_FILES is the product pack's STAGE_FILES list. A
 #   dormant product pack stages nothing, so the caller then delivers that content itself.
@@ -2359,6 +2485,8 @@ function(hkp_add_packaging)
         OUT_ROOT "${HIPKERNELPROVIDER_UNIT_ARCHIVE_FIXTURE_BUILD_DIR}"
         PACK_JOBS 1
         ${_root_args})
+    _hkp_wire_pointwise_model_pack("${_arches}" "${_rocm_kpack_dir}" "${_unit}"
+                                   ${_root_args})
 
     # Not under the unit or the integration root: no Container loads this set, so its engine
     # reaches no engine list. The unit binary reads the packed archive and builds its own
@@ -2433,6 +2561,29 @@ function(hkp_add_packaging)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# _hkp_uhd_evaluator_env(<list_var>)
+#   Append to <list_var> what test_shipped_model_optionals.py needs: it lints every
+#   shipped UHD model through hipDNN's feature evaluator, the superbuild's target, else
+#   the installed tool. Without one the test skips, as uhd_gen's suites do, unless the
+#   build requires those suites.
+# ---------------------------------------------------------------------------
+function(_hkp_uhd_evaluator_env list_var)
+    set(_env ${${list_var}})
+    if(TARGET hipdnn_uhd_features)
+        list(APPEND _env "HIPDNN_UHD_FEATURE_EVALUATOR=$<TARGET_FILE:hipdnn_uhd_features>")
+    else()
+        find_program(HKP_UHD_FEATURE_EVALUATOR hipdnn_uhd_features)
+        if(HKP_UHD_FEATURE_EVALUATOR)
+            list(APPEND _env "HIPDNN_UHD_FEATURE_EVALUATOR=${HKP_UHD_FEATURE_EVALUATOR}")
+        endif()
+    endif()
+    if(HIPDNN_REQUIRE_UHD_GEN_TESTS)
+        list(APPEND _env "HIPDNN_REQUIRE_UHD_GEN_TESTS=1")
+    endif()
+    set(${list_var} "${_env}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # hkp_register_tests(<rocm_kpack_dir> <hip_compiler> <hip_path>
 #                     <device_lib_path> <rocke_comgr_lib>)
 #   Register the pytest suite as two build-tree ctest entries running disjoint
@@ -2502,6 +2653,7 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
     if(rocke_comgr_lib)
         list(APPEND _pyenv "ROCKE_COMGR_LIB=${rocke_comgr_lib}")
     endif()
+    _hkp_uhd_evaluator_env(_pyenv)
     # The generated-header staleness tests format with HKP_CLANG_FORMAT. The lanes install
     # clang-format into the interpreter's own environment, whose scripts directory is not
     # on PATH, so look there first.
@@ -2540,6 +2692,14 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
                      ${_rocke_ignore})
     set_tests_properties(hip-kernel-provider-hkp-pack PROPERTIES
         ENVIRONMENT "${_pyenv}")
+
+    # The quick entry runs hipdnn_uhd_features (test_shipped_model_optionals.py), which in a
+    # Windows address-sanitizer build needs the sanitizer, ROCm and build DLL directories on
+    # PATH, as uhd_gen_tests and the census entries get them.
+    if(DEFINED TEST_ENVIRONMENT_MODIFICATION)
+        set_tests_properties(hip-kernel-provider-hkp-pack-quick hip-kernel-provider-hkp-pack
+            PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+    endif()
 
     # Both entries are add_test()'d in this scope, so the YAML's test_patterns match them
     # via the directory-property loop. EXPLICIT_TESTS is avoided:

@@ -43,14 +43,20 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # hkp_verify_embedded_sources() compares this list against the staged descriptors.
     set(_ingestor_kernel_dir
         "${CMAKE_CURRENT_SOURCE_DIR}/../engines/kernel_ingestor_engine/test_descriptors/unit/pointwise/kernels")
+    # pointwise_model embeds its own kernel, taken from its staging root (staged at
+    # configure time by HkpPackaging.cmake): hkp_verify_embedded_sources() requires a
+    # pack's embedded source to come from inside that pack's root.
+    set(_model_kernel_dir "${HIPKERNELPROVIDER_POINTWISE_MODEL_STAGE_DIR}/kernels")
     add_kernels_for_embedding(
         TARGET hip_kernel_provider_tests
         FILES "${_ingestor_kernel_dir}/PointwiseAdd.cpp"
               "${_ingestor_kernel_dir}/PointwiseMul.cpp"
               "${_ingestor_kernel_dir}/PointwiseSub.cpp"
+              "${_model_kernel_dir}/PointwiseModelAdd.cpp"
         KEYS kernels/PointwiseAdd.cpp
              kernels/PointwiseMul.cpp
              kernels/PointwiseSub.cpp
+             kernels/PointwiseModelAdd.cpp
     )
     add_kernels_for_embedding(
         TARGET hip_kernel_provider_tests
@@ -348,7 +354,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # Building this binary by name -- what `ninja check` does -- otherwise runs the cases
     # against a directory that does not exist yet, and they skip rather than fail.
     # Each descriptor set has its own staging target. Name each one individually.
-    foreach(_hkp_set hkp_packaging_unit hkp_packaging_unit_shared)
+    foreach(_hkp_set hkp_packaging_unit hkp_packaging_unit_shared
+                     hkp_packaging_${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}
+                     hkp_pointwise_model_artifact)
         if(TARGET ${_hkp_set})
             add_dependencies(hip_kernel_provider_tests ${_hkp_set})
             add_dependencies(hip_kernel_provider_census_tests ${_hkp_set})
@@ -420,13 +428,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         add_dependencies(hip_kernel_provider_census_tests hkp_packaging_product)
     endif()
 
-    # The parent of the unit descriptor sets, and the only root this binary reads.
+    # The parent of the unit descriptor sets, the only root whose embedded sources this
+    # binary carries.
     # A walk of a parent reaches every subtree staged under it, so a further pack
     # there comes under the check with no edit here.
     hkp_verify_embedded_sources(
         TARGET hip_kernel_provider_tests
         STAGED_DESCRIPTOR_ROOTS ${HIPKERNELPROVIDER_UNIT_BUILD_DIR}
-        PACK_NAMES unit unit_shared
+        # pointwise_model is staged here because its embedded kernel is carried only by
+        # this binary.
+        PACK_NAMES unit unit_shared ${HIPKERNELPROVIDER_POINTWISE_MODEL_SET}
     )
 
     # One census entry per architecture the `unit` pack was wired for, each running this
