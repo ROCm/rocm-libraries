@@ -299,7 +299,10 @@ The library provides three direct methods - LU, QR and Inversion (based on QR de
 
 LU
 --
-Lower-Upper Decomposition factors a given square matrix into lower and upper triangular matrix, such that :math:`A = LU`.
+The LU solver factors a square matrix as :math:`A = LU` without pivoting.
+``Build()`` reports a fatal error if it encounters a zero pivot. This can happen
+even for a nonsingular matrix that requires a row interchange.
+Small nonzero pivots are accepted but can cause a large loss of accuracy.
 
 :cpp:class:`rocalution::LU`
 

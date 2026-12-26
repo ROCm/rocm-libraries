@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2021 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -32,7 +32,9 @@ namespace rocalution
 
     /** \ingroup solver_module
   * \class LU
-  * \brief LU decomposition direct solver.
+  * \brief LU direct solver without pivoting.
+  * \details Build() reports a fatal error on a zero pivot. Small nonzero pivots
+  * can give inaccurate solutions even for well-conditioned matrices.
   *
   * \tparam OperatorType - can be LocalMatrix
   * \tparam VectorType - can be LocalVector
