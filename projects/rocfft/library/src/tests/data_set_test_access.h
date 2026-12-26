@@ -75,13 +75,6 @@ struct data_set_test_access
                                   offsets);
     }
 
-    static data_set_t untyped(const std::vector<size_t>& lower,
-                              const std::vector<size_t>& upper,
-                              const std::vector<size_t>& strides,
-                              size_t                     batch_rank = 1)
-    {
-        return data_set_t(lower, upper, strides, batch_rank);
-    }
     static data_set_t with_type(data_set_t                      data_set,
                                 rocfft_array_type               array_type,
                                 std::optional<rocfft_precision> precision,

@@ -84,16 +84,6 @@ struct rocfft_brick_t
     rocfft_brick_t(rocfft_brick_t&&)                 = default;
     rocfft_brick_t& operator=(rocfft_brick_t&&) = default;
 
-    // all vectors here are column-major, with same size as FFT
-    // rank + 1 (batch axis last)
-    rocfft_brick_t(const std::vector<size_t>& field_lower,
-                   const std::vector<size_t>& field_upper,
-                   const std::vector<size_t>& brick_stride,
-                   const rocfft_location_t&   location)
-        : layout(field_lower, field_upper, brick_stride)
-        , location(location)
-    {
-    }
     rocfft_brick_t(const data_set_t& brick_layout, const rocfft_location_t& location)
         : layout(brick_layout)
         , location(location)
@@ -111,18 +101,33 @@ struct rocfft_brick_t
     }
 
     std::string str() const;
+
+private:
+    // Untyped constructor for C-API brick creation and MPI brick allgather,
+    // before the owning field's array type and precision are known. All vectors
+    // are column-major, with size equal to FFT rank + 1 (batch axis last).
+    rocfft_brick_t(const std::vector<size_t>& field_lower,
+                   const std::vector<size_t>& field_upper,
+                   const std::vector<size_t>& brick_stride,
+                   const rocfft_location_t&   location)
+        : layout(field_lower, field_upper, brick_stride)
+        , location(location)
+    {
+    }
+
+    friend rocfft_status rocfft_brick_create(
+        rocfft_brick*, const size_t*, const size_t*, const size_t*, size_t, int);
+    friend struct rocfft_plan_description_t;
+    friend struct field_test_access;
 };
 
 /**
  * @brief Distributed data field composed of bricks covering a global data range.
  *
- * Fields constructed through the public constructors are finalized upon construction
+ * Fields constructed through the public constructor are finalized upon construction
  * (non-empty, dimensionally consistent, valid tessellation, uniform set array type
- * and precision). Fields built incrementally through the public C API remain
- * unfinalized until `finalize()` succeeds.
- *
- * @note Apart from brick addition and `finalize()`, all member functions require a
- * finalized field and throw `std::logic_error` if called on an unfinalized one.
+ * and precision). Fields built incrementally through the public C API are finalized
+ * by `rocfft_plan_description_t` via `finalize()` before being exposed elsewhere.
  */
 struct rocfft_field_t
 {
@@ -134,7 +139,7 @@ struct rocfft_field_t
      */
     const data_set_t& get_global_data_range() const
     {
-        require_finalized();
+        assert_finalized();
         return global_data_range;
     }
 
@@ -144,7 +149,7 @@ struct rocfft_field_t
      */
     const std::set<size_t>& get_undistributed_length_dimensions() const
     {
-        require_finalized();
+        assert_finalized();
         return undistributed_length_dimensions;
     }
 
@@ -154,7 +159,7 @@ struct rocfft_field_t
      */
     inline bool has_undistributed_length_axes() const
     {
-        require_finalized();
+        assert_finalized();
         return undistributed_length_dimensions.size() == global_data_range.get_len_rank();
     }
 
@@ -162,7 +167,6 @@ struct rocfft_field_t
      * @return The array type shared by all bricks of the field.
      */
     rocfft_array_type get_array_type() const;
-
     /**
      * @return The precision shared by all bricks of the field.
      */
@@ -247,22 +251,12 @@ struct rocfft_field_t
      * length rank, batch rank, and embedding), and all bricks must have the same,
      * set array type and precision.
      *
-     * @throw std::invalid_argument if @p field_bricks is empty, if any brick has
-     * an unset array type or precision, if bricks have different array types,
-     * precisions, or embeddings, if bricks are not dimensionally consistent, or if
-     * the bricks do not form a valid tessellation of the field's global data range.
+     * @throw std::invalid_argument if @p field_bricks is empty, if bricks have
+     * different array types, precisions, or embeddings, if bricks are not
+     * dimensionally consistent, or if the bricks do not form a valid tessellation
+     * of the field's global data range.
      */
     rocfft_field_t(std::vector<rocfft_brick_t> field_bricks);
-
-    /**
-     * @brief Constructs a field, assigning the given array type and precision to
-     * bricks that lack them before validating the field as above.
-     * @throw std::invalid_argument if `array_type` is unset, an existing brick's
-     * array type or precision conflicts with the given values, or validation fails.
-     */
-    rocfft_field_t(std::vector<rocfft_brick_t> field_bricks,
-                   rocfft_array_type           array_type,
-                   rocfft_precision            precision);
 
     rocfft_field_t(const rocfft_field_t&) = default;
     rocfft_field_t& operator=(const rocfft_field_t&) = default;
@@ -271,25 +265,25 @@ struct rocfft_field_t
 
     inline const std::vector<rocfft_brick_t>& get_bricks() const
     {
-        require_finalized();
+        assert_finalized();
         return bricks;
     }
     inline const rocfft_brick_t& get_brick(size_t brick_idx) const
     {
-        require_finalized();
+        assert_finalized();
         if(brick_idx >= bricks.size())
             throw std::out_of_range("Brick index out of range in " + ROCFFT_CURRENT_FUNCTION);
         return bricks[brick_idx];
     }
     inline size_t num_bricks() const
     {
-        require_finalized();
+        assert_finalized();
         return bricks.size();
     }
 
     inline std::set<size_t> ranks() const
     {
-        require_finalized();
+        assert_finalized();
         return std::accumulate(bricks.begin(),
                                bricks.end(),
                                std::set<size_t>{},
@@ -304,10 +298,16 @@ private:
                                                    rocfft_array_type           array_type,
                                                    rocfft_precision            precision);
 
-    inline void require_finalized() const
+    // Private constructor used solely by `finalize()` to assign array type and
+    // precision to untyped C-API bricks before validating the field.
+    rocfft_field_t(std::vector<rocfft_brick_t> field_bricks,
+                   rocfft_array_type           array_type,
+                   rocfft_precision            precision);
+
+    inline void assert_finalized() const
     {
-        if(global_data_range.array_type == rocfft_array_type_unset)
-            throw std::logic_error("Operation requires a finalized rocfft_field_t.");
+        assert(!bricks.empty() && global_data_range.array_type != rocfft_array_type_unset
+               && global_data_range.precision != data_set_t::precision_unset);
     }
 
     /**
@@ -325,7 +325,7 @@ private:
      * @brief Validates and refreshes the derived state of a field whose bricks were
      * added incrementally (and thus unvalidated) through the public C API
      * (`rocfft_field_create` + `rocfft_field_add_brick`), by re-running the
-     * typed brick-vector constructor. Intended solely for finalizing such externally,
+     * private typing constructor. Intended solely for finalizing such externally,
      * incrementally-defined fields.
      *
      * @note If validation fails, the object is left in an undefined state.
@@ -335,7 +335,6 @@ private:
         rocfft_field_t finalized_field(std::move(bricks), array_type, precision);
         std::swap(*this, finalized_field);
     }
-
     void erase_unit_length_axis(size_t len_dim);
     void reorder_length_axes(const std::vector<size_t>& len_axis_order);
 
