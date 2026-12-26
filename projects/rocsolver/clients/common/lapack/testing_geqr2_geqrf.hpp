@@ -453,6 +453,19 @@ void testing_geqr2_geqrf(Arguments& argus)
 {
     // get arguments
     rocblas_local_handle handle;
+
+    if(GEQRF && argus.alg_mode == 1)
+    {
+        EXPECT_ROCBLAS_STATUS(
+            rocsolver_set_alg_mode(handle, rocsolver_function_geqrf, rocsolver_alg_mode_qr_trsm),
+            rocblas_status_success);
+        rocsolver_alg_mode alg_mode;
+        EXPECT_ROCBLAS_STATUS(
+            rocsolver_get_alg_mode(handle, rocsolver_function_geqrf, &alg_mode),
+            rocblas_status_success);
+        EXPECT_EQ(alg_mode, rocsolver_alg_mode_qr_trsm);
+    }
+
     I m = argus.get<I>("m");
     I n = argus.get<I>("n", m);
     I lda = argus.get<I>("lda", m);

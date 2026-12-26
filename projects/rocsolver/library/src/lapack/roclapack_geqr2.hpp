@@ -40,7 +40,7 @@
 
 ROCSOLVER_BEGIN_NAMESPACE
 
-template <int MAX_THDS, typename T, typename I, typename S, typename U>
+template <int MAX_THDS, typename T, bool TAU2, typename I, typename S, typename U>
 ROCSOLVER_KERNEL void __launch_bounds__(MAX_THDS) geqr2_kernel_small(const I m,
                                                                      const I n,
                                                                      U AA,
@@ -109,7 +109,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(MAX_THDS) geqr2_kernel_small(const I m,
                 norm2 += sval[k];
 
             // set tau, beta, and put scaling factor into sval[0]
-            run_set_taubeta<T>(tmptau, &norm2, x, diag + j);
+            run_set_taubeta<T, S, TAU2>(tmptau, &norm2, x, diag + j);
 
             tau[j] = tmptau[0];
             sval[0] = norm2;
@@ -222,7 +222,7 @@ rocblas_status rocsolver_geqr2_geqrf_argCheck(rocblas_handle handle,
     return rocblas_status_continue;
 }
 
-template <typename T, typename I, typename U, bool COMPLEX = rocblas_is_complex<T>>
+template <typename T, bool TAU2 = false, typename I, typename U, bool COMPLEX = rocblas_is_complex<T>>
 rocblas_status rocsolver_geqr2_template(rocblas_handle handle,
                                         const I m,
                                         const I n,
@@ -260,14 +260,14 @@ rocblas_status rocsolver_geqr2_template(rocblas_handle handle,
         const size_t lmemsize = ((256 / props->warpSize) + mm + nn + 1 + mm * nn) * sizeof(T);
         if(lmemsize <= props->sharedMemPerBlock && nn == mm)
         {
-            ROCSOLVER_LAUNCH_KERNEL((geqr2_kernel_small<256, T>), dim3(1, 1, batch_count), dim3(256),
+            ROCSOLVER_LAUNCH_KERNEL((geqr2_kernel_small<256, T, TAU2>), dim3(1, 1, batch_count), dim3(256),
                                     lmemsize, stream, mm, nn, A, shiftA + idx2D(j, j, lda), lda,
                                     strideA, (S*)diag + j, dim, ipiv + j, strideP);
             break;
         }
 
         // generate Householder reflector to work on column j
-        rocsolver_larfg_template<T>(handle, m - j, A, shiftA + idx2D(j, j, lda), (S*)diag, j, dim,
+        rocsolver_larfg_template<T, TAU2>(handle, m - j, A, shiftA + idx2D(j, j, lda), (S*)diag, j, dim,
                                     A, shiftA + idx2D(std::min(j + 1, m - 1), j, lda), (I)1, strideA,
                                     (ipiv + j), strideP, batch_count, (T*)work_workArr, Abyx_norms);
 
