@@ -31,8 +31,10 @@ SOFTWARE.
 
 // LTRB to XYWH
 
-[[maybe_unused]] static __global__ void roi_conversion_ltrb_to_xywh(int* roiTensorPtrSrc) {
+[[maybe_unused]] static __global__ void roi_conversion_ltrb_to_xywh(int* roiTensorPtrSrc,
+                                                                    int batchSize) {
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 4;
+    if (id_x / 4 >= batchSize) return;
 
     int4* roiTensorPtrSrc_i4;
     roiTensorPtrSrc_i4 = (int4*)&roiTensorPtrSrc[id_x];
@@ -55,7 +57,7 @@ SOFTWARE.
                             ceil((float)globalThreads_y / localThreads_y),
                             ceil((float)globalThreads_z / localThreads_z)),
                        dim3(localThreads_x, localThreads_y, localThreads_z), 0, handle.GetStream(),
-                       (int*)roiTensorPtrSrc);
+                       (int*)roiTensorPtrSrc, globalThreads_x);
     HIP_CHECK_LAUNCH_RETURN();
 
     return RPP_SUCCESS;
@@ -63,8 +65,10 @@ SOFTWARE.
 
 // XYWH to LTRB
 
-[[maybe_unused]] static __global__ void roi_conversion_xywh_to_ltrb(int* roiTensorPtrSrc) {
+[[maybe_unused]] static __global__ void roi_conversion_xywh_to_ltrb(int* roiTensorPtrSrc,
+                                                                    int batchSize) {
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 4;
+    if (id_x / 4 >= batchSize) return;
 
     int4* roiTensorPtrSrc_i4;
     roiTensorPtrSrc_i4 = (int4*)&roiTensorPtrSrc[id_x];
@@ -87,7 +91,7 @@ SOFTWARE.
                             ceil((float)globalThreads_y / localThreads_y),
                             ceil((float)globalThreads_z / localThreads_z)),
                        dim3(localThreads_x, localThreads_y, localThreads_z), 0, handle.GetStream(),
-                       (int*)roiTensorPtrSrc);
+                       (int*)roiTensorPtrSrc, globalThreads_x);
     HIP_CHECK_LAUNCH_RETURN();
 
     return RPP_SUCCESS;
