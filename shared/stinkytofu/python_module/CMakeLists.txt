@@ -41,7 +41,12 @@ endif()
 # ============================================================================
 
 # nanobind requires find_package(Python ...) not Python3
-find_package(Python COMPONENTS Interpreter Development.Module REQUIRED)
+if(STINKYTOFU_PYTHON_STABLE_ABI)
+    find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
+    set(_stinkytofu_nanobind_abi STABLE_ABI)
+else()
+    find_package(Python COMPONENTS Interpreter Development.Module REQUIRED)
+endif()
 
 include(FetchContent)
 FetchContent_Declare(
@@ -61,6 +66,7 @@ set_directory_properties(PROPERTIES COMPILE_OPTIONS "")
 
 nanobind_add_module(stinkytofu_python
     NB_STATIC  # Build as static module
+    ${_stinkytofu_nanobind_abi}
     src/python_bindings.cpp
     src/logical_count.cpp
     src/HardwareCaps.cpp
@@ -208,7 +214,7 @@ if(DEFINED SKBUILD)
         install(FILES $<TARGET_SONAME_FILE:stinkytofu> DESTINATION stinkytofu)
     endif()
     install(FILES stinkytofu/__init__.py DESTINATION stinkytofu)
-    install(FILES "${CMAKE_BINARY_DIR}/intrinsics.st.bc" DESTINATION stinkytofu)
+    install(FILES "${PROJECT_BINARY_DIR}/intrinsics.st.bc" DESTINATION stinkytofu)
 endif()
 
 message(STATUS "StinkyTofu Python module configured successfully")
