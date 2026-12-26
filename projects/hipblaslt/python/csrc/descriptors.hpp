@@ -6,7 +6,9 @@
 
 #include <hipblaslt/hipblaslt.h>
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace hipblaslt_py
 {
@@ -27,8 +29,27 @@ namespace hipblaslt_py
         Handle& operator=(const Handle&) = delete;
 
         // Raises HipblasLtError if hipblasLtDestroy fails; the handle is released either way,
-        // since the call consumes it.
+        // since the call consumes it. Waits for a matmul still using the handle.
         void close();
+        // Held by a matmul from before its launch until its stream is done, so calls on the handle
+        // run one at a time (hipBLASLt needs a stream's work done before the handle moves to
+        // another) and close() can't destroy it under queued work. Never waited for while holding
+        // the GIL.
+        std::mutex& mutex() const
+        {
+            return busy_;
+        }
+        // The HIP device that was current when the handle was created.
+        int device() const
+        {
+            return device_;
+        }
+        // Whether a call holds the handle now, for tests.
+        bool in_use() const
+        {
+            std::unique_lock<std::mutex> lock(busy_, std::try_to_lock);
+            return !lock.owns_lock();
+        }
         bool closed() const
         {
             return h_ == nullptr;
@@ -39,8 +60,10 @@ namespace hipblaslt_py
         static int live();
 
     private:
-        hipblasStatus_t   release() noexcept;
-        hipblasLtHandle_t h_ = nullptr;
+        hipblasStatus_t    release() noexcept;
+        hipblasLtHandle_t  h_      = nullptr;
+        int                device_ = 0;
+        mutable std::mutex busy_;
     };
 
     class MatmulDesc
@@ -54,9 +77,28 @@ namespace hipblaslt_py
         {
             return d_;
         }
+        // hipBLASLt has no attribute to read these back, so the wrapper keeps them.
+        hipblasComputeType_t compute_type() const
+        {
+            return compute_type_;
+        }
+        hipDataType scale_type() const
+        {
+            return scale_type_;
+        }
+
+        // Held while hipBLASLt uses the object (an attribute call, a matmul's launch), so another
+        // thread can't change it then. Never waited for while holding the GIL.
+        std::mutex& mutex() const
+        {
+            return mu_;
+        }
 
     private:
         hipblasLtMatmulDesc_t d_ = nullptr;
+        mutable std::mutex    mu_;
+        hipblasComputeType_t  compute_type_;
+        hipDataType           scale_type_;
     };
 
     class MatrixLayout
@@ -71,8 +113,16 @@ namespace hipblaslt_py
             return l_;
         }
 
+        // Held while hipBLASLt uses the object (an attribute call, a matmul's launch), so another
+        // thread can't change it then. Never waited for while holding the GIL.
+        std::mutex& mutex() const
+        {
+            return mu_;
+        }
+
     private:
         hipblasLtMatrixLayout_t l_ = nullptr;
+        mutable std::mutex      mu_;
     };
 
     class Preference
@@ -87,8 +137,16 @@ namespace hipblaslt_py
             return p_;
         }
 
+        // Held while hipBLASLt uses the object (an attribute call, a matmul's launch), so another
+        // thread can't change it then. Never waited for while holding the GIL.
+        std::mutex& mutex() const
+        {
+            return mu_;
+        }
+
     private:
         hipblasLtMatmulPreference_t p_ = nullptr;
+        mutable std::mutex          mu_;
     };
 
 } // namespace hipblaslt_py

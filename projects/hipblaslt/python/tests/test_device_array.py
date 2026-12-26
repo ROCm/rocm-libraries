@@ -482,3 +482,13 @@ def test_copy_to_host_checks_the_actual_view_strides():
         with pytest.raises(TypeError, match="must be C-contiguous"):
             dev.copy_to_host(out)
     np.testing.assert_array_equal(backing, np.full_like(backing, -1))
+
+
+def test_empty_checks_its_shape_and_type():
+    with pytest.raises(ValueError, match="negative dimensions"):
+        c.DeviceArray.empty([2, -1], c.DataType.R_32F)
+    with pytest.raises(ValueError, match="more than 2\\^64 bytes"):
+        c.DeviceArray.empty([2**62, 4], c.DataType.R_32F)
+    with pytest.raises(ValueError, match="doesn't support DataType.R_4F_E2M1 yet"):
+        c.DeviceArray.empty([4], c.DataType.R_4F_E2M1)
+    assert c.DeviceArray.empty([0, 4], c.DataType.R_32F).nbytes == 0
