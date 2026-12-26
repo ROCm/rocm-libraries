@@ -5,16 +5,19 @@ come out exactly as with the mode off. CPU-only: gfx1250 assembly is emitted, no
 GPU."""
 
 import os
+import re
 
 import pytest
 
 import legacy_gir_corpus as corpus
+from config_harness import emit_kernels_from_config
 from tensilelite.Components.GirFrame import Families
 
 pytestmark = pytest.mark.unit
 
 _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
+_OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
 
 
 def _mode(value):
@@ -32,9 +35,9 @@ def test_loop_model_kernels_come_out_of_observe_as_of_off():
 
 
 def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
-    # Observe records no family yet, so it has nothing to import for a legacy kernel and must not
-    # even change its token stream. The tdm3 entries change by design: a forced mode hands a kernel
-    # GirContract.py orders back to two LDS buffers.
+    # Observe records tdm3 alone, so it has nothing to import for a legacy kernel of any other
+    # family and must not even change its token stream. A forced mode changes a tdm3 kernel by
+    # design: it decides whether the kernel keeps its third LDS buffer.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if all(family != Families.TDM3 for family, _ in entry.expect))
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
@@ -87,3 +90,59 @@ def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_ag
     assert corpus.compareDigests(default, observe) == []
     reports = compare_directory(frames)
     assert reports and not [str(report) for report in reports if report.errors()]
+
+
+def test_owning_tdm3_changes_the_tdm3_kernels_alone():
+    # The corpus's tdm3 entries emit in Observe; owning tdm3 overrides it. Observe keeps the third
+    # buffer of every legacy kernel that asks for one, Own only of a kernel GIR can order
+    # (Mode.ownable): a tdm3 kernel of Observe that Own does not take falls back to two buffers,
+    # under the name of a two-buffer kernel.
+    entries = tuple(entry for entry in corpus.MANIFEST
+                    if any(family == Families.TDM3 for family, _ in entry.expect)) \
+        + (corpus.MANIFEST[0],)
+    observed = corpus.digestManifest(entries, tokens=False, overrides=_mode("observe"))
+    owned = corpus.digestManifest(entries, tokens=False, overrides=_OWN_TDM3)
+    assert not observed["failures"] and not owned["failures"]
+
+    def tdm3(digest):
+        return {(kernel["entry"], kernel["kernel"]) for kernel in digest["kernels"]
+                if kernel["family"] == Families.TDM3}
+
+    changes = corpus.compareDigests(observed, owned, asmOnly=True)
+    assert tdm3(owned) and tdm3(owned) <= tdm3(observed)
+    assert {(entry, kernel) for what, entry, kernel in changes if what != "new"} == tdm3(observed)
+    fallbacks = {(entry, kernel) for what, entry, kernel in changes if what == "new"}
+    assert not fallbacks & tdm3(owned)
+    assert len(fallbacks) == len(tdm3(observed) - tdm3(owned))
+
+
+@pytest.mark.parametrize("problem", [6, 10, 11])
+def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s(problem):
+    # Problems 10 and 11 have LocalSplitU 2. StinkyTofu aborts when a cross-wave hazard of an owned
+    # kernel reaches its consumer on a path without a fence, so emitting one checks its fences.
+    results = emit_kernels_from_config(corpus.CORPUS_CONFIG, limit=1, arch="gfx1250",
+                                       canonical=False, problem_index=problem,
+                                       global_overrides=_OWN_TDM3, with_kernels=True)
+    [(_base, src, err, kernel)] = results
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    assert "GIR fence" in src
+    assert "bypass sync" not in src and "auto token transition barrier" not in src
+
+
+@pytest.mark.parametrize("problem", [6, 9])
+def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(problem):
+    # Each trip reads the buffer filled two trips before, so no wait of the loop drains the tensor
+    # counter, the scales' read of MX problem 6 included. A short trip reaches the loop's guard with
+    # the first prefetch alone, and the guard sends it to the one-trip exit, which drains: the
+    # loop's entry has both prefetches in flight and drains nothing.
+    [(_base, src, err, kernel)] = emit_kernels_from_config(
+        corpus.CORPUS_CONFIG, limit=1, arch="gfx1250", canonical=False, problem_index=problem,
+        global_overrides=_OWN_TDM3, with_kernels=True)
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    start = src.index("\nlabel_LoopBeginL:")
+    end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+    waits = re.findall(r"s_wait_tensorcnt (\d+)", src[start:end])
+    assert waits and "0" not in waits
+    entry = src.index("\nlabel_openLoopL:")
+    assert "s_wait_tensorcnt 0" not in src[entry:src.index("s_barrier_signal", entry)]
+    assert "s_wait_tensorcnt 0" in src[src.index("\nlabel_toPGR1:"):]

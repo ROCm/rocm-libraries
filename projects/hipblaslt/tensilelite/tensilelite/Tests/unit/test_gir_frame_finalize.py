@@ -9,11 +9,12 @@ import pytest
 import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
-                                SEndpgm, SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds,
-                                VMovB32)
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
+                                SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
+                                SSwapPCB64, TensorLoadToLds, VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
 
@@ -51,8 +52,9 @@ def _writer(records, ring=2):
 class _Recording:
     """Stamps and records, as the recorder makes them, for a hand-written body."""
 
-    def __init__(self):
+    def __init__(self, ring=2):
         self.records = {}
+        self.ring = ring
 
     def _new(self, record):
         self.records[len(self.records)] = record
@@ -60,14 +62,14 @@ class _Recording:
 
     def read(self, token, inst=None):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
-        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(inst or _read(), [token],
                                      Recorder.Stamp(action, "Ds", (access,)))
 
     def fill(self, token):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
-        access = {"is_write": True, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
@@ -86,7 +88,7 @@ class _Recording:
 
     def epilogueRead(self):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False))
-        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": 0, "cross_agent": True}
         return Recorder._stamp(_read(), Recorder.Stamp(action, "Ds", (access,)))
 
@@ -209,6 +211,42 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
                                (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
 
 
+def test_three_buffers_turn_once_a_trip_and_a_skipped_loop_arrives_behind():
+    """tdm3's ring: two fills before the loop, a trip reading the oldest buffer and filling the
+    third, and a branch past the loop into the no-load loop. The tokens name the buffers of the
+    path that runs the loop once. The skip reaches the no-load loop's read without the trip's read
+    swap, so there the frame names the buffer the first fill wrote, one behind its token."""
+    rec = _Recording(ring=3)
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    fill0, swap0, fill1, swap1 = rec.fill(0), rec.swap(tensor), rec.fill(1), rec.swap(tensor)
+    read0, swap2, fill2, swap3 = rec.read(0), rec.swap(read), rec.fill(2), rec.swap(tensor)
+    drain, swap4 = rec.read(1), rec.swap(read)
+    body = _module("body",
+                   _module("setupNewTile", fill0, swap0, fill1, swap1,
+                           SCBranchSCC1(labelName="label_LoopEnd", comment="")),
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap2, fill2, swap3,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop",
+                           _module("noLoadLoopBody", Label("LoopEnd", ""), drain, swap4)))
+    frame = Finalize.nameActions(_writer(rec.records, ring=3), body)
+    readGen, tensorGen = 0, 1
+    assert [_named(inst) for inst in (fill0, fill1, read0, fill2, drain)] == [
+        (0, 0, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (2, 0, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (4, 4, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
+        (6, 4, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (8, 8, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
+    assert frame.generations == {
+        ("A", read): Finalize.StreamGeneration(readGen, "A", read, 3, 0),
+        ("A", tensor): Finalize.StreamGeneration(tensorGen, "A", tensor, 3, 2)}
+    assert frame.edges == [(0, 4, False), (0, 8, False), (4, 4, True), (4, 8, False)]
+    assert frame.incomings == [(4, 0, readGen, 0), (4, 0, tensorGen, 2), (4, 4, readGen, 1),
+                               (4, 4, tensorGen, 1), (8, 0, tensorGen, 2), (8, 4, readGen, 1),
+                               (8, 4, tensorGen, 1)]
+    # (read, tensor) phases on entering the no-load loop: skipped, after one trip, after two.
+    assert LegacyDump.reachableFrames(frame)[2] == {(0, 2), (1, 0), (2, 1)}
+
+
 def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
     rec, body, _ = _rotatingKernel()
     frame = Finalize.nameActions(_writer(rec.records), body)
@@ -238,6 +276,66 @@ def test_with_k1_off_the_frontend_dump_names_an_lds_instruction_without_action_d
                                                                              body), "k", 2))
     assert front.of("stat")[0]["untagged_lds"] == "1"
     assert front.of("untagged") == [{"module": "noLoadLoopBody", "type": "DSLoadB64"}]
+
+
+def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_its_transfer():
+    rec, body, _ = _rotatingKernel()
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "# generations: gen0=A.read gen1=A.tensor" in text
+    blocks = {chunk.split(":", 1)[0]: chunk for chunk in text.split("\nBlock ")[1:]}
+    # A Program always grows an exit block. A Return does not name it, so the renderer's
+    # reverse postorder lists that unreachable block first.
+    assert list(blocks) == ["end", "entry", "label_LoopBeginL", "label_LoopBeginL_1"]
+    assert "phi:" not in blocks["end"] and "term: <none>" in blocks["end"]
+    assert [line.strip() for line in blocks["label_LoopBeginL"].splitlines()] == [
+        "label_LoopBeginL:",
+        "phi:  gen0:A.read/r0 = phi(entry:forward, label_LoopBeginL:forward) ring=2",
+        "phi:  gen1:A.tensor/r0 = phi(entry:forward, label_LoopBeginL:forward) ring=2",
+        "ds_load     A.shared[gen0[v]] -> A.register",
+        "Mark  swap {'stream': 'read', 'operands': 'A'}",
+        "Mark  swap {'stream': 'tensor', 'operands': 'A'}",
+        "tensor_load A.global -> A.shared[gen1[v+1]]",
+        "term: CondGoto('SCC == 0' [label_LoopBeginL] -> label_LoopBeginL, else label_LoopBeginL_1)"]
+    assert "phi:" not in blocks["entry"] and "phi:" not in blocks["label_LoopBeginL_1"]
+    assert "term: Return" in blocks["label_LoopBeginL_1"] and "\ncontract:" not in text
+    edges = text.split("\nedges:\n", 1)[1].split("\n\n", 1)[0]
+    assert [line.strip() for line in edges.splitlines()] == [
+        "entry -> label_LoopBeginL: pred=- axes=('swap',) flags=-",
+        "gen0:A.read/r0: semantic=Identity transfer=Identity",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "label_LoopBeginL -> label_LoopBeginL: pred=SCC == 0 axes=('swap',) flags=('latch',)",
+        "gen0:A.read/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "label_LoopBeginL -> label_LoopBeginL_1: pred=SCC != 0 axes=('swap',) flags=('exit',)",
+        "gen0:A.read/r0: semantic=Relative(swap,+1) transfer=Advance(+1)",
+        "gen1:A.tensor/r0: semantic=Relative(swap,+1) transfer=Advance(+1)"]
+
+
+def test_the_gir_view_marks_an_action_that_moves_no_buffer_with_its_instruction():
+    rec = _Recording()
+    other = rec._new(Recorder.ActionRecord(Recorder.OTHER))
+    unnamed = rec._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False,
+                                             storage=Recorder.EPILOGUE))
+    body = _module("body",
+                   _module("setupNewTile", Recorder._stamp(_load(), Recorder.Stamp(other, "Other"))),
+                   _module("loopBody", Recorder._stamp(_read(), Recorder.Stamp(unnamed, "Ds"))))
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "# generations: -" in text
+    assert "  Mark  other {'inst': 'tensor_load_to_lds'}" in text
+    assert "  Mark  access {'inst': 'ds_read_b64', 'stream': 'read', 'storage': 'epilogue'}" in text
+
+
+def test_a_branch_to_the_block_after_it_is_one_edge_of_the_gir_view():
+    """GIR holds one edge per pair of blocks, so a branch that lands where it falls through is a
+    Goto."""
+    rec, body, _ = _rotatingKernel()
+    (drainBody,) = body.items()[-1].items()
+    for item in (SCBranchSCC1(labelName="label_Next", comment=""), Label("Next", ""), SNop(0, "")):
+        drainBody.add(item)
+    text = LegacyDump.girText(Finalize.nameActions(_writer(rec.records), body))
+    assert "term: Goto(label_Next)" in text
+    assert [line.strip() for line in text.splitlines() if " -> label_Next:" in line] == [
+        "label_LoopBeginL_1 -> label_Next: pred=- axes=('swap',) flags=-"]
 
 
 def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_block():
@@ -486,6 +584,38 @@ def test_a_read_carries_the_token_of_the_buffer_its_address_points_at():
                                    match="reads buffer %d of A, its read address buffer %d"
                                          % (token, points)):
                     Finalize.nameActions(_writer(rec.records, ring), body)
+
+
+def _withLoopBarrier(barrier):
+    """`_rotatingKernel` with `barrier` between the loop's read and its refill, its actions named."""
+    rec, body, insts = _rotatingKernel()
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:2] + [barrier] + items[2:])
+    Finalize.nameActions(_writer(rec.records), body)
+    return body, insts
+
+
+def test_handing_the_region_over_to_gir_strips_its_tokens():
+    rec, body, insts = _rotatingKernel()
+    Finalize.nameActions(_writer(rec.records), body)
+    assert all(inst.getMemToken() is not None for inst in insts)
+    span = [item for item, _ in Finalize.spanWithModules(body)]
+    tokened = sum(isinstance(item, Instruction) and item.getMemToken() is not None for item in span)
+    assert Finalize.handOver(body, "k") == tokened == len(insts)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
+def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
+    """GIR's fence placement would take it for a fence it did not place."""
+    use_isa("gfx1250", 32)
+    body, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(body, "k")
+    body, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    Finalize.handOver(body, "k")
+    assert all(inst.getMemToken() is None for inst in insts)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

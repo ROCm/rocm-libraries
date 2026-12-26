@@ -269,7 +269,9 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
-globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+# If true, also dump a LoopModel kernel's θ-IR and GIR to a sibling ir/ dir, and the GIR view of the
+# frame of a kernel the GIR frame recorder describes (Components/GirFrame/LegacyDump.girText).
+globalParameters["OutputLoopIR"] = False
 globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
 globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
 globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
@@ -510,12 +512,20 @@ globalParameters["StinkyTofuGirFrameDumpDir"] = ""
 # moving token writes behind the GIR frame recorder. Changes no code.
 globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 # GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
-# and for the legacy 3-LDS TDM kernels GirContract.py orders, and is off for the rest. "off" or
-# "observe" forces that mode on every kernel, and a legacy kernel keeps two LDS buffers; Observe imports,
-# dumps and checks the contract without letting it change the code. A forced mode leaves a
-# UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it races on hardware:
-# compare its code, do not run it (Mode.warnForcedLoopModel).
+# and for the legacy families StinkyTofuGirFrameOwnFamilies lists, and is off for the rest. "off" or
+# "observe" forces that mode on every kernel; Observe imports, dumps and checks the contract without
+# letting it change the code, except that a tdm3 kernel keeps its third LDS buffer, which nothing
+# then orders: it races on hardware and serves analysis only (Mode.warnObservedTripleBuffer). A
+# forced mode leaves a UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it
+# races on hardware: compare its code, do not run it (Mode.warnForcedLoopModel).
 globalParameters["StinkyTofuGirFrameMode"] = ""
+
+# Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
+# names them): their kernels hand LDS ordering to GIR, which places the fences and storage waits.
+# Only a family Mode.OWNABLE_FAMILIES names may be listed, and GIR owns a kernel of it only where
+# Mode.ownable holds; dropping one hands its kernels back to the memory tokens, and a tdm3 kernel
+# then falls back to two LDS buffers. Changes code.
+globalParameters["StinkyTofuGirFrameOwnFamilies"] = ["tdm3"]
 
 globalParameters["DisableSTWaitCnt"] = True
 

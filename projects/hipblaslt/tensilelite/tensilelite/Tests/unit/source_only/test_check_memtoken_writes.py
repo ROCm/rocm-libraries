@@ -15,7 +15,7 @@ one module that puts a token on an instruction. Outside it, no package module ma
 - write `ldsTokens` or anything reached through it, by assignment, augmented assignment, `del`,
   `setattr` or a mutating method, also through a local name bound to it;
 - import or call the recorder's token helpers `_attachTokens` and `_stamp`, or `dropTokens`
-  outside the two modules that strip tokens.
+  outside the modules that strip tokens.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.unit
 
 _PACKAGE_DIR = Path(__file__).resolve().parents[3]
 _RECORDER = "Components/GirFrame/Recorder.py"
-_DROP_CALLERS = frozenset({"GirContract.py", "Lowering/gir_to_rocisa.py"})
+_DROP_CALLERS = frozenset({"Components/GirFrame/Finalize.py", "Lowering/gir_to_rocisa.py"})
 _PRIVATE_HELPERS = frozenset({"_attachTokens", "_stamp"})
 _TDM_TOKEN_FIELDS = frozenset({"mem_token", "_tagLoad", "_tagStore"})
 _MUTATORS = frozenset({"append", "extend", "insert", "pop", "popitem", "remove", "clear", "update",
@@ -209,7 +209,7 @@ def test_detects_token_writes(snippet, kind):
     ("def f(writer):\n    t = writer.thing\n    t.readIdx = 1\n", "Component.py"),
     ("def f(states):\n    t = states.ldsTokens\ndef g(t):\n    t.readIdx = 1\n", "Component.py"),
     ("recorderOf(writer).ldsAccess(inst, operand('A'), READ, [0])\n", "KernelWriter.py"),
-    ("from .Components.GirFrame.Recorder import dropTokens\ndropTokens([item])\n", "GirContract.py"),
+    ("from ..Components.GirFrame.Recorder import dropTokens\ndropTokens(out)\n", "Lowering/gir_to_rocisa.py"),
 ])
 def test_ignores_non_writes(snippet, rel):
     assert _find_token_writes(snippet, rel) == []

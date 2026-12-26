@@ -87,7 +87,7 @@ STORE_REMAP_LDS = Storage(STORE_REMAP)
 LOCAL_WRITES = Storage(OPERAND)
 
 #: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
-RECORDED_FAMILIES = frozenset()
+RECORDED_FAMILIES = frozenset({Families.TDM3})
 
 #: Streams: each moves one kind of LDS address through an operand's buffers.
 READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
@@ -108,11 +108,13 @@ OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: ten
 
 class ActionRecord(NamedTuple):
     """What the recorder notes about one action, by its provisional id: the stream an access
-    belongs to and whether its storage rotates, or the stream and operands a swap moves."""
+    belongs to, the kind of storage it touches and whether that rotates, or the stream and
+    operands a swap moves."""
     kind: str
     stream: str = ""
     rotating: bool = False
     members: tuple = ()
+    storage: str = ""
 
 
 @dataclass
@@ -175,8 +177,8 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Observe, for the families in RECORDED_FAMILIES."""
-    return GirFrameMode.girFrameMode(kernel) == GirFrameMode.OBSERVE \
+    Observe or Own, for the families in RECORDED_FAMILIES."""
+    return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
         and Families.classify(kernel) in RECORDED_FAMILIES
 
 
@@ -207,9 +209,10 @@ def liveOperands(kernel):
 
 def setMembers(kernel, tc):
     """The operands one TDM load or LDS-address swap issued for `tc` moves: the members of the
-    fused set it owns, but a stashed member moves alone."""
+    fused set it owns, but a stashed member moves alone, and the subtile path, which keeps one
+    descriptor per tensor, moves each tensor alone."""
     stashed = tdmStashedMembers(kernel)
-    if tc not in stashed:
+    if tc not in stashed and not kernel.get("UseSubtileImpl"):
         for group in tdmFusedGroups(kernel):
             if tc in group:
                 return tuple(member for member in group if member not in stashed)
@@ -590,7 +593,8 @@ class GirFrameRecorder:
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
                          for member in members for token in tokens)
-        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating))
+        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating,
+                                              storage=storage.kind))
         return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
 
     def _otherStamp(self):

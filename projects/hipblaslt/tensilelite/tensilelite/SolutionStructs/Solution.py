@@ -71,6 +71,7 @@ from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTe
                                        tdmWavePartition, tdmWaveSeparated
 from ..Components.NonTemporal import ntBitIgnored, tdmAbsentHints, tdmIgnoredHints
 from ..Components.LoopModel import Order, Registers
+from ..Components.GirFrame import Mode as GirFrameMode
 from ..Common.TypeValidationErrors import ConfigTypeError
 from ..CustomKernels import isCustomKernelConfig, supportsUserSgprKernargPreload, validateCustomPersistentArgs
 from ..Components import TDMSplit
@@ -108,7 +109,6 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
-from ..GirContract import girFrameSupports
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.LocalReadPrefetch import localReadPrefetchRejections
 from .Validators.TDMSplit import duSplitQuantumRejection, fusedRegionRejection, \
@@ -8969,6 +8969,18 @@ class Solution(collections.abc.Mapping):
         # force 1LDSBuffer = 0
         state["1LDSBuffer"] = 0
 
+    # Outside the loop model the memory tokens cannot follow a three-buffer rotation: the main loop
+    # waits on no tensor fill, and a fast wave overwrites a buffer a slow wave is still reading. So
+    # every TDMPlusLdsBuf value (auto -1 and forced 1) falls back to two buffers there unless
+    # `keepsLegacyTripleBuffer` keeps the third buffer for the GIR frame, ahead of the checks below,
+    # so that existing library logic that selected a triple kernel keeps building. -1 is truthy, so
+    # an auto left unresolved here would take a buffer nothing asked for.
+    if state["TDMPlusLdsBuf"] != 0 and not state.get("UseLoopModel", False) \
+       and not GirFrameMode.keepsLegacyTripleBuffer(state):
+      if state["TDMPlusLdsBuf"] == 1:
+        print2("TDMPlusLdsBuf=1 falls back to 2 LDS buffers: no GIR frame contract orders a third")
+      state["TDMPlusLdsBuf"] = 0
+
     # disable TDMPlusLdsBuf if not applicable. TDMPlusLdsBuf asks for PGR+1 (3) LDS
     # buffers for PGR2 without requiring DirectToLds. -1 (auto) is still unresolved
     # after this block; it is settled by the MaxLDS check further below.
@@ -8985,14 +8997,9 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, "TDMPlusLdsBuf is not supported with ScheduleIterAlg != 0")
           return
         state["TDMPlusLdsBuf"] = 0
-      # The third buffer needs something that orders the ring across waves. UseLoopModel models
-      # a ring of any depth; on the legacy path the GIR frame contract orders it where
-      # girFrameSupports holds. Memory tokens name a fixed buffer and cannot, so every other
-      # kernel keeps 2 buffers, as library logic that selected a triple kernel expects. -1 is
-      # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
-      if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
-        state["TDMPlusLdsBuf"] = 0
-      # Keep two buffers for explicit interleave and the auto WTCA trial.
+      # The fallback above already keeps 2 buffers for every legacy kernel GIR does not order. Here,
+      # auto TDMPlusLdsBuf (-1) gives way on the legacy path to LDSSegmentInterleave 1 or 2 and to
+      # the auto WTCA trial, which pair 2 buffers, instead of rejecting it.
       autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)
       if (state["TDMPlusLdsBuf"] == -1 and not state.get("UseLoopModel", False)
           and (state["LDSSegmentInterleave"] in (1, 2) or autoWTCA)):
@@ -9223,6 +9230,15 @@ class Solution(collections.abc.Mapping):
         state["1LDSBuffer"] = 0
       else:
         state["1LDSBuffer"] = 1
+
+    # The two-buffer fallback ran before 1LDSBuffer resolved: a legacy kernel that still holds the
+    # third buffer must be one GIR owns, or observes for analysis.
+    if state["TDMPlusLdsBuf"] == 1 and not state.get("UseLoopModel", False) \
+       and GirFrameMode.girFrameMode(state) not in (GirFrameMode.OWN, GirFrameMode.OBSERVE):
+      reject(state, printRejectionReason,
+             "TDMPlusLdsBuf without the loop model needs GIR frame mode Own "
+             "(StinkyTofuGirFrameOwnFamilies tdm3): the memory tokens cannot order three buffers")
+      return
 
     if _segDeferForBuf:
       # Re-evaluate after 1LDSBuffer resolves. Non-TDMSplit tight layouts still need the paired

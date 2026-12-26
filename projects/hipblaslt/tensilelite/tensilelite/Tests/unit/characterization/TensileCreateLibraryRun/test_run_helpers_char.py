@@ -266,7 +266,8 @@ def test_rename_fallbacks_per_arch():
 # _wantsLoopModelDump / _writeFailedLoopModelDumps
 #
 # OutputLoopIR dumps the LoopModel IR. A non-LoopModel kernel has none, so it must
-# write no file at all rather than a one-line "unavailable" stub.
+# write no file at all rather than a one-line "unavailable" stub; one the GIR frame
+# recorder describes writes only the .gir view of its frame.
 # ---------------------------------------------------------------------------
 def test_wants_loop_model_dump_off_by_default(monkeypatch):
     monkeypatch.setitem(M.globalParameters, "OutputLoopIR", False)
@@ -295,6 +296,37 @@ def test_failed_dumps_write_both_files_for_a_loop_model_kernel(tmp_path, monkeyp
     M._writeFailedLoopModelDumps(object(), {"UseLoopModel": True}, "k", irDir)
     assert (irDir / "k.txt").read_text() == "ir"
     assert (irDir / "k.gir").read_text() == "gir"
+
+
+def _recordingWriter(kernelName, cachedFor):
+    return SimpleNamespace(states=SimpleNamespace(kernelName=kernelName),
+                           _recordedGirCache=(cachedFor, "frame gir"))
+
+
+def test_wants_loop_model_dump_for_a_kernel_the_gir_frame_recorder_describes(monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    monkeypatch.setattr(M, "recordsKernel", lambda kernel: True)
+    assert M._wantsLoopModelDump({"UseLoopModel": False}) is True
+
+
+def test_failed_dumps_write_only_the_frame_gir_for_a_recorded_kernel(tmp_path, monkeypatch):
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    monkeypatch.setattr(M, "recordsKernel", lambda kernel: True)
+    irDir = tmp_path / "ir"
+    M._writeFailedLoopModelDumps(_recordingWriter("k", "k"), {"UseLoopModel": False}, "kfile", irDir)
+    assert (irDir / "kfile.gir").read_text() == "frame gir"
+    assert not (irDir / "kfile.txt").exists()
+
+
+def test_failed_dumps_write_nothing_for_a_recorded_kernel_that_kept_no_frame(tmp_path, monkeypatch):
+    """The writer's text belongs to the kernel it wrote before: this one failed before Finalize
+    named its frame."""
+    monkeypatch.setitem(M.globalParameters, "OutputLoopIR", True)
+    monkeypatch.setattr(M, "recordsKernel", lambda kernel: True)
+    irDir = tmp_path / "ir"
+    M._writeFailedLoopModelDumps(_recordingWriter("k", "previous"), {"UseLoopModel": False}, "kfile",
+                                 irDir)
+    assert not irDir.exists()
 
 
 def test_ir_dir_is_created_on_first_write_and_reused(tmp_path):

@@ -107,16 +107,20 @@ of three modes:
   coverage dumped, then `GirFrameContractDropPass` removes it. A contract on the
   function changes scheduler region cuts, DAG edges, barrier pairing and waits
   by its presence alone, so nothing after the drop may see it, and the kernel
-  comes out exactly as with Off.
+  comes out exactly as with Off. The exception is a `tdm3` kernel TensileLite
+  writes under a forced Observe: it keeps TDMPlusLdsBuf's third LDS buffer,
+  which only GIR's waits can order, so that the recorder has a three-buffer
+  kernel to describe. With the contract dropped that kernel races on hardware;
+  use it for analysis only.
 - **Own** (2): GIR owns LDS ordering, as below.
 
-TensileLite sets Own for UseLoopModel kernels and for the legacy 3-LDS TDM
-kernels its `GirContract.py` orders, and Off for the others; its
-`StinkyTofuGirFrameMode` global forces Off or Observe, either of which hands
-`GirContract.py` no kernel. Under Observe it also hands a contract for the
-kernels written without the loop model that its GIR frame recorder describes
-(the families `RECORDED_FAMILIES` names, none yet), derived from the LDS-address
-swaps the recorder marked; see
+TensileLite sets Own for UseLoopModel kernels and for the kernels of the
+legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, `tdm3` by default,
+where `Mode.ownable` holds), and Off for the others; its
+`StinkyTofuGirFrameMode` global forces Off or Observe. For an owned legacy
+kernel, and under Observe, it hands a contract for the kernels written without
+the loop model that its GIR frame recorder describes (the `tdm3` family),
+derived from the LDS-address swaps the recorder marked; see
 [Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
@@ -473,16 +477,23 @@ not candidates.
 
 The pass calls `buildGirFrameWaitPlan` against the still-virtual marker set. A
 tensor RAW that produces no tensor wait publishes no new completion, so its RAW
-ownership is removed. If that leaves a marker with no owned hazard kind, the
-marker is retired and the cut, positional coverage, auxiliary shrink and wait
-plan are closed again. A WAR/WAW path that merely happened to cross the retired
+ownership is removed. One marker can own tensor RAWs and LDS RAWs at once (a
+`ds_load` reading both a tensor-written tile and a cross-wave `ds_store`), so
+only the tensor RAWs are removed and the LDS RAWs stay with their dscnt wait. An
+LDS RAW without a dscnt wait was retired at an earlier fence, as when every wave
+reads a StreamK ticket before the tiles that reuse its storage; it is removed too,
+but only when the other fences cover every path of the hazard.
+If that leaves a marker with no LDS RAW and no owned hazard kind, the marker is
+retired and the cut, positional coverage, auxiliary shrink and wait plan are
+closed again. A WAR/WAW path that merely happened to cross the retired
 RAW marker therefore receives its own marker and counter wait. A retired marker
 may not be selected again; doing so means fence placement and wait ownership
 have no common fixpoint.
 
-The final plan rejects a RAW-stamped marker without a tensor wait. It also
-checks that two pure WAR barriers with no intervening tensor issue were not left
-mergeable.
+The final plan rejects a marker owning a tensor RAW without a tensor wait, and
+one owning an LDS RAW without a dscnt wait. It also checks that two pure WAR
+barriers with no LDS write between them (a tensor fill, or a DS store such as
+storeRemap's) were not left mergeable.
 
 ### Phase 3c — the discharge
 
@@ -618,7 +629,9 @@ else for (const GirHazardFenceOwner& owner : plan.byHazard[h].owners)
     addPotential(owner.anchor, owner.anchorNode.frame, owner.producerToAnchorGap);
 ```
 
-A same-wave hazard anchors on its consumer. A cross-agent hazard anchors on the
+A same-wave WAW between two DS stores gets no wait: one wave's DS instructions
+complete in the order they issue, and the scheduler edge fixes that order. Any
+other same-wave hazard anchors on its consumer. A cross-agent hazard anchors on the
 barrier that discharges it, resolved **by position** through `lastBarrierBefore`
 rather than by any fence-to-hazard table, so a barrier StinkyTofu placed itself
 anchors exactly like one it inherited. A cross-agent hazard with no barrier is a

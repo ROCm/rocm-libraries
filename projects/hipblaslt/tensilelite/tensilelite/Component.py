@@ -268,10 +268,8 @@ class LocalRead(Component):
             syncComment = "sync LDS%u" % ldsMemTokenIdx
         fullComment = "%s %s" % (comment, syncComment) if comment else syncComment
         inst = LocalReadX(dst=dst, src=src, ds=ds, comment=fullComment)
-        tc = tP["tensorChar"]
-        recorderOf(writer).ldsAccess(inst, operand(tc), READ, tokenList, gir=memToken is not None)
-        from .GirContract import girTagLdsRead
-        girTagLdsRead(writer, inst, tc, ldsMemTokenIdx)
+        recorderOf(writer).ldsAccess(inst, operand(tP["tensorChar"]), READ, tokenList,
+                                     gir=memToken is not None)
         module.add(inst)
 
 class SumUnroll(Component):
