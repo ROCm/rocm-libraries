@@ -117,7 +117,6 @@ inline RocblasltContractionProblem
     kept.batch_E       = nullptr;
     kept.workspace     = nullptr;
     kept.Synchronizer  = nullptr;
-    kept.streamKFlags  = nullptr;
     kept.adaptive_launch = nullptr;
     kept.stream          = nullptr;
     kept.fused_epilogue      = nullptr;

@@ -9,18 +9,19 @@
 // null stream aliases whichever stream claims it next.
 //
 // Asserted here as accounting rather than by running that alias into the
-// deadlock it causes. rocblaslt_matmul_impl claims a block for every matmul,
-// before it knows the solution, and refuses the call once the handle's blocks
-// are all taken -- so the number of distinct streams a handle serves before its
+// deadlock it causes. A matmul whose kernel reads the Stream-K flags claims a
+// block for its stream, and is refused once the handle's blocks are all taken
+// -- so the number of distinct streams a handle serves such a matmul before its
 // first refusal counts the blocks that handle has spent. Two handles are
 // counted: one handed nothing but fresh explicit streams, one handed a
 // null-stream matmul first. Repeated null-stream calls must cost exactly one
 // block, so the second count has to come out one lower. Before the fix it cost nothing and the
 // two counts were equal.
 //
-// The claim is unconditional, so no Stream-K solution is needed and the shape
-// can be small. Nothing runs concurrently, so nothing here can hang whether the
-// library keys the null stream apart or not.
+// Only the claim is measured, so the shape can be small, but the kernel has to
+// read the flags: other kernels claim no block (rocm-libraries#14298), and the
+// test skips on a device without such a kernel. Nothing runs concurrently, so
+// nothing here can hang whether the library keys the null stream apart or not.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -87,29 +88,17 @@ namespace
     };
 
     // Asserts, so callers must check HasFatalFailure()/IsSkipped() before using
-    // `h`. The solution is whatever the heuristic offers first: every one of
-    // them claims a block, so there is nothing to select for here.
+    // `h`. The solution is any one whose kernel reads the Stream-K flags: only
+    // those claim a block.
     void setUp(Handle& h)
     {
         createProblem(h.r, kSize, kSize, kSize);
         if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
             return;
 
-        int returned = 0;
-        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(h.r.handle,
-                                                  h.r.desc,
-                                                  h.r.layA,
-                                                  h.r.layB,
-                                                  h.r.layD,
-                                                  h.r.layD,
-                                                  h.r.pref,
-                                                  1,
-                                                  &h.heuristic,
-                                                  &returned),
-                  HIPBLAS_STATUS_SUCCESS);
-        if(returned == 0)
-            GTEST_SKIP() << "No solution for " << kSize << "x" << kSize << "x" << kSize
-                         << " on this device";
+        if(!findAlgo(h.r, true, h.heuristic))
+            GTEST_SKIP() << "No Stream-K kernel that reads the flag blocks supports " << kSize
+                         << "x" << kSize << "x" << kSize << " on this device";
 
         const size_t bytes = static_cast<size_t>(kSize * kSize) * sizeof(uint16_t);
         ASSERT_EQ(hipMalloc(&h.r.dA, bytes), hipSuccess);
