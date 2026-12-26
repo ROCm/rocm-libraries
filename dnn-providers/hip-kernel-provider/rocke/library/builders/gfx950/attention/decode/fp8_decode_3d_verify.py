@@ -204,7 +204,8 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     kd = alloc_copy(kc)
     vd = alloc_copy(vc)
     od = rt.alloc(out.nbytes)
-    rt.memset(od, 0, out.nbytes)
+    # Poison output with NaN (0xFF -> bf16 NaN) so a silent no-op cannot falsely pass.
+    rt.memset(od, 0xFF, out.nbytes)
     sink_d = alloc_copy(sinks_bf16) if use_sinks else rt.alloc(2 * _NQH)
     bt_d = alloc_copy(block_tables)
     sl_d = alloc_copy(seq_lens_np)
@@ -218,6 +219,10 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     segm_out_d = rt.alloc(4 * segm_out_n)
     segm_max_d = rt.alloc(4 * segm_ml_n)
     segm_exp_d = rt.alloc(4 * segm_ml_n)
+    # Poison workspace with NaN (0xFF -> fp32 NaN) so an unwritten segment fails loudly.
+    rt.memset(segm_out_d, 0xFF, 4 * segm_out_n)
+    rt.memset(segm_max_d, 0xFF, 4 * segm_ml_n)
+    rt.memset(segm_exp_d, 0xFF, 4 * segm_ml_n)
 
     # Grid x follows the shipped spec (all-decode grid -> one CTA per sequence).
     total_num_q_blocks = au._num_q_blocks(
@@ -229,8 +234,12 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
     red_blk = (wave_size, 1, 1)
     red_grid = (int(total_q), int(_NQH), 1)
 
+    rt_vals = au.runtime_kernarg_values(problem)
+    seg_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(Spec3D))
+    red_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(ReduceSpec))
+
     seg_packed = struct.pack(
-        "<" + "Q" * 12 + "f" * 4 + "i" * 3,
+        "<" + "Q" * 12 + "f" * 4 + "i" * (3 + len(seg_rt_args)),
         segm_out_d,
         segm_max_d,
         segm_exp_d,
@@ -250,9 +259,16 @@ def _verify_one(arch, *, num_seqs, kv_len, use_sinks, tol, seed):
         num_seqs,
         int(block_tables.shape[1]),
         0,
+        *seg_rt_args,
     )
     red_packed = struct.pack(
-        "<" + "Q" * 5, od, segm_out_d, segm_max_d, segm_exp_d, sl_d
+        "<" + "Q" * 5 + "i" * len(red_rt_args),
+        od,
+        segm_out_d,
+        segm_max_d,
+        segm_exp_d,
+        sl_d,
+        *red_rt_args,
     )
 
     rt.launch(seg_fn, seg_grid, seg_blk, seg_packed)

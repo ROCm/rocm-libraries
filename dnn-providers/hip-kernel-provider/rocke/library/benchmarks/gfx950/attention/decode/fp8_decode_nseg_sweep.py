@@ -184,15 +184,23 @@ def _sweep_shape(
         segm_out_d = rt.alloc(4 * segm_out_n)
         segm_max_d = rt.alloc(4 * segm_ml_n)
         segm_exp_d = rt.alloc(4 * segm_ml_n)
-        rt.memset(od, 0, out.nbytes)
+        rt.memset(segm_out_d, 0xFF, 4 * segm_out_n)
+        rt.memset(segm_max_d, 0xFF, 4 * segm_ml_n)
+        rt.memset(segm_exp_d, 0xFF, 4 * segm_ml_n)
+        rt.memset(od, 0xFF, out.nbytes)
 
         seg_grid = (int(total_num_q_blocks), int(_NKVH), int(nseg))
         seg_waves = int(getattr(seg_spec, "num_waves", 1))
         seg_blk = (wave_size * seg_waves, 1, 1)
         red_grid = (int(total_q), int(_NQH), 1)
         red_blk = (wave_size, 1, 1)
+
+        rt_vals = au.runtime_kernarg_values(problem)
+        seg_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(_Spec3D))
+        red_rt_args = tuple(rt_vals[f] for f in au._runtime_kernarg_fields(ReduceSpec))
+
         seg_packed = struct.pack(
-            "<" + "Q" * 12 + "f" * 4 + "i" * 3,
+            "<" + "Q" * 12 + "f" * 4 + "i" * (3 + len(seg_rt_args)),
             segm_out_d,
             segm_max_d,
             segm_exp_d,
@@ -212,9 +220,16 @@ def _sweep_shape(
             num_seqs,
             int(block_tables.shape[1]),
             0,
+            *seg_rt_args,
         )
         red_packed = struct.pack(
-            "<" + "Q" * 5, od, segm_out_d, segm_max_d, segm_exp_d, sl_d
+            "<" + "Q" * 5 + "i" * len(red_rt_args),
+            od,
+            segm_out_d,
+            segm_max_d,
+            segm_exp_d,
+            sl_d,
+            *red_rt_args,
         )
 
         def _run():
