@@ -1560,6 +1560,7 @@ TEST(SolutionHeuristics, MI300ALaunchesIllegalXCCAtOne)
     EXPECT_EQ(launchedXCC(228, 3, -1, 3), 1u);
     EXPECT_EQ(launchedXCC(228, 1, -1, 8), 1u);
     EXPECT_EQ(launchedXCC(228, 8, -1, 0), 1u);
+    EXPECT_EQ(launchedXCC(228, 1, 0, 128), 1u);
     // Legal values are kept.
     EXPECT_EQ(launchedXCC(228, 1, -1, 1), 1u);
     EXPECT_EQ(launchedXCC(228, 4, -1, 4), 4u);
