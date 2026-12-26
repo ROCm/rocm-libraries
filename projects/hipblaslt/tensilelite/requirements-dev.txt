@@ -216,7 +216,7 @@ tzdata==2026.6
 ujson==5.12.0
     # via tensilelite
 uv==0.13.6
-virtualenv==21.5.1
+virtualenv==21.14.13
     # via
     #   pre-commit
     #   tox

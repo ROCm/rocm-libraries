@@ -42,5 +42,5 @@ typing-extensions==4.15.0 ; python_full_version < '3.13'
     # via
     #   tox
     #   virtualenv
-virtualenv==21.5.1
+virtualenv==21.14.13
     # via tox
