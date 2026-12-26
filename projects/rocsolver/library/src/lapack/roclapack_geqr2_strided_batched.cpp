@@ -34,24 +34,29 @@ template <typename T, typename I, typename U>
 rocblas_status rocsolver_geqr2_strided_batched_impl(rocblas_handle handle,
                                                     const I m,
                                                     const I n,
-                                                    U A,
+                                                    U A_arg,
                                                     const I lda,
                                                     const rocblas_stride strideA,
-                                                    T* ipiv,
-                                                    const rocblas_stride stridep,
-                                                    const I batch_count)
+                                                    T* ipiv_arg,
+                                                    const rocblas_stride strideP,
+                                                    const I batch_count_arg)
 try
 {
     ROCSOLVER_ENTER_TOP("geqr2_strided_batched", "-m", m, "-n", n, "--lda", lda, "--strideA",
-                        strideA, "--strideP", stridep, "--batch_count", batch_count);
+                        strideA, "--strideP", strideP, "--batch_count", batch_count_arg);
 
     if(!handle)
         return rocblas_status_invalid_handle;
+    {
+        auto const A = A_arg;
+        auto const ipiv = ipiv_arg;
+        auto const batch_count = batch_count_arg;
 
-    // argument checking
-    rocblas_status st = rocsolver_geqr2_geqrf_argCheck(handle, m, n, lda, A, ipiv, batch_count);
-    if(st != rocblas_status_continue)
-        return st;
+        // argument checking
+        rocblas_status st = rocsolver_geqr2_geqrf_argCheck(handle, m, n, lda, A, ipiv, batch_count);
+        if(st != rocblas_status_continue)
+            return st;
+    }
 
     // working with unshifted arrays
     rocblas_stride shiftA = 0;
@@ -65,8 +70,18 @@ try
     size_t size_Abyx_norms;
     // size of temporary array to store diagonal elements
     size_t size_diag;
-    rocsolver_geqr2_getMemorySize<false, T>(m, n, batch_count, &size_scalars, &size_work_workArr,
-                                            &size_Abyx_norms, &size_diag);
+
+    I constexpr MEDIUM_BATCH_COUNT = (6 * 1024);
+    bool const is_small = (m <= GEQxF_GEQx2_SWITCHSIZE) || (n <= GEQxF_GEQx2_SWITCHSIZE);
+    I const max_batch_count = (!is_small) ? MEDIUM_BATCH_COUNT : MAX_BATCH_COUNT;
+    I const nsweep = ceildiv(batch_count_arg, max_batch_count);
+    I const bid_inc = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
+
+    {
+        auto const batch_count = bid_inc;
+        rocsolver_geqr2_getMemorySize<false, T>(m, n, batch_count, &size_scalars,
+                                                &size_work_workArr, &size_Abyx_norms, &size_diag);
+    }
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work_workArr,
@@ -86,10 +101,20 @@ try
     if(size_scalars > 0)
         init_scalars(handle, (T*)scalars);
 
-    // execution
-    return rocsolver_geqr2_template<T>(handle, m, n, A, shiftA, lda, strideA, ipiv, stridep,
-                                       batch_count, (T*)scalars, work_workArr, (T*)Abyx_norms,
-                                       (T*)diag);
+    for(I isweep = 0; isweep < nsweep; isweep++)
+    {
+        I const bid = isweep * bid_inc;
+        I const batch_count = std::min(batch_count_arg - bid, bid_inc);
+
+        auto const A = (A_arg == nullptr) ? nullptr : A_arg + bid * strideA;
+        auto const ipiv = (ipiv_arg == nullptr) ? nullptr : ipiv_arg + bid * strideP;
+
+        // execution
+        ROCBLAS_CHECK(rocsolver_geqr2_template<T>(handle, m, n, A, shiftA, lda, strideA, ipiv,
+                                                  strideP, batch_count, (T*)scalars, work_workArr,
+                                                  (T*)Abyx_norms, (T*)diag));
+    }
+    return (rocblas_status_success);
 }
 catch(...)
 {
@@ -113,11 +138,11 @@ rocblas_status rocsolver_sgeqr2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 float* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_geqr2_strided_batched_impl<float>(handle, m, n, A, lda, strideA,
-                                                                  ipiv, stridep, batch_count);
+                                                                  ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_dgeqr2_strided_batched(rocblas_handle handle,
@@ -127,11 +152,11 @@ rocblas_status rocsolver_dgeqr2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 double* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_geqr2_strided_batched_impl<double>(handle, m, n, A, lda, strideA,
-                                                                   ipiv, stridep, batch_count);
+                                                                   ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_cgeqr2_strided_batched(rocblas_handle handle,
@@ -141,11 +166,11 @@ rocblas_status rocsolver_cgeqr2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 rocblas_float_complex* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_geqr2_strided_batched_impl<rocblas_float_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_zgeqr2_strided_batched(rocblas_handle handle,
@@ -155,11 +180,11 @@ rocblas_status rocsolver_zgeqr2_strided_batched(rocblas_handle handle,
                                                 const rocblas_int lda,
                                                 const rocblas_stride strideA,
                                                 rocblas_double_complex* ipiv,
-                                                const rocblas_stride stridep,
+                                                const rocblas_stride strideP,
                                                 const rocblas_int batch_count)
 {
     return rocsolver::rocsolver_geqr2_strided_batched_impl<rocblas_double_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 }
 
 rocblas_status rocsolver_sgeqr2_strided_batched_64(rocblas_handle handle,
@@ -169,12 +194,12 @@ rocblas_status rocsolver_sgeqr2_strided_batched_64(rocblas_handle handle,
                                                    const int64_t lda,
                                                    const rocblas_stride strideA,
                                                    float* ipiv,
-                                                   const rocblas_stride stridep,
+                                                   const rocblas_stride strideP,
                                                    const int64_t batch_count)
 {
 #ifdef HAVE_ROCBLAS_64
     return rocsolver::rocsolver_geqr2_strided_batched_impl<float>(handle, m, n, A, lda, strideA,
-                                                                  ipiv, stridep, batch_count);
+                                                                  ipiv, strideP, batch_count);
 #else
     return rocblas_status_not_implemented;
 #endif
@@ -187,12 +212,12 @@ rocblas_status rocsolver_dgeqr2_strided_batched_64(rocblas_handle handle,
                                                    const int64_t lda,
                                                    const rocblas_stride strideA,
                                                    double* ipiv,
-                                                   const rocblas_stride stridep,
+                                                   const rocblas_stride strideP,
                                                    const int64_t batch_count)
 {
 #ifdef HAVE_ROCBLAS_64
     return rocsolver::rocsolver_geqr2_strided_batched_impl<double>(handle, m, n, A, lda, strideA,
-                                                                   ipiv, stridep, batch_count);
+                                                                   ipiv, strideP, batch_count);
 #else
     return rocblas_status_not_implemented;
 #endif
@@ -205,12 +230,12 @@ rocblas_status rocsolver_cgeqr2_strided_batched_64(rocblas_handle handle,
                                                    const int64_t lda,
                                                    const rocblas_stride strideA,
                                                    rocblas_float_complex* ipiv,
-                                                   const rocblas_stride stridep,
+                                                   const rocblas_stride strideP,
                                                    const int64_t batch_count)
 {
 #ifdef HAVE_ROCBLAS_64
     return rocsolver::rocsolver_geqr2_strided_batched_impl<rocblas_float_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 #else
     return rocblas_status_not_implemented;
 #endif
@@ -223,12 +248,12 @@ rocblas_status rocsolver_zgeqr2_strided_batched_64(rocblas_handle handle,
                                                    const int64_t lda,
                                                    const rocblas_stride strideA,
                                                    rocblas_double_complex* ipiv,
-                                                   const rocblas_stride stridep,
+                                                   const rocblas_stride strideP,
                                                    const int64_t batch_count)
 {
 #ifdef HAVE_ROCBLAS_64
     return rocsolver::rocsolver_geqr2_strided_batched_impl<rocblas_double_complex>(
-        handle, m, n, A, lda, strideA, ipiv, stridep, batch_count);
+        handle, m, n, A, lda, strideA, ipiv, strideP, batch_count);
 #else
     return rocblas_status_not_implemented;
 #endif
