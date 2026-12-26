@@ -135,6 +135,8 @@ invoke rocisa            # editable pip install — picks up Python changes imme
 
 `rocisa/rocisa/__init__.py` runs a staleness check against a generated `_build_info.py`: if any `.cpp/.hpp/.h/.def/.inc` under the source roots is newer than the loaded `_rocisa.so`, import raises with a "rebuild" message. Pre-built wheels lack `_build_info.py` and skip the check.
 
+A binding check catches mixed developer builds (for example a venv shared between worktrees). It reads `_build_info.py` as text, which only `invoke rocisa` installs and rocisa build trees carry; packaged rocisa skips it. On the first `import rocisa` after `import tensilelite`, a TensileLite source tree (`rocisa/CMakeLists.txt` next to the package) fails if rocisa was built from another tree; `import tensilelite` alone looks nothing up. The tree check also runs during a hipBLASLt CMake build, because the build tree's rocisa carries `_build_info.py`; it passes when both come from one checkout. On `import rocisa`, a shared developer build fails if the loaded `libstinkytofu` is neither next to `_rocisa` nor inside the recorded `BUILD_DIR` (for example via `LD_LIBRARY_PATH`). `TENSILELITE_BINDING_CHECK=error|warn|off` selects the behaviour; the default is `error`.
+
 ### C++ Runtime Library
 
 `include/Tensile/` and `src/` implement the runtime that selects and dispatches kernels at hipBLASLt call time. Key headers: `Tensile.hpp`, `ContractionProblem.hpp`, `ContractionSolution.hpp`, `SolutionLibrary.hpp`. `ContractionSolution.cpp` implements kernel dispatch.
