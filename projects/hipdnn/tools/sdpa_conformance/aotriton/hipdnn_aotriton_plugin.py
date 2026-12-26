@@ -195,7 +195,9 @@ def _candidate_text(entries, direction):
     )
 
 
-_FORWARD_COMPARISON = re.compile(r"\bForward pass\b")
+_FORWARD_COMPARISON = re.compile(
+    r"\bForward pass\b|\bO has non-finite elements\b|\b(?:rows|elements) of O differ\b"
+)
 
 
 def _ran_on_hipdnn(state):

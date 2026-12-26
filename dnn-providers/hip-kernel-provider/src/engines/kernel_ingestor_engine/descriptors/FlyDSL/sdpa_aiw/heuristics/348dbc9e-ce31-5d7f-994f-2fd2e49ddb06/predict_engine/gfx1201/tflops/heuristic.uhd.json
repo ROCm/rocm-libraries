@@ -701,9 +701,29 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/118df24ca3e02dc1b6da8295f9e78092b38218bf5c7f0bd54e5121acb4656396",
+    "selector_revision": "generic-untuned-v1/fa903637dd888f2927f27bd050b49c6b88a894289d80faca1dbe61d493d2bf09",
     "codegen_revision": "generic-codegen-v1/a96191e1d1a1e3841a203eec71ec42f326cddc5a9767eca261f33123e0bea1d8",
-    "feature_semantics_revision": 2
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/118df24ca3e02dc1b6da8295f9e78092b38218bf5c7f0bd54e5121acb4656396",
+        "to": "generic-untuned-v1/fa903637dd888f2927f27bd050b49c6b88a894289d80faca1dbe61d493d2bf09",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "kernel code object changed",
+            "rule": null,
+            "count": 24
+          }
+        ],
+        "reason": "ALMIOPEN-3837 correctness fix: canonical LDS shard reduction in attention_rdna4/fmha_reduce_canonical.py (0 VGPR spill regressions, same catalog/knobs/dispatch; rebased on #18170 retrained L1 heuristics; kernel timing delta unmeasured).",
+        "unproven": [
+          "24 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {

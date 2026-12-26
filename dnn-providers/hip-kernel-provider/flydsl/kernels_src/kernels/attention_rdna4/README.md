@@ -16,6 +16,7 @@ graph both serve is autotune's (UHD's) to decide.
 | `flash_attn_func_gfx1201_aiw.py` | AOTriton `modules/flash/flyc/flash_attn_func_gfx1201_aiw.py` | the forward kernel and its launcher |
 | `fmha_tuning_gfx1201.py` | same directory | per-head_dim schedule (block sizes, waves, prefetch, shards) |
 | `fmha_common_gfx1201.py` | same directory | tile staging, masking and addressing helpers |
+| `fmha_reduce_canonical.py` | written for this provider | canonical `0..num_shards-1` cross-shard `S`/`dP` LDS reduction under `FastMathFlags.none` |
 | `fmha_abi_gfx1201.py` | same directory | host-side argument packing (varlen, window, dropout, LSE) |
 | `flyc_polyfill.py` | same directory | helpers absent from the pinned FlyDSL kernel tree |
 | `philox.py` | same directory | the dropout RNG (the `has_dropout` objects, built at width 32) |
@@ -202,6 +203,13 @@ Apache-2.0 headers (FlyDSL Project Contributors); AOTriton's repository is MIT.
    keeps `s_wait_dscnt 0x0` + `s_barrier` on gfx12 without draining in-flight K/V global
    prefetches (`s_wait_loadcnt_dscnt 0x0`) or invalidating L0 global cache
    (`global_inv scope:SCOPE_SE`) at every tile.
+
+17. **Canonical cross-shard S reduction (`fmha_reduce_canonical.py`).**
+    `flash_attn_func_gfx1201_aiw.py` calls `fmha_reduce_canonical.reduce_s_across_shards`,
+    which reads shards `0..num_shards-1` in fixed canonical order from LDS under
+    `arith.fastmath(arith.FastMathFlags.none)` instead of starting from each wave's own VGPR
+    and cycling `(shard_id + k + 1) % num_shards`, ensuring every shard wave computes the
+    exact same reduced `S` tile on 2-shard (`D=384`) and 4-shard (`D=512`) padded builds.
 
 Not modified, but checked: **MLA's head_dim 192 with a value head_dim of 128** builds
 and runs as upstream wrote it. On gfx1201 against an f32 reference, causal and not and

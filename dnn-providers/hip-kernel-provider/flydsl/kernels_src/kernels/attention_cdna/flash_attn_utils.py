@@ -755,7 +755,7 @@ def _rescale_value_types(traits, elem_dtype):
     return v32bf16_type, v32f32_type
 
 
-def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
+def _scale_v_p_vec32(traits, v_p, scale_scalar, elem_dtype, fm_fast):
     v32bf16_type, v32f32_type = _rescale_value_types(traits, elem_dtype)
     fm_fast_attr = ir.Attribute.parse("#llvm.fastmath<fast>")
     p_all = _v_p_to_vec32(v_p)
@@ -767,7 +767,12 @@ def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
     p_scaled_f32 = as_mlir_value(scale_vec * Vec(p_all_f32_op.result))
     p_scaled_bf16_op = llvm.FPTruncOp(v32bf16_type, p_scaled_f32)
     p_scaled_bf16_op.operation.attributes["fastmathFlags"] = fm_fast_attr
-    return _v_vec32_to_p(traits, p_scaled_bf16_op.result, elem_dtype=elem_dtype)
+    return p_all, p_scaled_bf16_op.result
+
+
+def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
+    _, p_scaled = _scale_v_p_vec32(traits, v_p, scale_scalar, elem_dtype, fm_fast)
+    return _v_vec32_to_p(traits, p_scaled, elem_dtype=elem_dtype)
 
 
 def _bf16_rne_pack_v8(traits, f32_vals, elem_dtype):
@@ -7070,6 +7075,26 @@ class DualwaveGemmHelper(DualwaveKernelContext):
         return v_o
 
 
+def _per_lane_lazy_scale_o(traits, v_o, m_row, m_tile_max, below, corr_fn):
+    """Per-lane lazy-rescale core shared by DualwaveSoftmaxHelper and DualwaveFp8SoftmaxHelper.
+
+    Lanes with below == True stay bit-identical to the wave-uniform skip arm so
+    another lane's growth never couples sibling rows across causal keys.
+    Uses nnan rather than the ambient fastmath because -inf is live on masked rows.
+    """
+    m_row_f = fx.Float32(m_row)
+    m_new = below.select(
+        m_row_f, fx.maxnumf(m_row, m_tile_max, fastmath=arith.FastMathFlags.nnan)
+    )
+    corr = corr_fn(m_row, m_new)
+    scale_vec = Vec.from_elements([corr], fx.Float32).broadcast_to(16)
+    scaled_accs = []
+    for dc in range_constexpr(traits.D_CHUNKS):
+        vo_dc = Vec(v_o[dc])
+        scaled_accs.append(as_mlir_value(below.select(vo_dc, vo_dc * scale_vec)))
+    return m_new, corr, scaled_accs
+
+
 class DualwaveSoftmaxHelper(DualwaveKernelContext):
     """Softmax over raw scores (modification 21).
 
@@ -7197,23 +7222,20 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         l_row = l_row * corr + sink_w
         return m_new, l_row
 
-    def _lazy_rescale_o_rescale(self, v_o, m_row, l_row, m_tile_max, v_p):
-        # Lanes below their running max are dragged into this wave-uniform branch and
-        # m_tile_max alone would overflow them. nnan, not the ambient: -inf is live here.
-        m_new = fx.maxnumf(m_row, m_tile_max, fastmath=arith.FastMathFlags.nnan)
-        corr = self._corr(m_row, m_new)
-        scaled_accs = list(v_o)
-        self.scale_o(scaled_accs, corr)
-        out = [as_mlir_value(scaled_accs[dc]) for dc in range(self.traits.D_CHUNKS)]
-        scaled_p = _scale_v_p(
+    def _lazy_rescale_o_rescale(self, v_o, m_row, l_row, m_tile_max, v_p, below):
+        m_new, corr, out = _per_lane_lazy_scale_o(
+            self.traits, v_o, m_row, m_tile_max, below, self._corr
+        )
+        l_row_f = fx.Float32(l_row)
+        p_orig, p_scaled = _scale_v_p_vec32(
             self.traits,
             v_p,
             corr,
             elem_dtype=self.elem_dtype,
             fm_fast=self.fm_fast,
         )
-        out.append(_v_p_to_vec32(scaled_p))
-        out.append(as_mlir_value(l_row * corr))
+        out.append(as_mlir_value(below.select(Vec(p_orig), Vec(p_scaled))))
+        out.append(as_mlir_value(below.select(l_row_f, l_row_f * corr)))
         out.append(_anchor_scalar_f32(m_new))
         return out
 
@@ -7225,8 +7247,9 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         @flyc.jit
         def _lazy_rescale_o(v_o, m_row, l_row, m_tile_max, v_p):
             c_eight_f = fx.Float32(traits.DUALWAVE_SWP_RESCALE_THRESHOLD)
-            m_diff = (m_tile_max - m_row) * self.c_sm_scale_log2e
-            below = fx.Float32(m_diff) <= c_eight_f
+            with arith.fastmath(arith.FastMathFlags.nnan):
+                m_diff = (m_tile_max - m_row) * self.c_sm_scale_log2e
+                below = fx.Float32(m_diff) <= c_eight_f
             ballot = rocdl.ballot(T.i64, as_mlir_value(below))
             all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
             all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
@@ -7242,7 +7265,9 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
             if fx.Boolean(all_below):
                 pass
             else:
-                _res = self._lazy_rescale_o_rescale(v_o, m_row, l_row, m_tile_max, v_p)
+                _res = self._lazy_rescale_o_rescale(
+                    v_o, m_row, l_row, m_tile_max, v_p, below
+                )
 
             o_out = list(_res[0 : traits.D_CHUNKS])
             vp_out = _res[traits.D_CHUNKS]
@@ -9741,76 +9766,73 @@ class DualwaveFp8SoftmaxHelper(DualwaveFp8KernelContext):
     def v_vec32_to_p(self, v_p_all):
         return _v_vec32_to_p(self.traits, v_p_all, elem_dtype=self.p_elem)
 
-    def _lazy_correction(self, v_o, m_row, m_tile_max):
-        """Monotonic: a downward rebase gives corr > 1 and repeated ones overflow."""
-        m_new, corr = self.rescale_from_tile_max(m_row, m_tile_max)
-        scaled_accs = list(v_o)
-        self.scale_o(scaled_accs, corr)
-        return (
-            m_new,
-            corr,
-            [as_mlir_value(scaled_accs[i]) for i in range(self.traits.D_CHUNKS)],
+    def _lazy_correction(self, v_o, m_row, m_tile_max, below):
+        """Monotonic and per-lane: untouched lanes stay bit-identical to the skip arm."""
+        return _per_lane_lazy_scale_o(
+            self.traits,
+            v_o,
+            m_row,
+            m_tile_max,
+            below,
+            lambda mr, mn: rocdl.exp2(
+                T.f32, as_mlir_value((mr - mn) * self.c_logit_scale)
+            ),
         )
 
-    def lazy_rescale_o(self, v_o, m_row, l_row, m_tile_max, v_p):
-        @flyc.jit
-        def _run(v_o, m_row, l_row, m_tile_max, v_p):
-            m_diff = m_tile_max - m_row
-            m_diff_scaled = m_diff * self.c_logit_scale
-            below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
-            ballot = rocdl.ballot(T.i64, as_mlir_value(below))
-            all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
-            all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
+    def _lazy_o_impl(self, v_o, m_row, l_row, m_tile_max, v_p=None):
+        has_vp = v_p is not None
 
-            o_out = [
-                as_mlir_value(v_o[dc]) for dc in range_constexpr(self.traits.D_CHUNKS)
-            ]
-            m_out = as_mlir_value(m_row)
-            l_out = as_mlir_value(l_row)
-            vp_out = self.v_p_to_vec32(v_p)
-            if fx.Boolean(all_below):
-                pass
-            else:
-                m_new, corr, scaled_accs = self._lazy_correction(v_o, m_row, m_tile_max)
-                o_out = [
-                    as_mlir_value(scaled_accs[dc])
-                    for dc in range_constexpr(self.traits.D_CHUNKS)
-                ]
-                vp_out = self.v_p_to_vec32(self.scale_v_p(v_p, corr))
-                l_out = as_mlir_value(l_row * corr)
-                m_out = self.anchor_scalar_f32(m_new)
-            return (o_out, m_out, l_out, self.v_vec32_to_p(vp_out))
-
-        return _run(v_o, m_row, l_row, m_tile_max, v_p)
-
-    def lazy_correct_o(self, v_o, m_row, l_row, m_tile_max):
         @flyc.jit
         def _run(v_o, m_row, l_row, m_tile_max):
-            m_diff = m_tile_max - m_row
-            m_diff_scaled = m_diff * self.c_logit_scale
-            below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
+            with arith.fastmath(arith.FastMathFlags.nnan):
+                m_diff = m_tile_max - m_row
+                m_diff_scaled = m_diff * self.c_logit_scale
+                below = fx.Float32(m_diff_scaled) <= self.c_rescale_thr_f
             ballot = rocdl.ballot(T.i64, as_mlir_value(below))
             all_below = (fx.Int64(ballot) == fx.Int64(_read_exec_i64())).ir_value()
             all_below = llvm.intr_expect(all_below, fx.Boolean(True).ir_value())
 
-            o_out = [
+            _res = [
                 as_mlir_value(v_o[dc]) for dc in range_constexpr(self.traits.D_CHUNKS)
             ]
-            m_out = as_mlir_value(m_row)
-            l_out = as_mlir_value(l_row)
+            if has_vp:
+                _res.append(self.v_p_to_vec32(v_p))
+            _res += [as_mlir_value(l_row), as_mlir_value(m_row)]
             if fx.Boolean(all_below):
                 pass
             else:
-                m_new, corr, scaled_accs = self._lazy_correction(v_o, m_row, m_tile_max)
-                o_out = [
-                    as_mlir_value(scaled_accs[dc])
-                    for dc in range_constexpr(self.traits.D_CHUNKS)
-                ]
-                l_out = as_mlir_value(l_row * corr)
-                m_out = self.anchor_scalar_f32(m_new)
-            return (o_out, m_out, l_out)
+                m_new, corr, scaled_accs = self._lazy_correction(
+                    v_o, m_row, m_tile_max, below
+                )
+                l_row_f = fx.Float32(l_row)
+                l_next = as_mlir_value(below.select(l_row_f, l_row_f * corr))
+                m_next = self.anchor_scalar_f32(m_new)
+                if has_vp:
+                    vp_orig = self.v_p_to_vec32(v_p)
+                    vp_scaled = self.v_p_to_vec32(self.scale_v_p(v_p, corr))
+                    vp_next = as_mlir_value(below.select(Vec(vp_orig), Vec(vp_scaled)))
+                    _res = scaled_accs + [vp_next, l_next, m_next]
+                else:
+                    _res = scaled_accs + [l_next, m_next]
+
+            d_chunks = self.traits.D_CHUNKS
+            o_out = list(_res[0:d_chunks])
+            if has_vp:
+                return (
+                    o_out,
+                    _res[d_chunks + 2],
+                    _res[d_chunks + 1],
+                    self.v_vec32_to_p(_res[d_chunks]),
+                )
+            return (o_out, _res[d_chunks + 1], _res[d_chunks])
 
         return _run(v_o, m_row, l_row, m_tile_max)
+
+    def lazy_rescale_o(self, v_o, m_row, l_row, m_tile_max, v_p):
+        return self._lazy_o_impl(v_o, m_row, l_row, m_tile_max, v_p)
+
+    def lazy_correct_o(self, v_o, m_row, l_row, m_tile_max):
+        return self._lazy_o_impl(v_o, m_row, l_row, m_tile_max)
 
 
 class DualwaveFp8StoreHelper(DualwaveFp8KernelContext):

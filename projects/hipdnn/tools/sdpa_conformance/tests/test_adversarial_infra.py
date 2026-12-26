@@ -149,9 +149,9 @@ def test_adversarial_filename_convention_and_directions():
     fwd = [m for m in modules if m.startswith("test_fwd_")]
     bwd = [m for m in modules if m.startswith("test_bwd_")]
 
-    assert len(modules) == 11, f"expected 11 adversarial modules, found {modules}"
+    assert len(modules) == 12, f"expected 12 adversarial modules, found {modules}"
     assert len(fwd) == 5, f"expected 5 test_fwd_*.py modules, found {fwd}"
-    assert len(bwd) == 6, f"expected 6 test_bwd_*.py modules, found {bwd}"
+    assert len(bwd) == 7, f"expected 7 test_bwd_*.py modules, found {bwd}"
     assert set(modules) == set(fwd) | set(
         bwd
     ), f"every adversarial/test_*.py must start with test_fwd_ or test_bwd_: {modules}"

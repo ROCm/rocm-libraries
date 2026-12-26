@@ -89,7 +89,7 @@ wrong argument.
 when Stats are requested can be exercised; AOTriton's M buffer is filled with zeros (its wrapper rejects NaN in M) and
 `test_forward.py` compares only O. The runner refuses it for any collection that includes
 backward or varlen cases, whose backward consumes the forward's Stats.
-`--suite adversarial` runs `adversarial/` (5 `test_fwd_*.py` + 6 `test_bwd_*.py` modules). It composes with `--all-engines`, `--pairs`, `--exhaustive`, `--kernel-ids`, `--resume`, `--shard` and `--workers`, refuses `--fwd-no-stats` (`test_fwd_numerical_hazards.py` covers `stats=None` directly), and is unaffected by `--layout-mode`. Guard-page tests (`test_fwd_kv_bounds.py`, `test_bwd_kv_bounds.py`, `test_bwd_bias_pitch.py`) execute in isolated subprocesses with `vmm_guard_canary` verifying HIP VMM faulting once per worker.
+`--suite adversarial` runs `adversarial/` (5 `test_fwd_*.py` + 7 `test_bwd_*.py` modules). It composes with `--all-engines`, `--pairs`, `--exhaustive`, `--kernel-ids`, `--resume`, `--shard` and `--workers`, refuses `--fwd-no-stats` (`test_fwd_numerical_hazards.py` covers `stats=None` directly), and is unaffected by `--layout-mode`. Guard-page tests (`test_fwd_kv_bounds.py`, `test_bwd_kv_bounds.py`, `test_bwd_bias_pitch.py`) execute in isolated subprocesses with `vmm_guard_canary` verifying HIP VMM faulting once per worker.
 `--all-engines` tests every applicable engine, not only the heuristic winner. After the normal run
 (pass 1) the runner adds, under `<out>/all-engines/`, one pytest run per pass, each with its own
 `results.csv`, `nodeids.txt` (the cases it must run) and `pass.json` (kind, direction, pins):

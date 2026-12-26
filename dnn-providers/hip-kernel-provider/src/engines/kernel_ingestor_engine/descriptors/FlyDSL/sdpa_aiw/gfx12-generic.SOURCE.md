@@ -26,9 +26,9 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `10.2.0` |
+| rocm_version | `10.4.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `805428f5788f48316609101146ec9f8f06b879f2d1eb1014485ec6d4c6c5670c` |
+| inputs_sha256 | `cc19c7430d7c062adb9213b8a8db2bad742aaa9240e9c3bcd915ec7f7ffce0b5` |
 
 ## Instances
 
@@ -99,12 +99,12 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_aiw_bf16_dgeneric_causal0_dmax256` | 10 | 256 | 35072 | `9444ec18e7c278f5` |
 | `sdpa_aiw_bf16_dgeneric_causal0_dmax256_bias1` | 10 | 256 | 35072 | `5eb1c194b95a7da3` |
 | `sdpa_aiw_bf16_dgeneric_causal0_dmax256_bias1_f32bias1` | 10 | 256 | 35072 | `c363d640ae09d906` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax384` | 8 | 256 | 52480 | `501eef2fa21d346b` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax384_bias1` | 8 | 256 | 52480 | `a7fa7a98e7dab0e5` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `b2d27a10a723882b` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax512` | 6 | 256 | 51456 | `82186404a00028b1` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax512_bias1` | 6 | 256 | 51456 | `f9ddff01360d7251` |
-| `sdpa_aiw_bf16_dgeneric_causal0_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `2270f0efd366b1d8` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax384` | 8 | 256 | 52480 | `f94d920d5c03f8f6` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax384_bias1` | 8 | 256 | 52480 | `7a80674c75f1dbab` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `293a2a580e9eb541` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax512` | 6 | 246 | 51456 | `dd694a714e8b6575` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax512_bias1` | 6 | 236 | 51456 | `9183540493aa3322` |
+| `sdpa_aiw_bf16_dgeneric_causal0_dmax512_bias1_f32bias1` | 6 | 233 | 51456 | `a5f052ba5b9b9c1d` |
 | `sdpa_aiw_bf16_dgeneric_causal0_dmax80` | 35 | 168 | 11136 | `1ea4d5c9590982b7` |
 | `sdpa_aiw_bf16_dgeneric_causal0_dmax80_bm32` | 34 | 202 | 10752 | `97fc717ffd2676a2` |
 | `sdpa_aiw_bf16_d32_causal1` | 100 | 91 | 4608 | `fe737e23c714e70f` |
@@ -169,12 +169,12 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_aiw_bf16_dgeneric_causal1_dmax256` | 10 | 256 | 35072 | `3b94e597b7f99b93` |
 | `sdpa_aiw_bf16_dgeneric_causal1_dmax256_bias1` | 10 | 256 | 35072 | `dc1f1b1622dbb100` |
 | `sdpa_aiw_bf16_dgeneric_causal1_dmax256_bias1_f32bias1` | 10 | 256 | 35072 | `5f0ba98de46be56f` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax384` | 8 | 256 | 52480 | `b5f4a1063c0ad952` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax384_bias1` | 8 | 256 | 52480 | `e5c6ec1b9bdaa516` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `f4863009c979eea2` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax512` | 6 | 256 | 51456 | `7232ee798ba8d135` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax512_bias1` | 6 | 256 | 51456 | `026efd81b044739e` |
-| `sdpa_aiw_bf16_dgeneric_causal1_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `ca408fdeb64a265a` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax384` | 8 | 256 | 52480 | `a82462a331379647` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax384_bias1` | 8 | 256 | 52480 | `3707ef92a49512ba` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `44dca20ba70d5d21` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax512` | 6 | 250 | 51456 | `2c3e38bed7ce82be` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax512_bias1` | 6 | 256 | 51456 | `5563c4e53c546aba` |
+| `sdpa_aiw_bf16_dgeneric_causal1_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `c147be82454609a2` |
 | `sdpa_aiw_bf16_dgeneric_causal1_dmax80` | 35 | 161 | 11136 | `b70f4dde72a9c04a` |
 | `sdpa_aiw_f16_d32_causal0` | 100 | 119 | 9216 | `dd1b15e9aa9ac6ba` |
 | `sdpa_aiw_f16_d32_causal0_bias1` | 100 | 152 | 9216 | `f91c2254eb2223de` |
@@ -238,12 +238,12 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_aiw_f16_dgeneric_causal0_dmax256` | 10 | 256 | 35072 | `5ae25fe09e468887` |
 | `sdpa_aiw_f16_dgeneric_causal0_dmax256_bias1` | 10 | 256 | 35072 | `dac4e04ea10989a4` |
 | `sdpa_aiw_f16_dgeneric_causal0_dmax256_bias1_f32bias1` | 10 | 256 | 35072 | `ceaebae720f16a69` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax384` | 8 | 256 | 52480 | `9581562cf4b65596` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax384_bias1` | 8 | 256 | 52480 | `750a8eef45b07c0a` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `7b0e1284c60fffc7` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax512` | 6 | 256 | 51456 | `be044d5fe9c1ef99` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax512_bias1` | 6 | 256 | 51456 | `3e15aef684301365` |
-| `sdpa_aiw_f16_dgeneric_causal0_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `ede7e4b2c0be0b7b` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax384` | 8 | 256 | 52480 | `83ba8c397eece87d` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax384_bias1` | 8 | 256 | 52480 | `9b67b33751a9dfe8` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `4a6da01e909e87e2` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax512` | 6 | 246 | 51456 | `d5e93eaf66af96c9` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax512_bias1` | 6 | 236 | 51456 | `e1e5de22b6810e40` |
+| `sdpa_aiw_f16_dgeneric_causal0_dmax512_bias1_f32bias1` | 6 | 233 | 51456 | `d1385754dcf43a78` |
 | `sdpa_aiw_f16_dgeneric_causal0_dmax80` | 35 | 175 | 11136 | `c34c8f26f8baf627` |
 | `sdpa_aiw_f16_dgeneric_causal0_dmax80_bm32` | 34 | 202 | 10752 | `9d28fa0170f475eb` |
 | `sdpa_aiw_f16_d32_causal1` | 100 | 92 | 4608 | `7220ba78937869de` |
@@ -308,10 +308,10 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_aiw_f16_dgeneric_causal1_dmax256` | 10 | 256 | 35072 | `fe86d5308fbcd433` |
 | `sdpa_aiw_f16_dgeneric_causal1_dmax256_bias1` | 10 | 256 | 35072 | `7d4acce589a2f335` |
 | `sdpa_aiw_f16_dgeneric_causal1_dmax256_bias1_f32bias1` | 10 | 256 | 35072 | `832ce91b9f6fb15a` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax384` | 8 | 256 | 52480 | `8cbf75314769ad89` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax384_bias1` | 8 | 256 | 52480 | `e06b213832433026` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `4fcc665d6dbd5a6e` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax512` | 6 | 256 | 51456 | `7f3dda727be8c28c` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax512_bias1` | 6 | 256 | 51456 | `a14d86aacb27337f` |
-| `sdpa_aiw_f16_dgeneric_causal1_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `0128e8caac46dd17` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax384` | 8 | 256 | 52480 | `2fbf30456e8cb032` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax384_bias1` | 8 | 256 | 52480 | `16cca75f1a15ec2b` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax384_bias1_f32bias1` | 8 | 256 | 52480 | `ae9a474c21c89cd2` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax512` | 6 | 250 | 51456 | `68189cd35cf3c7eb` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax512_bias1` | 6 | 256 | 51456 | `ea2a1f146736239a` |
+| `sdpa_aiw_f16_dgeneric_causal1_dmax512_bias1_f32bias1` | 6 | 256 | 51456 | `48fa5685bf305acf` |
 | `sdpa_aiw_f16_dgeneric_causal1_dmax80` | 35 | 165 | 11136 | `51246a3385bfe7b4` |
