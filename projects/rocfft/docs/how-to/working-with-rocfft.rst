@@ -45,6 +45,7 @@ To perform a transform, follow these steps:
    * Pass the extra execution information such as work buffers and compute streams to :cpp:func:`rocfft_execute` in the :cpp:type:`rocfft_execution_info` object.
    * :cpp:func:`rocfft_execute` can be called repeatedly as needed for different data with the same plan.
    * If the plan requires a work buffer but one wasn't provided, :cpp:func:`rocfft_execute` automatically allocates a work buffer and frees it when execution is finished.
+   * :cpp:func:`rocfft_execute` is asynchronous. It enqueues the work on the GPU and returns without waiting for the transform to complete.  To wait for completion of that work, synchronize the streams set with :cpp:func:`rocfft_execution_info_set_stream`, or synchronize the devices if no streams were set.
 
 #. If a work buffer was allocated:
 
@@ -115,7 +116,7 @@ Example
            // Execute plan
            rocfft_execute(plan, (void**) &x, nullptr, info);
    
-           // Wait for execution to finish
+           // rocfft_execute is asynchronous, so wait for execution to finish
            hipDeviceSynchronize();
 
            // Clean up work buffer
