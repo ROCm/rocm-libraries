@@ -1,0 +1,72 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# gfx950 FP8. Dense NT reads A/B, sparse ML1 TN isolates metadata,
+# and dense NT with DirectToLds reads both permuted operands.
+GlobalParameters:
+  NumElementsToValidate: -1
+  KeepBuildTmp: true
+  NumWarmups: 0
+  NumBenchmarks: 1
+  SyncsPerBenchmark: 0
+  PruneSparseMode: 0
+
+BenchmarkProblems:
+  - - &dense
+      OperationType: GEMM
+      DataType: f8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: true
+      Batched: true
+      UseBeta: true
+      TransposeA: false
+      TransposeB: true
+    - &tuning
+      BenchmarkCommonParameters:
+        - KernelLanguage: [Assembly]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+          - [32, 32, 64, 1, 1, 1, 1, 1, 1]
+        - DepthU: [128]
+        - TransposeLDS: [-1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - 1LDSBuffer: [-1]
+        - ExpandPointerSwap: [false]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - StoreVectorWidth: [-1]
+        - SourceSwap: [false]
+        - LDSTrInst: [false, true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [128, 128, 1, 136]
+  - - <<: *dense
+      Sparse: 1
+      MetadataLayout: 1
+      TransposeA: true
+      TransposeB: false
+    - *tuning
+  - - *dense
+    - <<: *tuning
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+          - [32, 32, 64, 1, 1, 1, 1, 2, 2]
+        - DepthU: [128]
+        - TransposeLDS: [-1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - 1LDSBuffer: [-1]
+        - ExpandPointerSwap: [false]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - StoreVectorWidth: [-1]
+        - SourceSwap: [false]
+        - DirectToLds: [1]
+        - LDSTrInst: [false, true]
